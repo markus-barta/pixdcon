@@ -57,7 +57,7 @@ const BG_IMAGES = {
   Y: "y_yak.png", Z: "z_ziege.png",
 };
 
-// Large 8×10 pixel font for single uppercase letters (A-Z)
+// Large 8×10 pixel font for single letters (A-Z, Ä Ö Ü ß)
 // Each letter is a 8-wide, 10-tall bitmap (row-major, 1=pixel on)
 const BIG_FONT = {
   A: [
@@ -371,6 +371,56 @@ const BIG_FONT = {
     1,1,0,0,0,0,0,0,
     1,1,0,0,0,0,0,0,
     1,1,1,1,1,1,1,1,
+  ],
+  // German letter keys (PIXD-126; funkeykid sends "Ä", "Ö", "Ü" and "ß" as letters
+  // of their own): the dots on rows 0–1, the A/O/U shape on rows 3–9.
+  'Ä': [
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,0,0,0,0,0,0,0,
+    0,0,1,1,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    1,1,0,0,0,0,1,1,
+    1,1,1,1,1,1,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+  ],
+  'Ö': [
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,0,0,0,0,0,0,0,
+    0,0,1,1,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    0,1,1,0,0,1,1,0,
+    0,0,1,1,1,1,0,0,
+  ],
+  'Ü': [
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,0,0,0,0,0,0,0,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    0,1,1,0,0,1,1,0,
+    0,0,1,1,1,1,0,0,
+  ],
+  'ß': [
+    0,0,1,1,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,0,1,1,
+    0,1,1,0,0,0,1,1,
+    0,1,1,0,0,0,1,1,
+    0,1,1,0,1,1,1,0,
+    0,1,1,0,0,0,0,0,
   ],
 };
 
@@ -787,8 +837,9 @@ export default {
           context.logger.info(`[funkeykid] volume bar: ${this._volumeBar.percent}% (${this._volumeBar.bars_filled}/${this._volumeBar.bars_total})`);
         } else {
           // Real letter/image update — snapshot full state, drop any overlay.
-          this._currentLetter = data.letter || null;
-          this._currentWord = data.word || null;
+          // NFC: "a" + combining dots (U+0308) is one letter, "ä", in both fonts.
+          this._currentLetter = data.letter ? data.letter.normalize("NFC") : null;
+          this._currentWord = data.word ? data.word.normalize("NFC") : null;
           this._currentColor = parseHexColor(data.color) || randomColor();
           this._currentImage = newImage;
           this._lastKeypressAt = Date.now();

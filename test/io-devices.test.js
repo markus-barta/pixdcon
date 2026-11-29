@@ -140,6 +140,24 @@ test("font measurement preserves unknown Unicode fallback and glyph spacing", as
   assert.equal(driver.buf.slice(3 * 4, 3 * 7).some((value) => value !== 0), false);
 });
 
+test("German letters have glyphs of their own and draw without a gap (PIXD-126)", async () => {
+  for (const ch of "äöüßÄÖÜẞ") {
+    assert.ok(BITMAP_FONT[ch], `${ch}: glyph`);
+    assert.notDeepEqual(BITMAP_FONT[ch], BITMAP_FONT[" "], `${ch}: not blank`);
+  }
+  assert.deepEqual(BITMAP_FONT["Ä"], BITMAP_FONT["ä"]);
+  assert.deepEqual(BITMAP_FONT["Ö"], BITMAP_FONT["ö"]);
+  assert.deepEqual(BITMAP_FONT["Ü"], BITMAP_FONT["ü"]);
+  assert.deepEqual(BITMAP_FONT["ẞ"], BITMAP_FONT["ß"]);
+  assert.equal(new Set(["ä", "ö", "ü", "ß", "a", "o", "u", "B"].map((ch) => BITMAP_FONT[ch].join(""))).size, 8);
+  const driver = new PixooDriver("device.invalid", { logger });
+  assert.equal(await driver.drawTextRgbaAligned("bär", [0, 0], [255, 0, 0]), 11);
+  // The middle cell (x 4..6) is the ä: dots on the top row, gap, three letter rows.
+  const cell = [];
+  for (let y = 0; y < 5; y++) for (let x = 4; x < 7; x++) cell.push(driver.buf[(y * 64 + x) * 3] === 255 ? 1 : 0);
+  assert.deepEqual(cell, BITMAP_FONT["ä"]);
+});
+
 test("PNG decode failures propagate and alpha overlays clip correctly", async () => {
   await assert.rejects(loadPixooImage(Buffer.from("invalid PNG")));
   const png = await sharp(Buffer.from([255, 0, 0, 128, 0, 255, 0, 255]), {

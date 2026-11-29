@@ -194,6 +194,12 @@ for (const state of [
 test("funkeykid--letter-a-with-picture", async (t) => {
   await goldenCase(t, "funkeykid--letter-a-with-picture");
 });
+// PIXD-126: the German letter keys, big letter and caption
+for (const key of ["ae", "oe", "ue", "sz"]) {
+  test(`funkeykid--letter-${key}-with-word`, async (t) => {
+    await goldenCase(t, `funkeykid--letter-${key}-with-word`);
+  });
+}
 test("funkeykid--idle-picture-only", async (t) => {
   await goldenCase(t, "funkeykid--idle-picture-only");
 });
@@ -301,8 +307,10 @@ test("surface--v1-lines-alpha-and-aligned-text", async () => {
       await surface.drawLineRgba([x, y], [31, 31], [0, 200, 255, 100]);
     }
     await surface.drawRectangleRgba([44, 0], [24, 7], [0, 255, 128, 160]);
+    // Three characters without a glyph: each takes a blank cell, so the
+    // text keeps its width and centre (ä ö ü ß have glyphs since PIXD-126).
     await surface.drawTextRgbaAligned(
-      "ÄÖÜ 12:34",
+      "€Ø§ 12:34",
       [32, 40],
       [255, 255, 255],
       "center",
