@@ -162,7 +162,7 @@ export default {
 
   async render(device) {
     await device.drawCustom({ text: "Hi", color: "#00FF00" });
-    return 1000; // ms until next render, or null to end scene
+    return 1000; // ms until the next frame; anything else: the device's frame floor
   },
 
   async destroy(context) {
@@ -170,6 +170,65 @@ export default {
   },
 };
 ```
+
+### Scenes that live in another repository
+
+A scene does not have to live here. Its own repository keeps the scene file, its
+pictures and its tests; on the display host its directory is mounted below
+pixdcon's data directory (`/data/scenes/<folder>/<scene>.js`) and registered in
+`config.json` like any other scene. Scene changes are picked up by the file watch.
+A picture that is replaced under the same file name needs a restart of pixdcon,
+because decoded pictures are cached for the life of the process.
+
+What such a scene may rely on (the scene API):
+
+| Part                    | Contract                                                                                                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Location                | The scene file sits two directories below the data directory, so `../../lib/…` resolves                                                                                                  |
+| `../../lib/pixoo-font.js`  | `BITMAP_FONT` (3×5 glyphs, 15 cells, row by row), `FONT_SPECS`, `measureText(text)`                                                                                                   |
+| `../../lib/pixoo-image.js` | `loadPixooImage(path)`, `drawPixooImage(device, image, x, y)`                                                                                                                         |
+| Pixoo `device`          | `buf` (64×64×3 RGB), `_setPixel(x, y, r, g, b)`, `clear()`, `push()`, `setBrightness(1–100)`, `drawTextRgbaAligned(text, [x, y], rgba, align)`, `drawPixelRgba`, `drawLineRgba`, `drawRectangleRgba` |
+| Ulanzi `device`         | `drawCustom(app)`, `setBrightness(0–255)`, `clear()`, `push(frame)`                                                                                                                      |
+| `context`               | `mqtt.subscribe(topic, cb)`, `mqtt.subscribeWildcard(pattern, cb)`, `mqtt.unsubscribeAll()`, `logger`, `settings`, `deviceName`, `sceneName`                                             |
+| `render()`              | returns the milliseconds until the next frame (a number above 0). Anything else, `null` included, is "no wish": the next frame comes after the device's `minFrameMs`. A scene does not end itself |
+
+The version of this contract is the pixdcon2 image digest a consumer pins.
+Removing or renaming anything in the table, or changing a signature or the frame
+format, is a breaking change: it gets a ticket and a notice to the consumers
+before the display host is pinned to it. Additions (a new glyph, a new method) are
+not breaking, but can change pixels; the consumer's reference pictures on the
+pinned digest show that when the pin is raised.
+
+**Testing against the pinned image.** The image ships a renderer that loads a
+mounted scene through the real scene runtime with fixed inputs and writes the
+frame. MQTT messages come from the scenario, and `fetch()` and `https.request()`
+are answered from its `http` list. Any other network use is refused by the
+network guard the renderer loads (only loopback is reachable, no program but
+Node can be started); run the container with `--network none` as well.
+
+```bash
+docker run --rm --network none \
+  -v "$PWD/pixoo:/data/scenes/funkeykid:ro" -v "$PWD/test:/work" \
+  ghcr.io/markus-barta/pixdcon2@sha256:<pinned digest> \
+  node /app/tools/render-scene.js \
+    --scene /data/scenes/funkeykid/funkeykid.js \
+    --scenario /work/scenarios --out /work/frames
+```
+
+`--scenario` is one file or a directory of `*.json`. A scenario names the scene
+(`scene`, `deviceType`), freezes the clock (`now`, `timeZone`) and lists `settings`,
+`mqtt` messages delivered after `init()`, canned `http` answers, `elapsedMs` and the
+number of `frames` to render; `name` becomes the file name. The full format is the
+`Scenario` type in `v2/tools/scenario/render.js`; pixdcon's own scenarios in
+`v2/test/golden/fixtures/` are examples. Per scenario the renderer writes
+`<name>.png`, `<name>.rgb` (raw RGB, row by row) and, for Ulanzi, `<name>.json`
+(the AWTRIX payload), and prints one line of JSON. Exit code 0 means every
+scenario rendered, 1 a scene or scenario failed, 2 wrong arguments. Every scenario
+runs in a process of its own, so a directory gives the same frames as single runs.
+The clock is frozen at `now` and moves only by `elapsedMs`: a scene that waits for
+a timer in `init()` or `render()` never continues, and the renderer reports that
+as a failure. `--timeout-ms` (default 20000) bounds the real time of one scenario.
+Comparing the frames with reference pictures is the consumer's job.
 
 ---
 

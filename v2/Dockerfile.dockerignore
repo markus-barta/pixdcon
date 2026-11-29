@@ -6,6 +6,8 @@
 !v2/package-lock.json
 !v2/src
 !v2/web
+!v2/tools
+!v2/dev/net-guard.js
 
 !lib/pixoo-image.js
 !lib/pixoo-font.js

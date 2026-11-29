@@ -53,6 +53,7 @@
     "src/drivers/awtrix-raster.js",
     "src/config/migrate-v1.js",
     "dev/",
+    "tools/",
     "test/golden/",
     "test/helpers/",
     "test/contract/scenes.test.js",

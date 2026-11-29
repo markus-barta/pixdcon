@@ -11,6 +11,6 @@
     "types": ["node"],
     "lib": ["ES2024"]
   },
-  "include": ["src/**/*.js", "dev/**/*.js", "test/**/*.js"],
+  "include": ["src/**/*.js", "dev/**/*.js", "test/**/*.js", "tools/**/*.js"],
   "exclude": ["node_modules", "web"]
 }
