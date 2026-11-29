@@ -438,6 +438,14 @@ const COLORS = [
   [50, 200, 50],   // Lime
 ];
 
+// Text as the fonts can draw it. NFC first: "a" + combining dots (U+0308) is
+// one letter, "ä". A letter that still has no glyph keeps its base letter
+// ("é" → "e") rather than leaving a gap; a mark left on its own is dropped.
+function drawable(text) {
+  return Array.from(text.normalize("NFC"), (ch) =>
+    BITMAP_FONT[ch] ? ch : ch.normalize("NFD").replace(/\p{M}+/gu, "")).join("");
+}
+
 function parseHexColor(hex) {
   if (typeof hex !== "string" || !/^#[0-9a-f]{6}$/i.test(hex)) return null;
   const r = parseInt(hex.slice(1, 3), 16);
@@ -837,9 +845,8 @@ export default {
           context.logger.info(`[funkeykid] volume bar: ${this._volumeBar.percent}% (${this._volumeBar.bars_filled}/${this._volumeBar.bars_total})`);
         } else {
           // Real letter/image update — snapshot full state, drop any overlay.
-          // NFC: "a" + combining dots (U+0308) is one letter, "ä", in both fonts.
-          this._currentLetter = data.letter ? data.letter.normalize("NFC") : null;
-          this._currentWord = data.word ? data.word.normalize("NFC") : null;
+          this._currentLetter = data.letter ? drawable(data.letter) : null;
+          this._currentWord = data.word ? drawable(data.word) : null;
           this._currentColor = parseHexColor(data.color) || randomColor();
           this._currentImage = newImage;
           this._lastKeypressAt = Date.now();

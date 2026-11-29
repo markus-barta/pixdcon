@@ -429,6 +429,24 @@ test("v1 funkeykid: German letter keys draw a big letter and a caption without g
     await until(() => f.scene._currentWord === word, `${word} recomposed`);
     assert.deepEqual((await f.render()).frame, frame, `${word}: NFD = NFC`);
   }
+
+  // A letter without a glyph keeps its base letter, composed or decomposed:
+  // "É"/"Café" draw exactly as "E"/"Cafe" (no blank cell, big letter intact).
+  await f.publish(DISPLAY, { letter: "E", word: "Cafe", color: "#FFCC00" });
+  await until(() => f.scene._currentWord === "Cafe");
+  const plain = (await f.render()).frame;
+  for (const form of ["NFC", "NFD"]) {
+    await f.publish(DISPLAY, { letter: "X", word: "x", color: "#FFCC00" });
+    await until(() => f.scene._currentWord === "x");
+    await f.publish(DISPLAY, {
+      letter: "É".normalize(form),
+      word: "Café".normalize(form),
+      color: "#FFCC00",
+    });
+    await until(() => f.scene._currentWord === "Cafe", `Café ${form}`);
+    assert.equal(f.scene._currentLetter, "E");
+    assert.deepEqual((await f.render()).frame, plain, `Café ${form} = Cafe`);
+  }
 });
 
 test("v1 funkeykid: device instances own their status, cleanup fences late callbacks, config reload replays retained status", async (t) => {
