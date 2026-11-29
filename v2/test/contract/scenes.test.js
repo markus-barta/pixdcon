@@ -1538,6 +1538,7 @@ test("resources: home, health and the Ulanzi scenes report no asset folder and n
       "pixoo/health",
       "ulanzi/clock",
       "ulanzi/clock_with_homestats",
+      "ulanzi/clock_with_homestats2",
       "ulanzi/test-pattern",
     ].map((key) => [
       key,
