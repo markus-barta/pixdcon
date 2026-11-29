@@ -147,6 +147,9 @@ pixdcon/
 │   │   └── health.js      # 4-tab network/device health dashboard (legacy/low priority)
 │   └── ulanzi/
 │       ├── clock_with_homestats.js  # Clock + Nuki/doors/battery/skylights (production)
+│       ├── clock_with_homestats2.js # Badezimmer version (PIXD-132): HH:MM with a fading colon, boiler temperature
+│       │                            #   (red + triangle up while heating), compact door states, battery filling from its nub;
+│       │                            #   one draw command per frame, one frame per frame_ms (default 1 s)
 │       ├── clock.js                 # Simple HH:MM:SS clock
 │       └── test-pattern.js          # Animated dot for display verification
 ├── assets/

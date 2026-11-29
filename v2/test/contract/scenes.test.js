@@ -1539,6 +1539,7 @@ test("resources: home, funkeykid, health and the Ulanzi scenes report no asset f
       "pixoo/health",
       "ulanzi/clock",
       "ulanzi/clock_with_homestats",
+      "ulanzi/clock_with_homestats2",
       "ulanzi/test-pattern",
     ].map((key) => [
       key,
