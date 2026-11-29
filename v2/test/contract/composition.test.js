@@ -730,8 +730,8 @@ test("controller health: the measured status and its reasons are in the snapshot
 test("saved choice at boot: a process that starts with a saved scene and no overlay drives that scene on its display (effective device savedScene)", async (t) => {
   const stack = await startStack(t, { mqtt: false });
   const { runtime, state } = stack.app.modules;
-  assert.equal(runtime.device("pixoo-t")?.savedScene, "funkeykid");
-  assert.equal(state.view("pixoo-t").desired.scene.scene, "funkeykid");
+  assert.equal(runtime.device("pixoo-t")?.savedScene, "panel-demo");
+  assert.equal(state.view("pixoo-t").desired.scene.scene, "panel-demo");
   assert.equal(state.view("pixoo-t").desired.scene.source, "config");
   assert.equal(state.views().length, 2);
   assert.equal(state.view("pixoo-t").incarnation, 1);
@@ -1075,12 +1075,12 @@ test("blob writer of a run: with mqtt.statusBaseTopic different from mqtt.baseTo
     const { overlays, state } = stack.app.modules;
     await stack.broker.inject(
       stack.app.topics.overlayBlob,
-      JSON.stringify({ devices: [{ name: "pixoo-t", scene: "funkeykid" }] }),
+      JSON.stringify({ devices: [{ name: "pixoo-t", scene: "panel-demo" }] }),
       { retain: true },
     );
     await until(() => Boolean(overlays.get("blob")));
     await clock.advance(300);
-    await state.chooseScene("pixoo-t", "funkeykid");
+    await state.chooseScene("pixoo-t", "panel-demo");
     await clock.advance(300);
     // Virtual time does not drain TCP. Cross the same broker round trip in
     // every case, including the two cases that must publish no blob at all.

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import home from "../scenes/pixoo/home.js";
 import clock from "../scenes/ulanzi/clock_with_homestats.js";
-import kid from "../scenes/pixoo/funkeykid.js";
 import { PixooDriver } from "../lib/pixoo-driver.js";
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
@@ -115,46 +114,4 @@ test("clock fallback produces the same commands as the schema defaults", async (
   }
   assert.deepEqual(frames[0], frames[1]);
   assert.equal(brightness[0], brightness[1]);
-});
-
-test("invalid volume totals fall back to ten without dropping the overlay or keypress", async (t) => {
-  const scene = Object.create(kid);
-  const ctx = context();
-  await scene.init(ctx);
-  t.after(() => scene.destroy(ctx));
-  const handle = ctx.handlers.get("home/hsb1/funkeykid/display");
-  await handle('{"letter":"A","word":"Affe","color":"#FFCC00"}');
-  const device = new PixooDriver("offline", { logger });
-  t.mock.method(device, "push", async () => {});
-  t.mock.method(device, "setBrightness", async () => {});
-  for (const total of [0, -1, 1.5, 65, "10", null, undefined]) {
-    await handle(JSON.stringify({ bar: true, bars_total: total, bars_filled: 6, percent: 60 }));
-    assert.equal(scene._volumeBar.bars_total, 10);
-    assert.equal(scene._volumeBar.bars_filled, 6);
-    assert.equal(scene._currentLetter, "A");
-    assert.equal(scene._currentWord, "Affe");
-    assert.equal(await scene.render(device), 60);
-  }
-  await handle('{"bar":true,"bars_total":1e999,"bars_filled":20,"percent":100}');
-  assert.equal(scene._volumeBar.bars_total, 10);
-  assert.equal(scene._volumeBar.bars_filled, 10);
-  await handle('{"bar":true,"bars_total":0}');
-  assert.equal(scene._volumeBar.bars_total, 10);
-  assert.equal(scene._volumeBar.bars_filled, 0);
-});
-
-test("valid volume totals retain their geometry and invalid filled values preserve the last overlay", async (t) => {
-  const scene = Object.create(kid);
-  const ctx = context();
-  await scene.init(ctx);
-  t.after(() => scene.destroy(ctx));
-  const handle = ctx.handlers.get("home/hsb1/funkeykid/display");
-  for (const total of [1, 10, 64]) {
-    await handle(JSON.stringify({ bar: true, bars_total: total, bars_filled: total }));
-    assert.equal(scene._volumeBar.bars_total, total);
-    assert.equal(scene._volumeBar.bars_filled, total);
-  }
-  const previous = scene._volumeBar;
-  await handle('{"bar":true,"bars_total":0,"bars_filled":"2"}');
-  assert.equal(scene._volumeBar, previous);
 });

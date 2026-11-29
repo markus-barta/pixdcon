@@ -1024,7 +1024,7 @@ async function serviceWorld(t, options = {}) {
         device.scene = "A";
       });
       for (const key of KEYS)
-        config.scenes[key] = { path: config.scenes.funkeykid.path };
+        config.scenes[key] = { path: config.scenes["panel-demo"].path };
       if (options.transition)
         config.mqtt = { statusBaseTopic: "shadow/status" };
     },

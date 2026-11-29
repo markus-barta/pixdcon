@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import home from "../scenes/pixoo/home.js";
-import kid from "../scenes/pixoo/funkeykid.js";
 import { PixooDriver } from "../lib/pixoo-driver.js";
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
@@ -91,38 +90,4 @@ test("home normal-input pixels, brightness and cadence match the original scene"
     assert.deepEqual(device.brightness, [88]);
     await scene.destroy(ctx);
   }
-});
-
-test("funkeykid renders its start screen without any MQTT input", async () => {
-  const scene = Object.create(kid);
-  const ctx = context();
-  await scene.init(ctx);
-  const device = driver();
-  assert.equal(await scene.render(device), 60);
-  // No retained status yet: an offline mascot, never an invented Ready state.
-  const at = (x, y) => [...device.buf.slice((y * 64 + x) * 3, (y * 64 + x) * 3 + 3)];
-  assert.deepEqual(at(24, 16), [74, 74, 82]);
-  assert.deepEqual(at(2, 49), [70, 70, 78]);
-  assert.ok(device.buf.some((v) => v > 0));
-  assert.deepEqual(device.brightness, [100]);
-  await scene.destroy(ctx);
-});
-
-test("funkeykid letter, image and normal volume pixels match the original scene", async (t) => {
-  clock(t);
-  const scene = Object.create(kid);
-  const ctx = context();
-  await scene.init(ctx);
-  const cases = [
-    [{ letter: "A", word: "Affe", color: "#FFCC00" }, 200, "d5db28027f7180fd09b2338b43716cc4df1ad325d770c6eb958544fc0b0f72dc"],
-    [{ letter: "B", word: "Biene", image: "b_biene.png", color: "#AA77FF" }, 200, "c50f646b457e2cad69a8254beceb4539a81f2aa326e5f3017c062939c04d1559"],
-    [{ bar: true, percent: 60, bars_total: 10, bars_filled: 6, color: "#FFCC00" }, 60, "0bcc07a7b4092f5d7e07710e2bbe7ffb62c587bd849aebccaa285dc65d111f72"],
-  ];
-  for (const [payload, delay, expected] of cases) {
-    await ctx.handlers.get("home/hsb1/funkeykid/display")(JSON.stringify(payload));
-    const device = driver();
-    assert.equal(await scene.render(device), delay);
-    assert.equal(hash(device), expected);
-  }
-  await scene.destroy(ctx);
 });

@@ -87,7 +87,6 @@ test("harness: every shared v1 scene loads in v2's process", async (t) => {
     "pixoo/home.js",
     "pixoo/home2.js",
     "pixoo/home3.js",
-    "pixoo/funkeykid.js",
     "pixoo/health.js",
   ];
   for (const file of files) {
@@ -182,41 +181,6 @@ for (const state of [
   });
 }
 // Pixoo64 (64×64 picture)
-test("funkeykid--title-before-first-key", async (t) => {
-  await goldenCase(t, "funkeykid--title-before-first-key");
-});
-for (const state of [
-  "searching",
-  "waking",
-  "waking-hello",
-  "ready",
-  "ready-unknown-battery",
-  "low-battery",
-  "low-battery-blink",
-  "not-exclusive",
-  "not-exclusive-blink",
-  "offline",
-  "heartbeat-expired",
-]) {
-  test(`funkeykid--status-${state}`, async (t) => {
-    await goldenCase(t, `funkeykid--status-${state}`);
-  });
-}
-test("funkeykid--letter-a-with-picture", async (t) => {
-  await goldenCase(t, "funkeykid--letter-a-with-picture");
-});
-// PIXD-126: the German letter keys, big letter and caption
-for (const key of ["ae", "oe", "ue", "sz"]) {
-  test(`funkeykid--letter-${key}-with-word`, async (t) => {
-    await goldenCase(t, `funkeykid--letter-${key}-with-word`);
-  });
-}
-test("funkeykid--idle-picture-only", async (t) => {
-  await goldenCase(t, "funkeykid--idle-picture-only");
-});
-test("funkeykid--volume-bar-70-percent", async (t) => {
-  await goldenCase(t, "funkeykid--volume-bar-70-percent");
-});
 test("health--home-tab-all-green", async (t) => {
   await goldenCase(t, "health--home-tab-all-green");
 });

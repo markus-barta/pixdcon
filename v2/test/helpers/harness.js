@@ -18,6 +18,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { startFakeAwtrix } from "../../dev/fake-awtrix.js";
 import { startFakePixoo } from "../../dev/fake-pixoo.js";
 import { startMemoryBroker } from "../../dev/memory-broker.js";
@@ -28,6 +29,11 @@ import { createLogger } from "../../src/core/logger.js";
 import { createApp } from "../../src/main.js";
 
 export const REPO_ROOT = sharedPaths().root;
+
+/** The Pixoo scene of the test stack: a fixture, not a shipped scene. */
+export const PANEL_DEMO = fileURLToPath(
+  new URL("../fixtures/panel-demo.js", import.meta.url),
+);
 
 /** Every test file must run under the network guard; `npm test` preloads it. */
 export function requireNetGuard() {
@@ -66,7 +72,8 @@ export async function stopApp(app, clock) {
 }
 
 /**
- * A config.json for tests: one fake Pixoo and one fake Ulanzi, scenes from the repository.
+ * A config.json for tests: one fake Pixoo and one fake Ulanzi. The Ulanzi
+ * scenes are the repository's; the Pixoo scene is test/fixtures/panel-demo.js.
  *
  * @param {{pixoo: string, awtrix: string}} addresses
  * @param {(config: Record<string, any>) => void} [adjust]
@@ -79,7 +86,7 @@ export function testConfig(addresses, adjust) {
         name: "pixoo-t",
         type: "pixoo",
         ip: addresses.pixoo,
-        scene: "funkeykid",
+        scene: "panel-demo",
         minFrameMs: 50,
       },
       {
@@ -95,7 +102,7 @@ export function testConfig(addresses, adjust) {
       "test-pattern": {
         path: join(REPO_ROOT, "scenes/ulanzi/test-pattern.js"),
       },
-      funkeykid: { path: join(REPO_ROOT, "scenes/pixoo/funkeykid.js") },
+      "panel-demo": { path: PANEL_DEMO },
     },
   };
   adjust?.(config);

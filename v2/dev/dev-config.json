@@ -6,7 +6,7 @@
       "comment": "Fake Pixoo64 started by dev/dev-runner.js",
       "type": "pixoo",
       "ip": "__PIXOO__",
-      "scene": "funkeykid",
+      "scene": "health",
       "minFrameMs": 500,
       "preview": { "showGrid": true, "pollMs": 2000 }
     },
@@ -29,7 +29,6 @@
     "home": { "path": "__REPO__/scenes/pixoo/home.js" },
     "home2": { "path": "__REPO__/scenes/pixoo/home2.js" },
     "home3": { "path": "__REPO__/scenes/pixoo/home3.js" },
-    "funkeykid": { "path": "__REPO__/scenes/pixoo/funkeykid.js" },
     "health": { "path": "__REPO__/scenes/pixoo/health.js" }
   },
   "mqtt": {

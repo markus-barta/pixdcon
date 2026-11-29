@@ -80,18 +80,14 @@ async function copyScenarios(dir, keep) {
 
 test("render-scene: a Pixoo scene outside the repository tree renders the scenarios of a directory to the stored golden frames", async (t) => {
   requireNetGuard();
-  const { dataDir, target } = await foreignScene(
-    t,
-    "pixoo/funkeykid.js",
-    "funkeykid",
-  );
-  // A picture, a start screen, the volume bar and a German letter. Every
-  // scenario is a process of its own, so the test keeps to a handful.
+  const { dataDir, target } = await foreignScene(t, "pixoo/home.js", "foreign");
+  // home draws pictures from ../../assets and text with ../../lib, asks for a
+  // ping and keeps no file of its own beside the scene. Every scenario is a
+  // process of its own, so the test keeps to its two: a day with fresh values
+  // and a night, six minutes on, with stale ones.
   const chosen = [
-    "funkeykid--letter-a-with-picture.json",
-    "funkeykid--letter-ae-with-word.json",
-    "funkeykid--status-low-battery-blink.json",
-    "funkeykid--volume-bar-70-percent.json",
+    "home--day-all-fresh-uv-chart.json",
+    "home--night-everything-stale.json",
   ];
   const names = await copyScenarios(join(dataDir, "scenarios"), (name) =>
     chosen.includes(name),
@@ -157,12 +153,8 @@ test("render-scene: an Ulanzi scene writes the AWTRIX payload next to its pictur
 });
 
 test("render-scene: wrong arguments exit 2; a bad scene place, a broken scene and a bad scenario exit 1 and say why", async (t) => {
-  const { dataDir, target } = await foreignScene(
-    t,
-    "pixoo/funkeykid.js",
-    "funkeykid",
-  );
-  const scenario = join(FIXTURES_DIR, "funkeykid--status-ready.json");
+  const { dataDir, target } = await foreignScene(t, "pixoo/home.js", "foreign");
+  const scenario = join(FIXTURES_DIR, "home--day-all-fresh-uv-chart.json");
   const out = join(dataDir, "frames");
 
   const missing = await run(["--scene", target]);
@@ -174,7 +166,7 @@ test("render-scene: wrong arguments exit 2; a bad scene place, a broken scene an
 
   const absent = await run([
     "--scene",
-    join(dataDir, "scenes/funkeykid/none.js"),
+    join(dataDir, "scenes/foreign/none.js"),
     "--scenario",
     scenario,
     "--out",
@@ -185,7 +177,7 @@ test("render-scene: wrong arguments exit 2; a bad scene place, a broken scene an
 
   const shallow = await run([
     "--scene",
-    "/funkeykid.js",
+    "/home.js",
     "--scenario",
     scenario,
     "--out",
@@ -194,7 +186,7 @@ test("render-scene: wrong arguments exit 2; a bad scene place, a broken scene an
   assert.equal(shallow.code, 1);
   assert.match(shallow.stderr, /two directories below a data directory/);
 
-  const broken = join(dataDir, "scenes/funkeykid/broken.js");
+  const broken = join(dataDir, "scenes/foreign/broken.js");
   await copyFile(target, broken);
   const { appendFile, writeFile } = await import("node:fs/promises");
   await appendFile(broken, "\nthis is not javascript(\n");
@@ -210,7 +202,7 @@ test("render-scene: wrong arguments exit 2; a bad scene place, a broken scene an
   assert.match(syntax.stderr, /^render-scene: /);
 
   const bad = join(dataDir, "bad.json");
-  await writeFile(bad, JSON.stringify({ name: "x", scene: "funkeykid" }));
+  await writeFile(bad, JSON.stringify({ name: "x", scene: "home" }));
   const invalid = await run([
     "--scene",
     target,

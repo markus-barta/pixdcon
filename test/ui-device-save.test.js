@@ -41,7 +41,7 @@ async function fixture(t) {
       { name: "disabled", type: "ulanzi", ip: "file-c", enabled: false },
       { name: "filtered", type: "pixoo", ip: "file-d", scene: "home" },
     ],
-    scenes: { home: { path: "./home.js" }, funkeykid: { path: "./funkeykid.js" } },
+    scenes: { home: { path: "./home.js" }, "panel-demo": { path: "./panel-demo.js" } },
   };
   await writeFile(configPath, JSON.stringify(file));
   const published = [];
@@ -97,13 +97,13 @@ test("PIXD-75: UI scene selection survives the file-triggered overlay reload", a
   const watcher = new ConfigWatcher(configPath, (content) => { reload(content); reloaded(); }, { logger });
   await watcher.start();
   t.after(() => watcher.stop());
-  const result = await request(server, "/api/scene", { deviceName: "panel-a", scene: "funkeykid" });
+  const result = await request(server, "/api/scene", { deviceName: "panel-a", scene: "panel-demo" });
   assert.equal(result.status, 200);
   await Promise.race([completed, new Promise((_, reject) => {
     const timer = setTimeout(() => reject(new Error("config reload did not arrive")), 2500);
     timer.unref();
   })]);
-  assert.equal(server.getRenderLoops().find((e) => e.device.name === "panel-a").loop.scene, "funkeykid");
+  assert.equal(server.getRenderLoops().find((e) => e.device.name === "panel-a").loop.scene, "panel-demo");
   assert.deepEqual(overlay.getOverlay().devicePatches.get("panel-a"), { ip: "overlay-a" });
   assert.equal(overlay.getOverlay().devicePatches.get("panel-b").scene, "builtin:clock");
   assert.deepEqual(overlay.getOverlay().blob.devices[0], { name: "panel-a", comment: "overlay comment", sceneSettings: { home: { level: 42 } } });
@@ -133,7 +133,7 @@ for (const dialog of [false, true]) {
 
 test("card dropdowns select late optgroup options on load, refreshScenes and status updates", async (t) => {
   const { server, overlay, reload, configPath } = await fixture(t);
-  overlay._handleGranular("base/overlay/device/panel-a/scene", "funkeykid", { retain: false });
+  overlay._handleGranular("base/overlay/device/panel-a/scene", "panel-demo", { retain: false });
   reload(await readFile(configPath, "utf8"));
   // The card initially has custom scenes, but built-ins arrive via refreshScenes.
   const { ui, html } = await loadUi(server);
@@ -158,16 +158,16 @@ test("card dropdowns select late optgroup options on load, refreshScenes and sta
   await delay(0); // Alpine auto-start, x-model, then nested x-for options.
   const app = dom.window.Alpine.$data(root);
   const selected = () => [...root.querySelectorAll("section")].map((el) => [el.dataset.device, el.querySelector("select").value]);
-  assert.equal(selected()[0][1], "funkeykid");
+  assert.equal(selected()[0][1], "panel-demo");
   await app.refreshScenes();
   await dom.window.Alpine.nextTick();
-  assert.deepEqual(selected(), [["panel-a", "funkeykid"], ["panel-b", "builtin:clock"]]);
+  assert.deepEqual(selected(), [["panel-a", "panel-demo"], ["panel-b", "builtin:clock"]]);
   // Re-create options beneath the existing optgroups without changing scenes.
   app.builtins = { pixoo: [], ulanzi: [] };
   await dom.window.Alpine.nextTick();
   await app.refreshScenes();
   await dom.window.Alpine.nextTick();
-  assert.deepEqual(selected(), [["panel-a", "funkeykid"], ["panel-b", "builtin:clock"]]);
+  assert.deepEqual(selected(), [["panel-a", "panel-demo"], ["panel-b", "builtin:clock"]]);
   app.config.devices.reverse();
   app._syncDeviceScenes({ "panel-a": "builtin:clock", "panel-b": "home" });
   await dom.window.Alpine.nextTick();
@@ -179,13 +179,13 @@ test("status polling maps current scenes by device name across reorder and parti
   const { ui } = await loadUi(server);
   ui.config.devices.reverse();
   const entry = (name, scene) => ({ device: { name }, loop: { scene, getStatus: () => ({ consecutiveErrors: 0 }) } });
-  server.getRenderLoops = () => [entry("panel-a", "funkeykid"), entry("panel-b", "builtin:clock")];
+  server.getRenderLoops = () => [entry("panel-a", "panel-demo"), entry("panel-b", "builtin:clock")];
   await ui.fetchStatus();
-  assert.deepEqual(plain(ui.config.devices.map((d) => [d.name, d.scene])), [["panel-b", "builtin:clock"], ["panel-a", "funkeykid"]]);
+  assert.deepEqual(plain(ui.config.devices.map((d) => [d.name, d.scene])), [["panel-b", "builtin:clock"], ["panel-a", "panel-demo"]]);
   assert.equal(ui.isDeviceDirty("panel-a"), false); // a runtime update is not a file edit
   server.getRenderLoops = () => [entry("panel-b", null)];
   await ui.fetchStatus();
-  assert.equal(ui.config.devices.find((d) => d.name === "panel-a").scene, "funkeykid");
+  assert.equal(ui.config.devices.find((d) => d.name === "panel-a").scene, "panel-demo");
   assert.equal(ui.config.devices.find((d) => d.name === "panel-b").scene, null);
 });
 
@@ -202,10 +202,10 @@ test("a status response issued before a scene choice cannot revert that choice",
   });
   const polling = ui.fetchStatus();
   while (!release) await new Promise((resolve) => setImmediate(resolve));
-  await ui.changeScene("panel-a", "funkeykid");
+  await ui.changeScene("panel-a", "panel-demo");
   release();
   await polling;
-  assert.equal(ui.config.devices.find((d) => d.name === "panel-a").scene, "funkeykid");
+  assert.equal(ui.config.devices.find((d) => d.name === "panel-a").scene, "panel-demo");
   assert.equal(ui.config.devices.find((d) => d.name === "panel-b").scene, "builtin:clock");
 });
 
@@ -246,9 +246,9 @@ test("clearing a scene also removes its legacy blob scenes array", async (t) => 
 
 test("a delayed self-echo of a blob cannot resurrect another device's later-cleared scene", async (t) => {
   const { overlay, published } = await fixture(t);
-  overlay.clearDeviceScene("panel-a", "funkeykid");
+  overlay.clearDeviceScene("panel-a", "panel-demo");
   const firstBlob = published.find(([topic]) => topic === "overlay/blob")[1];
-  overlay.clearDeviceScene("panel-b", "funkeykid");
+  overlay.clearDeviceScene("panel-b", "panel-demo");
   overlay._handleBlob(firstBlob, { retain: false });
   assert.equal(overlay.getOverlay().blob.devices[0].scene, undefined);
   assert.equal(overlay.getOverlay().blob.devices[1].scene, undefined);
@@ -265,7 +265,7 @@ test("synchronous publish echoes do not recursively resend the clear", async (t)
     onComplete();
     return true;
   };
-  overlay.clearDeviceScene("panel-a", "funkeykid");
+  overlay.clearDeviceScene("panel-a", "panel-demo");
   assert.equal(sends, 2);
   assert.equal(overlay.getOverlay().blob.devices[0].scene, undefined);
   assert.equal(overlay._pendingSceneClears.size, 0);
@@ -283,7 +283,7 @@ test("empty retained clears and unchanged blob echoes cause no overlay reload", 
     onComplete();
     return true;
   };
-  overlay.clearDeviceScene("panel-a", "funkeykid");
+  overlay.clearDeviceScene("panel-a", "panel-demo");
   overlay._handleGranular("base/overlay/device/unknown/scene", "", { retain: true });
   overlay._handleGranular("base/overlay/scene/unknown/path", "", { retain: true });
   await delay(25);
@@ -305,7 +305,7 @@ test("empty retained clears and unchanged blob echoes cause no overlay reload", 
 
 test("the granular clear echo releases its guard while a pending blob clear still blocks stale replay", async (t) => {
   const { overlay, published } = await fixture(t);
-  overlay.clearDeviceScene("panel-a", "funkeykid");
+  overlay.clearDeviceScene("panel-a", "panel-demo");
   overlay._handleGranular("base/overlay/device/panel-a/scene", "builtin:clock", { retain: true });
   assert.equal(overlay.getOverlay().devicePatches.get("panel-a").scene, undefined);
   overlay._handleGranular("base/overlay/device/panel-a/scene", "", { retain: false });
@@ -340,7 +340,7 @@ test("device patches and scene choices preserve the watched inode without stagin
   const before = await stat(configPath);
   for (const [route, body] of [
     ["/api/device/save", { deviceName: "panel-a", patch: { displayName: "My Panel" } }],
-    ["/api/scene", { deviceName: "panel-a", scene: "funkeykid" }],
+    ["/api/scene", { deviceName: "panel-a", scene: "panel-demo" }],
   ]) {
     assert.equal((await request(server, route, body)).status, 200);
     const after = await stat(configPath);
@@ -348,7 +348,7 @@ test("device patches and scene choices preserve the watched inode without stagin
     assert.deepEqual(await readdir(root), ["config.json"]);
   }
   file.devices[0].displayName = "My Panel";
-  file.devices[0].scene = "funkeykid";
+  file.devices[0].scene = "panel-demo";
   assert.deepEqual(JSON.parse(await readFile(configPath, "utf8")), file);
 });
 
@@ -392,7 +392,7 @@ test("a refused config write leaves the file and scene overlay untouched", async
   t.mock.method(fs, "writeFile", async () => { throw Object.assign(new Error("write denied"), { code: "EACCES" }); });
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-  const res = await request(server, "/api/scene", { deviceName: "panel-a", scene: "funkeykid" });
+  const res = await request(server, "/api/scene", { deviceName: "panel-a", scene: "panel-demo" });
   assert.equal(res.status, 500);
   assert.equal(await readFile(configPath, "utf8"), before);
   assert.equal(overlay.getOverlay().devicePatches.get("panel-a").scene, "builtin:clock");
