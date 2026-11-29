@@ -22,6 +22,7 @@
 #
 # Layout in the image (src/scenes/v1-shared.js finds it by itself):
 #   /app/src, /app/web, /app/node_modules     pixdcon 2
+#   /app/tools                                scenario renderer for scene tests (render-scene.js)
 #   /app/lib, /app/scenes, /app/assets        shared with v1, unchanged
 #   /app/version.json, /app/vendor            release coordinate and its presentation bundle
 #   /data                                     mount a DIRECTORY here (config.json is replaced
@@ -48,6 +49,9 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY v2/package.json ./
 COPY v2/src ./src
 COPY v2/web ./web
+# Not part of the controller: renders a mounted scene with scenario files
+# (tools/render-scene.js), for scene tests in other repositories.
+COPY v2/tools ./tools
 
 # Shared with v1 and read-only for v2. lib/version.js is v1's validator of
 # the release coordinate; v2 calls it instead of keeping a copy.

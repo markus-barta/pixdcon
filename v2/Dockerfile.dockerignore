@@ -6,6 +6,7 @@
 !v2/package-lock.json
 !v2/src
 !v2/web
+!v2/tools
 
 !lib/pixoo-image.js
 !lib/pixoo-font.js
