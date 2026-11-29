@@ -2863,7 +2863,7 @@ test("F4: an edit of config.json from outside that changes nothing but a scene i
     effectiveDevice({ name: "ulanzi-t" }),
   ]);
   const after = effectiveConfig([
-    effectiveDevice({ savedScene: "funkeykid" }),
+    effectiveDevice({ savedScene: "panel-demo" }),
     effectiveDevice({ name: "ulanzi-t" }),
   ]);
   const diff = diffEffectiveConfig(before, after);

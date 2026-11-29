@@ -444,7 +444,7 @@ test("v1 GET /api/status: fields the deploy check reads (mqttConnected, version,
         apSsid: null,
       },
     },
-    deviceScenes: { "pixoo-189": "funkeykid" },
+    deviceScenes: { "pixoo-189": "panel-demo" },
   });
 });
 test("v2 writes answer with the applied DeviceView and a higher rev", async (t) => {
@@ -1181,11 +1181,11 @@ async function recordedApi(t, options = {}) {
     type: "pixoo",
     comment: "",
     desired: {
-      scene: { scene: "funkeykid", source: "config" },
+      scene: { scene: "panel-demo", source: "config" },
       mode: { value: "play" },
       brightness: { override: null },
     },
-    effective: { scene: "funkeykid", frameCount: 100, lastBrightness: 25 },
+    effective: { scene: "panel-demo", frameCount: 100, lastBrightness: 25 },
     health: {
       state: "online",
       lastFrameAt: new Date(clock.now() - 250).toISOString(),
@@ -1233,7 +1233,7 @@ async function recordedApi(t, options = {}) {
           name: device.name,
           type: "pixoo",
           ip: "127.0.0.1",
-          scene: "funkeykid",
+          scene: "panel-demo",
         },
       ],
       scenes: {},

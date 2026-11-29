@@ -96,7 +96,7 @@ test("offline UI scene choice survives reconnect, clears retained state and pres
       { name: "panel", type: "pixoo", ip: "file-ip", scene: "home" },
       { name: "other", type: "pixoo", ip: "other-ip", scene: "home" },
     ],
-    scenes: { home: { path: "./home.js" }, funkeykid: { path: "./funkeykid.js" } },
+    scenes: { home: { path: "./home.js" }, "panel-demo": { path: "./panel-demo.js" } },
   };
   await writeFile(configPath, JSON.stringify(config));
   const sceneTopic = "base/overlay/device/panel/scene";
@@ -124,7 +124,7 @@ test("offline UI scene choice survives reconnect, clears retained state and pres
     getEffectiveConfig: () => effective,
     getRenderLoops: () => effective.devices.map((device) => ({ device, loop: { setScene() {} } })),
   });
-  const req = Readable.from([Buffer.from(JSON.stringify({ deviceName: "panel", scene: "funkeykid" }))]);
+  const req = Readable.from([Buffer.from(JSON.stringify({ deviceName: "panel", scene: "panel-demo" }))]);
   req.method = "POST";
   req.url = "/api/scene";
   const res = { writeHead(status) { this.status = status; }, end() {} };
@@ -132,7 +132,7 @@ test("offline UI scene choice survives reconnect, clears retained state and pres
   assert.equal(res.status, 200);
   const saved = JSON.parse(await readFile(configPath, "utf8"));
   effective = overlay.merge(saved);
-  assert.equal(effective.devices[0].scene, "funkeykid");
+  assert.equal(effective.devices[0].scene, "panel-demo");
   assert.equal(overlay.getOverlay().blob.devices[0].scene, undefined);
   assert.equal(state.retained[sceneTopic], "builtin:clock"); // offline: clear is pending
   // Another publisher changes unrelated fields while this daemon is offline.
@@ -147,7 +147,7 @@ test("offline UI scene choice survives reconnect, clears retained state and pres
   delete expectedBlob.devices[0].scene;
   assert.deepEqual(retainedBlob, expectedBlob);
   assert.equal(state.retained[otherTopic], "builtin:clock");
-  assert.equal(overlay.merge(saved).devices[0].scene, "funkeykid");
+  assert.equal(overlay.merge(saved).devices[0].scene, "panel-demo");
   assert.equal(overlay.merge(saved).devices[0].ip, "new-blob-ip");
   assert.ok(state.packets.some((p) => p.cmd === "publish" && p.topic === sceneTopic && p.retain && p.qos === 1 && p.payload.length === 0));
   assert.ok(!state.packets.some((p) => p.cmd === "publish" && p.topic === otherTopic));

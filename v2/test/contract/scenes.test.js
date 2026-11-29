@@ -1530,12 +1530,11 @@ test("resources: home3 reports assetDirs [home3-assets] and stateFields [_boiler
   assert.equal(registry.get("alias")?.pathSource, "overlay");
 });
 
-test("resources: home, funkeykid, health and the Ulanzi scenes report no asset folder and no state field", async () => {
+test("resources: home, health and the Ulanzi scenes report no asset folder and no state field", async () => {
   installSharedResolution();
   const entries = Object.fromEntries(
     [
       "pixoo/home",
-      "pixoo/funkeykid",
       "pixoo/health",
       "ulanzi/clock",
       "ulanzi/clock_with_homestats",

@@ -207,7 +207,7 @@ if (typeof SourceTextModule !== "function") {
     const configPath = path.join(root, "config.json");
     const config = {
       devices: [{ name: "panel", type: "pixoo", ip: "one", scene: "clock" }],
-      scenes: { clock: { path: "./clock.js" }, funkeykid: { path: "./funkeykid.js" } },
+      scenes: { clock: { path: "./clock.js" }, "panel-demo": { path: "./panel-demo.js" } },
     };
     await writeFile(configPath, JSON.stringify(config));
     const state = await harness({ config, overlayScene: "builtin:clock" });
@@ -219,7 +219,7 @@ if (typeof SourceTextModule !== "function") {
     assert.equal(state.web.getRenderLoops()[0].loop.scene, "builtin:clock");
     const originalLoop = state.web.getRenderLoops()[0].loop;
     const server = new WebServer({ ...state.web, configPath });
-    const req = Readable.from([Buffer.from(JSON.stringify({ deviceName: "panel", scene: "funkeykid" }))]);
+    const req = Readable.from([Buffer.from(JSON.stringify({ deviceName: "panel", scene: "panel-demo" }))]);
     req.method = "POST";
     req.url = "/api/scene";
     const res = { writeHead(status) { this.status = status; }, end() {} };
@@ -229,10 +229,10 @@ if (typeof SourceTextModule !== "function") {
     await delay(350);
     assert.equal(state.web.getRenderLoops()[0].loop, originalLoop);
     assert.equal(state.events.filter((e) => e === "loader").length, 1);
-    assert.equal(state.web.getEffectiveConfig().devices[0].scene, "funkeykid");
+    assert.equal(state.web.getEffectiveConfig().devices[0].scene, "panel-demo");
     await state.reload(await readFile(configPath, "utf8"));
-    assert.equal(state.web.getRenderLoops()[0].loop.scene, "funkeykid");
-    await waitFor(() => state.events.includes("render:funkeykid:panel"));
+    assert.equal(state.web.getRenderLoops()[0].loop.scene, "panel-demo");
+    await waitFor(() => state.events.includes("render:panel-demo:panel"));
     await delay(350);
     assert.notEqual(state.web.getRenderLoops()[0].loop, originalLoop);
     assert.equal(state.events.filter((e) => e === "loader").length, 2);
@@ -246,7 +246,7 @@ if (typeof SourceTextModule !== "function") {
     await writeFile(configPath, invalid);
     const config = {
       devices: [{ name: "panel", type: "pixoo", ip: "one", scene: "clock" }],
-      scenes: { clock: { path: "./clock.js" }, funkeykid: { path: "./funkeykid.js" } },
+      scenes: { clock: { path: "./clock.js" }, "panel-demo": { path: "./panel-demo.js" } },
     };
     const state = await harness({ config, overlayScene: "builtin:clock" });
     t.after(async () => {
@@ -255,7 +255,7 @@ if (typeof SourceTextModule !== "function") {
     });
     await waitFor(() => state.ready);
     const server = new WebServer({ ...state.web, configPath });
-    const req = Readable.from([Buffer.from(JSON.stringify({ deviceName: "panel", scene: "funkeykid" }))]);
+    const req = Readable.from([Buffer.from(JSON.stringify({ deviceName: "panel", scene: "panel-demo" }))]);
     req.method = "POST";
     req.url = "/api/scene";
     const res = { writeHead(status) { this.status = status; }, end(body) { this.body = body; } };
@@ -266,8 +266,8 @@ if (typeof SourceTextModule !== "function") {
     // Exercise a genuine later overlay change, even when clear echoes are no-ops.
     state.web.configOverlay._handleGranular("base/overlay/device/panel/ip", "two", { retain: false });
     await waitFor(() => state.web.getEffectiveConfig().devices[0].ip === "two");
-    assert.equal(state.web.getRenderLoops()[0].loop.scene, "funkeykid");
-    assert.equal(state.web.getEffectiveConfig().devices[0].scene, "funkeykid");
+    assert.equal(state.web.getRenderLoops()[0].loop.scene, "panel-demo");
+    assert.equal(state.web.getEffectiveConfig().devices[0].scene, "panel-demo");
   });
 
   test("startup applies retained settings after metadata and shutdown destroys scenes", async () => {

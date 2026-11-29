@@ -216,11 +216,11 @@ test("broker premise: a retained replay carries the retain flag, a live message 
     "stored overlay: replayed with the retain flag",
   );
 
-  await publisher.publishAsync(topic, "funkeykid", { retain: true, qos: 1 });
+  await publisher.publishAsync(topic, "panel-demo", { retain: true, qos: 1 });
   await received(2);
   assert.deepEqual(
     seen[1],
-    { payload: "funkeykid", retain: false },
+    { payload: "panel-demo", retain: false },
     "new command: delivered live, flag clear",
   );
 

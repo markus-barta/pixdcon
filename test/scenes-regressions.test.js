@@ -7,13 +7,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
 import home from "../scenes/pixoo/home.js";
 import health from "../scenes/pixoo/health.js";
-import kid from "../scenes/pixoo/funkeykid.js";
 import clock from "../scenes/ulanzi/clock_with_homestats.js";
 import { PixooDriver } from "../lib/pixoo-driver.js";
 import { SceneLoader } from "../lib/scene-loader.js";
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
-const kidTopic = "home/hsb1/funkeykid/display";
 
 function context(values = {}) {
   const handlers = new Map();
@@ -386,57 +384,6 @@ test("clock debug brightness remains in native 0..255 units", async (t) => {
     drawCustom: async () => {},
   });
   assert.equal(brightness, 200);
-});
-
-test("funkeykid rejects odd payloads, falls back to 10 bars, and preserves the last keypress", async (t) => {
-  const scene = Object.create(kid);
-  const ctx = context();
-  await scene.init(ctx);
-  const handle = ctx.handlers.get(kidTopic);
-  await handle('{"letter":"A","word":"Affe","color":"#FFCC00"}');
-  for (const payload of [
-    '{"letter":"B","word":123}', "null", "[]",
-    '{"bar":true,"bars_filled":"2"}',
-  ]) await handle(payload);
-  assert.equal(scene._currentLetter, "A");
-  assert.equal(scene._currentWord, "Affe");
-  assert.equal(scene._volumeBar, null);
-  assert.equal(await scene.render(driver(t)), 200);
-  // PIXD-49: an invalid bars_total falls back to 10 instead of dropping the update.
-  for (const total of ["1e999", "-1", "1.5", "0", "65"]) {
-    await handle(`{"bar":true,"bars_total":${total},"bars_filled":3}`);
-    assert.equal(scene._volumeBar.bars_total, 10);
-    assert.equal(scene._volumeBar.bars_filled, 3);
-    assert.equal(scene._currentLetter, "A");
-  }
-  await handle('{"bar":true,"bars_total":1,"bars_filled":1,"percent":100}');
-  const device = driver(t);
-  assert.equal(await scene.render(device), 60);
-  assert.ok(device.buf.some((value) => value > 0));
-  const at = (x, y) => Array.from(device.buf.slice((y * 64 + x) * 3, (y * 64 + x) * 3 + 3));
-  assert.deepEqual(at(27, 10), [40, 220, 40]);
-  await scene.destroy(ctx);
-});
-
-test("funkeykid image loads cannot overwrite newer messages or resurrect a destroyed scene", async () => {
-  const scene = Object.create(kid);
-  const other = Object.create(kid);
-  const ctx = context();
-  const otherCtx = context();
-  await scene.init(ctx);
-  await other.init(otherCtx);
-  assert.notEqual(scene._bgImages, other._bgImages);
-  const handle = ctx.handlers.get(kidTopic);
-  const slow = handle('{"letter":"A","word":"Affe","image":"missing-race-test.png"}');
-  await handle('{"letter":"B","word":"Biene","color":"#FFCC00"}');
-  await slow;
-  assert.equal(scene._currentLetter, "B");
-  const pending = handle('{"letter":"C","word":"Clown","image":"missing-destroy-test.png"}');
-  await scene.destroy(ctx);
-  await pending;
-  assert.equal(scene._currentLetter, null);
-  assert.equal(scene._lastKeypressAt, 0);
-  await other.destroy(otherCtx);
 });
 
 test("late Nuki results from a replaced poll cannot overwrite the new result", async (t) => {
