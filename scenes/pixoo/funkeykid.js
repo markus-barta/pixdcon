@@ -57,7 +57,7 @@ const BG_IMAGES = {
   Y: "y_yak.png", Z: "z_ziege.png",
 };
 
-// Large 8×10 pixel font for single uppercase letters (A-Z)
+// Large 8×10 pixel font for single letters (A-Z, Ä Ö Ü ß)
 // Each letter is a 8-wide, 10-tall bitmap (row-major, 1=pixel on)
 const BIG_FONT = {
   A: [
@@ -372,6 +372,56 @@ const BIG_FONT = {
     1,1,0,0,0,0,0,0,
     1,1,1,1,1,1,1,1,
   ],
+  // German letter keys (PIXD-126; funkeykid sends "Ä", "Ö", "Ü" and "ß" as letters
+  // of their own): the dots on rows 0–1, the A/O/U shape on rows 3–9.
+  'Ä': [
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,0,0,0,0,0,0,0,
+    0,0,1,1,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    1,1,0,0,0,0,1,1,
+    1,1,1,1,1,1,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+  ],
+  'Ö': [
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,0,0,0,0,0,0,0,
+    0,0,1,1,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    0,1,1,0,0,1,1,0,
+    0,0,1,1,1,1,0,0,
+  ],
+  'Ü': [
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,0,0,0,0,0,0,0,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    1,1,0,0,0,0,1,1,
+    0,1,1,0,0,1,1,0,
+    0,0,1,1,1,1,0,0,
+  ],
+  'ß': [
+    0,0,1,1,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,1,1,0,0,
+    0,1,1,0,0,1,1,0,
+    0,1,1,0,0,0,1,1,
+    0,1,1,0,0,0,1,1,
+    0,1,1,0,0,0,1,1,
+    0,1,1,0,1,1,1,0,
+    0,1,1,0,0,0,0,0,
+  ],
 };
 
 // Child-friendly bright colors
@@ -387,6 +437,14 @@ const COLORS = [
   [100, 50, 255],  // Violet
   [50, 200, 50],   // Lime
 ];
+
+// Text as the fonts can draw it. NFC first: "a" + combining dots (U+0308) is
+// one letter, "ä". A letter that still has no glyph keeps its base letter
+// ("é" → "e") rather than leaving a gap; a mark left on its own is dropped.
+function drawable(text) {
+  return Array.from(text.normalize("NFC"), (ch) =>
+    BITMAP_FONT[ch] ? ch : ch.normalize("NFD").replace(/\p{M}+/gu, "")).join("");
+}
 
 function parseHexColor(hex) {
   if (typeof hex !== "string" || !/^#[0-9a-f]{6}$/i.test(hex)) return null;
@@ -787,8 +845,8 @@ export default {
           context.logger.info(`[funkeykid] volume bar: ${this._volumeBar.percent}% (${this._volumeBar.bars_filled}/${this._volumeBar.bars_total})`);
         } else {
           // Real letter/image update — snapshot full state, drop any overlay.
-          this._currentLetter = data.letter || null;
-          this._currentWord = data.word || null;
+          this._currentLetter = data.letter ? drawable(data.letter) : null;
+          this._currentWord = data.word ? drawable(data.word) : null;
           this._currentColor = parseHexColor(data.color) || randomColor();
           this._currentImage = newImage;
           this._lastKeypressAt = Date.now();

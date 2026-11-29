@@ -379,6 +379,76 @@ test("v1 funkeykid: no retained status starts offline; display still works befor
   assert.deepEqual(pixel((await f.render()).frame, 8, 2), [255, 204, 0]);
 });
 
+test("v1 funkeykid: German letter keys draw a big letter and a caption without gaps, also from decomposed text", async (t) => {
+  const f = await v1(t, null);
+  const { libDir } = sharedPaths();
+  const { BITMAP_FONT } = await import(
+    pathToFileURL(join(libDir, "pixoo-font.js")).href
+  );
+  /** Pixels of the key colour in a box.
+   * @param {Uint8Array} frame @param {number} x0 @param {number} y0 @param {number} w @param {number} h
+   */
+  const lit = (frame, x0, y0, w, h) => {
+    let count = 0;
+    for (let y = y0; y < y0 + h; y++)
+      for (let x = x0; x < x0 + w; x++)
+        if (pixel(frame, x, y).join() === "255,204,0") count++;
+    return count;
+  };
+  for (const [letter, word] of [
+    ["Ä", "Bär"],
+    ["Ö", "Öl"],
+    ["Ü", "Übung"],
+    ["ß", "Fuß"],
+  ]) {
+    await f.publish(DISPLAY, { letter, word, color: "#FFCC00" });
+    await until(() => f.scene._currentWord === word, `${word} delivered`);
+    const { frame } = await f.render();
+    // Big letter: 8×10 cells at scale 3 from (2,2). Its top-left cell is empty
+    // in all four glyphs, so a lit box proves the glyph, not a fallback caption.
+    assert.ok(lit(frame, 2, 2, 24, 30) > 100, `${letter}: big letter drawn`);
+    // Caption: every character of the lower-case word has a cell with lit pixels.
+    const caption = [...word.toLowerCase()];
+    const left = 32 - Math.floor((caption.length * 4 - 1) / 2);
+    caption.forEach((ch, i) => {
+      assert.ok(BITMAP_FONT[ch], `${ch}: glyph in the 3×5 font`);
+      assert.ok(
+        lit(frame, left + i * 4, 57, 3, 5) > 0,
+        `${word}: "${ch}" is not a gap`,
+      );
+    });
+
+    // The same key and word as "a" + U+0308 (decomposed) draw the same picture.
+    await f.publish(DISPLAY, { letter: "X", word: "x", color: "#FFCC00" });
+    await until(() => f.scene._currentWord === "x");
+    await f.publish(DISPLAY, {
+      letter: letter.normalize("NFD"),
+      word: word.normalize("NFD"),
+      color: "#FFCC00",
+    });
+    await until(() => f.scene._currentWord === word, `${word} recomposed`);
+    assert.deepEqual((await f.render()).frame, frame, `${word}: NFD = NFC`);
+  }
+
+  // A letter without a glyph keeps its base letter, composed or decomposed:
+  // "É"/"Café" draw exactly as "E"/"Cafe" (no blank cell, big letter intact).
+  await f.publish(DISPLAY, { letter: "E", word: "Cafe", color: "#FFCC00" });
+  await until(() => f.scene._currentWord === "Cafe");
+  const plain = (await f.render()).frame;
+  for (const form of ["NFC", "NFD"]) {
+    await f.publish(DISPLAY, { letter: "X", word: "x", color: "#FFCC00" });
+    await until(() => f.scene._currentWord === "x");
+    await f.publish(DISPLAY, {
+      letter: "É".normalize(form),
+      word: "Café".normalize(form),
+      color: "#FFCC00",
+    });
+    await until(() => f.scene._currentWord === "Cafe", `Café ${form}`);
+    assert.equal(f.scene._currentLetter, "E");
+    assert.deepEqual((await f.render()).frame, plain, `Café ${form} = Cafe`);
+  }
+});
+
 test("v1 funkeykid: device instances own their status, cleanup fences late callbacks, config reload replays retained status", async (t) => {
   const f = await v1(t);
   const other = await f.loader.load("funkeykid", "second-panel");
