@@ -78,17 +78,25 @@ async function copyScenarios(dir, keep) {
   return names.sort().map((name) => name.slice(0, -".json".length));
 }
 
-test("render-scene: a Pixoo scene outside the repository tree renders every scenario of a directory to the stored golden frames", async (t) => {
+test("render-scene: a Pixoo scene outside the repository tree renders the scenarios of a directory to the stored golden frames", async (t) => {
   requireNetGuard();
   const { dataDir, target } = await foreignScene(
     t,
     "pixoo/funkeykid.js",
     "funkeykid",
   );
+  // A picture, a start screen, the volume bar and a German letter. Every
+  // scenario is a process of its own, so the test keeps to a handful.
+  const chosen = [
+    "funkeykid--letter-a-with-picture.json",
+    "funkeykid--letter-ae-with-word.json",
+    "funkeykid--status-low-battery-blink.json",
+    "funkeykid--volume-bar-70-percent.json",
+  ];
   const names = await copyScenarios(join(dataDir, "scenarios"), (name) =>
-    name.startsWith("funkeykid--"),
+    chosen.includes(name),
   );
-  assert.ok(names.length >= 19, "all funkeykid scenarios");
+  assert.equal(names.length, chosen.length);
   const out = join(dataDir, "frames");
   const result = await run([
     "--scene",
@@ -247,7 +255,7 @@ async function ownScenes(t, files) {
   return { dataDir, sceneDir, scenario };
 }
 
-test("render-scene: a scene that waits on the frozen clock is a failure with its reason, never exit 0 without a frame", async (t) => {
+test("render-scene: a scene that waits on the frozen clock, or never gives control back, is a failure with its reason, never exit 0 without a frame", async (t) => {
   const { dataDir, sceneDir, scenario } = await ownScenes(t, {
     "waits.js": `export default {
   name: "mine",
@@ -262,17 +270,12 @@ test("render-scene: a scene that waits on the frozen clock is a failure with its
   },
 };
 `,
-    "hangs.js": `import { createServer } from "node:net";
-export default {
+    // Never gives control back: only a deadline held from outside ends it.
+    "hangs.js": `export default {
   name: "mine",
   deviceType: "pixoo",
-  async init() {
-    // Something real keeps the process alive, so only the deadline ends it.
-    createServer().listen(0, "127.0.0.1");
-    await new Promise(() => {});
-  },
   async render() {
-    return 1000;
+    for (;;) {}
   },
 };
 `,
@@ -305,7 +308,7 @@ export default {
     "400",
   ]);
   assert.equal(hangs.code, 1, hangs.stderr);
-  assert.match(hangs.stderr, /not finished after 400 ms/);
+  assert.match(hangs.stderr, /not finished after 400 ms; ended/);
   assert.deepEqual(await readdir(out), [], "no frame file");
 
   const badTimeout = await run([
@@ -358,7 +361,7 @@ export default {
     out,
   ]);
   assert.equal(result.code, 1, "a failed scenario fails the run");
-  assert.match(result.stderr, /1 scenario\(s\) failed/);
+  assert.match(result.stderr, /1 of 3 scenario\(s\) failed/);
   assert.deepEqual(
     result.stdout
       .trim()

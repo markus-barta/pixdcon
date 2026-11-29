@@ -24,7 +24,9 @@
  *               of pixdcon's own test/golden/fixtures).
  *   --out       directory for the results; created when missing.
  *
- *   --timeout-ms  real time one scenario may take, default 20000.
+ *   --timeout-ms  real time one scenario may take, default 20000. The
+ *               scenario's process is killed when it is over, also when the
+ *               scene never gives control back (an endless loop).
  *
  * Per scenario <name> it writes <name>.png (the last frame, lossless) and
  * <name>.rgb (its raw RGB bytes, row by row); for an Ulanzi scene also
@@ -52,7 +54,7 @@
 
 // First: from here on only loopback is reachable, also for child processes.
 import "../dev/net-guard.js";
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { writeSync } from "node:fs";
 import { readFile, readdir, mkdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -64,8 +66,6 @@ import { ensureDataLinks } from "../src/scenes/v1-shared.js";
 import { encodePng, renderScenario } from "./scenario/render.js";
 import { silentLogger } from "./scenario/scene-context.js";
 
-// The scenario freezes setTimeout; the deadline needs the real one.
-const realSetTimeout = globalThis.setTimeout;
 const SELF = fileURLToPath(import.meta.url);
 
 /** @param {string} message @returns {never} */
@@ -77,14 +77,14 @@ function usage(message) {
 }
 
 /**
- * One scenario in this process. Ends the process itself: a scenario owns the
- * process's clock, time zone and module cache.
- * @param {string} sceneFile @param {string} file @param {string} outDir @param {number} timeoutMs
+ * The worker: one scenario in this process, which it then ends. A scenario
+ * owns its process's clock, time zone and module cache.
+ * @param {string} sceneFile @param {string} file @param {string} outDir
  */
-async function renderOne(sceneFile, file, outDir, timeoutMs) {
+async function renderOne(sceneFile, file, outDir) {
   let finished = false;
-  // A scene that waits on the frozen clock leaves nothing to do: Node would
-  // end with code 0 and no frame. Both ways out are failures.
+  // A scene that waits on the frozen clock leaves Node nothing to do: it
+  // would end with code 0 and no frame.
   process.on("exit", (code) => {
     if (finished || code !== 0) return;
     process.exitCode = 1;
@@ -93,10 +93,6 @@ async function renderOne(sceneFile, file, outDir, timeoutMs) {
       `render-scene: ${file}: ended before a frame was written. The scene waits for a timer or an answer that never comes: the clock is frozen at the scenario's "now" and moves only by "elapsedMs".\n`,
     );
   });
-  realSetTimeout(() => {
-    writeSync(2, `render-scene: ${file}: not finished after ${timeoutMs} ms\n`);
-    process.exit(1);
-  }, timeoutMs).unref();
 
   /** @type {import("./scenario/render.js").Scenario} */
   const scenario = JSON.parse(await readFile(file, "utf8"));
@@ -125,52 +121,63 @@ async function renderOne(sceneFile, file, outDir, timeoutMs) {
       `${JSON.stringify(payload, null, 2)}\n`,
     );
   }
-  process.stdout.write(
+  // Synchronous: the line is out before this process ends, whatever reads it.
+  writeSync(
+    1,
     `${JSON.stringify({ name: scenario.name, width: frame.width, height: frame.height, brightness, files: written })}\n`,
   );
   finished = true;
 }
 
 /**
- * Every scenario of a directory, each in a process of its own.
- * @param {string} sceneFile @param {string} dir @param {string} outDir @param {number} timeoutMs
- * @returns {Promise<number>} how many failed
+ * The supervisor's part: run one scenario in a worker process and hold it to
+ * the deadline from outside, so a scene that never gives control back (an
+ * endless loop) is ended too. The worker writes to this process's stdout and
+ * stderr directly; nothing is buffered here.
+ * @param {string} sceneFile @param {string} file @param {string} outDir @param {number} timeoutMs
+ * @returns {Promise<boolean>} rendered
  */
-async function renderEach(sceneFile, dir, outDir, timeoutMs) {
-  const files = (await readdir(dir))
-    .filter((name) => name.endsWith(".json"))
-    .sort()
-    .map((name) => join(dir, name));
-  if (files.length === 0) throw new Error(`${dir}: no *.json scenario`);
-  let failed = 0;
-  for (const file of files) {
-    const code = await new Promise((done) => {
-      const child = execFile(
-        process.execPath,
-        [
-          SELF,
-          "--scene",
-          sceneFile,
-          "--scenario",
-          file,
-          "--out",
-          outDir,
-          "--timeout-ms",
-          String(timeoutMs),
-        ],
-        (error) =>
-          done(error ? (typeof error.code === "number" ? error.code : 1) : 0),
-      );
-      child.stdout?.pipe(process.stdout, { end: false });
-      child.stderr?.pipe(process.stderr, { end: false });
+function supervise(sceneFile, file, outDir, timeoutMs) {
+  return new Promise((done) => {
+    const child = spawn(
+      process.execPath,
+      [
+        SELF,
+        "--worker",
+        "--scene",
+        sceneFile,
+        "--scenario",
+        file,
+        "--out",
+        outDir,
+      ],
+      { stdio: ["ignore", "inherit", "inherit"] },
+    );
+    let late = false;
+    const deadline = setTimeout(() => {
+      late = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(deadline);
+      process.stderr.write(`render-scene: ${file}: ${error.message}\n`);
+      done(false);
     });
-    if (code !== 0) failed++;
-  }
-  return failed;
+    child.on("exit", (code, signal) => {
+      clearTimeout(deadline);
+      if (late)
+        process.stderr.write(
+          `render-scene: ${file}: not finished after ${timeoutMs} ms; ended\n`,
+        );
+      else if (signal)
+        process.stderr.write(`render-scene: ${file}: ended by ${signal}\n`);
+      done(!late && code === 0);
+    });
+  });
 }
 
 async function main() {
-  /** @type {{scene?: string, scenario?: string, out?: string, "timeout-ms"?: string}} */
+  /** @type {{scene?: string, scenario?: string, out?: string, "timeout-ms"?: string, worker?: boolean}} */
   let values;
   try {
     ({ values } = parseArgs({
@@ -179,6 +186,8 @@ async function main() {
         scenario: { type: "string" },
         out: { type: "string" },
         "timeout-ms": { type: "string" },
+        // Internal: this process is the worker for one scenario file.
+        worker: { type: "boolean" },
       },
     }));
   } catch (error) {
@@ -186,6 +195,19 @@ async function main() {
   }
   if (!values.scene || !values.scenario || !values.out)
     usage("--scene, --scenario and --out are required");
+  if (values.worker) {
+    // Explicit ends: nothing a scene left behind may keep the worker alive.
+    try {
+      await renderOne(values.scene, values.scenario, values.out);
+    } catch (error) {
+      writeSync(
+        2,
+        `render-scene: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exit(1);
+    }
+    process.exit(0);
+  }
   const timeoutMs = Number(values["timeout-ms"] ?? 20000);
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1)
     usage("--timeout-ms must be a whole number of milliseconds");
@@ -207,20 +229,31 @@ async function main() {
   const outDir = resolve(values.out);
   await mkdir(outDir, { recursive: true });
   const scenario = resolve(values.scenario);
-  if ((await stat(scenario)).isDirectory()) {
-    const failed = await renderEach(sceneFile, scenario, outDir, timeoutMs);
-    if (failed) throw new Error(`${failed} scenario(s) failed`);
-  } else {
-    await renderOne(sceneFile, scenario, outDir, timeoutMs);
+  const isDir = (await stat(scenario)).isDirectory();
+  const files = isDir
+    ? (await readdir(scenario))
+        .filter((name) => name.endsWith(".json"))
+        .sort()
+        .map((name) => join(scenario, name))
+    : [scenario];
+  if (files.length === 0) throw new Error(`${scenario}: no *.json scenario`);
+  let failed = 0;
+  for (const file of files)
+    if (!(await supervise(sceneFile, file, outDir, timeoutMs))) failed++;
+  if (failed) {
+    process.exitCode = 1;
+    if (isDir)
+      process.stderr.write(
+        `render-scene: ${failed} of ${files.length} scenario(s) failed\n`,
+      );
   }
 }
 
-main().then(
-  () => process.exit(0),
-  (error) => {
-    process.stderr.write(
-      `render-scene: ${error instanceof Error ? error.message : String(error)}\n`,
-    );
-    process.exit(1);
-  },
-);
+// The supervisor ends by itself when its output is written. Its workers
+// write to stdout and stderr directly.
+main().catch((error) => {
+  process.exitCode = 1;
+  process.stderr.write(
+    `render-scene: ${error instanceof Error ? error.message : String(error)}\n`,
+  );
+});
