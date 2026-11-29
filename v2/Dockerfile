@@ -50,8 +50,10 @@ COPY v2/package.json ./
 COPY v2/src ./src
 COPY v2/web ./web
 # Not part of the controller: renders a mounted scene with scenario files
-# (tools/render-scene.js), for scene tests in other repositories.
+# (tools/render-scene.js), for scene tests in other repositories. It loads the
+# network guard first; the controller never does.
 COPY v2/tools ./tools
+COPY v2/dev/net-guard.js ./dev/net-guard.js
 
 # Shared with v1 and read-only for v2. lib/version.js is v1's validator of
 # the release coordinate; v2 calls it instead of keeping a copy.

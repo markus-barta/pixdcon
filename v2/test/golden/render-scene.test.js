@@ -214,3 +214,160 @@ test("render-scene: wrong arguments exit 2; a bad scene place, a broken scene an
   assert.equal(invalid.code, 1);
   assert.match(invalid.stderr, /"deviceType" is required/);
 });
+
+/** A data directory with small scenes written for one test.
+ * @param {import("node:test").TestContext} t @param {Record<string, string>} files name → source, below scenes/mine/
+ */
+async function ownScenes(t, files) {
+  const { mkdir: makeDir, writeFile } = await import("node:fs/promises");
+  await makeDir(OUT_DIR, { recursive: true });
+  const dataDir = await mkdtemp(join(OUT_DIR, "render-scene-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const sceneDir = join(dataDir, "scenes", "mine");
+  await makeDir(sceneDir, { recursive: true });
+  for (const [name, source] of Object.entries(files))
+    await writeFile(join(sceneDir, name), source);
+  /** @param {string} name @param {Record<string, unknown>} [extra] */
+  const scenario = async (name, extra = {}) => {
+    const dir = join(dataDir, "scenarios");
+    await makeDir(dir, { recursive: true });
+    await writeFile(
+      join(dir, `${name}.json`),
+      JSON.stringify({
+        name,
+        scene: "mine",
+        deviceType: "pixoo",
+        now: "2026-11-29T12:00:00+01:00",
+        timeZone: "Europe/Vienna",
+        ...extra,
+      }),
+    );
+    return join(dir, `${name}.json`);
+  };
+  return { dataDir, sceneDir, scenario };
+}
+
+test("render-scene: a scene that waits on the frozen clock is a failure with its reason, never exit 0 without a frame", async (t) => {
+  const { dataDir, sceneDir, scenario } = await ownScenes(t, {
+    "waits.js": `export default {
+  name: "mine",
+  deviceType: "pixoo",
+  async init() {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  },
+  async render(device) {
+    await device.clear();
+    await device.push();
+    return 1000;
+  },
+};
+`,
+    "hangs.js": `import { createServer } from "node:net";
+export default {
+  name: "mine",
+  deviceType: "pixoo",
+  async init() {
+    // Something real keeps the process alive, so only the deadline ends it.
+    createServer().listen(0, "127.0.0.1");
+    await new Promise(() => {});
+  },
+  async render() {
+    return 1000;
+  },
+};
+`,
+  });
+  const out = join(dataDir, "frames");
+  const file = await scenario("stalled");
+
+  const waits = await run([
+    "--scene",
+    join(sceneDir, "waits.js"),
+    "--scenario",
+    file,
+    "--out",
+    out,
+  ]);
+  assert.equal(waits.code, 1, waits.stderr);
+  assert.match(waits.stderr, /ended before a frame was written/);
+  assert.match(waits.stderr, /clock is frozen/);
+  assert.equal(waits.stdout, "");
+  assert.deepEqual(await readdir(out), [], "no frame file");
+
+  const hangs = await run([
+    "--scene",
+    join(sceneDir, "hangs.js"),
+    "--scenario",
+    file,
+    "--out",
+    out,
+    "--timeout-ms",
+    "400",
+  ]);
+  assert.equal(hangs.code, 1, hangs.stderr);
+  assert.match(hangs.stderr, /not finished after 400 ms/);
+  assert.deepEqual(await readdir(out), [], "no frame file");
+
+  const badTimeout = await run([
+    "--scene",
+    join(sceneDir, "waits.js"),
+    "--scenario",
+    file,
+    "--out",
+    out,
+    "--timeout-ms",
+    "soon",
+  ]);
+  assert.equal(badTimeout.code, 2);
+});
+
+test("render-scene: scenarios of a directory do not share module state; one failing scenario fails the run and the others are still rendered", async (t) => {
+  const { dataDir, sceneDir, scenario } = await ownScenes(t, {
+    "counter.js": `let count = 0;
+export const next = () => ++count;
+`,
+    // The helper is imported once per process, whatever the scene's own cache key is.
+    "counts.js": `import { next } from "./counter.js";
+export default {
+  name: "mine",
+  deviceType: "pixoo",
+  settingsSchema: { fail: { type: "boolean", default: false } },
+  init(context) {
+    this.fail = context.settings.get("fail");
+  },
+  async render(device) {
+    if (this.fail) throw new Error("this scenario fails on purpose");
+    await device.clear();
+    device._setPixel(next(), 0, 255, 255, 255);
+    await device.push();
+    return 1000;
+  },
+};
+`,
+  });
+  const out = join(dataDir, "frames");
+  await scenario("a-first");
+  await scenario("b-broken", { settings: { fail: true } });
+  await scenario("c-third");
+  const result = await run([
+    "--scene",
+    join(sceneDir, "counts.js"),
+    "--scenario",
+    join(dataDir, "scenarios"),
+    "--out",
+    out,
+  ]);
+  assert.equal(result.code, 1, "a failed scenario fails the run");
+  assert.match(result.stderr, /1 scenario\(s\) failed/);
+  assert.deepEqual(
+    result.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line).name),
+    ["a-first", "c-third"],
+  );
+  const first = await readFile(join(out, "a-first.rgb"));
+  const third = await readFile(join(out, "c-third.rgb"));
+  assert.deepEqual(third, first, "same inputs, same frame, wherever it runs");
+  assert.equal(first[3], 255, "the helper counted from 1 in its own process");
+});

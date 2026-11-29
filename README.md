@@ -162,7 +162,7 @@ export default {
 
   async render(device) {
     await device.drawCustom({ text: "Hi", color: "#00FF00" });
-    return 1000; // ms until next render, or null to end scene
+    return 1000; // ms until the next frame; anything else: the device's frame floor
   },
 
   async destroy(context) {
@@ -190,7 +190,7 @@ What such a scene may rely on (the scene API):
 | Pixoo `device`          | `buf` (64×64×3 RGB), `_setPixel(x, y, r, g, b)`, `clear()`, `push()`, `setBrightness(1–100)`, `drawTextRgbaAligned(text, [x, y], rgba, align)`, `drawPixelRgba`, `drawLineRgba`, `drawRectangleRgba` |
 | Ulanzi `device`         | `drawCustom(app)`, `setBrightness(0–255)`, `clear()`, `push(frame)`                                                                                                                      |
 | `context`               | `mqtt.subscribe(topic, cb)`, `mqtt.subscribeWildcard(pattern, cb)`, `mqtt.unsubscribeAll()`, `logger`, `settings`, `deviceName`, `sceneName`                                             |
-| `render()`              | returns the milliseconds until the next frame, or `null` to end the scene                                                                                                                |
+| `render()`              | returns the milliseconds until the next frame (a number above 0). Anything else, `null` included, is "no wish": the next frame comes after the device's `minFrameMs`. A scene does not end itself |
 
 The version of this contract is the pixdcon2 image digest a consumer pins.
 Removing or renaming anything in the table, or changing a signature or the frame
@@ -201,7 +201,10 @@ pinned digest show that when the pin is raised.
 
 **Testing against the pinned image.** The image ships a renderer that loads a
 mounted scene through the real scene runtime with fixed inputs and writes the
-frame. Nothing is contacted: MQTT, HTTP and ping are answered from the scenario.
+frame. MQTT messages come from the scenario, and `fetch()` and `https.request()`
+are answered from its `http` list. Any other network use is refused by the
+network guard the renderer loads (only loopback is reachable, no program but
+Node can be started); run the container with `--network none` as well.
 
 ```bash
 docker run --rm --network none \
@@ -220,8 +223,12 @@ number of `frames` to render; `name` becomes the file name. The full format is t
 `v2/test/golden/fixtures/` are examples. Per scenario the renderer writes
 `<name>.png`, `<name>.rgb` (raw RGB, row by row) and, for Ulanzi, `<name>.json`
 (the AWTRIX payload), and prints one line of JSON. Exit code 0 means every
-scenario rendered, 1 a scene or scenario failed, 2 wrong arguments. Comparing the
-frames with reference pictures is the consumer's job.
+scenario rendered, 1 a scene or scenario failed, 2 wrong arguments. Every scenario
+runs in a process of its own, so a directory gives the same frames as single runs.
+The clock is frozen at `now` and moves only by `elapsedMs`: a scene that waits for
+a timer in `init()` or `render()` never continues, and the renderer reports that
+as a failure. `--timeout-ms` (default 20000) bounds the real time of one scenario.
+Comparing the frames with reference pictures is the consumer's job.
 
 ---
 
