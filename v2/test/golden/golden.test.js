@@ -82,6 +82,7 @@ test("harness: every shared v1 scene loads in v2's process", async (t) => {
   const files = [
     "ulanzi/clock.js",
     "ulanzi/clock_with_homestats.js",
+    "ulanzi/clock_with_homestats2.js",
     "ulanzi/test-pattern.js",
     "pixoo/home.js",
     "pixoo/home2.js",
@@ -170,6 +171,16 @@ test("clock_with_homestats--night-door-open-lock-unknown", async (t) => {
 test("clock_with_homestats--debug-battery-override", async (t) => {
   await goldenCase(t, "clock_with_homestats--debug-battery-override");
 });
+// PIXD-132: the Badezimmer version; the two day frames are Markus's mock-ups
+for (const state of [
+  "day-closed-boiler-idle-battery-charging",
+  "day-open-boiler-heating-battery-discharging",
+  "night-colon-dim-boiler-unknown-battery-standby",
+]) {
+  test(`clock_with_homestats2--${state}`, async (t) => {
+    await goldenCase(t, `clock_with_homestats2--${state}`);
+  });
+}
 // Pixoo64 (64×64 picture)
 test("funkeykid--title-before-first-key", async (t) => {
   await goldenCase(t, "funkeykid--title-before-first-key");
