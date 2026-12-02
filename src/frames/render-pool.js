@@ -62,7 +62,10 @@ export class RenderPool {
     });
     worker.on("error", (error) => {
       this.deps.logger.error(`[Frames] render worker failed: ${error.message}`);
-      if (this.worker === worker) this.worker = null;
+      // A worker that was already replaced (timeout) has no jobs any more;
+      // its late error must not fail the jobs of its successor.
+      if (this.worker !== worker) return;
+      this.worker = null;
       this.#failAll(`render worker failed: ${error.message}`);
     });
     worker.on("exit", (code) => {

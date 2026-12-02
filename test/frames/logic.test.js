@@ -183,3 +183,78 @@ test("settings: a value changed by the frame's new choices raises settings_rev a
   frames.clients.report("ipad-wz", { changed: { interval: 20 }, base_rev: rev });
   assert.equal(frames.clients.get("ipad-wz").settings.interval, 10);
 });
+
+test("buildPlaylist: a retried sync from the same photo gives the same list, also at the end of a random round", () => {
+  const all = photos(["a", "b", "c", "d", "e"]);
+  /** @type {import("../../src/frames/playlist.js").PlaylistState} */
+  let state = { seed: "r1", order: "random", rounds: [], handed: [], at: null };
+  let last = null;
+  for (let sync = 0; sync < 7; sync++) {
+    const first = buildPlaylist({ photos: all, order: "random", state, lastShown: last, count: 3 });
+    const retried = buildPlaylist({ photos: all, order: "random", state: first.state, lastShown: last, count: 3 });
+    assert.deepEqual(retried.items.map((i) => i.guid), first.items.map((i) => i.guid), `sync ${sync}`);
+    state = retried.state;
+    last = retried.items.at(-1)?.guid ?? null;
+  }
+});
+
+test("buildPlaylist: switching from date to random starts a shuffled round at once", () => {
+  const all = photos(["a", "b", "c", "d", "e", "f", "g", "h"]);
+  const dated = buildPlaylist({ photos: all, order: "date", state: { seed: "q", rounds: [], handed: [] }, lastShown: null, count: 2 });
+  assert.deepEqual(dated.items.map((i) => i.guid), ["a", "b"]);
+  const shuffled = buildPlaylist({ photos: all, order: "random", state: dated.state, lastShown: "b", count: 6 });
+  assert.notDeepEqual(shuffled.items.map((i) => i.guid), ["c", "d", "e", "f", "g", "h"], "not the rest of the date round");
+  assert.equal(shuffled.state.order, "random");
+});
+
+test("faces: a busy or failing render pool is retried; only the third failure renders without faces for good", async (t) => {
+  let calls = 0;
+  /** @type {Array<"fail"|"box">} */
+  const script = ["fail", "box"];
+  const { frames } = await service(t, {
+    focus: async () => {
+      calls++;
+      if (script.shift() === "fail") throw new Error("render pool busy");
+      return { box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, faces: 1 };
+    },
+  });
+  const { images } = /** @type {any} */ (frames.sync("inkplate6", new URLSearchParams()));
+  frames.warmQueue.clear();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const id = images.at(-1).id;
+  calls = 0;
+  script.splice(0, script.length, "fail", "box");
+  await assert.rejects(frames.image("inkplate6", `${id}.png`), /busy/);
+  const png = JSON.parse((await frames.image("inkplate6", `${id}.png`)).toString());
+  assert.deepEqual(png.focus, { x: 0.1, y: 0.1, w: 0.2, h: 0.2 });
+  assert.equal(calls, 2);
+});
+
+test("settings: a setting the frame no longer offers is removed through the revisions", async (t) => {
+  const { frames } = await service(t);
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}y`, { type: "ipad", code: "777777" });
+  frames.clients.acceptPairing("ipad-wz", "777777");
+  frames.clients.report("ipad-wz", { capabilities: { settings: { interval: [10, 20], brightness: { from: 0, to: 1 } } } });
+  const rev = frames.clients.get("ipad-wz").rev;
+  const client = frames.clients.report("ipad-wz", { capabilities: { settings: { interval: [10, 20] } } });
+  assert.equal("brightness" in client.settings, false);
+  assert.equal(client.rev, rev + 1);
+  assert.equal(client.keyRev.brightness, rev + 1);
+});
+
+test("buildPlaylist: an album smaller than a day's list comes round completely, and retries stay the same", () => {
+  const all = photos(["a", "b", "c", "d", "e"]);
+  for (const order of /** @type {Array<"date"|"random">} */ (["date", "random"])) {
+    /** @type {import("../../src/frames/playlist.js").PlaylistState} */
+    let state = { seed: "s9", order, rounds: [], handed: [], at: null };
+    let last = null;
+    for (let sync = 0; sync < 6; sync++) {
+      const first = buildPlaylist({ photos: all, order, state, lastShown: last, count: 40 });
+      assert.deepEqual([...first.items.map((i) => i.guid)].sort(), ["a", "b", "c", "d", "e"], `${order} sync ${sync}: the whole album`);
+      const retried = buildPlaylist({ photos: all, order, state: first.state, lastShown: last, count: 40 });
+      assert.deepEqual(retried.items, first.items, `${order} sync ${sync}: retried`);
+      state = retried.state;
+      last = retried.items.at(-2)?.guid ?? null; // the frame stopped somewhere inside the list
+    }
+  }
+});

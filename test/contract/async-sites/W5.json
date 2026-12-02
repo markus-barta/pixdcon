@@ -243,7 +243,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:219",
+      "site": "src/frames/clients.js:222",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -251,7 +251,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:220",
+      "site": "src/frames/clients.js:223",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -259,7 +259,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:226",
+      "site": "src/frames/clients.js:229",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -267,7 +267,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:247",
+      "site": "src/frames/clients.js:250",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -275,7 +275,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:625",
+      "site": "src/frames/clients.js:629",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -283,7 +283,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:626",
+      "site": "src/frames/clients.js:630",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -291,7 +291,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:626",
+      "site": "src/frames/clients.js:630",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -447,7 +447,7 @@
       "why": "reads one album photo file and changes nothing"
     },
     {
-      "site": "src/frames/service.js:94",
+      "site": "src/frames/service.js:96",
       "id": "work:this.clients.load#1",
       "input": "clients.json read at the start",
       "metadata": "none",
@@ -455,7 +455,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:299",
+      "site": "src/frames/service.js:301",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -463,7 +463,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:299",
+      "site": "src/frames/service.js:301",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -471,7 +471,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:322",
+      "site": "src/frames/service.js:332",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -551,7 +551,7 @@
       "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
     },
     {
-      "site": "src/frames/render-pool.js:68",
+      "site": "src/frames/render-pool.js:71",
       "id": "listener:worker.on(\"exit\")#1",
       "input": "the render worker ended",
       "metadata": "worker identity; stopped flag",
@@ -559,7 +559,7 @@
       "test": "test/frames/pool.test.js: render pool: stop fails what waits"
     },
     {
-      "site": "src/frames/render-pool.js:90",
+      "site": "src/frames/render-pool.js:93",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "a job's time limit expires or is cancelled",
       "metadata": "job id; the job's AbortController",
@@ -567,7 +567,7 @@
       "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
     },
     {
-      "site": "src/frames/render-pool.js:90",
+      "site": "src/frames/render-pool.js:93",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "a job's time limit expires or is cancelled",
       "metadata": "job id; the job's AbortController",
@@ -584,7 +584,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:211",
+      "site": "src/frames/service.js:213",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -592,7 +592,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:322",
+      "site": "src/frames/service.js:332",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",

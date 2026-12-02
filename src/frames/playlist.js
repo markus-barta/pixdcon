@@ -218,8 +218,11 @@ export function seededShuffle(items, seed) {
  *
  * @typedef {object} PlaylistState
  * @property {string} seed           the seed of the last round in `rounds`
- * @property {string[][]} rounds     1 or 2 rounds of photo guids
+ * @property {"date"|"random"} [order] the order the rounds were made for; another order starts afresh
+ * @property {string[][]} rounds     1 or 2 rounds of photo guids; rounds[0] is the one the frame was in at the last sync
+ * @property {string[]} [seeds]      the seed of each round in `rounds`
  * @property {Array<{guid: string, round: number}>} handed the last playlist, with each photo's index in `rounds`
+ * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  */
 
 /**
@@ -250,50 +253,97 @@ export function buildPlaylist(input) {
     .slice()
     .sort((a, b) => (a.taken === b.taken ? (a.guid < b.guid ? -1 : 1) : a.taken < b.taken ? -1 : 1));
   if (sorted.length === 0)
-    return { items: [], state: { seed: input.state.seed, rounds: [], handed: [] } };
+    return { items: [], state: { seed: input.state.seed, order: input.order, rounds: [], handed: [], at: null } };
   const byGuid = new Map(sorted.map((photo) => [photo.guid, photo]));
   /** @param {string} seed @returns {string[]} */
   const fresh = (seed) =>
     (input.order === "random" ? seededShuffle(sorted, seed) : sorted).map((photo) => photo.guid);
-  // The round the frame is in: the one its last photo came from.
-  const known = input.state.rounds;
+  // The round the frame is in: the one its last photo came from. A photo
+  // that is not in the last playlist (the same photo as at the last sync, a
+  // retried sync, an older list) is in the round it was in then: rounds[0].
+  const known = input.state.order === input.order ? input.state.rounds : [];
   const from = input.lastShown
     ? input.state.handed.find((item) => item.guid === input.lastShown)
     : undefined;
-  const which = from && from.round < known.length ? from.round : known.length - 1;
-  let seed = input.state.seed;
-  /** @type {string[]} */
-  let round;
-  if (input.order === "date" || which < 0) round = fresh(seed);
-  else {
-    const kept = known[which].filter((guid) => byGuid.has(guid));
+  // The same photo as at the last sync means the frame has not moved (a
+  // retried sync): it is still in rounds[0], even if the photo also closes
+  // the last list.
+  const unmoved = input.lastShown !== null && input.lastShown === input.state.at;
+  const which =
+    known.length === 0 ? -1 : !unmoved && from && from.round < known.length ? from.round : 0;
+  const knownSeeds = input.state.order === input.order ? (input.state.seeds ?? []) : [];
+  /** @param {number} index of a stored round @param {string} fallback */
+  const seedOf = (index, fallback) => knownSeeds[index] ?? fallback;
+  /**
+   * A stored round as it stands now: removed photos drop out, new ones join its end.
+   * @param {string[]} stored @param {string} seed
+   */
+  const current = (stored, seed) => {
+    const kept = stored.filter((guid) => byGuid.has(guid));
     const inRound = new Set(kept);
-    round = [...kept, ...fresh(seed).filter((guid) => !inRound.has(guid))];
-  }
+    return [...kept, ...fresh(seed).filter((guid) => !inRound.has(guid))];
+  };
+  let seed = which >= 0 ? seedOf(which, input.state.seed) : input.state.seed;
+  /** @type {string[]} */
+  let round =
+    input.order === "date" || which < 0 ? fresh(seed) : current(known[which], seed);
   const count = Math.max(0, Math.min(input.count, sorted.length));
   const rounds = [round];
+  const seeds = [seed];
   /** @type {Array<{guid: string, taken: string}>} */
   const items = [];
   /** @type {Array<{guid: string, round: number}>} */
   const handed = [];
-  const seen = new Set();
+  // The photo shown now counts as already in the list: at a wrap it goes to
+  // the new round's end too, so it does not come back right away and a frame
+  // that reports it again is not mistaken for one in the next round.
+  const seen = new Set(input.lastShown && byGuid.has(input.lastShown) ? [input.lastShown] : []);
   let index = input.lastShown ? round.indexOf(input.lastShown) + 1 : 0;
   while (items.length < count) {
     if (index >= round.length) {
-      if (input.order === "random") seed = `${seed}+`;
-      const next = fresh(seed);
-      round = [...next.filter((guid) => !seen.has(guid)), ...next.filter((guid) => seen.has(guid))];
+      // The next round: the stored one when there is one (a retried sync
+      // gets the same list), else a new shuffle. The photos this list holds
+      // already go to its end, so the list has no repeats and the round
+      // still holds every photo once.
+      const stored = which >= 0 && input.order === "random" ? known[which + rounds.length] : undefined;
+      let next;
+      if (stored) {
+        seed = seedOf(which + rounds.length, `${seed}+`);
+        next = current(stored, seed);
+      } else {
+        if (input.order === "random") seed = `${seed}+`;
+        next = fresh(seed);
+      }
+      // Photos not in the list first; then the photo shown now (it may close
+      // a list that covers the whole album); then the rest of the list.
+      const shownNow = input.lastShown && seen.has(input.lastShown) ? [input.lastShown] : [];
+      round = [
+        ...next.filter((guid) => !seen.has(guid)),
+        ...shownNow.filter((guid) => next.includes(guid)),
+        ...next.filter((guid) => seen.has(guid) && guid !== input.lastShown),
+      ];
       rounds.push(round);
+      seeds.push(seed);
       index = 0;
     }
     const guid = round[index++];
-    if (seen.has(guid)) break; // only when the album is smaller than the list (count is capped)
+    if (seen.has(guid)) {
+      // Only when the list covers the whole album: the photo shown now
+      // closes it, so a small album still comes round completely.
+      if (guid === input.lastShown && !handed.some((item) => item.guid === guid)) {
+        const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
+        items.push({ guid: photo.guid, taken: photo.taken });
+        handed.push({ guid, round: rounds.length - 1 });
+      }
+      break;
+    }
     seen.add(guid);
     const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
     items.push({ guid: photo.guid, taken: photo.taken });
     handed.push({ guid, round: rounds.length - 1 });
   }
-  return { items, state: { seed, rounds, handed } };
+  const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
+  return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };
 }
 
 /**

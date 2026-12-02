@@ -87,6 +87,8 @@ export class FramesService {
     this.stopped = false;
     /** @type {Promise<void>} */
     this.facesSaving = Promise.resolve();
+    /** Failed face detections per photo guid, in memory: retried, given up after 3. @type {Map<string, number>} */
+    this.faceFailures = new Map();
   }
 
   async start() {
@@ -307,8 +309,16 @@ export class FramesService {
     let entry = { box: /** @type {Box|null} */ (null), faces: 0 };
     try {
       entry = await this.deps.render.focus(photo.file, photo.width, photo.height);
+      this.faceFailures.delete(photo.guid);
     } catch (error) {
-      this.deps.logger.warn(`[Frames] face detection failed for ${photo.guid}: ${error instanceof Error ? error.message : String(error)}`);
+      // A busy, restarting or slow render pool is no answer about the photo:
+      // the render fails and is tried again later. Only a photo whose
+      // detection failed three times is rendered without faces for good.
+      const failures = (this.faceFailures.get(photo.guid) ?? 0) + 1;
+      this.faceFailures.set(photo.guid, failures);
+      this.deps.logger.warn(`[Frames] face detection failed for ${photo.guid} (${failures}×): ${error instanceof Error ? error.message : String(error)}`);
+      if (failures < 3) throw error;
+      this.faceFailures.delete(photo.guid);
     }
     this.faces[photo.guid] = entry;
     const text = `${JSON.stringify(this.faces)}\n`;

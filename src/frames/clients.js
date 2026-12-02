@@ -185,6 +185,9 @@ export class FrameClients {
         handed: Array.isArray(raw.playlist?.handed)
           ? raw.playlist.handed.filter((/** @type {any} */ h) => h && typeof h.guid === "string" && Number.isInteger(h.round))
           : [],
+        order: raw.playlist?.order === "random" ? "random" : raw.playlist?.order === "date" ? "date" : undefined,
+        at: typeof raw.playlist?.at === "string" ? raw.playlist.at : null,
+        seeds: Array.isArray(raw.playlist?.seeds) ? raw.playlist.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
       },
     };
   }
@@ -520,8 +523,9 @@ export class FrameClients {
   #conformTracked(client, schema) {
     const next = conform(schema, client.settings);
     const keys = new Set([...Object.keys(next), ...Object.keys(client.settings)]);
+    // A key that is new, changed or gone (the frame no longer offers it).
     const changed = [...keys].filter(
-      (key) => key in next && JSON.stringify(next[key]) !== JSON.stringify(client.settings[key]),
+      (key) => JSON.stringify(next[key]) !== JSON.stringify(client.settings[key]),
     );
     client.settings = next;
     if (changed.length) {

@@ -77,3 +77,17 @@ test("render pool: stop fails what waits and refuses new jobs", async (t) => {
   await waiting;
   await assert.rejects(pool.renderWedge({}), /stopped/);
 });
+
+test("render pool: a late error of a worker replaced after a timeout does not fail its successor's jobs", async (t) => {
+  const { file } = await photo(t);
+  const clock = manualClock();
+  const pool = new RenderPool({ clock, logger: quiet, timeoutMs: 1000 });
+  t.after(() => pool.stop());
+  const slow = assert.rejects(pool.focus(file, 1200, 900), /longer than 1000 ms/);
+  const retired = /** @type {import("node:worker_threads").Worker} */ (pool.worker);
+  await clock.advance(1001);
+  await slow;
+  const next = pool.renderWedge({});
+  retired.emit("error", new Error("late failure of the retired worker"));
+  assert.ok((await next).length > 1000);
+});
