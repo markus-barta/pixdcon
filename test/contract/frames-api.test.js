@@ -409,6 +409,42 @@ test("frames: a change of render settings renders the frame's list at once, befo
   assert.equal(render.calls.length, after, "the pictures are there already: only read");
 });
 
+test("frames: a settings change while another frame's picture renders keeps its new queue (warm loop reads queues afresh)", async (t) => {
+  const { call, pair, render, frames } = await stack(t, { photos: 1 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("inkplate7", "inkplate", TOKEN_B);
+  await call("GET", "/api/v2/clients/inkplate7/sync", { token: TOKEN_B });
+  for (let i = 0; i < 400 && frames.warmPending() > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  // Hold every render; inkplate6's sync starts a pass and its first picture waits.
+  const original = render.renderEink;
+  /** @type {Array<() => void>} */
+  const held = [];
+  render.renderEink = async (file, options) => {
+    await new Promise((resolve) => held.push(() => resolve(undefined)));
+    return original(file, options);
+  };
+  /** @param {number} n */
+  const heldReaches = async (n) => {
+    for (let i = 0; i < 400 && held.length < n; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(held.length, n);
+  };
+  // Pass 1 holds inkplate6's first picture; meanwhile inkplate7 gets a 1-entry queue.
+  await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A });
+  await heldReaches(1);
+  frames.warmQueue.set("inkplate7", ["stale-entry"]);
+  /** @type {() => void} */ (held.shift())();
+  // Pass 2's snapshot holds both frames; inkplate6's next picture renders first, and
+  // while it does, inkplate7's settings change and replace its queue.
+  await heldReaches(1);
+  await call("PATCH", "/api/v2/frames/clients/inkplate7", { body: { settings: { overlay_style: "tint" } } });
+  render.renderEink = original;
+  while (held.length) /** @type {() => void} */ (held.shift())();
+  for (let i = 0; i < 400 && frames.warmPending() > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  for (let i = 0; i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const tinted = render.calls.filter((c) => c.overlay === "tint");
+  assert.equal(tinted.length, 4, "all 4 of inkplate7's pictures in the new style");
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);

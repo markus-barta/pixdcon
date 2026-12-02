@@ -422,9 +422,14 @@ export class FramesService {
     this.warming = true;
     try {
       while (!this.stopped && this.warmQueue.size) {
-        for (const [client, ids] of [...this.warmQueue]) {
+        // Each frame's queue is read afresh at its turn: a sync or a settings
+        // change may have replaced it while another frame's picture rendered,
+        // and only the queue taken from is removed when it runs empty.
+        for (const client of [...this.warmQueue.keys()]) {
+          const ids = this.warmQueue.get(client);
+          if (!ids) continue;
           const id = ids.shift();
-          if (ids.length === 0) this.warmQueue.delete(client);
+          if (ids.length === 0 && this.warmQueue.get(client) === ids) this.warmQueue.delete(client);
           if (id === undefined || this.stopped) continue;
           try {
             await this.image(client, `${id}.png`);
