@@ -681,3 +681,26 @@ h1[tabindex="-1"]:focus {
 .p-config .ct-row .act .link {
   white-space: nowrap;
 }
+
+/* Frames page (PIXD-136) */
+.p-frames .fr-msg{min-height:20px;margin:0 0 8px;color:var(--text-2)}
+.p-frames .fr-album-set{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.p-frames .fr-album-set input{flex:1 1 280px;height:32px;padding:0 8px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface);color:var(--text)}
+.p-frames .fr-pair{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:8px 0;border-top:1px solid var(--line)}
+.p-frames .fr-code{font-size:20px;font-weight:600;letter-spacing:.12em}
+.p-frames .fr-card .sec-h .right{margin-left:auto;display:flex;gap:8px}
+.p-frames .fr-body{display:grid;grid-template-columns:minmax(0,320px) 1fr;gap:16px;align-items:start}
+.p-frames .fr-shot{width:100%;aspect-ratio:4/3;object-fit:contain;background:var(--tint);border:1px solid var(--line);border-radius:6px;image-rendering:pixelated}
+.p-frames .fr-none{display:flex;align-items:center;justify-content:center}
+.p-frames .fr-commands{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.p-frames .fr-settings{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 16px;margin-top:16px}
+.p-frames .fr-field{display:flex;flex-direction:column;gap:4px}
+.p-frames .fr-field label{color:var(--text-2);font-size:12px}
+.p-frames .fr-field input,.p-frames .fr-field select{height:32px;padding:0 8px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface);color:var(--text)}
+.p-frames .fr-field input[type=checkbox]{height:auto}
+.p-frames .fr-window{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.p-frames .fr-range{display:flex;gap:8px;align-items:center}.p-frames .fr-range input{flex:1}
+.p-frames .fr-ignored select,.p-frames .fr-ignored input{border-color:var(--warn)}
+.p-frames .fr-actions{grid-column:1/-1;display:flex;gap:12px;align-items:center}
+.p-frames .warn{color:var(--warn)}
+@media (max-width:640px){.p-frames .fr-body{grid-template-columns:1fr}}

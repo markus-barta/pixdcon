@@ -1,0 +1,282 @@
+/**
+ * HTTP routes of the photo frames (PIXD-136; contract: PAIMOS knowledge
+ * `guideline photo-frame-client-api`).
+ *
+ *   /api/v2/clients/:name/…  what a frame calls, with its token as Bearer
+ *   /api/v2/frames…          what the pixdcon page calls (no login, like the rest of the page)
+ *
+ * Errors use the server's envelope {error, code}. Pictures are written
+ * directly (PNG/JPEG with ETag); the command long poll holds the request up
+ * to `wait` seconds and ends early when the frame hangs up.
+ *
+ * Owner: frames worker.
+ */
+
+import { createHash } from "node:crypto";
+import { HttpError } from "../core/errors.js";
+import { HANDLED } from "../api/http-server.js";
+import { NAME, bearerOf } from "./clients.js";
+
+/** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
+/** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
+/** @typedef {import("./service.js").FramesService} FramesService */
+
+/** @param {string} name */
+function checkName(name) {
+  if (!NAME.test(name))
+    throw new HttpError(404, "unknown_client", "No frame with that name");
+}
+
+/**
+ * Write a picture with ETag and caching.
+ *
+ * @param {RequestContext} ctx
+ * @param {Buffer} bytes
+ * @param {string} type
+ * @param {string} cache Cache-Control
+ */
+function sendBinary(ctx, bytes, type, cache) {
+  const etag = `"${createHash("sha1").update(bytes).digest("hex").slice(0, 20)}"`;
+  if (ctx.req.headers["if-none-match"] === etag) {
+    ctx.res.writeHead(304, { ETag: etag, "Cache-Control": cache });
+    ctx.res.end();
+    return HANDLED;
+  }
+  ctx.res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": bytes.length,
+    ETag: etag,
+    "Cache-Control": cache,
+  });
+  ctx.res.end(ctx.req.method === "HEAD" ? undefined : bytes);
+  return HANDLED;
+}
+
+/**
+ * @param {HttpServer} server
+ * @param {FramesService} frames
+ */
+export function registerFrameRoutes(server, frames) {
+  const clients = frames.clients;
+
+  /** @param {RequestContext} ctx */
+  const auth = (ctx) => {
+    checkName(ctx.params.name);
+    return clients.authenticate(ctx.params.name, bearerOf(ctx.req));
+  };
+
+  // --- the frame's side ------------------------------------------------------
+
+  server.route(
+    "POST",
+    "/api/v2/clients/:name/pair",
+    async (ctx) => {
+      const status = clients.requestPairing(ctx.params.name, bearerOf(ctx.req), await ctx.body());
+      return status === "paired"
+        ? { status: 200, body: { status } }
+        : { status: 202, body: { status } };
+    },
+    {
+      summary: "A frame asks to be paired; Bearer = the token it made up",
+      body: '{type: "inkplate"|"ipad", code: "6 digits", release?}',
+      ok: '202 {status: "pending"} until accepted in the page, then 200 {status: "paired"}',
+      errors: "400 invalid_request, 401 unauthorized (no token), 409 pairing_closed",
+    },
+  );
+
+  server.route(
+    "GET",
+    "/api/v2/clients/:name/sync",
+    (ctx) => {
+      auth(ctx);
+      return server.answer(frames.sync(ctx.params.name, ctx.query));
+    },
+    {
+      summary: "Settings, timing and (inkplate) the playlist. Query: battery, pct, release (or fw)",
+      ok: "{api, now, tz, tz_name, settings, settings_rev, next_sync_in, next_sync_at, images?}",
+      errors: "401 unauthorized | pairing_pending",
+    },
+  );
+
+  server.route(
+    "GET",
+    "/api/v2/clients/:name/images/:file",
+    async (ctx) => {
+      auth(ctx);
+      const png = await frames.image(ctx.params.name, ctx.params.file);
+      return sendBinary(ctx, png, "image/png", "private, max-age=604800");
+    },
+    {
+      summary: "A rendered picture (<id>.png) or the calibration wedge (wedge.png), 800×600, 8 grey levels",
+      ok: "image/png",
+      errors: "404 unknown_image | no_images",
+    },
+  );
+
+  server.route(
+    "GET",
+    "/api/v2/clients/:name/commands",
+    async (ctx) => {
+      auth(ctx);
+      const wait = Math.max(0, Math.min(30, Number(ctx.query.get("wait") ?? 0) || 0));
+      const gone = new AbortController();
+      const onClose = () => gone.abort();
+      ctx.req.on("close", onClose);
+      try {
+        const commands = await clients.waitForCommands(ctx.params.name, wait * 1000, gone.signal);
+        return server.answer({ commands });
+      } finally {
+        ctx.req.off("close", onClose);
+      }
+    },
+    {
+      summary: "Long poll for commands (iPad): held up to wait (≤30) s",
+      ok: '{commands: [{id, name}]}; [] when the time is up or a newer poll took over',
+    },
+  );
+
+  server.route(
+    "POST",
+    "/api/v2/clients/:name/state",
+    async (ctx) => {
+      auth(ctx);
+      clients.report(ctx.params.name, await ctx.body());
+      return server.answer(frames.answer(ctx.params.name));
+    },
+    {
+      summary: "How the frame stands, what was changed at it, which commands it carried out",
+      body: "{release|fw, playing, photo, position, battery, settings, capabilities, done, ignored, changed, base_rev, initial, …}",
+      ok: "like sync, without images",
+    },
+  );
+
+  // --- the page's side -------------------------------------------------------
+
+  server.route("GET", "/api/v2/frames", () => server.answer(frames.overview()), {
+    summary: "Album status, frames with their settings schema and state, open pairing requests",
+    ok: "{album, zone, types, clients, pairing}",
+  });
+
+  server.route(
+    "PUT",
+    "/api/v2/frames/album",
+    async (ctx) => {
+      const body = await ctx.body();
+      await frames.setAlbum(body.url ?? null);
+      return server.answer(frames.overview().album);
+    },
+    {
+      summary: "Set (or with url null clear) the iCloud shared album link; it is never shown again",
+      body: '{url: "https://www.icloud.com/sharedalbum/#…" | null}',
+      ok: "album status",
+    },
+  );
+
+  server.route(
+    "POST",
+    "/api/v2/frames/album/sync",
+    async () => server.answer(await frames.deps.album.syncNow()),
+    { summary: "Sync the album now", ok: "{ok, photos, added, removed, error?}" },
+  );
+
+  server.route(
+    "POST",
+    "/api/v2/frames/pairing/:name/accept",
+    async (ctx) => {
+      checkName(ctx.params.name);
+      const body = await ctx.body();
+      clients.acceptPairing(ctx.params.name, String(body.code ?? ""));
+      return server.answer(clients.view(ctx.params.name));
+    },
+    {
+      summary: "Accept a frame's pairing request; the code must match the one the frame shows",
+      body: "{code}",
+      errors: "404 unknown_pairing, 409 type_mismatch",
+    },
+  );
+
+  server.route(
+    "POST",
+    "/api/v2/frames/pairing/:name/reject",
+    (ctx) => {
+      checkName(ctx.params.name);
+      clients.rejectPairing(ctx.params.name);
+      return server.answer({ ok: true });
+    },
+    { summary: "Reject a frame's pairing request" },
+  );
+
+  server.route(
+    "PATCH",
+    "/api/v2/frames/clients/:name",
+    async (ctx) => {
+      checkName(ctx.params.name);
+      const body = await ctx.body();
+      clients.update(ctx.params.name, { displayName: body.displayName, settings: /** @type {any} */ (body.settings) });
+      return server.answer(clients.view(ctx.params.name));
+    },
+    {
+      summary: "Change a frame's name or settings; each changed setting raises settings_rev",
+      body: "{displayName?, settings?: {key: value}}",
+      errors: "400 invalid_setting",
+    },
+  );
+
+  server.route(
+    "POST",
+    "/api/v2/frames/clients/:name/commands",
+    async (ctx) => {
+      checkName(ctx.params.name);
+      const body = await ctx.body();
+      return { status: 201, body: clients.enqueue(ctx.params.name, body.name) };
+    },
+    {
+      summary: "Send a command to a frame (iPad: next, prev, pause, resume); dropped after 30 s",
+      body: "{name}",
+      errors: "400 invalid_command, 409 no_commands",
+    },
+  );
+
+  server.route(
+    "DELETE",
+    "/api/v2/frames/clients/:name",
+    (ctx) => {
+      checkName(ctx.params.name);
+      clients.remove(ctx.params.name);
+      return server.answer({ ok: true });
+    },
+    { summary: "Remove a frame; its token stops working" },
+  );
+
+  server.route(
+    "GET",
+    "/api/v2/frames/clients/:name/preview.png",
+    async (ctx) => {
+      checkName(ctx.params.name);
+      return sendBinary(ctx, await frames.preview(ctx.params.name), "image/png", "no-cache");
+    },
+    { summary: "The picture an inkplate shows now, rendered with its current settings", ok: "image/png" },
+  );
+
+  server.route(
+    "GET",
+    "/api/v2/frames/clients/:name/wedge.png",
+    async (ctx) => {
+      checkName(ctx.params.name);
+      return sendBinary(ctx, await frames.image(ctx.params.name, "wedge.png"), "image/png", "no-cache");
+    },
+    { summary: "The calibration wedge of an inkplate with its current gamma", ok: "image/png" },
+  );
+
+  server.route(
+    "GET",
+    "/api/v2/frames/photos/:file",
+    async (ctx) => {
+      const guid = ctx.params.file.replace(/\.jpg$/, "");
+      if (!/^[A-Za-z0-9-]{1,64}$/.test(guid))
+        throw new HttpError(404, "unknown_photo", "No such photo");
+      return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", "private, max-age=86400");
+    },
+    { summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page", ok: "image/jpeg" },
+  );
+}

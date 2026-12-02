@@ -132,13 +132,14 @@ pixdcon/
 │   ├── config/           # config.json store, schema, migrate-v1.js (one-shot seed from v1's config, PIXD-117)
 │   ├── core/             # clock, logger, errors, ordering fence
 │   ├── drivers/          # Pixoo, AWTRIX (+ raster), shadow driver, built-in modes
+│   ├── frames/           # photo frames (PIXD-136): iCloud album, YuNet faces, e-ink renderer, clients API
 │   ├── health/           # health model, telemetry
 │   ├── mqtt/             # gateway, topics, status publisher, HA discovery
 │   ├── overlay/          # retained MQTT overlays, scene layers, topic fence
 │   ├── render/           # scheduler, render loop, preview store
 │   ├── scenes/           # scene registry, runtime, watcher, settings, v1-contract adapter + surface
 │   └── state/            # runtime config, precedence, state store, v1 ownership
-├── web/                  # the web page: index.html, app.css, js/ (ES modules)
+├── web/                  # the web page: index.html, app.css, js/ (ES modules); frames.html + frames/ (photo frames page)
 ├── lib/                  # scene helpers the scenes import as ../../lib/…
 │   ├── collectors/       # ping and Shelly RPC pollers (scenes/pixoo/health.js)
 │   ├── pixoo-font.js     # 3×5 bitmap font
@@ -169,9 +170,11 @@ pixdcon/
 │   ├── smoke/            # fake-device smoke runs
 │   ├── scenes/           # the shipped scenes and lib/ on the real scene surface
 │   ├── scripts/          # version.json validator, versioning bundle, awtrix-rescue.sh
+│   ├── frames/           # photo frames: album sync, renderer + golden pictures, faces, page
 │   ├── fixtures/         # panel-demo test scene; v1/ holds two frozen v1 modules as test oracles
 │   └── helpers/          # test runner (deadline + network guard), harness, golden helpers
 ├── vendor/inspr-versioning/  # pinned version presentation bundle (served to the page)
+├── vendor/yunet/         # YuNet face detection model (MIT) for the photo frames
 ├── docs/
 │   ├── AWTRIX-API.md      # Full AWTRIX HTTP API reference
 │   ├── PIXOO-API.md       # Pixoo HTTP API + icon design notes

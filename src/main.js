@@ -81,13 +81,19 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import sharp from "sharp";
 import { HttpServer } from "./api/http-server.js";
 import { LiveChannel, wireLiveChannel } from "./api/live-channel.js";
 import { registerV1Routes } from "./api/routes-v1.js";
 import { registerV2Routes } from "./api/routes-v2.js";
+import { AlbumSync } from "./frames/album.js";
+import { renderEink, renderWedge } from "./frames/eink.js";
+import { detectFaces, focusBox } from "./frames/faces.js";
+import { registerFrameRoutes } from "./frames/routes.js";
+import { FramesService } from "./frames/service.js";
 import { ConfigStore } from "./config/config-store.js";
 import { DEFAULTS, changeImpact } from "./config/schema.js";
 import { systemClock } from "./core/clock.js";
@@ -616,6 +622,30 @@ export async function createApp(env = process.env, overrides = {}) {
   registerV1Routes(server, apiDeps);
   registerV2Routes(server, apiDeps);
 
+  // Photo frames (PIXD-136): frames fetch from /api/v2/clients/<name>/…, the
+  // page manages them under /api/v2/frames. Their state lives in
+  // <data dir>/frames; nothing of it goes into config.json.
+  const framesDir = join(dataDir, "frames");
+  const frames = new FramesService({
+    dir: framesDir,
+    clock,
+    logger,
+    album: new AlbumSync({ dir: join(framesDir, "album"), clock, logger }),
+    render: {
+      renderEink,
+      renderWedge,
+      detectFaces,
+      focusBox,
+      thumbnail: (input, width) =>
+        sharp(input)
+          .rotate()
+          .resize({ width, withoutEnlargement: true })
+          .jpeg({ quality: 78 })
+          .toBuffer(),
+    },
+  });
+  registerFrameRoutes(server, frames);
+
   let stopping = false;
   /** @type {Promise<void>|null} */
   let stopPromise = null;
@@ -791,6 +821,18 @@ export async function createApp(env = process.env, overrides = {}) {
       );
       await runStep("config.watch", () => config.start(), logger);
       await runStep("scenes.watch", () => scenesWatcher.start(), logger);
+      // A frames failure (data directory, broken state file) must not keep
+      // the displays from running: it is logged and the frame routes answer errors.
+      await runStep(
+        "frames.start",
+        () =>
+          frames.start().catch((error) =>
+            logger.error(
+              `[Frames] start failed: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+          ),
+        logger,
+      );
       logger.info(`[pixdcon2] Running — UI on port ${listening}`);
       return { port: listening };
     },
@@ -830,6 +872,8 @@ export async function createApp(env = process.env, overrides = {}) {
         await bounded("scenes.unwatch", () => scenesWatcher.stop(), 500);
         await bounded("config.stop", () => config.stop(), 500);
         await bounded("live.stop", () => live.stop(), 500);
+        // Ends the frames' waiting command polls before the server closes.
+        await bounded("frames.stop", () => frames.stop(), 500);
         await bounded("http.stop", () => server.stop(), 500);
         await bounded(
           "registry.drain",

@@ -18,16 +18,17 @@
     "node": ">=24"
   },
   "scripts": {
-    "//": "Developer notes: PAIMOS knowledge 'guideline pixdcon-2-interfaces' (project PIXD). dev = the controller against fake devices and an in-memory MQTT broker, restarted on every change under src/. test = golden frames, API/MQTT contract, fake-device smoke and the scene tests, then test:scripts. Every test script except test:scripts goes through test/helpers/run.js: it preloads dev/net-guard.js (only loopback is reachable, also for Node child processes, worker threads, DNS and UDP, so no real display, broker or host is ever contacted) and holds the run to a hard deadline: a single test is cut after 20 s, the whole run ends with exit code 1 after 55 s, and what is still alive then is killed. test:scripts runs the release-coordinate and AWTRIX-rescue script tests with plain node --test, because they start bash and stub programs, which the guard refuses. sites = the inventory of asynchronous input (dev/async-sites.js): every place in src/ and web/ that consumes a message, an event, a timer or an answer, against test/contract/async-sites/W1.json … W5.json; sites:update rewrites the line numbers of the rows after code moved, and nothing else. The release version is version.json (inspr-calver-3), not the version field above: 1.1.1 is the last version of the retired v1, kept as its historical anchor.",
+    "//": "Developer notes: PAIMOS knowledge 'guideline pixdcon-2-interfaces' (project PIXD). dev = the controller against fake devices and an in-memory MQTT broker, restarted on every change under src/. test = golden frames, API/MQTT contract, fake-device smoke and the scene tests (the frames API contract is in test/contract/), then test:frames (photo frames: album, renderer, faces, page; a run of its own, the first one is close to its 55 s) and test:scripts. Every test script except test:scripts goes through test/helpers/run.js: it preloads dev/net-guard.js (only loopback is reachable, also for Node child processes, worker threads, DNS and UDP, so no real display, broker or host is ever contacted) and holds the run to a hard deadline: a single test is cut after 20 s, the whole run ends with exit code 1 after 55 s, and what is still alive then is killed. test:scripts runs the release-coordinate and AWTRIX-rescue script tests with plain node --test, because they start bash and stub programs, which the guard refuses. sites = the inventory of asynchronous input (dev/async-sites.js): every place in src/ and web/ that consumes a message, an event, a timer or an answer, against test/contract/async-sites/W1.json … W5.json; sites:update rewrites the line numbers of the rows after code moved, and nothing else. The release version is version.json (inspr-calver-3), not the version field above: 1.1.1 is the last version of the retired v1, kept as its historical anchor.",
     "start": "node src/main.js",
     "dev": "node dev/dev-runner.js",
     "dev:once": "node dev/dev-runner.js --once",
-    "test": "node test/helpers/run.js \"test/golden/*.test.js\" \"test/contract/*.test.js\" \"test/smoke/*.test.js\" \"test/scenes/*.test.js\" && npm run test:scripts",
+    "test": "node test/helpers/run.js \"test/golden/*.test.js\" \"test/contract/*.test.js\" \"test/smoke/*.test.js\" \"test/scenes/*.test.js\" && npm run test:frames && npm run test:scripts",
     "test:golden": "node test/helpers/run.js \"test/golden/*.test.js\"",
     "test:contract": "node test/helpers/run.js \"test/contract/*.test.js\"",
     "test:smoke": "node test/helpers/run.js \"test/smoke/*.test.js\"",
     "test:scenes": "node test/helpers/run.js \"test/scenes/*.test.js\"",
     "test:scripts": "node --test \"test/scripts/*.test.js\"",
+    "test:frames": "node test/helpers/run.js \"test/frames/*.test.js\"",
     "golden:update": "UPDATE_GOLDEN=1 node test/helpers/run.js \"test/golden/*.test.js\"",
     "sites": "node dev/async-sites.js",
     "sites:update": "node dev/async-sites.js --update",
@@ -41,6 +42,7 @@
   },
   "dependencies": {
     "mqtt": "^5.15.0",
+    "onnxruntime-web": "1.31.1",
     "sharp": "^0.35.5"
   },
   "devDependencies": {

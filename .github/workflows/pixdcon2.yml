@@ -85,10 +85,11 @@ jobs:
       # The shipped scenes on the real scene surface, their helpers in lib/,
       # and the release-coordinate and AWTRIX-rescue scripts (ported from v1's
       # Node 22 job in PIXD-135).
-      - name: Test scenes and scripts
+      - name: Test scenes, photo frames and scripts
         timeout-minutes: 3
         run: |
           npm run test:scenes
+          node test/helpers/run.js "test/frames/*.test.js"
           npm run test:scripts
 
   # PUBLIC repository: native runners per platform, without QEMU.

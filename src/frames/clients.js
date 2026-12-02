@@ -1,0 +1,693 @@
+/**
+ * Frame clients: who may fetch, with which settings, which commands wait for
+ * them, and how they stand (PIXD-136; contract: PAIMOS knowledge
+ * `guideline photo-frame-client-api`).
+ *
+ * State lives in one file, <dir>/clients.json, written atomically (temporary
+ * file, then rename). It holds no token, only sha256(token). Config.json is
+ * not touched: frames are added by pairing in the page, not by editing the
+ * config, and their settings change often (the iPad reports every change).
+ *
+ * Pairing: a frame makes up its own token and a 6-digit code, shows the code
+ * and calls pair with the token as Bearer. The request waits (at most 5, 15
+ * min each) until someone accepts it in the page with the same code; then
+ * the token's hash becomes the client's. No person copies a token.
+ *
+ * Settings: one revision counter per client (settings_rev) and, per key, the
+ * revision of its last change. A change from the frame (`changed` with
+ * `base_rev`) is taken for every key the server has not changed after
+ * base_rev; last change wins per key. `initial: true` adopts all of the
+ * frame's values (the frame was set up by hand; no defaults overwrite it).
+ *
+ * Commands (types with the "commands" capability): ids "c<n>", rising per
+ * client; delivered until the frame lists them in `done`; dropped after 30 s.
+ * One long poll per client: a new one ends the waiting one with no commands.
+ *
+ * Owner: frames worker.
+ */
+
+import { createHash, timingSafeEqual } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { HttpError } from "../core/errors.js";
+import {
+  CLIENT_TYPES,
+  checkValue,
+  conform,
+  defaultsOf,
+  isClientType,
+  schemaFor,
+} from "./schema.js";
+
+export const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const CODE = /^\d{6}$/;
+const MAX_PENDING = 5;
+const PAIRING_TTL_MS = 15 * 60_000;
+export const COMMAND_TTL_MS = 30_000;
+const MAX_COMMANDS = 16;
+const STATE_SAVE_MS = 30_000;
+const SAVE_MS = 200;
+
+/** @typedef {import("../types.js").Clock} Clock */
+/** @typedef {import("../types.js").Logger} Logger */
+/** @typedef {import("./schema.js").ClientTypeName} ClientTypeName */
+
+/**
+ * @typedef {object} ClientRecord
+ * @property {ClientTypeName} type
+ * @property {string} displayName
+ * @property {string} tokenSha256
+ * @property {number} pairedAt
+ * @property {Record<string, unknown>} settings
+ * @property {number} rev
+ * @property {Record<string, number>} keyRev
+ * @property {{commands?: string[], settings?: Record<string, unknown>}|null} reported
+ * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
+ * @property {string[]} ignored   settings the frame could not take
+ * @property {number|null} lastSeenAt
+ * @property {number|null} lastSyncAt
+ * @property {Array<{id: string, name: string, at: number}>} commands
+ * @property {number} nextCommand
+ * @property {{seed: string, handed: Array<{guid: string, seed: string}>}} playlist
+ */
+
+/**
+ * @typedef {object} PairingRequest
+ * @property {string} name
+ * @property {ClientTypeName} type
+ * @property {string} code
+ * @property {string} tokenSha256
+ * @property {string} release
+ * @property {number} at
+ */
+
+/** @param {string} token */
+export function tokenHash(token) {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+/** @param {string} a @param {string} b hex digests of equal length */
+function sameHash(a, b) {
+  const x = Buffer.from(a, "hex");
+  const y = Buffer.from(b, "hex");
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
+}
+
+/**
+ * The Bearer token of a request, or null.
+ *
+ * @param {import("node:http").IncomingMessage} req
+ */
+export function bearerOf(req) {
+  const header = req.headers.authorization;
+  if (typeof header !== "string") return null;
+  const match = /^Bearer\s+([A-Za-z0-9._~+/=-]{22,512})$/.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+export class FrameClients {
+  /**
+   * @param {{dir: string, clock: Clock, logger: Logger}} deps
+   */
+  constructor(deps) {
+    this.deps = deps;
+    this.file = join(deps.dir, "clients.json");
+    /** @type {Map<string, ClientRecord>} */
+    this.clients = new Map();
+    /** @type {PairingRequest[]} */
+    this.pairing = [];
+    /** @type {Map<string, {resolve: (commands: Array<{id: string, name: string}>) => void, wake: AbortController}>} */
+    this.polls = new Map();
+    /** @type {Promise<void>} */
+    this.saving = Promise.resolve();
+    this.saveDue = /** @type {number|null} */ (null);
+    this.saveTimer = /** @type {AbortController|null} */ (null);
+    this.stopped = false;
+    /** @type {Set<() => void>} */
+    this.listeners = new Set();
+  }
+
+  /** Read clients.json; a missing file is an empty store, a broken one is kept aside. */
+  async load() {
+    await mkdir(this.deps.dir, { recursive: true });
+    let text;
+    try {
+      text = await readFile(this.file, "utf8");
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return;
+      throw error;
+    }
+    try {
+      const data = JSON.parse(text);
+      for (const [name, raw] of Object.entries(data.clients ?? {})) {
+        if (!NAME.test(name) || !isClientType(/** @type {any} */ (raw)?.type)) continue;
+        this.clients.set(name, this.#revive(/** @type {any} */ (raw)));
+      }
+      this.pairing = Array.isArray(data.pairing)
+        ? data.pairing.filter(
+            (/** @type {any} */ p) =>
+              p && NAME.test(p.name) && isClientType(p.type) && CODE.test(p.code),
+          )
+        : [];
+    } catch (error) {
+      const aside = `${this.file}.broken-${this.deps.clock.now()}`;
+      await rename(this.file, aside);
+      this.deps.logger.error(
+        `[Frames] clients.json could not be read and was moved to ${aside}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /** @param {any} raw @returns {ClientRecord} */
+  #revive(raw) {
+    const type = /** @type {ClientTypeName} */ (raw.type);
+    const schema = schemaFor(type, raw.reported?.settings);
+    return {
+      type,
+      displayName: typeof raw.displayName === "string" ? raw.displayName : "",
+      tokenSha256: typeof raw.tokenSha256 === "string" ? raw.tokenSha256 : "",
+      pairedAt: Number(raw.pairedAt) || 0,
+      settings: conform(schema, raw.settings ?? {}),
+      rev: Number.isInteger(raw.rev) ? raw.rev : 1,
+      keyRev: raw.keyRev && typeof raw.keyRev === "object" ? raw.keyRev : {},
+      reported: raw.reported ?? null,
+      state: raw.state ?? null,
+      ignored: Array.isArray(raw.ignored) ? raw.ignored.filter((/** @type {unknown} */ k) => typeof k === "string") : [],
+      lastSeenAt: Number(raw.lastSeenAt) || null,
+      lastSyncAt: Number(raw.lastSyncAt) || null,
+      commands: [],
+      nextCommand: Number.isInteger(raw.nextCommand) ? raw.nextCommand : 1,
+      playlist: {
+        seed: typeof raw.playlist?.seed === "string" ? raw.playlist.seed : "r1",
+        handed: Array.isArray(raw.playlist?.handed) ? raw.playlist.handed : [],
+      },
+    };
+  }
+
+  /** @param {() => void} listener called after every change @returns {() => void} */
+  onChange(listener) {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Persist soon; state reports are coalesced for longer.
+   *
+   * @param {"state"|"change"} [kind]
+   */
+  #dirty(kind = "change") {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch (error) {
+        this.deps.logger.warn(`[Frames] change listener failed: ${String(error)}`);
+      }
+    }
+    if (this.stopped) return;
+    const due = this.deps.clock.now() + (kind === "state" ? STATE_SAVE_MS : SAVE_MS);
+    if (this.saveDue !== null && this.saveDue <= due) return;
+    this.saveDue = due;
+    this.saveTimer?.abort();
+    const timer = new AbortController();
+    this.saveTimer = timer;
+    void this.deps.clock
+      .sleep(due - this.deps.clock.now(), timer.signal)
+      .then((slept) => {
+        if (!slept) return;
+        this.saveDue = null;
+        this.saveTimer = null;
+        return this.save();
+      })
+      .catch((error) =>
+        this.deps.logger.error(`[Frames] saving clients.json failed: ${String(error)}`),
+      );
+  }
+
+  /** Write clients.json now (serialised). */
+  save() {
+    const run = async () => {
+      /** @type {Record<string, unknown>} */
+      const clients = {};
+      for (const [name, client] of this.clients) {
+        /** @type {Partial<ClientRecord>} */
+        const kept = { ...client };
+        delete kept.commands; // commands live only in memory (30 s)
+        clients[name] = kept;
+      }
+      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing }, null, 1)}\n`;
+      const temp = `${this.file}.tmp-${process.pid}`;
+      await writeFile(temp, text, { mode: 0o600 });
+      await rename(temp, this.file);
+    };
+    this.saving = this.saving.then(run, run);
+    return this.saving;
+  }
+
+  /** End every waiting poll, cancel the timer, write what is pending. */
+  async stop() {
+    this.stopped = true;
+    for (const [name, poll] of this.polls) {
+      poll.wake.abort();
+      poll.resolve([]);
+      this.polls.delete(name);
+    }
+    if (this.saveTimer) {
+      this.saveTimer.abort();
+      this.saveTimer = null;
+      this.saveDue = null;
+      await this.save();
+    }
+    await this.saving;
+  }
+
+  // --- auth and pairing ------------------------------------------------------
+
+  /**
+   * The client a request belongs to.
+   *
+   * @param {string} name
+   * @param {string|null} token
+   * @returns {ClientRecord}
+   * @throws {HttpError} 401 pairing_pending (token waits for acceptance) or
+   *   unauthorized (no token, unknown token, unknown or removed frame: the frame
+   *   drops its token and pairs again)
+   */
+  authenticate(name, token) {
+    const client = this.clients.get(name);
+    const hash = token ? tokenHash(token) : null;
+    if (hash && client && sameHash(hash, client.tokenSha256)) return client;
+    if (hash && this.pairing.some((p) => p.name === name && sameHash(hash, p.tokenSha256)))
+      throw new HttpError(401, "pairing_pending", "Accept this frame in the pixdcon page first");
+    throw new HttpError(401, "unauthorized", "Missing or unknown token; pair this frame");
+  }
+
+  /**
+   * A frame asks to be paired.
+   *
+   * @param {string} name
+   * @param {string|null} token
+   * @param {Record<string, unknown>} body {type, code, release?}
+   * @returns {"pending"|"paired"}
+   */
+  requestPairing(name, token, body) {
+    if (!NAME.test(name))
+      throw new HttpError(400, "invalid_request", "The frame name must match [a-z0-9][a-z0-9-]{0,39}");
+    if (!token)
+      throw new HttpError(401, "unauthorized", "Pairing needs the frame's new token as Bearer (at least 22 characters)");
+    const { type, code } = body;
+    if (!isClientType(type))
+      throw new HttpError(400, "invalid_request", `type must be one of ${Object.keys(CLIENT_TYPES).join(", ")}`);
+    if (typeof code !== "string" || !CODE.test(code))
+      throw new HttpError(400, "invalid_request", "code must be 6 digits");
+    const hash = tokenHash(token);
+    const client = this.clients.get(name);
+    if (client && sameHash(hash, client.tokenSha256)) return "paired";
+    this.#expirePairing();
+    const release = typeof body.release === "string" ? body.release.slice(0, 40) : "";
+    const existing = this.pairing.find((p) => p.name === name && sameHash(hash, p.tokenSha256));
+    if (existing) {
+      existing.code = code;
+      existing.release = release;
+      existing.at = this.deps.clock.now();
+      this.#dirty();
+      return "pending";
+    }
+    if (this.pairing.length >= MAX_PENDING)
+      throw new HttpError(409, "pairing_closed", "Too many open pairing requests; try again later");
+    this.pairing.push({ name, type, code, tokenSha256: hash, release, at: this.deps.clock.now() });
+    this.deps.logger.info(`[Frames] ${name} (${type}) asks to be paired`);
+    this.#dirty();
+    return "pending";
+  }
+
+  #expirePairing() {
+    const now = this.deps.clock.now();
+    const before = this.pairing.length;
+    this.pairing = this.pairing.filter((p) => now - p.at < PAIRING_TTL_MS);
+    if (this.pairing.length !== before) this.#dirty();
+  }
+
+  /** @returns {Array<Omit<PairingRequest, "tokenSha256">>} open requests, for the page */
+  pendingPairing() {
+    this.#expirePairing();
+    return this.pairing.map(({ tokenSha256: _hash, ...rest }) => rest);
+  }
+
+  /**
+   * Accept a pairing request: its token becomes the frame's (a new frame is
+   * created with its type's defaults; an existing one keeps its settings).
+   *
+   * @param {string} name
+   * @param {string} code the code the frame shows
+   */
+  acceptPairing(name, code) {
+    this.#expirePairing();
+    const request = this.pairing.find((p) => p.name === name && p.code === code);
+    if (!request)
+      throw new HttpError(404, "unknown_pairing", `No open pairing request for ${name} with that code`);
+    const existing = this.clients.get(name);
+    if (existing && existing.type !== request.type)
+      throw new HttpError(409, "type_mismatch", `${name} is a ${existing.type}; remove it first`);
+    if (existing) {
+      existing.tokenSha256 = request.tokenSha256;
+      existing.pairedAt = this.deps.clock.now();
+    } else {
+      const schema = schemaFor(request.type);
+      this.clients.set(name, {
+        type: request.type,
+        displayName: "",
+        tokenSha256: request.tokenSha256,
+        pairedAt: this.deps.clock.now(),
+        settings: defaultsOf(schema),
+        rev: 1,
+        keyRev: {},
+        reported: null,
+        state: null,
+        ignored: [],
+        lastSeenAt: null,
+        lastSyncAt: null,
+        commands: [],
+        nextCommand: 1,
+        playlist: { seed: `r${this.deps.clock.now().toString(36)}`, handed: [] },
+      });
+    }
+    this.pairing = this.pairing.filter((p) => p.name !== name);
+    this.deps.logger.info(`[Frames] ${name} paired`);
+    this.#dirty();
+  }
+
+  /** @param {string} name */
+  rejectPairing(name) {
+    const before = this.pairing.length;
+    this.pairing = this.pairing.filter((p) => p.name !== name);
+    if (before === this.pairing.length)
+      throw new HttpError(404, "unknown_pairing", `No open pairing request for ${name}`);
+    this.#dirty();
+  }
+
+  /** Remove a frame; its token stops working at once. @param {string} name */
+  remove(name) {
+    if (!this.clients.delete(name))
+      throw new HttpError(404, "unknown_client", `No frame named ${name}`);
+    const poll = this.polls.get(name);
+    if (poll) {
+      poll.wake.abort();
+      poll.resolve([]);
+      this.polls.delete(name);
+    }
+    this.deps.logger.info(`[Frames] ${name} removed`);
+    this.#dirty();
+  }
+
+  // --- settings --------------------------------------------------------------
+
+  /** @param {string} name @returns {ClientRecord} */
+  get(name) {
+    const client = this.clients.get(name);
+    if (!client) throw new HttpError(404, "unknown_client", `No frame named ${name}`);
+    return client;
+  }
+
+  /** @param {ClientRecord} client */
+  schemaOf(client) {
+    return schemaFor(client.type, client.reported?.settings);
+  }
+
+  /**
+   * Settings changed in the page.
+   *
+   * @param {string} name
+   * @param {{displayName?: unknown, settings?: Record<string, unknown>}} patch
+   */
+  update(name, patch) {
+    const client = this.get(name);
+    if (patch.displayName !== undefined) {
+      if (typeof patch.displayName !== "string" || patch.displayName.length > 60)
+        throw new HttpError(400, "invalid_request", "displayName is a text of at most 60 characters");
+      client.displayName = patch.displayName.trim();
+    }
+    if (patch.settings !== undefined) {
+      if (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings))
+        throw new HttpError(400, "invalid_request", "settings is an object of key → value");
+      const schema = this.schemaOf(client);
+      /** @type {Record<string, unknown>} */
+      const taken = {};
+      for (const [key, value] of Object.entries(patch.settings)) {
+        const checked = checkValue(schema[key], value);
+        if (!checked.ok)
+          throw new HttpError(400, "invalid_setting", `${key}: ${checked.reason}`, { key });
+        taken[key] = checked.value;
+      }
+      const changed = Object.keys(taken).filter(
+        (key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]),
+      );
+      if (changed.length) {
+        client.rev += 1;
+        for (const key of changed) {
+          client.settings[key] = taken[key];
+          client.keyRev[key] = client.rev;
+        }
+        client.ignored = client.ignored.filter((key) => !changed.includes(key));
+      }
+    }
+    this.#dirty();
+    return client;
+  }
+
+  /**
+   * How a frame stands, and what was changed at it.
+   *
+   * @param {string} name
+   * @param {Record<string, unknown>} body
+   * @returns {ClientRecord}
+   */
+  report(name, body) {
+    const client = this.get(name);
+    const now = this.deps.clock.now();
+    client.lastSeenAt = now;
+    const capabilities = /** @type {any} */ (body.capabilities);
+    if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)) {
+      client.reported = {
+        commands: Array.isArray(capabilities.commands)
+          ? capabilities.commands.filter((/** @type {unknown} */ c) => typeof c === "string" && c.length <= 40).slice(0, 32)
+          : undefined,
+        settings:
+          capabilities.settings && typeof capabilities.settings === "object" && !Array.isArray(capabilities.settings)
+            ? capabilities.settings
+            : undefined,
+      };
+    }
+    const schema = this.schemaOf(client);
+    // Settings: adopt everything on first contact, else take each changed key
+    // the server has not changed since base_rev.
+    if (body.initial === true && body.settings && typeof body.settings === "object") {
+      this.#takeFromFrame(client, schema, /** @type {Record<string, unknown>} */ (body.settings), () => true);
+    } else if (body.changed && typeof body.changed === "object" && !Array.isArray(body.changed)) {
+      const base = Number.isInteger(body.base_rev) ? /** @type {number} */ (body.base_rev) : -1;
+      this.#takeFromFrame(
+        client,
+        schema,
+        /** @type {Record<string, unknown>} */ (body.changed),
+        (key) => (client.keyRev[key] ?? 0) <= base,
+      );
+    }
+    client.settings = conform(schema, client.settings);
+    if (Array.isArray(body.ignored))
+      client.ignored = body.ignored.filter((k) => typeof k === "string" && k.length <= 40).slice(0, 32);
+    if (Array.isArray(body.done)) {
+      const done = new Set(body.done.filter((id) => typeof id === "string"));
+      client.commands = client.commands.filter((command) => !done.has(command.id));
+    }
+    client.state = normaliseState(body, client.state);
+    this.#dirty("state");
+    return client;
+  }
+
+  /**
+   * @param {ClientRecord} client
+   * @param {Record<string, import("./schema.js").SettingSpec>} schema
+   * @param {Record<string, unknown>} values
+   * @param {(key: string) => boolean} allowed
+   */
+  #takeFromFrame(client, schema, values, allowed) {
+    const changed = [];
+    for (const [key, value] of Object.entries(values)) {
+      if (!allowed(key)) continue;
+      const checked = checkValue(schema[key], value);
+      if (!checked.ok) continue;
+      if (JSON.stringify(client.settings[key]) === JSON.stringify(checked.value)) continue;
+      client.settings[key] = checked.value;
+      changed.push(key);
+    }
+    if (changed.length) {
+      client.rev += 1;
+      for (const key of changed) client.keyRev[key] = client.rev;
+      this.#dirty();
+    }
+  }
+
+  // --- commands --------------------------------------------------------------
+
+  /** @param {ClientRecord} client @returns {string[]} */
+  commandsOf(client) {
+    return client.reported?.commands ?? CLIENT_TYPES[client.type].commands;
+  }
+
+  /**
+   * Queue a command for a frame and wake its poll.
+   *
+   * @param {string} name
+   * @param {unknown} command
+   */
+  enqueue(name, command) {
+    const client = this.get(name);
+    if (!CLIENT_TYPES[client.type].capabilities.includes("commands"))
+      throw new HttpError(409, "no_commands", `A ${client.type} takes no commands`);
+    if (typeof command !== "string" || !this.commandsOf(client).includes(command))
+      throw new HttpError(400, "invalid_command", `Commands: ${this.commandsOf(client).join(", ")}`);
+    this.#dropExpired(client);
+    const entry = { id: `c${client.nextCommand++}`, name: command, at: this.deps.clock.now() };
+    client.commands.push(entry);
+    if (client.commands.length > MAX_COMMANDS) client.commands.shift();
+    const poll = this.polls.get(name);
+    if (poll) {
+      this.polls.delete(name);
+      poll.wake.abort();
+      poll.resolve(this.#deliverable(client));
+    }
+    this.#dirty();
+    return entry;
+  }
+
+  /** @param {ClientRecord} client */
+  #dropExpired(client) {
+    const now = this.deps.clock.now();
+    client.commands = client.commands.filter((command) => now - command.at <= COMMAND_TTL_MS);
+  }
+
+  /** @param {ClientRecord} client */
+  #deliverable(client) {
+    this.#dropExpired(client);
+    return client.commands.map(({ id, name }) => ({ id, name }));
+  }
+
+  /**
+   * The commands for a frame, waiting up to `waitMs` for one.
+   *
+   * @param {string} name
+   * @param {number} waitMs
+   * @param {AbortSignal} [signal] the request went away
+   * @returns {Promise<Array<{id: string, name: string}>>}
+   */
+  async waitForCommands(name, waitMs, signal) {
+    const client = this.get(name);
+    const ready = this.#deliverable(client);
+    if (ready.length || waitMs <= 0 || this.stopped) return ready;
+    const earlier = this.polls.get(name);
+    if (earlier) {
+      this.polls.delete(name);
+      earlier.wake.abort();
+      earlier.resolve([]);
+    }
+    return new Promise((resolve) => {
+      const wake = new AbortController();
+      const entry = { resolve, wake };
+      this.polls.set(name, entry);
+      const onGone = () => wake.abort();
+      signal?.addEventListener("abort", onGone, { once: true });
+      void this.deps.clock.sleep(waitMs, wake.signal).then(() => {
+        signal?.removeEventListener("abort", onGone);
+        if (this.polls.get(name) === entry) {
+          this.polls.delete(name);
+          resolve(this.clients.has(name) ? this.#deliverable(this.get(name)) : []);
+        }
+      });
+    });
+  }
+
+  // --- views -----------------------------------------------------------------
+
+  /** @returns {Array<{name: string} & Record<string, unknown>>} every frame, for the page (no token hash) */
+  list() {
+    return [...this.clients].map(([name, client]) => this.view(name, client));
+  }
+
+  /** @param {string} name @param {ClientRecord} [client] */
+  view(name, client = this.get(name)) {
+    const type = CLIENT_TYPES[client.type];
+    return {
+      name,
+      type: client.type,
+      typeLabel: type.label,
+      displayName: client.displayName,
+      capabilities: type.capabilities,
+      commands: type.capabilities.includes("commands") ? this.commandsOf(client) : [],
+      schema: this.schemaOf(client),
+      settings: client.settings,
+      settingsRev: client.rev,
+      ignored: client.ignored,
+      state: client.state,
+      lastSeenAt: client.lastSeenAt,
+      lastSyncAt: client.lastSyncAt,
+      pairedAt: client.pairedAt,
+      pendingCommands: client.commands.length,
+    };
+  }
+
+  /** A sync happened (for "last seen" and the playlist pointer). @param {string} name */
+  synced(name) {
+    const client = this.get(name);
+    client.lastSyncAt = client.lastSeenAt = this.deps.clock.now();
+    this.#dirty("state");
+  }
+
+  /**
+   * Remember the playlist handed out (inkplate).
+   *
+   * @param {string} name
+   * @param {{seed: string, handed: Array<{guid: string, seed: string}>}} playlist
+   */
+  rememberPlaylist(name, playlist) {
+    this.get(name).playlist = playlist;
+    this.#dirty();
+  }
+}
+
+/** @param {unknown} v @param {number} max */
+const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
+/** @param {unknown} v */
+const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/**
+ * Keep what the page shows of a state report, in one shape for both frame
+ * types (the inkplate's flat keys are mapped).
+ *
+ * @param {Record<string, unknown>} body
+ * @param {Record<string, unknown>|null} previous
+ */
+export function normaliseState(body, previous) {
+  const b = /** @type {any} */ (body);
+  const battery = b.battery && typeof b.battery === "object" ? b.battery : {};
+  const photo = b.photo && typeof b.photo === "object" ? b.photo : {};
+  const position = b.position && typeof b.position === "object" ? b.position : {};
+  /** @type {Record<string, unknown>} */
+  const state = {
+    release: text(b.release, 40) ?? text(b.fw, 40) ?? previous?.release,
+    playing: typeof b.playing === "boolean" ? b.playing : previous?.playing,
+    photo: {
+      id: text(photo.id, 64) ?? text(b.showing, 64) ?? /** @type {any} */ (previous?.photo)?.id,
+      taken: text(photo.taken, 10) ?? /** @type {any} */ (previous?.photo)?.taken,
+    },
+    position: num(position.index) !== undefined ? { index: num(position.index), total: num(position.total) } : previous?.position,
+    battery: {
+      v: num(battery.v) ?? num(Number(b.battery_v)) ?? /** @type {any} */ (previous?.battery)?.v,
+      pct: num(battery.pct) ?? num(b.battery_pct) ?? /** @type {any} */ (previous?.battery)?.pct,
+      charging: typeof battery.charging === "boolean" ? battery.charging : /** @type {any} */ (previous?.battery)?.charging,
+      leftMin: num(battery.left_min) ?? num(b.battery_left_min) ?? /** @type {any} */ (previous?.battery)?.leftMin,
+    },
+    cached: num(b.cached) ?? previous?.cached,
+    link: text(b.link, 40) ?? previous?.link,
+    error: b.error === null ? undefined : text(b.error, 200) ?? previous?.error,
+  };
+  return state;
+}

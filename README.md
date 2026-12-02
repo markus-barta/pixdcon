@@ -237,6 +237,24 @@ Comparing the frames with reference pictures is the consumer's job.
 
 ---
 
+## Photo frames (PIXD-136)
+
+Frames that fetch from pixdcon instead of being pushed to: an Inkplate 6 e-paper frame (gets a
+daily playlist of rendered 800×600 pictures with 8 grey levels) and the iPad slideshow (gets
+settings and commands). Open **Frames** in the page (`/frames.html`):
+
+- **Album:** paste the link of a public iCloud shared album. It is synced every 15 minutes into
+  `<data dir>/frames/album/` and never shown again (not in git, logs or API answers).
+- **Pairing:** a new frame shows a 6-digit code and asks to be paired; accept it in the page when
+  the codes match. The frame made up its own token; pixdcon keeps only its hash.
+- **Per frame:** state (last seen, battery, photo), settings from the frame's schema, commands
+  (iPad: next, prev, pause, resume), preview and calibration wedge (Inkplate).
+
+Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
+an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering; the date sits
+bottom left. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
+`guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
+
 ## MQTT topics
 
 All pixdcon topics are prefixed with `home/hsb1/pixdcon/`:

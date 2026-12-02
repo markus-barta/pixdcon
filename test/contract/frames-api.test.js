@@ -1,0 +1,369 @@
+/**
+ * Contract of the photo frame client API (PIXD-136; PAIMOS knowledge
+ * `guideline photo-frame-client-api`): pairing, sync, pictures, commands,
+ * state and the page's frame routes, through the real HTTP server on
+ * loopback. Album and renderer are fakes; the clock is manual, so command
+ * expiry and the long poll run without waiting.
+ *
+ * Owner: frames worker.
+ */
+
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { HttpServer } from "../../src/api/http-server.js";
+import { manualClock } from "../../src/core/clock.js";
+import { registerFrameRoutes } from "../../src/frames/routes.js";
+import { FramesService } from "../../src/frames/service.js";
+import { requireNetGuard } from "../helpers/harness.js";
+
+const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
+const TOKEN_A = "inkplate-token-0123456789abcdef";
+const TOKEN_B = "ipad-token-0123456789abcdefghij";
+
+/** Three photos; guids in iCloud form (with dashes). */
+function fakeAlbum() {
+  const photos = [
+    { guid: "11111111-AAAA-4000-8000-000000000001", taken: "2023-07-01" },
+    { guid: "22222222-BBBB-4000-8000-000000000002", taken: "2021-02-14" },
+    { guid: "33333333-CCCC-4000-8000-000000000003", taken: "2024-05-17" },
+  ].map((p) => ({ ...p, width: 4032, height: 3024, file: `/nowhere/${p.guid}.jpg`, bytes: 1 }));
+  /** @type {string|null} */
+  let source = null;
+  return {
+    photos: () => photos,
+    photo: (/** @type {string} */ guid) => photos.find((p) => p.guid === guid),
+    setSource: (/** @type {string|null} */ url) => {
+      if (url !== null && !url.includes("#")) throw new Error("invalid album link");
+      source = url;
+    },
+    hasSource: () => source !== null,
+    syncNow: async () => ({ ok: true, photos: photos.length, added: 0, removed: 0 }),
+    start() {},
+    stop() {},
+    status: () => ({ set: source !== null, photos: photos.length, lastSyncAt: null, lastOkAt: null, lastError: null, syncing: false }),
+  };
+}
+
+function fakeRender() {
+  /** @type {Array<Record<string, unknown>>} */
+  const calls = [];
+  return {
+    calls,
+    renderEink: async (/** @type {unknown} */ file, /** @type {Record<string, unknown>} */ options) => {
+      calls.push({ file, ...options });
+      return Buffer.from(`PNG ${JSON.stringify({ file, ...options })}`);
+    },
+    renderWedge: async (/** @type {Record<string, unknown>} */ options) => Buffer.from(`WEDGE ${options.gamma}`),
+    detectFaces: async () => [{ x: 0.4, y: 0.3, w: 0.2, h: 0.2, score: 0.9 }],
+    focusBox: () => ({ x: 0.4, y: 0.3, w: 0.2, h: 0.2 }),
+    thumbnail: async (/** @type {unknown} */ file) => Buffer.from(`JPEG ${file}`),
+  };
+}
+
+/** @param {import('node:test').TestContext} t */
+async function stack(t) {
+  requireNetGuard();
+  const dir = await mkdtemp(join(tmpdir(), "pixd136-frames-"));
+  const clock = manualClock(Date.parse("2026-12-02T10:00:00Z"));
+  const render = fakeRender();
+  const frames = new FramesService({
+    dir,
+    clock,
+    logger: quiet,
+    album: fakeAlbum(),
+    render,
+    zone: "Europe/Vienna",
+  });
+  await frames.start();
+  const server = new HttpServer({ port: 0, host: "127.0.0.1", webRoot, logger: quiet, position: () => "e-0" });
+  registerFrameRoutes(server, frames);
+  const { port } = await server.start();
+  t.after(async () => {
+    await frames.stop();
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  /**
+   * @param {string} method @param {string} path
+   * @param {{token?: string, body?: unknown, headers?: Record<string, string>}} [options]
+   */
+  const call = async (method, path, options = {}) => {
+    /** @type {Record<string, string>} */
+    const headers = { ...options.headers };
+    if (options.token) headers.Authorization = `Bearer ${options.token}`;
+    if (method !== "GET") headers["Content-Type"] = "application/json";
+    const response = await fetch(base + path, {
+      method,
+      headers,
+      body: method === "GET" ? undefined : JSON.stringify(options.body ?? {}),
+    });
+    const type = response.headers.get("content-type") ?? "";
+    const body = type.includes("json") ? await response.json() : Buffer.from(await response.arrayBuffer());
+    return { status: response.status, body: /** @type {any} */ (body), headers: response.headers };
+  };
+  /** @param {string} name @param {"inkplate"|"ipad"} type @param {string} token */
+  const pair = async (name, type, token) => {
+    const asked = await call("POST", `/api/v2/clients/${name}/pair`, { token, body: { type, code: "482913", release: "1.0" } });
+    assert.equal(asked.status, 202);
+    const accepted = await call("POST", `/api/v2/frames/pairing/${name}/accept`, { body: { code: "482913" } });
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  };
+  return { dir, clock, frames, render, call, pair, base };
+}
+
+test("frames: pairing needs the frame's token, waits for the code in the page, and never stores the token", async (t) => {
+  const { call } = await stack(t);
+  const noToken = await call("POST", "/api/v2/clients/inkplate6/pair", { body: { type: "inkplate", code: "482913" } });
+  assert.equal(noToken.status, 401);
+  assert.equal(noToken.body.code, "unauthorized");
+  const badCode = await call("POST", "/api/v2/clients/inkplate6/pair", { token: TOKEN_A, body: { type: "inkplate", code: "12ab56" } });
+  assert.equal(badCode.status, 400);
+  const asked = await call("POST", "/api/v2/clients/inkplate6/pair", { token: TOKEN_A, body: { type: "inkplate", code: "482913", release: "2612" } });
+  assert.deepEqual([asked.status, asked.body], [202, { status: "pending" }]);
+  const early = await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A });
+  assert.deepEqual([early.status, early.body.code], [401, "pairing_pending"]);
+  const listed = await call("GET", "/api/v2/frames");
+  assert.deepEqual(listed.body.pairing.map((/** @type {any} */ p) => [p.name, p.type, p.code]), [["inkplate6", "inkplate", "482913"]]);
+  assert.equal(JSON.stringify(listed.body).includes(TOKEN_A), false);
+  const wrong = await call("POST", "/api/v2/frames/pairing/inkplate6/accept", { body: { code: "000000" } });
+  assert.deepEqual([wrong.status, wrong.body.code], [404, "unknown_pairing"]);
+  const accepted = await call("POST", "/api/v2/frames/pairing/inkplate6/accept", { body: { code: "482913" } });
+  assert.equal(accepted.status, 200);
+  const again = await call("POST", "/api/v2/clients/inkplate6/pair", { token: TOKEN_A, body: { type: "inkplate", code: "482913" } });
+  assert.deepEqual([again.status, again.body], [200, { status: "paired" }]);
+  const other = await call("GET", "/api/v2/clients/inkplate6/sync", { token: "another-token-0123456789abcdef" });
+  assert.deepEqual([other.status, other.body.code], [401, "unauthorized"]);
+  const unknown = await call("GET", "/api/v2/clients/nobody/sync", { token: TOKEN_A });
+  assert.deepEqual([unknown.status, unknown.body.code], [401, "unauthorized"]);
+  await call("DELETE", "/api/v2/frames/clients/inkplate6");
+  const removed = await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A });
+  assert.deepEqual([removed.status, removed.body.code], [401, "unauthorized"]);
+});
+
+test("frames: at most five pairing requests are open; they expire after 15 minutes", async (t) => {
+  const { call, clock } = await stack(t);
+  for (let i = 0; i < 5; i++) {
+    const asked = await call("POST", `/api/v2/clients/frame-${i}/pair`, { token: `${TOKEN_A}${i}`, body: { type: "ipad", code: "111111" } });
+    assert.equal(asked.status, 202);
+  }
+  const sixth = await call("POST", "/api/v2/clients/frame-5/pair", { token: `${TOKEN_A}5`, body: { type: "ipad", code: "111111" } });
+  assert.deepEqual([sixth.status, sixth.body.code], [409, "pairing_closed"]);
+  await clock.advance(15 * 60_000 + 1);
+  const later = await call("POST", "/api/v2/clients/frame-5/pair", { token: `${TOKEN_A}5`, body: { type: "ipad", code: "111111" } });
+  assert.equal(later.status, 202);
+  assert.equal((await call("GET", "/api/v2/frames")).body.pairing.length, 1);
+});
+
+test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings, the next sync_at and a playlist of rendered pictures", async (t) => {
+  const { call, pair, render } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const sync = await call("GET", "/api/v2/clients/inkplate6/sync?battery=3.91&pct=78&fw=2612", { token: TOKEN_A });
+  assert.equal(sync.status, 200);
+  const s = sync.body;
+  assert.equal(s.api, 1);
+  assert.equal(s.tz, "CET-1CEST,M3.5.0,M10.5.0/3");
+  assert.equal(s.tz_name, "Europe/Vienna");
+  assert.equal(s.now, Date.parse("2026-12-02T10:00:00Z") / 1000);
+  assert.deepEqual(s.settings, {
+    interval_min: 60, night: { start: "23:00", end: "07:00" }, sync_at: "03:30", battery_mah: 1200,
+    order: "date", fit: "fill", orientation: 0, date: "month", gamma: 0.65,
+  });
+  assert.equal(s.settings_rev, 1);
+  // 03:30 Vienna on 3 December = 02:30 UTC.
+  assert.equal(s.next_sync_at, Date.parse("2026-12-03T02:30:00Z") / 1000);
+  assert.equal(s.next_sync_in, s.next_sync_at - s.now);
+  // Oldest first, all three photos (fewer photos than the day needs), no repeats.
+  assert.deepEqual(s.images.map((/** @type {any} */ i) => i.taken), ["2021-02-14", "2023-07-01", "2024-05-17"]);
+  for (const image of s.images) {
+    assert.match(image.id, /^[A-Za-z0-9_-]{1,40}$/);
+    assert.match(image.id, /^[0-9A-F]{32}-[0-9a-f]{6}$/i);
+    assert.equal(image.url, `/api/v2/clients/inkplate6/images/${image.id}.png`);
+  }
+  const png = await call("GET", s.images[0].url, { token: TOKEN_A });
+  assert.equal(png.status, 200);
+  assert.equal(png.headers.get("content-type"), "image/png");
+  const options = JSON.parse(png.body.toString().slice(4));
+  assert.deepEqual(
+    [options.width, options.height, options.fit, options.orientation, options.gamma, options.date, options.taken],
+    [800, 600, "fill", 0, 0.65, "month", "2021-02-14"],
+  );
+  assert.deepEqual(options.focus, { x: 0.4, y: 0.3, w: 0.2, h: 0.2 });
+  const etag = png.headers.get("etag");
+  assert.ok(etag);
+  const again = await call("GET", s.images[0].url, { token: TOKEN_A, headers: { "If-None-Match": etag } });
+  assert.equal(again.status, 304);
+  assert.ok(render.calls.length >= 1);
+  const noToken = await call("GET", s.images[0].url);
+  assert.equal(noToken.status, 401);
+  const wedge = await call("GET", "/api/v2/clients/inkplate6/images/wedge.png", { token: TOKEN_A });
+  assert.deepEqual([wedge.status, wedge.body.toString()], [200, "WEDGE 0.65"]);
+  const listed = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.deepEqual([listed.state.battery.v, listed.state.battery.pct, listed.state.release], [3.91, 78, "2612"]);
+});
+
+test("frames: a changed render setting gives every picture a new id; the old ids answer 404", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const first = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const patched = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { orientation: 90, interval_min: 30 } } });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.settingsRev, 2);
+  const bad = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { orientation: 45 } } });
+  assert.deepEqual([bad.status, bad.body.code], [400, "invalid_setting"]);
+  const second = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.equal(second.settings_rev, 2);
+  assert.notEqual(first.images[0].id, second.images[0].id);
+  assert.equal(first.images[0].id.split("-")[0], second.images[0].id.split("-")[0]);
+  const stale = await call("GET", first.images[0].url, { token: TOKEN_A });
+  assert.deepEqual([stale.status, stale.body.code], [404, "unknown_image"]);
+  assert.equal((await call("GET", second.images[0].url, { token: TOKEN_A })).status, 200);
+});
+
+test("frames: the playlist continues after the photo the inkplate reports; flat state keys are taken", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const first = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const state = await call("POST", "/api/v2/clients/inkplate6/state", {
+    token: TOKEN_A,
+    body: { fw: "2612", battery_v: 3.8, battery_pct: 70, battery_left_min: 9000, showing: first.images[0].id, cached: 3, link: "ok" },
+  });
+  assert.equal(state.status, 200);
+  assert.equal(state.body.settings_rev, 1);
+  assert.equal("images" in state.body, false);
+  const next = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.deepEqual(next.images.map((/** @type {any} */ i) => i.taken), ["2023-07-01", "2024-05-17", "2021-02-14"]);
+  const view = (await call("GET", "/api/v2/frames")).body.clients[0].state;
+  assert.deepEqual([view.release, view.battery.leftMin, view.cached, view.photo.id], ["2612", 9000, 3, first.images[0].id]);
+});
+
+test("frames: iPad settings — first contact adopts the frame's values, then last change wins per key", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const choices = {
+    interval: [5, 10, 20, 30, 60, 120, 300, 900], order: ["date", "random"], fit: ["fit", "fill"],
+    date: ["off", "year", "month", "day"], night: ["off", "20-6", "21-7", "22-7", "23-7"],
+    night_brightness: [0.05, 0.1, 0.2, 0.3], orientation: [0, 90, 180, 270], brightness: { from: 0, to: 1 },
+  };
+  const frameSettings = { interval: 20, order: "random", fit: "fit", date: "month", night: "22-7", night_brightness: 0.2, orientation: 90, brightness: 0.7 };
+  const first = await call("POST", "/api/v2/clients/ipad-wz/state", {
+    token: TOKEN_B,
+    body: { release: "26.12", playing: true, settings: frameSettings, capabilities: { commands: ["next", "prev", "pause", "resume"], settings: choices }, changed: frameSettings, base_rev: null, initial: true },
+  });
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.body.settings, frameSettings);
+  const rev = first.body.settings_rev;
+  assert.ok(rev >= 2);
+  const sync = (await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body;
+  assert.equal("images" in sync, false);
+  assert.equal(sync.next_sync_in, 60);
+  // The page changes the interval; the frame, still on the old revision, changes brightness and interval.
+  const page = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { interval: 300 } } });
+  assert.equal(page.body.settingsRev, rev + 1);
+  const outOfChoice = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { interval: 7 } } });
+  assert.equal(outOfChoice.status, 400);
+  const frame = await call("POST", "/api/v2/clients/ipad-wz/state", {
+    token: TOKEN_B,
+    body: { settings: { ...frameSettings, brightness: 0.4, interval: 10 }, changed: { brightness: 0.4, interval: 10 }, base_rev: rev, initial: false },
+  });
+  assert.equal(frame.body.settings.brightness, 0.4, "a key the server did not change is taken");
+  assert.equal(frame.body.settings.interval, 300, "a key the server changed after base_rev stays");
+  assert.equal(frame.body.settings_rev, rev + 2);
+  const ignored = await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { ignored: ["night"] } });
+  assert.equal(ignored.status, 200);
+  const view = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.deepEqual(view.ignored, ["night"]);
+  assert.deepEqual(view.schema.interval.values, choices.interval);
+  assert.deepEqual(view.schema.brightness, { kind: "range", from: 0, to: 1, default: 1 });
+  assert.deepEqual(view.commands, ["next", "prev", "pause", "resume"]);
+});
+
+test("frames: commands reach a waiting iPad at once, are delivered until done, expire after 30 s, one poll per frame", async (t) => {
+  const { call, pair, clock } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const ink = await call("POST", "/api/v2/clients/inkplate6/pair", { token: TOKEN_A, body: { type: "inkplate", code: "123456" } });
+  assert.equal(ink.status, 202);
+  await call("POST", "/api/v2/frames/pairing/inkplate6/accept", { body: { code: "123456" } });
+  const noCommands = await call("POST", "/api/v2/frames/clients/inkplate6/commands", { body: { name: "next" } });
+  assert.deepEqual([noCommands.status, noCommands.body.code], [409, "no_commands"]);
+  const invalid = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "explode" } });
+  assert.deepEqual([invalid.status, invalid.body.code], [400, "invalid_command"]);
+
+  const empty = await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B });
+  assert.deepEqual(empty.body, { commands: [] });
+
+  const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
+  await new Promise((r) => setTimeout(r, 50));
+  const sent = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "next" } });
+  assert.equal(sent.status, 201);
+  assert.deepEqual((await waiting).body, { commands: [{ id: "c1", name: "next" }] });
+
+  // Not done yet: delivered again.
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B })).body, { commands: [{ id: "c1", name: "next" }] });
+  await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { done: ["c1"] } });
+
+  // A second poll ends the first with no commands.
+  const firstPoll = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
+  await new Promise((r) => setTimeout(r, 50));
+  const secondPoll = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
+  assert.deepEqual((await firstPoll).body, { commands: [] });
+  await new Promise((r) => setTimeout(r, 50));
+  await clock.advance(30_000);
+  assert.deepEqual((await secondPoll).body, { commands: [] }, "the time is up");
+
+  // A command older than 30 s is dropped.
+  await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "pause" } });
+  await clock.advance(31_000);
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [] });
+});
+
+test("frames: the album link is accepted, never answered back, and clients.json holds hashes only", async (t) => {
+  const { call, pair, frames, dir } = await stack(t);
+  const link = "https://www.icloud.com/sharedalbum/#B0aGWZuqDGKD9Ba";
+  const set = await call("PUT", "/api/v2/frames/album", { body: { url: link } });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.set, true);
+  assert.equal(JSON.stringify((await call("GET", "/api/v2/frames")).body).includes("B0aGWZuqDGKD9Ba"), false);
+  const bad = await call("PUT", "/api/v2/frames/album", { body: { url: "https://example.com/no-token" } });
+  assert.deepEqual([bad.status, bad.body.code], [400, "invalid_album_link"]);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await frames.clients.save();
+  const stored = await readFile(join(dir, "clients.json"), "utf8");
+  assert.equal(stored.includes(TOKEN_A), false);
+  assert.match(stored, /"tokenSha256": "[0-9a-f]{64}"/);
+});
+
+test("frames: settings and pairing survive a restart", async (t) => {
+  const { call, pair, frames, dir, clock } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Wohnzimmer", settings: { interval: 120 } } });
+  await frames.clients.save();
+  const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(), render: fakeRender(), zone: "Europe/Vienna" });
+  await again.start();
+  t.after(() => again.stop());
+  const client = again.clients.authenticate("ipad-wz", TOKEN_B);
+  assert.equal(client.displayName, "Wohnzimmer");
+  assert.equal(client.settings.interval, 120);
+  assert.equal(client.rev, 2);
+});
+
+test("frames: the controller serves the frames API and page from its data directory (main.js wiring)", async (t) => {
+  const { startStack } = await import("../helpers/harness.js");
+  const stack = await startStack(t);
+  const overview = await fetch(`${stack.base}/api/v2/frames`);
+  assert.equal(overview.status, 200);
+  const body = /** @type {any} */ (await overview.json());
+  assert.deepEqual([body.clients, body.pairing, body.album.set], [[], [], false]);
+  const asked = await fetch(`${stack.base}/api/v2/clients/inkplate6/pair`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${TOKEN_A}` },
+    body: JSON.stringify({ type: "inkplate", code: "482913" }),
+  });
+  assert.equal(asked.status, 202);
+  assert.equal((await fetch(`${stack.base}/frames.html`)).status, 200);
+});

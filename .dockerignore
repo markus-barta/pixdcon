@@ -17,6 +17,7 @@
 !assets
 !version.json
 !vendor/inspr-versioning
+!vendor/yunet
 
 # Never part of an image: runtime state the scenes write next to themselves.
 scenes/**/.state

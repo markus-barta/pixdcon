@@ -1,0 +1,927 @@
+/**
+ * Album mirror (src/frames/album.js) against a fake iCloud on 127.0.0.1.
+ *
+ * The fake answers the two sharedstreams calls (webstream, webasseturls) per
+ * host and serves the images; AlbumSync's originFor points every host name
+ * (partition hosts, the moved-to host, the image host) at it, so nothing
+ * leaves loopback. Every test checks at the end that no log line carried
+ * the album token.
+ *
+ * Owner: frames worker.
+ */
+
+process.env.TZ = "Europe/Vienna";
+
+import assert from "node:assert/strict";
+import {
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+  mkdir,
+} from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { manualClock } from "../../src/core/clock.js";
+import {
+  AlbumSync,
+  parseAlbumToken,
+  partitionHost,
+} from "../../src/frames/album.js";
+
+// Made-up tokens: "B" + "1a" -> partition 1 * 62 + 36 = 98.
+const TOKEN = "B1aTestAlbumXyz";
+const LINK = `https://www.icloud.com/sharedalbum/#${TOKEN}`;
+const OTHER_TOKEN = "B1aOtherAlbum42";
+const FIRST_HOST = "p98-sharedstreams.icloud.com";
+const MOVED_HOST = "p42-sharedstreams.icloud.com";
+const IMAGE_HOST = "cvws.icloud-content.com";
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+const HEIC = Buffer.from("\0\0\0\x18ftypheic", "binary");
+
+/**
+ * @param {string} guid
+ * @param {{date?: string|null, batchDate?: string, sizes?: Array<[number, number]>, video?: boolean}} [options]
+ */
+function item(guid, options = {}) {
+  const sizes = options.sizes ?? [
+    [342, 256],
+    [2048, 1536],
+  ];
+  /** @type {Record<string, {checksum: string, fileSize: string, width: string, height: string}>} */
+  const derivatives = {};
+  for (const [width, height] of sizes) {
+    derivatives[String(Math.max(width, height))] = {
+      checksum: `${guid}-${width}x${height}`,
+      fileSize: "1000",
+      width: String(width),
+      height: String(height),
+    };
+  }
+  /** @type {Record<string, unknown>} */
+  const out = { photoGuid: guid, derivatives, caption: "" };
+  if (options.date !== null)
+    out.dateCreated = options.date ?? "2024-05-01T10:00:00Z";
+  if (options.batchDate) out.batchDateCreated = options.batchDate;
+  if (options.video) out.mediaAssetType = "video";
+  return out;
+}
+
+/** A fake iCloud: the album, the partition move and the images. */
+async function fakeICloud() {
+  const state = {
+    /** the album of TOKEN */
+    items: /** @type {unknown[]} */ ([]),
+    /** other albums, by token */
+    albums: /** @type {Record<string, unknown[]>} */ ({}),
+    /** replaces the webstream answer on the moved-to host; returns true when it handled the request */
+    webstream:
+      /** @type {((res: import("node:http").ServerResponse, host: string) => boolean)|null} */ (
+        null
+      ),
+    /** checksums served as HEIC */
+    heic: /** @type {Set<string>} */ (new Set()),
+    /** checksum -> HTTP status answered instead of the image */
+    broken: /** @type {Map<string, number>} */ (new Map()),
+    webstreamDelayMs: 0,
+    requests:
+      /** @type {Array<{method: string, host: string, path: string, headers: import("node:http").IncomingHttpHeaders, body: string}>} */ ([]),
+  };
+
+  /** @param {string} token */
+  const itemsOf = (token) =>
+    token === TOKEN ? state.items : (state.albums[token] ?? null);
+
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      const [, host = "", ...rest] = (req.url ?? "").split("/");
+      const path = `/${rest.join("/")}`;
+      state.requests.push({
+        method: req.method ?? "",
+        host,
+        path,
+        headers: req.headers,
+        body,
+      });
+      const json = (
+        /** @type {number} */ status,
+        /** @type {unknown} */ value,
+      ) => {
+        res.writeHead(status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(value));
+      };
+      const api = /^\/([^/]+)\/sharedstreams\/(webstream|webasseturls)$/.exec(
+        path,
+      );
+      if (req.method === "POST" && api) {
+        const [, token, endpoint] = api;
+        if (host === FIRST_HOST)
+          return json(330, { "X-Apple-MMe-Host": MOVED_HOST });
+        if (host !== MOVED_HOST) return json(404, {});
+        const items = itemsOf(token);
+        if (items === null) return json(404, {});
+        if (endpoint === "webstream") {
+          if (state.webstream && state.webstream(res, host)) return;
+          const answer = () => json(200, { streamName: "Test", photos: items });
+          if (state.webstreamDelayMs > 0)
+            setTimeout(answer, state.webstreamDelayMs);
+          else answer();
+          return;
+        }
+        const guids = /** @type {{photoGuids: string[]}} */ (JSON.parse(body))
+          .photoGuids;
+        /** @type {Record<string, unknown>} */
+        const links = {};
+        for (const entry of items) {
+          if (typeof entry !== "object" || entry === null) continue;
+          const it =
+            /** @type {{photoGuid: string, derivatives: Record<string, {checksum: string}>}} */ (
+              entry
+            );
+          if (!guids.includes(it.photoGuid)) continue;
+          for (const d of Object.values(it.derivatives ?? {})) {
+            links[d.checksum] = {
+              url_location: IMAGE_HOST,
+              url_path: `/S/${encodeURIComponent(d.checksum)}/IMG.JPG?o=1`,
+            };
+          }
+        }
+        return json(200, { items: links, locations: {} });
+      }
+      const image = /^\/S\/([^/]+)\/IMG\.JPG/.exec(path);
+      if (req.method === "GET" && host === IMAGE_HOST && image) {
+        const checksum = decodeURIComponent(image[1]);
+        const broken = state.broken.get(checksum);
+        if (broken) {
+          res.writeHead(broken);
+          return res.end();
+        }
+        res.writeHead(200, { "Content-Type": "image/jpeg" });
+        return res.end(
+          Buffer.concat([
+            state.heic.has(checksum) ? HEIC : JPEG,
+            Buffer.from(checksum),
+          ]),
+        );
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+  await new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(undefined)),
+  );
+  const port = /** @type {import("node:net").AddressInfo} */ (server.address())
+    .port;
+  return {
+    state,
+    originFor: (/** @type {string} */ host) =>
+      `http://127.0.0.1:${port}/${host}`,
+    /** @param {string} what "webstream", "webasseturls" or "image" */
+    count(what) {
+      return state.requests.filter((r) =>
+        what === "image"
+          ? r.host === IMAGE_HOST
+          : r.host === MOVED_HOST && r.path.endsWith(`/${what}`),
+      ).length;
+    },
+    async close() {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(() => resolve(undefined)));
+    },
+  };
+}
+
+function captureLogger() {
+  /** @type {Array<[string, string]>} */
+  const lines = [];
+  /** @param {string} level @returns {(message: string, err?: unknown) => void} */
+  const add = (level) => (message, err) => {
+    lines.push([
+      level,
+      err === undefined
+        ? message
+        : `${message} ${err instanceof Error ? err.stack : String(err)}`,
+    ]);
+  };
+  return {
+    lines,
+    logger: {
+      error: add("error"),
+      warn: add("warn"),
+      info: add("info"),
+      debug: add("debug"),
+    },
+  };
+}
+
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {Partial<import("../../src/frames/album.js").AlbumSyncDeps>} [extra]
+ */
+async function setup(t, extra = {}) {
+  const fake = await fakeICloud();
+  const dir = await mkdtemp(join(tmpdir(), "pixdcon-album-"));
+  const { lines, logger } = captureLogger();
+  /** @param {Partial<import("../../src/frames/album.js").AlbumSyncDeps>} [more] */
+  const make = (more = {}) =>
+    new AlbumSync({
+      dir,
+      logger,
+      originFor: fake.originFor,
+      retryDelayMs: 5,
+      ...extra,
+      ...more,
+    });
+  const album = make();
+  t.after(async () => {
+    album.stop();
+    await fake.close();
+    await rm(dir, { recursive: true, force: true });
+    const text = JSON.stringify(lines);
+    assert.ok(
+      !text.includes(TOKEN) && !text.includes(OTHER_TOKEN),
+      `a log line carries the album token: ${text}`,
+    );
+  });
+  return { fake, dir, album, lines, make, photosDir: join(dir, "photos") };
+}
+
+/** @param {string} dir */
+async function files(dir) {
+  try {
+    return (await readdir(dir)).sort();
+  } catch {
+    return [];
+  }
+}
+
+/** @param {AlbumSync} album */
+async function idle(album) {
+  for (let i = 0; i < 400 && album.status().syncing; i++)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(album.status().syncing, false);
+}
+
+// ---------------------------------------------------------------------------
+
+test("parseAlbumToken: the share link, a locale link and a bare token", () => {
+  assert.equal(parseAlbumToken(LINK), TOKEN);
+  assert.equal(parseAlbumToken(`  ${LINK}  `), TOKEN);
+  assert.equal(
+    parseAlbumToken(`https://icloud.com/sharedalbum/de-de/#${TOKEN}`),
+    TOKEN,
+  );
+  assert.equal(parseAlbumToken(TOKEN), TOKEN);
+  assert.equal(parseAlbumToken(`#${TOKEN}/`), TOKEN);
+  assert.equal(
+    parseAlbumToken("B0aGWZuqDGKD9Ba;Extra_-"),
+    "B0aGWZuqDGKD9Ba;Extra_-",
+  );
+  for (const bad of [
+    "",
+    "   ",
+    "short",
+    "https://www.icloud.com/sharedalbum/",
+    `https://evil.example/sharedalbum/#${TOKEN}`,
+    `https://www.icloud.com/photos/#${TOKEN}`,
+    `https://user:pw@www.icloud.com/sharedalbum/#${TOKEN}`,
+    `javascript:alert(1)#${TOKEN}`,
+    `${TOKEN}/../../etc`,
+    "B_aGWZuqDGKD9Ba", // partition digits must be base 62
+    "A;GWZuqDGKD9Ba1",
+    "x".repeat(200),
+    null,
+    42,
+  ]) {
+    assert.throws(
+      () => parseAlbumToken(bad),
+      { message: "invalid album link" },
+      String(bad),
+    );
+  }
+});
+
+test("partitionHost: one base-62 digit after A, two otherwise", () => {
+  assert.equal(partitionHost(TOKEN), FIRST_HOST);
+  assert.equal(partitionHost("A9xxxxxxxxxxxx"), "p09-sharedstreams.icloud.com");
+  assert.equal(partitionHost("Azxxxxxxxxxxxx"), "p61-sharedstreams.icloud.com");
+  assert.equal(
+    partitionHost("B0aGWZuqDGKD9Ba"),
+    "p36-sharedstreams.icloud.com",
+  );
+});
+
+test("first sync: follows the 330 move, asks with the script's headers, stores the largest JPEG derivative", async (t) => {
+  const { fake, album, dir, photosDir } = await setup(t);
+  fake.state.items = [
+    item("GUID-AAAA0001", {
+      sizes: [
+        [342, 256],
+        [4032, 3024],
+        [2048, 1536],
+      ],
+    }),
+    item("GUID-AAAA0002"),
+  ];
+  album.setSource(LINK);
+  const result = await album.syncNow();
+  assert.deepEqual(result, { ok: true, photos: 2, added: 2, removed: 0 });
+
+  const first = fake.state.requests[0];
+  assert.equal(first.host, FIRST_HOST);
+  assert.equal(first.path, `/${TOKEN}/sharedstreams/webstream`);
+  assert.equal(first.headers["content-type"], "text/plain");
+  assert.equal(first.headers.origin, "https://www.icloud.com");
+  assert.deepEqual(JSON.parse(first.body), { streamCtag: null });
+  assert.equal(
+    fake.count("webstream"),
+    1,
+    "the listing is asked again on the moved-to host",
+  );
+  assert.equal(
+    fake.count("webasseturls"),
+    1,
+    "links come from the moved-to host",
+  );
+  assert.ok(
+    !fake.state.requests.some(
+      (r) => r.host === FIRST_HOST && r.path.endsWith("webasseturls"),
+    ),
+  );
+
+  const downloaded = fake.state.requests
+    .filter((r) => r.host === IMAGE_HOST)
+    .map((r) => r.path)
+    .sort();
+  assert.deepEqual(downloaded, [
+    "/S/GUID-AAAA0001-4032x3024/IMG.JPG?o=1",
+    "/S/GUID-AAAA0002-2048x1536/IMG.JPG?o=1",
+  ]);
+
+  assert.deepEqual(await files(photosDir), [
+    "GUID-AAAA0001.jpg",
+    "GUID-AAAA0002.jpg",
+  ]);
+  const photo = album.photo("GUID-AAAA0001");
+  assert.ok(photo);
+  assert.equal(photo.width, 4032);
+  assert.equal(photo.height, 3024);
+  assert.equal(photo.file, join(photosDir, "GUID-AAAA0001.jpg"));
+  assert.equal(photo.bytes, JPEG.length + "GUID-AAAA0001-4032x3024".length);
+  assert.deepEqual(
+    await readFile(photo.file),
+    Buffer.concat([JPEG, Buffer.from("GUID-AAAA0001-4032x3024")]),
+  );
+  assert.equal(
+    (await stat(photo.file)).mtimeMs,
+    Date.parse("2024-05-01T10:00:00Z"),
+    "mtime is dateCreated",
+  );
+
+  const index = JSON.parse(await readFile(join(dir, "index.json"), "utf8"));
+  assert.equal(index.photos.length, 2);
+  for (const entry of index.photos)
+    assert.ok(!entry.file.startsWith("/"), "index paths are relative");
+  assert.ok(
+    !JSON.stringify(index).includes(TOKEN),
+    "the index does not carry the token",
+  );
+  assert.equal(album.status().lastError, null);
+  assert.equal(typeof album.status().lastOkAt, "number");
+});
+
+test("videos are skipped, items without a usable derivative too", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  const noChecksum = item("GUID-NOCHECK");
+  for (const d of Object.values(
+    /** @type {Record<string, Record<string, unknown>>} */ (
+      noChecksum.derivatives
+    ),
+  ))
+    delete d.checksum;
+  fake.state.items = [
+    item("GUID-PHOTO"),
+    item("GUID-VIDEO", { video: true }),
+    noChecksum,
+    "junk",
+    null,
+  ];
+  album.setSource(LINK);
+  const result = await album.syncNow();
+  assert.deepEqual(result, { ok: true, photos: 1, added: 1, removed: 0 });
+  assert.deepEqual(await files(photosDir), ["GUID-PHOTO.jpg"]);
+  assert.ok(!fake.state.requests.some((r) => r.path.includes("GUID-VIDEO")));
+  assert.deepEqual(
+    JSON.parse(
+      fake.state.requests.find((r) => r.path.endsWith("webasseturls"))?.body ??
+        "{}",
+    ),
+    { photoGuids: ["GUID-PHOTO"] },
+  );
+});
+
+test("taken: the local date of dateCreated (process TZ), batchDateCreated when it is missing; sorted by taken, then guid", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = [
+    item("GUID-LATE", { date: "2024-06-30T23:30:00Z" }), // 01:30 CEST on 1 July
+    item("GUID-WINTER", { date: "2024-01-15T22:59:00Z" }), // 23:59 CET, still the 15th
+    item("GUID-BATCH", { date: null, batchDate: "2023-03-03T12:00:00Z" }),
+    item("GUID-B-SAME", { date: "2024-01-15T08:00:00Z" }),
+  ];
+  album.setSource(LINK);
+  assert.equal((await album.syncNow()).ok, true);
+  assert.deepEqual(
+    album.photos().map((p) => [p.guid, p.taken]),
+    [
+      ["GUID-BATCH", "2023-03-03"],
+      ["GUID-B-SAME", "2024-01-15"],
+      ["GUID-WINTER", "2024-01-15"],
+      ["GUID-LATE", "2024-07-01"],
+    ],
+  );
+});
+
+test("incremental: only new photos are downloaded, removed ones are deleted", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  fake.state.items = [item("GUID-ONE"), item("GUID-TWO"), item("GUID-THREE")];
+  album.setSource(LINK);
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 3,
+    added: 3,
+    removed: 0,
+  });
+  assert.equal(fake.count("image"), 3);
+
+  fake.state.items = [item("GUID-ONE"), item("GUID-THREE"), item("GUID-FOUR")];
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 3,
+    added: 1,
+    removed: 1,
+  });
+  assert.equal(fake.count("image"), 4, "one more download");
+  assert.deepEqual(
+    JSON.parse(
+      fake.state.requests.filter((r) => r.path.endsWith("webasseturls")).at(-1)
+        ?.body ?? "{}",
+    ),
+    { photoGuids: ["GUID-FOUR"] },
+  );
+  assert.deepEqual(await files(photosDir), [
+    "GUID-FOUR.jpg",
+    "GUID-ONE.jpg",
+    "GUID-THREE.jpg",
+  ]);
+  assert.equal(album.photo("GUID-TWO"), undefined);
+
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 3,
+    added: 0,
+    removed: 0,
+  });
+  assert.equal(fake.count("image"), 4, "nothing downloaded twice");
+  assert.equal(
+    fake.count("webasseturls"),
+    2,
+    "no link call when nothing is missing",
+  );
+});
+
+test("links are asked for 25 photos at a time", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = Array.from({ length: 30 }, (_, i) =>
+    item(`GUID-${String(i).padStart(4, "0")}`, { sizes: [[100, 100]] }),
+  );
+  album.setSource(LINK);
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 30,
+    added: 30,
+    removed: 0,
+  });
+  const batches = fake.state.requests
+    .filter((r) => r.path.endsWith("webasseturls"))
+    .map((r) => JSON.parse(r.body).photoGuids.length);
+  assert.deepEqual(batches, [25, 5]);
+});
+
+test("deletion guard: an album that lists no photos, or only videos, keeps the mirror", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  fake.state.items = [item("GUID-KEEP1"), item("GUID-KEEP2")];
+  album.setSource(LINK);
+  await album.syncNow();
+
+  fake.state.items = [];
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 2,
+    added: 0,
+    removed: 0,
+  });
+  assert.deepEqual(await files(photosDir), [
+    "GUID-KEEP1.jpg",
+    "GUID-KEEP2.jpg",
+  ]);
+  assert.equal(album.photos().length, 2);
+
+  fake.state.items = [item("GUID-VIDEO", { video: true })];
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 2,
+    added: 0,
+    removed: 0,
+  });
+  assert.deepEqual(await files(photosDir), [
+    "GUID-KEEP1.jpg",
+    "GUID-KEEP2.jpg",
+  ]);
+
+  fake.state.webstream = (res) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ streamName: "no photo list" }));
+    return true;
+  };
+  const broken = await album.syncNow();
+  assert.equal(broken.ok, false);
+  assert.match(broken.error ?? "", /no photo list/);
+  assert.deepEqual(await files(photosDir), [
+    "GUID-KEEP1.jpg",
+    "GUID-KEEP2.jpg",
+  ]);
+  assert.equal(album.photos().length, 2);
+});
+
+test("a failing album leaves the mirror as it is and reports the error", async (t) => {
+  const { fake, album, dir, photosDir, lines } = await setup(t);
+  fake.state.items = [item("GUID-STAY1"), item("GUID-STAY2")];
+  album.setSource(LINK);
+  await album.syncNow();
+  const okAt = album.status().lastOkAt;
+  const index = await readFile(join(dir, "index.json"), "utf8");
+
+  fake.state.webstream = (res) => {
+    res.writeHead(503);
+    res.end("busy");
+    return true;
+  };
+  const before = fake.state.requests.length;
+  const result = await album.syncNow();
+  assert.equal(result.ok, false);
+  assert.equal(result.photos, 2);
+  assert.match(result.error ?? "", /HTTP 503/);
+  assert.equal(
+    fake.state.requests.length - before,
+    1 + 3,
+    "330 once, then 3 tries on the moved-to host",
+  );
+  assert.deepEqual(await files(photosDir), [
+    "GUID-STAY1.jpg",
+    "GUID-STAY2.jpg",
+  ]);
+  assert.equal(await readFile(join(dir, "index.json"), "utf8"), index);
+  const status = album.status();
+  assert.equal(status.lastOkAt, okAt);
+  assert.match(status.lastError ?? "", /HTTP 503/);
+  assert.equal(status.photos, 2);
+  assert.ok(
+    lines.some(([level, line]) => level === "warn" && /HTTP 503/.test(line)),
+  );
+
+  // 4xx is not retried.
+  fake.state.webstream = (res) => {
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end("{}");
+    return true;
+  };
+  const before404 = fake.count("webstream");
+  const missing = await album.syncNow();
+  assert.match(missing.error ?? "", /HTTP 404/);
+  assert.equal(fake.count("webstream") - before404, 1);
+
+  // Back to normal: ok again, the error is gone.
+  fake.state.webstream = null;
+  assert.equal((await album.syncNow()).ok, true);
+  assert.equal(album.status().lastError, null);
+});
+
+test("a listing that never answers times out, three times", async (t) => {
+  const { fake, album, photosDir } = await setup(t, { timeoutMs: 100 });
+  fake.state.items = [item("GUID-SLOW")];
+  album.setSource(LINK);
+  await album.syncNow();
+  fake.state.webstream = () => true; // never answers
+  const result = await album.syncNow();
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /timeout after 100 ms/);
+  assert.equal(fake.count("webstream"), 1 + 3);
+  assert.deepEqual(await files(photosDir), ["GUID-SLOW.jpg"]);
+});
+
+test("a failed download fails that photo only; the next sync fetches it", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  fake.state.items = [item("GUID-GOOD"), item("GUID-BAD")];
+  fake.state.broken.set("GUID-BAD-2048x1536", 500);
+  album.setSource(LINK);
+  const result = await album.syncNow();
+  assert.equal(result.ok, false);
+  assert.equal(result.photos, 1);
+  assert.equal(result.added, 1);
+  assert.match(result.error ?? "", /1 of 2 downloads failed/);
+  assert.equal(
+    fake.state.requests.filter((r) => r.path.includes("GUID-BAD-2048x1536"))
+      .length,
+    3,
+    "3 tries",
+  );
+  assert.equal(
+    fake.state.requests.filter((r) => r.path.includes("GUID-BAD-342x256"))
+      .length,
+    0,
+    "no smaller derivative after a failed download",
+  );
+  assert.deepEqual(
+    await files(photosDir),
+    ["GUID-GOOD.jpg"],
+    "no .part file left",
+  );
+
+  fake.state.broken.clear();
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 2,
+    added: 1,
+    removed: 0,
+  });
+});
+
+test("a HEIC derivative: the next smaller JPEG one is stored; only HEIC fails the photo", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  fake.state.items = [
+    item("GUID-HEIC"),
+    item("GUID-ALLHEIC", { sizes: [[640, 480]] }),
+  ];
+  fake.state.heic.add("GUID-HEIC-2048x1536");
+  fake.state.heic.add("GUID-ALLHEIC-640x480");
+  album.setSource(LINK);
+  const result = await album.syncNow();
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? "", /1 of 2 downloads failed/);
+  const photo = album.photo("GUID-HEIC");
+  assert.ok(photo);
+  assert.deepEqual([photo.width, photo.height], [342, 256]);
+  assert.deepEqual(await files(photosDir), ["GUID-HEIC.jpg"]);
+
+  // The smaller size sticks in the index on the next syncs.
+  await album.syncNow();
+  assert.deepEqual(
+    [album.photo("GUID-HEIC")?.width, album.photo("GUID-HEIC")?.height],
+    [342, 256],
+  );
+});
+
+test("concurrent syncNow: one sync, the same promise", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = [item("GUID-ONCE")];
+  fake.state.webstreamDelayMs = 100;
+  album.setSource(LINK);
+  const first = album.syncNow();
+  const second = album.syncNow();
+  assert.equal(first, second);
+  assert.equal(album.status().syncing, true);
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b);
+  assert.equal(fake.count("webstream"), 1);
+  assert.equal(fake.count("image"), 1);
+  assert.equal(album.status().syncing, false);
+});
+
+test("source: persisted with mode 0600, survives a restart, the token is never logged", async (t) => {
+  const { fake, album, dir, make, lines } = await setup(t);
+  fake.state.items = [item("GUID-PERSIST")];
+  assert.equal(album.hasSource(), false);
+  assert.equal(album.status().set, false);
+  assert.match((await album.syncNow()).error ?? "", /no album link/);
+
+  album.setSource(`https://www.icloud.com/sharedalbum/de-de/#${TOKEN}`);
+  const info = await stat(join(dir, "source.json"));
+  assert.equal(info.mode & 0o777, 0o600);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(dir, "source.json"), "utf8")),
+    { url: LINK },
+  );
+  assert.equal((await album.syncNow()).ok, true);
+
+  const again = make();
+  assert.equal(again.hasSource(), true);
+  assert.equal(again.status().set, true);
+  assert.equal(again.photos().length, 1, "the index is read back");
+  assert.deepEqual(await again.syncNow(), {
+    ok: true,
+    photos: 1,
+    added: 0,
+    removed: 0,
+  });
+
+  assert.throws(() => album.setSource("nonsense"), {
+    message: "invalid album link",
+  });
+  assert.equal(album.hasSource(), true, "an invalid link changes nothing");
+
+  // Errors that carry the URL are scrubbed: a broken origin makes fetch fail with it.
+  const leaky = make({ originFor: () => "http://[bad" });
+  const failed = await leaky.syncNow();
+  assert.equal(failed.ok, false);
+  assert.ok(!(failed.error ?? "").includes(TOKEN));
+  assert.ok(!(leaky.status().lastError ?? "").includes(TOKEN));
+  assert.ok(lines.length > 0);
+});
+
+test("setSource: another album or null clears the mirror; the same album changes nothing", async (t) => {
+  const { fake, album, dir, photosDir } = await setup(t);
+  fake.state.items = [item("GUID-OLD1"), item("GUID-OLD2")];
+  fake.state.albums[OTHER_TOKEN] = [item("GUID-NEW1")];
+  album.setSource(LINK);
+  await album.syncNow();
+
+  album.setSource(TOKEN); // the same album as a bare token
+  assert.equal(album.photos().length, 2);
+  assert.deepEqual(await files(photosDir), ["GUID-OLD1.jpg", "GUID-OLD2.jpg"]);
+
+  album.setSource(`https://www.icloud.com/sharedalbum/#${OTHER_TOKEN}`);
+  assert.equal(album.photos().length, 0);
+  assert.deepEqual(await files(photosDir), []);
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 1,
+    added: 1,
+    removed: 0,
+  });
+  assert.deepEqual(await files(photosDir), ["GUID-NEW1.jpg"]);
+
+  album.setSource(null);
+  assert.equal(album.hasSource(), false);
+  assert.deepEqual(album.photos(), []);
+  assert.deepEqual(await files(dir), []);
+});
+
+test("a source change during a sync abandons it; the new album syncs next", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  fake.state.items = [item("GUID-OLD")];
+  fake.state.albums[OTHER_TOKEN] = [item("GUID-NEW")];
+  fake.state.webstreamDelayMs = 100;
+  album.setSource(LINK);
+  const old = album.syncNow();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  album.setSource(OTHER_TOKEN);
+  const next = album.syncNow();
+  assert.notEqual(old, next);
+  assert.match((await old).error ?? "", /changed during the sync/);
+  assert.deepEqual(await next, { ok: true, photos: 1, added: 1, removed: 0 });
+  assert.deepEqual(await files(photosDir), ["GUID-NEW.jpg"]);
+  assert.deepEqual(
+    album.photos().map((p) => p.guid),
+    ["GUID-NEW"],
+  );
+});
+
+test("path traversal: guids outside [A-Za-z0-9-]{1,64} are skipped, a tampered index is ignored", async (t) => {
+  const { fake, album, dir, photosDir, make } = await setup(t);
+  fake.state.items = [
+    item("GUID-SAFE"),
+    item("../../escape"),
+    item("a/b"),
+    item("x".repeat(65)),
+    item(""),
+    item("dots.jpg"),
+  ];
+  album.setSource(LINK);
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 1,
+    added: 1,
+    removed: 0,
+  });
+  assert.deepEqual(await files(photosDir), ["GUID-SAFE.jpg"]);
+  assert.deepEqual(
+    (await files(dir)).filter((name) => name !== "photos"),
+    ["index.json", "source.json"],
+  );
+  assert.equal(album.photo("../../escape"), undefined);
+  assert.equal(album.photo("../source"), undefined);
+
+  const index = JSON.parse(await readFile(join(dir, "index.json"), "utf8"));
+  index.photos.push(
+    {
+      guid: "../evil",
+      taken: "2024-01-01",
+      width: 1,
+      height: 1,
+      file: "photos/../evil.jpg",
+      bytes: 1,
+    },
+    {
+      guid: "GUID-LIES",
+      taken: "2024-01-01",
+      width: 1,
+      height: 1,
+      file: "../../etc/passwd",
+      bytes: 1,
+    },
+    {
+      guid: "GUID-OTHER",
+      taken: "2024-01-01",
+      width: 1,
+      height: 1,
+      file: "photos/GUID-SAFE.jpg",
+      bytes: 1,
+    },
+  );
+  await writeFile(join(dir, "index.json"), JSON.stringify(index));
+  const reloaded = make();
+  assert.deepEqual(
+    reloaded.photos().map((p) => p.guid),
+    ["GUID-SAFE"],
+  );
+});
+
+test("files of another album (index.json names a different album) are replaced", async (t) => {
+  const { fake, dir, photosDir, make } = await setup(t);
+  await mkdir(photosDir, { recursive: true });
+  await writeFile(join(photosDir, "GUID-FOREIGN.jpg"), JPEG);
+  await writeFile(
+    join(dir, "index.json"),
+    JSON.stringify({
+      version: 1,
+      album: "0000000000000000",
+      photos: [
+        {
+          guid: "GUID-FOREIGN",
+          taken: "2020-01-01",
+          width: 1,
+          height: 1,
+          file: "photos/GUID-FOREIGN.jpg",
+          bytes: 4,
+        },
+      ],
+    }),
+  );
+  await writeFile(join(dir, "source.json"), JSON.stringify({ url: LINK }));
+  const album = make();
+  assert.deepEqual(album.photos(), [], "another album's index is not shown");
+  fake.state.items = [];
+  assert.deepEqual(await album.syncNow(), {
+    ok: true,
+    photos: 0,
+    added: 0,
+    removed: 1,
+  });
+  assert.deepEqual(await files(photosDir), []);
+});
+
+test("start/stop: first sync after the start delay, then every interval; stop schedules nothing more", async (t) => {
+  const clock = manualClock();
+  const { fake, album } = await setup(t, {
+    clock,
+    intervalMs: 60_000,
+    startDelayMs: 1_000,
+  });
+  fake.state.items = [item("GUID-TIMER")];
+  album.setSource(LINK);
+  album.start();
+  await clock.advance(999);
+  assert.equal(fake.count("webstream"), 0);
+  await clock.advance(1);
+  await idle(album);
+  assert.equal(fake.count("webstream"), 1);
+  assert.equal(album.photos().length, 1);
+
+  await clock.advance(60_000);
+  await idle(album);
+  assert.equal(fake.count("webstream"), 2);
+
+  // A sync that runs while stop() is called finishes; nothing follows it.
+  await clock.advance(60_000);
+  album.stop();
+  await idle(album);
+  assert.equal(fake.count("webstream"), 3);
+  await clock.advance(10 * 60_000);
+  assert.equal(fake.count("webstream"), 3);
+  assert.equal(clock.pending(), 0, "no timer left");
+
+  // Not started: a new link does not schedule anything.
+  album.setSource(OTHER_TOKEN);
+  await clock.advance(10 * 60_000);
+  assert.equal(clock.pending(), 0);
+});
