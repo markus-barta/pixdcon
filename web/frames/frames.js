@@ -60,6 +60,7 @@ import {
   statsHtml,
   stepsHtml,
   taken,
+  tileDate,
 } from "./parts.js";
 import { NAME_KEY, changedKeys, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
 import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
@@ -300,8 +301,11 @@ function paintAlbum(album, now) {
   const facts = [];
   if (album.set) {
     if (typeof album.url === "string" && album.url) {
-      const shown = album.url.replace(/^https:\/\/www\.icloud\.com\/sharedalbum\//, "icloud.com/sharedalbum/");
-      facts.push(["Album link", `<a class="fa-url" href="${esc(album.url)}" target="_blank" rel="noopener noreferrer">${esc(shown)}</a>`]);
+      // Short and whole: the album's token cut in the middle; the full link
+      // is the target and the tooltip.
+      const token = album.url.replace(/^.*#/, "");
+      const shown = `icloud.com · ${token.length > 14 ? `${token.slice(0, 8)}…${token.slice(-4)}` : token}`;
+      facts.push(["Album link", `<a class="fa-url" href="${esc(album.url)}" title="${esc(album.url)}" target="_blank" rel="noopener noreferrer">${esc(shown)}${icon("link")}</a>`]);
     }
     const listed = Number(progress?.albumPhotos) || 0;
     if (progress && total > 0)
@@ -367,8 +371,9 @@ function paintMosaic(album, photos) {
     if (tile) have.delete(photo.guid);
     else {
       const date = taken(photo.taken);
+      const label = tileDate(photo.taken);
       tile = fromHtml(
-        `<li class="mz" data-guid="${photo.guid}"><img alt="${date ? `Photo taken ${esc(date)}` : "Photo"}" loading="lazy" decoding="async" src="/api/v2/frames/photos/${encodeURIComponent(photo.guid)}.jpg">${date ? `<span class="mz-d">${esc(date)}</span>` : ""}</li>`,
+        `<li class="mz" data-guid="${photo.guid}"><img alt="${date ? `Photo taken ${esc(date)}` : "Photo"}" loading="lazy" decoding="async" src="/api/v2/frames/photos/${encodeURIComponent(photo.guid)}.jpg">${label ? `<span class="mz-d">${esc(label)}</span>` : ""}</li>`,
       );
     }
     if (tile === anchor) anchor = anchor.nextElementSibling;
@@ -472,7 +477,12 @@ function pictureOf(frame) {
     if (!data.album?.set || !(Number(data.album.photos) > 0)) return null;
     // What the server says the frame is at; an answer without it has only what the frame last reported.
     const showing = data.render?.frames?.[frame.name]?.showing;
-    const key = typeof showing?.id === "string" ? showing.id : `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`;
+    const key =
+      typeof showing?.previewKey === "string"
+        ? showing.previewKey
+        : typeof showing?.id === "string"
+          ? showing.id
+          : `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`;
     return { key, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(key)}` };
   }
   const id = frame.state?.photo?.id;

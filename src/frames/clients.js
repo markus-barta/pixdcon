@@ -67,6 +67,7 @@ const SAVE_MS = 200;
  * @property {number|null} lastSeenAt
  * @property {number|null} lastSyncAt
  * @property {number|null} [lastStateAt] the last POST /state (the frame's word on what it shows after a wake-up)
+ * @property {boolean} [captions] the frame draws date and number itself (sync with caps=captions, contract 2.1.0)
  * @property {boolean} [stateAfterSync] a POST /state came after the last sync (cleared by a sync, set by a state report; order, not time)
  * @property {Array<{id: string, name: string, args?: Record<string, unknown>, at: number}>} commands
  * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
@@ -202,6 +203,7 @@ export class FrameClients {
       lastSyncAt: Number(raw.lastSyncAt) || null,
       lastStateAt: Number(raw.lastStateAt) || null,
       stateAfterSync: raw.stateAfterSync === true,
+      captions: raw.captions === true,
       // Unexpired commands survive a restart (a `set` the page sent just
       // before is still delivered); #dropExpired removes the old ones.
       commands: Array.isArray(raw.commands)
@@ -442,6 +444,7 @@ export class FrameClients {
         lastSyncAt: null,
         lastStateAt: null,
         stateAfterSync: false,
+        captions: false,
         commands: [],
         nextCommand: 1,
         playlist: { seed: `r${this.deps.clock.now().toString(36)}`, rounds: [], handed: [] },
@@ -754,6 +757,18 @@ export class FrameClients {
     client.lastSyncAt = client.lastSeenAt = this.deps.clock.now();
     client.stateAfterSync = false;
     this.#dirty("state");
+  }
+
+  /**
+   * What a frame said in its sync about drawing captions itself (each sync
+   * says it again; without caps=captions the server draws them, as in 2.0).
+   * @param {string} name @param {boolean} captions
+   */
+  drawsCaptions(name, captions) {
+    const client = this.get(name);
+    if (client.captions === captions) return;
+    client.captions = captions;
+    this.#dirty();
   }
 
   /** A POST /state arrived (after a sync it ends the frame's wake-up). @param {string} name */

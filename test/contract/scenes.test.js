@@ -14,6 +14,7 @@ import test from "node:test";
 import { renameSync } from "node:fs";
 import { registerHooks } from "node:module";
 import {
+  rename,
   mkdir,
   mkdtemp,
   writeFile,
@@ -1675,6 +1676,17 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
   const dir = await mkdtemp(join(OUT_DIR, "watch-contract-"));
   const file = join(dir, "scene.js");
   await writeFile(file, "// baseline");
+  // Whole files only (temporary file, then rename): a plain writeFile
+  // truncates first, and on a slow runner the debounced read could land
+  // between truncate and write and see "" (PIXD-137). The order of hint,
+  // debounce and lane is what this test is about, not that gap.
+  let n = 0;
+  /** @param {string} text */
+  const put = async (text) => {
+    const temp = join(OUT_DIR, `watch-put-${process.pid}-${n++}`);
+    await writeFile(temp, text);
+    await rename(temp, file);
+  };
   /** @type {string[]} */
   const seen = [];
   let finishFirst = () => {};
@@ -1697,13 +1709,13 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
   });
   watcher.start();
   watcher.start();
-  await writeFile(file, "// first hint");
+  await put("// first hint");
   await new Promise((resolve) => setTimeout(resolve, 5));
   assert.deepEqual(seen, [], "no read on the native hint");
-  await writeFile(file, "// last content before debounce");
+  await put("// last content before debounce");
   await waitFor(() => seen.length === 1);
   assert.deepEqual(seen, ["last content before debounce"]);
-  await writeFile(file, "// changed during the first reload");
+  await put("// changed during the first reload");
   await new Promise((resolve) => setTimeout(resolve, 75));
   assert.equal(seen.length, 1, "the pending reload waits");
   finishFirst();

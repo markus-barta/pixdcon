@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
+import { tileDate } from "../../web/frames/dates.js";
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -138,4 +139,11 @@ test("frames page: a sync past the page's wait is still running, not a failure; 
   });
   assert.deepEqual(syncNote(error), { text: "The sync is still running in pixdcon; its progress shows above.", tone: "ok" });
   assert.deepEqual(syncNote(new Error("pixdcon answered 502")), { text: "The sync could not be started: pixdcon answered 502", tone: "bad" });
+});
+
+test("frames page: a mosaic tile's date leaves out the current year", () => {
+  assert.equal(tileDate("2026-11-26", 2026), "26 Nov");
+  assert.equal(tileDate("2025-11-26", 2026), "26 Nov 2025");
+  assert.equal(tileDate("2026-11", 2026), "Nov");
+  assert.equal(tileDate("", 2026), "");
 });
