@@ -617,6 +617,9 @@ export class FrameClients {
     const state = /** @type {any} */ (client.state);
     if (typeof state.nextAt === "number" && (state.nextAt < now - 600_000 || state.nextAt > now + 86_400_000 + 600_000))
       state.nextAt = undefined;
+    // night_until likewise: the night's end, at most a day ahead.
+    if (typeof state.nightUntil === "number" && (state.nightUntil < now - 600_000 || state.nightUntil > now + 86_400_000 + 600_000))
+      state.nightUntil = undefined;
     this.#dirty("state");
     return client;
   }
@@ -863,6 +866,8 @@ export function normaliseState(body, previous) {
     // a missing next_at means the show stands (paused, one photo, night). A
     // report without either (only done/ignored) changes neither.
     nextAt: snapshot ? epochMs(b.next_at) : epochMs(b.next_at) ?? /** @type {any} */ (previous)?.nextAt,
+    // iPad night mode: when the night ends (only during it, or after "night now").
+    nightUntil: snapshot ? epochMs(b.night_until) : epochMs(b.night_until) ?? /** @type {any} */ (previous)?.nightUntil,
     screen: SCREENS.has(b.screen) ? b.screen : snapshot ? undefined : /** @type {any} */ (previous)?.screen,
   };
   return state;

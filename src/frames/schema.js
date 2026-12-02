@@ -24,7 +24,7 @@
  */
 
 /**
- * @typedef {{kind: "enum", values: Array<string|number>, default: string|number}
+ * @typedef {{kind: "enum", values: Array<string|number|boolean>, default: string|number|boolean}
  *   | {kind: "range", from: number, to: number, step?: number, default: number}
  *   | {kind: "int", min: number, max: number, presets?: number[], default: number}
  *   | {kind: "time", default: string}
@@ -153,13 +153,15 @@ export function schemaFor(type, reported) {
         .filter(
           (value) =>
             (typeof value === "number" && Number.isFinite(value)) ||
-            (typeof value === "string" && value.length <= 40),
+            (typeof value === "string" && value.length <= 40) ||
+            // a yes/no setting the frame offers as [false, true] (iPad night_weekend)
+            typeof value === "boolean",
         )
         .slice(0, 64);
       if (values.length === 0) continue;
       const fallback =
         known && "default" in known && values.includes(/** @type {any} */ (known.default))
-          ? /** @type {string|number} */ (known.default)
+          ? /** @type {string|number|boolean} */ (known.default)
           : values[0];
       schema[key] = { kind: "enum", values, default: fallback };
     } else if (
