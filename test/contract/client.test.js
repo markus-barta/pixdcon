@@ -7442,7 +7442,10 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
       assert.deepEqual(running.current(), { route: router.parseHash(hash).route, params: router.parseHash(hash).params });
       assert.equal(fakeDocument.activeElement, root.querySelector("h1"), "replacement page receives focus");
     }
+    // The tab is called what the page's entry of the top bar is called (PIXD-114).
+    assert.equal(/** @type {any} */ (fakeDocument).title, "Settings · pixdcon", "the raw config belongs to Settings");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
+    assert.equal(/** @type {any} */ (fakeDocument).title, "Devices · pixdcon");
     assert.equal(global.__r6Routes.zoom.name, "d1");
     const zoom = global.__r6Routes.zoom;
     zoom.options.onStep("d2"); assert.equal(location.hash, "#/devices/d2/enlarged");
@@ -9237,7 +9240,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   //    witnesses them; the "config patch"/"config adopt"/"config add
   //    device" R4 kinds drive the unscoped view.
   // Old: 1277acb9bd6770201c51667da5faad7d04567eb2aad5ec7ac3a664c263d4d78e
-  assert.equal(digest, "ef9991296dc7c46df78f8b1d97b53d94ee02dcb6a2157c79e87432ab03fdf6e4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-114 tab title: 423 -> 424 writers; extractor and owner tags
+  // unchanged. router.js markNav: document.title (=), synchronous in follow()
+  // beside the aria-current it already sets, from the same parsed address;
+  // "guard probe r6: route identity …" reads it after its route changes.
+  // Old: ef9991296dc7c46df78f8b1d97b53d94ee02dcb6a2157c79e87432ab03fdf6e4
+  assert.equal(digest, "a1be65401f5130caf43b3f4aba51209432440c3c2366a7d85c27dcc11369dcf8", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

@@ -410,7 +410,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/router.js:158",
+      "site": "web/js/router.js:162",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "a route change (the address)",
       "metadata": "a command of the user (a click, a key, a form)",
