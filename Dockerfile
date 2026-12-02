@@ -57,8 +57,8 @@ COPY version.json ./
 COPY vendor/inspr-versioning ./vendor/inspr-versioning
 # YuNet face detection model (MIT, vendor/yunet/LICENSE-yunet.txt) for the photo frames.
 COPY vendor/yunet ./vendor/yunet
-# Caption glyphs for the e-ink pictures (Literata, SIL OFL 1.1; dev/caption-font.js writes them from the TTF).
-COPY vendor/fonts/literata/caption.json vendor/fonts/literata/OFL.txt ./vendor/fonts/literata/
+# Caption glyphs for the e-ink pictures (Cormorant Garamond, SIL OFL 1.1; dev/caption-font.js writes them from the TTF).
+COPY vendor/fonts/caption/caption.json vendor/fonts/caption/OFL.txt ./vendor/fonts/caption/
 
 RUN mkdir -p /data
 

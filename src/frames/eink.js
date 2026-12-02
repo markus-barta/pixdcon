@@ -43,13 +43,15 @@
  * The buffer is always width × height (default 800×600) as the panel scans it.
  *
  * Date caption (`date`, from `taken` YYYY-MM-DD): off | year "2026" | month
- * "Mai 2026" | day "17. Mai 2026", German month names. Bottom left as the
+ * "Mai 2026" | day "17. Mai 2026", Austrian German month names ("Jänner"), as
+ * the iPad frame writes them. Bottom left as the
  * picture is seen: a white box 38 px high, 12 px from the left and bottom
  * edges (in the 800×600 landscape picture y 550…587; the firmware's WAKE tab
  * at x 0…44, y 503…547 stays clear), corners rounded by 7 px, 12 px padding
- * left and right. The text is Literata SemiBold (src/frames/caption-font.js)
- * at a 28 px em, kerned, black: cap height 19.6 px, baseline 29 px below the
- * box top (y 579), descenders end 6 px further down. The mode changes only
+ * left and right. The text is Cormorant Garamond SemiBold Italic, the iPad
+ * frame's date face (src/frames/caption-font.js), at a 32 px em, kerned,
+ * black: cap height 20 px, baseline 28 px below the box top (y 578),
+ * descenders end 9 px further down. The mode changes only
  * the box width. That is `overlay` "plate"; "subtle" (the default) draws no
  * box: the text at the same place, over a white copy of itself 1 and 2 px
  * lower, a fine shadow that keeps it legible on dark parts of the photo (the
@@ -67,7 +69,7 @@
 
 import { crc32, deflateSync } from "node:zlib";
 import sharp from "sharp";
-import { capHeight, drawCoverage, measure } from "./caption-font.js";
+import { drawCoverage, measure } from "./caption-font.js";
 
 /** The panel's 8 grey levels, index = its 3-bit value (0 black … 7 white). */
 export const LEVELS = Object.freeze([0, 36, 73, 109, 146, 182, 219, 255]);
@@ -79,21 +81,22 @@ export const HEIGHT = 600;
 
 /** Caption geometry, in pixels of the picture. */
 export const CAPTION = Object.freeze({
-  size: 28,
+  size: 32,
+  baseline: 28,
   height: 38,
   padX: 12,
   margin: 12,
   radius: 7,
 });
 
-/** Wedge step labels: em and the strip they sit in. */
-const LABEL = Object.freeze({ size: 14, strip: 18 });
+/** Wedge step labels: em, the strip they sit in, baseline in the strip (old-style figures descend). */
+const LABEL = Object.freeze({ size: 15, strip: 18, baseline: 13 });
 
 /** Share of a too tall photo's excess that is cut at the top when there is no focus. */
 const TOP_SHARE = 0.3;
 
 const MONTHS_DE = [
-  "Januar",
+  "Jänner",
   "Februar",
   "März",
   "April",
@@ -366,16 +369,17 @@ export function captionText(mode, taken) {
  */
 function drawCaption(picture, width, height, text, overlay = "plate") {
   if (!text) return null;
-  const { size, height: boxH, padX, margin, radius } = CAPTION;
+  const { size, baseline, height: boxH, padX, margin, radius } = CAPTION;
   const boxW = Math.min(width - 2 * margin, Math.ceil(measure(text, size)) + 2 * padX);
   const x0 = margin;
   const y0 = height - margin - boxH;
   if (boxW <= 2 * radius || y0 < 0) return null;
-  const ink = new Float32Array(boxW * boxH);
-  const baseline = Math.round((boxH + capHeight(size)) / 2);
-  drawCoverage(ink, boxW, boxH, text, size, padX, baseline);
   if (overlay === "subtle") {
-    for (let y = 0; y < boxH; y++) {
+    // Below the box line too: a descender's shadow reaches 2 px further.
+    const inkH = Math.min(height - y0, boxH + 4);
+    const ink = new Float32Array(boxW * inkH);
+    drawCoverage(ink, boxW, inkH, text, size, padX, baseline);
+    for (let y = 0; y < inkH; y++) {
       for (let x = 0; x < boxW; x++) {
         const t = ink[y * boxW + x];
         const shadow = Math.max(y >= 1 ? ink[(y - 1) * boxW + x] : 0, y >= 2 ? ink[(y - 2) * boxW + x] : 0);
@@ -387,6 +391,8 @@ function drawCaption(picture, width, height, text, overlay = "plate") {
     }
     return { x: x0, y: y0, w: boxW, h: boxH };
   }
+  const ink = new Float32Array(boxW * boxH);
+  drawCoverage(ink, boxW, boxH, text, size, padX, baseline);
   for (let y = 0; y < boxH; y++) {
     for (let x = 0; x < boxW; x++) {
       const box = roundedCoverage(x, y, boxW, boxH, radius);
@@ -609,7 +615,7 @@ export async function renderWedge(options = {}) {
 
   // Step labels: black on the white strip, anti-aliased, rounded to the levels.
   const ink = new Float32Array(pw * labelH);
-  const labelBaseline = Math.round((labelH + capHeight(LABEL.size)) / 2);
+  const labelBaseline = LABEL.baseline;
   for (let i = 0; i < steps; i++) {
     const label = String(Math.round((i * 255) / (steps - 1)));
     const x = Math.round((stepX(i) + stepX(i + 1) - measure(label, LABEL.size)) / 2);

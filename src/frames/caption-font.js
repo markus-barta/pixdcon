@@ -1,8 +1,9 @@
 /**
- * The caption font of the e-ink pictures (PIXD-136): Literata SemiBold
- * (SIL OFL 1.1, vendor/fonts/literata/OFL.txt), drawn as grey coverage.
+ * The caption font of the e-ink pictures (PIXD-136): Cormorant Garamond
+ * SemiBold Italic, the iPad frame's date face (SIL OFL 1.1,
+ * vendor/fonts/caption/OFL.txt), drawn as grey coverage.
  *
- * The glyph outlines and the kerning come from vendor/fonts/literata/caption.json,
+ * The glyph outlines and the kerning come from vendor/fonts/caption/caption.json,
  * which dev/caption-font.js writes from the TTF. This module rasterises
  * them itself: quadratic outlines flattened to lines, non-zero winding, 8
  * sub-scanlines per pixel row with exact horizontal coverage. Pure
@@ -26,7 +27,7 @@ import { readFileSync } from "node:fs";
 
 /** @type {CaptionFontFile} */
 const FONT = JSON.parse(
-  readFileSync(new URL("../../vendor/fonts/literata/caption.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../../vendor/fonts/caption/caption.json", import.meta.url), "utf8"),
 );
 
 /** Sub-scanlines per pixel row. */

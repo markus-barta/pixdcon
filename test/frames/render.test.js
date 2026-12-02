@@ -418,6 +418,7 @@ test("captionText: year, German month, day", () => {
   assert.equal(captionText("month", "2026-05-17"), "Mai 2026");
   assert.equal(captionText("day", "2026-05-17"), "17. Mai 2026");
   assert.equal(captionText("day", "2026-03-07"), "7. März 2026");
+  assert.equal(captionText("month", "2027-01-09"), "Jänner 2027", "Austrian, as the iPad frame writes it");
   assert.equal(captionText("day", "2026-05-17T09:30:00"), "17. Mai 2026");
   assert.equal(captionText("day", "2026-05"), "Mai 2026");
   assert.equal(captionText("month", "2026"), "2026");
@@ -428,7 +429,7 @@ test("captionText: year, German month, day", () => {
 
 test("every character a caption can have is in the font", () => {
   const months = [
-    "Januar",
+    "Jänner",
     "Februar",
     "März",
     "April",
@@ -452,8 +453,8 @@ test("the caption font file is what dev/caption-font.js makes of the TTF", async
   assert.match(stdout, /current/);
 });
 
-test("caption metrics: Literata at 28 px, kerned", () => {
-  assert.ok(Math.abs(capHeight(28) - 19.6) < 0.05, `cap ${capHeight(28)}`);
+test("caption metrics: Cormorant Garamond SemiBold Italic at 32 px, kerned", () => {
+  assert.ok(Math.abs(capHeight(32) - 20) < 0.05, `cap ${capHeight(32)}`);
   // Kerning pulls "AV" together.
   assert.ok(measure("AV", 28) < measure("A", 28) + measure("V", 28) - 2);
   // A character the font lacks takes the space's advance.
@@ -533,7 +534,7 @@ test("the subtle caption (default): no box, black text over a white shadow 1 and
       const i = y * 800 + x;
       if (plain.grey[i] === dated.grey[i]) continue;
       assert.ok(
-        x >= box.x0 + padX - 2 && x < box.x1 - padX + 2 && y >= box.y0 + 4 && y < box.y1,
+        x >= box.x0 + padX - 4 && x < box.x1 - padX + 4 && y >= box.y0 + 2 && y < box.y1 + 4,
         `pixel ${x},${y} changed outside the text and its shadow`,
       );
       if (dated.grey[i] === 0) black++;
@@ -541,7 +542,7 @@ test("the subtle caption (default): no box, black text over a white shadow 1 and
     }
   }
   assert.ok(black > 300, `${black} black text pixels`);
-  assert.ok(white > 100, `${white} white shadow pixels`);
+  assert.ok(white > 50, `${white} white shadow pixels`);
   // No plate: the dithered photo goes on in the box's top padding.
   const row = dated.grey.subarray((box.y0 + 2) * 800 + box.x0, (box.y0 + 2) * 800 + box.x1);
   assert.ok(new Set(row).size > 1 && !row.every((v) => v === 255), "no white box");
