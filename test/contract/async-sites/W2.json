@@ -178,7 +178,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/main.js:100",
+      "site": "web/js/main.js:97",
       "id": "timer:setInterval#1",
       "input": "the 1 s clock of the page",
       "metadata": "none: a hint (rule 3.0)",
@@ -186,7 +186,7 @@
       "test": "test/contract/client.test.js: client timers:"
     },
     {
-      "site": "web/js/main.js:108",
+      "site": "web/js/main.js:105",
       "id": "subscribe:subscribe#2",
       "input": "the devices the store holds, to ask once per device life for its last frame",
       "metadata": "epoch, device name and incarnation",
@@ -194,7 +194,7 @@
       "test": "test/contract/client.test.js: client previews:"
     },
     {
-      "site": "web/js/main.js:140",
+      "site": "web/js/main.js:137",
       "id": "listener:window.addEventListener(\"pagehide\")#1",
       "input": "the page is left",
       "metadata": "the page's session id",

@@ -7874,7 +7874,7 @@ test("r4 harness: guard probe r6: bootstrap API and network errors, and a top ba
     for (const kind of ["api", "network"])
       for (const display of ["pretty", "semver"]) {
         /** @type {Map<string, any>} */
-        const nodes = new Map(["app", "overlay-count", "restart", "mqtt-dot", "mqtt-text"].map((id) => [id, makeElement("div")]));
+        const nodes = new Map(["app", "restart", "mqtt-dot", "mqtt-text"].map((id) => [id, makeElement("div")]));
         /** @type {string[]} */
         const asked = [];
         document.getElementById = (/** @type {string} */ id) => { asked.push(id); return nodes.get(id); };
@@ -7897,15 +7897,15 @@ test("r4 harness: guard probe r6: bootstrap API and network errors, and a top ba
         assert.equal(asked.includes("version"), false, "B6: the top bar writes no version");
         assert.deepEqual(copies, [], "B6: nothing in the top bar copies a version");
         assert.equal(nodes.get("mqtt-dot").title, "Own MQTT status", "A8: the dot alone says what it means");
-        assert.equal(nodes.get("overlay-count").textContent, "2"); assert.equal(nodes.get("restart").hidden, false);
-        assert.equal(nodes.get("overlay-count").hidden, false);
+        // PIXD-114: no Overlays entry, so no count in the bar: Devices' title line and each row say what is in effect.
+        assert.equal(asked.includes("overlay-count"), false, "the top bar writes no overlay count");
+        assert.equal(nodes.get("restart").hidden, false);
         assert.equal(nodes.get("restart").title, "Own restart reason");
         assert.equal(nodes.get("mqtt-dot").className, "dot bad");
         assert.equal(nodes.get("mqtt-text").textContent, "Own MQTT status");
         assert.equal(nodes.get("mqtt-text").style.color, "var(--bad)");
         top.overlayCount = 0; top.restart.shown = false; top.mqtt.cls = "";
         paints[0](global.__r6Main.state);
-        assert.equal(nodes.get("overlay-count").textContent, ""); assert.equal(nodes.get("overlay-count").hidden, true);
         assert.equal(nodes.get("restart").hidden, true); assert.equal(nodes.get("mqtt-text").style.color, "");
       }
   } finally { Reflect.deleteProperty(global, "__r6Main"); if (saved) Object.defineProperty(document, "getElementById", saved); else Reflect.deleteProperty(document, "getElementById"); }
@@ -9245,7 +9245,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // beside the aria-current it already sets, from the same parsed address;
   // "guard probe r6: route identity …" reads it after its route changes.
   // Old: ef9991296dc7c46df78f8b1d97b53d94ee02dcb6a2157c79e87432ab03fdf6e4
-  assert.equal(digest, "a1be65401f5130caf43b3f4aba51209432440c3c2366a7d85c27dcc11369dcf8", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-114 no overlay count in the bar: 424 -> 422 writers; extractor and
+  // owner tags unchanged. main.js: the count's `hidden` and `textContent`
+  // writes in the top bar's store subscriber are gone with the badge; the
+  // top-bar guard probe asserts that the bar no longer asks for the element.
+  // Old: a1be65401f5130caf43b3f4aba51209432440c3c2366a7d85c27dcc11369dcf8
+  assert.equal(digest, "5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

@@ -142,7 +142,8 @@ export function whenText(at, now) {
  * the next change is due. Without `showing` (an answer that has none) the
  * line says what the frame last reported; for a frame that runs its own
  * show (the iPad: `playing`, `screen`, `nextAt`, `photo.shownAt`) that is
- * "since 21:48 · next 22:51", or "paused" or "night (dim)" while it stands.
+ * "since 21:48 · next 22:51", or "since 21:48 · night (dim)" while it stands
+ * for the night; that it is paused is in its slideshow chip.
  *
  * @param {any} frame
  * @param {any} showing `render.frames[name].showing`, or nothing
@@ -172,7 +173,7 @@ export function captionHtml(frame, showing, now) {
     const second = [];
     if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
     if (typeof state.nextAt === "number" && state.nextAt > 0) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
-    else if (state.playing === false && !dark) second.push("paused");
+    // That the show is paused is the slideshow chip's word; the caption adds only what the chip does not say.
     if (dark) second.push(dark);
     return `${parts.length ? `<span>${parts.join(" · ")}</span>` : ""}${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
   }

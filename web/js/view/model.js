@@ -285,7 +285,7 @@ export function deviceStatus(view, state) {
 
 /**
  * @param {ClientState} state
- * @returns {{overlayCount: number, mqtt: {dot: string, text: string, cls: string}, restart: {shown: boolean, title: string}, version: {pretty: string, canonical: string, utc: string}|null}}
+ * @returns {{mqtt: {dot: string, text: string, cls: string}, restart: {shown: boolean, title: string}, version: {pretty: string, canonical: string, utc: string}|null}}
  */
 export function header(state) {
   const mqtt = state.mqtt;
@@ -303,10 +303,6 @@ export function header(state) {
   }
   const restart = state.controller?.restartRequired ?? null;
   return {
-    overlayCount:
-      state.loaded && state.live.state !== "lost"
-        ? overlaysInEffect(state.overlays)
-        : 0,
     mqtt: line,
     restart: {
       shown: Boolean(restart),

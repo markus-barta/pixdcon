@@ -59,8 +59,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 .nav a{height:34px;display:inline-flex;align-items:center;gap:6px;padding:0 14px;border-radius:17px;color:var(--text-2);text-decoration:none;font-weight:500;white-space:nowrap;transition:background-color .15s ease,color .15s ease}
 .nav a:hover{color:var(--text);background:var(--tint)}
 .nav a[aria-current="page"]{color:var(--bg);background:var(--text)}
-.nav .count{min-width:18px;height:18px;display:inline-grid;place-items:center;padding:0 5px;border-radius:9px;background:var(--ovr);color:var(--bg);font:600 11px/1 var(--mono)}
-.nav .count[hidden]{display:none}
 .conn{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--text-2);font-size:13px;white-space:nowrap}
 
 /* status dots: filled = reachable, ring = not reachable */
