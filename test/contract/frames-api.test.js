@@ -533,6 +533,39 @@ test("frames: an iPad reports when its photo went up, when the next comes and ho
   assert.equal((await state()).nextAt, (now + 86_400) * 1000, "a day ahead is fine");
 });
 
+test("frames: iPad night mode settings — mixed and yes/no choices are offered and sent as they are; night_until is kept while the night lasts", async (t) => {
+  const { call, pair, clock } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const now = Math.floor(clock.now() / 1000);
+  /** @param {Record<string, unknown>} body */
+  const post = (body) => call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body });
+  await post({
+    playing: true,
+    settings: { night: "22-7", night_style: "dark", night_wake: "morning", night_weekend: false },
+    capabilities: {
+      commands: ["next", "prev", "pause", "resume", "set"],
+      settings: { night: ["off", "21-6", "22-7", "23-7", "23-8"], night_style: ["dim", "dark"], night_wake: [5, 10, 30, "morning"], night_weekend: [false, true] },
+    },
+    screen: "off",
+    night_until: now + 8 * 3600,
+  });
+  const view = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.deepEqual(view.schema.night_weekend, { kind: "enum", values: [false, true], default: false });
+  assert.deepEqual(view.schema.night_wake.values, [5, 10, 30, "morning"]);
+  assert.deepEqual([view.settings.night_weekend, view.settings.night_wake], [false, "morning"]);
+  assert.deepEqual([view.state.screen, view.state.nightUntil], ["off", (now + 8 * 3600) * 1000]);
+  // A yes/no change goes to the frame as a boolean; a value outside its choices is refused.
+  const patched = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { night_weekend: true, night_wake: 10 } } });
+  assert.equal(patched.status, 200);
+  assert.deepEqual(patched.body.lastSet.args, { night_weekend: true, night_wake: 10 });
+  const refused = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { night_weekend: "yes" } } });
+  assert.deepEqual([refused.status, refused.body.code], [400, "invalid_setting"]);
+  // Day again: a snapshot without night_until clears it.
+  await post({ playing: true, screen: "on", next_at: now + 60 });
+  const day = (await call("GET", "/api/v2/frames")).body.clients[0].state;
+  assert.deepEqual([day.nightUntil, day.screen], [undefined, "on"]);
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);
