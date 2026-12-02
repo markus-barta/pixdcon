@@ -133,7 +133,9 @@ input[type=range]:disabled{opacity:.5}
 .val.off{color:var(--text-3);background:var(--tint)}
 
 /* pixel previews */
-.pv{display:block;background:#000;outline:1px solid var(--pv-line);outline-offset:0;image-rendering:pixelated;border-radius:2px;box-shadow:0 0 0 4px #050506,0 0 0 5px rgba(255,255,255,.08),0 12px 24px -10px rgba(0,0,0,.55)}
+/* A preview is the display in its bezel, with the light it throws: pixel-preview.js sets --glow (the mean colour of the lit pixels) and --glow-a. */
+.pv{display:block;background:#000;outline:1px solid var(--pv-line);outline-offset:0;image-rendering:pixelated;border-radius:2px;box-shadow:0 0 0 4px #050506,0 0 0 5px rgba(255,255,255,.08),0 12px 24px -10px rgba(0,0,0,.55),0 0 34px 4px rgb(var(--glow,0 0 0) / var(--glow-a,0));transition:box-shadow .8s ease}
+@media (prefers-reduced-motion: reduce){.pv{transition:none}}
 .pv-empty{display:flex;align-items:center;justify-content:center;color:#9aa3ad;font-size:12px;line-height:16px;text-align:center;padding:0 8px}
 
 /* source line (what is showing and why) */

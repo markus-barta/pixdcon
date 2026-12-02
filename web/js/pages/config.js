@@ -445,10 +445,11 @@ export const page = {
       <div class="st-body" role="rowgroup"></div>
     </div>
   </section>
+  ${mounted === "settings" ? `<section data-part="overlays" aria-labelledby="h-ov"></section>` : ""}
   <section class="sec" aria-labelledby="h-ui">
     <div class="sec-h"><h2 id="h-ui">This browser</h2></div>
     <div class="pref"><span>Theme</span><div class="seg" id="theme-seg" role="group" aria-label="Theme"><button type="button" value="system">System</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button></div><span class="t3">Stored in this browser only.</span></div>
-  </section>${mounted === "settings" ? `<section data-part="overlays" aria-labelledby="h-ov"></section>` : ""}`;
+  </section>`;
     root.addEventListener("click", onClick);
     root.addEventListener("input", onInput);
     root.addEventListener("change", onInput);

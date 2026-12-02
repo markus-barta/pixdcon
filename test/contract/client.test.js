@@ -659,11 +659,11 @@ test("client pages, a record that is not confirmed (item 11): after a reconnect 
   assert.equal(deviceStatus(off, state).label, "Off");
 
   // The device page of d1: the source shows what decides now, one line says what waits.
-  assert.equal(waitingSceneOverlay(state, state.devices.get("d1")), "MQTT overlay 'tv' is not confirmed since the reconnect at 18:42 · Overlays");
+  assert.equal(waitingSceneOverlay(state, state.devices.get("d1")), "MQTT overlay 'tv' is not confirmed since the reconnect at 18:42");
   const now = showingNow(state, state.devices.get("d1"));
   assert.equal(now.source.text, "Your choice, saved in config.json");
   assert.equal(now.tint, "", "no violet tint: nothing is wrong");
-  assert.equal(waitingSettingsLine(state, "d1", "clock"), "1 setting overlay is waiting for the broker · Overlays");
+  assert.equal(waitingSettingsLine(state, "d1", "clock"), "1 setting overlay is waiting for the broker");
 
   // Item 12: the config overlay's Clear while this instance is not its writer.
   const blob = overlayRow(state, restricting[2]);
@@ -1039,8 +1039,9 @@ class FakeElement extends FakeNode {
     this.attrs = new Map();
     /** @type {Map<string, Array<(event: any) => void>>} */
     this.listeners = new Map();
-    /** @type {Record<string, string>} */
-    this.style = { cssText: "" };
+    // Declarations by name; setProperty keeps a custom property (--glow) the way an assignment keeps a known one.
+    /** @type {any} */
+    this.style = { cssText: "", setProperty(/** @type {string} */ name, /** @type {string} */ value) { this[name] = value; } };
     this.clientWidth = 320;
     this.clientHeight = 160;
     this.scrollTop = 0;
@@ -7476,6 +7477,8 @@ test("r4 harness: guard probe r6: pixel frame validity, canvas pixels, grid, vei
         assert.deepEqual([...image.data.slice(0, 4)], scale === 1 ? veil ? [40, 48, 56, 255] : [100, 120, 140, 255] : veil ? [6, 7, 8, 255] : [15, 18, 21, 255]);
         assert.equal(host.querySelector(".pv-empty").hidden, true);
         assert.equal(host.querySelector("canvas").hidden, false);
+        // The light the display throws (PIXD-114): the mean colour of its lit pixels at full strength; a veiled display throws less.
+        assert.deepEqual([host.querySelector("canvas").style["--glow"], host.querySelector("canvas").style["--glow-a"]], ["201 228 255", veil ? "0.20" : "0.50"]);
         preview.draw(frame, { veil, reason: null });
         assert.equal(images.length, before + 1, "unchanged frame and render state are cached");
       }
@@ -7755,7 +7758,7 @@ function r6ViewOwners(model) {
           assert.equal(model.waitingSettingsLine(state, "d1", "clock"), model.waitingSettingsLine(other, "d1", "clock"));
           assert.equal(model.previewCount(state, own), variant === 2 ? 0 : 2, "the current scene's own preview data is retained");
           assert.match(model.waitingSettingsLine(state, "d1", "clock"), /^1 setting overlay/);
-          assert.equal(model.waitingSceneOverlay(state, own), variant === 0 ? undefined : `MQTT overlay 'clock' is not confirmed since the reconnect at ${model.reconnectAt(state)} · Overlays`);
+          assert.equal(model.waitingSceneOverlay(state, own), variant === 0 ? undefined : `MQTT overlay 'clock' is not confirmed since the reconnect at ${model.reconnectAt(state)}`);
           assert.equal(model.healthRow(state, own).name, "d1");
           assert.equal(model.previewState(state, own).frame, frame, "the current owner's frame is selected exactly");
         }
@@ -16541,6 +16544,43 @@ test("PIXD-114 no duplicates: Settings has no device table and lists the overlay
     assert.equal(root.querySelector(".ht-none").textContent, "");
   } finally {
     healthPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+});
+
+test("PIXD-114 (gate PR #56, 2): what happens in the photo frames' part of Devices is theirs: a submit, a slider, a select or a button there starts nothing of the Devices page", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicesPage.mount(root, {});
+  try {
+    const slot = root.querySelector("[data-wall-frames]");
+    // The frames module builds real forms and controls in the slot; these stand for them.
+    slot.innerHTML = `<form class="fa-link"><input type="range" value="40"><select><option value="weather">Weather</option></select><button type="button" data-act="mode" data-mode="stop">Stop</button></form>`;
+    const form = slot.querySelector("form");
+    const [range, select, button] = [form.querySelector("input"), form.querySelector("select"), form.querySelector("button")];
+    form.dispatchEvent(new FakeEvent("submit"));
+    typeInto(range, "40", "input");
+    typeInto(range, "40", "change");
+    typeInto(select, "weather", "change");
+    click(button);
+    await settle();
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [], "no Add device, no brightness, no scene, no mode");
+    assert.doesNotMatch(root.querySelector(".dt-row").textContent, /Not |Adding|Setting|Switching|Stopping/);
+    // The page's own form still adds a device.
+    devicesPage.unmount();
+    bootPages(() => []);
+    devicesPage.mount(root, {});
+    const own = root.querySelector("form.addf");
+    typeInto(own.querySelector('[name="name"]'), "d9");
+    typeInto(own.querySelector('[name="ip"]'), "192.168.1.9");
+    own.dispatchEvent(new FakeEvent("submit"));
+    await settle();
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["POST /api/v2/devices"]);
+    assert.deepEqual(calls[0].body, { name: "d9", type: "ulanzi", ip: "192.168.1.9" });
+  } finally {
+    devicesPage.unmount();
     root.remove();
     await drain(calls);
   }
