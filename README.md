@@ -64,7 +64,7 @@ docker run -d --name pixdcon2 \
   -e MOSQUITTO_PASS=yourpassword \
   -v $(pwd)/data:/data \
   -v $(pwd)/scenes:/data/scenes:ro \
-  -v $(pwd)/generated-scenes:/data/generated-scenes:ro \
+  -v $(pwd)/generated-scenes:/data/generated-scenes \
   pixdcon2
 ```
 

@@ -7,7 +7,7 @@
  * flirc_tv_radio_pixoo189_scene_toggle publishes a retained scene overlay to
  * home/hsb1/pixdcon/overlay/device/pixoo-189/scene. Do not change a string
  * here without a migration of the retained messages and of the consumers.
- * test/contract/topics.test.js pins them.
+ * test/contract/wire.test.js pins them.
  *
  * Three bases, all configurable (config.json `mqtt`), all defaulting to v1:
  *   baseTopic         home/hsb1/pixdcon   overlays, per-device controls, telemetry

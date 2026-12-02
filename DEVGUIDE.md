@@ -270,7 +270,8 @@ sleepMs = max(scene_delay, max(0, minFrameMs − renderTime))
 - Render takes 50ms, scene returns 100ms, minFrameMs=500 → sleep 450ms (floor enforced)
 - Render takes 600ms, minFrameMs=500 → sleep scene_delay (render already exceeded floor)
 
-Set `minFrameMs: 0` to disable throttling entirely.
+`minFrameMs` must be a positive integer (milliseconds); use a small value such as `1` for
+practically no floor.
 
 ## Error Handling & Power-Cycle Recovery
 
@@ -596,7 +597,7 @@ uptime while ICMP/ARP remain responsive. Fix: power cycle via `powerCyclePlugin`
 All pixdcon topics are under `home/hsb1/pixdcon/` (`mqtt.baseTopic`; controller status
 under `mqtt.statusBaseTopic`, the same by default). The topic strings are the v1 wire
 contract Home Assistant depends on; the complete list is `src/mqtt/topics.js`, pinned by
-`test/contract/topics.test.js`.
+`test/contract/wire.test.js`.
 
 | Topic                       | Direction            | Description                             |
 | --------------------------- | -------------------- | --------------------------------------- |
