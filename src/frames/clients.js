@@ -126,8 +126,8 @@ export class FrameClients {
     this.stopped = false;
     /** A state report removed commands: written before its answer (saveIfNeeded). */
     this.ackPending = false;
-    /** The write of acknowledged commands that is running, if any. @type {Promise<void>|null} */
-    this.ackSaving = null;
+    /** Acknowledgement checks, one after the other (saveIfNeeded). @type {Promise<void>} */
+    this.ackChain = Promise.resolve();
     /** @type {Set<() => void>} */
     this.listeners = new Set();
   }
@@ -267,31 +267,33 @@ export class FrameClients {
 
   /**
    * Write now if a state report removed carried-out commands, and answer
-   * only once that is on disk:
-   *  - a report that comes in while such a write runs (say, the same `done`
-   *    again) waits for it
-   *  - a failed write stays pending and fails this report too, so the frame
-   *    sends it again and nothing is confirmed that a restart would undo
+   * only once that is on disk. The checks run strictly one after the other:
+   * each report's check comes after every earlier one, so it sees either
+   * its acknowledgement written by an earlier write that succeeded, or still
+   * pending (not yet written, or an earlier write failed) and writes it then.
+   * A failed write keeps it pending and fails this report, so the frame
+   * sends it again; nothing is confirmed that a restart would undo.
    */
-  async saveIfNeeded() {
-    if (this.ackSaving) await this.ackSaving;
-    if (!this.ackPending) return;
-    this.ackPending = false;
-    if (this.saveTimer) {
-      this.saveTimer.abort();
-      this.saveTimer = null;
-      this.saveDue = null;
-    }
-    const write = this.save().catch((error) => {
-      this.ackPending = true;
-      throw error;
-    });
-    this.ackSaving = write;
-    try {
-      await write;
-    } finally {
-      if (this.ackSaving === write) this.ackSaving = null;
-    }
+  saveIfNeeded() {
+    const link = this.ackChain
+      .catch(() => {})
+      .then(async () => {
+        if (!this.ackPending) return;
+        this.ackPending = false;
+        if (this.saveTimer) {
+          this.saveTimer.abort();
+          this.saveTimer = null;
+          this.saveDue = null;
+        }
+        try {
+          await this.save();
+        } catch (error) {
+          this.ackPending = true;
+          throw error;
+        }
+      });
+    this.ackChain = link;
+    return link;
   }
 
   /** End every waiting poll, cancel the timer, write what is pending. */

@@ -374,3 +374,43 @@ test("acknowledged commands: a duplicate done waits for the running write; a fai
   await frames.clients.saveIfNeeded();
   assert.equal(frames.clients.ackPending, false);
 });
+
+test("acknowledged commands: overlapping batches — every report answers only after a write that holds its acknowledgement", async (t) => {
+  const { frames } = await service(t);
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}t`, { type: "ipad", code: "565656" });
+  frames.clients.acceptPairing("ipad-wz", "565656");
+  frames.clients.report("ipad-wz", { capabilities: { commands: ["next"] } });
+  const c1 = frames.clients.enqueue("ipad-wz", "next");
+  const c2 = frames.clients.enqueue("ipad-wz", "next");
+  /** @type {Array<() => void>} */
+  const finish = [];
+  /** @type {Array<() => void>} */
+  const fail = [];
+  /** @type {string[][]} */
+  const written = [];
+  frames.clients.save = () => {
+    written.push(frames.clients.get("ipad-wz").commands.map((c) => c.id));
+    return new Promise((resolve, reject) => { finish.push(() => resolve(undefined)); fail.push(() => reject(new Error("disk full"))); });
+  };
+  frames.clients.report("ipad-wz", { done: [c1.id] });
+  const a = frames.clients.saveIfNeeded(); // write A: c1
+  await new Promise((r) => setTimeout(r, 5));
+  frames.clients.report("ipad-wz", { done: [c2.id] });
+  const b = frames.clients.saveIfNeeded(); // waits for A, then writes B: c2
+  frames.clients.report("ipad-wz", { done: [c2.id] });
+  let duplicateAnswered = false;
+  const duplicate = frames.clients.saveIfNeeded().then(() => { duplicateAnswered = true; }, () => { duplicateAnswered = true; });
+  finish[0]();
+  await a;
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(written.length, 2, "write B started");
+  assert.equal(duplicateAnswered, false, "the duplicate waits for B");
+  fail[1](); // B fails
+  await assert.rejects(b, /disk full/);
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(written.length, 3, "the duplicate's check writes again");
+  assert.equal(duplicateAnswered, false);
+  finish[2]();
+  await duplicate;
+  assert.deepEqual(written[2], [], "c2's acknowledgement is in the write the duplicate waited for");
+});
