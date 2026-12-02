@@ -455,7 +455,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:371",
+      "site": "src/frames/service.js:372",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -463,7 +463,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:371",
+      "site": "src/frames/service.js:372",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -471,7 +471,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:407",
+      "site": "src/frames/service.js:408",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -611,7 +611,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:407",
+      "site": "src/frames/service.js:408",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",
