@@ -46,7 +46,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* top bar */
 .top{position:sticky;top:0;z-index:20;background:var(--bar);-webkit-backdrop-filter:saturate(1.4) blur(14px);backdrop-filter:saturate(1.4) blur(14px);border-bottom:1px solid var(--line)}
 .top-in{max-width:1376px;margin:0 auto;padding:0 32px;height:56px;display:flex;align-items:center;gap:28px}
-.brand{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.brand{display:flex;align-items:center;gap:10px;white-space:nowrap;color:inherit;text-decoration:none;border-radius:6px}
 .brand b{font:700 18px/24px var(--display);letter-spacing:-.02em}
 /* The mark: three by three pixels, lit like a display. */
 .brand .mark{width:18px;height:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
@@ -275,7 +275,7 @@ input[type=range]:disabled{opacity:.5}
     .dt-row{grid-template-areas:"pv dev open" "show show show" "mode mode mode" "bri bri bri"}
     .bri{grid-template-columns:48px minmax(0,1fr) 54px}
   }
-  .loading-row{height:120px;padding:0 20px;display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:var(--text-2)}.loading-row span{display:flex;align-items:center;gap:8px}
+  .loading-row{height:120px;padding:0 20px;display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--r);background:var(--surface) linear-gradient(100deg,transparent 30%,var(--grain) 50%,transparent 70%) no-repeat 100% 0 / 300% 100%;animation:shimmer 1.6s linear infinite;color:var(--text-2)}.loading-row span{display:flex;align-items:center;gap:8px}
   .dt.frozen .dt-row{opacity:.55}.dt.frozen .pv{filter:grayscale(1)}
   .addf{display:grid;grid-template-columns:minmax(160px,220px) minmax(200px,240px) minmax(150px,200px) max-content;justify-content:start;gap:12px;align-items:end}
   .addf label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-2);font-weight:500}
@@ -311,9 +311,10 @@ input[type=range]:disabled{opacity:.5}
   .p-devices .name{font-size:15px}
 }
 
-/* Rows and cards rise once when they are put on the page. */
+/* Rows and cards rise once when they are put on the page; the row that stands for them while they load shimmers. */
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion: reduce){.p-devices .dt-row{animation:none;transition:none}}
+@keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
+@media (prefers-reduced-motion: reduce){.p-devices .dt-row,.p-devices .loading-row{animation:none;transition:none}}
 
 /* ---- Device (pixd-device-*) ---- */
 .p-device {
