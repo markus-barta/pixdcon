@@ -498,8 +498,10 @@ main.p-devices{display:flex;flex-direction:column}
 .p-device .below .mono,.p-device .why code{overflow-wrap:anywhere;min-width:0}
 /* A phone: the title has the line to itself and may wrap; the state and Edit follow under it. */
 @media (max-width:760px){
-  .p-device .dev-head{flex-wrap:wrap;gap:10px 16px}
-  .p-device .dh{flex-basis:100%}
+  .p-device .dev-head{flex-wrap:wrap;align-items:center;gap:10px 16px}
+  .p-device .dev-head .dh{flex:1 1 100%}
+  .p-device .dev-head .st-slot{margin:0}
+  .p-device .why .acts{margin-top:10px}
   .p-device .dh-line h1{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
   .p-device .dh .sub{white-space:normal}
   .p-device .st-slot{margin:0;align-self:center}

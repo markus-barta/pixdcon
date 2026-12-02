@@ -1060,11 +1060,11 @@ function mount(target) {
         <h3>No photo frame is paired yet</h3>
         <p>Start a frame. It shows a six-digit code and its request appears here; compare the two codes and accept.</p>
       </div>
-      <button class="btn fx-empty-album" type="button" data-act="album-toggle" aria-expanded="false" hidden>${icon("photo")}Set up the photo album</button>
+      <button class="btn fx-empty-album" type="button" data-act="album-toggle" hidden>${icon("photo")}Set up the photo album</button>
     </div>
     <section class="fx-album" aria-labelledby="fx-h-album" data-state="none">
-      <button class="btn fa-toggle" type="button" data-act="album-toggle" aria-expanded="false" aria-label="Details of the photo album" hidden><span>Details</span>${icon("down", "")}</button>
-      <div class="fa-main">
+      <button class="btn fa-toggle" type="button" data-act="album-toggle" aria-expanded="false" aria-controls="fx-album-main" aria-label="Details of the photo album" hidden><span>Details</span>${icon("down", "")}</button>
+      <div class="fa-main" id="fx-album-main">
         <div class="fa-top"><h3 id="fx-h-album">Photo album</h3><span class="fa-pill"></span><span class="fa-kind">iCloud shared album · checked every 15 minutes</span></div>
         <p class="fa-figure" hidden></p>
         <div class="fa-progress" hidden>
