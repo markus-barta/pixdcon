@@ -422,9 +422,14 @@ export class FramesService {
     this.warming = true;
     try {
       while (!this.stopped && this.warmQueue.size) {
-        for (const [client, ids] of [...this.warmQueue]) {
+        // Each frame's queue is read afresh at its turn: a sync or a settings
+        // change may have replaced it while another frame's picture rendered,
+        // and only the queue taken from is removed when it runs empty.
+        for (const client of [...this.warmQueue.keys()]) {
+          const ids = this.warmQueue.get(client);
+          if (!ids) continue;
           const id = ids.shift();
-          if (ids.length === 0) this.warmQueue.delete(client);
+          if (ids.length === 0 && this.warmQueue.get(client) === ids) this.warmQueue.delete(client);
           if (id === undefined || this.stopped) continue;
           try {
             await this.image(client, `${id}.png`);
@@ -437,6 +442,22 @@ export class FramesService {
     } finally {
       this.warming = false;
     }
+  }
+
+  /**
+   * Render a frame's current list with its current settings in the
+   * background (after a settings change; a sync does it with its new list).
+   * Pictures already there are only read.
+   * @param {string} name
+   */
+  prewarm(name) {
+    const client = this.clients.get(name);
+    if (!CLIENT_TYPES[client.type].capabilities.includes("images") || this.stopped) return;
+    const numbering = this.#numbering();
+    const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
+    if (!ids.length) return;
+    this.warmQueue.set(name, ids.slice(0, MAX_WARM_PER_FRAME));
+    void this.#warm();
   }
 
   /** @returns {number} pictures waiting to be rendered ahead (for tests and the page) */
@@ -609,12 +630,17 @@ export class FramesService {
     }
     // Confirmed only right after a report that names a photo of the album,
     // before the first step; anything else (a step, even round the whole
-    // list back to it) is worked out.
-    const estimated = lost || steps > 0 || !reported || photo !== reported;
+    // list back to it) is worked out. Between a sync and the state report
+    // that ends that wake-up the frame may already show another picture (a
+    // due change, or new settings), so a report older than the sync confirms
+    // nothing either.
+    const stale = client.lastSyncAt !== null && client.stateAfterSync !== true;
+    const estimated = lost || stale || steps > 0 || !reported || photo !== reported;
     if (!photo) {
       photo = photos[0] ?? null;
     }
-    return { photo, estimated, confirmedAt: client.lastSyncAt, nextChangeAt };
+    // When the frame last said itself what it shows (a state report), or null.
+    return { photo, estimated, confirmedAt: client.lastStateAt ?? null, nextChangeAt };
   }
 
   /**
