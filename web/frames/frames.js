@@ -162,7 +162,9 @@ function cardHtml(frame) {
     s.release ? ["Release", s.release] : null,
     s.error ? ["Last error", s.error] : null,
   ].filter(Boolean);
+  // `set` has no button: the settings form sends it with its values.
   const commands = frame.commands
+    .filter((/** @type {string} */ c) => c !== "set")
     .map((/** @type {string} */ c) => `<button class="btn" type="button" data-act="command" data-name="${esc(frame.name)}" data-command="${esc(c)}">${esc(c)}</button>`)
     .join("");
   const fields = Object.entries(frame.schema)

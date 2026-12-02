@@ -78,7 +78,8 @@ export const CLIENT_TYPES = Object.freeze({
   ipad: {
     label: "iPad frame",
     capabilities: ["commands"],
-    commands: ["next", "prev", "pause", "resume", "set"],
+    // `set` is sent only to a frame that lists it in capabilities.commands (clients.js).
+    commands: ["next", "prev", "pause", "resume"],
     settings: {
       interval: {
         kind: "enum",

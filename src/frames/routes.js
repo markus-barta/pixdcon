@@ -145,7 +145,7 @@ export function registerFrameRoutes(server, frames) {
     },
     {
       summary: "How the frame stands, what was changed at it, which commands it carried out",
-      body: "{release|fw, playing, photo, position, battery, settings, capabilities, done, ignored, changed, base_rev, initial, …}",
+      body: "{release|fw, playing, photo, position, battery, settings (frame-owned types: the truth), capabilities, done, ignored (keys of the last set not taken), …}",
       ok: "like sync, without images",
     },
   );

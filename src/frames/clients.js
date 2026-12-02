@@ -117,7 +117,7 @@ export class FrameClients {
     this.clients = new Map();
     /** @type {PairingRequest[]} */
     this.pairing = [];
-    /** @type {Map<string, {resolve: (commands: Array<{id: string, name: string}>) => void, wake: AbortController}>} */
+    /** @type {Map<string, {resolve: (commands: Array<{id: string, name: string, args?: Record<string, unknown>}>) => void, wake: AbortController}>} */
     this.polls = new Map();
     /** @type {Promise<void>} */
     this.saving = Promise.resolve();
@@ -181,7 +181,13 @@ export class FrameClients {
       ignored: Array.isArray(raw.ignored) ? raw.ignored.filter((/** @type {unknown} */ k) => typeof k === "string") : [],
       lastSeenAt: Number(raw.lastSeenAt) || null,
       lastSyncAt: Number(raw.lastSyncAt) || null,
-      commands: [],
+      // Unexpired commands survive a restart (a `set` the page sent just
+      // before is still delivered); #dropExpired removes the old ones.
+      commands: Array.isArray(raw.commands)
+        ? raw.commands
+            .filter((/** @type {any} */ c) => c && typeof c.id === "string" && typeof c.name === "string" && Number.isFinite(c.at))
+            .slice(-MAX_COMMANDS)
+        : [],
       nextCommand: Number.isInteger(raw.nextCommand) ? raw.nextCommand : 1,
       playlist: {
         seed: typeof raw.playlist?.seed === "string" ? raw.playlist.seed : "r1",
@@ -244,10 +250,7 @@ export class FrameClients {
       /** @type {Record<string, unknown>} */
       const clients = {};
       for (const [name, client] of this.clients) {
-        /** @type {Partial<ClientRecord>} */
-        const kept = { ...client };
-        delete kept.commands; // commands live only in memory (30 s)
-        clients[name] = kept;
+        clients[name] = client;
       }
       const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing }, null, 1)}\n`;
       const temp = `${this.file}.tmp-${process.pid}`;
@@ -568,6 +571,10 @@ export class FrameClients {
     /** @type {Record<string, unknown>|undefined} */
     let checked;
     if (command === "set") {
+      // Only a frame that said it takes `set` gets one: its reported choices
+      // are what the values are checked against.
+      if (!client.reported?.commands?.includes("set"))
+        throw new HttpError(409, "no_set", "This frame has not reported that it takes set; wait for its first state");
       if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length === 0)
         throw new HttpError(400, "invalid_command", "set needs args: {setting: value, …}");
       checked = this.#checkSettings(client, /** @type {Record<string, unknown>} */ (args));
@@ -614,7 +621,7 @@ export class FrameClients {
    * @param {string} name
    * @param {number} waitMs
    * @param {AbortSignal} [signal] the request went away
-   * @returns {Promise<Array<{id: string, name: string}>>}
+   * @returns {Promise<Array<{id: string, name: string, args?: Record<string, unknown>}>>}
    */
   async waitForCommands(name, waitMs, signal) {
     const client = this.get(name);
@@ -651,6 +658,8 @@ export class FrameClients {
 
   /** @param {string} name @param {ClientRecord} [client] */
   view(name, client = this.get(name)) {
+    // A set the frame never fetched lapses after 30 s, also while nobody polls.
+    this.#dropExpired(client);
     const type = CLIENT_TYPES[client.type];
     return {
       name,

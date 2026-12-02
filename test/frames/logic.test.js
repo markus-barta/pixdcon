@@ -312,3 +312,29 @@ test("set: refused for a frame that does not offer it, without args, or with a v
   assert.throws(() => frames.clients.enqueue("inkplate6", "set", { interval_min: 30 }), /takes no commands/);
   assert.equal(frames.clients.enqueue("ipad-wz", "set", { interval: 10 }).args?.interval, 10);
 });
+
+test("set: never before the frame reported it takes set; a set nobody fetches shows as expired on the page; a pending set survives a restart", async (t) => {
+  const { frames, clock, dir, list } = await service(t);
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}v`, { type: "ipad", code: "121212" });
+  frames.clients.acceptPairing("ipad-wz", "121212");
+  // Not reported yet: no set, whatever the defaults say.
+  assert.throws(() => frames.clients.enqueue("ipad-wz", "set", { interval: 60 }), /Commands: next, prev, pause, resume/);
+  frames.clients.report("ipad-wz", { settings: { interval: 20 }, capabilities: { commands: ["next", "set"], settings: { interval: [20, 60] } } });
+  frames.clients.update("ipad-wz", { settings: { interval: 60 } });
+  // A restart one second later: the set is still delivered.
+  await clock.advance(1000);
+  await frames.clients.save();
+  const again = new FramesService({
+    dir, clock, logger: quiet, zone: "Europe/Vienna",
+    album: { photos: () => list, photo: () => undefined, setSource() {}, hasSource: () => true, syncNow: async () => ({ ok: true, photos: 0, added: 0, removed: 0 }), start() {}, stop() {}, status: () => ({}) },
+    render: { renderEink: async () => Buffer.alloc(0), renderWedge: async () => Buffer.alloc(0), focus: async () => ({ box: null, faces: 0 }), thumbnail: async () => Buffer.alloc(0) },
+  });
+  await again.start();
+  t.after(() => again.stop());
+  const delivered = await again.clients.waitForCommands("ipad-wz", 0);
+  assert.deepEqual(delivered.map((c) => [c.name, c.args]), [["set", { interval: 60 }]]);
+  assert.equal(again.clients.view("ipad-wz").lastSet?.status, "pending");
+  // Nobody fetches it: the page sees it expire without any poll.
+  await clock.advance(30_000);
+  assert.equal(again.clients.view("ipad-wz").lastSet?.status, "expired");
+});
