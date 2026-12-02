@@ -215,6 +215,9 @@ export function registerFrameRoutes(server, frames) {
       checkName(ctx.params.name);
       const body = await ctx.body();
       clients.update(ctx.params.name, { displayName: body.displayName, settings: /** @type {any} */ (body.settings) });
+      // New render settings make new pictures: render them now, before the
+      // frame's next sync asks for them (its download pass is short).
+      frames.prewarm(ctx.params.name);
       return server.answer(clients.view(ctx.params.name));
     },
     {

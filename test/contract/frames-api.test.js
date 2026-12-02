@@ -272,7 +272,7 @@ test("frames: the page's picture is the photo the inkplate reported, stepped on 
     JSON.parse((await call("GET", "/api/v2/frames/clients/inkplate6/preview.png")).body.toString().slice(4)).taken;
   let now = await showing();
   assert.deepEqual([now.id, now.estimated], [shown.id, true], "right after the sync: what it reported, not confirmed until its state report");
-  assert.equal(now.confirmedAt, Date.parse("2026-12-02T10:00:00Z"));
+  assert.equal(now.confirmedAt, null, "no state report yet: nothing confirmed");
   assert.equal(now.nextChangeAt, Date.parse("2026-12-02T11:00:00Z"), "interval_min 60");
   assert.equal(await previewTaken(), shown.taken);
   await clock.advance(61 * 60_000);
@@ -385,6 +385,28 @@ test("frames: 'on the frame now' only after a state report newer than the last s
   await clock.advance(60_000);
   await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id.replace(/-.*/, "-aaaaaa"), shown_at: Math.floor(clock.now() / 1000) - 360 } });
   assert.equal((await showing()).estimated, false, "confirmed again");
+  assert.equal((await showing()).confirmedAt, clock.now(), "confirmed at the state report");
+  // A state report and then a sync in the same millisecond: the sync comes later, nothing confirmed.
+  await call("GET", `/api/v2/clients/inkplate6/sync?photo=${s.images[0].id}`, { token: TOKEN_A });
+  assert.equal((await showing()).estimated, true, "order counts, not the clock");
+});
+
+test("frames: a change of render settings renders the frame's list at once, before its next sync", async (t) => {
+  const { call, pair, render, frames } = await stack(t, { photos: 5 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A });
+  for (let i = 0; i < 400 && frames.warmPending() > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const before = render.calls.length;
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { overlay_style: "tint" } } });
+  for (let i = 0; i < 400 && render.calls.length < before + 8; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  const tinted = render.calls.slice(before);
+  assert.equal(tinted.length, 8, "all 8 pictures of its list, without a sync");
+  assert.ok(tinted.every((c) => c.overlay === "tint"));
+  // A change that is no render setting renders nothing.
+  const after = render.calls.length;
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { battery_mah: 1500 } } });
+  for (let i = 0; i < 40; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(render.calls.length, after, "the pictures are there already: only read");
 });
 
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {

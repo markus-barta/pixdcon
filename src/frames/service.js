@@ -439,6 +439,22 @@ export class FramesService {
     }
   }
 
+  /**
+   * Render a frame's current list with its current settings in the
+   * background (after a settings change; a sync does it with its new list).
+   * Pictures already there are only read.
+   * @param {string} name
+   */
+  prewarm(name) {
+    const client = this.clients.get(name);
+    if (!CLIENT_TYPES[client.type].capabilities.includes("images") || this.stopped) return;
+    const numbering = this.#numbering();
+    const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
+    if (!ids.length) return;
+    this.warmQueue.set(name, ids.slice(0, MAX_WARM_PER_FRAME));
+    void this.#warm();
+  }
+
   /** @returns {number} pictures waiting to be rendered ahead (for tests and the page) */
   warmPending() {
     let count = 0;
@@ -613,12 +629,13 @@ export class FramesService {
     // that ends that wake-up the frame may already show another picture (a
     // due change, or new settings), so a report older than the sync confirms
     // nothing either.
-    const stale = client.lastSyncAt !== null && (client.lastStateAt ?? 0) < client.lastSyncAt;
+    const stale = client.lastSyncAt !== null && client.stateAfterSync !== true;
     const estimated = lost || stale || steps > 0 || !reported || photo !== reported;
     if (!photo) {
       photo = photos[0] ?? null;
     }
-    return { photo, estimated, confirmedAt: client.lastSyncAt, nextChangeAt };
+    // When the frame last said itself what it shows (a state report), or null.
+    return { photo, estimated, confirmedAt: client.lastStateAt ?? null, nextChangeAt };
   }
 
   /**
