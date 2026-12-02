@@ -527,10 +527,10 @@ main.p-devices{display:flex;flex-direction:column}
 .p-raw {
   .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
   .crumb:hover{color:var(--text);background:var(--tint)}
-  .edbar{display:flex;align-items:center;gap:8px;min-height:44px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 0}
+  .edbar{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 0}
   .edbar .state{margin-right:auto;display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
   .edbar .state.ok{color:var(--ok)}.edbar .state.bad{color:var(--bad)}
-  .ed{display:grid;grid-template-columns:52px minmax(0,1fr);height:calc(100vh - 250px);min-height:360px;border-bottom:1px solid var(--line);background:var(--code-bg)}
+  .ed{display:grid;grid-template-columns:52px minmax(0,1fr);height:calc(100vh - 270px);min-height:360px;margin-top:12px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--code-bg)}
   .ed .gut{margin:0;padding:12px 10px 12px 0;text-align:right;font:12.5px/20px var(--mono);color:var(--text-3);overflow:hidden;user-select:none;border-right:1px solid var(--line)}
   .ed .gut b{display:block;font-weight:400}
   .ed .gut b.err{color:var(--bad);font-weight:700;background:var(--bad-tint)}

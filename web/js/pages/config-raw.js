@@ -367,7 +367,7 @@ export const page = {
     // still runs keeps its slot (busy), and says its outcome when it comes.
     forgetIdle((key) => SLOTS.includes(key));
     root.innerHTML = `
-  <a class="crumb" href="#/config">${icon("left")}Config</a>
+  <a class="crumb" href="#/config">${icon("left")}Settings</a>
   <div class="head"><h1 tabindex="-1">Raw config.json</h1><span class="sub" role="status"></span></div>
   <div class="edbar">
     <span class="state" role="status"></span>
