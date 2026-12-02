@@ -326,8 +326,8 @@
   .fa-facts{margin-top:18px}
   .fa-facts .fact{min-width:0;max-width:100%}
   .fa-facts dd{display:flex;align-items:center;gap:8px;min-width:0}
-  /* The album's link is long: one line, cut with an ellipsis; the whole link is its target and its tooltip. */
-  .fa-url{display:block;min-width:0;max-width:min(100%,340px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* The album's link is shown short and whole (frames.js cuts the token in the middle); the full link is its target and its tooltip. */
+  .fa-url{display:inline-flex;align-items:center;gap:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono)}
   .fa-meter,.chip-m{display:inline-block;width:48px;height:4px;border-radius:2px;background:var(--tint-2);overflow:hidden}
   .fa-meter i,.chip-m i{display:block;height:100%;border-radius:2px;background:var(--accent);transition:width .6s ease}
   .fa-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}

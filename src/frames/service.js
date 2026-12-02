@@ -33,10 +33,13 @@ import {
   posixTz,
   serverZone,
 } from "./playlist.js";
+import { captionText } from "./caption-text.js";
 import { CLIENT_TYPES } from "./schema.js";
 
 /** Bump when the renderer's output changes for the same settings: every image id changes. */
 export const RENDER_VERSION = 2;
+/** The settings that change a picture itself; a frame that draws captions gets pictures made of these alone. */
+const PICTURE_KEYS = Object.freeze(["fit", "orientation", "gamma"]);
 const IPAD_SYNC_S = 60;
 const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
@@ -92,6 +95,8 @@ export class FramesService {
     this.stopped = false;
     /** Pictures being written to render/ (stop waits for these, not for renders). @type {Set<Promise<void>>} */
     this.writing = new Set();
+    /** The last page preview of each frame that draws captions itself. @type {Map<string, {key: string, png: Buffer}>} */
+    this.previews = new Map();
     /** @type {Promise<void>} */
     this.facesSaving = Promise.resolve();
     /** Failed face detections per photo guid, in memory: retried, given up after 3. @type {Map<string, number>} */
@@ -177,9 +182,15 @@ export class FramesService {
     if (photo && /^[A-Za-z0-9_-]{1,64}$/.test(photo)) reported.showing = photo;
     if (Object.keys(reported).length) this.clients.report(name, reported);
     this.clients.synced(name);
+    if (CLIENT_TYPES[client.type].capabilities.includes("images")) {
+      // Contract 2.1.0: a frame that draws date and number itself says so.
+      const caps = String(query.get("caps") ?? "").split(",").map((cap) => cap.trim());
+      this.clients.drawsCaptions(name, caps.includes("captions"));
+    }
     const answer = this.answer(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images")) return answer;
-    return { ...answer, images: this.#playlist(name) };
+    const images = this.#playlist(name);
+    return client.captions ? { ...answer, total: this.#numbering().size, images } : { ...answer, images };
   }
 
   /**
@@ -229,11 +240,15 @@ export class FramesService {
     const numbering = this.#numbering();
     const images = items.map((item) => {
       const id = this.#idOf(name, item.guid, numbering);
-      return {
+      const image = {
         id,
         url: `/api/v2/clients/${name}/images/${id}.png`,
         taken: item.taken,
       };
+      if (!client.captions) return image;
+      // The frame draws them: the date line as set, and the photo's place.
+      const mode = /** @type {import("./caption-text.js").DateMode} */ (client.settings.date ?? "month");
+      return { ...image, caption: captionText(mode, item.taken).slice(0, 40), index: numbering.get(item.guid) ?? 0 };
     });
     void this.#prune(name, new Set(images.map((image) => image.id))).catch((error) =>
       this.deps.logger.warn(`[Frames] pruning ${name}'s pictures failed: ${error instanceof Error ? error.message : String(error)}`),
@@ -255,8 +270,11 @@ export class FramesService {
    * The number a photo carries on a frame's picture: "#15", "15/196", or ""
    * when the frame shows none.
    * @param {string} name @param {string} guid @param {Map<string, number>} numbering
+   * @param {boolean} [captioned] as the frame shows it, also when the frame draws it itself
    */
-  #numberText(name, guid, numbering) {
+  #numberText(name, guid, numbering, captioned = false) {
+    // Not in the picture of a frame that draws captions itself (but in the page's preview of it).
+    if (this.clients.get(name).captions && !captioned) return "";
     const mode = this.clients.get(name).settings.number;
     const index = numbering.get(guid);
     if ((mode !== "x" && mode !== "x/y") || !index) return "";
@@ -280,11 +298,14 @@ export class FramesService {
   /** 6 hex digits of the settings the renderer reads. @param {string} name */
   renderKey(name) {
     const client = this.clients.get(name);
-    const values = CLIENT_TYPES[client.type].renderKeys.map((key) => client.settings[key]);
-    return createHash("sha1")
-      .update(JSON.stringify([RENDER_VERSION, values]))
-      .digest("hex")
-      .slice(0, 6);
+    // A frame that draws captions itself gets plain pictures: only what
+    // changes the picture is in the key (a style or date change loads nothing).
+    const keys = client.captions ? PICTURE_KEYS : CLIENT_TYPES[client.type].renderKeys;
+    const values = keys.map((key) => client.settings[key]);
+    // A frame that draws its captions keys "plain" pictures; any other keeps
+    // exactly the 2.0 key, so its pictures and ids stay as they are.
+    const input = client.captions ? [RENDER_VERSION, "plain", values] : [RENDER_VERSION, values];
+    return createHash("sha1").update(JSON.stringify(input)).digest("hex").slice(0, 6);
   }
 
   /**
@@ -312,15 +333,21 @@ export class FramesService {
   }
 
   /** @param {string} name */
-  #renderOptions(name) {
-    const s = this.clients.get(name).settings;
+  /**
+   * @param {string} name
+   * @param {boolean} [captioned] draw the date even for a frame that draws it itself (the page's preview)
+   */
+  #renderOptions(name, captioned = false) {
+    const client = this.clients.get(name);
+    const s = client.settings;
     return {
       width: 800,
       height: 600,
       orientation: Number(s.orientation) || 0,
       fit: s.fit === "fit" ? "fit" : "fill",
       gamma: Number(s.gamma) || 0.65,
-      date: typeof s.date === "string" ? s.date : "month",
+      // A frame that draws captions itself gets the plain photo.
+      date: client.captions && !captioned ? "off" : typeof s.date === "string" ? s.date : "month",
       // One of the schema's values (settings are conformed on load and checked on change).
       overlay: typeof s.overlay_style === "string" ? s.overlay_style : "soft",
       locale: "de",
@@ -527,6 +554,15 @@ export class FramesService {
         showing: now.photo
           ? {
               id: this.#idOf(name, now.photo.guid, numbering),
+              // The page asks for its preview anew when this changes: the
+              // picture's id, and for a frame that draws captions itself also
+              // what it draws (the id does not change with them).
+              previewKey: client.captions
+                ? `${this.#idOf(name, now.photo.guid, numbering)}-${createHash("sha1")
+                    .update(JSON.stringify([client.settings.date, client.settings.overlay_style, this.#numberText(name, now.photo.guid, numbering, true)]))
+                    .digest("hex")
+                    .slice(0, 6)}`
+                : this.#idOf(name, now.photo.guid, numbering),
               guid: now.photo.guid,
               taken: now.photo.taken,
               estimated: now.estimated,
@@ -655,6 +691,20 @@ export class FramesService {
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
     const { photo } = this.showing(name);
     if (!photo) throw new HttpError(503, "not_ready", "The album has no photos yet");
-    return this.#rendered(name, this.#idOf(name, photo.guid), photo);
+    if (!client.captions) return this.#rendered(name, this.#idOf(name, photo.guid), photo);
+    // The frame draws date and number on the plain picture; the page shows
+    // the picture as the frame does, drawn here in the same style (the last
+    // one is kept per frame, the page asks for it on every refresh).
+    const options = {
+      ...this.#renderOptions(name, true),
+      number: this.#numberText(name, photo.guid, this.#numbering(), true),
+      taken: photo.taken,
+    };
+    const key = `${photo.guid}|${JSON.stringify(options)}`;
+    const kept = this.previews.get(name);
+    if (kept?.key === key) return kept.png;
+    const png = await this.deps.render.renderEink(photo.file, { ...options, focus: await this.#focus(photo) });
+    this.previews.set(name, { key, png });
+    return png;
   }
 }

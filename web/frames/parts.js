@@ -12,12 +12,14 @@
  */
 
 import { dot, icon } from "../js/dom.js";
+import { MONTHS, day, taken, tileDate } from "./dates.js";
+
+export { day, taken, tileDate };
 import { clockShort, duration, esc, grouped } from "../js/format.js";
 
 /** A photoGuid as the photo route takes it. */
 export const GUID = /^[A-Za-z0-9-]{1,64}$/;
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** A frame that takes commands reports at least every 5 minutes: it is offline after this long without a sign. */
 const ONLINE_MS = 6 * 60_000;
@@ -37,22 +39,6 @@ export function bytes(n) {
   if (mb >= 100) return `${Math.round(mb)} MB`;
   if (mb >= 1) return `${mb.toFixed(1)} MB`;
   return `${Math.round(n / 1024)} kB`;
-}
-
-/** @param {unknown} text "YYYY-MM-DD", or less of it @returns {string} "14 Jun 2024", "Jun 2024", "2024" or "" */
-export function taken(text) {
-  const match = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/.exec(String(text ?? ""));
-  if (!match) return "";
-  const month = match[2] ? MONTHS[Number(match[2]) - 1] : undefined;
-  if (!month) return match[1];
-  return match[3] ? `${Number(match[3])} ${month} ${match[1]}` : `${month} ${match[1]}`;
-}
-
-/** @param {unknown} at epoch ms @returns {string} "12 Nov 2026" or "" */
-export function day(at) {
-  const date = new Date(Number(at));
-  if (!at || Number.isNaN(date.getTime())) return "";
-  return `${date.getDate()} ${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
 }
 
 /** @param {unknown} at epoch ms @param {string} [none] @returns {string} a time that ticks, HTML */

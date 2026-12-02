@@ -445,6 +445,94 @@ test("frames: a settings change while another frame's picture renders keeps its 
   assert.equal(tinted.length, 4, "all 4 of inkplate7's pictures in the new style");
 });
 
+test("frames 2.1.0: with caps=captions the frame gets plain pictures plus caption, index and total; a style, date or number change keeps the ids", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { date: "day", number: "x/y" } } });
+  const sync = (/** @type {string} */ query) => call("GET", `/api/v2/clients/inkplate6/sync${query}`, { token: TOKEN_A });
+  const s = (await sync("?caps=captions")).body;
+  assert.equal(s.total, 3);
+  assert.deepEqual(
+    s.images.map((/** @type {any} */ i) => [i.caption, i.index]),
+    [["14. Februar 2021", 1], ["1. Juli 2023", 2], ["17. Mai 2024", 3]],
+  );
+  /** @param {any} image */
+  const drawn = async (image) => JSON.parse((await call("GET", image.url, { token: TOKEN_A })).body.toString().slice(4));
+  const plain = await drawn(s.images[0]);
+  assert.deepEqual([plain.date, plain.number], ["off", ""], "no date, no number in the picture");
+  // Style, date format and number are drawn by the frame: the pictures stay.
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { overlay_style: "tint", date: "month", number: "x" } } });
+  const again = (await sync("?caps=captions")).body;
+  assert.deepEqual(again.images.map((/** @type {any} */ i) => i.id), s.images.map((/** @type {any} */ i) => i.id));
+  assert.equal(again.images[0].caption, "Februar 2021");
+  // What changes the picture itself still makes new ones.
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { gamma: 0.7 } } });
+  const gamma = (await sync("?caps=captions")).body;
+  assert.notEqual(gamma.images[0].id, again.images[0].id);
+  // The page's preview shows the picture as the frame does: with date and number.
+  const preview = JSON.parse((await call("GET", "/api/v2/frames/clients/inkplate6/preview.png")).body.toString().slice(4));
+  assert.equal(preview.date, "month");
+  assert.match(preview.number, /^#[1-3]$/);
+  assert.equal(preview.overlay, "tint");
+  // A sync without the capability: pictures with captions again, no caption fields.
+  const old = (await sync("")).body;
+  assert.equal(old.total, undefined);
+  assert.equal(old.images[0].caption, undefined);
+  assert.notEqual(old.images[0].id.split("-")[1], gamma.images[0].id.split("-")[1]);
+  assert.equal((await drawn(old.images[0])).date, "month");
+});
+
+test("frames 2.1.0: a frame without caps keeps exactly the 2.0 picture ids; the preview key follows what a captions frame draws", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const legacy = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const { createHash } = await import("node:crypto");
+  const settings = legacy.settings;
+  const values = ["fit", "orientation", "date", "gamma", "overlay_style", "number"].map((key) => settings[key]);
+  const key20 = createHash("sha1").update(JSON.stringify([2, values])).digest("hex").slice(0, 6);
+  assert.equal(legacy.images[0].id.split("-")[1], key20, "the 2.0 key, unchanged");
+  // A captions frame: the preview key changes with the date format, the picture id does not.
+  await call("GET", "/api/v2/clients/inkplate6/sync?caps=captions", { token: TOKEN_A });
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  const before = await showing();
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { date: "day" } } });
+  const after = await showing();
+  assert.equal(after.id, before.id);
+  assert.notEqual(after.previewKey, before.previewKey);
+});
+
+test("frames: an iPad reports when its photo went up, when the next comes and how its screen is; a snapshot without next_at means the show stands", async (t) => {
+  const { call, pair, clock } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const now = Math.floor(clock.now() / 1000);
+  /** @param {Record<string, unknown>} body */
+  const post = (body) => call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body });
+  /** @returns {Promise<any>} */
+  const state = async () => (await call("GET", "/api/v2/frames")).body.clients[0].state;
+  await post({ playing: true, photo: { id: "A3E3DBE9-BD71-4213-9001-9FDFE7B9470E", shown_at: now - 30 }, next_at: now + 90, screen: "dim" });
+  let s = await state();
+  assert.deepEqual([s.photo.shownAt, s.nextAt, s.screen], [(now - 30) * 1000, (now + 90) * 1000, "dim"]);
+  // Only acknowledgements: nothing about the show changes.
+  await post({ done: [] });
+  s = await state();
+  assert.deepEqual([s.nextAt, s.screen], [(now + 90) * 1000, "dim"]);
+  // A snapshot without next_at: paused, nothing comes next.
+  await post({ playing: false, photo: { id: "A3E3DBE9-BD71-4213-9001-9FDFE7B9470E" }, screen: "on" });
+  s = await state();
+  assert.deepEqual([s.nextAt, s.screen, s.playing], [undefined, "on", false]);
+  // Values that cannot be right are not kept: no number, a time long past or years ahead.
+  await post({ playing: true, next_at: "soon", screen: "blinking" });
+  s = await state();
+  assert.deepEqual([s.nextAt, s.screen], [undefined, undefined]);
+  for (const next_at of [Date.parse("2001-09-10T00:00:00Z") / 1000, Date.parse("2200-01-01T00:00:00Z") / 1000, now - 3600, now + 2 * 86_400]) {
+    await post({ playing: true, next_at });
+    assert.equal((await state()).nextAt, undefined, `next_at ${next_at}`);
+  }
+  await post({ playing: true, next_at: now + 86_400 });
+  assert.equal((await state()).nextAt, (now + 86_400) * 1000, "a day ahead is fine");
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);
