@@ -1,0 +1,49 @@
+{
+  "clock_with_homestats--day-all-closed-battery-charging": [
+    20
+  ],
+  "clock_with_homestats--debug-battery-override": [
+    8
+  ],
+  "clock_with_homestats--night-door-open-lock-unknown": [
+    8
+  ],
+  "clock_with_homestats2--day-closed-boiler-idle-battery-charging": [
+    20
+  ],
+  "clock_with_homestats2--day-open-boiler-heating-battery-discharging": [
+    20
+  ],
+  "clock_with_homestats2--night-colon-dim-boiler-unknown-battery-standby": [
+    8
+  ],
+  "clock--default-with-seconds": [],
+  "clock--no-seconds-custom-colour": [],
+  "health--heizung-tab-chain-mismatch": [],
+  "health--home-tab-all-green": [],
+  "health--second-device-starts-its-own-glow": [],
+  "health--wlan-tab-one-device-offline": [],
+  "home--day-all-fresh-uv-chart": [
+    100
+  ],
+  "home--night-everything-stale": [
+    7
+  ],
+  "home2--boiler-heating-with-history": [
+    100
+  ],
+  "home2--lock-disconnected-amber-dot": [
+    100
+  ],
+  "home3--night-car-away-battery-discharging": [
+    7
+  ],
+  "home3--no-data-after-start": [
+    100
+  ],
+  "home3--noon-car-home-charging": [
+    100
+  ],
+  "test-pattern--first-frame": [],
+  "test-pattern--frame-17": []
+}

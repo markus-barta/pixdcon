@@ -1,13 +1,13 @@
-Deploy changed files to hsb1 (pixdcon v2, container `pixdcon2-edge`). Full procedure and rationale: `docs/DEPLOY.md`. Follow this:
+Deploy changed files to hsb1 (pixdcon, container `pixdcon2-edge`). Full procedure and rationale: `docs/DEPLOY.md`. Follow this:
 
 0. Reach hsb1 as `mba@192.168.1.101`. Its login shell is fish: send multi-line commands with `ssh mba@192.168.1.101 bash -s <<'EOF'`.
    Run `date` first. Work only under a PIXD ticket with your work marker, and record there what you deploy.
-   pixdcon v1 (container `pixdcon`, image `ghcr.io/markus-barta/pixdcon`) is retired; nothing here touches it.
+   v1 (container `pixdcon`, image `ghcr.io/markus-barta/pixdcon`) is retired and its code removed (PIXD-135); nothing here touches it.
 1. Check what changed: `git diff --name-only <last deployed commit>..HEAD` and `git status`. Deploy only merged work.
 2. Categorize each changed file:
    - `scenes/**` → **A**, scene file (copy to the scene mount, hot reload)
    - which scene a display shows, settings, a new scene key → **B**, config through the API (hot)
-   - `v2/**`, `lib/**`, `assets/**`, `v2/Dockerfile`, dependencies → **C**, new image (OPS pins and switches)
+   - `src/**`, `web/**`, `lib/**`, `assets/**`, `tools/**`, `Dockerfile`, dependencies → **C**, new image (OPS pins and switches)
    - the funkeykid scene belongs to project FUNK and is not deployed from here.
 3. **A. Scene file:**
    - Drift check: `git show <last deployed merge>:scenes/<type>/<s>.js | shasum -a 256` against `sha256sum ~/docker/mounts/pixdcon/scenes/<type>/<s>.js` on hsb1. A difference → stop and ask.
@@ -39,12 +39,12 @@ Deploy changed files to hsb1 (pixdcon v2, container `pixdcon2-edge`). Full proce
    EOF
    ```
    Running = `effective.scene` is the expected key, `effective.phase` `running`, `health.state` `online`, `health.lastFrameAt` moving. A built-in mode shows `effective.phase` `builtin` and no frames: check `health.state` and `health.lastContactAt`. A failing scene shows `retrying`, with `health.lastError`. `desired.scene.source` `overlay` = an MQTT overlay decides (pixoo-189: the HA remote toggle), not a fault.
-   Picture: `node scripts/preview-to-png.js --host 192.168.1.101:8080 --device <device> --out /tmp/frame.png --scale 8` (needs `npm install` at the repo root once).
+   Picture: `node scripts/preview-to-png.js --host 192.168.1.101:8080 --device <device> --out /tmp/frame.png --scale 8` (needs `npm ci` at the repo root once).
 8. Report what was deployed, the backup path, the rollback point and any log warnings.
 
 ## Mounts on hsb1
 
-- `~/docker/mounts/pixdcon2-edge/` → `/data` (rw): `config.json`, replaced atomically by v2
+- `~/docker/mounts/pixdcon2-edge/` → `/data` (rw): `config.json`, replaced atomically by the controller
 - `~/docker/mounts/pixdcon/scenes/` → `/data/scenes` (**ro**): `ulanzi/`, `pixoo/`
 - `~/docker/mounts/pixdcon/scenes/pixoo/.state/` → `/data/scenes/pixoo/.state` (rw, home3 history)
 - `~/docker/mounts/funkeykid-scene/` → `/data/scenes/funkeykid` (ro, FUNK); pictures from `~/docker/mounts/funkeykid/images/`

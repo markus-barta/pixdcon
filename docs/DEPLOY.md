@@ -1,8 +1,8 @@
-# Deploy Guide (pixdcon v2)
+# Deploy Guide (pixdcon)
 
-hsb1 runs **pixdcon v2** (`v2/`, Node 24) in the container `pixdcon2-edge`. pixdcon v1
-(the repo root `src/`, the container `pixdcon`, the image `ghcr.io/markus-barta/pixdcon`)
-is retired since PIXD-117. The same procedure is kept as the Paimos knowledge entry
+hsb1 runs **pixdcon** (the v2 controller, Node 24) in the container `pixdcon2-edge`. v1 (the
+container `pixdcon`, the image `ghcr.io/markus-barta/pixdcon`) was retired in PIXD-117 and its
+code removed in PIXD-135. The same procedure is kept as the Paimos knowledge entry
 `runbook/deploy-to-hsb1` on PIXD; keep the two in step.
 
 ## What runs
@@ -12,7 +12,7 @@ is retired since PIXD-117. The same procedure is kept as the Paimos knowledge en
 | Host        | hsb1, `mba@192.168.1.101` on the home LAN. Its login shell is fish: send multi-line commands with `ssh … bash -s <<'EOF'` |
 | Container   | `pixdcon2-edge`, host network, web page and API on port 8080 |
 | Image       | `ghcr.io/markus-barta/pixdcon2:sha-<short>@sha256:<index digest>`, set as `pixdcon2EdgeImage` in nixcfg `hosts/hsb1/docker/compose-spec.nix` |
-| Config      | `~/docker/mounts/pixdcon2-edge/config.json`. The directory is mounted at `/data`; v2 replaces the file atomically |
+| Config      | `~/docker/mounts/pixdcon2-edge/config.json`. The directory is mounted at `/data`; the controller replaces the file atomically |
 | Scenes      | `~/docker/mounts/pixdcon/scenes/` → `/data/scenes`, **read-only** in the container |
 | Scene state | `~/docker/mounts/pixdcon/scenes/pixoo/.state/` → `/data/scenes/pixoo/.state` (writable; boiler history of `home3`) |
 | funkeykid   | Owned by project FUNK: `~/docker/mounts/funkeykid-scene/` → `/data/scenes/funkeykid`, pictures from `~/docker/mounts/funkeykid/images/`. Not deployed from this repo |
@@ -34,7 +34,7 @@ Scene paths in the config are relative to the config file: `./scenes/ulanzi/cloc
 | ------- | ---- |
 | `scenes/**` (a scene file, pictures next to a scene) | **A**: copy to the scene mount, hot reload |
 | Which scene a display shows, settings, a new scene key | **B**: config through the API |
-| `v2/**`, `lib/**`, `assets/**`, `v2/Dockerfile`, dependencies | **C**: new image, nixcfg pin, switch by OPS |
+| `src/**`, `web/**`, `lib/**`, `assets/**`, `tools/**`, `Dockerfile`, dependencies | **C**: new image, nixcfg pin, switch by OPS |
 
 Before any of them: a PIXD ticket with the work marker, tests green, PR merged. Tell the FUNK
 session and OPS before anything that restarts the container; FUNK's scene runs in it.
@@ -69,7 +69,7 @@ live scene files can differ from the repo when someone edited them on the host.
    scp scenes/<type>/<s>.js mba@192.168.1.101:~/docker/mounts/pixdcon/scenes/<type>/
    ```
 
-   The watcher (`v2/src/scenes/scenes-watcher.js`) looks at every folder that holds a
+   The watcher (`src/scenes/scenes-watcher.js`) looks at every folder that holds a
    registered scene (not at subfolders) and counts `*.js` files there; it also watches a scene's
    own `*-assets` folders, where any file counts. It waits 500 ms after the last event on a file
    and reloads a scene only when the file really changed. A picture replaced under the same file
@@ -135,7 +135,7 @@ backup first, then POST it, again with nobody using the page.
 `controller.restartRequired` says when one is pending; restart as described under "Restart and
 logs".
 
-v2 also picks up an edit of the file on disk, but the API is the safe way: it validates first.
+The controller also picks up an edit of the file on disk, but the API is the safe way: it validates first.
 
 ## C. Image
 
@@ -187,7 +187,7 @@ EOF
 - **Picture of a display:** the page, or `GET /api/previews` as a PNG:
 
   ```bash
-  npm install   # once, at the repo root: the script needs sharp
+  npm ci        # once, at the repo root: the script needs sharp
   node scripts/preview-to-png.js --host 192.168.1.101:8080 --device ulanzi-56 --out /tmp/frame.png --scale 16
   ```
 

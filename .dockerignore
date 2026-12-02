@@ -1,42 +1,24 @@
-# Development environment
-.devenv/
-.devenv.flake.nix
-.direnv/
-devenv.lock
-devenv.nix
+# Build context for the Dockerfile is the repository root. Everything is left
+# out except what the image copies (an allow-list, matrix A-158).
+*
 
-# Git
-.git/
-.gitignore
+!package.json
+!package-lock.json
+!src
+!web
+!tools
+!dev/net-guard.js
 
-# Node
-node_modules/
+!lib/pixoo-image.js
+!lib/pixoo-font.js
+!lib/version.js
+!lib/collectors
+!scenes
+!assets
+!version.json
+!vendor/inspr-versioning
 
-# Config / secrets (never bake real config into image)
-config.json
-.env
-.env.local
-
-# Runtime data
-data/
-tmp/
-logs/
-
-# OS / editor
-.DS_Store
-Thumbs.db
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# CI / tests
-coverage/
-test-results/
-test/
-.agent-*.json
-
-# Docs (not needed at runtime)
-# Keep docs/AWTRIX-API.md out of image
-docs/
-
+# Never part of an image: runtime state the scenes write next to themselves.
+scenes/**/.state
+**/node_modules
+**/.DS_Store

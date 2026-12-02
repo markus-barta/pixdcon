@@ -365,6 +365,10 @@ This removes the mixed exact-topic / availability-topic split that was still lea
 
 ### Full investigation history (2026-03-14 / 2026-03-15)
 
+> History from v1: the fixes below were made in v1's `lib/mqtt-service.js`, removed in
+> PIXD-135. The controller's MQTT layer is `src/mqtt/` (retained replay per scene instance,
+> pinned by `test/contract/`); the scene-side lessons still apply.
+
 This bug was investigated repeatedly throughout the session. Each time the
 immediate symptom was the same: `home` scene keeps re-subscribing wildcard
 topics (`nuki/.../#`, `z2m/.../#`) every 30s and never resolves them.
@@ -508,7 +512,7 @@ Logs can now show:
 
 Self-heal behavior remains the same conceptually — re-subscribe any topic still `null` every 30s (also at 5s) — but retained replay and wildcard dispatch are now explicit and correct.
 
-### Current live observation on `hsb1` (2026-03-14)
+### Live observation on `hsb1` under v1 (2026-03-14)
 
 Observed from the live container:
 
@@ -557,10 +561,10 @@ mosquitto_sub -h 192.168.1.101 -u smarthome -P PASS \
   -t 'z2m/wz/contact/te-door' -C 1 -W 3
 
 # Check self-heal log lines
-ssh mba@hsb1.lan "docker logs pixdcon 2>&1 | grep 'self-heal'"
+ssh mba@192.168.1.101 "docker logs pixdcon2-edge 2>&1 | grep 'self-heal'"
 
-# Force scene hot-reload (copies current file, triggers reload)
-scp scenes/home.js mba@hsb1.lan:~/docker/mounts/pixdcon/scenes/home.js
+# Force scene hot-reload (copies current file, triggers reload; docs/DEPLOY.md path A)
+scp scenes/pixoo/home.js mba@192.168.1.101:~/docker/mounts/pixdcon/scenes/pixoo/home.js
 ```
 
 **If broker has no retained message for a topic:** the sensor hasn't published since last broker restart. Open/close the sensor once to publish a new retained message.
