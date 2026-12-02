@@ -352,6 +352,8 @@
     .fx-card:not([data-open]){grid-template-columns:84px minmax(0,1fr) auto;column-gap:12px}
     .fx-card:not([data-open]) .dv{width:84px}
     .fx-card:not([data-open]) .dv:is([data-rot="90"],[data-rot="270"]){width:54px}
+    /* closed, on a phone: who it is and how it is; the release is in the opened card */
+    .fx-card:not([data-open]) .chip.quiet{display:none}
     .fc-toggle span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
     .fc-toggle{padding:0;width:44px}
     .fx-pair{grid-template-columns:minmax(0,1fr);padding:18px 16px;text-align:center}

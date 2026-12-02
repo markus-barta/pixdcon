@@ -251,11 +251,18 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
 - **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
   top of the page with the code, accept it when the codes match. The frame made up its own token;
   pixdcon keeps only its hash.
-- **Per frame:** the device with what it shows (Inkplate: the rendered picture, turned as the
-  frame hangs; iPad: the current photo), status (last seen, battery and time left, release,
-  rendered pictures), settings from the frame's schema with Save and Revert (iPad: sent to the
-  frame, with whether it took them), commands (iPad: previous, pause or resume, next), the
-  calibration wedge (Inkplate), and Remove frame.
+- **Per frame:** a card like a display's row: the device with what it shows (Inkplate: the
+  rendered picture, turned as the frame hangs; iPad: the current photo), status (last seen,
+  battery and time left, release, rendered pictures) and commands (iPad: previous, pause or
+  resume, next). **Settings** opens the card: settings from the frame's schema, the calibration
+  wedge (Inkplate), and Remove frame. A setting saves when it is changed (typing and sliding
+  settle 600 ms first); there is no Save button. The Inkplate takes a change at its next sync;
+  for the iPad the card says whether the frame took what was sent.
+
+The page has three entries: **Devices** (the pixel displays and the photo frames), **Settings**
+(add device, scenes, raw `config.json`, theme) and **Health** (version, MQTT, log). A retained MQTT
+overlay shows on the display it acts on, with Clear; the overlays of the whole config are in
+Settings. A display's entry in `config.json` opens from its page (Edit).
 
 Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
 an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering. The date sits
