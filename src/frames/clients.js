@@ -68,7 +68,7 @@ const SAVE_MS = 200;
  * @property {number|null} lastSyncAt
  * @property {Array<{id: string, name: string, at: number}>} commands
  * @property {number} nextCommand
- * @property {{seed: string, handed: Array<{guid: string, seed: string}>}} playlist
+ * @property {import("./playlist.js").PlaylistState} playlist
  */
 
 /**
@@ -179,7 +179,12 @@ export class FrameClients {
       nextCommand: Number.isInteger(raw.nextCommand) ? raw.nextCommand : 1,
       playlist: {
         seed: typeof raw.playlist?.seed === "string" ? raw.playlist.seed : "r1",
-        handed: Array.isArray(raw.playlist?.handed) ? raw.playlist.handed : [],
+        rounds: Array.isArray(raw.playlist?.rounds)
+          ? raw.playlist.rounds.filter((/** @type {unknown} */ r) => Array.isArray(r)).slice(-2)
+          : [],
+        handed: Array.isArray(raw.playlist?.handed)
+          ? raw.playlist.handed.filter((/** @type {any} */ h) => h && typeof h.guid === "string" && Number.isInteger(h.round))
+          : [],
       },
     };
   }
@@ -368,7 +373,7 @@ export class FrameClients {
         lastSyncAt: null,
         commands: [],
         nextCommand: 1,
-        playlist: { seed: `r${this.deps.clock.now().toString(36)}`, handed: [] },
+        playlist: { seed: `r${this.deps.clock.now().toString(36)}`, rounds: [], handed: [] },
       });
     }
     this.pairing = this.pairing.filter((p) => p.name !== name);
@@ -491,7 +496,7 @@ export class FrameClients {
         (key) => (client.keyRev[key] ?? 0) <= base,
       );
     }
-    client.settings = conform(schema, client.settings);
+    this.#conformTracked(client, schema);
     if (Array.isArray(body.ignored))
       client.ignored = body.ignored.filter((k) => typeof k === "string" && k.length <= 40).slice(0, 32);
     if (Array.isArray(body.done)) {
@@ -501,6 +506,29 @@ export class FrameClients {
     client.state = normaliseState(body, client.state);
     this.#dirty("state");
     return client;
+  }
+
+  /**
+   * Bring a frame's settings in line with its schema (the frame may report
+   * other choices than before). A value that changes this way is a change
+   * like any other: it raises settings_rev and its key's revision, so the
+   * frame gets it and a later change of the frame is judged against it.
+   *
+   * @param {ClientRecord} client
+   * @param {Record<string, import("./schema.js").SettingSpec>} schema
+   */
+  #conformTracked(client, schema) {
+    const next = conform(schema, client.settings);
+    const keys = new Set([...Object.keys(next), ...Object.keys(client.settings)]);
+    const changed = [...keys].filter(
+      (key) => key in next && JSON.stringify(next[key]) !== JSON.stringify(client.settings[key]),
+    );
+    client.settings = next;
+    if (changed.length) {
+      client.rev += 1;
+      for (const key of changed) client.keyRev[key] = client.rev;
+      this.#dirty();
+    }
   }
 
   /**
@@ -645,7 +673,7 @@ export class FrameClients {
    * Remember the playlist handed out (inkplate).
    *
    * @param {string} name
-   * @param {{seed: string, handed: Array<{guid: string, seed: string}>}} playlist
+   * @param {import("./playlist.js").PlaylistState} playlist
    */
   rememberPlaylist(name, playlist) {
     this.get(name).playlist = playlist;

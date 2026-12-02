@@ -90,8 +90,7 @@ import { LiveChannel, wireLiveChannel } from "./api/live-channel.js";
 import { registerV1Routes } from "./api/routes-v1.js";
 import { registerV2Routes } from "./api/routes-v2.js";
 import { AlbumSync } from "./frames/album.js";
-import { renderEink, renderWedge } from "./frames/eink.js";
-import { detectFaces, focusBox } from "./frames/faces.js";
+import { RenderPool } from "./frames/render-pool.js";
 import { registerFrameRoutes } from "./frames/routes.js";
 import { FramesService } from "./frames/service.js";
 import { ConfigStore } from "./config/config-store.js";
@@ -625,17 +624,19 @@ export async function createApp(env = process.env, overrides = {}) {
   // Photo frames (PIXD-136): frames fetch from /api/v2/clients/<name>/…, the
   // page manages them under /api/v2/frames. Their state lives in
   // <data dir>/frames; nothing of it goes into config.json.
+  // Face detection and rendering run in a worker thread (render-pool.js),
+  // never on this event loop, which paces the displays.
   const framesDir = join(dataDir, "frames");
+  const renderPool = new RenderPool({ clock, logger });
   const frames = new FramesService({
     dir: framesDir,
     clock,
     logger,
     album: new AlbumSync({ dir: join(framesDir, "album"), clock, logger }),
     render: {
-      renderEink,
-      renderWedge,
-      detectFaces,
-      focusBox,
+      renderEink: (file, options) => renderPool.renderEink(file, options),
+      renderWedge: (options) => renderPool.renderWedge(options),
+      focus: (file, width, height) => renderPool.focus(file, width, height),
       thumbnail: (input, width) =>
         sharp(input)
           .rotate()
@@ -873,7 +874,14 @@ export async function createApp(env = process.env, overrides = {}) {
         await bounded("config.stop", () => config.stop(), 500);
         await bounded("live.stop", () => live.stop(), 500);
         // Ends the frames' waiting command polls before the server closes.
-        await bounded("frames.stop", () => frames.stop(), 500);
+        await bounded(
+          "frames.stop",
+          async () => {
+            await frames.stop();
+            await renderPool.stop();
+          },
+          500,
+        );
         await bounded("http.stop", () => server.stop(), 500);
         await bounded(
           "registry.drain",

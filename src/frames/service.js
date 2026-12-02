@@ -55,13 +55,15 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  */
 
 /**
- * @typedef {object} RenderLike what faces.js and eink.js offer
- * @property {(input: Buffer|string, options: Record<string, unknown>) => Promise<Buffer>} renderEink
+ * @typedef {object} RenderLike what render-pool.js offers (faces.js and eink.js in a worker thread)
+ * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} renderEink
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} renderWedge
- * @property {(input: Buffer|string) => Promise<Array<Box & {score: number}>>} detectFaces
- * @property {(faces: Array<Box & {score: number}>, width: number, height: number) => Box|null} focusBox
- * @property {(input: Buffer|string, width: number) => Promise<Buffer>} thumbnail JPEG for the page
+ * @property {(input: string, width: number, height: number) => Promise<{box: Box|null, faces: number}>} focus
+ * @property {(input: string, width: number) => Promise<Buffer>} thumbnail JPEG for the page
  */
+
+/** Pictures waiting to be rendered ahead, per frame at most one playlist. */
+const MAX_WARM_PER_FRAME = 400;
 
 /** @param {string} guid */
 const compact = (guid) => guid.replace(/-/g, "");
@@ -79,8 +81,8 @@ export class FramesService {
     this.faces = {};
     /** @type {Map<string, Promise<Buffer>>} */
     this.inflight = new Map();
-    /** @type {Array<{client: string, id: string}>} */
-    this.warmQueue = [];
+    /** The latest playlist of each frame that is still to be rendered ahead; a new sync replaces it. @type {Map<string, string[]>} */
+    this.warmQueue = new Map();
     this.warming = false;
     this.stopped = false;
     /** @type {Promise<void>} */
@@ -100,10 +102,12 @@ export class FramesService {
 
   async stop() {
     this.stopped = true;
-    this.warmQueue.length = 0;
+    this.warmQueue.clear();
     await this.deps.album.stop();
     await this.clients.stop();
-    await Promise.allSettled([...this.inflight.values()]);
+    // Renders still running are not waited for: one that waits for its face
+    // box could hold up the shutdown until the render pool gives up. The pool
+    // is stopped next (main.js) and fails them.
     await this.facesSaving;
   }
 
@@ -154,6 +158,10 @@ export class FramesService {
     if (query.has("pct") && Number.isFinite(pct)) reported.battery_pct = pct;
     const release = query.get("release") ?? query.get("fw");
     if (release) reported.release = release;
+    // The photo the frame shows now (it may have stepped on by itself since
+    // its last state report): the playlist continues after it.
+    const photo = query.get("photo");
+    if (photo && /^[A-Za-z0-9_-]{1,64}$/.test(photo)) reported.showing = photo;
     if (Object.keys(reported).length) this.clients.report(name, reported);
     this.clients.synced(name);
     const answer = this.answer(name);
@@ -176,9 +184,6 @@ export class FramesService {
       byCompact.get(shown.split("-")[0])?.guid ??
       photos.find((photo) => photo.guid === shown)?.guid ??
       null;
-    const seed =
-      client.playlist.handed.find((item) => item.guid === shownGuid)?.seed ??
-      client.playlist.seed;
     const count = playlistLength({
       now: this.deps.clock.now(),
       nextSyncAt,
@@ -186,17 +191,14 @@ export class FramesService {
       night: /** @type {any} */ (client.settings.night) ?? null,
       tz: this.zone,
     });
-    const items = buildPlaylist({
+    const { items, state } = buildPlaylist({
       photos,
       order: client.settings.order === "random" ? "random" : "date",
-      seed,
+      state: client.playlist,
       lastShown: shownGuid,
       count,
     });
-    this.clients.rememberPlaylist(name, {
-      seed: items[0]?.seed ?? seed,
-      handed: items.map(({ guid, seed: itemSeed }) => ({ guid, seed: itemSeed })),
-    });
+    this.clients.rememberPlaylist(name, state);
     const key = this.renderKey(name);
     const images = items.map((item) => {
       const id = `${compact(item.guid)}-${key}`;
@@ -206,8 +208,10 @@ export class FramesService {
         taken: item.taken,
       };
     });
-    void this.#prune(name, new Set(images.map((image) => image.id)));
-    for (const image of images) this.warmQueue.push({ client: name, id: image.id });
+    void this.#prune(name, new Set(images.map((image) => image.id))).catch((error) =>
+      this.deps.logger.warn(`[Frames] pruning ${name}'s pictures failed: ${error instanceof Error ? error.message : String(error)}`),
+    );
+    this.warmQueue.set(name, images.slice(0, MAX_WARM_PER_FRAME).map((image) => image.id));
     void this.#warm();
     return images;
   }
@@ -269,6 +273,10 @@ export class FramesService {
     const running = this.inflight.get(key);
     if (running) return running;
     const file = join(this.deps.dir, "render", name, `${id}.png`);
+    // The id was checked against the settings just now, in the same turn: take
+    // the options from that moment, so a change while faces are found cannot
+    // put a picture with other settings under this id.
+    const options = this.#renderOptions(name);
     const work = (async () => {
       try {
         return await readFile(file);
@@ -277,7 +285,7 @@ export class FramesService {
       }
       const focus = await this.#focus(photo);
       const png = await this.deps.render.renderEink(photo.file, {
-        ...this.#renderOptions(name),
+        ...options,
         focus,
         taken: photo.taken,
       });
@@ -298,8 +306,7 @@ export class FramesService {
     if (known) return known.box;
     let entry = { box: /** @type {Box|null} */ (null), faces: 0 };
     try {
-      const faces = await this.deps.render.detectFaces(photo.file);
-      entry = { box: this.deps.render.focusBox(faces, photo.width, photo.height), faces: faces.length };
+      entry = await this.deps.render.focus(photo.file, photo.width, photo.height);
     } catch (error) {
       this.deps.logger.warn(`[Frames] face detection failed for ${photo.guid}: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -310,27 +317,47 @@ export class FramesService {
       await writeFile(temp, text);
       await rename(temp, this.facesFile);
     };
-    this.facesSaving = this.facesSaving.then(save, save);
+    // A failed write is logged and the boxes are written again with the next
+    // face; it must never become an unhandled rejection (that stops pixdcon).
+    this.facesSaving = this.facesSaving.then(save, save).catch((error) =>
+      this.deps.logger.warn(`[Frames] writing faces.json failed: ${error instanceof Error ? error.message : String(error)}`),
+    );
     return entry.box;
   }
 
-  /** Render the queued pictures one after the other, in the background. */
+  /**
+   * Render the queued pictures one after the other, in the background,
+   * taking turns between frames. Each frame has at most its latest playlist
+   * queued; a picture whose settings changed meanwhile answers 404 and is
+   * skipped.
+   */
   async #warm() {
     if (this.warming) return;
     this.warming = true;
     try {
-      while (!this.stopped && this.warmQueue.length) {
-        const next = /** @type {{client: string, id: string}} */ (this.warmQueue.shift());
-        try {
-          await this.image(next.client, `${next.id}.png`);
-        } catch (error) {
-          if (!(error instanceof HttpError))
-            this.deps.logger.warn(`[Frames] rendering ${next.client}/${next.id} failed: ${error instanceof Error ? error.message : String(error)}`);
+      while (!this.stopped && this.warmQueue.size) {
+        for (const [client, ids] of [...this.warmQueue]) {
+          const id = ids.shift();
+          if (ids.length === 0) this.warmQueue.delete(client);
+          if (id === undefined || this.stopped) continue;
+          try {
+            await this.image(client, `${id}.png`);
+          } catch (error) {
+            if (!(error instanceof HttpError))
+              this.deps.logger.warn(`[Frames] rendering ${client}/${id} failed: ${error instanceof Error ? error.message : String(error)}`);
+          }
         }
       }
     } finally {
       this.warming = false;
     }
+  }
+
+  /** @returns {number} pictures waiting to be rendered ahead (for tests and the page) */
+  warmPending() {
+    let count = 0;
+    for (const ids of this.warmQueue.values()) count += ids.length;
+    return count;
   }
 
   /**

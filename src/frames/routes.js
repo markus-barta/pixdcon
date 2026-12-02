@@ -92,7 +92,7 @@ export function registerFrameRoutes(server, frames) {
       return server.answer(frames.sync(ctx.params.name, ctx.query));
     },
     {
-      summary: "Settings, timing and (inkplate) the playlist. Query: battery, pct, release (or fw)",
+      summary: "Settings, timing and (inkplate) the playlist. Query: battery, pct, release (or fw), photo (the id shown now; the playlist continues after it)",
       ok: "{api, now, tz, tz_name, settings, settings_rev, next_sync_in, next_sync_at, images?}",
       errors: "401 unauthorized | pairing_pending",
     },

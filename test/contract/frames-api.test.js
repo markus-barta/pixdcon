@@ -59,8 +59,7 @@ function fakeRender() {
       return Buffer.from(`PNG ${JSON.stringify({ file, ...options })}`);
     },
     renderWedge: async (/** @type {Record<string, unknown>} */ options) => Buffer.from(`WEDGE ${options.gamma}`),
-    detectFaces: async () => [{ x: 0.4, y: 0.3, w: 0.2, h: 0.2, score: 0.9 }],
-    focusBox: () => ({ x: 0.4, y: 0.3, w: 0.2, h: 0.2 }),
+    focus: async () => ({ box: { x: 0.4, y: 0.3, w: 0.2, h: 0.2 }, faces: 1 }),
     thumbnail: async (/** @type {unknown} */ file) => Buffer.from(`JPEG ${file}`),
   };
 }
@@ -240,6 +239,11 @@ test("frames: the playlist continues after the photo the inkplate reports; flat 
   assert.deepEqual(next.images.map((/** @type {any} */ i) => i.taken), ["2023-07-01", "2024-05-17", "2021-02-14"]);
   const view = (await call("GET", "/api/v2/frames")).body.clients[0].state;
   assert.deepEqual([view.release, view.battery.leftMin, view.cached, view.photo.id], ["2612", 9000, 3, first.images[0].id]);
+  // The frame stepped on by itself; sync names the photo it shows now.
+  const stepped = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${next.images[0].id}`, { token: TOKEN_A })).body;
+  assert.deepEqual(stepped.images.map((/** @type {any} */ i) => i.taken), ["2024-05-17", "2021-02-14", "2023-07-01"]);
+  const unknown = (await call("GET", "/api/v2/clients/inkplate6/sync?photo=nonsense-123456", { token: TOKEN_A })).body;
+  assert.equal(unknown.images.length, 3, "an unknown id changes nothing but the pointer it cannot find");
 });
 
 test("frames: iPad settings — first contact adopts the frame's values, then last change wins per key", async (t) => {
