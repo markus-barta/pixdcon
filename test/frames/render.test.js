@@ -617,3 +617,23 @@ test("golden: a synthetic scene, filled, with the date", async () => {
   });
   await expectGolden("scene-fill-day", png);
 });
+
+test("png header: 800×600, palette (type 3), 4 bit, no interlace (the Inkplate refuses Adam7), CRCs valid", async () => {
+  const { renderWedge } = await import("../../src/frames/eink.js");
+  const { crc32 } = await import("node:zlib");
+  const png = await renderWedge({ gamma: 0.65 });
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(png.toString("latin1", 12, 16), "IHDR");
+  assert.deepEqual(
+    [png.readUInt32BE(16), png.readUInt32BE(20), png[24], png[25], png[26], png[27], png[28]],
+    [800, 600, 4, 3, 0, 0, 0],
+    "width, height, bit depth, colour type, compression, filter, interlace",
+  );
+  // Every chunk's CRC matches.
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    const body = png.subarray(at + 4, at + 8 + length);
+    assert.equal(png.readUInt32BE(at + 8 + length), crc32(body) >>> 0, `CRC of ${body.toString("latin1", 0, 4)}`);
+    at += 12 + length;
+  }
+});

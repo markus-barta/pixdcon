@@ -243,7 +243,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:237",
+      "site": "src/frames/clients.js:239",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -251,7 +251,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:238",
+      "site": "src/frames/clients.js:240",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -259,7 +259,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:244",
+      "site": "src/frames/clients.js:246",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -267,7 +267,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:262",
+      "site": "src/frames/clients.js:264",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -275,7 +275,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:659",
+      "site": "src/frames/clients.js:678",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -283,7 +283,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:660",
+      "site": "src/frames/clients.js:679",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -291,7 +291,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:660",
+      "site": "src/frames/clients.js:679",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -598,6 +598,14 @@
       "metadata": "the serialised write chain",
       "fence": "logged as a warning; the chain goes on, the next face writes the boxes again",
       "test": "test/frames/logic.test.js: background failures are logged"
+    },
+    {
+      "site": "src/frames/clients.js:285",
+      "id": "then:this.save().catch#1",
+      "input": "the write of acknowledged commands failed",
+      "metadata": "ackPending flag and the running write (ackSaving)",
+      "fence": "the acknowledgement stays pending and the error fails the state report, so the frame sends it again; a concurrent report awaits the same write",
+      "test": "test/frames/logic.test.js: acknowledged commands: a duplicate done waits"
     }
   ],
   "none": [],

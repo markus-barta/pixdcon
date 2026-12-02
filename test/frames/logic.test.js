@@ -338,3 +338,39 @@ test("set: never before the frame reported it takes set; a set nobody fetches sh
   await clock.advance(30_000);
   assert.equal(again.clients.view("ipad-wz").lastSet?.status, "expired");
 });
+
+test("acknowledged commands: a duplicate done waits for the running write; a failed write stays pending and fails the report", async (t) => {
+  const { frames } = await service(t);
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}u`, { type: "ipad", code: "343434" });
+  frames.clients.acceptPairing("ipad-wz", "343434");
+  frames.clients.report("ipad-wz", { capabilities: { commands: ["next"] } });
+  const command = frames.clients.enqueue("ipad-wz", "next");
+  // A write that takes a while: the duplicate must not answer before it.
+  /** @type {() => void} */
+  let finish = () => {};
+  const realSave = frames.clients.save.bind(frames.clients);
+  let saves = 0;
+  frames.clients.save = () => {
+    saves++;
+    return new Promise((resolve, reject) => { finish = () => realSave().then(resolve, reject); });
+  };
+  frames.clients.report("ipad-wz", { done: [command.id] });
+  const first = frames.clients.saveIfNeeded();
+  frames.clients.report("ipad-wz", { done: [command.id] });
+  let duplicateDone = false;
+  const duplicate = frames.clients.saveIfNeeded().then(() => { duplicateDone = true; });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(duplicateDone, false, "the duplicate waits for the running write");
+  finish();
+  await Promise.all([first, duplicate]);
+  assert.equal(saves, 1);
+  // A failing write: the report fails, and the next one writes again.
+  const second = frames.clients.enqueue("ipad-wz", "next");
+  frames.clients.save = () => Promise.reject(new Error("disk full"));
+  frames.clients.report("ipad-wz", { done: [second.id] });
+  await assert.rejects(frames.clients.saveIfNeeded(), /disk full/);
+  frames.clients.save = realSave;
+  frames.clients.report("ipad-wz", { done: [second.id] });
+  await frames.clients.saveIfNeeded();
+  assert.equal(frames.clients.ackPending, false);
+});
