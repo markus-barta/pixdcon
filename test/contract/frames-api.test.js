@@ -345,6 +345,28 @@ test("frames: when the reported photo leaves the album, the estimate still steps
   assert.deepEqual([now.id.split("-")[0], now.estimated], [s.images[3].id.split("-")[0], true], "one step after the removed photo");
 });
 
+test("frames: without a report the estimate starts at the list's first picture; a full round back, or 14 silent days, is never 'on the frame now'", async (t) => {
+  const { call, pair, clock } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  let now = await showing();
+  assert.deepEqual([now.id, now.estimated], [s.images[0].id, true], "no report: the first of the list, worked out");
+  await clock.advance(61 * 60_000);
+  assert.equal((await showing()).id, s.images[1].id, "one step on: the second, not the first again");
+  // A report, then the whole round of 3 back to the same photo: still worked out.
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[1].id, shown_at: Math.floor(clock.now() / 1000) } });
+  assert.equal((await showing()).estimated, false, "right after the report: on the frame now");
+  await clock.advance(3 * 60 * 60_000 + 60_000);
+  now = await showing();
+  assert.deepEqual([now.id, now.estimated], [s.images[1].id, true], "round the list back to it: worked out");
+  // Silent for more than 14 days: unknown, no next change.
+  await clock.advance(15 * 24 * 60 * 60_000);
+  now = await showing();
+  assert.deepEqual([now.estimated, now.nextChangeAt], [true, null]);
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);

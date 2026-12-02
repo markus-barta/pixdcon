@@ -1,0 +1,51 @@
+/**
+ * The frames page's one way to pixdcon's API (PIXD-136). Every call has a
+ * deadline that also covers reading the body; a good answer must be a JSON
+ * body, so a cut or empty answer is an error and never an empty overview
+ * that would clear the page.
+ *
+ * Owner: frames worker.
+ */
+
+/** A load, a change (save, command, pairing, link), and an album sync, which runs as long as the download. */
+export const GET_TIMEOUT_MS = 15_000;
+export const CHANGE_TIMEOUT_MS = 20_000;
+export const SYNC_TIMEOUT_MS = 15 * 60_000;
+
+/**
+ * @param {string} method @param {string} path @param {unknown} [body] @param {number} [timeoutMs]
+ * @returns {Promise<any>}
+ */
+export async function call(method, path, body, timeoutMs) {
+  const get = method === "GET";
+  const response = await fetch(path, {
+    method,
+    headers: get ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
+    cache: "no-store",
+    body: get ? undefined : JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(timeoutMs ?? (get ? GET_TIMEOUT_MS : CHANGE_TIMEOUT_MS)),
+  });
+  const text = await response.text();
+  /** @type {any} */
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    if (response.ok) throw new Error(text ? "pixdcon's answer was not readable" : "pixdcon's answer was empty");
+    throw new Error(`pixdcon answered ${response.status}`);
+  }
+  if (!response.ok) throw new Error(answer?.error ?? `pixdcon answered ${response.status}`);
+  if (answer === null || typeof answer !== "object") throw new Error("pixdcon's answer was not readable");
+  return answer;
+}
+
+/** Did a call run out of its time? @param {unknown} error */
+export function timedOut(error) {
+  return error instanceof Error && error.name === "TimeoutError";
+}
+
+/** @param {unknown} error */
+export function reason(error) {
+  if (timedOut(error)) return "pixdcon did not answer in time";
+  return error instanceof Error ? error.message : String(error);
+}

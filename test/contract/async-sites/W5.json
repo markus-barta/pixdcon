@@ -479,15 +479,15 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "web/frames/frames.js:148",
+      "site": "web/frames/api.js:21",
       "id": "fetch:fetch#1",
       "input": "an answer of the frames API in the frames page",
       "metadata": "none: the page redraws from the newest overview",
-      "fence": "every action is followed by a fresh GET /api/v2/frames; the page does not use the device store",
-      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+      "fence": "every action is followed by a fresh GET /api/v2/frames; the page does not use the device store; a deadline covers the request and its body (api.js), a cut or empty good answer is an error, never an empty overview",
+      "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:1080",
+      "site": "web/frames/frames.js:1046",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -495,7 +495,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1081",
+      "site": "web/frames/frames.js:1047",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -503,7 +503,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1082",
+      "site": "web/frames/frames.js:1048",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -511,7 +511,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1083",
+      "site": "web/frames/frames.js:1049",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "Escape in the frames page",
       "metadata": "none",
@@ -520,7 +520,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1084",
+      "site": "web/frames/frames.js:1050",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -529,7 +529,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1085",
+      "site": "web/frames/frames.js:1051",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -538,7 +538,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1086",
+      "site": "web/frames/frames.js:1052",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",

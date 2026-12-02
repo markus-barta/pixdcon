@@ -62,15 +62,12 @@ import {
   taken,
 } from "./parts.js";
 import { NAME_KEY, changedKeys, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
+import { SYNC_TIMEOUT_MS, call, reason, timedOut } from "./api.js";
 
 const TICK_MS = 1000;
 const POLL_MS = 5000;
 const POLL_BUSY_MS = 2000;
 /** A question to pixdcon that is not answered by then has failed. */
-const GET_TIMEOUT_MS = 15_000;
-/** A change (save, command, pairing, link) answers at once; an album sync runs as long as the download. */
-const CHANGE_TIMEOUT_MS = 20_000;
-const SYNC_TIMEOUT_MS = 15 * 60_000;
 /** Tiles the mosaic has room for at its widest. */
 const TILES = 21;
 
@@ -136,39 +133,6 @@ const COMMANDS = /** @type {Record<string, {icon: string, label: string, sent: s
   pause: { icon: "pause", label: "Pause the slideshow", sent: "Pause" },
   resume: { icon: "play", label: "Resume the slideshow", sent: "Resume" },
 });
-
-/**
- * Every call has a deadline, also while its body is read; a body that is
- * not JSON is an error for a good answer (never an empty overview).
- * @param {string} method @param {string} path @param {unknown} [body] @param {number} [timeoutMs]
- * @returns {Promise<any>}
- */
-async function call(method, path, body, timeoutMs) {
-  const get = method === "GET";
-  const response = await fetch(path, {
-    method,
-    headers: get ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
-    cache: "no-store",
-    body: get ? undefined : JSON.stringify(body ?? {}),
-    signal: AbortSignal.timeout(timeoutMs ?? (get ? GET_TIMEOUT_MS : CHANGE_TIMEOUT_MS)),
-  });
-  const text = await response.text();
-  /** @type {any} */
-  let answer = {};
-  try {
-    answer = text ? JSON.parse(text) : {};
-  } catch {
-    if (response.ok) throw new Error("pixdcon's answer was not readable");
-  }
-  if (!response.ok) throw new Error(answer.error ?? `pixdcon answered ${response.status}`);
-  return answer;
-}
-
-/** @param {unknown} error */
-function reason(error) {
-  if (error instanceof Error) return error.name === "TimeoutError" ? "pixdcon did not answer in time" : error.message;
-  return String(error);
-}
 
 /** @param {string} selector @returns {HTMLElement} an element of the page's skeleton */
 function q(selector) {
@@ -847,7 +811,9 @@ async function syncAlbum() {
     if (result.ok) albumSay(`Synced: ${plural(Number(result.photos) || 0, "photo")}, ${Number(result.added) || 0} new, ${Number(result.removed) || 0} removed.`, "ok");
     else albumSay(`The sync failed: ${result.error ?? "no reason given"}`, "bad");
   } catch (error) {
-    albumSay(`The sync could not be started: ${reason(error)}`, "bad");
+    // Past the page's wait the sync goes on in pixdcon: its progress shows above.
+    if (timedOut(error)) albumSay("The sync is still running in pixdcon; its progress shows above.", "ok");
+    else albumSay(`The sync could not be started: ${reason(error)}`, "bad");
   }
   ui.albumBusy = "";
   await refresh();

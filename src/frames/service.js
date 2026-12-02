@@ -580,6 +580,8 @@ export class FramesService {
     let steps = 0;
     /** @type {number|null} */
     let nextChangeAt = null;
+    // Not followed (no time to count from, or silent for too long): unknown.
+    let lost = !shownAt;
     if (shownAt) {
       const position = framePosition({
         shownAt,
@@ -590,20 +592,25 @@ export class FramesService {
       });
       steps = position.steps;
       nextChangeAt = position.nextAt;
+      lost = position.nextAt === null;
     }
     /** @type {AlbumPhoto|null} */
     let photo = steps === 0 ? reported : null;
     if (!photo && handed.length) {
-      // Where the frame is: the reported photo's place plus the steps; with
-      // no known report it showed the list's first picture after the sync.
+      // Where the frame is: the reported photo's place plus the steps. A
+      // reported photo the list does not hold steps on to the list's first;
+      // with no report at all the frame showed the first after the sync.
       const from = reportedId ? handed.findIndex((item) => compact(item.guid) === reportedId) : -1;
-      const at = Math.max(0, from + steps) % handed.length;
+      const at = (from >= 0 ? from + steps : reportedId ? Math.max(0, steps - 1) : steps) % handed.length;
       // A photo gone from the album cannot be drawn: the next one that is still there.
       for (let k = 0; k < handed.length && !photo; k++) {
         photo = byGuid.get(handed[(at + k) % handed.length].guid) ?? null;
       }
     }
-    const estimated = !photo || photo !== reported;
+    // Confirmed only right after a report that names a photo of the album,
+    // before the first step; anything else (a step, even round the whole
+    // list back to it) is worked out.
+    const estimated = lost || steps > 0 || !reported || photo !== reported;
     if (!photo) {
       photo = photos[0] ?? null;
     }
