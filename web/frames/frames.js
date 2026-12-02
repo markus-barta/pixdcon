@@ -1151,9 +1151,11 @@ function mount(target) {
  */
 function place() {
   const slot = document.querySelector("[data-wall-frames]");
+  if (!root || !pairing || !slot || root.parentElement === slot) return;
+  // The requests go into their own slot above the displays. A Devices page without that slot (an older copy of it, still open across an update) keeps them at the head of the part: never lost.
   const first = document.querySelector("[data-wall-pairing]");
-  if (!root || !pairing || !slot || !first || root.parentElement === slot) return;
-  first.append(pairing);
+  if (first) first.append(pairing);
+  else root.prepend(pairing);
   slot.append(root);
   // What was answered while it was away is painted now; then a fresh answer when the last is old.
   render();
