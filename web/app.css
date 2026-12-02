@@ -295,6 +295,27 @@ main.p-devices{display:flex;flex-direction:column}
    below, where brightness has a line of its own). */
 @media (max-width:760px){main.p-devices{padding-inline:12px}}
 @media (max-width:480px){main.p-devices{padding-inline:8px}}
+/* On a phone the mode's line stands beside its three buttons, which leave it the room, instead of under them: the line keeps its place and its height, and a display's card is a line shorter. */
+@media (max-width:480px){
+  .p-devices .c-mode{display:flex;align-items:center;gap:14px}
+  .p-devices .c-mode > [data-line]{margin-top:0;flex:1 1 0;min-width:0}
+}
+/* A narrow table (a phone: 464 px of table is a window of 480 px) gives the
+   name 28 px of the preview, so most names keep to one line; the narrowest
+   (344 px, a window of 360 px) a smaller preview again, so a name of one
+   long word is not broken in it. The table's own width decides, as for its
+   other grids. */
+@container (width < 465px){
+  .p-devices .dt-body > .dt-row{grid-template-columns:112px minmax(0,1fr) 40px}
+  .p-devices .c-pv[data-type="ulanzi"] .pv{width:112px;height:28px}
+  .p-devices .c-open .ibtn{width:40px}
+}
+@container (width < 345px){
+  .p-devices .dt-body > .dt-row{grid-template-columns:88px minmax(0,1fr) 40px;column-gap:10px}
+  .p-devices .c-pv[data-type="ulanzi"] .pv{width:88px;height:22px}
+  .p-devices .c-pv[data-type="pixoo"] .pv{width:72px;height:72px}
+  .p-devices .name{font-size:15px}
+}
 
 /* Rows and cards rise once when they are put on the page. */
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
