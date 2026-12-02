@@ -388,8 +388,9 @@ function paintMosaic(album, photos) {
     .filter((/** @type {any} */ p) => p && typeof p.guid === "string" && GUID.test(p.guid))
     .slice(0, 24);
   const side = q(".fa-side");
-  // An answer without `recent` (or an album that lists none) has nothing to show beside its count.
-  side.hidden = recent.length === 0 && photos > 0;
+  // An answer without `recent` (or an album that lists none) has nothing to show beside its count;
+  // room that waits for photos is kept only while a sync brings some.
+  side.hidden = recent.length === 0 && (photos > 0 || !album.syncing);
   if (side.hidden) return;
   const list = q(".fa-mosaic");
   /** @type {Map<string, Element>} */
@@ -416,7 +417,7 @@ function paintMosaic(album, photos) {
   for (let i = spare.length; i < want; i++) list.append(fromHtml(`<li class="mz ph" aria-hidden="true"></li>`));
   for (const tile of spare.slice(want)) tile.remove();
   setAttr(list, "data-wait", album.syncing ? "on" : null);
-  q(".fa-side-n").textContent = recent.length ? "newest first, by the date taken" : album.syncing ? "they appear here as they arrive" : album.set ? "" : "the album's photos appear here";
+  q(".fa-side-n").textContent = recent.length ? "newest first, by the date taken" : "they appear here as they arrive";
 }
 
 // --- pairing -------------------------------------------------------------------
@@ -760,11 +761,15 @@ function render() {
   else {
     const frames = (data.clients ?? []).length;
     const requests = (data.pairing ?? []).length;
-    const parts = [plural(frames, "frame"), album.set ? plural(Number(album.photos) || 0, "photo") : "no album"];
+    const parts = frames === 0 && !album.set ? ["none yet"] : [plural(frames, "frame"), album.set ? plural(Number(album.photos) || 0, "photo") : "no album"];
     if (album.syncing) parts.push("syncing");
     if (requests) parts.push(plural(requests, "pairing request"));
     setStatusLine(sub, { text: parts.join(" · ") });
   }
+  // Nothing of the frames is set up: one quiet line. The album's card comes when it is asked for, or with the first frame.
+  const unused = (data.clients ?? []).length === 0 && (data.pairing ?? []).length === 0 && !album.set && !album.syncing;
+  q(".fx-album").hidden = unused && !ui.albumOpen;
+  q(".fx-empty-album").hidden = !unused || ui.albumOpen;
   paintMsg();
   paintPairing();
   paintAlbum(album, now);
@@ -1159,6 +1164,7 @@ function mount(target) {
         <h3>No photo frame is paired yet</h3>
         <p>Start a frame. It shows a six-digit code and its request appears here; compare the two codes and accept.</p>
       </div>
+      <button class="btn fx-empty-album" type="button" data-act="album-toggle" aria-expanded="false" hidden>${icon("photo")}Set up the photo album</button>
     </div>
     <section class="fx-album" aria-labelledby="fx-h-album" data-state="none">
       <button class="btn fa-toggle" type="button" data-act="album-toggle" aria-expanded="false" aria-label="Details of the photo album" hidden><span>Details</span>${icon("down", "")}</button>
