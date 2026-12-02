@@ -15,7 +15,9 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import sharp from "sharp";
-import { BITMAP_FONT } from "../../lib/pixoo-font.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { capHeight, hasGlyph, measure } from "../../src/frames/caption-font.js";
 import {
   CAPTION,
   LEVELS,
@@ -439,69 +441,74 @@ test("every character a caption can have is in the font", () => {
     "November",
     "Dezember",
   ];
-  const glyphs = /** @type {Record<string, unknown>} */ (
-    /** @type {unknown} */ (BITMAP_FONT)
-  );
-  for (const char of new Set([..."0123456789. ", ...months.join("")])) {
-    assert.ok(glyphs[char], `glyph ${char}`);
+  for (const char of new Set([..."0123456789. gamma", ...months.join("")])) {
+    assert.ok(hasGlyph(char), `glyph ${char}`);
   }
 });
 
-test("the date caption is drawn bottom left, crisp, and leaves the plate corners alone", async () => {
+test("the caption font file is what dev/caption-font.js makes of the TTF", async () => {
+  const script = resolve(here, "../../dev/caption-font.js");
+  const { stdout } = await promisify(execFile)(process.execPath, [script, "--check"], { timeout: 15000 });
+  assert.match(stdout, /current/);
+});
+
+test("caption metrics: Literata at 28 px, kerned", () => {
+  assert.ok(Math.abs(capHeight(28) - 19.6) < 0.05, `cap ${capHeight(28)}`);
+  // Kerning pulls "AV" together.
+  assert.ok(measure("AV", 28) < measure("A", 28) + measure("V", 28) - 2);
+  // A character the font lacks takes the space's advance.
+  assert.equal(measure("\u{1F600}", 28), measure(" ", 28));
+});
+
+test("the date caption on a plate: bottom left, anti-aliased, leaves the corners and the WAKE tab alone", async () => {
   const white = await greyJpeg(800, 600, () => 255);
   const plain = await decode(
-    await renderEink(white, { date: "off", taken: "2026-05-17" }),
+    await renderEink(white, { date: "off", taken: "2026-05-17", overlay: "plate" }),
   );
   const dated = await decode(
-    await renderEink(white, { date: "day", taken: "2026-05-17" }),
+    await renderEink(white, { date: "day", taken: "2026-05-17", overlay: "plate" }),
   );
-  // Box: 12 px from the left and bottom edges; "17. Mai 2026" is 47 font
-  // pixels wide, ×4, plus padding: 198 × 30.
-  const { scale, padding, margin } = CAPTION;
-  const boxW = 47 * scale + 2 * padding;
-  const boxH = 5 * scale + 2 * padding;
-  const box = {
-    x0: margin,
-    y0: 600 - margin - boxH,
-    x1: margin + boxW,
-    y1: 600 - margin,
-  };
+  // Box: 12 px from the left and bottom edges, 38 px high (y 550…587).
+  const { size, height, padX, margin } = CAPTION;
+  const boxW = Math.ceil(measure("17. Mai 2026", size)) + 2 * padX;
+  const box = { x0: margin, y0: 600 - margin - height, x1: margin + boxW, y1: 600 - margin };
+  assert.equal(box.y0, 550, "the box starts below the firmware's WAKE tab (y 503…547)");
   let changed = 0;
+  let black = 0;
   for (let y = 0; y < 600; y++) {
     for (let x = 0; x < 800; x++) {
       const i = y * 800 + x;
       if (plain.grey[i] === dated.grey[i]) continue;
       changed++;
+      if (dated.grey[i] === 0) black++;
       assert.ok(
-        x >= box.x0 + padding &&
-          x < box.x1 - padding &&
-          y >= box.y0 + padding &&
-          y < box.y1 - padding,
+        x >= box.x0 + padX - 2 && x < box.x1 - padX + 2 && y >= box.y0 + 4 && y < box.y1 - 1,
         `pixel ${x},${y} changed outside the caption's text area`,
       );
-      assert.equal(dated.grey[i], 0, "text is black");
+      assert.ok(dated.grey[i] < 255, "text is darker than the paper");
     }
   }
-  assert.ok(changed > 300, `${changed} text pixels`);
+  assert.ok(black > 300, `${black} black text pixels`);
+  assert.ok(changed > black, "anti-aliased edges in grey");
+  // Nothing above y 550 changes: the tab area and the photo stay as they were.
+  for (let i = 0; i < 550 * 800; i++) assert.equal(dated.grey[i], plain.grey[i]);
   // Plate corners (top right and bottom right, 120×80) untouched.
   assert.equal(mean(dated, 680, 0, 800, 80), 255);
   assert.equal(mean(dated, 680, 520, 800, 600), 255);
 
-  // On a photo the box is white and only black and white occur inside it.
+  // On a photo the box is white around the text, and the photo goes on outside it.
   const grey = await greyJpeg(800, 600, () => 100);
   const photo = await decode(
-    await renderEink(grey, { date: "day", taken: "2026-05-17" }),
+    await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "plate" }),
   );
-  let black = 0;
-  for (let y = box.y0 + 3; y < box.y1 - 3; y++) {
-    for (let x = box.x0 + 3; x < box.x1 - 3; x++) {
-      const v = photo.grey[y * 800 + x];
-      assert.ok(v === 0 || v === 255, `pixel ${x},${y} is ${v}`);
-      if (v === 0) black++;
-    }
+  for (let x = box.x0 + 8; x < box.x1 - 8; x++) {
+    assert.equal(photo.grey[(box.y0 + 2) * 800 + x], 255, `paper at ${x},${box.y0 + 2}`);
   }
-  assert.ok(black > 300);
-  // Just outside the box the dithered photo goes on.
+  let inked = 0;
+  for (let y = box.y0; y < box.y1; y++) {
+    for (let x = box.x0; x < box.x1; x++) if (photo.grey[y * 800 + x] === 0) inked++;
+  }
+  assert.ok(inked > 300);
   const outside = new Set(
     photo.grey.subarray(
       (box.y0 - 4) * 800 + box.x0,
@@ -509,6 +516,43 @@ test("the date caption is drawn bottom left, crisp, and leaves the plate corners
     ),
   );
   assert.ok(outside.size > 1, "dithered photo above the box");
+});
+
+test("the subtle caption (default): no box, black text over a white shadow 1 and 2 px below, same place", async () => {
+  const grey = await greyJpeg(800, 600, () => 60);
+  const plain = await decode(await renderEink(grey, { date: "off", taken: "2026-05-17" }));
+  const dated = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17" }));
+  const plate = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "plate" }));
+  const { size, height, padX, margin } = CAPTION;
+  const boxW = Math.ceil(measure("17. Mai 2026", size)) + 2 * padX;
+  const box = { x0: margin, y0: 600 - margin - height, x1: margin + boxW, y1: 600 - margin };
+  let black = 0;
+  let white = 0;
+  for (let y = 0; y < 600; y++) {
+    for (let x = 0; x < 800; x++) {
+      const i = y * 800 + x;
+      if (plain.grey[i] === dated.grey[i]) continue;
+      assert.ok(
+        x >= box.x0 + padX - 2 && x < box.x1 - padX + 2 && y >= box.y0 + 4 && y < box.y1,
+        `pixel ${x},${y} changed outside the text and its shadow`,
+      );
+      if (dated.grey[i] === 0) black++;
+      if (dated.grey[i] === 255) white++;
+    }
+  }
+  assert.ok(black > 300, `${black} black text pixels`);
+  assert.ok(white > 100, `${white} white shadow pixels`);
+  // No plate: the dithered photo goes on in the box's top padding.
+  const row = dated.grey.subarray((box.y0 + 2) * 800 + box.x0, (box.y0 + 2) * 800 + box.x1);
+  assert.ok(new Set(row).size > 1 && !row.every((v) => v === 255), "no white box");
+  // The text sits where the plate's text sits: same black pixels.
+  for (let i = 0; i < dated.grey.length; i++) {
+    if (plate.grey[i] === 0 && dated.grey[i] !== 0) {
+      const x = i % 800;
+      const y = Math.floor(i / 800);
+      assert.fail(`plate text at ${x},${y} is not black in subtle`);
+    }
+  }
 });
 
 test("the caption follows the picture: orientation 90 puts it along the buffer's right edge, at the bottom", async () => {
@@ -520,14 +564,14 @@ test("the caption follows the picture: orientation 90 puts it along the buffer's
       taken: "2026-05-17",
     }),
   );
-  // Picture box x 12…, y 758…788 (600×800); in the buffer x = py, y = 599 - px.
+  // Picture box x 12…, y 750…788 (600×800); in the buffer x = py, y = 599 - px.
   let black = 0;
   for (let i = 0; i < image.grey.length; i++) {
-    if (image.grey[i] !== 0) continue;
-    black++;
+    if (image.grey[i] === 255) continue;
     const x = i % 800;
     const y = Math.floor(i / 800);
-    assert.ok(x >= 758 && x < 788 && y > 500 && y < 588, `black at ${x},${y}`);
+    assert.ok(x >= 750 && x < 788 && y > 500 && y < 588, `ink at ${x},${y}`);
+    if (image.grey[i] === 0) black++;
   }
   assert.ok(black > 100);
 });
@@ -568,6 +612,10 @@ test("options out of range are refused", async () => {
   await assert.rejects(renderEink(input, { width: 10 }), RangeError);
   await assert.rejects(
     renderEink(input, { locale: /** @type {any} */ ("en") }),
+    RangeError,
+  );
+  await assert.rejects(
+    renderEink(input, { overlay: /** @type {any} */ ("box") }),
     RangeError,
   );
 });

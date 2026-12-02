@@ -132,6 +132,7 @@ import { systemClock } from "../core/clock.js";
  * @property {string|null} lastError
  * @property {number} photos
  * @property {boolean} syncing
+ * @property {AlbumProgress|null} progress what the running sync is doing, null when none runs
  */
 
 /**
@@ -469,6 +470,20 @@ async function removeParts(dir) {
     if (name.endsWith(".part")) await rm(join(dir, name), { force: true });
 }
 
+/**
+ * @typedef {object} AlbumProgress
+ * @property {"listing"|"downloading"|"finishing"} phase
+ * @property {number} startedAt epoch ms
+ * @property {number} total     photos to download in this sync
+ * @property {number} done      downloaded
+ * @property {number} failed    failed this time (tried again next sync)
+ * @property {number} bytes     downloaded bytes
+ * @property {number} albumPhotos photos the album lists
+ * @property {number} videos    videos skipped
+ * @property {number} rate      bytes per second so far
+ * @property {number} elapsedMs
+ */
+
 /** @param {number|undefined} value @param {number} fallback @param {number} min */
 function option(value, fallback, min) {
   return typeof value === "number" && Number.isFinite(value) && value >= min
@@ -511,6 +526,8 @@ export class AlbumSync {
     /** @type {string|null} */
     this.lastError = null;
     this.started = false;
+    /** @type {Omit<AlbumProgress, "rate"|"elapsedMs">|null} */
+    this.progress = null;
     /** @type {{cancel: () => void}|null} */
     this.ticker = null;
     /** @type {{cancel: () => void}|null} */
@@ -633,6 +650,18 @@ export class AlbumSync {
       lastError: this.lastError,
       photos: this.entries.length,
       syncing: this.running !== null,
+      progress: this.progressNow(),
+    };
+  }
+
+  /** @returns {AlbumProgress|null} */
+  progressNow() {
+    if (!this.progress || this.running === null) return null;
+    const elapsedMs = Math.max(0, this.now() - this.progress.startedAt);
+    return {
+      ...this.progress,
+      elapsedMs,
+      rate: elapsedMs > 0 ? Math.round((this.progress.bytes * 1000) / elapsedMs) : 0,
     };
   }
 
@@ -749,6 +778,7 @@ export class AlbumSync {
         error: token === null ? "no album link set" : "the album link changed",
       };
     }
+    this.progress = { phase: "listing", startedAt: this.now(), total: 0, done: 0, failed: 0, bytes: 0, albumPhotos: 0, videos: 0 };
     try {
       const { failed, missing } = await this.mirror(token, generation, counts);
       this.lastSyncAt = this.now();
@@ -775,6 +805,8 @@ export class AlbumSync {
       this.lastError = error;
       this.deps.logger.warn(`[frames] ${error}`);
       return { ok: false, photos: this.entries.length, ...counts, error };
+    } finally {
+      this.progress = null;
     }
   }
 
@@ -837,6 +869,12 @@ export class AlbumSync {
     logger.info(
       `[frames] mirror: ${present.size} present, ${missing.length} to download, ${stale.length} to remove`,
     );
+    if (this.progress)
+      Object.assign(this.progress, { phase: "downloading", total: missing.length, albumPhotos: wanted.size, videos });
+    // Photos join the index as they arrive, so the count and the page fill
+    // while the sync runs; the final index below replaces this list.
+    /** @type {Map<string, IndexEntry>} */
+    const growing = new Map(foreign ? [] : this.byGuid);
 
     let failed = 0;
     /** @type {Map<string, {width: number, height: number}>} */
@@ -857,9 +895,24 @@ export class AlbumSync {
           present.set(guid, { name: saved.name, bytes: saved.bytes });
           fresh.set(guid, saved);
           counts.added += 1;
+          const want = /** @type {Wanted} */ (wanted.get(guid));
+          growing.set(guid, {
+            guid,
+            taken: want.created !== null ? localDate(want.created) : localDate(this.now()),
+            width: saved.width,
+            height: saved.height,
+            file: `photos/${saved.name}`,
+            bytes: saved.bytes,
+          });
+          this.setEntries([...growing.values()]);
+          if (this.progress) {
+            this.progress.done += 1;
+            this.progress.bytes += saved.bytes;
+          }
         } catch (error) {
           if (error instanceof Abandoned) throw error;
           failed += 1;
+          if (this.progress) this.progress.failed += 1;
           logger.warn(
             `[frames] skipped one photo (${redact(describe(error), token)})`,
           );
@@ -869,6 +922,7 @@ export class AlbumSync {
     }
 
     this.check(generation);
+    if (this.progress) this.progress.phase = "finishing";
     for (const guid of stale) {
       const file = /** @type {Present} */ (present.get(guid));
       try {

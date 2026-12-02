@@ -71,7 +71,7 @@ export function registerFrameRoutes(server, frames) {
     "POST",
     "/api/v2/clients/:name/pair",
     async (ctx) => {
-      const status = clients.requestPairing(ctx.params.name, bearerOf(ctx.req), await ctx.body());
+      const status = clients.requestPairing(ctx.params.name, bearerOf(ctx.req), await ctx.body(), ctx.req.socket.remoteAddress ?? "");
       return status === "paired"
         ? { status: 200, body: { status } }
         : { status: 202, body: { status } };
@@ -153,9 +153,9 @@ export function registerFrameRoutes(server, frames) {
 
   // --- the page's side -------------------------------------------------------
 
-  server.route("GET", "/api/v2/frames", () => server.answer(frames.overview()), {
-    summary: "Album status, frames with their settings schema and state, open pairing requests",
-    ok: "{album, zone, types, clients, pairing}",
+  server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
+    summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests",
+    ok: "{album: {set, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients, pairing}",
   });
 
   server.route(
@@ -164,7 +164,7 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       const body = await ctx.body();
       await frames.setAlbum(body.url ?? null);
-      return server.answer(frames.overview().album);
+      return server.answer((await frames.overview()).album);
     },
     {
       summary: "Set (or with url null clear) the iCloud shared album link; it is never shown again",
@@ -186,7 +186,7 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       const body = await ctx.body();
-      clients.acceptPairing(ctx.params.name, String(body.code ?? ""));
+      clients.acceptPairing(ctx.params.name, String(body.code ?? ""), ctx.req.socket.remoteAddress ?? "");
       return server.answer(clients.view(ctx.params.name));
     },
     {

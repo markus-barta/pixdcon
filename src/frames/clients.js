@@ -130,6 +130,8 @@ export class FrameClients {
     this.ackChain = Promise.resolve();
     /** @type {Set<() => void>} */
     this.listeners = new Set();
+    /** load() conformed a frame's settings to the schema (a setting was added). */
+    this.revived = false;
   }
 
   /** Read clients.json; a missing file is an empty store, a broken one is kept aside. */
@@ -144,10 +146,12 @@ export class FrameClients {
     }
     try {
       const data = JSON.parse(text);
+      this.revived = false;
       for (const [name, raw] of Object.entries(data.clients ?? {})) {
         if (!NAME.test(name) || !isClientType(/** @type {any} */ (raw)?.type)) continue;
         this.clients.set(name, this.#revive(/** @type {any} */ (raw)));
       }
+      if (this.revived) this.#dirty();
       this.pairing = Array.isArray(data.pairing)
         ? data.pairing.filter(
             (/** @type {any} */ p) =>
@@ -167,18 +171,27 @@ export class FrameClients {
   #revive(raw) {
     const type = /** @type {ClientTypeName} */ (raw.type);
     const schema = schemaFor(type, raw.reported?.settings);
+    const serverOwned = CLIENT_TYPES[type].settingsBy === "server";
+    const settings = serverOwned
+      ? conform(schema, raw.settings ?? {})
+      : Object.fromEntries(
+          Object.entries(raw.settings ?? {}).filter(([key, value]) => checkValue(schema[key], value).ok),
+        );
+    // A setting added since the file was written (or a value that no longer
+    // fits) changes what the frame must apply: a new revision makes it read
+    // the settings again, and the file is written with them.
+    const changed =
+      serverOwned &&
+      Object.keys(settings).some((key) => JSON.stringify(settings[key]) !== JSON.stringify(raw.settings?.[key]));
+    if (changed) this.revived = true;
+    const rev = Number.isInteger(raw.rev) ? raw.rev : 1;
     return {
       type,
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
       tokenSha256: typeof raw.tokenSha256 === "string" ? raw.tokenSha256 : "",
       pairedAt: Number(raw.pairedAt) || 0,
-      settings:
-        CLIENT_TYPES[type].settingsBy === "frame"
-          ? Object.fromEntries(
-              Object.entries(raw.settings ?? {}).filter(([key, value]) => checkValue(schema[key], value).ok),
-            )
-          : conform(schema, raw.settings ?? {}),
-      rev: Number.isInteger(raw.rev) ? raw.rev : 1,
+      settings,
+      rev: changed ? rev + 1 : rev,
       lastSet: raw.lastSet && typeof raw.lastSet.id === "string" ? raw.lastSet : null,
       reported: raw.reported ?? null,
       state: raw.state ?? null,
@@ -340,9 +353,10 @@ export class FrameClients {
    * @param {string} name
    * @param {string|null} token
    * @param {Record<string, unknown>} body {type, code, release?}
+   * @param {string} [from] the frame's address, for the log
    * @returns {"pending"|"paired"}
    */
-  requestPairing(name, token, body) {
+  requestPairing(name, token, body, from = "") {
     if (!NAME.test(name))
       throw new HttpError(400, "invalid_request", "The frame name must match [a-z0-9][a-z0-9-]{0,39}");
     if (!token)
@@ -368,7 +382,7 @@ export class FrameClients {
     if (this.pairing.length >= MAX_PENDING)
       throw new HttpError(409, "pairing_closed", "Too many open pairing requests; try again later");
     this.pairing.push({ name, type, code, tokenSha256: hash, release, at: this.deps.clock.now() });
-    this.deps.logger.info(`[Frames] ${name} (${type}) asks to be paired`);
+    this.deps.logger.info(`[Frames] ${name} (${type}) asks to be paired${from ? ` from ${from}` : ""}`);
     this.#dirty();
     return "pending";
   }
@@ -392,8 +406,9 @@ export class FrameClients {
    *
    * @param {string} name
    * @param {string} code the code the frame shows
+   * @param {string} [from] address of the page that accepted, for the log
    */
-  acceptPairing(name, code) {
+  acceptPairing(name, code, from = "") {
     this.#expirePairing();
     const request = this.pairing.find((p) => p.name === name && p.code === code);
     if (!request)
@@ -426,7 +441,7 @@ export class FrameClients {
       });
     }
     this.pairing = this.pairing.filter((p) => p.name !== name);
-    this.deps.logger.info(`[Frames] ${name} paired`);
+    this.deps.logger.info(`[Frames] ${name} paired${from ? ` (accepted from ${from})` : ""}`);
     this.#dirty();
   }
 
@@ -744,6 +759,16 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+/** epoch seconds (number or digits) → ms, or undefined @param {unknown} v */
+const shownAtOf = (v) => {
+  const seconds = typeof v === "string" && /^\d{9,11}$/.test(v) ? Number(v) : num(v);
+  return seconds !== undefined && seconds > 1e9 && seconds < 1e10 ? Math.round(seconds * 1000) : undefined;
+};
+/** Does a report name another photo than the previous state? @param {any} b @param {any} photo @param {any} previous */
+const photoChanged = (b, photo, previous) => {
+  const id = text(photo.id, 64) ?? text(b.showing, 64);
+  return id !== undefined && id !== previous?.photo?.id;
+};
 
 /**
  * Keep what the page shows of a state report, in one shape for both frame
@@ -764,6 +789,9 @@ export function normaliseState(body, previous) {
     photo: {
       id: text(photo.id, 64) ?? text(b.showing, 64) ?? /** @type {any} */ (previous?.photo)?.id,
       taken: text(photo.taken, 10) ?? /** @type {any} */ (previous?.photo)?.taken,
+      // When the picture went up on the screen (epoch s from the frame,
+      // stored in ms): the start of its step rule (contract 2.0.2).
+      shownAt: shownAtOf(photo.shown_at ?? b.shown_at) ?? (photoChanged(b, photo, previous) ? undefined : /** @type {any} */ (previous?.photo)?.shownAt),
     },
     position: num(position.index) !== undefined ? { index: num(position.index), total: num(position.total) } : previous?.position,
     battery: {

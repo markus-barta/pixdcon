@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -25,12 +25,21 @@ const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const TOKEN_A = "inkplate-token-0123456789abcdef";
 const TOKEN_B = "ipad-token-0123456789abcdefghij";
 
-/** Three photos; guids in iCloud form (with dashes). */
-function fakeAlbum() {
+/**
+ * Three photos, guids in iCloud form (with dashes), and `extra` more taken
+ * one day apart from 2010-01-01 on.
+ * @param {number} [extra]
+ */
+function fakeAlbum(extra = 0) {
+  const more = Array.from({ length: extra }, (_, i) => ({
+    guid: `${String(i).padStart(8, "0")}-DDDD-4000-8000-000000000000`,
+    taken: new Date(Date.UTC(2010, 0, 1 + i)).toISOString().slice(0, 10),
+  }));
   const photos = [
     { guid: "11111111-AAAA-4000-8000-000000000001", taken: "2023-07-01" },
     { guid: "22222222-BBBB-4000-8000-000000000002", taken: "2021-02-14" },
     { guid: "33333333-CCCC-4000-8000-000000000003", taken: "2024-05-17" },
+    ...more,
   ].map((p) => ({ ...p, width: 4032, height: 3024, file: `/nowhere/${p.guid}.jpg`, bytes: 1 }));
   /** @type {string|null} */
   let source = null;
@@ -64,8 +73,8 @@ function fakeRender() {
   };
 }
 
-/** @param {import('node:test').TestContext} t */
-async function stack(t) {
+/** @param {import('node:test').TestContext} t @param {{photos?: number}} [options] extra album photos */
+async function stack(t, options = {}) {
   requireNetGuard();
   const dir = await mkdtemp(join(tmpdir(), "pixd136-frames-"));
   const clock = manualClock(Date.parse("2026-12-02T10:00:00Z"));
@@ -74,7 +83,7 @@ async function stack(t) {
     dir,
     clock,
     logger: quiet,
-    album: fakeAlbum(),
+    album: fakeAlbum(options.photos),
     render,
     zone: "Europe/Vienna",
   });
@@ -171,7 +180,7 @@ test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings,
   assert.equal(s.now, Date.parse("2026-12-02T10:00:00Z") / 1000);
   assert.deepEqual(s.settings, {
     interval_min: 60, night: { start: "23:00", end: "07:00" }, sync_at: "03:30", battery_mah: 1200,
-    order: "date", fit: "fill", orientation: 0, date: "month", gamma: 0.65,
+    order: "date", fit: "fill", orientation: 0, date: "month", gamma: 0.65, overlay_style: "subtle",
   });
   assert.equal(s.settings_rev, 1);
   // 03:30 Vienna on 3 December = 02:30 UTC.
@@ -189,8 +198,8 @@ test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings,
   assert.equal(png.headers.get("content-type"), "image/png");
   const options = JSON.parse(png.body.toString().slice(4));
   assert.deepEqual(
-    [options.width, options.height, options.fit, options.orientation, options.gamma, options.date, options.taken],
-    [800, 600, "fill", 0, 0.65, "month", "2021-02-14"],
+    [options.width, options.height, options.fit, options.orientation, options.gamma, options.date, options.taken, options.overlay],
+    [800, 600, "fill", 0, 0.65, "month", "2021-02-14", "subtle"],
   );
   assert.deepEqual(options.focus, { x: 0.4, y: 0.3, w: 0.2, h: 0.2 });
   const etag = png.headers.get("etag");
@@ -204,6 +213,122 @@ test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings,
   assert.deepEqual([wedge.status, wedge.body.toString()], [200, "WEDGE 0.65"]);
   const listed = (await call("GET", "/api/v2/frames")).body.clients[0];
   assert.deepEqual([listed.state.battery.v, listed.state.battery.pct, listed.state.release], [3.91, 78, "2612"]);
+});
+
+test("frames: an inkplate gets the whole album as one round (contract 2.0.2), at most 400, after the photo it shows", async (t) => {
+  const small = await stack(t, { photos: 27 });
+  await small.pair("inkplate6", "inkplate", TOKEN_A);
+  const first = (await small.call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.equal(first.images.length, 30, "every photo once");
+  assert.equal(new Set(first.images.map((/** @type {any} */ i) => i.id)).size, 30);
+  const shown = first.images[9].id;
+  const next = (await small.call("GET", `/api/v2/clients/inkplate6/sync?photo=${shown}`, { token: TOKEN_A })).body;
+  assert.equal(next.images.length, 30);
+  assert.equal(next.images[0].id, first.images[10].id, "the round starts after the photo shown");
+  assert.equal(next.images.at(-1).id, shown, "and ends with it");
+
+  const big = await stack(t, { photos: 447 });
+  await big.pair("inkplate6", "inkplate", TOKEN_A);
+  const capped = (await big.call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.equal(capped.images.length, 400, "at most 400 per sync");
+});
+
+test("frames: the overview shows album progress, the newest photos, and face and render progress per inkplate", async (t) => {
+  const { call, pair, frames } = await stack(t, { photos: 30 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  await call("GET", s.images[0].url, { token: TOKEN_A });
+  const body = (await call("GET", "/api/v2/frames")).body;
+  assert.equal(body.album.recent.length, 24);
+  assert.deepEqual(body.album.recent[0], { guid: "33333333-CCCC-4000-8000-000000000003", taken: "2024-05-17" });
+  const takens = body.album.recent.map((/** @type {any} */ p) => p.taken);
+  assert.deepEqual(takens, [...takens].sort().reverse(), "newest first");
+  assert.equal(body.render.faces.total, 33);
+  assert.ok(body.render.faces.checked >= 1 && body.render.faces.withFaces === body.render.faces.checked);
+  assert.deepEqual(Object.keys(body.render.frames), ["inkplate6"], "only frames that get pictures");
+  const ink = body.render.frames.inkplate6;
+  assert.equal(ink.total, 33);
+  assert.ok(ink.ready >= 1 && ink.ready <= 33);
+  assert.equal(typeof ink.queued, "number");
+  await frames.stop();
+});
+
+test("frames: the page's picture is the photo the inkplate reported, stepped on by its schedule until it syncs again", async (t) => {
+  const { call, pair, clock } = await stack(t, { photos: 5 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const first = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const shown = first.images[2];
+  const s = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${shown.id}`, { token: TOKEN_A })).body;
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  /** @returns {Promise<string>} the taken date of the photo the preview drew */
+  const previewTaken = async () =>
+    JSON.parse((await call("GET", "/api/v2/frames/clients/inkplate6/preview.png")).body.toString().slice(4)).taken;
+  let now = await showing();
+  assert.deepEqual([now.id, now.estimated], [shown.id, false], "right after the sync: what it reported");
+  assert.equal(now.confirmedAt, Date.parse("2026-12-02T10:00:00Z"));
+  assert.equal(now.nextChangeAt, Date.parse("2026-12-02T11:00:00Z"), "interval_min 60");
+  assert.equal(await previewTaken(), shown.taken);
+  await clock.advance(61 * 60_000);
+  now = await showing();
+  assert.deepEqual([now.id, now.estimated], [s.images[0].id, true], "one interval later: the next of its playlist");
+  assert.equal(await previewTaken(), s.images[0].taken);
+  // Changes at 12:00 … 22:00 Vienna; 23:00 falls into the night (23:00–07:00)
+  // and moves to its end, 07:00 Vienna = 06:00 UTC.
+  await clock.advance(12 * 60 * 60_000);
+  const night = await showing();
+  assert.equal(night.nextChangeAt, Date.parse("2026-12-03T06:00:00Z"), "a change due in the night waits for its end");
+  await clock.advance(5 * 60 * 60_000);
+  assert.equal((await showing()).id, night.id, "no step in the night");
+  // Now 05:01 Vienna; at 08:01, 07:00 and 08:00 were two more steps (the rule goes on from the night's end).
+  await clock.advance(3 * 60 * 60_000);
+  const order = s.images.map((/** @type {any} */ i) => i.id);
+  assert.equal((await showing()).id, order[(order.indexOf(night.id) + 2) % order.length]);
+});
+
+test("frames: shown_at in a state report starts the step rule from when the picture went up (contract 2.0.2)", async (t) => {
+  const { call, pair, clock } = await stack(t, { photos: 5 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const shownAt = Date.parse("2026-12-02T09:40:00Z") / 1000; // went up 20 min before this sync
+  const posted = await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id, shown_at: shownAt } });
+  assert.equal(posted.status, 200);
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  let now = await showing();
+  assert.deepEqual([now.id, now.estimated, now.nextChangeAt], [s.images[0].id, false, Date.parse("2026-12-02T10:40:00Z")]);
+  await clock.advance(41 * 60_000);
+  now = await showing();
+  assert.deepEqual([now.id, now.estimated], [s.images[1].id, true]);
+  const listed = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.equal(listed.state.photo.shownAt, shownAt * 1000);
+});
+
+test("frames: a setting added to the schema is filled in on load, with a new revision, and written back", async (t) => {
+  const { pair, frames, dir, clock } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await frames.clients.save();
+  const file = join(dir, "clients.json");
+  const raw = JSON.parse(await readFile(file, "utf8"));
+  delete raw.clients.inkplate6.settings.overlay_style;
+  raw.clients.inkplate6.rev = 4;
+  await writeFile(file, JSON.stringify(raw));
+  const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(), render: fakeRender(), zone: "Europe/Vienna" });
+  await again.start();
+  const ink = again.clients.authenticate("inkplate6", TOKEN_A);
+  assert.equal(ink.settings.overlay_style, "subtle");
+  assert.equal(ink.rev, 5, "the frame reads its settings again");
+  // stop() writes what is dirty (the stack's own cleanup removes the folder after this test).
+  await again.stop();
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(stored.clients.inkplate6.settings.overlay_style, "subtle");
+  assert.equal(stored.clients.inkplate6.rev, 5);
+  // A second load changes nothing.
+  const third = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(), render: fakeRender(), zone: "Europe/Vienna" });
+  await third.start();
+  assert.equal(third.clients.authenticate("inkplate6", TOKEN_A).rev, 5);
+  await third.stop();
 });
 
 test("frames: a changed render setting gives every picture a new id; the old ids answer 404", async (t) => {

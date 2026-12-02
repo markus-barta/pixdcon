@@ -10,6 +10,7 @@ export default [
       "doctrine-private/",
       "generated-scenes/",
       ".devenv/",
+      ".claude/",
       // Pinned upstream bundle, verified by digest (scripts/verify-versioning-bundle.mjs).
       "vendor/",
     ],
