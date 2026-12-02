@@ -265,22 +265,22 @@ pixdcon/<device>/<scene>/settings/<key>
 
 ## Deployment on hsb1
 
-See `docs/DEPLOY.md` for the full deployment guide — including the **source-of-truth** rules (the live mount on `hsb1` is authoritative; the repo's `config.json` is a dev sample and is usually behind the live one).
+hsb1 runs pixdcon v2 in the container `pixdcon2-edge` (v1 is retired). See `docs/DEPLOY.md`
+for the full guide: the live files on hsb1 are the truth, and the repo's `config.json` is a
+development sample.
 
 ```bash
 # Logs
-ssh mba@hsb1 "docker logs -f pixdcon"
+ssh mba@192.168.1.101 "docker logs -f pixdcon2-edge"
 
-# Deploy after lib/src change: a release (version.json → PR → tag v<version>),
-# then the hsb1 image pin moves in nixcfg (OPS) — see docs/DEPLOY.md § 3
+# Scene file change (hot reload, no restart; drift check + backup first):
+scp scenes/pixoo/home.js mba@192.168.1.101:~/docker/mounts/pixdcon/scenes/pixoo/
 
-# Deploy scene file change only (hot-reload, no restart):
-scp scenes/pixoo/home.js mba@hsb1:~/docker/mounts/pixdcon/scenes/pixoo/home.js
+# Config: through the API on hsb1, never by copying a file over the live config.
+# Prefer the targeted calls (POST /api/scene to switch a display); a whole-file
+# POST /api/config/file has no conflict check (docs/DEPLOY.md path B)
 
-# Edit live config (ALWAYS pull first — web UI saves into the live copy):
-scp mba@hsb1:~/docker/mounts/pixdcon/config.json /tmp/config.live.json
-# edit, then push back:
-scp /tmp/config.live.json mba@hsb1:~/docker/mounts/pixdcon/config.json
+# v2/, lib/, assets/ change: merge → image pixdcon2:sha-<short> → OPS pins it in nixcfg (docs/DEPLOY.md path C)
 ```
 
 ---
