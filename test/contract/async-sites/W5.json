@@ -487,7 +487,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:1123",
+      "site": "web/frames/frames.js:1131",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -495,7 +495,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1134",
+      "site": "web/frames/frames.js:1142",
       "id": "listener:pairing.addEventListener(\"click\")#1",
       "input": "a click in the block of pairing requests (Accept, Reject)",
       "metadata": "none",
@@ -503,7 +503,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1124",
+      "site": "web/frames/frames.js:1132",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -511,7 +511,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1125",
+      "site": "web/frames/frames.js:1133",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -519,7 +519,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1126",
+      "site": "web/frames/frames.js:1134",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "Escape in the frames page",
       "metadata": "none",
@@ -528,7 +528,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1127",
+      "site": "web/frames/frames.js:1135",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -537,7 +537,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1128",
+      "site": "web/frames/frames.js:1136",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -546,7 +546,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:1135",
+      "site": "web/frames/frames.js:1143",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -562,7 +562,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:1159",
+      "site": "web/frames/frames.js:1167",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",

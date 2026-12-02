@@ -584,12 +584,20 @@ function paintCommands(card) {
     });
   }
   slot.hidden = commands.length === 0;
+  // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
+  const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && command !== "pause" ? " · wakes the frame" : "");
   const button = slot.querySelector("[data-toggle]");
   if (button) {
     const command = playing ? "pause" : "resume";
     setAttr(button, "data-command", command);
-    setAttr(button, "aria-label", COMMANDS[command].label);
-    setAttr(button, "title", COMMANDS[command].label);
+    setAttr(button, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
+    setAttr(button, "title", `${COMMANDS[command].label}${wakes(command)}`);
+  }
+  for (const each of slot.querySelectorAll("[data-command]:not([data-toggle])")) {
+    const command = each.getAttribute("data-command") ?? "";
+    if (!Object.hasOwn(COMMANDS, command)) continue;
+    setAttr(each, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
+    setAttr(each, "title", `${COMMANDS[command].label}${wakes(command)}`);
   }
   const waiting = Number(frame.pendingCommands) || 0;
   const note = cq(card, ".dv-note");

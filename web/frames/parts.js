@@ -109,7 +109,9 @@ export function chipsHtml(frame, rendering, now) {
       typeof position?.index === "number"
         ? `<span class="chip-d num">${grouped(position.index + 1)}${typeof position.total === "number" ? ` / ${grouped(position.total)}` : ""}</span>`
         : "";
-    chips.push(`<span class="chip">${icon(state.playing ? "play" : "pause")}${state.playing ? "Playing" : "Paused"}${where}</span>`);
+    // In a dark night the screen is off and the show stands; `playing` stays the day's setting, so the chip says the night, not "Playing".
+    const [mark, word] = state.screen === "off" ? ["clock", "Night"] : state.playing ? ["play", "Playing"] : ["pause", "Paused"];
+    chips.push(`<span class="chip">${icon(mark)}${word}${where}</span>`);
   }
   // Rendering shows only while it runs: that all pictures are ready is the normal state (the facts say how many).
   const total = Number(rendering?.total) || 0;
@@ -142,8 +144,10 @@ export function whenText(at, now) {
  * the next change is due. Without `showing` (an answer that has none) the
  * line says what the frame last reported; for a frame that runs its own
  * show (the iPad: `playing`, `screen`, `nextAt`, `photo.shownAt`) that is
- * "since 21:48 · next 22:51", or "since 21:48 · night (dim)" while it stands
- * for the night; that it is paused is in its slideshow chip.
+ * "since 21:48 · next 22:51", or "since 21:48 · night (screen off) until
+ * 07:00" while it stands for the night (from `screen` and `nightUntil`,
+ * never from `playing`, which stays the day's setting); that it is paused
+ * is in its slideshow chip.
  *
  * @param {any} frame
  * @param {any} showing `render.frames[name].showing`, or nothing
@@ -169,7 +173,10 @@ export function captionHtml(frame, showing, now) {
     // A frame that runs its own show (the iPad): since when this photo is up
     // and when the next one comes, or why the show stands. Every field is
     // optional; `playing: false` is a state, never a fault.
-    const dark = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
+    // The night: the screen is off (a dark night) or dim (dimmed, or woken for a while); `nightUntil` is when it ends.
+    const night = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
+    const until = night && typeof state.nightUntil === "number" && state.nightUntil > 0 ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
+    const dark = night ? `${night}${until}` : "";
     const second = [];
     if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
     if (typeof state.nextAt === "number" && state.nextAt > 0) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);

@@ -78,7 +78,7 @@ test("frames parts: the chips say how a frame is: presence, battery, slideshow, 
 
 test("frames settings: a setting the page has no words for is shown, with a label from its key and a control by its kind", () => {
   assert.deepEqual([labelOf("night_style"), labelOf("wake_seconds"), labelOf("@name")], ["At night", "Wake seconds", "Name"]);
-  assert.deepEqual([valueText("night_style", "dark"), valueText("wake_mode", "dim_slow"), valueText("wake_seconds", 60), valueText("night", "21-7"), valueText("interval", 120)], ["Dark", "Dim slow", "60", "21:00 – 07:00", "2 min"]);
+  assert.deepEqual([valueText("night_style", "dark"), valueText("wake_mode", "dim_slow"), valueText("wake_seconds", 60), valueText("night", "21-7"), valueText("interval", 120)], ["Dark (screen off)", "Dim slow", "60", "21:00 – 07:00", "2 min"]);
   const frame = ipad({}, {
     schema: { interval: { kind: "enum", values: [60, 120] }, wake_mode: { kind: "enum", values: ["dim_slow", "off"] }, wake_seconds: { kind: "range", from: 10, to: 600 }, night_style: { kind: "enum", values: ["dim", "dark"] } },
     settings: { interval: 120, wake_mode: "off", wake_seconds: 60, night_style: "dim" },
@@ -97,4 +97,48 @@ test("frames settings: a setting the page has no words for is shown, with a labe
   // Save on change: every row has its own slot for how its change went, and there is nothing to submit.
   assert.equal([...html.matchAll(/class="fs-mark"/g)].length, [...html.matchAll(/class="fs-row/g)].length);
   assert.doesNotMatch(html, /type="submit"|data-act="revert"/);
+});
+
+test("frames parts: the iPad's night (OPS-833): the caption and the chip say it from `screen` and `nightUntil`, never from `playing`, which stays the day's setting", () => {
+  const until = new Date("2026-12-03T07:00:00+01:00").getTime();
+  const photo = { taken: "2023-08-20", shownAt: NOW - 2 * MIN };
+  // A dark night: the screen is off, no next photo, `playing` still true.
+  const dark = ipad({ playing: true, screen: "off", nightUntil: until, photo, position: { index: 14, total: 192 } });
+  assert.equal(text(captionHtml(dark, undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off) until tomorrow 07:00");
+  assert.match(text(chipsHtml(dark, undefined, NOW)), /Night 15 \/ 192$/);
+  assert.doesNotMatch(text(chipsHtml(dark, undefined, NOW)), /Playing|Paused/);
+  assert.doesNotMatch(chipsHtml(dark, undefined, NOW), /class="chip (?:bad|warn)"/, "a night is no fault");
+  // Dimmed, or woken for a while: the show goes on, the chip says how it is set; the caption says the night and its end.
+  const dim = ipad({ playing: true, screen: "dim", nightUntil: until, photo, nextAt: NOW + 3 * MIN });
+  assert.equal(text(captionHtml(dim, undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · next 21:53 · night (dim) until tomorrow 07:00");
+  assert.match(text(chipsHtml(dim, undefined, NOW)), /Playing$/);
+  // After midnight the end is today's: only the time.
+  const late = new Date("2026-12-03T01:00:00+01:00").getTime();
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: until }), undefined, late)), "night (screen off) until 07:00");
+  // By day `nightUntil` alone says nothing.
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", nightUntil: until, photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
+});
+
+test("frames settings: the night's choices: a list of minutes and 'morning' reads as such, false and true are a switch that is a boolean", () => {
+  assert.deepEqual([5, 10, 30, "morning"].map((v) => valueText("night_wake", v)), ["5 min", "10 min", "30 min", "Until morning"]);
+  assert.deepEqual(["off", "21-6", "23-8"].map((v) => valueText("night", v)), ["Off", "21:00 – 06:00", "23:00 – 08:00"]);
+  assert.deepEqual(["dim", "dark"].map((v) => valueText("night_style", v)), ["Dim", "Dark (screen off)"]);
+  const frame = ipad({}, {
+    schema: { night: { kind: "enum", values: ["off", "21-6", "22-7", "23-7", "23-8"] }, night_style: { kind: "enum", values: ["dim", "dark"] }, night_wake: { kind: "enum", values: [5, 10, 30, "morning"] }, night_weekend: { kind: "enum", values: [false, true] }, some_flag: { kind: "enum", values: [true, false] } },
+    settings: { night: "22-7", night_style: "dark", night_wake: "morning", night_weekend: true, some_flag: false },
+  });
+  const html = formHtml(frame, "fx1", "Europe/Vienna");
+  /** The markup of one row. @param {string} key */
+  const row = (key) => html.slice(html.indexOf(`data-key="${key}"`), html.indexOf("</div>\n  </div>", html.indexOf(`data-key="${key}"`)));
+  // The mixed list keeps its types in the values it sends: numbers as numbers, the word as a string.
+  assert.deepEqual([...row("night_wake").matchAll(/type="radio"[^>]*value="([^"]*)"( checked)?/g)].map(([, value, checked]) => [value.replaceAll("&quot;", '"'), Boolean(checked)]), [["5", false], ["10", false], ["30", false], ['"morning"', true]]);
+  assert.match(row("night_wake"), /A wake lasts[\s\S]*5 min[\s\S]*Until morning/);
+  // false and true: one switch, of the row kind "bool" (read back as a boolean), named by the row's label; no radio buttons.
+  assert.match(row("night_weekend"), /^data-key="night_weekend" data-kind="bool"/);
+  assert.match(row("night_weekend"), /Weekends one hour longer[\s\S]*<input class="vh" type="checkbox" role="switch" id="fx1-night_weekend" aria-labelledby="fx1-night_weekend-l" checked>[\s\S]*>On</);
+  assert.doesNotMatch(row("night_weekend"), /type="radio"/);
+  // … also for a flag the page has no words for, off this time.
+  assert.match(row("some_flag"), /^data-key="some_flag" data-kind="bool"[\s\S]*Some flag[\s\S]*role="switch" id="fx1-some_flag" aria-labelledby="fx1-some_flag-l">[\s\S]*>Off</);
+  // The form reads a "bool" row from its checkbox: a boolean, never a string.
+  assert.equal(html.includes('data-kind="bool"'), true);
 });
