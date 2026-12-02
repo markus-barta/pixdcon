@@ -950,6 +950,16 @@ function closeOpen() {
 /** @param {Event} event */
 async function onClick(event) {
   const button = event.target instanceof Element ? event.target.closest("[data-act]") : null;
+  if (!button && event.target instanceof Element) {
+    // The picture of a closed card opens it, as its Settings button does (the button is the keyboard's way).
+    const closed = event.target.closest(".fx-card:not([data-open]) .dv");
+    const card = closed ? cards.get(closed.closest("[data-frame]")?.getAttribute("data-frame") ?? "") : undefined;
+    if (card && data) {
+      card.open = true;
+      updateCard(card, card.frame, Date.now());
+    }
+    return;
+  }
   if (!(button instanceof HTMLElement) || !data || button.getAttribute("aria-disabled") === "true") return;
   const act = button.dataset.act;
   const name = button.dataset.name ?? "";
