@@ -598,6 +598,11 @@ export class FrameClients {
         client.lastSet = { ...client.lastSet, status: "done" };
     }
     client.state = normaliseState(body, client.state);
+    // shown_at from a frame clock that is off (or a made-up value) is not
+    // used: only a time from the last three days up to ten minutes ahead.
+    const photo = /** @type {any} */ (client.state.photo);
+    if (typeof photo?.shownAt === "number" && (photo.shownAt < now - 3 * 86_400_000 || photo.shownAt > now + 600_000))
+      photo.shownAt = undefined;
     this.#dirty("state");
     return client;
   }

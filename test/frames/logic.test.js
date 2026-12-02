@@ -446,8 +446,13 @@ test("framePosition: long offline stretches never stop short of now", () => {
   const now = shownAt + 12 * 24 * 60 * 60_000 + 60_000;
   const plain = framePosition({ shownAt, now, intervalMin: 5, night: null, tz: "Europe/Vienna" });
   assert.equal(plain.steps, 12 * 24 * 12);
-  assert.ok(plain.nextAt > now);
+  assert.ok((plain.nextAt ?? 0) > now);
   const nights = framePosition({ shownAt, now, intervalMin: 5, night: { start: "23:00", end: "07:00" }, tz: "Europe/Vienna" });
-  assert.ok(nights.nextAt > now, "the next change lies ahead");
+  assert.ok((nights.nextAt ?? 0) > now, "the next change lies ahead");
   assert.equal(nights.steps, 12 * 16 * 12, "16 day hours of 12 changes, 12 days");
+  // Not heard of for more than 14 days: not followed, and no long walk.
+  const started = Date.now();
+  const lost = framePosition({ shownAt: Date.parse("2001-09-10T00:00:00Z"), now, intervalMin: 5, night: { start: "23:00", end: "07:00" }, tz: "Europe/Vienna" });
+  assert.deepEqual(lost, { steps: 0, nextAt: null });
+  assert.ok(Date.now() - started < 50, "answered at once");
 });

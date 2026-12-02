@@ -26,6 +26,8 @@ const POSIX_TZ = Object.freeze({
 });
 
 export const MAX_PLAYLIST = 400;
+/** How long after its last report a frame's place is still worked out. */
+export const FRAME_POSITION_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** @param {string} tz IANA name @returns {string} POSIX TZ for the ESP32 */
@@ -199,11 +201,15 @@ export function changesBetween(from, until, intervalMin, night, tz) {
  * short press of its WAKE key steps on unseen, so this is an estimate.
  *
  * @param {{shownAt: number, now: number, intervalMin: number, night: {start: string, end: string}|null, tz: string}} input
- * @returns {{steps: number, nextAt: number}} changes since shownAt, and when the next one comes
+ * A frame not heard of for longer than FRAME_POSITION_DAYS is not followed
+ * (steps 0, nextAt null): its place is unknown, and the walk stays short.
+ *
+ * @returns {{steps: number, nextAt: number|null}} changes since shownAt, and when the next one comes
  */
 export function framePosition(input) {
   const step = Math.max(1, input.intervalMin) * 60_000;
   if (input.now < input.shownAt) return { steps: 0, nextAt: input.shownAt + step };
+  if (input.now - input.shownAt > FRAME_POSITION_DAYS * DAY_MS) return { steps: 0, nextAt: null };
   if (!input.night) {
     const steps = Math.floor((input.now - input.shownAt) / step);
     return { steps, nextAt: input.shownAt + (steps + 1) * step };

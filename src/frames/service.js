@@ -565,42 +565,46 @@ export class FramesService {
     const byCompact = new Map(photos.map((p) => [compact(p.guid), p]));
     const byGuid = new Map(photos.map((p) => [p.guid, p]));
     const state = /** @type {any} */ (client.state);
-    const reported = byCompact.get(String(state?.photo?.id ?? "").split("-")[0]) ?? null;
+    const reportedId = String(state?.photo?.id ?? "").split("-")[0];
+    const reported = byCompact.get(reportedId) ?? null;
     // The list as the frame holds it: photos removed from the album since
-    // stay in it (the frame keeps them on its card and steps through them).
+    // stay in it (the frame keeps them on its card and steps through them),
+    // the reported one too, so it is found by id, not through the album.
     const handed = client.playlist.handed;
     const shownAt = Number(state?.photo?.shownAt) || client.lastSyncAt;
     const schedule = client.playlist.schedule ?? {
       intervalMin: Number(client.settings.interval_min) || 60,
       night: /** @type {any} */ (client.settings.night) ?? null,
     };
-    /** @type {AlbumPhoto|null} */
-    let photo = reported ?? (handed[0] ? byGuid.get(handed[0].guid) ?? null : null);
-    let estimated = !reported;
+    let steps = 0;
+    /** @type {number|null} */
     let nextChangeAt = null;
-    if (shownAt && (reported || handed.length)) {
-      const { steps, nextAt } = framePosition({
+    if (shownAt) {
+      const position = framePosition({
         shownAt,
         now: this.deps.clock.now(),
         intervalMin: schedule.intervalMin,
         night: schedule.night,
         tz: this.zone,
       });
-      nextChangeAt = nextAt;
-      if (steps > 0 && handed.length) {
-        const from = reported ? handed.findIndex((item) => item.guid === reported.guid) : 0;
-        const at = (from + steps) % handed.length;
-        // A photo gone from the album cannot be drawn: the next one that is still there.
-        photo = null;
-        for (let k = 0; k < handed.length && !photo; k++) {
-          photo = byGuid.get(handed[(at + k) % handed.length].guid) ?? null;
-        }
-        estimated = true;
+      steps = position.steps;
+      nextChangeAt = position.nextAt;
+    }
+    /** @type {AlbumPhoto|null} */
+    let photo = steps === 0 ? reported : null;
+    if (!photo && handed.length) {
+      // Where the frame is: the reported photo's place plus the steps; with
+      // no known report it showed the list's first picture after the sync.
+      const from = reportedId ? handed.findIndex((item) => compact(item.guid) === reportedId) : -1;
+      const at = Math.max(0, from + steps) % handed.length;
+      // A photo gone from the album cannot be drawn: the next one that is still there.
+      for (let k = 0; k < handed.length && !photo; k++) {
+        photo = byGuid.get(handed[(at + k) % handed.length].guid) ?? null;
       }
     }
+    const estimated = !photo || photo !== reported;
     if (!photo) {
       photo = photos[0] ?? null;
-      estimated = true;
     }
     return { photo, estimated, confirmedAt: client.lastSyncAt, nextChangeAt };
   }

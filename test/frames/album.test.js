@@ -546,16 +546,22 @@ test("progress while a sync runs: phase, counts, bytes; photos join the index as
 test("a photo whose download ends after the album was cleared is not put back", async (t) => {
   const { fake, album } = await setup(t);
   fake.state.items = ["GUID-A", "GUID-B"].map((guid) => item(guid, { sizes: [[100, 100]] }));
-  /** @type {Array<() => void>} */
-  const waiting = [];
-  fake.state.imageGate = () => new Promise((resolve) => waiting.push(() => resolve(undefined)));
+  // The album is cleared after the first file was written (download's own
+  // check before the write passed): the photo must not be published.
+  const download = album.download.bind(album);
+  let cleared = false;
+  album.download = /** @type {typeof album.download} */ (async (...args) => {
+    const saved = await download(...args);
+    if (!cleared) {
+      cleared = true;
+      album.setSource(null);
+    }
+    return saved;
+  });
   album.setSource(LINK);
   const running = album.syncNow();
-  for (let i = 0; i < 400 && waiting.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(waiting.length, 1);
-  await album.setSource(null);
-  /** @type {() => void} */ (waiting.shift())();
   await running;
+  assert.equal(cleared, true);
   assert.deepEqual(album.photos(), []);
   assert.equal(album.status().photos, 0);
   assert.equal(album.status().progress, null);

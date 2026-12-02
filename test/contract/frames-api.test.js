@@ -332,6 +332,29 @@ test("frames: number x/y draws each photo's place in the album by date; a grown 
   assert.equal((await drawn(fresh.images.find((/** @type {any} */ i) => i.taken === "2024-05-17"))).number, "#2");
 });
 
+test("frames: when the reported photo leaves the album, the estimate still steps from its place in the frame's list", async (t) => {
+  const { call, pair, clock, album } = await stack(t, { photos: 5 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[2].id, shown_at: Date.parse("2026-12-02T10:00:00Z") / 1000 } });
+  album.remove(album.photos().find((p) => s.images[2].id.startsWith(p.guid.replace(/-/g, "")))?.guid ?? "");
+  await clock.advance(61 * 60_000);
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  const now = await showing();
+  assert.deepEqual([now.id.split("-")[0], now.estimated], [s.images[3].id.split("-")[0], true], "one step after the removed photo");
+});
+
+test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
+  const { call, pair } = await stack(t, { photos: 5 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id, shown_at: Date.parse("2001-09-10T00:00:00Z") / 1000 } });
+  const body = (await call("GET", "/api/v2/frames")).body;
+  assert.equal(body.clients[0].state.photo.shownAt, undefined);
+  assert.equal(body.render.frames.inkplate6.showing.nextChangeAt, Date.parse("2026-12-02T11:00:00Z"), "counted from the sync");
+});
+
 test("frames: shown_at in a state report starts the step rule from when the picture went up (contract 2.0.2)", async (t) => {
   const { call, pair, clock } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);
