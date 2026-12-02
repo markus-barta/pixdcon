@@ -511,6 +511,8 @@ main.p-devices{display:flex;flex-direction:column}
 }
 .p-config .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
 .p-config .crumb:hover{color:var(--text);background:var(--tint)}
+/* The edit page of one display opens with the editor open: the row's own Edit is not offered a second time. */
+.p-config.one .ct-row .act [data-act="edit"]{display:none}
 
 /* ---- Config (pixd-config-default, -edit) ---- */
 .p-config {

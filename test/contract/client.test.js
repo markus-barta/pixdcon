@@ -9250,7 +9250,15 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // writes in the top bar's store subscriber are gone with the badge; the
   // top-bar guard probe asserts that the bar no longer asks for the element.
   // Old: a1be65401f5130caf43b3f4aba51209432440c3c2366a7d85c27dcc11369dcf8
-  assert.equal(digest, "5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-114 edit page of one display: 422 -> 423 writers; extractor and
+  // owner tags unchanged. config.js backToDisplay: location.hash (=), only
+  // in the "device" view: synchronous on Cancel, and in Save's done, which
+  // runs only while the save is its slot's current operation and only in
+  // the opening that sent it (mine === openings). "PIXD-114 edit page: Save
+  // and Cancel lead back to the display" witnesses both, and that the
+  // unscoped view and Settings stay where they are.
+  // Old: 5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e
+  assert.equal(digest, "00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -16598,3 +16606,46 @@ test("PIXD-114 (gate PR #56, 2): what happens in the photo frames' part of Devic
     await drain(calls);
   }
 });
+
+test("PIXD-114 edit page: Save and Cancel lead back to the display; the row's own Edit is not offered there; other views stay where they are", async () => r6Browser(async ({ location }) => {
+  const calls = heldFetch();
+  const boot = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
+  let root = pageRoot();
+  try {
+    // Cancel
+    location.hash = "#/devices/d1/edit";
+    configPage.mount(root, { view: "device", device: "d1" });
+    assert.match(root.className, /\bone\b/, "the page of one display: its stylesheet hides the row's own Edit");
+    assert.equal(click(root.querySelector('.ct-edit [data-act="cancel"]')), true);
+    assert.equal(location.hash, "#/devices/d1", "Cancel leads back to the display");
+    configPage.unmount();
+    root.remove();
+    // Save
+    root = pageRoot();
+    location.hash = "#/devices/d1/edit";
+    configPage.mount(root, { view: "device", device: "d1" });
+    typeInto(root.querySelector('.ct-edit [name="displayName"]'), "Bath");
+    assert.equal(click(root.querySelector('[data-act="patch"]')), true);
+    await settle();
+    assert.equal(location.hash, "#/devices/d1/edit", "not before pixdcon answered");
+    const saved = view("d1", { epoch: boot.epoch, rev: 2 });
+    saved.displayName = "Bath";
+    pending(calls, "PATCH", "/api/v2/devices/d1").answer(200, { device: saved }, `${boot.epoch}-11`);
+    await settle();
+    assert.equal(location.hash, "#/devices/d1", "saved: back to the display, which shows it");
+    configPage.unmount();
+    root.remove();
+    // The unscoped view (the harness's) and Settings stay: Cancel closes the row, nothing else.
+    root = pageRoot();
+    location.hash = "#/config";
+    configPage.mount(root, { open: "d2" });
+    assert.doesNotMatch(root.className, /\bone\b/);
+    assert.equal(click(root.querySelector('.ct-edit [data-act="cancel"]')), true);
+    assert.equal(location.hash, "#/config");
+    assert.equal(root.querySelector(".ct-edit"), null);
+  } finally {
+    configPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+}));
