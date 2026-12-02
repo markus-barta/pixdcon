@@ -87,7 +87,9 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   const html = await old.text();
   assert.match(html, /http-equiv="refresh" content="0; url=\/#\/devices"/);
   assert.doesNotMatch(html, /<script/);
-  // The page's typefaces come from pixdcon itself, never from another host.
+  // The page's typefaces come from pixdcon itself, never from another host; the two every page opens with are preloaded from there.
+  assert.deepEqual([...index.matchAll(/<link rel="preload" href="([^"]+)" as="font" type="font\/woff2" crossorigin \/>/g)].map(([, href]) => href), ["/fonts/instrument-sans.woff2", "/fonts/bricolage-grotesque.woff2"]);
+  assert.doesNotMatch(index, /(?:href|src)="https?:/, "index.html loads nothing from another host");
   for (const font of ["instrument-sans", "bricolage-grotesque", "jetbrains-mono"]) {
     const answer = await fetch(`http://127.0.0.1:${port}/fonts/${font}.woff2`);
     assert.equal(answer.status, 200, font);
