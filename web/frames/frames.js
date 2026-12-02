@@ -749,9 +749,9 @@ function render() {
   const now = Date.now();
   const sub = q(".fx-h .sub");
   if (!data) {
+    // No answer yet: one line beside the heading. The page's title says the same of pixdcon as a whole; a box here would say it a third time.
     setAttr(root, "data-phase", loadError ? "down" : "loading");
-    setStatusLine(sub, loadError ? { text: "pixdcon does not answer", cls: "bad", icon: "alert" } : { text: "Loading…" });
-    q(".fx-down-why").textContent = loadError;
+    setStatusLine(sub, loadError ? { text: `no answer from pixdcon (${loadError}) · asking again every few seconds`, cls: "bad", icon: "alert" } : { text: "Loading…" });
     return;
   }
   setAttr(root, "data-phase", "live");
@@ -1151,10 +1151,6 @@ function mount(target) {
   <div class="fx-h"><h2 id="fx-h">Photo frames</h2><span class="sub" role="status">Loading…</span></div>
   <p class="fx-msg slot" role="status" aria-live="polite"></p>
   <div class="fx-load" aria-hidden="true"><div class="sk sk-card"></div></div>
-  <div class="fx-down" role="alert">
-    ${icon("alert", "")}
-    <p><b>pixdcon does not answer for the photo frames.</b> <span class="fx-down-why"></span> Asking again every few seconds.</p>
-  </div>
   <div class="fx-live">
     <section class="fx-pairing" aria-label="Pairing requests" hidden></section>
     <div class="fx-list"></div>
