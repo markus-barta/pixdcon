@@ -282,14 +282,6 @@ input[type=range]:disabled{opacity:.5}
   .empty{padding:28px 28px 24px;border:1px dashed var(--line-strong);border-radius:var(--r)}.empty h2{margin-bottom:6px}.empty p{margin:0 0 20px;color:var(--text-2);max-width:620px}
 }
 
-/* A frame that asks to be paired waits for you: while a request is there, the
-   photo frames come first on the page, right under the title. The order is
-   the stylesheet's; the document keeps the frames after the displays. */
-main.p-devices{display:flex;flex-direction:column}
-.p-devices .head{order:-2}
-.p-devices .wall-frames:has(.fx-pairing:not([hidden])){order:-1;margin-bottom:22px}
-.p-devices .wall-frames:has(.fx-pairing:not([hidden])) .p-frames{margin-top:0}
-
 /* A phone: the cards go nearly edge to edge, so the slider keeps its 160 px
    (the page's 12 px and the card's 13 px a side; 8 px of page at 480 px and
    below, where brightness has a line of its own). */
