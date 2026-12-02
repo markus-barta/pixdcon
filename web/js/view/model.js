@@ -945,7 +945,9 @@ export function previewCount(state, view) {
 
 /**
  * Item 11 default, device page, scene: one line under the source while the
- * device's scene overlay waits for the broker.
+ * device's scene overlay waits for the broker. The page adds where the
+ * record is listed (its MQTT overlays part); there is no Overlays page to
+ * name any more.
  *
  * @param {ClientState} state
  * @param {any} view
@@ -958,7 +960,7 @@ export function waitingSceneOverlay(state, view) {
   );
   if (!record) return undefined;
   const value = String(record.value ?? record.raw ?? "");
-  return `MQTT overlay '${value}' is not confirmed since the reconnect at ${reconnectAt(state)} · Overlays`;
+  return `MQTT overlay '${value}' is not confirmed since the reconnect at ${reconnectAt(state)}`;
 }
 
 /**
@@ -980,8 +982,8 @@ export function waitingSettingsLine(state, device, scene) {
   ).length;
   if (waiting === 0) return null;
   return waiting === 1
-    ? "1 setting overlay is waiting for the broker · Overlays"
-    : `${waiting} setting overlays are waiting for the broker · Overlays`;
+    ? "1 setting overlay is waiting for the broker"
+    : `${waiting} setting overlays are waiting for the broker`;
 }
 
 /**

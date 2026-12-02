@@ -659,11 +659,11 @@ test("client pages, a record that is not confirmed (item 11): after a reconnect 
   assert.equal(deviceStatus(off, state).label, "Off");
 
   // The device page of d1: the source shows what decides now, one line says what waits.
-  assert.equal(waitingSceneOverlay(state, state.devices.get("d1")), "MQTT overlay 'tv' is not confirmed since the reconnect at 18:42 · Overlays");
+  assert.equal(waitingSceneOverlay(state, state.devices.get("d1")), "MQTT overlay 'tv' is not confirmed since the reconnect at 18:42");
   const now = showingNow(state, state.devices.get("d1"));
   assert.equal(now.source.text, "Your choice, saved in config.json");
   assert.equal(now.tint, "", "no violet tint: nothing is wrong");
-  assert.equal(waitingSettingsLine(state, "d1", "clock"), "1 setting overlay is waiting for the broker · Overlays");
+  assert.equal(waitingSettingsLine(state, "d1", "clock"), "1 setting overlay is waiting for the broker");
 
   // Item 12: the config overlay's Clear while this instance is not its writer.
   const blob = overlayRow(state, restricting[2]);
@@ -7758,7 +7758,7 @@ function r6ViewOwners(model) {
           assert.equal(model.waitingSettingsLine(state, "d1", "clock"), model.waitingSettingsLine(other, "d1", "clock"));
           assert.equal(model.previewCount(state, own), variant === 2 ? 0 : 2, "the current scene's own preview data is retained");
           assert.match(model.waitingSettingsLine(state, "d1", "clock"), /^1 setting overlay/);
-          assert.equal(model.waitingSceneOverlay(state, own), variant === 0 ? undefined : `MQTT overlay 'clock' is not confirmed since the reconnect at ${model.reconnectAt(state)} · Overlays`);
+          assert.equal(model.waitingSceneOverlay(state, own), variant === 0 ? undefined : `MQTT overlay 'clock' is not confirmed since the reconnect at ${model.reconnectAt(state)}`);
           assert.equal(model.healthRow(state, own).name, "d1");
           assert.equal(model.previewState(state, own).frame, frame, "the current owner's frame is selected exactly");
         }

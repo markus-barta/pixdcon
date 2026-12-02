@@ -80,7 +80,7 @@
   .fx-pair p.fx-pair-err{grid-column:1/-1;display:flex;align-items:center;gap:6px;margin:0;color:var(--bad);font-weight:500;font-size:12px}
 
   /* ---- a frame: closed, one line like a display's row ---- */
-  .fx-card{display:grid;grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"dv head cmds toggle" "dv cap cmds toggle" "dv alert alert alert" "dv note note note";align-items:center;column-gap:24px;min-height:120px;margin-bottom:10px;padding:19px 20px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
+  .fx-card{display:grid;grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"dv head cmds toggle" "dv cap cmds toggle" ". alert alert alert" ". note note note";align-items:center;column-gap:24px;min-height:120px;margin-bottom:10px;padding:19px 20px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
   .fx-card:hover{border-color:var(--line-strong);box-shadow:var(--card-lift)}
   .fx-card:not([data-open]) :is(.fc-body,.fc-device){display:contents}
   .fx-card:not([data-open]) :is(.fc-facts,.fc-remove,.fc-settings,.dv-empty){display:none}
@@ -94,8 +94,8 @@
   .fc-toggle[aria-expanded="true"]{background:var(--tint-2)}
   .fc-toggle[aria-expanded="true"] .i{transform:rotate(180deg)}
   .fc-alert{grid-area:alert}
-  .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:112px;border-radius:7px}
-  .fx-card:not([data-open]) .dv:is([data-rot="90"],[data-rot="270"]){width:66px}
+  .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:104px;border-radius:7px}
+  .fx-card:not([data-open]) .dv:is([data-rot="90"],[data-rot="270"]){width:60px}
   .fx-card:not([data-open]) .dv-body{padding:5px;border-radius:7px}
   .fx-card:not([data-open]) .dv-body::after{display:none}
   .fx-card:not([data-open]) .dv[data-kind="pad"],.fx-card:not([data-open]) .dv[data-kind="pad"] .dv-body{border-radius:9px}
@@ -266,7 +266,7 @@
   .fx-album[data-open] .fa-side-h{padding-right:116px}
   .fx-album[data-open]:has(> .fa-side[hidden]) .fa-top{padding-right:120px}
   .fx-album[data-open] :is(.fa-main,.fa-side){animation:fx-open .3s cubic-bezier(.2,.7,.2,1)}
-  .fx-album:not([data-open]){grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"pic head acts toggle" "pic fig acts toggle" "pic prog prog prog" "pic err err err" "pic note note note";gap:0 24px;align-items:center;min-height:120px;padding:19px 20px}
+  .fx-album:not([data-open]){grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"pic head acts toggle" "pic fig acts toggle" "prog prog prog prog" "err err err err" "note note note note";gap:0 24px;align-items:center;min-height:120px;padding:19px 20px}
   .fx-album:not([data-open]) .fa-main{display:contents}
   .fx-album:not([data-open]) :is(.fa-kind,.fa-facts,.fa-confirm,.fa-link,.fa-side-h,.fa-steps,.fa-stats,.fa-intro){display:none}
   .fx-album:not([data-open]) .fa-top{grid-area:head;align-self:end}

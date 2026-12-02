@@ -449,7 +449,7 @@ function draw(state) {
     ? `${esc(src.text)}<code>${topicHtml(src.topic)}</code>`
     : esc(src.text);
   const srcSub = src.sub
-    ? `<span class="wsub">${esc(src.sub.replace(/ · Overlays$/, ""))} · listed under MQTT overlays below</span>`
+    ? `<span class="wsub">${esc(src.sub)} · listed under MQTT overlays below</span>`
     : "";
   setHtml(q(".why .v-src"), `${src.icon ? icon(src.icon) : ""}<span>${srcText}${srcSub}</span>`);
   const disp = /** @type {any} */ (now.display);
