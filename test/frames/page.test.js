@@ -73,9 +73,13 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   const source = await module.text();
   assert.match(source, /document\.querySelector\("\[data-wall-frames\]"\)/);
   assert.match(source, /document\.querySelector\("\[data-wall-pairing\]"\)/);
-  // The pairing block is an element of its own with the page's click handler, not a child of the frames' part …
+  // The pairing block is an element of its own, not a child of the frames' part's markup; pairing.js seats it and gives its clicks exactly one listener (gate PR #59: test/frames/pairing.test.js places it both ways) …
   assert.match(source, /pairing = document\.createElement\("section"\);\s*pairing\.className = "p-frames fx-pairing";/);
-  assert.match(source, /pairing\.addEventListener\("click", onClick\);/);
+  assert.match(source, /seatPairing\(pairing, root, document\.querySelector\("\[data-wall-pairing\]"\), onClick\);/);
+  assert.doesNotMatch(source, /pairing\.addEventListener/, "frames.js adds no listener of its own to the block");
+  // … and Accept and Reject go through the one-at-a-time answers.
+  assert.match(source, /act === "pair-accept"\) await answers\.answer\("accept", name, button\.dataset\.code \?\? ""\);/);
+  assert.match(source, /act === "pair-reject"\) await answers\.answer\("reject", name, ""\);/);
   assert.doesNotMatch(source, /<section class="fx-pairing"/);
   // … and no stylesheet rule reorders the Devices page.
   const css = await readFile(resolve(webRoot, "app.css"), "utf8");
@@ -169,6 +173,13 @@ test("frames page api: a cut, empty or unreadable good answer is an error, never
   });
   await withFetch(async () => new Response("null", { status: 200 }), async () => {
     await assert.rejects(call("GET", "/api/v2/frames"), /not readable/);
+  });
+  // A refusal says why in words, whichever envelope carries them; never "[object Object]".
+  await withFetch(async () => Response.json({ error: { code: "not_found", message: "No route for this address" } }, { status: 404 }), async () => {
+    await assert.rejects(call("POST", "/api/v2/frames/pairing/x/accept", {}), /^Error: No route for this address$/);
+  });
+  await withFetch(async () => Response.json({ error: { code: 7 } }, { status: 503 }), async () => {
+    await assert.rejects(call("POST", "/api/v2/frames/pairing/x/accept", {}), /^Error: pixdcon answered 503$/);
   });
   await withFetch(async () => Response.json({ error: "No such frame", code: "unknown_client" }, { status: 404 }), async () => {
     await assert.rejects(call("PATCH", "/api/v2/frames/clients/x", {}), /No such frame/);

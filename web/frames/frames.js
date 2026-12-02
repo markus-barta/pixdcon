@@ -81,6 +81,7 @@ import {
 } from "./parts.js";
 import { NAME_KEY, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
 import { createSaver } from "./saver.js";
+import { createPairingAnswers, seatPairing } from "./pairing.js";
 import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
 
 const TICK_MS = 1000;
@@ -136,7 +137,6 @@ const ui = {
   /** The album's card shows its facts, its link and the newest photos large. */
   albumOpen: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
-  /** @type {Map<string, {busy?: string, error?: string}>} */ pair: new Map(),
   /** What the screen reader heard last of the sync. */
   live: { phase: "", decile: -1, syncing: false },
   /** The speed the page works out when the answer has none. */
@@ -421,9 +421,9 @@ function paintPairing() {
   const requests = data.pairing ?? [];
   const section = pairing;
   if (!section) return;
-  for (const name of [...ui.pair.keys()]) if (!requests.some((/** @type {any} */ r) => r.name === name)) ui.pair.delete(name);
+  answers.keep(requests.map((/** @type {any} */ r) => r.name));
   keepFocus(section, () =>
-    setHtml(section, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, ui.pair.get(r.name))).join("")),
+    setHtml(section, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),
   );
   section.hidden = requests.length === 0;
 }
@@ -867,24 +867,22 @@ async function sendCommand(button, name) {
   await refresh();
 }
 
-/** @param {"accept"|"reject"} what @param {string} name @param {string} code */
-async function answerPairing(what, name, code) {
-  ui.pair.set(name, { busy: what });
-  paintPairing();
-  try {
-    if (what === "accept") {
-      await call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code });
-      say(`${name} is paired.`);
-    } else {
-      await call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`);
-      say(`The request of ${name} was rejected.`);
-    }
-    ui.pair.delete(name);
-  } catch (error) {
-    ui.pair.set(name, { error: `Not ${what}ed: ${reason(error)}` });
-  }
-  await refresh();
-}
+/**
+ * The answers to pairing requests (pairing.js): one POST per request at a
+ * time, whoever asks for it and however often.
+ */
+const answers = createPairingAnswers({
+  send: (what, name, code) =>
+    what === "accept"
+      ? call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code })
+      : call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`),
+  said: (what, name) => say(what === "accept" ? `${name} is paired.` : `The request of ${name} was rejected.`),
+  failedText: (what, error) => `Not ${what}ed: ${reason(error)}`,
+  paint: () => {
+    if (data) paintPairing();
+  },
+  after: refresh,
+});
 
 async function syncAlbum() {
   ui.albumBusy = "sync";
@@ -977,8 +975,8 @@ async function onClick(event) {
   const act = button.dataset.act;
   const name = button.dataset.name ?? "";
   const card = cards.get(name);
-  if (act === "pair-accept") await answerPairing("accept", name, button.dataset.code ?? "");
-  else if (act === "pair-reject") await answerPairing("reject", name, "");
+  if (act === "pair-accept") await answers.answer("accept", name, button.dataset.code ?? "");
+  else if (act === "pair-reject") await answers.answer("reject", name, "");
   else if (act === "cmd") await sendCommand(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "album-clear-yes") await setAlbum(null);
@@ -1134,12 +1132,11 @@ function mount(target) {
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);
   root.addEventListener("error", onPicture, true);
-  // Pairing requests: their own block with the part's look (.p-frames), placed above the displays; its buttons are the page's.
+  // Pairing requests: their own block with the part's look (.p-frames). place() seats it, with the one listener its clicks get (pairing.js).
   pairing = document.createElement("section");
   pairing.className = "p-frames fx-pairing";
   pairing.setAttribute("aria-label", "Pairing requests");
   pairing.hidden = true;
-  pairing.addEventListener("click", onClick);
   setInterval(tick, TICK_MS);
   void refresh();
 }
@@ -1152,10 +1149,8 @@ function mount(target) {
 function place() {
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !pairing || !slot || root.parentElement === slot) return;
-  // The requests go into their own slot above the displays. A Devices page without that slot (an older copy of it, still open across an update) keeps them at the head of the part: never lost.
-  const first = document.querySelector("[data-wall-pairing]");
-  if (first) first.append(pairing);
-  else root.prepend(pairing);
+  // The requests go into their own slot above the displays. A Devices page without that slot (an older copy of it, still open across an update) keeps them at the head of the part: never lost, and never heard twice.
+  seatPairing(pairing, root, document.querySelector("[data-wall-pairing]"), onClick);
   slot.append(root);
   // What was answered while it was away is painted now; then a fresh answer when the last is old.
   render();

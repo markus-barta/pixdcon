@@ -522,6 +522,8 @@ input[type=range]:disabled{opacity:.5}
   .ct-row .ovm{display:block;font-size:12px;color:var(--ovr)}
   .ct-edit{background:var(--tint);padding:16px 16px 16px;margin:0 -16px;border-radius:0 0 10px 10px}
   .ct-row.open{background:var(--tint);margin:0 -16px;padding:6px 16px;border-bottom-color:transparent;border-radius:10px 10px 0 0}
+  /* What the open row's action said (Add to config.json failed), between the row and its editor. */
+  .ct-note.open{background:var(--tint);margin:0 -16px;padding:0 16px 8px;justify-content:flex-end;text-align:right}
   .ef{display:grid;grid-template-columns:minmax(220px,1fr) minmax(220px,1fr);gap:14px 24px;max-width:860px}
   .ef label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:500;color:var(--text-2)}
   .ef textarea{min-height:64px;padding:8px 10px;resize:vertical;line-height:20px}

@@ -123,11 +123,13 @@ function rowHtml(state, view) {
         <span role="cell">${choiceCell}</span>
         <span role="cell" class="act">${action}</span>
       </div>`;
+  // Why "Add to config.json" did not go through, under the row whose action it is: also while the row's editor is open
+  // (the edit page of one display opens it), where the note is the open block's middle part.
   const adoptNote = adopting.failure && view.origin === "blob"
-    ? `<div class="slot" style="color:var(--bad)">${esc(failureMessage(adopting.failure, "Not added"))}</div>`
+    ? `<div class="slot${isOpen ? " ct-note open" : ""}" style="color:var(--bad)">${esc(failureMessage(adopting.failure, "Not added"))}</div>`
     : "";
   if (!isOpen) return row + adoptNote;
-  return row + editHtml(view);
+  return row + adoptNote + editHtml(view);
 }
 
 /** @param {any} view @returns {string} the open row: B-079's dialog as a row (pixd-config-edit) */
