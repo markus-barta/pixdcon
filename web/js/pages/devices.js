@@ -778,6 +778,7 @@ export const page = {
     root.className = "p-devices";
     root.innerHTML = `
       <div class="head"><h1 tabindex="-1">Devices</h1><span class="sub" role="status"></span><div class="right"></div></div>
+      <div class="wall-pairing" data-wall-pairing></div>
       <div class="dt" role="table" aria-label="Devices">
         <div class="dt-head" role="row"><span role="columnheader"><span class="vh">Preview</span></span><span role="columnheader">Display</span><span role="columnheader">Scene</span><span role="columnheader">Mode</span><span role="columnheader">Brightness</span><span role="columnheader"><span class="vh">Open</span></span></div>
         <div class="dt-body" role="rowgroup"></div>

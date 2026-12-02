@@ -61,7 +61,9 @@
 
 
   /* ---- pairing: a request is the one thing on the page that waits for you ---- */
-  .fx-pairing{margin-bottom:10px;display:grid;gap:10px}
+  /* The block is an element of its own above the displays (frames.js), with this part's class for its look. */
+  &.fx-pairing{display:grid;gap:10px;margin:0 0 22px}
+  &.fx-pairing[hidden]{display:none}
   .fx-pair{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:16px 40px;padding:20px 24px;border:1px solid var(--accent);border-radius:var(--r);background:var(--accent-tint)}
   .fx-pair-k{display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;font-weight:600;color:var(--accent)}
   .fx-pair h2{font-size:20px;line-height:28px;margin-top:2px;overflow-wrap:anywhere}

@@ -11,7 +11,9 @@
  * It builds its part once and puts it into the slot the Devices page leaves
  * for it (`[data-wall-frames]`, web/js/pages/devices.js) whenever that page
  * is open; while another page is open the part waits detached and asks
- * nothing. It shares app.css and the pure helpers dom.js and format.js; its
+ * nothing. Pairing requests are a block of their own in a second slot of
+ * that page, above the displays (`[data-wall-pairing]`): a request waits
+ * for you, so it comes first, on the screen and for the keyboard alike. It shares app.css and the pure helpers dom.js and format.js; its
  * own pieces are parts.js (what things read like), settings.js (the form of
  * a frame) and frames.css. Every call to pixdcon is made here, through `call`.
  *
@@ -111,6 +113,8 @@ const TILES = 21;
 
 /** @type {HTMLElement|null} */
 let root = null;
+/** The block of pairing requests: an element of its own, in the Devices page's slot above the displays. @type {HTMLElement|null} */
+let pairing = null;
 /** The last answer of GET /api/v2/frames. @type {any} */
 let data = null;
 let loadError = "";
@@ -415,7 +419,8 @@ function paintMosaic(album, photos) {
 
 function paintPairing() {
   const requests = data.pairing ?? [];
-  const section = q(".fx-pairing");
+  const section = pairing;
+  if (!section) return;
   for (const name of [...ui.pair.keys()]) if (!requests.some((/** @type {any} */ r) => r.name === name)) ui.pair.delete(name);
   keepFocus(section, () =>
     setHtml(section, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, ui.pair.get(r.name))).join("")),
@@ -1062,7 +1067,6 @@ function mount(target) {
   <p class="fx-msg slot" role="status" aria-live="polite"></p>
   <div class="fx-load" aria-hidden="true"><div class="sk sk-card"></div></div>
   <div class="fx-live">
-    <section class="fx-pairing" aria-label="Pairing requests" hidden></section>
     <div class="fx-list"></div>
     <div class="fx-empty" hidden>
       <div class="fx-empty-art" aria-hidden="true"><span></span></div>
@@ -1122,18 +1126,26 @@ function mount(target) {
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);
   root.addEventListener("error", onPicture, true);
+  // Pairing requests: their own block with the part's look (.p-frames), placed above the displays; its buttons are the page's.
+  pairing = document.createElement("section");
+  pairing.className = "p-frames fx-pairing";
+  pairing.setAttribute("aria-label", "Pairing requests");
+  pairing.hidden = true;
+  pairing.addEventListener("click", onClick);
   setInterval(tick, TICK_MS);
   void refresh();
 }
 
 /**
- * Put the part into the slot the Devices page leaves for it, when that page
- * is open. The router mounts its page first (its listener is the older one),
+ * Put the part into the slot the Devices page leaves for it, and the
+ * pairing requests into the slot above the displays, when that page is open. The router mounts its page first (its listener is the older one),
  * so the slot is there when this runs. Coming back to the page asks at once.
  */
 function place() {
   const slot = document.querySelector("[data-wall-frames]");
-  if (!root || !slot || root.parentElement === slot) return;
+  const first = document.querySelector("[data-wall-pairing]");
+  if (!root || !pairing || !slot || !first || root.parentElement === slot) return;
+  first.append(pairing);
   slot.append(root);
   // What was answered while it was away is painted now; then a fresh answer when the last is old.
   render();
