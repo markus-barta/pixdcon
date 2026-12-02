@@ -1,19 +1,12 @@
 {
   "name": "pixdcon",
   "version": "1.1.1",
-  "description": "Pixel display controller for AWTRIX/Ulanzi + Pixoo64 LED matrices",
-  "main": "src/index.js",
+  "private": true,
+  "description": "Controller for Pixoo64 and Ulanzi/AWTRIX pixel displays (image ghcr.io/markus-barta/pixdcon2)",
   "type": "module",
-  "scripts": {
-    "start": "node src/index.js",
-    "dev": "node --watch src/index.js",
-    "lint": "eslint .",
-    "lint:fix": "eslint . --fix",
-    "format": "prettier -w .",
-    "format:check": "prettier -c .",
-    "test": "node scripts/verify-versioning.mjs && node scripts/verify-versioning-bundle.mjs && node --test test/*.test.js",
-    "build:css": "node scripts/verify-versioning.mjs && node scripts/verify-versioning-bundle.mjs && npx tailwindcss -i tailwind-input.css -o public/tailwind.css --minify"
-  },
+  "main": "src/main.js",
+  "license": "AGPL-3.0",
+  "author": "Markus Barta",
   "keywords": [
     "pixel-display",
     "ulanzi",
@@ -21,19 +14,42 @@
     "pixoo",
     "led-matrix"
   ],
-  "author": "Markus Barta",
-  "license": "AGPL-3.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "//": "Developer notes: PAIMOS knowledge 'guideline pixdcon-2-interfaces' (project PIXD). dev = the controller against fake devices and an in-memory MQTT broker, restarted on every change under src/. test = golden frames, API/MQTT contract, fake-device smoke and the scene tests, then test:scripts. Every test script except test:scripts goes through test/helpers/run.js: it preloads dev/net-guard.js (only loopback is reachable, also for Node child processes, worker threads, DNS and UDP, so no real display, broker or host is ever contacted) and holds the run to a hard deadline: a single test is cut after 20 s, the whole run ends with exit code 1 after 55 s, and what is still alive then is killed. test:scripts runs the release-coordinate and AWTRIX-rescue script tests with plain node --test, because they start bash and stub programs, which the guard refuses. sites = the inventory of asynchronous input (dev/async-sites.js): every place in src/ and web/ that consumes a message, an event, a timer or an answer, against test/contract/async-sites/W1.json … W5.json; sites:update rewrites the line numbers of the rows after code moved, and nothing else. The release version is version.json (inspr-calver-3), not the version field above: 1.1.1 is the last version of the retired v1, kept as its historical anchor.",
+    "start": "node src/main.js",
+    "dev": "node dev/dev-runner.js",
+    "dev:once": "node dev/dev-runner.js --once",
+    "test": "node test/helpers/run.js \"test/golden/*.test.js\" \"test/contract/*.test.js\" \"test/smoke/*.test.js\" \"test/scenes/*.test.js\" && npm run test:scripts",
+    "test:golden": "node test/helpers/run.js \"test/golden/*.test.js\"",
+    "test:contract": "node test/helpers/run.js \"test/contract/*.test.js\"",
+    "test:smoke": "node test/helpers/run.js \"test/smoke/*.test.js\"",
+    "test:scenes": "node test/helpers/run.js \"test/scenes/*.test.js\"",
+    "test:scripts": "node --test \"test/scripts/*.test.js\"",
+    "golden:update": "UPDATE_GOLDEN=1 node test/helpers/run.js \"test/golden/*.test.js\"",
+    "sites": "node dev/async-sites.js",
+    "sites:update": "node dev/async-sites.js --update",
+    "typecheck": "tsc -p jsconfig.json",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier -w .",
+    "format:check": "prettier -c .",
+    "migrate:v1": "node src/config/migrate-v1.js",
+    "check": "npm run typecheck && npm test && npm run lint"
+  },
   "dependencies": {
-    "mqtt": "^5.3.0",
-    "sharp": "^0.34.5"
+    "mqtt": "^5.15.0",
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "alpinejs": "^3.17.5",
+    "@types/node": "^24.19.2",
+    "aedes": "^1.2.0",
     "eslint": "^9.5.0",
     "globals": "^17.13.0",
-    "jsdom": "^26.1.0",
     "prettier": "^3.6.2",
-    "tailwindcss": "^3.4.19"
+    "typescript": "^7.0.2"
   }
 }

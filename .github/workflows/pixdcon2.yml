@@ -32,9 +32,7 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            v2/package-lock.json
+          cache-dependency-path: package-lock.json
 
       - name: Validate release coordinate and tag
         id: version
@@ -46,30 +44,22 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Install shared test and lint dependencies
-        run: npm ci
-
-      - name: Install pixdcon2 dependencies
-        working-directory: v2
+      - name: Install dependencies
         run: npm ci
 
       - name: Typecheck
-        working-directory: v2
         run: npm run typecheck
 
       - name: Lint
-        working-directory: v2
         run: npm run lint
 
       - name: Check async-site inventory
-        working-directory: v2
         run: npm run sites
 
       # Evidence run 44333481424: CPU contention caused timing failures while
       # the single-file W2 client suite was still running at the 120 s deadline.
       # Run it separately with a larger CI budget; local `npm test` is unchanged.
       - name: Test golden, contract (except client) and smoke
-        working-directory: v2
         timeout-minutes: 3
         env:
           PIXDCON2_TEST_DEADLINE_MS: "120000"
@@ -87,13 +77,21 @@ jobs:
           node test/helpers/run.js "${files[@]}"
 
       - name: Test the W2 client contract
-        working-directory: v2
         timeout-minutes: 6
         env:
           PIXDCON2_TEST_DEADLINE_MS: "300000"
         run: node test/helpers/run.js test/contract/client.test.js
 
-  # PUBLIC repository: v1's exact native runner matrix, without QEMU.
+      # The shipped scenes on the real scene surface, their helpers in lib/,
+      # and the release-coordinate and AWTRIX-rescue scripts (ported from v1's
+      # Node 22 job in PIXD-135).
+      - name: Test scenes and scripts
+        timeout-minutes: 3
+        run: |
+          npm run test:scenes
+          npm run test:scripts
+
+  # PUBLIC repository: native runners per platform, without QEMU.
   # Move this workflow to self-hosted runners BEFORE making the repo private.
   build:
     name: pixdcon2 Build ${{ matrix.platform }}
@@ -141,7 +139,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: v2/Dockerfile
+          file: Dockerfile
           platforms: ${{ matrix.platform }}
           labels: |
             ${{ steps.meta.outputs.labels }}

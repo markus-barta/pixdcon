@@ -10,9 +10,8 @@ node_modules/
 .env
 .env.local
 
-# Config (keep example, ignore real)
+# Config (real configs never go into git; dev/dev-config.json is the example)
 config.json
-!config.example.json
 
 # Logs
 logs/
@@ -48,4 +47,6 @@ test-results/
 # Build
 dist/
 build/
-public/
+
+# Golden-frame diffs and dev scratch written by the test and dev harnesses
+.out/

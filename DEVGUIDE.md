@@ -19,23 +19,33 @@
 
 ## Architecture
 
+The composition root `src/main.js` builds every module once, in this order:
+
 ```
-config.json
-  -> ConfigLoader (validates + loads)
-        -> ConfigOverlay (MQTT retained overlay layer)
-              -> RenderLoop (per device)
-                    -> SceneLoader (loads scene modules)
-                          -> DeviceDriver (Ulanzi/Pixoo)
+config.json             ConfigStore (src/config/)
+  -> MQTT               gateway, topics, status, HA discovery (src/mqtt/)
+  -> overlays           retained MQTT overlays on top of the file (src/overlay/)
+  -> runtime config     one effective config and output policy (src/state/)
+  -> scheduler          one render loop per device (src/render/)
+        -> scenes       runtime, v1-contract adapter and device surface (src/scenes/)
+        -> drivers      Pixoo, AWTRIX, shadow (src/drivers/)
+  -> state, health      state store, health model, telemetry (src/state/, src/health/)
+  -> HTTP API           v1-compatible routes, /api/v2/*, live channel (src/api/); web page in web/
 ```
+
+Interfaces, ownership and the decisions behind them: PAIMOS knowledge
+`guideline pixdcon-2-interfaces` (project PIXD). The controller is the v2 rewrite;
+until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 
 ### Design Decisions
 
 **Web UI (lightweight):**
 
-- Node `http.createServer`, port 8080
-- Inline SPA: DaisyUI + Alpine.js CDN (no build step)
-- Per-device scene list, mode control (play/pause/stop)
-- Per-device live preview: Pixoo mirrors runtime buffer, Ulanzi polls AWTRIX `/api/screen`
+- Node `http.createServer`, port 8080 (`WEB_PORT`)
+- Plain ES modules under `web/`, no framework and no build step; live updates over
+  server-sent events (`GET /api/v2/events`)
+- Per-device scene choice, mode control (play/pause/stop), built-in firmware modes
+- Per-device live preview of the frame the controller sends
 - Device config can also persist `displayName`, `comment`, and `preview` UI settings
 - Scenes can declare `settingsSchema`; per-device per-scene values persist in `device.sceneSettings`
 - Config file write + MQTT overlay support
@@ -80,7 +90,7 @@ export default {
       "name": "ulanzi-01",
       "type": "ulanzi",
       "ip": "192.168.1.56",
-      "scenes": ["clock"],
+      "scene": "clock",
       "sceneSettings": {
         "clock": {
           "text_color": "#00FF00",
@@ -93,7 +103,7 @@ export default {
       "name": "pixoo-01",
       "type": "pixoo",
       "ip": "192.168.1.159",
-      "scenes": ["home"],
+      "scene": "home",
       "minFrameMs": 500,
       "maxPowerCycles": 10,
       "powerCyclePlugin": {
@@ -116,25 +126,24 @@ export default {
 
 ```
 pixdcon/
-├── src/
-│   ├── index.js          # Main entry: MQTT, hot reload, device startup
-│   └── render-loop.js    # Per-device scene loop, backoff, circuit breaker, power-cycle
-├── lib/
-│   ├── collectors/
-│   │   ├── ping-collector.js       # ICMP ping poller for health scenes
-│   │   └── rpc-collector.js        # Shelly Gen2 RPC + HTTP liveness poller
-│   ├── config-loader.js            # Config validation + loading
-│   ├── config-overlay.js           # MQTT-retained overlay layer (merges on top of file config)
-│   ├── config-watcher.js           # fs.watch hot reload (500ms debounce)
-│   ├── mqtt-service.js             # MQTT publishing + shared scene subscription fan-out
-│   ├── pixoo-driver.js             # Pixoo64 HTTP API driver (64×64 pixel buffer)
-│   ├── pixoo-font.js               # Embedded 3×5 bitmap font for Pixoo
-│   ├── pixoo-image.js              # PNG loader/alpha-blitter using sharp
-│   ├── scene-loader.js             # Dynamic scene imports, per-device cache, init/destroy hooks
-│   ├── scene-settings-service.js   # Schema-driven per-device/per-scene settings
-│   ├── scenes-watcher.js           # Watches scene dirs for .js changes → hot-reload
-│   ├── ulanzi-driver.js            # Ulanzi/AWTRIX HTTP API driver (32×8)
-│   └── web-server.js               # Lightweight HTTP admin UI on port 8080
+├── src/                  # the controller (Node 24)
+│   ├── main.js           # composition root: build order, start order, shutdown
+│   ├── api/              # HTTP server, v1-compatible routes, /api/v2 routes, live channel, scene copy
+│   ├── config/           # config.json store, schema, migrate-v1.js (one-shot seed from v1's config, PIXD-117)
+│   ├── core/             # clock, logger, errors, ordering fence
+│   ├── drivers/          # Pixoo, AWTRIX (+ raster), shadow driver, built-in modes
+│   ├── health/           # health model, telemetry
+│   ├── mqtt/             # gateway, topics, status publisher, HA discovery
+│   ├── overlay/          # retained MQTT overlays, scene layers, topic fence
+│   ├── render/           # scheduler, render loop, preview store
+│   ├── scenes/           # scene registry, runtime, watcher, settings, v1-contract adapter + surface
+│   └── state/            # runtime config, precedence, state store, v1 ownership
+├── web/                  # the web page: index.html, app.css, js/ (ES modules)
+├── lib/                  # scene helpers the scenes import as ../../lib/…
+│   ├── collectors/       # ping and Shelly RPC pollers (scenes/pixoo/health.js)
+│   ├── pixoo-font.js     # 3×5 bitmap font
+│   ├── pixoo-image.js    # PNG loader/alpha-blitter using sharp
+│   └── version.js        # validator of version.json
 ├── scenes/
 │   ├── pixoo/
 │   │   ├── home.js        # 3-row smart home dashboard: Nuki/doors/skylights/energy/media + keyboard status
@@ -151,38 +160,38 @@ pixdcon/
 │       │                            #   one draw command per frame, one frame per frame_ms (default 1 s)
 │       ├── clock.js                 # Simple HH:MM:SS clock
 │       └── test-pattern.js          # Animated dot for display verification
-├── assets/
-│   └── pixoo/
-│       ├── nuki-closed.png          # 7×7 Nuki locked state icon
-│       ├── nuki-open.png            # 7×7 Nuki unlocked state icon
-│       ├── nuki-stale.png           # 7×7 Nuki unknown/stale state icon
-│       ├── nuki-transition.png      # 7×7 Nuki locking/unlocking state icon
-│       └── icons/
-│           ├── pc-on.png            # 7×7 PC powered on
-│           ├── pc-off.png           # 7×7 PC off
-│           ├── ps5-on.png           # 7×7 PS5 powered on
-│           ├── ps5-standby.png      # 7×7 PS5 standby
-│           ├── tv-on.png            # 7×7 TV powered on
-│           └── tv-standby.png       # 7×7 TV standby
-├── generated-scenes/      # Cloned/detached scene copies (mounted writable on hsb1)
+├── assets/pixoo/         # 7×7 icons (Nuki states, icons/: PC, PS5, TV)
+├── tools/                # render-scene.js + scenario/: render a scene from scenario files (also in the image)
+├── dev/                  # dev runner, fake Pixoo/AWTRIX, in-memory broker, network guard, async-site inventory
+├── test/
+│   ├── golden/           # golden frames: fixtures/ (scenarios), frames/ (stored PNG/JSON, brightness.json)
+│   ├── contract/         # API, MQTT, ordering, UI client contracts; async-sites/ inventory
+│   ├── smoke/            # fake-device smoke runs
+│   ├── scenes/           # the shipped scenes and lib/ on the real scene surface
+│   ├── scripts/          # version.json validator, versioning bundle, awtrix-rescue.sh
+│   ├── fixtures/         # panel-demo test scene; v1/ holds two frozen v1 modules as test oracles
+│   └── helpers/          # test runner (deadline + network guard), harness, golden helpers
+├── vendor/inspr-versioning/  # pinned version presentation bundle (served to the page)
 ├── docs/
 │   ├── AWTRIX-API.md      # Full AWTRIX HTTP API reference
 │   ├── PIXOO-API.md       # Pixoo HTTP API + icon design notes
-│   ├── DEBUG.md           # Debugging guide incl. MQTT stale-state investigation history
+│   ├── DEBUG.md           # Settings and debug topics, MQTT investigation history
 │   └── DEPLOY.md          # Deployment paths and ops reference
 ├── scripts/
-│   ├── awtrix-rescue.sh        # AP-mode device re-provision
-│   ├── build-and-push.sh       # Local Docker build + push (fallback)
-│   └── preview-to-png.js       # Render scene preview to PNG
+│   ├── awtrix-rescue.sh            # AP-mode device re-provision
+│   ├── preview-to-png.js           # Render a live preview to PNG
+│   ├── verify-versioning.mjs       # version.json and release tag check (CI)
+│   └── verify-versioning-bundle.mjs
 ├── .github/workflows/
-│   └── build-and-push.yml      # CI: multi-platform build → GHCR on push to main
+│   └── pixdcon2.yml      # CI: Node 24 checks on every PR; main and v* tags build the multi-arch image
 ├── +agents/              # Agent rules and slash commands
-├── .env.example          # Env var reference (MOSQUITTO_*)
-├── .dockerignore         # Excludes devenv, secrets, docs from image
-├── devenv.nix            # Nix dev environment
-├── Dockerfile            # Container build
-├── docker-compose.example.yml  # Example compose with all mounts
-└── config.example.json   # Config template with sceneSettings example
+├── .env.example          # Env var reference (MOSQUITTO_*, scene tokens)
+├── .dockerignore         # allow-list of what the image copies
+├── devenv.nix            # Nix dev environment (Node 24)
+├── Dockerfile            # the image ghcr.io/markus-barta/pixdcon2
+├── jsconfig.json         # typecheck (tsc --checkJs) of src/, dev/, tools/, test/
+├── package.json          # scripts: dev, start, test, check, …
+└── version.json          # release coordinate (inspr-calver-3)
 ```
 
 ## Scene Scheduling — How It Works
@@ -198,16 +207,23 @@ render() called again
   → draws to display
   → returns 1000
 ...
-render() returns null     # scene is done → advance to next scene
+render() returns null     # no delay → again after minFrameMs
 ```
 
 **Key points:**
 
+- A device runs one scene (`scene` in config.json); a v1 `scenes` array is read
+  as its first element
 - `return 1000` → redraw every second
 - `return 200` → redraw ~5× per second (animation)
-- `return null` → scene ends, render loop moves to next scene
-- Multiple scenes cycle in order: when one returns `null`, the next starts
-- On error, backoff kicks in (1s → 2s → 4s → … → 10min cap), scene retries
+- Anything that is not a number > 0 (`null`, `undefined`, `0`, `NaN`) → again
+  after `minFrameMs`; a scene cannot spin the process
+- A scene or mode change takes effect at the next frame boundary
+- A scene that fails to import, init or render is a scene error: the last good
+  frame stays up, the error shows on the page, no plug is switched
+- A display error (no answer, frame refused) backs off 1, 2, 4, 8, 16, 30 s
+  (cap 30 s) and probes the display every 10 s meanwhile
+- Exact rules: the header of `src/render/render-loop.js`
 
 ## Scene Settings System
 
@@ -217,62 +233,29 @@ render() returns null     # scene is done → advance to next scene
 - Live overlay topics stay per-device and per-scene: `pixdcon/<device>/<scene>/settings/<key>`
 - Web UI can edit persisted settings, set/clear overlay values, and clone/detach scenes into `generated-scenes/`
 
-### Device saves and scene choices (PIXD-75)
+### Device saves and scene choices
 
-- `POST /api/scene {deviceName, scene}` saves the scene and clears only that
-  device's structural scene overlay: the retained `overlay/device/<name>/scene`
-  topic, the blob device's `scene` (or legacy `scenes`) field, and local overlay
-  state. Scene-setting overlays remain unchanged. One `[Overlay] cleared scene
-  overlay for <device> (UI choice <scene>)` line identifies the operation.
-- Both device Save buttons use `POST /api/device/save {deviceName, patch}`.
-  Allowed patch fields: `displayName`, `comment`, `ip`, `scene`, `enabled`, and
-  `preview` (`showGrid`, `pollMs`). The browser compares edits with its last
-  effective device baseline; unchanged overlay values are omitted. The server
-  merges into the latest raw file, including partial preview fields, validates,
-  then saves. Hidden/disabled devices and unrelated file fields are preserved.
-  A scene patch uses the same overlay clear as `/api/scene`. Devices absent from
-  the file return 404; a missing file is never recreated from effective config.
-- File writes and scene clears share the daemon's lifecycle queue with reloads.
-  The base config updates before publishing clears. Empty clears that remove
-  nothing and our own blob echoes do not reload devices; the file watcher
-  performs the single full reload for a saved scene choice. If disk JSON is
-  malformed, `/api/scene` returns `persisted: false`, keeps the file untouched,
-  and updates the live scene and in-memory base so later overlay reloads retain
-  that choice (until restart or a newer scene command).
-  All config writes validate before truncating and writing the existing file
-  in place, preserving the inode watched by `ConfigWatcher` and used by the
-  production single-file Docker bind mount. Symlinks follow their target;
-  existing ownership and permissions stay intact without chown or rename.
-  The lifecycle queue serializes writes and reloads, but writes are not
-  crash-atomic: an interrupted write can leave incomplete JSON on disk.
-- Offline scene choices remove local overlay fields immediately. Granular
-  retained clears queue in memory, use QoS 1, retry each second while connected,
-  and survive reconnect until acknowledged. Late retained scene packets are
-  suppressed until that topic's empty clear echo arrives; broker per-topic
-  ordering then permits genuinely newer retained HA choices. Blob suppression
-  has a separate guard until its sanitized echo (or a snapshot with no scene
-  fields), because granular and blob echoes may arrive independently. A later
-  live MQTT scene command can intentionally establish a new overlay. On
-  reconnect a blob is read from the fresh retained replay, stripped of only those scene fields,
-  then republished; an offline whole-blob snapshot is never replayed. Blob
-  writes use QoS 0 with local send-error retries, so mqtt.js cannot resend an
-  old whole blob after reconnect. Pending clears and suppression are not
-  durable across daemon restarts: restarting before the broker clears finish
-  can expose the old retained overlay again. The file choice remains saved.
-- `GET /api/status` includes `deviceScenes`, keyed by device name. One-second
-  status polling updates each card's scene and its Alpine `x-model` binding;
-  responses predating a UI choice and missing devices during reload are
-  ignored for scene updates. Per-option `:selected` bindings select options
-  rendered late inside optgroups, including built-ins from `refreshScenes()`.
-  Array order never identifies a device. The DOM regression uses jsdom and real
-  Alpine, with no network requests.
+- `POST /api/scene {deviceName, scene}` saves the choice and clears only that
+  device's scene overlay; scene-setting overlays stay. `{ok: true, persisted: false}`
+  means it was not saved: config.json on disk is invalid, or the device exists
+  only in the MQTT overlay.
+- `POST /api/device/save {deviceName, patch}` merges `displayName`, `comment`,
+  `ip`, `scene`, `enabled` and `preview` into the saved device.
+- `PUT /api/v2/devices/<device>/settings/<scene> {set, reset}` saves scene
+  settings, keeps the keys it does not name and clears the MQTT overlays of the
+  keys it saves. The v1-compatible `POST /api/scene-settings/save` replaces the
+  whole saved set, so omitted keys are deleted.
+- config.json is replaced atomically (new file, then rename), which is why the
+  data mount is a directory. A change of `mqtt.*` applies at the next start
+  (`GET /api/v2/status` → `controller.restartRequired`).
+- How to change config on hsb1: `docs/DEPLOY.md` path B.
 
 **Example cadences:**
 | Scene | Return value | Effect |
 |-------|-------------|--------|
-| clock | `1000` | Redraws every second, runs forever |
-| animation | `100` | ~10 FPS, runs forever |
-| notification | `null` | Shows once then hands off to next scene |
+| clock | `1000` | Redraws every second |
+| animation | `100` | ~10 FPS (above the device's `minFrameMs` only if that is ≤ 100) |
+| static picture | `null` | Redraws after `minFrameMs` |
 
 ## Frame-Rate Throttling (minFrameMs)
 
@@ -293,21 +276,23 @@ Set `minFrameMs: 0` to disable throttling entirely.
 
 ### Circuit Breaker
 
-After 10 consecutive render errors, the circuit opens. Behaviour depends on
-whether `powerCyclePlugin` is configured for the device:
+After 10 display errors in a row (scene errors do not count), the breaker
+opens. Behaviour depends on whether `powerCyclePlugin` is configured:
 
 **Without powerCyclePlugin:**
 
-- Sleep 10 minutes, reset counter, retry
+- One more wait with probing, then counting starts again
 
-**With powerCyclePlugin:**
+**With powerCyclePlugin (and MQTT connected):**
 
-1. Publish `offPayload` to the z2m plug topic → wait `offWaitMs` (default 10s)
-2. Publish `onPayload` → wait `onWaitMs` (default 30s, device reboot time)
-3. Mark driver as uninitialized → reset error counter → retry render
-4. On successful render: `powerCycleCount` resets (device healthy again)
-5. After `maxPowerCycles` (default 10) failed cycles with no recovery: device
-   marked `"dead"`, render loop stops permanently
+1. Publish `offPayload` to the plug topic → wait `offWaitMs` (default 10 s)
+2. Publish `onPayload` (always, also when stopped meanwhile) → wait `onWaitMs`
+   (default 30 s, device reboot time)
+3. Re-initialise the display and render again
+4. An accepted frame (or a manual retry) starts the cycle budget over
+5. After `maxPowerCycles` (default 10) cycles without recovery: phase
+   `exhausted`, the display is probed every 60 s, and a good probe resumes
+   rendering
 
 ### powerCyclePlugin config
 
@@ -321,8 +306,8 @@ whether `powerCyclePlugin` is configured for the device:
 }
 ```
 
-Requires `mqttService` to be connected. If MQTT is unavailable, power-cycle is
-skipped and the loop falls back to the 10-minute sleep.
+Requires MQTT. Without a connection no power cycle starts; a device with output
+`shadow` never switches a plug.
 
 ---
 
@@ -330,12 +315,13 @@ skipped and the loop falls back to the 10-minute sleep.
 
 ### 1. Setup
 
-Use Node 22 (matching `devenv.nix` and `node:22-alpine`).
+Use Node 24 (matching `devenv.nix` and `node:24-alpine`).
 
 ```bash
 cd ~/Code/pixdcon
-npm install
-npm run dev   # runs with --watch (auto-restarts on src changes)
+npm ci
+npm run dev     # the controller against fake displays and an in-memory broker, restarted on src/ changes
+npm run check   # typecheck, every test, lint (CI runs the same steps)
 ```
 
 ### 2. Track Work in PPM
@@ -360,7 +346,7 @@ export default {
       center: true,
     });
 
-    return 1000; // redraw every second (or null to end scene)
+    return 1000; // redraw every second (null: again after minFrameMs)
   },
 };
 ```
@@ -374,7 +360,7 @@ export default {
       "name": "ulanzi-56",
       "type": "ulanzi",
       "ip": "192.168.1.56",
-      "scenes": ["clock", "my-scene"],
+      "scene": "my-scene",
       "minFrameMs": 500
     }
   ],
@@ -406,18 +392,18 @@ open http://192.168.1.101:8080
 
 #### UPDATE a scene (on hsb1)
 
-hsb1 runs pixdcon v2 in the container `pixdcon2-edge`. Config and scenes live on two host
+hsb1 runs pixdcon in the container `pixdcon2-edge`. Config and scenes live on two host
 mounts (full table in `docs/DEPLOY.md`):
 
 ```
-~/docker/mounts/pixdcon2-edge/   →  /data/          (rw; config.json, replaced atomically by v2)
+~/docker/mounts/pixdcon2-edge/   →  /data/          (rw; config.json, replaced atomically)
 ~/docker/mounts/pixdcon/scenes/  →  /data/scenes/   (read-only in the container)
 ├── ulanzi/
 └── pixoo/                          (pixoo/.state/ is mounted writable for home3)
 ```
 
 Scene paths in the config are relative to the config file (e.g. `./scenes/ulanzi/clock.js` → `/data/scenes/ulanzi/clock.js`).
-The image (`/app/`) holds the application, `lib/` and `assets/`; a change there needs a new image.
+The image (`/app/`) holds the controller, `lib/` and `assets/`; a change there needs a new image.
 
 **Scene file (no restart):** drift check, backup, then copy. The watcher reloads it within about a second.
 
@@ -430,7 +416,7 @@ the live config (the web page saves into it). Prefer the targeted calls (`POST /
 `POST /api/device/save`, `PUT /api/v2/devices/<device>/settings/<scene>`). `POST /api/config/file`
 replaces the whole file without a conflict check; use it only as `docs/DEPLOY.md` path B describes.
 
-**Image (`v2/`, `lib/`, `assets/`, dependencies):** merge → "Build and Push pixdcon2" builds
+**Image (`src/`, `web/`, `lib/`, `assets/`, `Dockerfile`, dependencies):** merge → "Build and Push pixdcon2" builds
 `pixdcon2:sha-<short>` → OPS pins its digest in nixcfg and switches hsb1. Pulling or restarting
 changes nothing.
 
@@ -438,10 +424,12 @@ Every step, with drift check, backups and verification: `docs/DEPLOY.md` (or `/d
 
 Live preview notes:
 
-- Pixoo preview is exact: captured from the in-memory RGB buffer after successful `push()`
-- Ulanzi preview is device-reported: polled from AWTRIX `/api/screen` every ~2s
-- Web UI refreshes preview data every 1s and renders pixelated canvases per device
+- Pixoo preview is exact: the bytes of every frame the display accepted
+- Ulanzi preview is device-reported: its screen is read back every `preview.pollMs` (1000–10000, default 2000)
+- Shadow output and fake devices show the rendered frame (AWTRIX apps rasterised)
+- The page gets frames over the live channel, at most one per second per display
 - Per-device preview settings (`pollMs`, `showGrid`) plus `displayName` / `comment` persist in config
+- Details: the header of `src/render/preview-store.js`
 
 #### DELETE a scene
 
@@ -460,7 +448,7 @@ cat > config.json << 'EOF'
       "name": "ulanzi-56",
       "type": "ulanzi",
       "ip": "192.168.1.56",
-      "scenes": ["my-scene"],
+      "scene": "my-scene",
       "minFrameMs": 500
     }
   ],
@@ -473,16 +461,18 @@ EOF
 npm start
 ```
 
+Without a display at hand, `npm run dev` runs the controller against fake displays
+and an in-memory MQTT broker (`dev/dev-runner.js`).
+
 > Scene paths are always relative (e.g. `./scenes/ulanzi/my-scene.js`).
 > They resolve relative to the config file: locally → `./scenes/`, in Docker → `/data/scenes/`.
 
 ### 5. Deploy to hsb1
 
-hsb1 runs pixdcon v2 from a `pixdcon2:sha-<short>` build of main, pinned by digest in nixcfg
+hsb1 runs a `pixdcon2:sha-<short>` build of main, pinned by digest in nixcfg
 (`docs/DEPLOY.md` path C). The versioning rules below govern `version.json` and `v*` tags; no
-pixdcon2 build has been released by tag yet, so `/api/status` still reports the last v1
-coordinate. The CI paragraph describes the v1 workflow "Build and Push Docker Image"; the v2
-workflow "Build and Push pixdcon2" runs its checks on Node 24 and builds the images hsb1 uses.
+build has been released by tag since the v2 rewrite, so `/api/status` still reports the
+coordinate of the last v1 release.
 
 Release coordinates come only from committed `version.json`, with explicit
 `version_scheme: inspr-calver-3` (INSPR-CalVer3; `inspr-calendar-v2` is the deprecated alias and invalid for new reservations). Reserve a new UTC `YYMMDDhhmmss.0.0`
@@ -492,17 +482,17 @@ calendar release. Never reuse a published coordinate for changed artifacts.
 legacy tags/images remain unchanged. The coordinator records the legacy-to-calendar
 anchor, stable channel sequence and immutable image digests in the release evidence.
 
-CI runs `npm ci`, lint and tests on Node 22 for PRs and main/tag pushes. Only
-main/tag pushes build images. A `v*` release tag must equal `v` + the version in
-`version.json`; it publishes the exact coordinate with an OCI version label.
-Main pushes retain `latest`. `scripts/build-and-push.sh` uses the same version
-source. Deployment pin migration and exact-digest rollback verification belong
+CI ("Build and Push pixdcon2", `.github/workflows/pixdcon2.yml`) runs `npm ci`,
+typecheck, lint, the async-site inventory and every test on Node 24 for each PR
+and main/tag push. Only main/tag pushes build images. A `v*` release tag must
+equal `v` + the version in `version.json`; it publishes `pixdcon2:<version>` with
+an OCI version label. Main pushes publish `latest` and `sha-<short>`. Deployment pin migration and exact-digest rollback verification belong
 to the separate infrastructure review; repository changes alone do not complete adoption.
 
 `GET /api/status` returns the canonical `version` and explicit `version_scheme`.
 The header's single adapter uses the offline bundle in `vendor/inspr-versioning/`
 (source commit and configuration/manifest SHA256 pins in
-`scripts/verify-versioning-bundle.mjs`). Tests and normal CSS/Docker builds reject
+`scripts/verify-versioning-bundle.mjs`). The tests (`npm run test:scripts`) reject
 missing, extra, altered or symlinked bundle payloads. Refresh the global-default
 bundle with upstream `scripts/versioning-bundle.mjs` at an exact reviewed source
 commit and update all three pins together. The read-only asset route serves only
@@ -521,8 +511,8 @@ scp scenes/pixoo/home.js mba@192.168.1.101:~/docker/mounts/pixdcon/scenes/pixoo/
 # Config: through the API on hsb1, never by copying a file over the live config:
 ssh mba@192.168.1.101 "curl -sS -X POST http://127.0.0.1:8080/api/scene -H 'Content-Type: application/json' -d '{\"deviceName\":\"pixoo-159\",\"scene\":\"home3\"}'"
 
-# v2/, lib/, assets/ or dependencies: merge → pixdcon2:sha-<short> → OPS pins the digest in
-# nixcfg and switches hsb1. Pulling or restarting changes nothing.
+# src/, web/, lib/, assets/, Dockerfile or dependencies: merge → pixdcon2:sha-<short> → OPS
+# pins the digest in nixcfg and switches hsb1. Pulling or restarting changes nothing.
 
 # Watch logs:
 ssh mba@192.168.1.101 "docker logs -f pixdcon2-edge"
@@ -530,8 +520,8 @@ ssh mba@192.168.1.101 "docker logs -f pixdcon2-edge"
 
 ## Deployment on hsb1
 
-**Status: ✅ pixdcon v2 deployed and running** in the container `pixdcon2-edge`
-(v1, the container `pixdcon`, is retired since PIXD-117).
+**Status: ✅ running** in the container `pixdcon2-edge` (the v2 controller; v1 was retired in
+PIXD-117 and its code removed in PIXD-135).
 
 **Server:** hsb1 (Mac mini, 192.168.1.101, NixOS 25.11)
 
@@ -557,14 +547,14 @@ and the live config is the truth (`GET /api/config/file` on hsb1).
 
 ```
 Image (/app/)                     Host mounts
-├── src/  (v2)                    ~/docker/mounts/pixdcon2-edge/  → /data/          (rw, config.json)
+├── src/                          ~/docker/mounts/pixdcon2-edge/  → /data/          (rw, config.json)
 ├── lib/                          ~/docker/mounts/pixdcon/scenes/ → /data/scenes/   (ro)
 ├── assets/                       │   ├── ulanzi/
 ├── web/                          │   └── pixoo/   (.state/ mounted rw for home3)
 └── node_modules/                 funkeykid scene (FUNK)          → /data/scenes/funkeykid (ro)
 ```
 
-- **Image** = application, `lib/` and `assets/`. A change needs a new image and a new pin (OPS).
+- **Image** = controller, web page, `lib/`, `assets/` and `tools/`. A change needs a new image and a new pin (OPS).
 - **Mounts** = config and scenes. Changes reload without a restart, except `mqtt` settings and a picture replaced under the same file name (decoded pictures are cached); both need a restart.
 - Scene paths in config are relative: `./scenes/ulanzi/X.js` → resolves to `/data/scenes/ulanzi/X.js`
 
@@ -603,7 +593,10 @@ uptime while ICMP/ARP remain responsive. Fix: power cycle via `powerCyclePlugin`
 
 ## MQTT Topics
 
-All pixdcon topics are under `home/hsb1/pixdcon/`:
+All pixdcon topics are under `home/hsb1/pixdcon/` (`mqtt.baseTopic`; controller status
+under `mqtt.statusBaseTopic`, the same by default). The topic strings are the v1 wire
+contract Home Assistant depends on; the complete list is `src/mqtt/topics.js`, pinned by
+`test/contract/topics.test.js`.
 
 | Topic                       | Direction            | Description                             |
 | --------------------------- | -------------------- | --------------------------------------- |
@@ -630,11 +623,21 @@ relies on is README "Scenes that live in another repository".
 
 ## Testing Strategy
 
-**Minimal for now:**
+`npm test` runs everything below; CI runs the same tests, split into separate steps.
+Every run except the script tests goes through `test/helpers/run.js`, which allows
+only loopback network and holds a hard deadline.
 
-- Manual testing with real device
-- Console logging for debugging
-- Config validation on startup
+- **Golden frames** (`test/golden/`): every shipped scene rendered from fixed
+  scenarios, compared byte for byte with the stored PNG/AWTRIX JSON and brightness
+  levels (`UPDATE_GOLDEN=1 npm run test:golden` writes them; look at the picture)
+- **Contracts** (`test/contract/`): HTTP API, MQTT wire and topics, ordering, config,
+  web client; plus the async-site inventory (`npm run sites`)
+- **Smoke** (`test/smoke/`): the whole controller against fake displays and broker
+- **Scenes** (`test/scenes/`): scene rules and `lib/` on the real scene surface
+- **Scripts** (`test/scripts/`): `version.json` validator, versioning bundle,
+  `awtrix-rescue.sh` (plain `node --test`, they start programs)
+- Scenes in other repositories: `tools/render-scene.js` in the pinned image
+  (README "Scenes that live in another repository")
 
 ## Secrets Management
 

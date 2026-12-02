@@ -4,8 +4,12 @@ Pixel display controller for Ulanzi/AWTRIX 32×8 and Pixoo64 64×64 LED matrices
 Config-file driven, web UI included, MQTT-connected, Docker-deployed.
 
 **Version:** `version.json` reserves the canonical `YYMMDDhhmmss.0.0` UTC coordinate
-and declares `inspr-calver-3` (INSPR-CalVer3, PIXD-50). `package.json` retains `1.1.1` as the
-legacy anchor; it is not the app's release version. Development, CI and Docker use Node 22.
+and declares `inspr-calver-3` (INSPR-CalVer3, PIXD-50). `package.json` retains `1.1.1`, the last
+version of the retired v1, as its historical anchor; it is not the app's release version.
+Development, CI and the image use Node 24. The image is published as `ghcr.io/markus-barta/pixdcon2`.
+
+> The controller is the v2 rewrite. It moved from `v2/` to the repository root when v1 was
+> removed (PIXD-135); v1's code remains in the git history only.
 
 > Successor to pidicon (v3) and pidicon-light (v2). Fresh start, same hardware.
 
@@ -36,31 +40,32 @@ legacy anchor; it is not the app's release version. Development, CI and Docker u
 
 ### Local dev
 
-Use Node 22. `npm test` and the Docker CSS build verify the version and complete
-pinned INSPR presentation bundle offline. The admin header defaults to Pretty,
-offers SemVer display, and copies the canonical version on click or keyboard activation.
+Use Node 24 (`devenv shell`, or any Node 24). The admin header shows the version in
+Pretty form, offers SemVer display, and copies the canonical version on click or keyboard activation.
 
 ```bash
-npm install
-cp config.example.json config.json
-# edit config.json: set real device IPs
-npm start
-# Web UI: http://localhost:8080
+npm ci
+npm run dev          # the controller against fake displays and an in-memory MQTT broker
+npm run check        # typecheck, all tests (golden, contract, smoke, scenes, scripts), lint
+
+# Real displays: write ./config.json (format below; dev/dev-config.json is a full example)
+npm start            # Web UI: http://localhost:8080
 ```
 
 ### Docker
 
 ```bash
-docker build -t pixdcon:latest .
-docker run -d --name pixdcon \
+docker build -t pixdcon2 .
+# /data must be a DIRECTORY holding config.json (it is replaced atomically)
+docker run -d --name pixdcon2 \
   --network host \
   -e MOSQUITTO_HOST=192.168.1.101 \
   -e MOSQUITTO_USER=smarthome \
   -e MOSQUITTO_PASS=yourpassword \
-  -v $(pwd)/config.json:/data/config.json \
-  -v $(pwd)/scenes:/data/scenes \
-  -v $(pwd)/generated-scenes:/data/generated-scenes \
-  pixdcon:latest
+  -v $(pwd)/data:/data \
+  -v $(pwd)/scenes:/data/scenes:ro \
+  -v $(pwd)/generated-scenes:/data/generated-scenes:ro \
+  pixdcon2
 ```
 
 ---
@@ -76,7 +81,7 @@ docker run -d --name pixdcon \
       "name": "ulanzi-56",
       "type": "ulanzi",
       "ip": "192.168.1.56",
-      "scenes": ["clock_with_homestats"],
+      "scene": "clock_with_homestats",
       "minFrameMs": 500,
       "displayName": "Ulanzi Badezimmer",
       "cleanupLegacyApps": true,
@@ -91,7 +96,7 @@ docker run -d --name pixdcon \
       "name": "pixoo-159",
       "type": "pixoo",
       "ip": "192.168.1.159",
-      "scenes": ["home"],
+      "scene": "home",
       "minFrameMs": 500,
       "maxPowerCycles": 10,
       "powerCyclePlugin": {
@@ -219,8 +224,8 @@ docker run --rm --network none \
 (`scene`, `deviceType`), freezes the clock (`now`, `timeZone`) and lists `settings`,
 `mqtt` messages delivered after `init()`, canned `http` answers, `elapsedMs` and the
 number of `frames` to render; `name` becomes the file name. The full format is the
-`Scenario` type in `v2/tools/scenario/render.js`; pixdcon's own scenarios in
-`v2/test/golden/fixtures/` are examples. Per scenario the renderer writes
+`Scenario` type in `tools/scenario/render.js`; pixdcon's own scenarios in
+`test/golden/fixtures/` are examples. Per scenario the renderer writes
 `<name>.png`, `<name>.rgb` (raw RGB, row by row) and, for Ulanzi, `<name>.json`
 (the AWTRIX payload), and prints one line of JSON. Exit code 0 means every
 scenario rendered, 1 a scene or scenario failed, 2 wrong arguments. Every scenario
@@ -265,9 +270,8 @@ pixdcon/<device>/<scene>/settings/<key>
 
 ## Deployment on hsb1
 
-hsb1 runs pixdcon v2 in the container `pixdcon2-edge` (v1 is retired). See `docs/DEPLOY.md`
-for the full guide: the live files on hsb1 are the truth, and the repo's `config.json` is a
-development sample.
+hsb1 runs pixdcon in the container `pixdcon2-edge`. See `docs/DEPLOY.md` for the full
+guide: the live files on hsb1 are the truth; the repository holds no live config.
 
 ```bash
 # Logs
@@ -280,7 +284,8 @@ scp scenes/pixoo/home.js mba@192.168.1.101:~/docker/mounts/pixdcon/scenes/pixoo/
 # Prefer the targeted calls (POST /api/scene to switch a display); a whole-file
 # POST /api/config/file has no conflict check (docs/DEPLOY.md path B)
 
-# v2/, lib/, assets/ change: merge → image pixdcon2:sha-<short> → OPS pins it in nixcfg (docs/DEPLOY.md path C)
+# src/, web/, lib/, assets/, Dockerfile or dependency change: merge → image pixdcon2:sha-<short>
+#   → OPS pins it in nixcfg (docs/DEPLOY.md path C)
 ```
 
 ---

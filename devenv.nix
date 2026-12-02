@@ -1,9 +1,9 @@
 { pkgs, ... }: {
   packages = [
-    pkgs.nodejs_22
+    pkgs.nodejs_24
     pkgs.git
     pkgs.gh
   ];
 
-  scripts.exec.exec = "node src/index.js";
+  scripts.exec.exec = "node src/main.js";
 }
