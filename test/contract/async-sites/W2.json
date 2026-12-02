@@ -245,7 +245,7 @@
       "test": "test/contract/client.test.js: r3 gate 4.1 (finding 1, raw retry):"
     },
     {
-      "site": "web/js/pages/config.js:391",
+      "site": "web/js/pages/config.js:453",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "Edit, Cancel, Save of a device row, Add to config.json, the theme of this browser",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -253,7 +253,7 @@
       "test": "test/contract/client.test.js: r3 sweep (Overlays, rule 5):"
     },
     {
-      "site": "web/js/pages/config.js:392",
+      "site": "web/js/pages/config.js:454",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "typing in the Add device form",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -262,7 +262,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/config.js:394",
+      "site": "web/js/pages/config.js:456",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "Add device",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -270,7 +270,7 @@
       "test": "test/contract/client.test.js: r3 sweep (Overlays, rule 5):"
     },
     {
-      "site": "web/js/pages/config.js:395",
+      "site": "web/js/pages/config.js:457",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Config page",
       "metadata": "none: the store calls it after a change it applied",
@@ -278,7 +278,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/device.js:750",
+      "site": "web/js/pages/device.js:756",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -286,7 +286,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:751",
+      "site": "web/js/pages/device.js:757",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -295,7 +295,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/device.js:752",
+      "site": "web/js/pages/device.js:758",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -303,7 +303,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:753",
+      "site": "web/js/pages/device.js:759",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "Create copy (Separate copy of this scene)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -311,7 +311,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:754",
+      "site": "web/js/pages/device.js:760",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "arrow keys in the scene radio group",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -319,7 +319,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:755",
+      "site": "web/js/pages/device.js:761",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
       "metadata": "none: the store calls it after a change it applied",
@@ -327,7 +327,7 @@
       "test": "test/contract/client.test.js: r3 gate 2.2 (finding 6, failed cleanup):"
     },
     {
-      "site": "web/js/pages/devices.js:783",
+      "site": "web/js/pages/devices.js:792",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a scene chosen in a row's select",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -335,7 +335,7 @@
       "test": "test/contract/client.test.js: r3 gate Q6 (one busy owner across pages):"
     },
     {
-      "site": "web/js/pages/devices.js:784",
+      "site": "web/js/pages/devices.js:793",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "Restore in a row",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -343,7 +343,7 @@
       "test": "test/contract/client.test.js: r3 gate 2.3 (finding 8, Restore across lives):"
     },
     {
-      "site": "web/js/pages/devices.js:785",
+      "site": "web/js/pages/devices.js:794",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "typing in the empty state's Add device form",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -352,7 +352,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/devices.js:786",
+      "site": "web/js/pages/devices.js:795",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "Add device in the empty state",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -360,7 +360,7 @@
       "test": "test/contract/client.test.js: r3 ops (the operation rule):"
     },
     {
-      "site": "web/js/pages/devices.js:787",
+      "site": "web/js/pages/devices.js:796",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Devices page",
       "metadata": "none: the store calls it after a change it applied",
@@ -368,7 +368,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/health.js:232",
+      "site": "web/js/pages/health.js:245",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "the log filter, Copy, the version display",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -377,7 +377,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/health.js:233",
+      "site": "web/js/pages/health.js:246",
       "id": "listener:root.addEventListener(\"scroll\")#1",
       "input": "the log pane scrolled",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -386,7 +386,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/health.js:235",
+      "site": "web/js/pages/health.js:248",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Health page",
       "metadata": "none: the store calls it after a change it applied",
@@ -394,7 +394,7 @@
       "test": "test/contract/client.test.js: r3 sweep (Health log):"
     },
     {
-      "site": "web/js/pages/overlays.js:189",
+      "site": "web/js/pages/overlays.js:257",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "Clear on an overlay row",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -402,7 +402,7 @@
       "test": "test/contract/client.test.js: r3 sweep (Overlays, rule 5):"
     },
     {
-      "site": "web/js/pages/overlays.js:190",
+      "site": "web/js/pages/overlays.js:258",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Overlays page",
       "metadata": "none: the store calls it after a change it applied",
@@ -410,7 +410,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/router.js:149",
+      "site": "web/js/router.js:158",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "a route change (the address)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -451,7 +451,7 @@
       "test": "test/contract/client.test.js: r4 harness self-test: B4 membership retirement rejects b7f7daf behaviour beside its unchanged generic control"
     },
     {
-      "site": "web/js/pages/config.js:393",
+      "site": "web/js/pages/config.js:455",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "Config edit-row and Add device form changes, including selects and checkboxes",
       "metadata": "mounted opening; monotonic editor and Add revisions; current edit-row visit",

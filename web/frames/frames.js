@@ -1,29 +1,43 @@
-/* global document, CSS, Element, HTMLElement, HTMLFormElement, HTMLImageElement */
+/* global document, window, CSS, Element, HTMLElement, HTMLFormElement, HTMLImageElement, HTMLInputElement */
 /**
- * Page /frames.html (PIXD-136). Photo frames that fetch from pixdcon: the
- * iCloud album they show and how its sync runs, pairing requests to accept,
- * and per frame its state, what it shows, its settings and its commands.
+ * The photo frames of the Devices page (PIXD-136; first a page of their own,
+ * /frames.html, now a part of Devices: one list of what hangs on the wall).
+ * Photo frames fetch from pixdcon: pairing requests to accept, per frame its
+ * state, what it shows, its commands and its settings, and the iCloud album
+ * they show with its sync.
  *
- * A page of its own beside the device app (web/js), which it does not load:
- * the frames live outside the device store and its ordering model. It shares
- * app.css and the pure helpers dom.js and format.js; its own pieces are
- * parts.js (what things read like), settings.js (the form of a frame) and
- * frames.css. Every call to pixdcon is made here, through `call`.
+ * The frames live outside the device store and its ordering model, so this
+ * module does not load the device app: index.html loads it beside main.js.
+ * It builds its part once and puts it into the slot the Devices page leaves
+ * for it (`[data-wall-frames]`, web/js/pages/devices.js) whenever that page
+ * is open; while another page is open the part waits detached and asks
+ * nothing. It shares app.css and the pure helpers dom.js and format.js; its
+ * own pieces are parts.js (what things read like), settings.js (the form of
+ * a frame) and frames.css. Every call to pixdcon is made here, through `call`.
  *
  * How it stays calm:
  *  - one timer, every second: it ticks the ages, clears notes that had their
  *    time, retries a preview that was not ready, and asks GET /api/v2/frames
  *    when that is due (every 5 s; every 2 s while the album syncs or a frame
- *    has yet to take a command; not while the tab is hidden). Only the answer
- *    to the newest question is shown.
+ *    has yet to take a command; not while the tab is hidden or another page
+ *    is open). Only the answer to the newest question is shown.
  *  - the page is built once. A poll writes a slot only when what it shows
  *    changed, and controls are changed in place, so focus, hover and the
  *    progress bar's motion survive.
- *  - a settings form with unsaved edits is never rebuilt; the rest of its
- *    card (status, picture) stays live.
- *  - listeners are delegated from the page's root: click, submit, input,
+ *  - a settings form with a change that is not through yet is never
+ *    rebuilt; the rest of its card (status, picture) stays live.
+ *  - listeners are delegated from the part's root: click, submit, input,
  *    keydown, and load and error of its pictures (captured: they do not
  *    bubble). A picture that cannot be loaded gives way to a drawn state.
+ *
+ * Settings save on change: there is no Save, Revert or "Send to the frame".
+ * A choice (button, select, switch) goes at once; typing and sliding settle
+ * for 600 ms first. Only the keys that changed are sent, one PATCH at a time
+ * per frame; what is edited meanwhile goes with the next. Each row says how
+ * its own change went ("Saved", or the reason with Retry), and the form's
+ * line says what the frame does with it: an e-paper frame takes it at its
+ * next sync, a frame that owns its settings answers the set (`lastSet`,
+ * `ignored`).
  *
  * Fields beyond the first version of the answer are optional and the page
  * does without them: album.progress {phase: listing|downloading|finishing,
@@ -68,11 +82,15 @@ import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
 const TICK_MS = 1000;
 const POLL_MS = 5000;
 const POLL_BUSY_MS = 2000;
-/** A question to pixdcon that is not answered by then has failed. */
+/** Typing and sliding settle for this long before a change is sent. */
+const SETTLE_MS = 600;
+/** How long a row says "Saved". */
+const SAVED_MS = 4000;
 /** Tiles the mosaic has room for at its widest. */
 const TILES = 21;
 
 /** @typedef {{text: string, tone: "ok"|"bad"|"", until: number}} Note */
+/** @typedef {{state: "saved"|"failed", text: string, until: number, retry: boolean}} Mark how the last change of one setting went */
 
 /**
  * @typedef {object} Card what the page keeps of one frame
@@ -81,11 +99,15 @@ const TILES = 21;
  * @property {any} frame the frame as last answered
  * @property {HTMLFormElement|null} form
  * @property {string} sig what the form was built from
- * @property {Record<string, unknown>} baseline the form's values when it was built or saved
- * @property {string[]} changed keys with unsaved edits
+ * @property {Record<string, unknown>} baseline the form's values as pixdcon has them: when it was built, and what was saved since
+ * @property {string[]} changed keys whose value is not saved yet
  * @property {boolean} busy a save is on its way
  * @property {boolean} hold keep the sent values on screen until the frame answered the set
- * @property {Note|null} note outcome of the last save
+ * @property {ReturnType<typeof setTimeout>|null} timer the settle time of the newest edit
+ * @property {Map<string, Mark>} marks what rows say about their last change
+ * @property {number} savedAt when the last save went through
+ * @property {boolean} open the card shows its settings and facts
+ * @property {Note|null} note a failure that belongs to no row ("Send again")
  * @property {Note|null} cmdNote outcome of the last command
  * @property {string} cmdSig what the command buttons were built from
  * @property {boolean} confirm "Remove frame" asks
@@ -116,6 +138,8 @@ const ui = {
   /** @type {Note|null} */ albumNote: null,
   linkOpen: false,
   albumConfirm: false,
+  /** The album's card shows its facts, its link and the newest photos large. */
+  albumOpen: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
   /** @type {Map<string, {busy?: string, error?: string}>} */ pair: new Map(),
   /** What the screen reader heard last of the sync. */
@@ -233,6 +257,12 @@ function paintAlbum(album, now) {
   const state = !album.set ? "none" : album.syncing ? "syncing" : album.lastError ? "error" : album.lastOkAt ? "ok" : "idle";
   const section = q(".fx-album");
   setAttr(section, "data-state", state);
+  // Closed, the album is one line like a frame; it opens by itself for what needs room: no album yet, the link's form, a question.
+  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm;
+  setAttr(section, "data-open", open ? "" : null);
+  const toggle = q(".fa-toggle");
+  toggle.hidden = !album.set;
+  setAttr(toggle, "aria-expanded", String(open));
   const photos = Number(album.photos) || 0;
   const total = Number(progress?.total) || 0;
   const done = Math.min(total, Number(progress?.done) || 0);
@@ -254,7 +284,7 @@ function paintAlbum(album, now) {
     figure,
     progress && total > 0
       ? `<b class="num">${grouped(done)}</b><span>of ${plural(total, "photo")} downloaded</span>`
-      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>`,
+      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>${album.lastSyncAt ? `<span class="fa-fig-sync">· synced ${agoHtml(album.lastSyncAt)}</span>` : ""}`,
   );
 
   // The sync: bar, phase, steps and figures. The bar's element stays, so its width moves.
@@ -408,9 +438,10 @@ function cardHtml(frame, uid) {
   const images = frame.capabilities.includes("images");
   return `<article class="fx-card" data-frame="${esc(frame.name)}" aria-labelledby="${uid}-h">
     <header class="fc-head">
-      <div class="fc-title"><span class="fc-ico">${icon(images ? "frame" : "tablet", "")}</span><div><h2 id="${uid}-h"></h2><p class="fc-sub"></p></div></div>
+      <div class="fc-title"><div><h3 id="${uid}-h"></h3><p class="fc-sub"></p></div></div>
       <div class="fc-chips" role="group" aria-label="Status"></div>
     </header>
+    <button class="btn fc-toggle" type="button" data-act="toggle" data-name="${esc(frame.name)}" aria-expanded="false" aria-controls="${uid}-more"><span>Settings</span>${icon("down", "")}</button>
     <p class="fc-alert" role="alert" hidden></p>
     <div class="fc-body">
       <div class="fc-device">
@@ -424,7 +455,7 @@ function cardHtml(frame, uid) {
         <dl class="fc-facts"></dl>
         <div class="fc-remove"></div>
       </div>
-      <div class="fc-settings"></div>
+      <div class="fc-settings" id="${uid}-more"></div>
     </div>
   </article>`;
 }
@@ -442,6 +473,10 @@ function newCard(frame) {
     changed: [],
     busy: false,
     hold: false,
+    timer: null,
+    marks: new Map(),
+    savedAt: 0,
+    open: false,
     note: null,
     cmdNote: null,
     cmdSig: "",
@@ -469,6 +504,7 @@ function buildForm(card) {
   card.baseline = readForm(card.form);
   card.changed = [];
   card.sig = sigOf(card.frame);
+  for (const [key, mark] of card.marks) if (mark.state === "failed") card.marks.delete(key);
 }
 
 /** @param {any} frame @returns {{key: string, src: string}|null} the picture the device shows, when there is one to ask for */
@@ -581,53 +617,82 @@ function paintRemove(card) {
  */
 function setStatus(frame) {
   const last = frame.lastSet;
-  if (!last) return ["The values are what the frame reports.", ""];
+  if (!last) return ["<span>Changes are sent to the frame as you make them.</span>", ""];
   const keys = esc(Object.keys(last.args ?? {}).map(labelOf).join(", "));
-  if (last.status === "pending") return [`${icon("spinner")}<span>Sent to the frame, waiting for it to take: ${keys}</span>`, ""];
+  if (last.status === "pending") return [`${icon("spinner")}<span>Sent · waiting for the frame to take it (${keys})</span>`, ""];
   if (last.status === "done") {
     const ignored = /** @type {string[]} */ (frame.ignored ?? []);
     return ignored.length
-      ? [`${icon("alert")}<span>The frame took the change, except ${esc(ignored.map(labelOf).join(", "))}.</span>`, "warn"]
-      : [`${icon("check")}<span>The frame took the change (${keys}) ${agoHtml(last.at, "")}.</span>`, "ok"];
+      ? [`${icon("alert")}<span>Sent · the frame did not take: ${esc(ignored.map(labelOf).join(", "))}</span>`, "warn"]
+      : [`${icon("check")}<span>Sent · the frame took it ${agoHtml(last.at, "")} (${keys})</span>`, "ok"];
   }
   return [
-    `${icon("alert")}<span>Did not arrive (${keys}): the frame was not reachable within 30 s and keeps its values. <button class="link" type="button" data-act="resend" data-name="${esc(frame.name)}">Send again</button></span>`,
+    `${icon("alert")}<span>Not taken (${keys}): the frame was not reachable within 30 s and keeps its values. <button class="link" type="button" data-act="resend" data-name="${esc(frame.name)}">Send again</button></span>`,
     "warn",
   ];
 }
 
-/** @param {Card} card the line beside Save, and whether Save and Revert have something to do */
+/**
+ * What the rows of a form say about their own change: nothing, "Saved" for
+ * a while, or why it did not go through, with Retry when trying again can
+ * help. A row whose value is on its way is marked `changed`.
+ *
+ * @param {Card} card
+ */
+function paintMarks(card) {
+  const form = card.form;
+  if (!form) return;
+  for (const element of form.querySelectorAll(".fs-row[data-key]")) {
+    const key = element.getAttribute("data-key") ?? "";
+    const mark = card.marks.get(key);
+    const slot = /** @type {HTMLElement} */ (element.querySelector(".fs-mark"));
+    setAttr(element, "data-mark", mark ? mark.state : null);
+    keepFocus(slot, () =>
+      setHtml(
+        slot,
+        !mark
+          ? ""
+          : mark.state === "saved"
+            ? `${icon("check")}<span>${esc(mark.text)}</span>`
+            : `${icon("alert")}<span>${esc(mark.text)}</span>${mark.retry ? `<button class="link" type="button" data-act="retry" data-name="${esc(card.frame.name)}" data-key="${esc(key)}">Retry</button>` : ""}`,
+      ),
+    );
+  }
+}
+
+/** @param {Card} card the form's line: what happens to a change, and how the last one went */
 function paintStatus(card) {
   const form = card.form;
   if (!form) return;
   const frame = card.frame;
   const byFrame = frame.settingsBy === "frame";
-  const dirty = card.changed.length > 0;
+  markChanged(form, card.changed.filter((key) => card.marks.get(key)?.state !== "failed"));
+  paintMarks(card);
+  const failed = [...card.marks].filter(([, mark]) => mark.state === "failed").map(([key]) => key);
   let html = "";
   let tone = "";
   if (card.busy) html = `${icon("spinner")}<span>${byFrame ? "Sending…" : "Saving…"}</span>`;
   else if (card.note?.tone === "bad") [html, tone] = [`${icon("alert")}<span>${esc(card.note.text)}</span>`, "bad"];
-  else if (dirty)
-    [html, tone] = [`<span>${plural(card.changed.length, "change")} not ${byFrame ? "sent" : "saved"}: ${esc(card.changed.map(labelOf).join(", "))}</span>`, "chg"];
-  else if (card.note) [html, tone] = [`${icon("check")}<span>${esc(card.note.text)}</span>`, "ok"];
+  else if (failed.length)
+    [html, tone] = [`${icon("alert")}<span>Not ${byFrame ? "sent" : "saved"}: ${esc(failed.map(labelOf).join(", "))}</span>`, "bad"];
   else if (byFrame) [html, tone] = setStatus(frame);
   else {
-    const at = typeof frame.settings?.sync_at === "string" ? `, daily at ${esc(frame.settings.sync_at)}` : "";
-    html = `<span>The frame takes changes at its next sync${at}.</span>`;
+    const at = typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : "";
+    const fresh = card.savedAt > 0 && Date.now() - card.savedAt < 2 * SAVED_MS;
+    [html, tone] = fresh
+      ? [`${icon("check")}<span>Saved · the frame takes it at its next sync${at}</span>`, "ok"]
+      : [`<span>Changes save as you make them. The frame takes them at its next sync${at}.</span>`, ""];
   }
   const slot = /** @type {HTMLElement} */ (form.querySelector(".fs-status"));
   slot.className = `fs-status${tone ? ` ${tone}` : ""}`;
   keepFocus(slot, () => setHtml(slot, html));
-  const idle = !dirty || card.busy ? "true" : null;
-  setAttr(form.querySelector("[type=submit]"), "aria-disabled", idle);
-  setAttr(form.querySelector('[data-act="revert"]'), "aria-disabled", idle);
 }
 
 /** @param {Card} card @param {any} frame @param {number} now */
 function updateCard(card, frame, now) {
   card.frame = frame;
   const title = frame.displayName || frame.name;
-  const heading = cq(card, "h2");
+  const heading = cq(card, "h3");
   if (heading.textContent !== title) heading.textContent = title;
   const sub = `${frame.displayName && frame.displayName !== frame.name ? `${frame.name} · ` : ""}${frame.typeLabel ?? frame.type}`;
   const subSlot = cq(card, ".fc-sub");
@@ -639,12 +704,16 @@ function updateCard(card, frame, now) {
   paintDevice(card, now);
   setHtml(cq(card, ".dv-cap"), captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now));
   paintCommands(card);
-  setHtml(cq(card, ".fc-facts"), factsHtml(frame));
+  setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
   paintRemove(card);
-  // The form: never while it has unsaved edits, and not while the frame has yet to answer what was sent.
+  const toggle = cq(card, ".fc-toggle");
+  setAttr(card.el, "data-open", card.open ? "" : null);
+  setAttr(toggle, "aria-expanded", String(card.open));
+  setAttr(toggle, "aria-label", `Settings of ${title}`);
+  // The form: never while a change of it is not through, and not while the frame has yet to answer what was sent.
   const waits = card.hold && frame.lastSet?.status === "pending";
   if (!card.form) buildForm(card);
-  else if (sigOf(frame) !== card.sig && card.changed.length === 0 && !card.busy && !waits) {
+  else if (sigOf(frame) !== card.sig && card.changed.length === 0 && card.timer === null && !card.busy && !waits) {
     card.hold = false;
     buildForm(card);
   }
@@ -669,15 +738,15 @@ function paintCards(/** @type {number} */ now) {
     updateCard(card, frame, now);
   });
   q(".fx-empty").hidden = frames.length > 0;
-  q(".fx-frames-n").textContent = frames.length ? plural(frames.length, "frame") : "";
 }
 
 // --- the page ------------------------------------------------------------------
 
 function render() {
-  if (!root) return;
+  // Not while another page is open: the part waits detached and asks for nothing, no picture either; place() paints it when it is back.
+  if (!root || !root.isConnected) return;
   const now = Date.now();
-  const sub = q(".head .sub");
+  const sub = q(".fx-h .sub");
   if (!data) {
     setAttr(root, "data-phase", loadError ? "down" : "loading");
     setStatusLine(sub, loadError ? { text: "pixdcon does not answer", cls: "bad", icon: "alert" } : { text: "Loading…" });
@@ -716,9 +785,13 @@ function tickText(now) {
   if (eta) eta.textContent = remainingText(ui.eta.ms === null ? null : Math.max(0, ui.eta.ms - (now - ui.eta.at)));
 }
 
-/** The one timer: ages, notes that had their time, previews to retry, and the next question when it is due. */
+/**
+ * The one timer: ages, notes that had their time, previews to retry, and the
+ * next question when it is due. All of it only while the part is on the
+ * page: detached (another page is open) the timer does nothing at all.
+ */
 function tick() {
-  if (!root) return;
+  if (!root || !root.isConnected) return;
   const now = Date.now();
   tickText(now);
   if (ui.msg && now >= ui.msg.until) {
@@ -729,6 +802,8 @@ function tick() {
   if (stale) ui.albumNote = null;
   for (const card of cards.values()) {
     if (card.note && now >= card.note.until) [card.note, stale] = [null, true];
+    for (const [key, mark] of card.marks) if (now >= mark.until) stale = card.marks.delete(key) || stale;
+    if (card.savedAt > 0 && now - card.savedAt >= 2 * SAVED_MS) [card.savedAt, stale] = [0, true];
     if (card.cmdNote && now >= card.cmdNote.until) [card.cmdNote, stale] = [null, true];
     if (card.imgState === "failed" && now >= card.retryAt) stale = true;
   }
@@ -745,30 +820,103 @@ function tick() {
 function touch(card) {
   if (!card.form) return;
   card.changed = changedKeys(readForm(card.form), card.baseline);
-  markChanged(card.form, card.changed);
   paintStatus(card);
 }
 
-/** @param {Card} card @param {Record<string, unknown>} body what PATCH takes @param {Record<string, unknown>|null} values the form's values, when it is the form that is saved */
-async function save(card, body, values) {
+/**
+ * Why a row's value cannot be sent as it stands: what the browser says about
+ * its fields (a number out of its range, a time half typed), "" when it can.
+ *
+ * @param {HTMLFormElement} form @param {string} key
+ * @returns {string}
+ */
+function problemOf(form, key) {
+  const row = form.querySelector(`.fs-row[data-key="${CSS.escape(key)}"]`);
+  for (const input of row?.querySelectorAll("input") ?? [])
+    if (!input.disabled && !input.closest("[hidden]") && !input.checkValidity()) return input.validationMessage || "Not a valid value";
+  return "";
+}
+
+/**
+ * Send what a form has that pixdcon has not, after `ms` without another
+ * edit. One timer per card: a newer edit starts the wait anew.
+ *
+ * @param {Card} card @param {number} ms
+ */
+function settle(card, ms) {
+  if (card.timer !== null) clearTimeout(card.timer);
+  card.timer = setTimeout(() => {
+    card.timer = null;
+    void flush(card);
+  }, ms);
+}
+
+/**
+ * Save the changed keys of a card's form, the ones that can be sent: not
+ * while a save runs (it calls this again when it is through), not a value
+ * the browser refuses, and not one that failed until it is edited or
+ * retried. A card that is gone sends nothing.
+ *
+ * @param {Card} card
+ */
+async function flush(card) {
+  const form = card.form;
+  if (!form || card.busy || cards.get(card.frame.name) !== card) return;
+  const values = readForm(form);
+  /** @type {Record<string, unknown>} */
+  const sent = {};
+  for (const key of changedKeys(values, card.baseline)) {
+    if (card.marks.get(key)?.state === "failed") continue;
+    const problem = problemOf(form, key);
+    if (problem) card.marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
+    else sent[key] = values[key];
+  }
+  const keys = Object.keys(sent);
+  if (keys.length === 0) {
+    touch(card);
+    return;
+  }
+  /** @type {Record<string, unknown>} */
+  const body = {};
+  if (keys.includes(NAME_KEY)) body.displayName = sent[NAME_KEY];
+  const settings = Object.fromEntries(keys.filter((key) => key !== NAME_KEY).map((key) => [key, sent[key]]));
+  if (Object.keys(settings).length) body.settings = settings;
+  await save(card, body, sent);
+}
+
+/**
+ * One PATCH of a frame. Every save ends by sending what was edited while it
+ * ran: an edit whose settle time ran out meanwhile found the card busy and
+ * waits for exactly this (flush), whoever started the save: an edit, Retry
+ * or "Send again".
+ *
+ * @param {Card} card @param {Record<string, unknown>} body what PATCH takes @param {Record<string, unknown>} sent the form's values that go with it, by row key
+ */
+async function save(card, body, sent) {
   const name = card.frame.name;
   const byFrame = card.frame.settingsBy === "frame";
+  const keys = Object.keys(sent);
   card.busy = true;
   card.note = null;
+  for (const key of keys) card.marks.delete(key);
   paintStatus(card);
   try {
     await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(name)}`, body);
-    if (values) card.baseline = values;
-    if (card.form) card.changed = changedKeys(readForm(card.form), card.baseline);
-    if (card.form) markChanged(card.form, card.changed);
+    Object.assign(card.baseline, sent);
     card.hold = byFrame && body.settings !== undefined;
-    card.note = byFrame && body.settings !== undefined ? null : { text: "Saved.", tone: "ok", until: Date.now() + 6000 };
+    card.savedAt = Date.now();
+    for (const key of keys)
+      card.marks.set(key, { state: "saved", text: byFrame && key !== NAME_KEY ? "Sent" : "Saved", until: card.savedAt + SAVED_MS, retry: false });
   } catch (error) {
-    card.note = { text: `Not ${byFrame ? "sent" : "saved"}: ${reason(error)}`, tone: "bad", until: Infinity };
+    const text = `Not ${byFrame ? "sent" : "saved"}: ${reason(error)}`;
+    for (const key of keys) card.marks.set(key, { state: "failed", text, until: Infinity, retry: true });
+    if (keys.length === 0) card.note = { text, tone: "bad", until: Infinity };
   }
   card.busy = false;
-  paintStatus(card);
+  touch(card);
   await refresh();
+  // An edit that still settles goes when its timer fires; one whose timer fired during this save goes now.
+  if (card.timer === null) await flush(card);
 }
 
 /** @param {HTMLElement} button @param {string} name */
@@ -798,7 +946,7 @@ async function answerPairing(what, name, code) {
   try {
     if (what === "accept") {
       await call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code });
-      say(`${name} is paired. Its card is below.`);
+      say(`${name} is paired.`);
     } else {
       await call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`);
       say(`The request of ${name} was rejected.`);
@@ -896,7 +1044,11 @@ async function onClick(event) {
   else if (act === "cmd") await sendCommand(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "album-clear-yes") await setAlbum(null);
-  else if (act === "album-edit") {
+  else if (act === "album-toggle") {
+    ui.albumOpen = button.getAttribute("aria-expanded") !== "true";
+    if (!ui.albumOpen) [ui.linkOpen, ui.albumConfirm] = [false, false];
+    render();
+  } else if (act === "album-edit") {
     ui.linkOpen = true;
     render();
     const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
@@ -913,11 +1065,13 @@ async function onClick(event) {
     paintRemove(card);
     cq(card, '[data-act="confirm-no"]').focus();
   } else if (act === "remove-yes") await removeFrame(name);
-  else if (act === "revert") {
-    card.note = null;
-    buildForm(card);
-    paintStatus(card);
-  } else if (act === "resend" && card.frame.lastSet?.args) await save(card, { settings: card.frame.lastSet.args }, null);
+  else if (act === "toggle") {
+    card.open = !card.open;
+    updateCard(card, card.frame, Date.now());
+  } else if (act === "retry") {
+    card.marks.delete(button.dataset.key ?? "");
+    await flush(card);
+  } else if (act === "resend" && card.frame.lastSet?.args && !card.busy) await save(card, { settings: card.frame.lastSet.args }, {});
 }
 
 /** @param {Event} event */
@@ -930,17 +1084,12 @@ async function onSubmit(event) {
     if (url && !ui.albumBusy) await setAlbum(url);
     return;
   }
+  // Enter in a settings form: what was typed goes now, not after its settle time.
   const card = cards.get(form.dataset.name ?? "");
-  if (!card || card.busy || form !== card.form) return;
-  const values = readForm(form);
-  const changed = changedKeys(values, card.baseline);
-  if (changed.length === 0) return;
-  /** @type {Record<string, unknown>} */
-  const body = {};
-  if (changed.includes(NAME_KEY)) body.displayName = values[NAME_KEY];
-  const settings = Object.fromEntries(changed.filter((key) => key !== NAME_KEY).map((key) => [key, values[key]]));
-  if (Object.keys(settings).length) body.settings = settings;
-  await save(card, body, values);
+  if (!card || form !== card.form) return;
+  if (card.timer !== null) clearTimeout(card.timer);
+  card.timer = null;
+  await flush(card);
 }
 
 /** @param {Event} event */
@@ -951,9 +1100,16 @@ function onInput(event) {
   const card = form instanceof HTMLElement ? cards.get(form.dataset.name ?? "") : undefined;
   if (!card) return;
   const row = target.closest(".fs-row");
-  if (row instanceof HTMLElement) syncRow(row);
+  if (row instanceof HTMLElement) {
+    syncRow(row);
+    // An edit is a new try: what the row said about the last one is gone.
+    card.marks.delete(row.dataset.key ?? "");
+  }
   card.note = null;
   touch(card);
+  // A choice goes at once; what is typed or slid waits until it rests.
+  const typed = target instanceof HTMLInputElement && target.type !== "radio" && target.type !== "checkbox";
+  settle(card, typed ? SETTLE_MS : 0);
 }
 
 /** @param {Event} event */
@@ -976,7 +1132,7 @@ function onPicture(event) {
       card.imgFails++;
       card.retryAt = Date.now() + Math.min(60_000, 4000 * 2 ** (card.imgFails - 1));
     }
-    if (data) paintDevice(card, Date.now());
+    if (data && root?.isConnected) paintDevice(card, Date.now());
   } else if (img.parentElement?.classList.contains("mz")) img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
   else if (failed) img.hidden = true;
 }
@@ -987,18 +1143,27 @@ function mount(target) {
   root.className = "p-frames";
   root.setAttribute("data-phase", "loading");
   root.innerHTML = `
-  <div class="head"><h1 tabindex="-1">Frames</h1><span class="sub" role="status">Loading…</span></div>
+  <div class="fx-h"><h2 id="fx-h">Photo frames</h2><span class="sub" role="status">Loading…</span></div>
   <p class="fx-msg slot" role="status" aria-live="polite"></p>
-  <div class="fx-load" aria-hidden="true"><div class="sk sk-hero"></div><div class="sk sk-card"></div></div>
+  <div class="fx-load" aria-hidden="true"><div class="sk sk-card"></div></div>
   <div class="fx-down" role="alert">
     ${icon("alert", "")}
-    <div><h2>pixdcon does not answer</h2><p><span class="fx-down-why"></span> The page keeps asking every few seconds.</p></div>
+    <p><b>pixdcon does not answer for the photo frames.</b> <span class="fx-down-why"></span> Asking again every few seconds.</p>
   </div>
   <div class="fx-live">
     <section class="fx-pairing" aria-label="Pairing requests" hidden></section>
+    <div class="fx-list"></div>
+    <div class="fx-empty" hidden>
+      <div class="fx-empty-art" aria-hidden="true"><span></span></div>
+      <div>
+        <h3>No photo frame is paired yet</h3>
+        <p>Start a frame. It shows a six-digit code and its request appears here; compare the two codes and accept.</p>
+      </div>
+    </div>
     <section class="fx-album" aria-labelledby="fx-h-album" data-state="none">
+      <button class="btn fa-toggle" type="button" data-act="album-toggle" aria-expanded="false" aria-label="Details of the photo album" hidden><span>Details</span>${icon("down", "")}</button>
       <div class="fa-main">
-        <div class="fa-top"><h2 id="fx-h-album">Album</h2><span class="fa-pill"></span><span class="fa-kind">iCloud shared album, checked every 15 minutes</span></div>
+        <div class="fa-top"><h3 id="fx-h-album">Photo album</h3><span class="fa-pill"></span><span class="fa-kind">iCloud shared album · checked every 15 minutes</span></div>
         <p class="fa-figure" hidden></p>
         <div class="fa-progress" hidden>
           <div class="fa-bar ind" role="progressbar" aria-label="Album sync" aria-valuemin="0" aria-valuemax="100"><span class="fa-fill"></span></div>
@@ -1008,7 +1173,7 @@ function mount(target) {
         </div>
         <p class="fa-error" role="alert" hidden></p>
         <div class="fa-intro" hidden>
-          <h3>No album yet</h3>
+          <h4>No album yet</h4>
           <p>Share an album in Photos as a public website and paste its link here. pixdcon downloads the photos and hands them to the frames.</p>
         </div>
         <dl class="fa-facts facts" hidden></dl>
@@ -1034,23 +1199,10 @@ function mount(target) {
         <p class="vh fa-live" aria-live="polite"></p>
       </div>
       <div class="fa-side">
-        <div class="fa-side-h"><h3>Newest photos</h3><span class="fa-side-n"></span></div>
+        <div class="fa-side-h"><h4>Newest photos</h4><span class="fa-side-n"></span></div>
         <ul class="fa-mosaic" aria-label="Newest photos of the album"></ul>
       </div>
     </section>
-    <div class="fx-frames-h"><h2>Frames</h2><span class="fx-frames-n num"></span></div>
-    <div class="fx-list"></div>
-    <div class="fx-empty" hidden>
-      <div class="fx-empty-art" aria-hidden="true"><span></span></div>
-      <div>
-        <h3>No frame is paired yet</h3>
-        <ol>
-          <li>Start a frame. It shows a six-digit code and asks pixdcon to be paired.</li>
-          <li>The request appears at the top of this page.</li>
-          <li>Compare the two codes and accept.</li>
-        </ol>
-      </div>
-    </div>
   </div>`;
   root.addEventListener("click", onClick);
   root.addEventListener("submit", onSubmit);
@@ -1062,5 +1214,22 @@ function mount(target) {
   void refresh();
 }
 
-const app = document.getElementById("app");
-if (app instanceof HTMLElement) mount(app);
+/**
+ * Put the part into the slot the Devices page leaves for it, when that page
+ * is open. The router mounts its page first (its listener is the older one),
+ * so the slot is there when this runs. Coming back to the page asks at once.
+ */
+function place() {
+  const slot = document.querySelector("[data-wall-frames]");
+  if (!root || !slot || root.parentElement === slot) return;
+  slot.append(root);
+  // What was answered while it was away is painted now; then a fresh answer when the last is old.
+  render();
+  if (asking === 0 && Date.now() - lastAskedAt >= POLL_BUSY_MS) void refresh();
+}
+
+const part = document.createElement("section");
+part.setAttribute("aria-labelledby", "fx-h");
+mount(part);
+place();
+window.addEventListener("hashchange", place);

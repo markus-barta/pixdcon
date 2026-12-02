@@ -21,8 +21,8 @@ import { clockShort, duration, esc, grouped } from "../js/format.js";
 export const GUID = /^[A-Za-z0-9-]{1,64}$/;
 
 
-/** A frame that stays connected (long poll) is offline after this long without a sign. */
-const ONLINE_MS = 90_000;
+/** A frame that takes commands reports at least every 5 minutes: it is offline after this long without a sign. */
+const ONLINE_MS = 6 * 60_000;
 /** A frame that sleeps and syncs once a day is overdue after this long. */
 const OVERDUE_MS = 26 * 3600_000;
 
@@ -47,9 +47,10 @@ export function agoHtml(at, none = "never") {
 }
 
 /**
- * Whether a frame is where it should be. One that takes commands holds a
- * long poll, so it is online or not; an e-paper frame sleeps between its
- * daily syncs, so it is on schedule or overdue.
+ * Whether a frame is where it should be. One that takes commands (the iPad)
+ * reports at least every five minutes, so it is online until a report is
+ * overdue; an e-paper frame sleeps between its daily syncs, so it is on
+ * schedule or overdue.
  *
  * @param {any} frame @param {number} now
  * @returns {{tone: "ok"|"warn"|"bad"|"idle", label: string, word: string, at: number|null}}
@@ -74,8 +75,9 @@ function gauge(pct) {
 }
 
 /**
- * The status chips of a frame: presence, battery, slideshow, rendered
- * pictures, release.
+ * The status chips of a frame: presence, battery, slideshow, and its
+ * pictures while they are being rendered. What does not change how the frame
+ * is (its release, how many pictures are ready) is in the facts.
  *
  * @param {any} frame
  * @param {{ready?: number, total?: number}|undefined} rendering `render.frames[name]`
@@ -105,21 +107,17 @@ export function chipsHtml(frame, rendering, now) {
     const position = state.position;
     const where =
       typeof position?.index === "number"
-        ? `<span class="chip-d num">${grouped(position.index + 1)}${typeof position.total === "number" ? ` of ${grouped(position.total)}` : ""}</span>`
+        ? `<span class="chip-d num">${grouped(position.index + 1)}${typeof position.total === "number" ? ` / ${grouped(position.total)}` : ""}</span>`
         : "";
     chips.push(`<span class="chip">${icon(state.playing ? "play" : "pause")}${state.playing ? "Playing" : "Paused"}${where}</span>`);
   }
+  // Rendering shows only while it runs: that all pictures are ready is the normal state (the facts say how many).
   const total = Number(rendering?.total) || 0;
-  if (total > 0) {
-    const ready = Math.min(total, Number(rendering?.ready) || 0);
+  const ready = Math.min(total, Number(rendering?.ready) || 0);
+  if (total > 0 && ready < total)
     chips.push(
-      ready < total
-        ? `<span class="chip" title="Pictures rendered for this frame's settings">${icon("spinner")}<span class="num">${grouped(ready)} of ${grouped(total)}</span><span class="chip-d">pictures ready</span><span class="chip-m" aria-hidden="true"><i style="width:${Math.round((100 * ready) / total)}%"></i></span></span>`
-        : `<span class="chip" title="Pictures rendered for this frame's settings">${icon("check")}<span class="num">${plural(total, "picture")}</span><span class="chip-d">ready</span></span>`,
+      `<span class="chip" title="Pictures rendered for this frame's settings">${icon("spinner")}<span class="num">${grouped(ready)} of ${grouped(total)}</span><span class="chip-d">pictures ready</span><span class="chip-m" aria-hidden="true"><i style="width:${Math.round((100 * ready) / total)}%"></i></span></span>`,
     );
-  }
-  if (state.release)
-    chips.push(`<span class="chip quiet" title="The release the frame reports"><span class="vh">Release</span><span class="mono">${esc(state.release)}</span></span>`);
   return chips.join("");
 }
 
@@ -142,7 +140,9 @@ export function whenText(at, now) {
  * between them pixdcon works out which one it is at (`showing.estimated`):
  * the page says "probably", when the frame last confirmed a picture and when
  * the next change is due. Without `showing` (an answer that has none) the
- * line says what the frame last reported.
+ * line says what the frame last reported; for a frame that runs its own
+ * show (the iPad: `playing`, `screen`, `nextAt`, `photo.shownAt`) that is
+ * "since 21:48 · next 22:51", or "paused" or "night (dim)" while it stands.
  *
  * @param {any} frame
  * @param {any} showing `render.frames[name].showing`, or nothing
@@ -163,7 +163,20 @@ export function captionHtml(frame, showing, now) {
   const parts = [];
   const date = taken(state.photo?.taken);
   if (date) parts.push(`Taken ${esc(date)}`);
-  if (typeof state.photo?.shownAt === "number" && state.photo.shownAt > 0) parts.push(`shown ${agoHtml(state.photo.shownAt)}`);
+  const shownAt = typeof state.photo?.shownAt === "number" && state.photo.shownAt > 0 ? state.photo.shownAt : 0;
+  if (typeof state.playing === "boolean" || typeof state.screen === "string") {
+    // A frame that runs its own show (the iPad): since when this photo is up
+    // and when the next one comes, or why the show stands. Every field is
+    // optional; `playing: false` is a state, never a fault.
+    const dark = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
+    const second = [];
+    if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
+    if (typeof state.nextAt === "number" && state.nextAt > 0) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
+    else if (state.playing === false && !dark) second.push("paused");
+    if (dark) second.push(dark);
+    return `${parts.length ? `<span>${parts.join(" · ")}</span>` : ""}${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
+  }
+  if (shownAt) parts.push(`shown ${agoHtml(shownAt)}`);
   const position = state.position;
   if (typeof position?.index === "number" && typeof state.playing !== "boolean")
     parts.push(`<span class="num">picture ${grouped(position.index + 1)}${typeof position.total === "number" ? ` of ${grouped(position.total)}` : ""}</span>`);
@@ -173,18 +186,23 @@ export function captionHtml(frame, showing, now) {
 /**
  * The quiet facts under the device.
  *
- * @param {any} frame @returns {string} HTML of a dl's rows
+ * @param {any} frame
+ * @param {{ready?: number, total?: number}|undefined} [rendering] `render.frames[name]`
+ * @returns {string} HTML of a dl's rows
  */
-export function factsHtml(frame) {
+export function factsHtml(frame, rendering) {
   const state = frame.state ?? {};
   /** @type {Array<[string, string]>} */
   const facts = [];
   if (frame.capabilities.includes("images")) facts.push(["Last sync", agoHtml(frame.lastSyncAt)]);
+  const total = Number(rendering?.total) || 0;
+  if (total > 0) facts.push(["Rendered", `<span class="num">${grouped(Math.min(total, Number(rendering?.ready) || 0))} of ${plural(total, "picture")}</span>`]);
   if (typeof state.cached === "number") facts.push(["On the frame", `<span class="num">${plural(state.cached, "picture")}</span>`]);
   if (state.link) facts.push(["Connection", esc(state.link)]);
   const paired = day(frame.pairedAt);
   if (paired) facts.push(["Paired", esc(paired)]);
   if (frame.settingsBy !== "frame") facts.push(["Settings", `<span class="num">revision ${Number(frame.settingsRev) || 0}</span>`]);
+  if (state.release) facts.push(["Release", `<span class="mono">${esc(state.release)}</span>`]);
   return facts.map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join("");
 }
 

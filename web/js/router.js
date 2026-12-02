@@ -5,11 +5,17 @@
  *   #/devices                       pages/devices.js      Devices overview
  *   #/devices/<name>                pages/device.js       Device control
  *   #/devices/<name>/recovery       pages/device.js       with the recovery dialog open
+ *   #/devices/<name>/edit           pages/config.js       that display's entry in config.json, its editor open
  *   #/devices/<name>/enlarged       components/enlarged-preview.js over the page it was opened from
- *   #/overlays                      pages/overlays.js
- *   #/config                        pages/config.js       (#/config/<name> = that device's row open for editing, #/config/add = Add device)
+ *   #/config                        pages/config.js       Settings (#/config/add = Add device; the old #/config/<name> opens #/devices/<name>/edit)
  *   #/config/raw                    pages/config-raw.js
  *   #/health                        pages/health.js
+ *
+ * There is no page for MQTT overlays and none for the photo frames: an
+ * overlay shows on its display's page (pages/overlays.js is mounted there
+ * and in Settings), the frames are a part of Devices (web/frames). The old
+ * address #/overlays opens Settings, where the overlays of the whole config
+ * are.
  *
  * Leaving a device page ends its settings preview ("leaving this page reverts
  * them"). Focus goes to the page title after a route change.
@@ -23,7 +29,6 @@ import { page as configRawPage } from "./pages/config-raw.js";
 import { page as devicePage } from "./pages/device.js";
 import { page as devicesPage } from "./pages/devices.js";
 import { page as healthPage } from "./pages/health.js";
-import { page as overlaysPage } from "./pages/overlays.js";
 
 /**
  * @typedef {object} Page
@@ -50,16 +55,21 @@ export function parseHash(hash) {
   const [first, second, third] = parts;
   if (first === "devices" && second && third === "enlarged")
     return { route: "enlarged", params: { name: second }, nav: "devices" };
+  if (first === "devices" && second && third === "edit")
+    return { route: "config", params: { view: "device", device: second }, nav: "devices" };
   if (first === "devices" && second && third === "recovery")
     return { route: "device", params: { name: second, recovery: "1" }, nav: "devices" };
   if (first === "devices" && second)
     return { route: "device", params: { name: second }, nav: "devices" };
-  if (first === "overlays") return { route: "overlays", params: {}, nav: "overlays" };
+  if (first === "overlays") return { route: "config", params: { view: "settings" }, nav: "config" };
   if (first === "config" && second === "raw")
     return { route: "config-raw", params: {}, nav: "config" };
+  if (first === "config" && second === "add")
+    return { route: "config", params: { view: "settings", open: "add" }, nav: "config" };
+  // A display's entry in config.json is edited under that display's address.
   if (first === "config" && second)
-    return { route: "config", params: { open: second }, nav: "config" };
-  if (first === "config") return { route: "config", params: {}, nav: "config" };
+    return { route: "config", params: { view: "device", device: second }, nav: "devices" };
+  if (first === "config") return { route: "config", params: { view: "settings" }, nav: "config" };
   if (first === "health") return { route: "health", params: {}, nav: "health" };
   return { route: "devices", params: {}, nav: "devices" };
 }
@@ -68,7 +78,6 @@ export function parseHash(hash) {
 const PAGES = {
   devices: devicesPage,
   device: devicePage,
-  overlays: overlaysPage,
   config: configPage,
   "config-raw": configRawPage,
   health: healthPage,

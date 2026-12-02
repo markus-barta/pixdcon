@@ -558,8 +558,13 @@ export function sceneLine(state, view) {
     return { icon: "spinner", text: `Switching to ${sceneName(state, view.pending.target, type)}…` };
   if (scene.source === "overlay" || scene.source === "blob") {
     const what = scene.source === "overlay" ? "MQTT overlay" : "Config overlay";
+    // The record behind it, when the page has it: its topic and when it was received go into the tooltip.
+    const record = (state.overlays ?? []).find((r) =>
+      scene.overlayId ? r.id === scene.overlayId : scene.source === "overlay" ? r.kind === "device-scene" && r.device === view.name && r.inEffect !== false : r.kind === "blob",
+    );
+    const where = record?.topic ? ` · ${record.topic} · received ${clock(record.receivedAt)}` : ` since ${clock(scene.since)}`;
     /** @type {Line & {restore?: {label: string, disabled: boolean, title: string}}} */
-    const line = { cls: "ovr", icon: "layers", text: what, title: `${what} since ${clock(scene.since)}` };
+    const line = { cls: "ovr", icon: "layers", text: what, title: `${what}${where}` };
     const notWriter = scene.source === "blob" && state.controller?.blobWriter?.writer === false;
     if (view.desired?.output !== "shadow" && (choice.scene ?? null) !== null && !notWriter) {
       const mqttOff = state.mqtt?.state !== "connected";
@@ -567,7 +572,7 @@ export function sceneLine(state, view) {
       line.restore = {
         label: `Back to ${mine}`,
         disabled: mqttOff || state.live.state === "lost",
-        title: mqttOff ? "Clearing an overlay needs MQTT" : `Clear the overlay: ${mine} shows again`,
+        title: mqttOff ? "Clearing an overlay needs MQTT" : `Clear the overlay${record?.topic ? ` on ${record.topic}` : ""}: ${mine} shows again`,
       };
     }
     return line;
@@ -940,7 +945,9 @@ export function previewCount(state, view) {
 
 /**
  * Item 11 default, device page, scene: one line under the source while the
- * device's scene overlay waits for the broker.
+ * device's scene overlay waits for the broker. The page adds where the
+ * record is listed (its MQTT overlays part); there is no Overlays page to
+ * name any more.
  *
  * @param {ClientState} state
  * @param {any} view
@@ -953,7 +960,7 @@ export function waitingSceneOverlay(state, view) {
   );
   if (!record) return undefined;
   const value = String(record.value ?? record.raw ?? "");
-  return `MQTT overlay '${value}' is not confirmed since the reconnect at ${reconnectAt(state)} · Overlays`;
+  return `MQTT overlay '${value}' is not confirmed since the reconnect at ${reconnectAt(state)}`;
 }
 
 /**
@@ -975,8 +982,8 @@ export function waitingSettingsLine(state, device, scene) {
   ).length;
   if (waiting === 0) return null;
   return waiting === 1
-    ? "1 setting overlay is waiting for the broker · Overlays"
-    : `${waiting} setting overlays are waiting for the broker · Overlays`;
+    ? "1 setting overlay is waiting for the broker"
+    : `${waiting} setting overlays are waiting for the broker`;
 }
 
 /**

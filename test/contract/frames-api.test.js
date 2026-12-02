@@ -398,10 +398,10 @@ test("frames: a change of render settings renders the frame's list at once, befo
   for (let i = 0; i < 400 && frames.warmPending() > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
   const before = render.calls.length;
   await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { overlay_style: "tint" } } });
-  for (let i = 0; i < 400 && render.calls.length < before + 8; i++) await new Promise((resolve) => setTimeout(resolve, 5));
-  const tinted = render.calls.slice(before);
-  assert.equal(tinted.length, 8, "all 8 pictures of its list, without a sync");
-  assert.ok(tinted.every((c) => c.overlay === "tint"));
+  /** Distinct pictures rendered in the new style (a render the sync's pass started may finish late, so calls are not counted). */
+  const tintedFiles = () => new Set(render.calls.slice(before).filter((c) => c.overlay === "tint").map((c) => c.file)).size;
+  for (let i = 0; i < 400 && tintedFiles() < 8; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(tintedFiles(), 8, "all 8 pictures of its list, without a sync");
   // A change that is no render setting renders nothing.
   const after = render.calls.length;
   await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { battery_mah: 1500 } } });

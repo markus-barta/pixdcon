@@ -754,10 +754,18 @@ function onInput(event) {
   if (form instanceof HTMLFormElement && empty) addFormState(empty);
 }
 
-/** @param {Event} event */
+/**
+ * Only this page's own form adds a device. The photo frames' part sits in
+ * this page's slot (`[data-wall-frames]`), so the submit of its forms (the
+ * album's link) comes by here too: it is theirs. The other three listeners
+ * act on a row (`rowName`) or on a select of a row (`data-device`), which
+ * nothing of the frames is.
+ *
+ * @param {Event} event
+ */
 function onSubmit(event) {
   const form = event.target;
-  if (!(form instanceof HTMLFormElement)) return;
+  if (!(form instanceof HTMLFormElement) || !form.classList.contains("addf")) return;
   event.preventDefault();
   addDevice(form);
 }
@@ -773,7 +781,8 @@ export const page = {
         <div class="dt-head" role="row"><span role="columnheader">Display</span><span role="columnheader">Device</span><span role="columnheader">Showing</span><span role="columnheader">Mode</span><span role="columnheader">Brightness</span><span role="columnheader"><span class="vh">Open</span></span></div>
         <div class="dt-body" role="rowgroup"></div>
       </div>
-      <div class="empty-slot" hidden></div>`;
+      <div class="empty-slot" hidden></div>
+      <div class="wall-frames" data-wall-frames></div>`;
     rows = new Map();
     sliding = new Map();
     undos = new Map();

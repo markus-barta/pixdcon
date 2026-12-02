@@ -1,9 +1,20 @@
 /* global document, HTMLButtonElement, HTMLFormElement */
 /**
- * Page: Config.
+ * Page: Settings (the route is still #/config).
  * Approved mockups: pixd-config-{default,edit} (PIXD-81, -v1-approved-2026-11-16).
  *
  * Devices list with Edit (display name, comment, preview poll, pixel grid), Add device, registered scenes, theme for this browser. Name, type, address and removal stay in the raw config.
+ *
+ * No duplicates (PIXD-114): Devices already lists the displays, so the app
+ * never shows this page's device table as a list. `params.view` picks what
+ * is mounted:
+ *  - "settings", the page #/config: Add device, Scenes, the MQTT overlays of
+ *    the whole config (pages/overlays.js, mounted here) and the theme
+ *  - "device", the page #/devices/<name>/edit a Device page's Edit opens:
+ *    the one row of `params.device` with its editor open, under a crumb
+ *    back to that display
+ *  - none: everything, as the page was; the contract tests drive it so, and
+ *    the rows, the editor and the operations are the same in every view
  *
  * Tick, item 8: a device that exists only in the MQTT config overlay shows
  * "from the MQTT config overlay · not saved" in its row, with the action
@@ -24,6 +35,7 @@ import { clock, esc, failureMessage } from "../format.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { savedTheme, setTheme } from "../theme.js";
 import { pageCondition, sceneName } from "../view/model.js";
+import { page as overlaysView } from "./overlays.js";
 
 /** @type {HTMLElement|null} */
 let root = null;
@@ -37,6 +49,18 @@ let openings = 0;
 let visits = 0;
 let revision = 0;
 let addRevision = 0;
+/** What is mounted: the page #/config, one display's row on its Device page, or everything. @type {"settings"|"device"|"all"} */
+let mounted = "all";
+/** The display of the "device" view. @type {string|null} */
+let only = null;
+
+/**
+ * The displays whose rows the mounted view lists.
+ *
+ * @param {import("../store.js").ClientState} state
+ * @returns {any[]} DeviceView[]
+ */
+const listed = (state) => [...state.devices.values()].filter((device) => only === null || device.name === only);
 
 const typeName = (/** @type {string} */ type) =>
   type === "pixoo" ? "Pixoo64" : type === "ulanzi" ? "Ulanzi / AWTRIX" : type;
@@ -87,7 +111,8 @@ function rowHtml(state, view) {
   const adopting = op(deviceSlot("adopt", view));
   if (view.origin === "blob") {
     const busy = adopting.busy;
-    action = `<button class="link" type="button" data-act="adopt" data-device="${esc(view.name)}"${busy ? " disabled" : ""}>${busy ? `${icon("spinner")}Adding…` : "Add to config.json"}</button>`;
+    // The Device page's title line has this action; the edit page of one display does not repeat it.
+    action = only !== null ? "" : `<button class="link" type="button" data-act="adopt" data-device="${esc(view.name)}"${busy ? " disabled" : ""}>${busy ? `${icon("spinner")}Adding…` : "Add to config.json"}</button>`;
   } else
     action = `<button class="btn" type="button" data-act="edit" data-device="${esc(view.name)}" aria-expanded="${isOpen}">${icon("edit")}Edit</button>`;
   const row = `<div class="ct-row${isOpen ? " open" : ""}" role="row">
@@ -134,18 +159,36 @@ function render(state) {
     /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (root).querySelector(selector));
   setStatusLine(q(".head .sub"), state.loaded ? title(state) : { text: "Loading…" });
   if (!state.loaded) return;
+  if (mounted !== "settings") renderDevices(state, q);
+  if (mounted === "device") {
+    // The way back is called what the display is called.
+    const shown = only === null ? undefined : state.devices.get(only);
+    if (shown) q(".crumb-t").textContent = shown.displayName || shown.name;
+    return;
+  }
+  renderRest(state, q);
+}
+
+/**
+ * The device rows of the view, and the open editor.
+ *
+ * @param {import("../store.js").ClientState} state
+ * @param {(selector: string) => HTMLElement} q
+ */
+function renderDevices(state, q) {
+  if (!root) return;
   // An open row keeps what is typed in it: it is written again only when it opens or closes.
   const editing = root.querySelector(".ct-edit form");
   const typing = editing && editing.contains(document.activeElement);
   const editedView = open ? state.devices.get(open) : null;
   const sameEditor = editing && editedView && editing.getAttribute("data-owner") === deviceSlot("patch", editedView);
   if (!typing && !sameEditor)
-    setHtml(q(".ct-body"), [...state.devices.values()].map((view) => rowHtml(state, view)).join(""));
+    setHtml(q(".ct-body"), listed(state).map((view) => rowHtml(state, view)).join(""));
   else if (editedView) {
     // Slot feedback changes independently of the editor. Keep its fields
     // and focused button through an old operation's outcome or a live update.
     const feedback = document.createElement("div");
-    feedback.innerHTML = [...state.devices.values()].map((view) => rowHtml(state, view)).join("");
+    feedback.innerHTML = listed(state).map((view) => rowHtml(state, view)).join("");
     const nextButton = /** @type {HTMLButtonElement} */ (feedback.querySelector('[data-act="patch"]'));
     const button = /** @type {HTMLButtonElement} */ (q('.ef-f [data-act="patch"]'));
     button.disabled = nextButton.disabled;
@@ -168,6 +211,16 @@ function render(state) {
     }
     for (const row of priorRows) if (row !== editor) row.remove();
   }
+}
+
+/**
+ * Scenes, Add device and the theme.
+ *
+ * @param {import("../store.js").ClientState} state
+ * @param {(selector: string) => HTMLElement} q
+ */
+function renderRest(state, q) {
+  if (!root) return;
   const scenes = state.scenes ?? [];
   setHtml(
     q(".st-body"),
@@ -351,22 +404,30 @@ function onSubmit(event) {
 export const page = {
   mount(target, params) {
     root = target;
+    mounted = params.view === "settings" || params.view === "device" ? params.view : "all";
+    only = mounted === "device" ? String(params.device ?? "") : null;
     root.className = "p-config";
-    open = params.open && params.open !== "add" ? params.open : null;
+    // The edit page of one display opens with its editor open.
+    open = only !== null ? only : params.open && params.open !== "add" ? params.open : null;
     openings += 1;
     visits += 1;
     // A fresh opening: what idle rows said before is gone; an operation that
     // runs keeps its slot and says its outcome when it comes.
     forgetIdle((key) => /^(patch|adopt):/.test(key) || key === "add-device");
-    root.innerHTML = `
-  <div class="head"><h1 tabindex="-1">Config</h1><span class="sub" role="status"></span><div class="right"><a class="btn" href="#/config/raw">${icon("file")}Raw config.json</a></div></div>
-  <section class="sec" aria-labelledby="h-cd" style="margin-top:12px">
-    <div class="sec-h"><h2 id="h-cd">Devices</h2><span class="t3">Saved in config.json; a change restarts only that device. To remove a device or change its IP or type, use the <a class="link" style="font-size:12px" href="#/config/raw">raw config.json</a>.</span></div>
+    const devices = (/** @type {string} */ heading, /** @type {string} */ style) => `
+  <section class="sec" aria-labelledby="h-cd"${style}>
+    <div class="sec-h"><h2 id="h-cd">${heading}</h2><span class="t3">Saved in config.json; a change restarts only that device. To remove a device or change its IP or type, use the <a class="link" style="font-size:12px" href="#/config/raw">raw config.json</a>.</span></div>
     <div role="table" aria-labelledby="h-cd">
       <div class="ct-head" role="row"><span role="columnheader">Name</span><span role="columnheader">Display name</span><span role="columnheader">Type</span><span role="columnheader">IP address</span><span role="columnheader">Your scene choice</span><span role="columnheader"><span class="vh">Action</span></span></div>
       <div class="ct-body" role="rowgroup"></div>
     </div>
-  </section>
+  </section>`;
+    root.innerHTML = only !== null
+      ? `
+  <a class="crumb" href="#/devices/${encodeURIComponent(only)}">${icon("left")}<span class="crumb-t">${esc(only)}</span></a>
+  <div class="head"><h1 tabindex="-1">Edit display</h1><span class="sub" role="status"></span></div>${devices("In config.json", ' style="margin-top:12px"')}`
+      : `
+  <div class="head"><h1 tabindex="-1">Settings</h1><span class="sub" role="status"></span><div class="right"><a class="btn" href="#/config/raw">${icon("file")}Raw config.json</a></div></div>${mounted === "all" ? devices("Devices", ' style="margin-top:12px"') : ""}
   <section class="sec" id="add" aria-labelledby="h-add">
     <div class="sec-h"><h2 id="h-add">Add device</h2></div>
     <div style="padding-top:14px"><form class="addf" aria-label="Add device">
@@ -384,6 +445,7 @@ export const page = {
       <div class="st-body" role="rowgroup"></div>
     </div>
   </section>
+  ${mounted === "settings" ? `<section data-part="overlays" aria-labelledby="h-ov"></section>` : ""}
   <section class="sec" aria-labelledby="h-ui">
     <div class="sec-h"><h2 id="h-ui">This browser</h2></div>
     <div class="pref"><span>Theme</span><div class="seg" id="theme-seg" role="group" aria-label="Theme"><button type="button" value="system">System</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button></div><span class="t3">Stored in this browser only.</span></div>
@@ -393,6 +455,8 @@ export const page = {
     root.addEventListener("change", onInput);
     root.addEventListener("submit", onSubmit);
     unsubscribe = subscribe((state) => state, render);
+    // The overlays no display's page shows: the config overlays, and the topics pixdcon listens on.
+    if (mounted === "settings") overlaysView.mount(/** @type {HTMLElement} */ (root.querySelector('[data-part="overlays"]')), { rest: "1" });
     if (params.open === "add") {
       root.querySelector("#add")?.scrollIntoView();
       /** @type {HTMLInputElement|null} */ (root.querySelector('#add input[name="name"]'))?.focus();
@@ -402,6 +466,9 @@ export const page = {
     openings += 1;
     unsubscribe?.();
     unsubscribe = null;
+    if (mounted === "settings") overlaysView.unmount();
+    mounted = "all";
+    only = null;
     if (root) {
       root.removeEventListener("click", onClick);
       root.removeEventListener("input", onInput);

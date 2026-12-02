@@ -137,6 +137,31 @@ export function createPixelPreview(host, options) {
       }
     }
     context.putImageData(image, 0, 0);
+    glow(rgb, width * height, dim);
+  }
+
+  /**
+   * The light the display throws on the wall: the mean colour of its lit
+   * pixels, at full strength, and how much of the display is lit. The
+   * stylesheet draws it as a soft halo around the preview (--glow, --glow-a
+   * in app.css); a dark or veiled display throws little or none.
+   *
+   * @param {Uint8Array} rgb @param {number} pixels @param {number} dim
+   */
+  function glow(rgb, pixels, dim) {
+    let [r, g, b, lit] = [0, 0, 0, 0];
+    for (let i = 0; i < rgb.length; i += 3) {
+      if (rgb[i] + rgb[i + 1] + rgb[i + 2] < 48) continue;
+      r += rgb[i];
+      g += rgb[i + 1];
+      b += rgb[i + 2];
+      lit += 1;
+    }
+    const peak = Math.max(r, g, b, 1);
+    const colour = lit ? [r, g, b].map((sum) => Math.round((255 * sum) / peak)).join(" ") : "0 0 0";
+    const strength = lit ? Math.min(0.5, 0.16 + (0.9 * lit) / pixels) * dim : 0;
+    canvas.style.setProperty("--glow", colour);
+    canvas.style.setProperty("--glow-a", strength.toFixed(2));
   }
 
   return {
