@@ -18,6 +18,8 @@
 !version.json
 !vendor/inspr-versioning
 !vendor/yunet
+!vendor/fonts/caption/caption.json
+!vendor/fonts/caption/OFL.txt
 
 # Never part of an image: runtime state the scenes write next to themselves.
 scenes/**/.state

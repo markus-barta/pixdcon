@@ -8,9 +8,9 @@
  *  - order "date": oldest first (taken, then guid); "random": a shuffle that
  *    is fixed by a seed, so every photo comes once per round
  *  - the list starts after the photo the frame last reported
- *  - its length covers the time until the sync after next, counting one
- *    picture per interval outside the night window, plus 25 % spare, at
- *    least 1, at most 400 and at most the number of photos (no repeats)
+ *  - it is one whole round: every photo of the album once, at most 400
+ *    (MAX_PLAYLIST); the frame keeps them all on its card and fetches only
+ *    the ids it does not have yet (contract 2.0.2)
  *
  * Owner: frames worker.
  */
@@ -26,6 +26,8 @@ const POSIX_TZ = Object.freeze({
 });
 
 export const MAX_PLAYLIST = 400;
+/** How long after its last report a frame's place is still worked out. */
+export const FRAME_POSITION_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** @param {string} tz IANA name @returns {string} POSIX TZ for the ESP32 */
@@ -157,6 +159,16 @@ export function nextLocalTime(now, hhmm, tz, leadMs = 60_000) {
       tz,
     );
     if (at >= now + leadMs) return at;
+    // In the autumn overlap the wall time comes twice; zonedEpoch gives the
+    // earlier instant, so the later one (an hour on) may still be ahead.
+    const later = at + 3_600_000;
+    const again = localParts(later, tz);
+    if (
+      later >= now + leadMs &&
+      again.day === base.getUTCDate() &&
+      again.hour * 60 + again.minute === wanted
+    )
+      return later;
   }
   return now + DAY_MS;
 }
@@ -178,6 +190,44 @@ export function changesBetween(from, until, intervalMin, night, tz) {
     if (!inNight(local.hour * 60 + local.minute, night)) count++;
   }
   return count;
+}
+
+/**
+ * Where an inkplate is in its playlist, by the firmware's own rule between
+ * syncs (INK, contract 2.0.2): the next change comes `intervalMin` after the
+ * last one (no clock raster); a change that would fall into the night window
+ * moves to the window's end, and the steps go on from there. The firmware's
+ * clock drifts by seconds to minutes a day; the daily sync corrects it. A
+ * short press of its WAKE key steps on unseen, so this is an estimate.
+ *
+ * @param {{shownAt: number, now: number, intervalMin: number, night: {start: string, end: string}|null, tz: string}} input
+ * A frame not heard of for longer than FRAME_POSITION_DAYS is not followed
+ * (steps 0, nextAt null): its place is unknown, and the walk stays short.
+ *
+ * @returns {{steps: number, nextAt: number|null}} changes since shownAt, and when the next one comes
+ */
+export function framePosition(input) {
+  const step = Math.max(1, input.intervalMin) * 60_000;
+  if (input.now < input.shownAt) return { steps: 0, nextAt: input.shownAt + step };
+  if (input.now - input.shownAt > FRAME_POSITION_DAYS * DAY_MS) return { steps: 0, nextAt: null };
+  if (!input.night) {
+    const steps = Math.floor((input.now - input.shownAt) / step);
+    return { steps, nextAt: input.shownAt + (steps + 1) * step };
+  }
+  let at = input.shownAt;
+  let steps = 0;
+  // One step per pass, at most one per minute of the time gone by (and a
+  // night end per day): bounded by the time, never stopping short of now.
+  const bound = Math.ceil((input.now - input.shownAt) / 60_000) + 400;
+  for (let i = 0; i < bound; i++) {
+    let next = at + step;
+    const local = localParts(next, input.tz);
+    if (inNight(local.hour * 60 + local.minute, input.night)) next = nextLocalTime(next, input.night.end, input.tz, 0);
+    if (next > input.now) return { steps, nextAt: next };
+    steps += 1;
+    at = next;
+  }
+  return { steps, nextAt: at + step };
 }
 
 /**
@@ -224,6 +274,9 @@ export function seededShuffle(items, seed) {
  * @property {Array<{guid: string, round: number}>} handed the last playlist, with each photo's index in `rounds`
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
+ * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
+ *                                   the schedule the frame got with that list (set by the caller):
+ *                                   it steps by this one until its next sync, whatever the page set since
  */
 
 /**
@@ -352,20 +405,4 @@ export function buildPlaylist(input) {
   }
   const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
   return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };
-}
-
-/**
- * How long the playlist of an inkplate sync must be.
- *
- * @param {{now: number, nextSyncAt: number, intervalMin: number, night: {start: string, end: string}|null, tz: string}} input
- */
-export function playlistLength(input) {
-  const changes = changesBetween(
-    input.now,
-    input.nextSyncAt + DAY_MS,
-    input.intervalMin,
-    input.night,
-    input.tz,
-  );
-  return Math.max(1, Math.min(MAX_PLAYLIST, Math.ceil(changes * 1.25) + 1));
 }

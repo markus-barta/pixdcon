@@ -88,6 +88,8 @@ async function fakeICloud() {
     /** checksum -> HTTP status answered instead of the image */
     broken: /** @type {Map<string, number>} */ (new Map()),
     webstreamDelayMs: 0,
+    /** awaited before each image is served, to hold downloads in a test */
+    imageGate: /** @type {(() => Promise<void>)|null} */ (null),
     requests:
       /** @type {Array<{method: string, host: string, path: string, headers: import("node:http").IncomingHttpHeaders, body: string}>} */ ([]),
   };
@@ -160,18 +162,23 @@ async function fakeICloud() {
       const image = /^\/S\/([^/]+)\/IMG\.JPG/.exec(path);
       if (req.method === "GET" && host === IMAGE_HOST && image) {
         const checksum = decodeURIComponent(image[1]);
-        const broken = state.broken.get(checksum);
-        if (broken) {
-          res.writeHead(broken);
-          return res.end();
-        }
-        res.writeHead(200, { "Content-Type": "image/jpeg" });
-        return res.end(
-          Buffer.concat([
-            state.heic.has(checksum) ? HEIC : JPEG,
-            Buffer.from(checksum),
-          ]),
-        );
+        const serve = () => {
+          const broken = state.broken.get(checksum);
+          if (broken) {
+            res.writeHead(broken);
+            return res.end();
+          }
+          res.writeHead(200, { "Content-Type": "image/jpeg" });
+          return res.end(
+            Buffer.concat([
+              state.heic.has(checksum) ? HEIC : JPEG,
+              Buffer.from(checksum),
+            ]),
+          );
+        };
+        if (state.imageGate) void state.imageGate().then(serve);
+        else serve();
+        return;
       }
       res.writeHead(404);
       res.end();
@@ -497,6 +504,76 @@ test("incremental: only new photos are downloaded, removed ones are deleted", as
     2,
     "no link call when nothing is missing",
   );
+});
+
+test("progress while a sync runs: phase, counts, bytes; photos join the index as they arrive; none when idle", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = ["GUID-A", "GUID-B", "GUID-C"].map((guid) => item(guid, { sizes: [[100, 100]] }));
+  /** @type {Array<() => void>} */
+  const waiting = [];
+  fake.state.imageGate = () => new Promise((resolve) => waiting.push(() => resolve(undefined)));
+  /** @param {() => boolean} check */
+  const until = async (check) => {
+    for (let i = 0; i < 400 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(check());
+  };
+  assert.equal(album.status().progress, null);
+  album.setSource(LINK);
+  const running = album.syncNow();
+  await until(() => waiting.length === 1);
+  let progress = /** @type {any} */ (album.status().progress);
+  assert.equal(progress.phase, "downloading");
+  assert.deepEqual(
+    { total: progress.total, done: progress.done, failed: progress.failed, bytes: progress.bytes, albumPhotos: progress.albumPhotos, videos: progress.videos },
+    { total: 3, done: 0, failed: 0, bytes: 0, albumPhotos: 3, videos: 0 },
+  );
+  assert.equal(typeof progress.startedAt, "number");
+  assert.equal(album.status().photos, 0);
+  /** @type {() => void} */ (waiting.shift())();
+  await until(() => waiting.length === 1 && /** @type {any} */ (album.status().progress).done === 1);
+  progress = /** @type {any} */ (album.status().progress);
+  assert.ok(progress.bytes > 0, "downloaded bytes count");
+  assert.equal(album.status().photos, 1, "a downloaded photo is in the index at once");
+  assert.equal(album.photos()[0].guid, "GUID-A");
+  /** @type {() => void} */ (waiting.shift())();
+  await until(() => waiting.length === 1);
+  /** @type {() => void} */ (waiting.shift())();
+  assert.equal((await running).ok, true);
+  assert.equal(album.status().progress, null);
+  assert.equal(album.status().photos, 3);
+});
+
+test("a photo whose download ends after the album was cleared is not put back", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = ["GUID-A", "GUID-B"].map((guid) => item(guid, { sizes: [[100, 100]] }));
+  // The album is cleared after the first file was written (download's own
+  // check before the write passed): the photo must not be published.
+  const download = album.download.bind(album);
+  let cleared = false;
+  album.download = /** @type {typeof album.download} */ (async (...args) => {
+    const saved = await download(...args);
+    if (!cleared) {
+      cleared = true;
+      album.setSource(null);
+    }
+    return saved;
+  });
+  album.setSource(LINK);
+  const running = album.syncNow();
+  await running;
+  assert.equal(cleared, true);
+  assert.deepEqual(album.photos(), []);
+  assert.equal(album.status().photos, 0);
+  assert.equal(album.status().progress, null);
+});
+
+test("status() hands the album link to the page in its canonical form; null without one", async (t) => {
+  const { album } = await setup(t);
+  assert.equal(album.status().url, null);
+  album.setSource(LINK);
+  assert.equal(album.status().url, `https://www.icloud.com/sharedalbum/#${TOKEN}`);
+  album.setSource(null);
+  assert.equal(album.status().url, null);
 });
 
 test("links are asked for 25 photos at a time", async (t) => {

@@ -8,7 +8,8 @@
 #   /app/src, /app/web, /app/node_modules     the controller
 #   /app/tools                                scenario renderer for scene tests (render-scene.js)
 #   /app/lib, /app/scenes, /app/assets        scene helpers, the scenes, their sprites
-#   /app/version.json, /app/vendor            release coordinate, its presentation bundle, the YuNet model
+#   /app/version.json, /app/vendor            release coordinate, its presentation bundle, the YuNet model,
+#                                             the caption glyphs
 #   /data                                     mount a DIRECTORY here (config.json is replaced
 #                                             atomically, which a single-file bind mount cannot do)
 #
@@ -56,6 +57,8 @@ COPY version.json ./
 COPY vendor/inspr-versioning ./vendor/inspr-versioning
 # YuNet face detection model (MIT, vendor/yunet/LICENSE-yunet.txt) for the photo frames.
 COPY vendor/yunet ./vendor/yunet
+# Caption glyphs for the e-ink pictures (Cormorant Garamond, SIL OFL 1.1; dev/caption-font.js writes them from the TTF).
+COPY vendor/fonts/caption/caption.json vendor/fonts/caption/OFL.txt ./vendor/fonts/caption/
 
 RUN mkdir -p /data
 

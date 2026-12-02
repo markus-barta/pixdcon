@@ -6,7 +6,7 @@
  *  - inkplate  Inkplate 6 e-paper frame (OPS-827). Sleeps, syncs once a day,
  *              gets a playlist of rendered pictures. Its settings use the
  *              firmware's names; order, fit, orientation, date and gamma are
- *              read only by the server's renderer.
+ *              read only by the server's renderer, overlay_style by both.
  *  - ipad      iPad slideshow (OPS-828, frame-remote.py). Syncs its own album
  *              and owns its settings: it reports them and the values each takes
  *              (`capabilities.settings`, which replace the defaults below, so the
@@ -71,8 +71,16 @@ export const CLIENT_TYPES = Object.freeze({
         default: "month",
       },
       gamma: { kind: "range", from: 0.4, to: 1, step: 0.05, default: 0.65 },
+      // How the date and number (server) and the firmware's battery and
+      // status marks sit on the photo (eink.js module comment). Markus's
+      // choice of INK's test styles; "subtle" was dropped (load maps it to
+      // the default).
+      overlay_style: { kind: "enum", values: ["soft", "outline", "raster", "tint", "plate"], default: "soft" },
+      // The photo's number in the album (by date, oldest 1), small, bottom
+      // right: "x" draws "#15", "x/y" draws "15/196".
+      number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },
     },
-    renderKeys: ["fit", "orientation", "date", "gamma"],
+    renderKeys: ["fit", "orientation", "date", "gamma", "overlay_style", "number"],
     settingsBy: "server",
   },
   ipad: {

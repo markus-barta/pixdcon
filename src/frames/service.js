@@ -27,15 +27,16 @@ import { POOL_UNAVAILABLE } from "./render-pool.js";
 import {
   buildPlaylist,
   changesBetween,
+  framePosition,
+  MAX_PLAYLIST,
   nextLocalTime,
-  playlistLength,
   posixTz,
   serverZone,
 } from "./playlist.js";
 import { CLIENT_TYPES } from "./schema.js";
 
 /** Bump when the renderer's output changes for the same settings: every image id changes. */
-export const RENDER_VERSION = 1;
+export const RENDER_VERSION = 2;
 const IPAD_SYNC_S = 60;
 const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
@@ -66,6 +67,8 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /** Pictures waiting to be rendered ahead, per frame at most one playlist. */
 const MAX_WARM_PER_FRAME = 400;
+/** Newest album photos the page shows. */
+const RECENT_PHOTOS = 24;
 
 /** @param {string} guid */
 const compact = (guid) => guid.replace(/-/g, "");
@@ -87,6 +90,8 @@ export class FramesService {
     this.warmQueue = new Map();
     this.warming = false;
     this.stopped = false;
+    /** Pictures being written to render/ (stop waits for these, not for renders). @type {Set<Promise<void>>} */
+    this.writing = new Set();
     /** @type {Promise<void>} */
     this.facesSaving = Promise.resolve();
     /** Failed face detections per photo guid, in memory: retried, given up after 3. @type {Map<string, number>} */
@@ -111,7 +116,9 @@ export class FramesService {
     await this.clients.stop();
     // Renders still running are not waited for: one that waits for its face
     // box could hold up the shutdown until the render pool gives up. The pool
-    // is stopped next (main.js) and fails them.
+    // is stopped next (main.js) and fails them. A picture already being
+    // written is finished (no temp file left), and none starts after this.
+    await Promise.allSettled([...this.writing]);
     await this.facesSaving;
   }
 
@@ -172,16 +179,15 @@ export class FramesService {
     this.clients.synced(name);
     const answer = this.answer(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images")) return answer;
-    return { ...answer, images: this.#playlist(name, answer.next_sync_at * 1000) };
+    return { ...answer, images: this.#playlist(name) };
   }
 
   /**
    * The playlist of an inkplate, from the photo after the one it showed last.
    *
    * @param {string} name
-   * @param {number} nextSyncAt epoch ms
    */
-  #playlist(name, nextSyncAt) {
+  #playlist(name) {
     const client = this.clients.get(name);
     const photos = this.deps.album.photos();
     const byCompact = new Map(photos.map((photo) => [compact(photo.guid), photo]));
@@ -190,13 +196,9 @@ export class FramesService {
       byCompact.get(shown.split("-")[0])?.guid ??
       photos.find((photo) => photo.guid === shown)?.guid ??
       null;
-    const count = playlistLength({
-      now: this.deps.clock.now(),
-      nextSyncAt,
-      intervalMin: Number(client.settings.interval_min) || 60,
-      night: /** @type {any} */ (client.settings.night) ?? null,
-      tz: this.zone,
-    });
+    // One whole round of the album (contract 2.0.2): the frame keeps every
+    // picture on its card and downloads only the ids it does not have yet.
+    const count = Math.min(MAX_PLAYLIST, photos.length);
     const now = this.deps.clock.now();
     const elapsed = client.playlist.handedAt
       ? changesBetween(
@@ -215,10 +217,18 @@ export class FramesService {
       count,
       elapsed,
     });
-    this.clients.rememberPlaylist(name, { ...state, handedAt: now });
-    const key = this.renderKey(name);
+    this.clients.rememberPlaylist(name, {
+      ...state,
+      handedAt: now,
+      // What the frame steps by until it syncs again (showing estimates with it).
+      schedule: {
+        intervalMin: Number(client.settings.interval_min) || 60,
+        night: /** @type {any} */ (client.settings.night) ?? null,
+      },
+    });
+    const numbering = this.#numbering();
     const images = items.map((item) => {
-      const id = `${compact(item.guid)}-${key}`;
+      const id = this.#idOf(name, item.guid, numbering);
       return {
         id,
         url: `/api/v2/clients/${name}/images/${id}.png`,
@@ -231,6 +241,40 @@ export class FramesService {
     this.warmQueue.set(name, images.slice(0, MAX_WARM_PER_FRAME).map((image) => image.id));
     void this.#warm();
     return images;
+  }
+
+  /** Each album photo's number, by date, then guid (oldest 1). @returns {Map<string, number>} */
+  #numbering() {
+    const sorted = [...this.deps.album.photos()].sort(
+      (a, b) => a.taken.localeCompare(b.taken) || (a.guid < b.guid ? -1 : a.guid > b.guid ? 1 : 0),
+    );
+    return new Map(sorted.map((photo, index) => [photo.guid, index + 1]));
+  }
+
+  /**
+   * The number a photo carries on a frame's picture: "#15", "15/196", or ""
+   * when the frame shows none.
+   * @param {string} name @param {string} guid @param {Map<string, number>} numbering
+   */
+  #numberText(name, guid, numbering) {
+    const mode = this.clients.get(name).settings.number;
+    const index = numbering.get(guid);
+    if ((mode !== "x" && mode !== "x/y") || !index) return "";
+    return mode === "x" ? `#${index}` : `${index}/${numbering.size}`;
+  }
+
+  /**
+   * A photo's picture id for a frame: the photo and the render settings, and
+   * its number when the frame shows one (a number that changes, because the
+   * album grew, makes a new picture).
+   * @param {string} name @param {string} guid @param {Map<string, number>} [numbering]
+   */
+  #idOf(name, guid, numbering = this.#numbering()) {
+    const text = this.#numberText(name, guid, numbering);
+    const key = text
+      ? createHash("sha1").update(`${this.renderKey(name)}|${text}`).digest("hex").slice(0, 6)
+      : this.renderKey(name);
+    return `${compact(guid)}-${key}`;
   }
 
   /** 6 hex digits of the settings the renderer reads. @param {string} name */
@@ -260,10 +304,10 @@ export class FramesService {
     const parsed = match ? ID.exec(match[1]) : null;
     if (!match || !parsed)
       throw new HttpError(404, "unknown_image", "No such picture");
-    if (parsed[2] !== this.renderKey(name))
-      throw new HttpError(404, "unknown_image", "This picture was made with other settings; sync again");
     const photo = this.deps.album.photos().find((p) => compact(p.guid) === parsed[1]);
     if (!photo) throw new HttpError(404, "unknown_image", "This photo is no longer in the album");
+    if (match[1] !== this.#idOf(name, photo.guid))
+      throw new HttpError(404, "unknown_image", "This picture was made with other settings; sync again");
     return this.#rendered(name, match[1], photo);
   }
 
@@ -277,6 +321,8 @@ export class FramesService {
       fit: s.fit === "fit" ? "fit" : "fill",
       gamma: Number(s.gamma) || 0.65,
       date: typeof s.date === "string" ? s.date : "month",
+      // One of the schema's values (settings are conformed on load and checked on change).
+      overlay: typeof s.overlay_style === "string" ? s.overlay_style : "soft",
       locale: "de",
     };
   }
@@ -293,7 +339,7 @@ export class FramesService {
     // The id was checked against the settings just now, in the same turn: take
     // the options from that moment, so a change while faces are found cannot
     // put a picture with other settings under this id.
-    const options = this.#renderOptions(name);
+    const options = { ...this.#renderOptions(name), number: this.#numberText(name, photo.guid, this.#numbering()) };
     const work = (async () => {
       try {
         return await readFile(file);
@@ -306,10 +352,20 @@ export class FramesService {
         focus,
         taken: photo.taken,
       });
-      await mkdir(join(this.deps.dir, "render", name), { recursive: true });
-      const temp = `${file}.tmp-${process.pid}`;
-      await writeFile(temp, png);
-      await rename(temp, file);
+      // Shut down meanwhile: hand the picture back, write nothing.
+      if (this.stopped) return png;
+      const write = (async () => {
+        await mkdir(join(this.deps.dir, "render", name), { recursive: true });
+        const temp = `${file}.tmp-${process.pid}`;
+        await writeFile(temp, png);
+        await rename(temp, file);
+      })();
+      this.writing.add(write);
+      try {
+        await write;
+      } finally {
+        this.writing.delete(write);
+      }
       return png;
     })();
     this.inflight.set(key, work);
@@ -339,6 +395,8 @@ export class FramesService {
       this.faceFailures.delete(photo.guid);
     }
     this.faces[photo.guid] = entry;
+    // After stop nothing more is written (the folder may be going away).
+    if (this.stopped) return entry.box;
     const text = `${JSON.stringify(this.faces)}\n`;
     const save = async () => {
       const temp = `${this.facesFile}.tmp-${process.pid}`;
@@ -409,10 +467,57 @@ export class FramesService {
 
   // --- what the page shows and changes ---------------------------------------
 
-  /** Everything the frames page shows. */
-  overview() {
+  /**
+   * Everything the frames page shows, with the progress of the album sync,
+   * of face finding and of each inkplate's pictures.
+   */
+  async overview() {
+    const photos = this.deps.album.photos();
+    const recent = [...photos]
+      .sort((a, b) => b.taken.localeCompare(a.taken) || b.guid.localeCompare(a.guid))
+      .slice(0, RECENT_PHOTOS)
+      .map((photo) => ({ guid: photo.guid, taken: photo.taken }));
+    const inAlbum = new Set(photos.map((photo) => photo.guid));
+    let checked = 0;
+    let withFaces = 0;
+    for (const [guid, entry] of Object.entries(this.faces)) {
+      if (!inAlbum.has(guid)) continue;
+      checked += 1;
+      if (entry.faces > 0) withFaces += 1;
+    }
+    /** @type {Record<string, {total: number, ready: number, queued: number, showing: Record<string, unknown>|null}>} */
+    const frames = {};
+    const numbering = this.#numbering();
+    for (const [name, client] of this.clients.clients) {
+      if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
+      const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
+      /** @type {Set<string>} */
+      let files = new Set();
+      try {
+        files = new Set(await readdir(join(this.deps.dir, "render", name)));
+      } catch {
+        // nothing rendered yet
+      }
+      const now = this.showing(name);
+      frames[name] = {
+        total: ids.length,
+        ready: ids.filter((id) => files.has(`${id}.png`)).length,
+        queued: this.warmQueue.get(name)?.length ?? 0,
+        showing: now.photo
+          ? {
+              id: this.#idOf(name, now.photo.guid, numbering),
+              guid: now.photo.guid,
+              taken: now.photo.taken,
+              estimated: now.estimated,
+              confirmedAt: now.confirmedAt,
+              nextChangeAt: now.nextChangeAt,
+            }
+          : null,
+      };
+    }
     return {
-      album: this.deps.album.status(),
+      album: { ...this.deps.album.status(), recent },
+      render: { faces: { checked, withFaces, total: photos.length }, frames },
       zone: this.zone,
       types: Object.fromEntries(
         Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities }]),
@@ -443,8 +548,78 @@ export class FramesService {
   }
 
   /**
-   * The picture an inkplate shows now (or would show first), rendered with
-   * its current settings, for the page.
+   * The photo an inkplate shows now. The frame reports it when it syncs
+   * (once a day; `showing`, the picture on its screen after that wake-up,
+   * with `shown_at`, when it went up); in between it steps through the list
+   * it was handed on its own (framePosition) without telling anybody. So:
+   * the photo it reported, stepped on by its rule from `shown_at` (or from
+   * the sync, for a firmware that does not send it); `estimated` once a step
+   * was taken. The list is the one handed at that sync, from its start
+   * after the reported photo, round and round.
+   *
+   * @param {string} name
+   * @returns {{photo: AlbumPhoto|null, estimated: boolean, confirmedAt: number|null, nextChangeAt: number|null}}
+   */
+  showing(name) {
+    const client = this.clients.get(name);
+    const photos = this.deps.album.photos();
+    const byCompact = new Map(photos.map((p) => [compact(p.guid), p]));
+    const byGuid = new Map(photos.map((p) => [p.guid, p]));
+    const state = /** @type {any} */ (client.state);
+    const reportedId = String(state?.photo?.id ?? "").split("-")[0];
+    const reported = byCompact.get(reportedId) ?? null;
+    // The list as the frame holds it: photos removed from the album since
+    // stay in it (the frame keeps them on its card and steps through them),
+    // the reported one too, so it is found by id, not through the album.
+    const handed = client.playlist.handed;
+    const shownAt = Number(state?.photo?.shownAt) || client.lastSyncAt;
+    const schedule = client.playlist.schedule ?? {
+      intervalMin: Number(client.settings.interval_min) || 60,
+      night: /** @type {any} */ (client.settings.night) ?? null,
+    };
+    let steps = 0;
+    /** @type {number|null} */
+    let nextChangeAt = null;
+    // Not followed (no time to count from, or silent for too long): unknown.
+    let lost = !shownAt;
+    if (shownAt) {
+      const position = framePosition({
+        shownAt,
+        now: this.deps.clock.now(),
+        intervalMin: schedule.intervalMin,
+        night: schedule.night,
+        tz: this.zone,
+      });
+      steps = position.steps;
+      nextChangeAt = position.nextAt;
+      lost = position.nextAt === null;
+    }
+    /** @type {AlbumPhoto|null} */
+    let photo = steps === 0 ? reported : null;
+    if (!photo && handed.length) {
+      // Where the frame is: the reported photo's place plus the steps. A
+      // reported photo the list does not hold steps on to the list's first;
+      // with no report at all the frame showed the first after the sync.
+      const from = reportedId ? handed.findIndex((item) => compact(item.guid) === reportedId) : -1;
+      const at = (from >= 0 ? from + steps : reportedId ? Math.max(0, steps - 1) : steps) % handed.length;
+      // A photo gone from the album cannot be drawn: the next one that is still there.
+      for (let k = 0; k < handed.length && !photo; k++) {
+        photo = byGuid.get(handed[(at + k) % handed.length].guid) ?? null;
+      }
+    }
+    // Confirmed only right after a report that names a photo of the album,
+    // before the first step; anything else (a step, even round the whole
+    // list back to it) is worked out.
+    const estimated = lost || steps > 0 || !reported || photo !== reported;
+    if (!photo) {
+      photo = photos[0] ?? null;
+    }
+    return { photo, estimated, confirmedAt: client.lastSyncAt, nextChangeAt };
+  }
+
+  /**
+   * The picture an inkplate shows now (showing: reported, or estimated from
+   * its schedule), rendered with its current settings, for the page.
    *
    * @param {string} name
    */
@@ -452,13 +627,8 @@ export class FramesService {
     const client = this.clients.get(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
-    const photos = this.deps.album.photos();
-    const shown = String(/** @type {any} */ (client.state?.photo)?.id ?? "").split("-")[0];
-    const photo =
-      photos.find((p) => compact(p.guid) === shown) ??
-      photos.find((p) => p.guid === client.playlist.handed[0]?.guid) ??
-      photos[0];
+    const { photo } = this.showing(name);
     if (!photo) throw new HttpError(503, "not_ready", "The album has no photos yet");
-    return this.#rendered(name, `${compact(photo.guid)}-${this.renderKey(name)}`, photo);
+    return this.#rendered(name, this.#idOf(name, photo.guid), photo);
   }
 }

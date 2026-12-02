@@ -15,6 +15,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
+import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -60,4 +61,81 @@ test("frames page: frames.html and its module are served beside the device app",
   assert.match(module.headers.get("content-type") ?? "", /javascript/);
   const index = await (await fetch(`http://127.0.0.1:${port}/`)).text();
   assert.match(index, /href="\/frames\.html"/, "the main navigation links the frames page");
+});
+
+/**
+ * Run `body` with globalThis.fetch answering through `answer`.
+ * @param {(url: string, init: RequestInit) => Promise<Response>} answer @param {() => Promise<void>} body
+ */
+async function withFetch(answer, body) {
+  const real = globalThis.fetch;
+  globalThis.fetch = /** @type {typeof fetch} */ (/** @type {unknown} */ (answer));
+  try {
+    await body();
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test("frames page api: a cut, empty or unreadable good answer is an error, never an empty overview", async () => {
+  const cut = () => new Response(new ReadableStream({ start: (controller) => controller.error(new Error("connection cut")) }), { status: 200 });
+  await withFetch(async () => cut(), async () => {
+    await assert.rejects(call("GET", "/api/v2/frames"), /connection cut/);
+  });
+  await withFetch(async () => new Response("", { status: 200 }), async () => {
+    await assert.rejects(call("GET", "/api/v2/frames"), /empty/);
+  });
+  await withFetch(async () => new Response("<html>", { status: 200 }), async () => {
+    await assert.rejects(call("GET", "/api/v2/frames"), /not readable/);
+  });
+  await withFetch(async () => new Response("null", { status: 200 }), async () => {
+    await assert.rejects(call("GET", "/api/v2/frames"), /not readable/);
+  });
+  await withFetch(async () => Response.json({ error: "No such frame", code: "unknown_client" }, { status: 404 }), async () => {
+    await assert.rejects(call("PATCH", "/api/v2/frames/clients/x", {}), /No such frame/);
+  });
+  await withFetch(async () => new Response("", { status: 502 }), async () => {
+    await assert.rejects(call("POST", "/api/v2/frames/album/sync"), /answered 502/);
+  });
+  await withFetch(async () => Response.json({ album: {}, clients: [] }), async () => {
+    assert.deepEqual(await call("GET", "/api/v2/frames"), { album: {}, clients: [] });
+  });
+});
+
+test("frames page api: every call has a deadline, changes too; a timeout reads as such", async () => {
+  /** @type {Array<{method: string, signal: AbortSignal|null|undefined}>} */
+  const seen = [];
+  // Never answers; gives up only when its signal fires.
+  const hang = /** @param {string} _url @param {RequestInit} init */ (_url, init) =>
+    new Promise((_, reject) => {
+      seen.push({ method: String(init.method), signal: init.signal });
+      init.signal?.addEventListener("abort", () => reject(init.signal?.reason));
+    });
+  await withFetch(/** @type {any} */ (hang), async () => {
+    for (const method of ["GET", "PATCH", "POST", "PUT", "DELETE"]) {
+      const error = await call(method, "/api/v2/frames", {}, 30).catch((e) => e);
+      assert.ok(timedOut(error), `${method}: ${error}`);
+      assert.equal(reason(error), "pixdcon did not answer in time");
+    }
+  });
+  assert.deepEqual(seen.map((s) => s.method), ["GET", "PATCH", "POST", "PUT", "DELETE"]);
+  assert.ok(seen.every((s) => s.signal instanceof AbortSignal), "every request carries a signal");
+  assert.ok(GET_TIMEOUT_MS <= CHANGE_TIMEOUT_MS && CHANGE_TIMEOUT_MS <= 30_000, "changes are bounded too");
+});
+
+test("frames page: a sync past the page's wait is still running, not a failure; other errors are", async () => {
+  // The page's syncAlbum says syncNote(error) when the POST does not come back.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(source, /call\("POST", "\/api\/v2\/frames\/album\/sync", undefined, SYNC_TIMEOUT_MS\)/);
+  assert.match(source, /const note = syncNote\(error\);\s*albumSay\(note\.text, note\.tone\);/);
+  assert.ok(SYNC_TIMEOUT_MS >= 10 * 60_000, "a first sync of a large album takes minutes");
+  const hang = /** @param {string} _url @param {RequestInit} init */ (_url, init) =>
+    new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+  /** @type {unknown} */
+  let error;
+  await withFetch(/** @type {any} */ (hang), async () => {
+    error = await call("POST", "/api/v2/frames/album/sync", undefined, 30).catch((e) => e);
+  });
+  assert.deepEqual(syncNote(error), { text: "The sync is still running in pixdcon; its progress shows above.", tone: "ok" });
+  assert.deepEqual(syncNote(new Error("pixdcon answered 502")), { text: "The sync could not be started: pixdcon answered 502", tone: "bad" });
 });

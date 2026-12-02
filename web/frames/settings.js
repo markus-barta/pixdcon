@@ -1,0 +1,310 @@
+/* global HTMLElement, HTMLInputElement, HTMLSelectElement */
+/**
+ * The settings form of one frame (PIXD-136), built from the schema the frame
+ * (or its type) gives: src/frames/schema.js, kinds enum, range, int, time and
+ * window. Known settings get a human label, a unit, a hint and a group;
+ * unknown ones show their key and a control by kind, so a frame that reports
+ * a new setting is still editable.
+ *
+ * Controls: a few choices are radio buttons drawn as buttons (arrow keys and
+ * the form work without script), many choices a select, a range a slider with
+ * its value, an int with presets its presets plus "Custom", a window a switch
+ * with two times.
+ *
+ * `readForm` reads the values back in the shape PATCH takes. The page compares
+ * them with the first read after the form was built (never with the server's
+ * values: a slider snaps a reported 0.73 to its step, which is no edit).
+ *
+ * No calls and no listeners here: frames.js owns both. Owner: UI worker.
+ */
+
+import { icon } from "../js/dom.js";
+import { esc } from "../js/format.js";
+import { orientGlyph } from "./parts.js";
+
+/** The key the frame's name on this page has in the read values (no setting key can be this). */
+export const NAME_KEY = "@name";
+
+const minutes = (/** @type {number} */ n) =>
+  n >= 1440 && n % 1440 === 0 ? `${n / 1440} ${n === 1440 ? "day" : "days"}` : n >= 60 && n % 60 === 0 ? `${n / 60} h` : `${n} min`;
+const seconds = (/** @type {number} */ n) => (n >= 60 && n % 60 === 0 ? `${n / 60} min` : `${n} s`);
+const share = (/** @type {number} */ n) => `${Math.round(n * 100)} %`;
+/** "20-6" of the iPad → "20:00 – 06:00". */
+const nightSpan = (/** @type {unknown} */ v) => {
+  const match = /^(\d{1,2})-(\d{1,2})$/.exec(String(v));
+  return match ? `${match[1].padStart(2, "0")}:00 – ${match[2].padStart(2, "0")}:00` : String(v) === "off" ? "Off" : String(v);
+};
+
+/**
+ * @typedef {object} Field
+ * @property {string} label
+ * @property {"show"|"picture"|"frame"|"other"} group
+ * @property {string} [hint]
+ * @property {string} [unit]
+ * @property {(value: any) => string} [text] how a value reads
+ * @property {Record<string, string>} [options] how an enum's values read
+ */
+
+/** @type {Record<string, Field>} */
+const FIELDS = {
+  interval_min: { label: "Change the picture every", group: "show", unit: "min", text: minutes },
+  interval: { label: "Change the photo every", group: "show", text: seconds },
+  order: { label: "Order", group: "show", options: { date: "By date", random: "Shuffled" } },
+  night: { label: "Night pause", group: "show", hint: "No picture changes during these hours.", text: nightSpan },
+  night_brightness: { label: "Brightness at night", group: "show", text: share },
+  fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
+  orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
+  date: { label: "Date on the picture", group: "picture", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
+  overlay_style: { label: "Date, number and status marks", group: "picture", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
+  number: { label: "Photo number", group: "picture", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
+  gamma: { label: "E-paper gamma", group: "picture", hint: "Lower lifts the shadows; 1 leaves the photo as it is.", text: (v) => Number(v).toFixed(2) },
+  brightness: { label: "Brightness", group: "picture", text: share },
+  sync_at: { label: "Daily sync at", group: "frame", hint: "When the frame wakes to fetch pictures and settings." },
+  battery_mah: { label: "Battery capacity", group: "frame", unit: "mAh", hint: "For the estimate of the time left." },
+};
+
+/** @type {Array<[Field["group"], string]>} */
+const GROUPS = [
+  ["show", "Slideshow"],
+  ["picture", "Picture"],
+  ["frame", "Frame"],
+  ["other", "More"],
+];
+
+/** @param {string} key @returns {Field} */
+function fieldOf(key) {
+  if (Object.hasOwn(FIELDS, key)) return FIELDS[key];
+  const words = key.replaceAll("_", " ");
+  return { label: words.charAt(0).toUpperCase() + words.slice(1), group: "other" };
+}
+
+/** @param {string} key @param {unknown} value @returns {string} how a value reads */
+export function valueText(key, value) {
+  const field = fieldOf(key);
+  if (field.options && Object.hasOwn(field.options, String(value))) return field.options[String(value)];
+  if (field.text) return field.text(value);
+  return typeof value === "number" ? String(Math.round(value * 100) / 100) : String(value);
+}
+
+/** @param {string} key @returns {string} the label of a setting */
+export function labelOf(key) {
+  return key === NAME_KEY ? "Name" : fieldOf(key).label;
+}
+
+/**
+ * @param {string} id @param {string} key @param {any} spec @param {unknown} value
+ * @param {Field} field @param {any} frame
+ * @returns {{html: string, own: boolean}} the control; own: it is one input the row's label names with `for`
+ */
+function control(id, key, spec, value, field, frame) {
+  if (spec.kind === "enum") {
+    const values = /** @type {Array<string|number>} */ (spec.values ?? []);
+    if (values.length > 8) {
+      const options = values
+        .map((v) => `<option value="${esc(JSON.stringify(v))}"${v === value ? " selected" : ""}>${esc(valueText(key, v))}</option>`)
+        .join("");
+      return { own: true, html: `<span class="select fs-select"><select id="${id}">${options}</select>${icon("down", "")}</span>` };
+    }
+    const glyphs = key === "orientation";
+    const options = values
+      .map(
+        (v, i) =>
+          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(v))}"${v === value ? " checked" : ""}><span>${glyphs ? orientGlyph(Number(v)) : ""}${esc(valueText(key, v))}</span></label>`,
+      )
+      .join("");
+    return { own: false, html: `<div class="ch${glyphs ? " glyphs" : ""}" role="radiogroup" aria-labelledby="${id}-l">${options}</div>` };
+  }
+  if (spec.kind === "range") {
+    const step = spec.step ?? (spec.to - spec.from) / 20;
+    const wedge =
+      key === "gamma" && frame.capabilities.includes("images")
+        ? `<a class="fs-wedge" href="/api/v2/frames/clients/${encodeURIComponent(frame.name)}/wedge.png" target="_blank" rel="noopener" title="The calibration wedge with the saved gamma: eight grey steps that should look evenly spaced on the frame">
+            <img class="fs-wedge-img" alt="" width="48" height="36" data-rot="${Number(frame.settings?.orientation) || 0}" loading="lazy" decoding="async" src="/api/v2/frames/clients/${encodeURIComponent(frame.name)}/wedge.png?r=${Number(frame.settingsRev) || 0}"><span>Calibration wedge</span></a>`
+        : "";
+    return {
+      own: true,
+      html: `<span class="fs-range"><input id="${id}" type="range" min="${Number(spec.from)}" max="${Number(spec.to)}" step="${Number(step)}" value="${esc(String(value))}"><output class="val num" for="${id}">${esc(valueText(key, value))}</output></span>${wedge}`,
+    };
+  }
+  if (spec.kind === "int") {
+    const presets = /** @type {number[]} */ (spec.presets ?? []);
+    const unit = field.unit ? `<span class="fs-unit">${esc(field.unit)}</span>` : "";
+    const range = `${Number(spec.min)} to ${Number(spec.max)}${field.unit ? ` ${field.unit}` : ""}`;
+    const number = (/** @type {boolean} */ hidden, /** @type {string} */ name) =>
+      `<span class="fs-num"${hidden ? " hidden" : ""}><input class="input num" id="${id}" type="number" inputmode="numeric" min="${Number(spec.min)}" max="${Number(spec.max)}" step="1" required value="${esc(String(value))}"${name} title="${esc(range)}">${unit}</span>`;
+    if (presets.length === 0) return { own: true, html: number(false, "") };
+    const isPreset = presets.includes(/** @type {number} */ (value));
+    const options = [...presets.map(String), "custom"]
+      .map(
+        (v, i) =>
+          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}-p" value="${v}"${(v === "custom" ? !isPreset : Number(v) === value) ? " checked" : ""}><span>${v === "custom" ? "Custom" : esc(valueText(key, Number(v)))}</span></label>`,
+      )
+      .join("");
+    return {
+      own: false,
+      html: `<div class="ch" role="radiogroup" aria-labelledby="${id}-l">${options}</div>${number(isPreset, ` aria-label="${esc(`${field.label}, custom, ${range}`)}"`)}`,
+    };
+  }
+  if (spec.kind === "time")
+    return { own: true, html: `<input class="input num fs-time" id="${id}" type="time" required value="${esc(String(value))}">` };
+  if (spec.kind === "window") {
+    const window = /** @type {{start: string, end: string}|null} */ (value);
+    const fallback = spec.default ?? { start: "23:00", end: "07:00" };
+    const on = window !== null && typeof window === "object";
+    const off = on ? "" : " disabled";
+    return {
+      own: false,
+      html: `<span class="fs-window"><label class="sw"><input class="vh" type="checkbox" role="switch" id="${id}" data-part="on" aria-labelledby="${id}-l"${on ? " checked" : ""}><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true">${on ? "On" : "Off"}</span></label>
+        <span class="fs-times"><input class="input num fs-time" id="${id}-s" type="time" required data-part="start" aria-label="${esc(`${field.label} from`)}" value="${esc(window?.start ?? fallback.start)}"${off}><span class="t3">to</span><input class="input num fs-time" id="${id}-e" type="time" required data-part="end" aria-label="${esc(`${field.label} until`)}" value="${esc(window?.end ?? fallback.end)}"${off}></span></span>`,
+    };
+  }
+  return { own: false, html: "" };
+}
+
+/**
+ * @param {string} id @param {string} key @param {string} kind @param {string} label
+ * @param {string|undefined} hint @param {{html: string, own: boolean}} body @param {boolean} ignored
+ */
+function row(id, key, kind, label, hint, body, ignored) {
+  const name = body.own
+    ? `<label class="fs-label" id="${id}-l" for="${id}">${esc(label)}</label>`
+    : `<span class="fs-label" id="${id}-l">${esc(label)}</span>`;
+  return `<div class="fs-row${ignored ? " ignored" : ""}" data-key="${esc(key)}" data-kind="${esc(kind)}">
+    <div class="fs-k">${name}${hint ? `<span class="fs-hint">${esc(hint)}</span>` : ""}</div>
+    <div class="fs-c">${body.html}${ignored ? `<span class="fs-flag">${icon("alert")}The frame did not take this value</span>` : ""}</div>
+  </div>`;
+}
+
+/**
+ * The form of one frame: its name on this page, its settings by group, and
+ * the bar with the status line, Revert and Save.
+ *
+ * @param {any} frame a frame of GET /api/v2/frames
+ * @param {string} uid prefix of the form's element ids
+ * @param {string} [zone] the server's time zone, said beside the clock settings
+ * @returns {string} HTML
+ */
+export function formHtml(frame, uid, zone) {
+  const byFrame = frame.settingsBy === "frame";
+  /** @type {Record<string, string[]>} */
+  const groups = { show: [], picture: [], frame: [], other: [] };
+  groups.frame.push(
+    row(`${uid}-name`, NAME_KEY, "text", "Name", "What this page calls the frame.", {
+      own: true,
+      html: `<input class="input fs-name" id="${uid}-name" type="text" maxlength="60" autocomplete="off" placeholder="${esc(frame.name)}" value="${esc(frame.displayName ?? "")}">`,
+    }, false),
+  );
+  const known = Object.keys(FIELDS);
+  const keys = Object.keys(frame.schema ?? {}).sort((a, b) => {
+    const [ia, ib] = [known.indexOf(a), known.indexOf(b)];
+    return (ia < 0 ? known.length : ia) - (ib < 0 ? known.length : ib);
+  });
+  for (const key of keys) {
+    const spec = frame.schema[key];
+    const field = fieldOf(key);
+    const id = `${uid}-${esc(key)}`;
+    const body = control(id, key, spec, frame.settings?.[key], field, frame);
+    if (!body.html) continue;
+    const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
+    groups[field.group].push(row(id, key, spec.kind, field.label, `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
+  }
+  const sections = GROUPS.filter(([group]) => groups[group].length)
+    .map(([group, title]) => `<fieldset class="fs-g"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
+    .join("");
+  return `<form class="fs" data-name="${esc(frame.name)}">
+    <div class="fs-h"><h3>Settings</h3><span class="t3">${byFrame ? "The frame owns these; a change is sent to it" : "Handed to the frame at its next sync"}</span></div>
+    ${sections}
+    <div class="fs-bar">
+      <p class="fs-status" role="status" aria-live="polite"></p>
+      <button class="btn" type="button" id="${uid}-revert" data-act="revert" data-name="${esc(frame.name)}" aria-disabled="true">${icon("undo")}Revert</button>
+      <button class="btn primary" type="submit" id="${uid}-save" aria-disabled="true">${icon(byFrame ? "send" : "save")}${byFrame ? "Send to the frame" : "Save settings"}</button>
+    </div>
+  </form>`;
+}
+
+/** @param {HTMLElement} row @returns {unknown} the value of one row; undefined when nothing is chosen */
+function readRow(row) {
+  const kind = row.dataset.kind;
+  const q = (/** @type {string} */ selector) => /** @type {HTMLInputElement|null} */ (row.querySelector(selector));
+  if (kind === "text") return q("input")?.value.trim() ?? "";
+  if (kind === "enum") {
+    const select = row.querySelector("select");
+    const raw = select instanceof HTMLSelectElement ? select.value : q("input[type=radio]:checked")?.value;
+    return raw === undefined ? undefined : JSON.parse(raw);
+  }
+  if (kind === "int") {
+    const picked = q("input[type=radio]:checked");
+    if (picked && picked.value !== "custom") return Number(picked.value);
+    const text = q("input[type=number]")?.value ?? "";
+    return text === "" ? null : Math.round(Number(text));
+  }
+  if (kind === "range") return Number(q("input[type=range]")?.value);
+  if (kind === "time") return q("input[type=time]")?.value ?? "";
+  if (kind === "window")
+    return q('[data-part="on"]')?.checked ? { start: q('[data-part="start"]')?.value ?? "", end: q('[data-part="end"]')?.value ?? "" } : null;
+  return undefined;
+}
+
+/**
+ * @param {HTMLElement} form
+ * @returns {Record<string, unknown>} the form's values by setting key, the name under NAME_KEY
+ */
+export function readForm(form) {
+  /** @type {Record<string, unknown>} */
+  const values = {};
+  for (const element of form.querySelectorAll(".fs-row[data-key]")) {
+    const row = /** @type {HTMLElement} */ (element);
+    const value = readRow(row);
+    if (value !== undefined) values[/** @type {string} */ (row.dataset.key)] = value;
+  }
+  return values;
+}
+
+/**
+ * @param {Record<string, unknown>} values @param {Record<string, unknown>} baseline
+ * @returns {string[]} the keys whose value differs
+ */
+export function changedKeys(values, baseline) {
+  return Object.keys(values).filter((key) => JSON.stringify(values[key]) !== JSON.stringify(baseline[key]));
+}
+
+/**
+ * After an input in a row: the slider's value, the custom number of an int
+ * with presets, the times of a window that is off.
+ *
+ * @param {HTMLElement} row
+ */
+export function syncRow(row) {
+  const kind = row.dataset.kind;
+  const key = row.dataset.key ?? "";
+  if (kind === "range") {
+    const input = row.querySelector("input[type=range]");
+    const output = row.querySelector("output");
+    if (input instanceof HTMLInputElement && output) output.textContent = valueText(key, Number(input.value));
+  } else if (kind === "int") {
+    const picked = row.querySelector("input[type=radio]:checked");
+    const wrap = row.querySelector(".fs-num");
+    const number = wrap?.querySelector("input");
+    if (picked instanceof HTMLInputElement && wrap instanceof HTMLElement && number instanceof HTMLInputElement) {
+      const custom = picked.value === "custom";
+      wrap.hidden = !custom;
+      if (!custom) number.value = picked.value;
+    }
+  } else if (kind === "window") {
+    const on = row.querySelector('[data-part="on"]');
+    if (!(on instanceof HTMLInputElement)) return;
+    for (const time of row.querySelectorAll("input[type=time]")) /** @type {HTMLInputElement} */ (time).disabled = !on.checked;
+    const text = row.querySelector(".sw-l");
+    if (text) text.textContent = on.checked ? "On" : "Off";
+  }
+}
+
+/**
+ * Mark the rows that differ from the baseline.
+ *
+ * @param {HTMLElement} form @param {string[]} changed keys
+ */
+export function markChanged(form, changed) {
+  for (const element of form.querySelectorAll(".fs-row[data-key]"))
+    element.classList.toggle("changed", changed.includes(element.getAttribute("data-key") ?? ""));
+}

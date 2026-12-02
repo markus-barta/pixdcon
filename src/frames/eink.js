@@ -20,7 +20,8 @@
  *      crush the darker half to black; a gamma below 1 lifts the shadows
  *   5. Floyd–Steinberg error diffusion, serpentine, to exactly the 8 LEVELS.
  *      In `fit` only the photo is dithered, so the white around it stays clean
- *   6. the date caption, drawn after dithering in pure black and white
+ *   6. the date caption, drawn after dithering: a white box and the text,
+ *      their anti-aliased edges rounded to the nearest of the 8 LEVELS
  *   7. turned into the panel's buffer (orientation) and written as a PNG with
  *      a 4-bit palette of the 8 LEVELS: palette index i is grey LEVELS[i],
  *      which is the panel's own 3-bit value (0 black … 7 white). Filter None,
@@ -42,11 +43,36 @@
  * The buffer is always width × height (default 800×600) as the panel scans it.
  *
  * Date caption (`date`, from `taken` YYYY-MM-DD): off | year "2026" | month
- * "Mai 2026" | day "17. Mai 2026", German month names. Bottom left as the
- * picture is seen, 12 px from the left and bottom edges, black text of the
- * 3×5 font of lib/pixoo-font.js scaled ×4 (glyphs 12×20 px) on a white box
- * with 5 px padding and corners rounded by 3 px. The top-right and the
- * bottom-right corners of the picture are left to the firmware's plates.
+ * "Mai 2026" | day "17. Mai 2026", Austrian German month names ("Jänner"), as
+ * the iPad frame writes them. Bottom left as the picture is seen, in a box
+ * 38 px high, 12 px from the left and bottom edges (in the 800×600 landscape
+ * picture y 550…587; the firmware's WAKE tab at x 0…160, y 503…547 stays
+ * clear), 12 px padding left and right. The text is Cormorant Garamond
+ * SemiBold Italic, the iPad frame's date face (src/frames/caption-font.js),
+ * at a 32 px em, kerned, black: cap height 20 px, baseline 28 px below the
+ * box top (y 578), descenders end 9 px further down. The mode changes only
+ * the width.
+ *
+ * Overlay (`overlay`, Markus's choice from INK's test picture; one setting
+ * for the date, the number and the firmware's own marks, so all look alike;
+ * pixel rules from INK). "Ink" is every pixel the text covers at all; the
+ * backing lies under it, and the text's anti-aliased edge is mixed against
+ * the backing, not the photo:
+ *   soft     (default) ring 1 (Chebyshev distance 1 from the ink) white,
+ *            ring 2 grey 182
+ *   outline  ring 1 white
+ *   raster   the ink's box plus 6 px across and 5 px up and down, corners
+ *            cut (where x is beyond ±4 and y beyond ±3 of the box): a
+ *            checkerboard, white where x + y is even in panel buffer
+ *            coordinates, photo elsewhere; then ring 1 white
+ *   tint     a rectangle round the ink's box, 6 px across, 5 px up and down,
+ *            radius 5, filled with 219; the text mixed against 219
+ *   plate    the white box, 1 px rim of 146, radius 7
+ *
+ * Number (`number`, e.g. "#15" or "15/196", from the frame's setting): the
+ * same face at a 24 px em, bottom right, on the date's baseline, 12 px from
+ * the right edge plus the padding, in the same overlay style. The top-right
+ * corner is left to the firmware's marks.
  * A `taken` that is missing or malformed draws no caption; one with less
  * than the mode asks for draws what it has ("2026-05" in day mode: "Mai 2026").
  *
@@ -58,7 +84,7 @@
 
 import { crc32, deflateSync } from "node:zlib";
 import sharp from "sharp";
-import { BITMAP_FONT, FONT_SPECS, measureText } from "../../lib/pixoo-font.js";
+import { drawCoverage, measure } from "./caption-font.js";
 
 /** The panel's 8 grey levels, index = its 3-bit value (0 black … 7 white). */
 export const LEVELS = Object.freeze([0, 36, 73, 109, 146, 182, 219, 255]);
@@ -70,17 +96,30 @@ export const HEIGHT = 600;
 
 /** Caption geometry, in pixels of the picture. */
 export const CAPTION = Object.freeze({
-  scale: 4,
-  padding: 5,
+  size: 32,
+  numberSize: 24,
+  baseline: 28,
+  height: 38,
+  padX: 12,
   margin: 12,
-  radius: 3,
+  radius: 7,
 });
+
+/** Overlay greys (INK's spec): the plate's rim, soft's second ring, tint's fill. */
+const PLATE_RIM = 146;
+const SOFT_RING = 182;
+const TINT = 219;
+/** The overlay styles, as the setting overlay_style names them. */
+export const OVERLAYS = Object.freeze(["outline", "soft", "raster", "tint", "plate"]);
+
+/** Wedge step labels: em, the strip they sit in, baseline in the strip (old-style figures descend). */
+const LABEL = Object.freeze({ size: 15, strip: 18, baseline: 13 });
 
 /** Share of a too tall photo's excess that is cut at the top when there is no focus. */
 const TOP_SHARE = 0.3;
 
 const MONTHS_DE = [
-  "Januar",
+  "Jänner",
   "Februar",
   "März",
   "April",
@@ -100,9 +139,6 @@ LEVELS.forEach((value, index) => {
   LEVEL_INDEX[value] = index;
 });
 
-/** @type {Record<string, readonly number[] | undefined>} */
-const GLYPHS = /** @type {any} */ (BITMAP_FONT);
-
 /**
  * @typedef {{x: number, y: number, w: number, h: number}} Box
  * @typedef {0 | 90 | 180 | 270} Orientation
@@ -116,6 +152,8 @@ const GLYPHS = /** @type {any} */ (BITMAP_FONT);
  *   gamma?: number,
  *   date?: DateMode,
  *   taken?: string,
+ *   overlay?: Overlay,
+ *   number?: string,
  *   locale?: "de",
  * }} RenderOptions
  * @typedef {{
@@ -127,7 +165,10 @@ const GLYPHS = /** @type {any} */ (BITMAP_FONT);
  *   gamma: number,
  *   date: DateMode,
  *   taken: string,
+ *   overlay: Overlay,
+ *   number: string,
  * }} Settings
+ * @typedef {"outline" | "soft" | "raster" | "tint" | "plate"} Overlay
  */
 
 /**
@@ -168,6 +209,14 @@ function settings(options) {
       `date must be "off", "year", "month" or "day", got ${date}`,
     );
   }
+  const number = o.number ?? "";
+  if (typeof number !== "string" || !/^[#0-9/]{0,12}$/.test(number)) {
+    throw new RangeError(`number must be up to 12 of # 0-9 /, got ${number}`);
+  }
+  const overlay = o.overlay ?? "soft";
+  if (!OVERLAYS.includes(overlay)) {
+    throw new RangeError(`overlay must be one of ${OVERLAYS.join(", ")}, got ${overlay}`);
+  }
   if (o.locale !== undefined && o.locale !== "de") {
     throw new RangeError(`locale must be "de", got ${o.locale}`);
   }
@@ -180,6 +229,8 @@ function settings(options) {
     gamma,
     date,
     taken: typeof o.taken === "string" ? o.taken : "",
+    overlay,
+    number,
   };
 }
 
@@ -339,71 +390,144 @@ export function captionText(mode, taken) {
 }
 
 /**
- * Draw a caption box bottom-left into a picture of LEVELS values, in pure
- * black on white.
+ * Draw the caption bottom left (the date) or bottom right (the number) into
+ * a picture of LEVELS values, in one of the overlay styles (module comment;
+ * the pixel rules are INK's, so the firmware's marks look the same). "Ink"
+ * is every pixel the text covers at all; the backing lies under it, and the
+ * text's anti-aliased edge is mixed against the backing (white, or 219 for
+ * tint), not against the photo. Values are rounded to the nearest level.
+ *
  * @param {Uint8Array} picture @param {number} width @param {number} height @param {string} text
- * @returns {{x: number, y: number, w: number, h: number} | null} the box drawn
+ * @param {Overlay} [overlay]
+ * @param {"left"|"right"} [align] bottom left (the date) or bottom right (the number)
+ * @param {number} [size] em in px
+ * @param {number} [parity] 0 or 1: added to x + y for the raster, so its squares sit on the buffer's grid
+ * @returns {{x: number, y: number, w: number, h: number} | null} the caption's box
  */
-function drawCaption(picture, width, height, text) {
+function drawCaption(picture, width, height, text, overlay = "plate", align = "left", size = CAPTION.size, parity = 0) {
   if (!text) return null;
-  const { scale, padding, margin, radius } = CAPTION;
-  const textW = measureText(text).width * scale;
-  const textH = FONT_SPECS.HEIGHT * scale;
-  const boxW = Math.min(width - 2 * margin, textW + 2 * padding);
-  const boxH = textH + 2 * padding;
-  const x0 = margin;
+  const { baseline, height: boxH, padX, margin, radius } = CAPTION;
+  const boxW = Math.min(width - 2 * margin, Math.ceil(measure(text, size)) + 2 * padX);
+  const x0 = align === "right" ? width - margin - boxW : margin;
   const y0 = height - margin - boxH;
-  if (boxW <= 0 || y0 < 0) return null;
-  for (let y = 0; y < boxH; y++) {
-    for (let x = 0; x < boxW; x++) {
-      // Rounded corners: leave what lies outside the quarter circles.
-      const dx =
-        x < radius
-          ? radius - x - 0.5
-          : x >= boxW - radius
-            ? x - (boxW - radius) + 0.5
+  if (boxW <= 2 * radius || y0 < 0) return null;
+  if (overlay === "plate") {
+    const ink = new Float32Array(boxW * boxH);
+    drawCoverage(ink, boxW, boxH, text, size, padX, baseline);
+    for (let y = 0; y < boxH; y++) {
+      for (let x = 0; x < boxW; x++) {
+        // A white box with a 1 px rim of 146.
+        const outer = roundedCoverage(x, y, boxW, boxH, radius);
+        const inner =
+          x >= 1 && y >= 1 && x < boxW - 1 && y < boxH - 1
+            ? roundedCoverage(x - 1, y - 1, boxW - 2, boxH - 2, radius - 1)
             : 0;
-      const dy =
-        y < radius
-          ? radius - y - 0.5
-          : y >= boxH - radius
-            ? y - (boxH - radius) + 0.5
-            : 0;
-      if (dx * dx + dy * dy > radius * radius) continue;
-      picture[(y0 + y) * width + x0 + x] = 255;
+        const t = ink[y * boxW + x];
+        if (outer <= 0 && t <= 0) continue;
+        const i = (y0 + y) * width + x0 + x;
+        const paper = picture[i] * (1 - outer) + PLATE_RIM * (outer - inner) + 255 * inner;
+        picture[i] = LEVELS[nearestLevel(paper * (1 - t))];
+      }
     }
+    return { x: x0, y: y0, w: boxW, h: boxH };
   }
-  drawText(picture, width, x0 + padding, y0 + padding, text, scale, x0 + boxW);
-  return { x: x0, y: y0, w: boxW, h: boxH };
-}
-
-/**
- * Black text of the 3×5 font, `scale` × scale pixels per font pixel; a
- * character the font lacks is a space.
- * @param {Uint8Array} picture @param {number} width @param {number} x @param {number} y
- * @param {string} text @param {number} scale @param {number} [right] nothing is drawn from here on
- */
-function drawText(picture, width, x, y, text, scale, right = width) {
-  const end = Math.min(width, right);
-  let penX = x;
-  for (const char of text) {
-    const glyph = GLYPHS[char] ?? GLYPHS[char.toUpperCase()];
-    if (glyph) {
-      for (let row = 0; row < FONT_SPECS.HEIGHT; row++) {
-        for (let col = 0; col < FONT_SPECS.WIDTH; col++) {
-          if (!glyph[row * FONT_SPECS.WIDTH + col]) continue;
-          for (let sy = 0; sy < scale; sy++) {
-            const line = (y + row * scale + sy) * width;
-            for (let sx = 0; sx < scale; sx++) {
-              const px = penX + col * scale + sx;
-              if (px >= 0 && px < end) picture[line + px] = 0;
-            }
-          }
+  // outline, soft, raster, tint: around the ink itself, in a region with room.
+  const room = 8;
+  const rx = Math.max(0, x0 - room);
+  const ry = Math.max(0, y0 - room);
+  const rw = Math.min(width, x0 + boxW + room) - rx;
+  const rh = Math.min(height, y0 + boxH + room) - ry;
+  const ink = new Float32Array(rw * rh);
+  drawCoverage(ink, rw, rh, text, size, x0 + padX - rx, y0 + baseline - ry);
+  // Chebyshev distance to the ink, up to 2 (3 = farther).
+  const dist = new Uint8Array(rw * rh).fill(3);
+  let minX = rw;
+  let maxX = -1;
+  let minY = rh;
+  let maxY = -1;
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      if (ink[y * rw + x] <= 0) continue;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      for (let dy = -2; dy <= 2; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= rh) continue;
+        for (let dx = -2; dx <= 2; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= rw) continue;
+          const d = Math.max(Math.abs(dx), Math.abs(dy));
+          if (d < dist[yy * rw + xx]) dist[yy * rw + xx] = d;
         }
       }
     }
-    penX += (FONT_SPECS.WIDTH + FONT_SPECS.SPACING) * scale;
   }
+  if (maxX < 0) return null;
+  const tintX = minX - 6;
+  const tintY = minY - 5;
+  const tintW = maxX - minX + 1 + 12;
+  const tintH = maxY - minY + 1 + 10;
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      const k = y * rw + x;
+      const t = ink[k];
+      const d = dist[k];
+      const i = (ry + y) * width + rx + x;
+      let paper = picture[i];
+      let base = 255;
+      let touched = false;
+      if (overlay === "tint") {
+        const inside = x >= tintX && y >= tintY && x < tintX + tintW && y < tintY + tintH;
+        const c = inside ? roundedCoverage(x - tintX, y - tintY, tintW, tintH, 5) : 0;
+        if (c > 0) {
+          paper = paper * (1 - c) + TINT * c;
+          touched = true;
+        }
+        base = TINT;
+      } else {
+        if (overlay === "raster") {
+          // The ink's box plus 6 px across and 5 px up and down, its corners cut.
+          const outX = x < minX - 4 || x > maxX + 4;
+          const outY = y < minY - 3 || y > maxY + 3;
+          const inBox = x >= minX - 6 && x <= maxX + 6 && y >= minY - 5 && y <= maxY + 5 && !(outX && outY);
+          if (inBox && ((rx + x + ry + y + parity) & 1) === 0) {
+            paper = 255;
+            touched = true;
+          }
+        }
+        if (overlay === "soft" && d === 2) {
+          paper = SOFT_RING;
+          touched = true;
+        }
+        if (d === 1) {
+          paper = 255;
+          touched = true;
+        }
+      }
+      if (t > 0) {
+        paper = base * (1 - t);
+        touched = true;
+      }
+      if (touched) picture[i] = LEVELS[nearestLevel(paper)];
+    }
+  }
+  return { x: rx + minX, y: ry + minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+/**
+ * How much of pixel (x, y) a w × h box with corners rounded by r covers, 0…1:
+ * whole inside, by the distance of the pixel centre from the arc in a corner.
+ * @param {number} x @param {number} y @param {number} w @param {number} h @param {number} r
+ */
+function roundedCoverage(x, y, w, h, r) {
+  const cx = x + 0.5;
+  const cy = y + 0.5;
+  const dx = cx < r ? r - cx : cx > w - r ? cx - (w - r) : 0;
+  const dy = cy < r ? r - cy : cy > h - r ? cy - (h - r) : 0;
+  if (dx === 0 || dy === 0) return 1;
+  return Math.min(1, Math.max(0, r + 0.5 - Math.hypot(dx, dy)));
 }
 
 /**
@@ -539,6 +663,8 @@ async function composePicture(input, pw, ph, s) {
  *   focus          the region "fill" keeps, fractions of the upright photo
  *   gamma          default 0.65
  *   date, taken    the caption (module comment), default off
+ *   overlay        how date and number sit on the photo: "soft" (default), "outline", "raster", "tint", "plate"
+ *   number         the photo's number ("#15", "15/196"), bottom right, smaller; "" none
  *   locale         "de", the only one
  * @returns {Promise<Buffer>} PNG, 4-bit palette of the 8 LEVELS
  */
@@ -548,7 +674,11 @@ export async function renderEink(input, options = {}) {
   const pw = portrait ? s.height : s.width;
   const ph = portrait ? s.width : s.height;
   const picture = await composePicture(input, pw, ph, s);
-  drawCaption(picture, pw, ph, captionText(s.date, s.taken));
+  // The raster's squares sit on the panel buffer's grid, whatever the turn.
+  const parity =
+    s.orientation === 90 ? (pw - 1) & 1 : s.orientation === 180 ? (pw + ph) & 1 : s.orientation === 270 ? (ph - 1) & 1 : 0;
+  drawCaption(picture, pw, ph, captionText(s.date, s.taken), s.overlay, "left", CAPTION.size, parity);
+  drawCaption(picture, pw, ph, s.number, s.overlay, "right", CAPTION.numberSize, parity);
   return encodePalettePng(
     intoBuffer(picture, pw, ph, s.orientation, s.width, s.height),
     s.width,
@@ -581,7 +711,7 @@ export async function renderWedge(options = {}) {
   const ph = portrait ? s.width : s.height;
   const picture = new Uint8Array(pw * ph).fill(255);
   const stepsH = Math.round(ph * 0.45);
-  const labelH = 2 * FONT_SPECS.HEIGHT + 8;
+  const labelH = LABEL.strip;
   const rampH = Math.round(ph * 0.3);
   const rampY = stepsH + labelH;
   const levelsY = rampY + rampH;
@@ -598,11 +728,16 @@ export async function renderWedge(options = {}) {
   }
   picture.set(ditherTo8(stepGrey, pw, stepsH, s.gamma), 0);
 
+  // Step labels: black on the white strip, anti-aliased, rounded to the levels.
+  const ink = new Float32Array(pw * labelH);
+  const labelBaseline = LABEL.baseline;
   for (let i = 0; i < steps; i++) {
     const label = String(Math.round((i * 255) / (steps - 1)));
-    const w = measureText(label).width * 2;
-    const x = Math.round((stepX(i) + stepX(i + 1) - w) / 2);
-    drawText(picture, pw, x, stepsH + 4, label, 2);
+    const x = Math.round((stepX(i) + stepX(i + 1) - measure(label, LABEL.size)) / 2);
+    drawCoverage(ink, pw, labelH, label, LABEL.size, x, labelBaseline);
+  }
+  for (let i = 0; i < ink.length; i++) {
+    if (ink[i] > 0) picture[stepsH * pw + i] = LEVELS[nearestLevel(255 * (1 - ink[i]))];
   }
 
   const rampGrey = new Uint8Array(pw * rampH);
