@@ -16548,3 +16548,40 @@ test("PIXD-114 no duplicates: Settings has no device table and lists the overlay
     await drain(calls);
   }
 });
+
+test("PIXD-114 (gate PR #56, 2): what happens in the photo frames' part of Devices is theirs: a submit, a slider, a select or a button there starts nothing of the Devices page", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicesPage.mount(root, {});
+  try {
+    const slot = root.querySelector("[data-wall-frames]");
+    // The frames module builds real forms and controls in the slot; these stand for them.
+    slot.innerHTML = `<form class="fa-link"><input type="range" value="40"><select><option value="weather">Weather</option></select><button type="button" data-act="mode" data-mode="stop">Stop</button></form>`;
+    const form = slot.querySelector("form");
+    const [range, select, button] = [form.querySelector("input"), form.querySelector("select"), form.querySelector("button")];
+    form.dispatchEvent(new FakeEvent("submit"));
+    typeInto(range, "40", "input");
+    typeInto(range, "40", "change");
+    typeInto(select, "weather", "change");
+    click(button);
+    await settle();
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [], "no Add device, no brightness, no scene, no mode");
+    assert.doesNotMatch(root.querySelector(".dt-row").textContent, /Not |Adding|Setting|Switching|Stopping/);
+    // The page's own form still adds a device.
+    devicesPage.unmount();
+    bootPages(() => []);
+    devicesPage.mount(root, {});
+    const own = root.querySelector("form.addf");
+    typeInto(own.querySelector('[name="name"]'), "d9");
+    typeInto(own.querySelector('[name="ip"]'), "192.168.1.9");
+    own.dispatchEvent(new FakeEvent("submit"));
+    await settle();
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["POST /api/v2/devices"]);
+    assert.deepEqual(calls[0].body, { name: "d9", type: "ulanzi", ip: "192.168.1.9" });
+  } finally {
+    devicesPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+});

@@ -743,7 +743,8 @@ function paintCards(/** @type {number} */ now) {
 // --- the page ------------------------------------------------------------------
 
 function render() {
-  if (!root) return;
+  // Not while another page is open: the part waits detached and asks for nothing, no picture either; place() paints it when it is back.
+  if (!root || !root.isConnected) return;
   const now = Date.now();
   const sub = q(".fx-h .sub");
   if (!data) {
@@ -784,9 +785,13 @@ function tickText(now) {
   if (eta) eta.textContent = remainingText(ui.eta.ms === null ? null : Math.max(0, ui.eta.ms - (now - ui.eta.at)));
 }
 
-/** The one timer: ages, notes that had their time, previews to retry, and the next question when it is due. */
+/**
+ * The one timer: ages, notes that had their time, previews to retry, and the
+ * next question when it is due. All of it only while the part is on the
+ * page: detached (another page is open) the timer does nothing at all.
+ */
 function tick() {
-  if (!root) return;
+  if (!root || !root.isConnected) return;
   const now = Date.now();
   tickText(now);
   if (ui.msg && now >= ui.msg.until) {
@@ -808,7 +813,7 @@ function tick() {
       button.removeAttribute("data-state");
     }
   if (stale && data) render();
-  if (!document.hidden && root.isConnected && asking === 0 && now - lastAskedAt >= pollEvery()) void refresh();
+  if (!document.hidden && asking === 0 && now - lastAskedAt >= pollEvery()) void refresh();
 }
 
 /** @param {Card} card after an input: what differs from the saved values */
@@ -877,11 +882,16 @@ async function flush(card) {
   const settings = Object.fromEntries(keys.filter((key) => key !== NAME_KEY).map((key) => [key, sent[key]]));
   if (Object.keys(settings).length) body.settings = settings;
   await save(card, body, sent);
-  // What was edited while that save ran.
-  if (card.timer === null) await flush(card);
 }
 
-/** @param {Card} card @param {Record<string, unknown>} body what PATCH takes @param {Record<string, unknown>} sent the form's values that go with it, by row key */
+/**
+ * One PATCH of a frame. Every save ends by sending what was edited while it
+ * ran: an edit whose settle time ran out meanwhile found the card busy and
+ * waits for exactly this (flush), whoever started the save: an edit, Retry
+ * or "Send again".
+ *
+ * @param {Card} card @param {Record<string, unknown>} body what PATCH takes @param {Record<string, unknown>} sent the form's values that go with it, by row key
+ */
 async function save(card, body, sent) {
   const name = card.frame.name;
   const byFrame = card.frame.settingsBy === "frame";
@@ -905,6 +915,8 @@ async function save(card, body, sent) {
   card.busy = false;
   touch(card);
   await refresh();
+  // An edit that still settles goes when its timer fires; one whose timer fired during this save goes now.
+  if (card.timer === null) await flush(card);
 }
 
 /** @param {HTMLElement} button @param {string} name */
@@ -1120,7 +1132,7 @@ function onPicture(event) {
       card.imgFails++;
       card.retryAt = Date.now() + Math.min(60_000, 4000 * 2 ** (card.imgFails - 1));
     }
-    if (data) paintDevice(card, Date.now());
+    if (data && root?.isConnected) paintDevice(card, Date.now());
   } else if (img.parentElement?.classList.contains("mz")) img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
   else if (failed) img.hidden = true;
 }
@@ -1211,6 +1223,8 @@ function place() {
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !slot || root.parentElement === slot) return;
   slot.append(root);
+  // What was answered while it was away is painted now; then a fresh answer when the last is old.
+  render();
   if (asking === 0 && Date.now() - lastAskedAt >= POLL_BUSY_MS) void refresh();
 }
 

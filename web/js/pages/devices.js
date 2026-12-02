@@ -754,10 +754,18 @@ function onInput(event) {
   if (form instanceof HTMLFormElement && empty) addFormState(empty);
 }
 
-/** @param {Event} event */
+/**
+ * Only this page's own form adds a device. The photo frames' part sits in
+ * this page's slot (`[data-wall-frames]`), so the submit of its forms (the
+ * album's link) comes by here too: it is theirs. The other three listeners
+ * act on a row (`rowName`) or on a select of a row (`data-device`), which
+ * nothing of the frames is.
+ *
+ * @param {Event} event
+ */
 function onSubmit(event) {
   const form = event.target;
-  if (!(form instanceof HTMLFormElement)) return;
+  if (!(form instanceof HTMLFormElement) || !form.classList.contains("addf")) return;
   event.preventDefault();
   addDevice(form);
 }

@@ -98,6 +98,44 @@ test("frames page: settings save on change; no Save, Revert or Send button is le
   assert.match(source, /await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}`, body\);/);
 });
 
+/** The source of one top-level function of a module. @param {string} source @param {string} name */
+function functionSource(source, name) {
+  const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
+  assert.ok(start >= 0, `function ${name}`);
+  const end = source.indexOf("\n}\n", start);
+  assert.ok(end > start, `the end of ${name}`);
+  return source.slice(start, end + 2);
+}
+
+test("frames page (gate PR #56, 1): every save drains the edits made while it ran, Send again too", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  // flush() gives way to a running save …
+  assert.match(functionSource(source, "flush"), /if \(!form \|\| card\.busy \|\| cards\.get\(card\.frame\.name\) !== card\) return;/);
+  // … so the save itself, whoever called it, sends what waits when it is through: after busy is cleared, and not while an edit still settles.
+  const save = functionSource(source, "save");
+  const [cleared, drained] = [save.indexOf("card.busy = false;"), save.indexOf("if (card.timer === null) await flush(card);")];
+  assert.ok(cleared > 0 && drained > cleared, "save() ends by flushing what was edited meanwhile");
+  // "Send again" and Retry go through that save, and nothing else calls PATCH.
+  assert.match(source, /act === "resend" && card\.frame\.lastSet\?\.args && !card\.busy\) await save\(card, \{ settings: card\.frame\.lastSet\.args \}, \{\}\);/);
+  assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
+  assert.equal(save.includes('call("PATCH"'), true);
+});
+
+test("frames page (gate PR #56, 3): detached from the page the part does nothing: no tick work, no render, no preview retry", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  // The connection is the first thing the timer and the painter ask, before notes, retries and the poll.
+  for (const name of ["tick", "render"]) {
+    const body = functionSource(source, name).split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("//"));
+    assert.equal(body[1], "if (!root || !root.isConnected) return;", `${name}() checks the connection first`);
+  }
+  // A picture's late load or error paints (and so retries) only on the page.
+  assert.match(functionSource(source, "onPicture"), /if \(data && root\?\.isConnected\) paintDevice\(card, Date\.now\(\)\);/);
+  // The only writers of a preview's address are in paintDevice, which render and onPicture call.
+  assert.deepEqual([...source.matchAll(/^(?:async )?function (\w+)\([^]*?\n\}\n/gm)].filter(([text]) => /\bimg\.src = /.test(text)).map(([, name]) => name), ["paintDevice"]);
+  // Back on the page, what was answered meanwhile is painted at once.
+  assert.match(functionSource(source, "place"), /slot\.append\(root\);\s*(?:\/\/[^\n]*\n\s*)*render\(\);/);
+});
+
 /**
  * Run `body` with globalThis.fetch answering through `answer`.
  * @param {(url: string, init: RequestInit) => Promise<Response>} answer @param {() => Promise<void>} body
