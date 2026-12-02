@@ -166,7 +166,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:214",
+      "site": "src/main.js:219",
       "id": "work:config.load#1",
       "input": "config.json as read when the process starts",
       "metadata": "config revision 1; nothing is built from its content before the read resolved",
@@ -174,7 +174,7 @@
       "test": "test/contract/composition.test.js: namespace: an invalid config.json at start leaves MQTT off for the run"
     },
     {
-      "site": "src/main.js:459",
+      "site": "src/main.js:464",
       "id": "work:scenes.refresh#1",
       "input": "a changed scene file: its metadata is read again, then the instances of its scenes are replaced",
       "metadata": "position in the registry lane; the keys of the file are read inside the piece; the lane's signal, handed to the registry call",
@@ -182,7 +182,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:464",
+      "site": "src/main.js:469",
       "id": "work:sceneRuntime.invalidate#1",
       "input": "a changed scene file: its metadata is read again, then the instances of its scenes are replaced",
       "metadata": "position in the registry lane; the keys of the file are read inside the piece",
@@ -190,7 +190,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:596",
+      "site": "src/main.js:601",
       "id": "route:server.route#1",
       "input": "an HTTP request for the controller health (GET /api/health)",
       "metadata": "none: a question",
@@ -199,7 +199,7 @@
       "why": "answers from the state of that moment and changes nothing; the answer carries X-Pixdcon-Position"
     },
     {
-      "site": "src/main.js:642",
+      "site": "src/main.js:673",
       "id": "work:live.publish#1",
       "input": "nothing arrives here: the controller status goes out to the pages",
       "metadata": "none",
@@ -208,7 +208,7 @@
       "why": "not an input: LiveChannel.publish is a synchronous fan-out and returns its seq"
     },
     {
-      "site": "src/main.js:696",
+      "site": "src/main.js:727",
       "id": "work:scenes.sync#1",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs; the lane's signal, handed to the registry call",
@@ -216,7 +216,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:705",
+      "site": "src/main.js:736",
       "id": "work:sceneRuntime.invalidate#2",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs",
@@ -224,7 +224,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:759",
+      "site": "src/main.js:790",
       "id": "listener:runtime.on(\"changed\")#1",
       "input": "effective config change notice",
       "metadata": "epoch and effective revision",
@@ -232,7 +232,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:772",
+      "site": "src/main.js:803",
       "id": "work:scenes.load#1",
       "input": "the first load of every registered scene",
       "metadata": "position 1 in the registry lane; the lane's signal, handed to the registry call",
@@ -240,7 +240,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:788",
+      "site": "src/main.js:819",
       "id": "timer:clock.every#1",
       "input": "the 1 s tick of the controller status",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -248,7 +248,7 @@
       "test": "test/contract/composition.test.js: controller health: the measured status and its reasons are in the snapshot"
     },
     {
-      "site": "src/main.js:815",
+      "site": "src/main.js:858",
       "id": "then:runStep().catch#1",
       "input": "shutdown step rejects, possibly after its wait ended",
       "metadata": "named shutdown step; application stopping",
@@ -257,7 +257,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:825",
+      "site": "src/main.js:868",
       "id": "timer:clock.sleep#1",
       "input": "one shutdown phase exhausts its allocated wait budget",
       "metadata": "absolute app deadline; phase budget capped by remaining time",
@@ -265,7 +265,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:888",
+      "site": "src/main.js:940",
       "id": "timer:setTimeout#1",
       "input": "the 8 s limit for the whole shutdown",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -273,7 +273,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:902",
+      "site": "src/main.js:954",
       "id": "listener:process.on(\"SIGINT\")#1",
       "input": "SIGINT of the process",
       "metadata": "none; the first one wins",
@@ -281,7 +281,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:903",
+      "site": "src/main.js:955",
       "id": "listener:process.on(\"SIGTERM\")#1",
       "input": "SIGTERM of the process",
       "metadata": "none; the first one wins",
@@ -289,7 +289,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:904",
+      "site": "src/main.js:956",
       "id": "listener:process.on(\"uncaughtException\")#1",
       "input": "uncaughtException of the process",
       "metadata": "none; the first one wins",
@@ -297,7 +297,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:908",
+      "site": "src/main.js:960",
       "id": "listener:process.on(\"unhandledRejection\")#1",
       "input": "unhandledRejection of the process",
       "metadata": "none; the first one wins",
@@ -700,6 +700,14 @@
       "metadata": "connection number, retain flag as delivered",
       "fence": "reduceOwnership (state/v1-ownership.js): a message of an older connection and a replay after a live list are dropped; only a list that passed releases a device",
       "test": "test/contract/ordering.test.js: F3: v1's empty list is held back as a replay"
+    },
+    {
+      "site": "src/main.js:830",
+      "id": "then:frames.start().catch#1",
+      "input": "the photo frames' start failed",
+      "metadata": "none",
+      "fence": "logged; the displays keep running and the frame routes answer from an empty store",
+      "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API"
     }
   ],
   "none": [],

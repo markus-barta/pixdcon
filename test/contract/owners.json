@@ -66,6 +66,11 @@
     ".dockerignore",
     "jsconfig.json",
     "test/scenes/",
-    "test/scripts/"
+    "test/scripts/",
+    "src/frames/",
+    "test/frames/",
+    "web/frames/",
+    "web/frames.html",
+    "test/contract/frames-api.test.js"
   ]
 }

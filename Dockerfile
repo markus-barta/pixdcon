@@ -8,7 +8,7 @@
 #   /app/src, /app/web, /app/node_modules     the controller
 #   /app/tools                                scenario renderer for scene tests (render-scene.js)
 #   /app/lib, /app/scenes, /app/assets        scene helpers, the scenes, their sprites
-#   /app/version.json, /app/vendor            release coordinate and its presentation bundle
+#   /app/version.json, /app/vendor            release coordinate, its presentation bundle, the YuNet model
 #   /data                                     mount a DIRECTORY here (config.json is replaced
 #                                             atomically, which a single-file bind mount cannot do)
 #
@@ -26,7 +26,11 @@
 FROM node:24-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+# onnxruntime-web (photo frames' face detection, PIXD-136) ships 145 MB of
+# builds; Node needs three files of dist/ (src/frames/faces.js).
+RUN npm ci --omit=dev && npm cache clean --force \
+ && find node_modules/onnxruntime-web/dist -type f \
+      ! -name ort.node.min.mjs ! -name ort-wasm-simd-threaded.mjs ! -name ort-wasm-simd-threaded.wasm -delete
 
 FROM node:24-alpine AS runtime
 WORKDIR /app
@@ -50,6 +54,8 @@ COPY scenes ./scenes
 COPY assets ./assets
 COPY version.json ./
 COPY vendor/inspr-versioning ./vendor/inspr-versioning
+# YuNet face detection model (MIT, vendor/yunet/LICENSE-yunet.txt) for the photo frames.
+COPY vendor/yunet ./vendor/yunet
 
 RUN mkdir -p /data
 

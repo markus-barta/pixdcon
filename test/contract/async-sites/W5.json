@@ -185,6 +185,435 @@
       "fence": "one registry lane; update stages all keys privately and checks signal after every await before one atomic commit or changed event",
       "test": "test/contract/scenes.test.js: registry shutdown:",
       "was": "SceneRegistry.sync"
+    },
+    {
+      "site": "src/frames/album.js:597",
+      "id": "timer:this.clock.every#1",
+      "input": "the album sync interval (15 min) ticks",
+      "metadata": "started flag; ticker handle",
+      "fence": "stop() cancels the ticker; syncNow() joins a running sync; a source change raises the generation and an older sync writes nothing more",
+      "test": "test/frames/album.test.js: start/stop"
+    },
+    {
+      "site": "src/frames/album.js:645",
+      "id": "timer:this.clock.every#2",
+      "input": "the first sync after the start delay",
+      "metadata": "started flag; kick handle (cancelled after its first tick)",
+      "fence": "stop() cancels it; syncNow() joins a running sync",
+      "test": "test/frames/album.test.js: start/stop"
+    },
+    {
+      "site": "src/frames/album.js:1052",
+      "id": "timer:this.clock.sleep#1",
+      "input": "the wait before the next try of an iCloud call or download",
+      "metadata": "sync generation",
+      "fence": "the generation is checked after the wait; a sync of an older link stops",
+      "test": "test/frames/album.test.js: a listing that never answers times out"
+    },
+    {
+      "site": "src/frames/album.js:1074",
+      "id": "timer:this.clock.sleep#2",
+      "input": "the wait before the next try of an iCloud call or download",
+      "metadata": "sync generation",
+      "fence": "the generation is checked after the wait; a sync of an older link stops",
+      "test": "test/frames/album.test.js: a listing that never answers times out"
+    },
+    {
+      "site": "src/frames/album.js:1094",
+      "id": "fetch:this.deps.fetch#1",
+      "input": "an iCloud answer: listing, asset links or photo bytes",
+      "metadata": "sync generation; request timeout",
+      "fence": "used only while its sync's generation is current; written through a temporary file and rename",
+      "test": "test/frames/album.test.js: first sync: follows the 330 move"
+    },
+    {
+      "site": "src/frames/album.js:1095",
+      "id": "fetch:fetch#1",
+      "input": "an iCloud answer: listing, asset links or photo bytes",
+      "metadata": "sync generation; request timeout",
+      "fence": "used only while its sync's generation is current; written through a temporary file and rename",
+      "test": "test/frames/album.test.js: first sync: follows the 330 move"
+    },
+    {
+      "site": "src/frames/album.js:1121",
+      "id": "timer:this.clock.sleep#3",
+      "input": "the timeout of one iCloud request",
+      "metadata": "the request's own race",
+      "fence": "a request that timed out lost its race; its late answer is ignored",
+      "test": "test/frames/album.test.js: a listing that never answers times out"
+    },
+    {
+      "site": "src/frames/clients.js:239",
+      "id": "timer:this.deps.clock.sleep#1",
+      "input": "the save delay of clients.json expires or is cancelled",
+      "metadata": "saveDue and the pending save's AbortController",
+      "fence": "an earlier due save aborts the later timer; stop() aborts it and writes at once; the write itself is serialised",
+      "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
+    },
+    {
+      "site": "src/frames/clients.js:240",
+      "id": "then:this.deps.clock.sleep().then#1",
+      "input": "the save delay of clients.json expires or is cancelled",
+      "metadata": "saveDue and the pending save's AbortController",
+      "fence": "an earlier due save aborts the later timer; stop() aborts it and writes at once; the write itself is serialised",
+      "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
+    },
+    {
+      "site": "src/frames/clients.js:246",
+      "id": "then:this.deps.clock.sleep().then().catch#1",
+      "input": "the save delay of clients.json expires or is cancelled",
+      "metadata": "saveDue and the pending save's AbortController",
+      "fence": "an earlier due save aborts the later timer; stop() aborts it and writes at once; the write itself is serialised",
+      "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
+    },
+    {
+      "site": "src/frames/clients.js:264",
+      "id": "then:this.saving.then#1",
+      "input": "the previous write of clients.json finished",
+      "metadata": "the serialised write chain",
+      "fence": "writes run one after the other; each writes the whole store as it is then (temporary file, rename)",
+      "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
+    },
+    {
+      "site": "src/frames/clients.js:680",
+      "id": "listener:signal.addEventListener(\"abort\")#1",
+      "input": "the frame's command poll request went away",
+      "metadata": "the poll entry in polls",
+      "fence": "aborts the wait; only the current poll entry may answer",
+      "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
+    },
+    {
+      "site": "src/frames/clients.js:681",
+      "id": "timer:this.deps.clock.sleep#2",
+      "input": "the long poll's wait (up to 30 s) ends or is woken",
+      "metadata": "the poll entry identity in polls",
+      "fence": "answers only while polls.get(name) is this entry; a newer poll, a command, removal or stop() resolves it first and removes it",
+      "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
+    },
+    {
+      "site": "src/frames/clients.js:681",
+      "id": "then:this.deps.clock.sleep().then#2",
+      "input": "the long poll's wait (up to 30 s) ends or is woken",
+      "metadata": "the poll entry identity in polls",
+      "fence": "answers only while polls.get(name) is this entry; a newer poll, a command, removal or stop() resolves it first and removes it",
+      "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
+    },
+    {
+      "site": "src/frames/routes.js:70",
+      "id": "route:server.route#1",
+      "input": "an HTTP request: POST pair: a frame asks to be paired",
+      "metadata": "the frame's new token (hash) and code",
+      "fence": "pairing list order; at most 5 open, 15 min each",
+      "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
+    },
+    {
+      "site": "src/frames/routes.js:87",
+      "id": "route:server.route#2",
+      "input": "an HTTP request: GET sync of a frame",
+      "metadata": "Bearer token",
+      "fence": "none: built from the client store of that moment",
+      "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
+    },
+    {
+      "site": "src/frames/routes.js:92",
+      "id": "work:frames.sync#1",
+      "input": "the sync answer for a frame",
+      "metadata": "none: built from the client store and the album of that moment",
+      "fence": "none",
+      "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1",
+      "why": "builds the answer from the client store and the album list of that moment and changes only the frame's last-seen time"
+    },
+    {
+      "site": "src/frames/routes.js:101",
+      "id": "route:server.route#3",
+      "input": "an HTTP request: GET a rendered picture or the wedge",
+      "metadata": "Bearer token; the image id carries the render settings",
+      "fence": "an id whose settings hash is not current answers 404; renders are cached per id and joined while in flight",
+      "test": "test/contract/frames-api.test.js: frames: a changed render setting gives every picture a new id"
+    },
+    {
+      "site": "src/frames/routes.js:116",
+      "id": "route:server.route#4",
+      "input": "an HTTP request: GET the command long poll of a frame",
+      "metadata": "Bearer token",
+      "fence": "one poll per frame: a newer poll, a command, removal or stop() ends the waiting one",
+      "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
+    },
+    {
+      "site": "src/frames/routes.js:124",
+      "id": "listener:ctx.req.on(\"close\")#1",
+      "input": "the frame hung up during the long poll",
+      "metadata": "the request's AbortController",
+      "fence": "aborts this poll's wait only",
+      "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
+    },
+    {
+      "site": "src/frames/routes.js:138",
+      "id": "route:server.route#5",
+      "input": "an HTTP request: POST the state of a frame",
+      "metadata": "Bearer token; the frame's reported settings and capabilities; command ids in done",
+      "fence": "the frame's reported settings are taken as they are; a page change becomes a set command; done and the 30 s expiry close it (FrameClients.report and enqueue, synchronous in one process)",
+      "test": "test/contract/frames-api.test.js: frames: iPad settings (contract 2.0)"
+    },
+    {
+      "site": "src/frames/routes.js:156",
+      "id": "route:server.route#6",
+      "input": "an HTTP request: GET the frames overview for the page",
+      "metadata": "none: a question",
+      "fence": "none",
+      "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API",
+      "why": "answers from the frames store and album status of that moment and changes nothing"
+    },
+    {
+      "site": "src/frames/routes.js:161",
+      "id": "route:server.route#7",
+      "input": "an HTTP request: PUT the album link from the page",
+      "metadata": "the link (kept on the server, never answered back)",
+      "fence": "AlbumSync.setSource bumps its generation; a sync of the old link writes nothing more",
+      "test": "test/contract/frames-api.test.js: frames: the album link is accepted"
+    },
+    {
+      "site": "src/frames/routes.js:176",
+      "id": "route:server.route#8",
+      "input": "an HTTP request: POST album sync now from the page",
+      "metadata": "none",
+      "fence": "AlbumSync.syncNow joins a running sync",
+      "test": "test/frames/album.test.js: concurrent syncNow"
+    },
+    {
+      "site": "src/frames/routes.js:183",
+      "id": "route:server.route#9",
+      "input": "an HTTP request: POST accept a pairing from the page",
+      "metadata": "the code the frame shows",
+      "fence": "the request must still be open and match name and code",
+      "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
+    },
+    {
+      "site": "src/frames/routes.js:199",
+      "id": "route:server.route#10",
+      "input": "an HTTP request: POST reject a pairing from the page",
+      "metadata": "none",
+      "fence": "the request must still be open",
+      "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
+    },
+    {
+      "site": "src/frames/routes.js:210",
+      "id": "route:server.route#11",
+      "input": "an HTTP request: PATCH a frame's name or settings from the page",
+      "metadata": "schema of the frame",
+      "fence": "server-owned settings: each change raises settings_rev; frame-owned settings: the change becomes one set command",
+      "test": "test/contract/frames-api.test.js: frames: a changed render setting gives every picture a new id"
+    },
+    {
+      "site": "src/frames/routes.js:226",
+      "id": "route:server.route#12",
+      "input": "an HTTP request: POST a command for a frame from the page",
+      "metadata": "the frame's command list",
+      "fence": "appended with a rising id; wakes the frame's poll; dropped after 30 s",
+      "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
+    },
+    {
+      "site": "src/frames/routes.js:241",
+      "id": "route:server.route#13",
+      "input": "an HTTP request: DELETE a frame from the page",
+      "metadata": "none",
+      "fence": "removal ends its poll; its token answers 401 from then on",
+      "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
+    },
+    {
+      "site": "src/frames/routes.js:252",
+      "id": "route:server.route#14",
+      "input": "an HTTP request: GET the current picture of an inkplate for the page",
+      "metadata": "none: a question",
+      "fence": "renders are cached per id and joined while in flight",
+      "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API"
+    },
+    {
+      "site": "src/frames/routes.js:262",
+      "id": "route:server.route#15",
+      "input": "an HTTP request: GET the calibration wedge for the page",
+      "metadata": "none: a question",
+      "fence": "none",
+      "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1",
+      "why": "renders the wedge from the frame's current gamma and changes nothing"
+    },
+    {
+      "site": "src/frames/routes.js:272",
+      "id": "route:server.route#16",
+      "input": "an HTTP request: GET an album photo thumbnail for the page",
+      "metadata": "none: a question",
+      "fence": "none",
+      "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API",
+      "why": "reads one album photo file and changes nothing"
+    },
+    {
+      "site": "src/frames/service.js:98",
+      "id": "work:this.clients.load#1",
+      "input": "clients.json read at the start",
+      "metadata": "none",
+      "fence": "start() awaits it before the album starts; a request before that finds no frame and gets 401",
+      "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
+    },
+    {
+      "site": "src/frames/service.js:316",
+      "id": "then:work.finally#1",
+      "input": "a render of a picture finished or failed",
+      "metadata": "the in-flight map key client/id",
+      "fence": "removes its own in-flight entry only; the PNG is written through a temporary file and rename",
+      "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
+    },
+    {
+      "site": "src/frames/service.js:316",
+      "id": "then:work.finally().catch#1",
+      "input": "a render of a picture finished or failed",
+      "metadata": "the in-flight map key client/id",
+      "fence": "removes its own in-flight entry only; the PNG is written through a temporary file and rename",
+      "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
+    },
+    {
+      "site": "src/frames/service.js:350",
+      "id": "then:this.facesSaving.then#1",
+      "input": "the previous write of faces.json finished",
+      "metadata": "the serialised write chain",
+      "fence": "writes run one after the other with the box map as it is then",
+      "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
+    },
+    {
+      "site": "web/frames/frames.js:57",
+      "id": "fetch:fetch#1",
+      "input": "an answer of the frames API in the frames page",
+      "metadata": "none: the page redraws from the newest overview",
+      "fence": "every action is followed by a fresh GET /api/v2/frames; the page does not use the device store",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:63",
+      "id": "then:response.json().catch#1",
+      "input": "a non-JSON error answer in the frames page",
+      "metadata": "none",
+      "fence": "treated as an empty body; the status decides",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:337",
+      "id": "listener:root.addEventListener(\"click\")#1",
+      "input": "a click, submit or input in the frames page",
+      "metadata": "none",
+      "fence": "one call of a declared frames route, then a fresh overview",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:338",
+      "id": "listener:root.addEventListener(\"submit\")#1",
+      "input": "a click, submit or input in the frames page",
+      "metadata": "none",
+      "fence": "one call of a declared frames route, then a fresh overview",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:339",
+      "id": "listener:root.addEventListener(\"input\")#1",
+      "input": "a click, submit or input in the frames page",
+      "metadata": "none",
+      "fence": "one call of a declared frames route, then a fresh overview",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:340",
+      "id": "timer:setInterval#1",
+      "input": "the frames page's 5 s poll",
+      "metadata": "the cards being edited",
+      "fence": "a card with unsaved edits is not redrawn",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "src/frames/render-pool.js:65",
+      "id": "stream:new Worker#1",
+      "input": "the render worker thread: answers to render, wedge and focus jobs",
+      "metadata": "job id per message; the pool's current worker",
+      "fence": "an answer is taken only for a job that is still pending; a replaced worker's answers find no job",
+      "test": "test/frames/pool.test.js: render pool: renders, finds no face"
+    },
+    {
+      "site": "src/frames/render-pool.js:67",
+      "id": "listener:worker.on(\"message\")#1",
+      "input": "a finished job from the render worker",
+      "metadata": "job id",
+      "fence": "resolved only while the job is pending (not timed out, not failed by stop or a worker failure)",
+      "test": "test/frames/pool.test.js: render pool: renders, finds no face"
+    },
+    {
+      "site": "src/frames/render-pool.js:75",
+      "id": "listener:worker.on(\"error\")#1",
+      "input": "the render worker failed",
+      "metadata": "worker identity",
+      "fence": "fails the pending jobs; the next job starts a new worker",
+      "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
+    },
+    {
+      "site": "src/frames/render-pool.js:83",
+      "id": "listener:worker.on(\"exit\")#1",
+      "input": "the render worker ended",
+      "metadata": "worker identity; stopped flag",
+      "fence": "only the current worker's exit fails the pending jobs; a replaced or stopped worker changes nothing",
+      "test": "test/frames/pool.test.js: render pool: stop fails what waits"
+    },
+    {
+      "site": "src/frames/render-pool.js:105",
+      "id": "timer:this.deps.clock.sleep#1",
+      "input": "a job's time limit expires or is cancelled",
+      "metadata": "job id; the job's AbortController",
+      "fence": "acts only while the job is pending; the job's answer cancels the timer",
+      "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
+    },
+    {
+      "site": "src/frames/render-pool.js:105",
+      "id": "then:this.deps.clock.sleep().then#1",
+      "input": "a job's time limit expires or is cancelled",
+      "metadata": "job id; the job's AbortController",
+      "fence": "acts only while the job is pending; replaces the worker only if it is still the current one",
+      "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
+    },
+    {
+      "site": "src/frames/render-worker.js:30",
+      "id": "listener:port.on(\"message\")#1",
+      "input": "a job from the pool (render, wedge, focus)",
+      "metadata": "job id, echoed in the answer",
+      "fence": "none",
+      "why": "computes from the job's own arguments and answers once; it holds no state between jobs except the model session",
+      "test": "test/frames/pool.test.js: render pool: renders, finds no face"
+    },
+    {
+      "site": "src/frames/service.js:228",
+      "id": "then:this.#prune().catch#1",
+      "input": "pruning a frame's rendered pictures failed",
+      "metadata": "none",
+      "fence": "logged as a warning; never an unhandled rejection",
+      "test": "test/frames/logic.test.js: background failures are logged"
+    },
+    {
+      "site": "src/frames/service.js:350",
+      "id": "then:this.facesSaving.then().catch#1",
+      "input": "writing faces.json failed",
+      "metadata": "the serialised write chain",
+      "fence": "logged as a warning; the chain goes on, the next face writes the boxes again",
+      "test": "test/frames/logic.test.js: background failures are logged"
+    },
+    {
+      "site": "src/frames/clients.js:279",
+      "id": "then:this.ackChain.catch#1",
+      "input": "an earlier acknowledgement check finished, possibly with a failed write",
+      "metadata": "the acknowledgement chain",
+      "fence": "the failure belongs to the earlier report; this link goes on and writes again if anything is still pending",
+      "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
+    },
+    {
+      "site": "src/frames/clients.js:280",
+      "id": "then:this.ackChain.catch().then#1",
+      "input": "this report's turn to make sure its acknowledgement is on disk",
+      "metadata": "ackPending flag; strict order of the chain",
+      "fence": "runs after every earlier check; writes if anything is pending, keeps it pending and rethrows when the write fails",
+      "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     }
   ],
   "none": [],

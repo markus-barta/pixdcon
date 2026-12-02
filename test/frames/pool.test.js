@@ -1,0 +1,93 @@
+/**
+ * The photo frames' render pool (src/frames/render-pool.js, PIXD-136): face
+ * detection and rendering in a worker thread, bounded, restartable.
+ *
+ * Owner: frames worker.
+ */
+
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import sharp from "sharp";
+import { manualClock, systemClock } from "../../src/core/clock.js";
+import { RenderPool } from "../../src/frames/render-pool.js";
+
+const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+
+/** @param {import('node:test').TestContext} t */
+async function photo(t) {
+  const dir = await mkdtemp(join(tmpdir(), "pixd136-pool-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "photo.jpg");
+  await writeFile(
+    file,
+    await sharp({ create: { width: 1200, height: 900, channels: 3, background: { r: 140, g: 100, b: 70 } } }).jpeg().toBuffer(),
+  );
+  return { dir, file };
+}
+
+test("render pool: renders, finds no face on a plain picture, and refuses a broken file — in a worker thread", async (t) => {
+  const { dir, file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  const png = await pool.renderEink(file, { orientation: 90, fit: "fill", date: "month", taken: "2024-05-17" });
+  const meta = await sharp(png).metadata();
+  assert.deepEqual([meta.width, meta.height, meta.format], [800, 600, "png"]);
+  const wedge = await pool.renderWedge({ gamma: 0.65 });
+  assert.equal((await sharp(wedge).metadata()).width, 800);
+  assert.deepEqual(await pool.focus(file, 1200, 900), { box: null, faces: 0 });
+  const broken = join(dir, "broken.jpg");
+  await writeFile(broken, "not a picture");
+  await assert.rejects(pool.renderEink(broken, {}));
+  // The worker survives a failed job.
+  assert.ok((await pool.renderWedge({ gamma: 0.8 })).length > 1000);
+});
+
+test("render pool: at most maxPending jobs wait; one more is refused at once", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet, maxPending: 2 });
+  t.after(() => pool.stop());
+  const a = pool.renderEink(file, {});
+  const b = pool.renderEink(file, {});
+  await assert.rejects(pool.renderEink(file, {}), /busy/);
+  await Promise.all([a, b]);
+});
+
+test("render pool: a job that runs too long fails, the worker is replaced, the next job works", async (t) => {
+  const { file } = await photo(t);
+  const clock = manualClock();
+  const pool = new RenderPool({ clock, logger: quiet, timeoutMs: 1000 });
+  t.after(() => pool.stop());
+  const slow = assert.rejects(pool.focus(file, 1200, 900), /longer than 1000 ms/);
+  const first = pool.worker;
+  await clock.advance(1001);
+  await slow;
+  assert.equal(pool.worker, null);
+  assert.ok((await pool.renderWedge({})).length > 1000);
+  assert.notEqual(pool.worker, first);
+});
+
+test("render pool: stop fails what waits and refuses new jobs", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  const waiting = assert.rejects(pool.focus(file, 1200, 900), /stopped/);
+  await pool.stop();
+  await waiting;
+  await assert.rejects(pool.renderWedge({}), /stopped/);
+});
+
+test("render pool: a late error of a worker replaced after a timeout does not fail its successor's jobs", async (t) => {
+  const { file } = await photo(t);
+  const clock = manualClock();
+  const pool = new RenderPool({ clock, logger: quiet, timeoutMs: 1000 });
+  t.after(() => pool.stop());
+  const slow = assert.rejects(pool.focus(file, 1200, 900), /longer than 1000 ms/);
+  const retired = /** @type {import("node:worker_threads").Worker} */ (pool.worker);
+  await clock.advance(1001);
+  await slow;
+  const next = pool.renderWedge({});
+  retired.emit("error", new Error("late failure of the retired worker"));
+  assert.ok((await next).length > 1000);
+});

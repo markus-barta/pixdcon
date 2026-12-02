@@ -1,0 +1,248 @@
+/**
+ * Photo frame client types: their capabilities, commands and settings schema
+ * (PIXD-136; contract: PAIMOS knowledge `guideline photo-frame-client-api`).
+ *
+ * A frame fetches from pixdcon instead of being pushed to. Two types:
+ *  - inkplate  Inkplate 6 e-paper frame (OPS-827). Sleeps, syncs once a day,
+ *              gets a playlist of rendered pictures. Its settings use the
+ *              firmware's names; order, fit, orientation, date and gamma are
+ *              read only by the server's renderer.
+ *  - ipad      iPad slideshow (OPS-828, frame-remote.py). Syncs its own album
+ *              and owns its settings: it reports them and the values each takes
+ *              (`capabilities.settings`, which replace the defaults below, so the
+ *              page offers exactly what the frame takes); the page changes them
+ *              with a `set` command.
+ *
+ * A setting is one of:
+ *   enum    {kind: "enum", values: [...]}           one of the values (numbers or strings)
+ *   range   {kind: "range", from, to, step?}        a number in [from, to]
+ *   int     {kind: "int", min, max, presets?}       an integer in [min, max]
+ *   time    {kind: "time"}                          "HH:MM", 24 h
+ *   window  {kind: "window", nullable: true}        {start: "HH:MM", end: "HH:MM"} or null
+ *
+ * Owner: frames worker.
+ */
+
+/**
+ * @typedef {{kind: "enum", values: Array<string|number>, default: string|number}
+ *   | {kind: "range", from: number, to: number, step?: number, default: number}
+ *   | {kind: "int", min: number, max: number, presets?: number[], default: number}
+ *   | {kind: "time", default: string}
+ *   | {kind: "window", nullable: true, default: {start: string, end: string}|null}} SettingSpec
+ */
+
+/**
+ * @typedef {object} ClientType
+ * @property {string} label
+ * @property {string[]} capabilities  "images" (gets a playlist), "commands" (long poll), "battery"
+ * @property {string[]} commands      command names the type takes by default
+ * @property {Record<string, SettingSpec>} settings
+ * @property {string[]} renderKeys    settings the server's renderer reads (part of an image id)
+ * @property {"server"|"frame"} settingsBy who owns the settings: the server (handed out with sync) or the frame (reported in state, changed by a `set` command)
+ */
+
+/** @type {Readonly<Record<"inkplate"|"ipad", ClientType>>} */
+export const CLIENT_TYPES = Object.freeze({
+  inkplate: {
+    label: "Inkplate 6 (e-paper)",
+    capabilities: ["images", "battery"],
+    commands: [],
+    settings: {
+      interval_min: {
+        kind: "int",
+        min: 5,
+        max: 1440,
+        presets: [10, 30, 60, 180, 1440],
+        default: 60,
+      },
+      night: {
+        kind: "window",
+        nullable: true,
+        default: { start: "23:00", end: "07:00" },
+      },
+      sync_at: { kind: "time", default: "03:30" },
+      battery_mah: { kind: "int", min: 100, max: 20000, default: 1200 },
+      order: { kind: "enum", values: ["date", "random"], default: "date" },
+      fit: { kind: "enum", values: ["fill", "fit"], default: "fill" },
+      orientation: { kind: "enum", values: [0, 90, 180, 270], default: 0 },
+      date: {
+        kind: "enum",
+        values: ["off", "year", "month", "day"],
+        default: "month",
+      },
+      gamma: { kind: "range", from: 0.4, to: 1, step: 0.05, default: 0.65 },
+    },
+    renderKeys: ["fit", "orientation", "date", "gamma"],
+    settingsBy: "server",
+  },
+  ipad: {
+    label: "iPad frame",
+    capabilities: ["commands"],
+    // `set` is sent only to a frame that lists it in capabilities.commands (clients.js).
+    commands: ["next", "prev", "pause", "resume"],
+    settings: {
+      interval: {
+        kind: "enum",
+        values: [5, 10, 20, 30, 60, 120, 300, 900],
+        default: 60,
+      },
+      order: { kind: "enum", values: ["date", "random"], default: "date" },
+      fit: { kind: "enum", values: ["fit", "fill"], default: "fill" },
+      date: {
+        kind: "enum",
+        values: ["off", "year", "month", "day"],
+        default: "off",
+      },
+      night: {
+        kind: "enum",
+        values: ["off", "20-6", "21-7", "22-7", "23-7"],
+        default: "off",
+      },
+      night_brightness: {
+        kind: "enum",
+        values: [0.05, 0.1, 0.2, 0.3],
+        default: 0.1,
+      },
+      orientation: { kind: "enum", values: [0, 90, 180, 270], default: 90 },
+      brightness: { kind: "range", from: 0, to: 1, default: 1 },
+    },
+    renderKeys: [],
+    settingsBy: "frame",
+  },
+});
+
+/** @typedef {keyof typeof CLIENT_TYPES} ClientTypeName */
+
+/** @param {unknown} type @returns {type is ClientTypeName} */
+export function isClientType(type) {
+  return typeof type === "string" && Object.hasOwn(CLIENT_TYPES, type);
+}
+
+const SETTING_KEY = /^[a-z][a-z0-9_]{0,39}$/;
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * The schema a client's settings follow: its type's, narrowed and extended by
+ * what the client reported in `capabilities.settings` (enum: an array of
+ * values; range: {from, to}). Keys the client reported win; for a type whose
+ * frame reports its choices (ipad), keys it did not report are left out.
+ *
+ * @param {ClientTypeName} type
+ * @param {unknown} [reported] `capabilities.settings` of the client's last state
+ * @returns {Record<string, SettingSpec>}
+ */
+export function schemaFor(type, reported) {
+  const base = CLIENT_TYPES[type].settings;
+  if (!reported || typeof reported !== "object" || Array.isArray(reported))
+    return structuredClone(base);
+  /** @type {Record<string, SettingSpec>} */
+  const schema = {};
+  for (const [key, choice] of Object.entries(reported)) {
+    if (!SETTING_KEY.test(key)) continue;
+    const known = base[key];
+    if (Array.isArray(choice)) {
+      const values = choice
+        .filter(
+          (value) =>
+            (typeof value === "number" && Number.isFinite(value)) ||
+            (typeof value === "string" && value.length <= 40),
+        )
+        .slice(0, 64);
+      if (values.length === 0) continue;
+      const fallback =
+        known && "default" in known && values.includes(/** @type {any} */ (known.default))
+          ? /** @type {string|number} */ (known.default)
+          : values[0];
+      schema[key] = { kind: "enum", values, default: fallback };
+    } else if (
+      choice &&
+      typeof choice === "object" &&
+      typeof (/** @type {any} */ (choice).from) === "number" &&
+      typeof (/** @type {any} */ (choice).to) === "number" &&
+      /** @type {any} */ (choice).from < /** @type {any} */ (choice).to
+    ) {
+      const { from, to } = /** @type {{from: number, to: number}} */ (choice);
+      const fallback =
+        known?.kind === "range" && known.default >= from && known.default <= to
+          ? known.default
+          : to;
+      schema[key] = { kind: "range", from, to, default: fallback };
+    }
+  }
+  if (type !== "ipad")
+    for (const [key, spec] of Object.entries(base))
+      if (!schema[key]) schema[key] = structuredClone(spec);
+  return schema;
+}
+
+/** @param {Record<string, SettingSpec>} schema @returns {Record<string, unknown>} */
+export function defaultsOf(schema) {
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, spec]) => [key, structuredClone(spec.default)]),
+  );
+}
+
+/**
+ * Check one value against its spec.
+ *
+ * @param {SettingSpec|undefined} spec
+ * @param {unknown} value
+ * @returns {{ok: true, value: unknown} | {ok: false, reason: string}}
+ */
+export function checkValue(spec, value) {
+  if (!spec) return { ok: false, reason: "unknown setting" };
+  switch (spec.kind) {
+    case "enum":
+      return spec.values.some((choice) => choice === value)
+        ? { ok: true, value }
+        : { ok: false, reason: `one of ${spec.values.join(", ")}` };
+    case "range":
+      return typeof value === "number" &&
+        Number.isFinite(value) &&
+        value >= spec.from &&
+        value <= spec.to
+        ? { ok: true, value: Math.round(value * 1000) / 1000 }
+        : { ok: false, reason: `a number from ${spec.from} to ${spec.to}` };
+    case "int":
+      return Number.isInteger(value) &&
+        /** @type {number} */ (value) >= spec.min &&
+        /** @type {number} */ (value) <= spec.max
+        ? { ok: true, value }
+        : { ok: false, reason: `a whole number from ${spec.min} to ${spec.max}` };
+    case "time":
+      return typeof value === "string" && HHMM.test(value)
+        ? { ok: true, value }
+        : { ok: false, reason: "a time HH:MM" };
+    case "window": {
+      if (value === null) return { ok: true, value: null };
+      const window = /** @type {any} */ (value);
+      return window &&
+        typeof window === "object" &&
+        typeof window.start === "string" &&
+        typeof window.end === "string" &&
+        HHMM.test(window.start) &&
+        HHMM.test(window.end) &&
+        window.start !== window.end
+        ? { ok: true, value: { start: window.start, end: window.end } }
+        : { ok: false, reason: 'null or {"start": "HH:MM", "end": "HH:MM"}' };
+    }
+  }
+}
+
+/**
+ * Bring stored settings in line with a schema: keep valid values, fill the
+ * rest with defaults, drop keys the schema does not know.
+ *
+ * @param {Record<string, SettingSpec>} schema
+ * @param {Record<string, unknown>} settings
+ * @returns {Record<string, unknown>}
+ */
+export function conform(schema, settings) {
+  /** @type {Record<string, unknown>} */
+  const result = {};
+  for (const [key, spec] of Object.entries(schema)) {
+    const checked = checkValue(spec, settings[key]);
+    result[key] = checked.ok ? checked.value : structuredClone(spec.default);
+  }
+  return result;
+}
