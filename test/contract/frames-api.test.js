@@ -185,7 +185,7 @@ test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings,
   assert.equal(s.now, Date.parse("2026-12-02T10:00:00Z") / 1000);
   assert.deepEqual(s.settings, {
     interval_min: 60, night: { start: "23:00", end: "07:00" }, sync_at: "03:30", battery_mah: 1200,
-    order: "date", fit: "fill", orientation: 0, date: "month", gamma: 0.65, overlay_style: "subtle", number: "off",
+    order: "date", fit: "fill", orientation: 0, date: "month", gamma: 0.65, overlay_style: "plate", number: "off",
   });
   assert.equal(s.settings_rev, 1);
   // 03:30 Vienna on 3 December = 02:30 UTC.
@@ -204,7 +204,7 @@ test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings,
   const options = JSON.parse(png.body.toString().slice(4));
   assert.deepEqual(
     [options.width, options.height, options.fit, options.orientation, options.gamma, options.date, options.taken, options.overlay, options.number],
-    [800, 600, "fill", 0, 0.65, "month", "2021-02-14", "subtle", ""],
+    [800, 600, "fill", 0, 0.65, "month", "2021-02-14", "plate", ""],
   );
   assert.deepEqual(options.focus, { x: 0.4, y: 0.3, w: 0.2, h: 0.2 });
   const etag = png.headers.get("etag");
@@ -362,12 +362,12 @@ test("frames: a setting added to the schema is filled in on load, with a new rev
   const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(), render: fakeRender(), zone: "Europe/Vienna" });
   await again.start();
   const ink = again.clients.authenticate("inkplate6", TOKEN_A);
-  assert.equal(ink.settings.overlay_style, "subtle");
+  assert.equal(ink.settings.overlay_style, "plate");
   assert.equal(ink.rev, 5, "the frame reads its settings again");
   // stop() writes what is dirty (the stack's own cleanup removes the folder after this test).
   await again.stop();
   const stored = JSON.parse(await readFile(file, "utf8"));
-  assert.equal(stored.clients.inkplate6.settings.overlay_style, "subtle");
+  assert.equal(stored.clients.inkplate6.settings.overlay_style, "plate");
   assert.equal(stored.clients.inkplate6.rev, 5);
   // A second load changes nothing.
   const third = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(), render: fakeRender(), zone: "Europe/Vienna" });

@@ -55,7 +55,7 @@ const FIELDS = {
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
   orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
   date: { label: "Date on the picture", group: "picture", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
-  overlay_style: { label: "Date and status marks", group: "picture", hint: "How the date and the frame's battery and status marks sit on the photo.", options: { subtle: "Shadow (subtle)", plate: "Plate" } },
+  overlay_style: { label: "Date and status marks", group: "picture", hint: "How the date and the frame's battery and status marks sit on the photo.", options: { plate: "Plate", subtle: "Shadow (subtle)" } },
   number: { label: "Photo number", group: "picture", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
   gamma: { label: "E-paper gamma", group: "picture", hint: "Lower lifts the shadows; 1 leaves the photo as it is.", text: (v) => Number(v).toFixed(2) },
   brightness: { label: "Brightness", group: "picture", text: share },

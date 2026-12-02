@@ -52,8 +52,9 @@
  * frame's date face (src/frames/caption-font.js), at a 32 px em, kerned,
  * black: cap height 20 px, baseline 28 px below the box top (y 578),
  * descenders end 9 px further down. The mode changes only
- * the box width. That is `overlay` "plate"; "subtle" (the default) draws no
- * box: the text at the same place, over a white copy of itself 1 and 2 px
+ * the box width. That is `overlay` "plate" (the default; Markus found the
+ * shadow on the panel looking like a fault, a new style may follow from
+ * INK's trials); "subtle" draws no box: the text at the same place, over a white copy of itself 1 and 2 px
  * lower, a fine shadow that keeps it legible on dark parts of the photo (the
  * firmware draws its battery and status marks in the same style).
  *
@@ -194,7 +195,7 @@ function settings(options) {
   if (typeof number !== "string" || !/^[#0-9/]{0,12}$/.test(number)) {
     throw new RangeError(`number must be up to 12 of # 0-9 /, got ${number}`);
   }
-  const overlay = o.overlay ?? "subtle";
+  const overlay = o.overlay ?? "plate";
   if (overlay !== "subtle" && overlay !== "plate") {
     throw new RangeError(`overlay must be "subtle" or "plate", got ${overlay}`);
   }
@@ -566,7 +567,7 @@ async function composePicture(input, pw, ph, s) {
  *   focus          the region "fill" keeps, fractions of the upright photo
  *   gamma          default 0.65
  *   date, taken    the caption (module comment), default off
- *   overlay        "subtle" (default) or "plate", how the caption sits on the photo
+ *   overlay        "plate" (default) or "subtle", how the caption sits on the photo
  *   number         the photo's number ("#15", "15/196"), bottom right, smaller; "" none
  *   locale         "de", the only one
  * @returns {Promise<Buffer>} PNG, 4-bit palette of the 8 LEVELS

@@ -519,10 +519,10 @@ test("the date caption on a plate: bottom left, anti-aliased, leaves the corners
   assert.ok(outside.size > 1, "dithered photo above the box");
 });
 
-test("the subtle caption (default): no box, black text over a white shadow 1 and 2 px below, same place", async () => {
+test("the subtle caption: no box, black text over a white shadow 1 and 2 px below, same place", async () => {
   const grey = await greyJpeg(800, 600, () => 60);
-  const plain = await decode(await renderEink(grey, { date: "off", taken: "2026-05-17" }));
-  const dated = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17" }));
+  const plain = await decode(await renderEink(grey, { date: "off", taken: "2026-05-17", overlay: "subtle" }));
+  const dated = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "subtle" }));
   const plate = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "plate" }));
   const { size, height, padX, margin } = CAPTION;
   const boxW = Math.ceil(measure("17. Mai 2026", size)) + 2 * padX;
