@@ -1,342 +1,249 @@
-# Deploy Guide
+# Deploy Guide (pixdcon v2)
 
-## Server
+hsb1 runs **pixdcon v2** (`v2/`, Node 24) in the container `pixdcon2-edge`. pixdcon v1
+(the repo root `src/`, the container `pixdcon`, the image `ghcr.io/markus-barta/pixdcon`)
+is retired since PIXD-117. The same procedure is kept as the Paimos knowledge entry
+`runbook/deploy-to-hsb1` on PIXD; keep the two in step.
 
-| What       | Value                                             |
-| ---------- | ------------------------------------------------- |
-| Host       | `hsb1` (SSH as `mba@hsb1`)                        |
-| Mount root | `~/docker/mounts/pixdcon/`                        |
-| Stack      | nixcfg-managed — `compose-hsb1.service` (OPS-116) |
-| Image      | `ghcr.io/markus-barta/pixdcon:<version>@sha256:…` (pinned in nixcfg) |
+## What runs
 
-> ⚠ **There is no `~/docker/docker-compose.yml` any more.** The hsb1 container
-> stack moved into nixcfg and is reconciled by a systemd oneshot,
-> `compose-hsb1.service`. `cd ~/docker && docker compose …` fails with
-> `no configuration file provided: not found`.
+| What        | Value |
+| ----------- | ----- |
+| Host        | hsb1, `mba@192.168.1.101` on the home LAN. Its login shell is fish: send multi-line commands with `ssh … bash -s <<'EOF'` |
+| Container   | `pixdcon2-edge`, host network, web page and API on port 8080 |
+| Image       | `ghcr.io/markus-barta/pixdcon2:sha-<short>@sha256:<index digest>`, set as `pixdcon2EdgeImage` in nixcfg `hosts/hsb1/docker/compose-spec.nix` |
+| Config      | `~/docker/mounts/pixdcon2-edge/config.json`. The directory is mounted at `/data`; v2 replaces the file atomically |
+| Scenes      | `~/docker/mounts/pixdcon/scenes/` → `/data/scenes`, **read-only** in the container |
+| Scene state | `~/docker/mounts/pixdcon/scenes/pixoo/.state/` → `/data/scenes/pixoo/.state` (writable; boiler history of `home3`) |
+| funkeykid   | Owned by project FUNK: `~/docker/mounts/funkeykid-scene/` → `/data/scenes/funkeykid`, pictures from `~/docker/mounts/funkeykid/images/`. Not deployed from this repo |
+| Generated   | `~/docker/mounts/pixdcon/generated-scenes/` → `/data/generated-scenes`, read-only. The page's scene copy writes there, so it cannot write on hsb1 (not tried); make a second version as a file instead (below) |
+| Secrets     | `/run/agenix/hsb1-pixdcon-env` (never read it) |
+
+Scene paths in the config are relative to the config file: `./scenes/ulanzi/clock.js` is
+`/data/scenes/ulanzi/clock.js` in the container.
+
+> ⚠ Never `docker inspect` the container: it prints the environment with the secrets.
 >
-> Restart or recreate the container with:
->
-> ```bash
-> ssh mba@hsb1 "docker restart pixdcon"   # plain restart (same image, same env)
-> # recreate only pixdcon (new image or env) — see "Recreate pixdcon only" below
-> ```
->
-> ⚠ **Do not use `sudo systemctl restart compose-hsb1.service` for a pixdcon
-> deploy.** Its start script runs `up -d --remove-orphans` for the whole stack
-> and then **always force-recreates `hsb1-home`**, so every pixdcon deploy would
-> also restart that container. The compose spec lives in nixcfg
-> (`hosts/hsb1/docker/compose-spec.nix`), not here.
->
-> hsb1 is on the home LAN: `mba@192.168.1.101` works when `hsb1` does not
-> resolve on the Mac.
+> ⚠ Never run `sudo systemctl restart compose-hsb1.service` for a pixdcon deploy. It reconciles
+> the whole hsb1 stack (PIXD-107 is open to separate `pixdcon2-edge` from it). There is no
+> `~/docker/docker-compose.yml`; the stack lives in nixcfg.
 
-## Container vs. Host Mount
+## Which path
 
-```
-Image (/app/)                     Host mount (/data/)
-├── src/                          ├── config.json          (rw)
-├── lib/                          ├── scenes/              (rw)
-├── node_modules/                 │   ├── ulanzi/
-└── (application code only)       │   └── pixoo/
-                                  └── generated-scenes/    (rw)
-```
+| Changed | Path |
+| ------- | ---- |
+| `scenes/**` (a scene file, pictures next to a scene) | **A**: copy to the scene mount, hot reload |
+| Which scene a display shows, settings, a new scene key | **B**: config through the API |
+| `v2/**`, `lib/**`, `assets/**`, `v2/Dockerfile`, dependencies | **C**: new image, nixcfg pin, switch by OPS |
 
-- **Image** (`/app/`) = application code only. Changes require CI build + pull.
-- **Host mount** (`/data/`) = all user data. Changes hot-reload, no restart needed.
+Before any of them: a PIXD ticket with the work marker, tests green, PR merged. Tell the FUNK
+session and OPS before anything that restarts the container; FUNK's scene runs in it.
 
-| Host path                          | Container path            | Mode |
-| ---------------------------------- | ------------------------- | ---- |
-| `mounts/pixdcon/config.json`       | `/data/config.json`       | rw   |
-| `mounts/pixdcon/scenes/`           | `/data/scenes/`           | rw   |
-| `mounts/pixdcon/generated-scenes/` | `/data/generated-scenes/` | rw   |
+The live files on hsb1 are the truth. The repo's `config.json` is a development sample, and the
+live scene files can differ from the repo when someone edited them on the host.
 
-Scene paths in `config.json` are **relative** to the config file (e.g. `./scenes/ulanzi/clock.js` resolves to `/data/scenes/ulanzi/clock.js` in the container).
+## A. Scene file (no restart)
 
----
+1. **Drift check.** The live file must equal the last merged version:
 
-## Source of truth — read this first
-
-> **The live mount on `hsb1` is authoritative for `config.json` and `scenes/*.js`.**
-> The repo's `config.json` is a dev sample. The repo's `scenes/*.js` are the canonical version of _committed_ scenes, but the host copies can drift (web UI saves settings into `config.json`; "Clone & Detach" writes to `generated-scenes/`).
-
-| Asset                           | Authoritative location                               | Edited by                    |
-| ------------------------------- | ---------------------------------------------------- | ---------------------------- |
-| `config.json` (effective)       | `mba@hsb1:~/docker/mounts/pixdcon/config.json`       | Web UI saves + manual `scp`  |
-| `scenes/*.js` (committed)       | Repo `scenes/`, mirrored to host on deploy           | Editor + `scp` to live mount |
-| `generated-scenes/*.js`         | `mba@hsb1:~/docker/mounts/pixdcon/generated-scenes/` | Web UI "Clone & Detach" only |
-| App code (`src/`, `lib/`, deps) | Release image `ghcr.io/markus-barta/pixdcon:<version>` | `v<version>` tag → release workflow; hsb1 pin in nixcfg |
-
-**Before any change to a scene that's currently running:**
-
-```bash
-# Snapshot the live copy so you can roll back instantly
-ssh mba@hsb1 "cp ~/docker/mounts/pixdcon/scenes/pixoo/home.js ~/docker/mounts/pixdcon/scenes/pixoo/home.js.bak"
-```
-
-**Before changing `config.json`:**
-
-```bash
-# Pull the live config first — it has settings the repo doesn't
-scp mba@hsb1:~/docker/mounts/pixdcon/config.json /tmp/config.live.json
-# Edit /tmp/config.live.json, then push back
-scp /tmp/config.live.json mba@hsb1:~/docker/mounts/pixdcon/config.json
-```
-
----
-
-## Scene hot-reload — how it actually works
-
-`ScenesWatcher` (`lib/scenes-watcher.js`) watches every directory returned by `SceneLoader.getSceneDirs()` (one per scene path in `config.json`). On `change`/`rename` for any `*.js`:
-
-1. Debounce 500 ms.
-2. `findScenesByFilename(filename)` → matching scene names.
-3. For each match: `SceneLoader.clearScene(name)`:
-   - Calls `scene.destroy(ctx)` so MQTT subs and intervals are released.
-   - Removes the cache entry.
-   - Sets `_reloadTokens.set(name, Date.now())`.
-4. Render loop's next tick re-imports with `?t=<token>` appended to the path → ESM cache miss → fresh module → `init()` runs again.
-
-**Implication:** `scp newfile.js` to the live mount is the entire deploy. No restart, no `touch config.json`. Container stays up.
-
-**Failure modes:**
-
-- New module throws on import → render loop catches, logs `[SceneLoader] Failed to load scene "<name>"`, retries with backoff (1s → 10min cap). Display shows last frame until recovery; re-`scp` a working version to fix.
-- New `init()` throws → same as above; `destroy()` of the _previous_ version already ran, so the previous subscriptions are gone.
-- New `settingsSchema` adds keys → defaults apply automatically; existing values in `config.json` survive untouched.
-
----
-
-## Deploy paths
-
-### 1. Scene file changed (`scenes/*.js`)
-
-```bash
-scp scenes/pixoo/home.js mba@hsb1:~/docker/mounts/pixdcon/scenes/pixoo/home.js
-# ScenesWatcher detects the change and hot-reloads within seconds.
-# No container restart needed.
-
-# Optional: confirm reload landed
-ssh mba@hsb1 "docker logs pixdcon --tail 20 | grep -E 'evicted|Loaded scene|Failed'"
-```
-
-### 1a. Iterative scene rewrite (e.g. v2 of `home.js`)
-
-When you're going to push many tweaks in a row, work safely:
-
-```bash
-# 1. Snapshot the live version (one time, at the start of the session)
-ssh mba@hsb1 "cp ~/docker/mounts/pixdcon/scenes/pixoo/home.js ~/docker/mounts/pixdcon/scenes/pixoo/home.js.bak"
-
-# 2. Iterate: edit local → scp → watch logs → repeat
-scp scenes/pixoo/home.js mba@hsb1:~/docker/mounts/pixdcon/scenes/pixoo/home.js
-ssh mba@hsb1 "docker logs pixdcon --tail 5"
-
-# 3. Roll back fast if something goes sideways
-ssh mba@hsb1 "cp ~/docker/mounts/pixdcon/scenes/pixoo/home.js.bak ~/docker/mounts/pixdcon/scenes/pixoo/home.js"
-
-# 4. When happy, commit + push the local file (image is unchanged — repo is just history)
-git add scenes/pixoo/home.js && git commit && git push
-```
-
-Notes:
-
-- ScenesWatcher fires on every save → leave windows open and watch logs.
-- Brittle changes (new MQTT topics, new image assets) need the assets in place _before_ the scp lands or `init()` will throw on first load.
-
-### 1b. Visual verification — capture the live frame
-
-`pixdcon` already serves the live render on `GET /api/previews` (the same data the web UI shows). Use `scripts/preview-to-png.js` to fetch + decode + upscale to a PNG you can eyeball:
-
-```bash
-# Defaults: --host hsb1:8080 --device pixoo-159 --out /tmp/frame.png --scale 8
-node scripts/preview-to-png.js
-open /tmp/frame.png
-
-# Other devices / scales:
-node scripts/preview-to-png.js --device pixoo-189 --scale 16
-node scripts/preview-to-png.js --host localhost:8080
-```
-
-The buffer captured is the exact RGB sent to the device on the last `push()`. If the device is unreachable, no frame is captured (push throws before the preview hook fires).
-
-### 1c. Inject test state via retained MQTT
-
-For value-specific testing without waiting for the real world (e.g. seeing what the UV tile looks like at UVI 11 in the middle of winter), scenes should expose debug-override topics under `pixdcon/debug/<key>`. Pattern: handler accepts a numeric/JSON payload to override, treats null/empty as clear.
-
-Example — inject extreme UV state on `home`:
-
-```bash
-PASS='<MOSQUITTO_PASS>'   # from /run/agenix/hsb1-pixdcon-env on hsb1
-H='192.168.1.101'
-
-# Set: current UVI=11 + a 14-element forecast for hours 06..19
-ssh mba@hsb1 "echo 11 | mosquitto_pub -h $H -u smarthome -P '$PASS' -t pixdcon/debug/uv_now_override -r -s"
-ssh mba@hsb1 "echo '[0,0.5,1.5,3,5,7,9,11,11,10,8,5,2,0]' | mosquitto_pub -h $H -u smarthome -P '$PASS' -t pixdcon/debug/uv_hourly_override -r -s"
-
-# Capture
-node scripts/preview-to-png.js --out /tmp/uv-extreme.png
-
-# Clear (use -n for a null payload — NOT -s with empty stdin, which sends "\n")
-ssh mba@hsb1 "mosquitto_pub -h $H -u smarthome -P '$PASS' -t pixdcon/debug/uv_now_override -r -n"
-ssh mba@hsb1 "mosquitto_pub -h $H -u smarthome -P '$PASS' -t pixdcon/debug/uv_hourly_override -r -n"
-```
-
-Existing debug-override topics on `home`:
-
-- `pixdcon/debug/bri_override` — display brightness 1-100 (or empty to clear)
-- `pixdcon/debug/uv_now_override` — current UVI float
-- `pixdcon/debug/uv_hourly_override` — JSON array of 14 hourly UVI floats (06..19)
-
-### 2. Config changed (`config.json`)
-
-> ⚠ **Pull-before-push.** The live config is edited by the web UI and is almost always ahead of the repo's `config.json`. Overwriting it blindly will revert UI-saved settings.
-
-```bash
-# Pull → edit → push
-scp mba@hsb1:~/docker/mounts/pixdcon/config.json /tmp/config.live.json
-$EDITOR /tmp/config.live.json
-scp /tmp/config.live.json mba@hsb1:~/docker/mounts/pixdcon/config.json
-```
-
-ConfigWatcher picks it up automatically. No restart needed.
-
-Config is mounted rw — the web UI can persist settings edits from inside the container.
-
-### 3. Core code changed (`src/`, `lib/`, `package.json`, `Dockerfile`) — a release
-
-hsb1 runs a **pinned release image**: nixcfg `hosts/hsb1/docker/compose-spec.nix` sets
-`image = "ghcr.io/markus-barta/pixdcon:<version>@sha256:<index digest>"` (PIXD-50). Pulling `latest`
-or recreating the container does **not** change what runs; only a new pin does. `latest` is still
-built on every main push, for local use only.
-
-1. **Reserve the release coordinate** in `version.json`: current UTC as `YYMMDDhhmmss.0.0`, scheme
-   `inspr-calver-3`, strictly later than the previous release. Commit it in the release PR.
-2. **Review the shared presentation pin** (versioning doctrine, "already adopted"): compare
-   `vendor/inspr-versioning/manifest.json` with inspr-at/inspr; re-vendor only if the approved display
-   config or renderer changed.
-3. **PR → CI green → merge.** Then tag the merge commit and push the tag:
    ```bash
-   git tag -a v<version> <merge-sha> -m "pixdcon <version>"; git push origin v<version>
-   gh run watch          # release workflow: tag == version.json → :<version> (amd64 + arm64)
-   docker buildx imagetools inspect ghcr.io/markus-barta/pixdcon:<version> | grep -m1 '^Digest'
+   git show <last deployed merge>:scenes/<type>/<s>.js | shasum -a 256
+   ssh mba@192.168.1.101 "sha256sum ~/docker/mounts/pixdcon/scenes/<type>/<s>.js"
    ```
-4. **Backup** scenes + config.json outside the mount (section 1a / below) and, if the release
-   changes `scenes/`, check the live files for drift.
-5. **Pin PR in nixcfg** (OPS, release-pin carve-out): only the image line + its comment,
-   `# release <version> (PIXD-n)`. Cross-family gate, then **Markus's explicit go** — the hsb1 switch
-   also force-recreates `hsb1-home`.
-6. **At the switch:** copy changed scene files (section 1) right before or after; the switch
-   recreates pixdcon on the new pinned image (and on env-file rotation, via the `pixdcon.env-rev` label).
-7. **Verify** (below) and record version, digest and evidence on the tickets.
 
-```bash
-# Backup (outside the mount); hsb1's login shell is fish, so run bash explicitly
-ssh mba@hsb1 'bash -s' <<'EOS'
-set -e   # a failed copy must fail the backup, not end in a cheerful echo
-B=~/backups/pixdcon/$(date +%Y%m%d-%H%M%S); mkdir -p "$B"
-cp -a ~/docker/mounts/pixdcon/scenes "$B/scenes"; cp -a ~/docker/mounts/pixdcon/config.json "$B/"; echo "$B"
-EOS
-```
+   A difference means someone edited live: stop and ask.
 
-#### Recreate pixdcon only (same image, e.g. after a manual config fix)
+2. **Backup** the live file(s) outside the mount:
 
-Uses the compose file and project directory the running container was created from (compose
-labels — the nix store path changes with every nixcfg switch) and the same lock as
-`compose-hsb1.service`. It never changes the image: the pin decides that.
-
-```bash
-ssh mba@hsb1 'bash -s' <<'EOS'
-set -e
-f=$(docker ps -a --filter 'name=^pixdcon$' --format '{{.Label "com.docker.compose.project.config_files"}}')
-d=$(docker ps -a --filter 'name=^pixdcon$' --format '{{.Label "com.docker.compose.project.working_dir"}}')
-flock -w 570 /run/lock/compose-hsb1.lock docker compose -p docker -f "$f" --project-directory "$d" up -d --force-recreate --no-deps pixdcon
-EOS
-```
-
-#### Verify
-
-Never use `docker inspect` (it prints the resolved environment, secrets included).
-
-```bash
-curl -s http://192.168.1.101:8080/api/status | jq '{version, version_scheme, mqttConnected, deviceHealth}'
-ssh mba@hsb1 "docker ps --filter name=pixdcon --format '{{.Names}} | {{.Image}} | {{.Status}}'"
-ssh mba@hsb1 "docker logs pixdcon --since 2m 2>&1 | grep -E ' WARN | ERROR |Running'"
-node scripts/preview-to-png.js --host 192.168.1.101:8080 --device pixoo-159 --out /tmp/frame.png --scale 8
-```
-
-#### Roll back
-
-Revert the nixcfg pin commit to the previous `<version>@sha256:…` (a PR, Markus's go, hsb1 switch),
-and copy the backed-up scenes/ and config.json back if the release changed them. Earlier release
-images stay in GHCR under their immutable version tags.
-
-Workflow: `.github/workflows/build-and-push.yml`
-Images: `ghcr.io/markus-barta/pixdcon:<version>` (releases), `:latest` (main, not deployed)
-Platforms: `linux/amd64`, `linux/arm64`
-
----
-
-## Initial scene seeding
-
-On first deploy (or after adding a new scene), copy scene files from the repo to the host mount:
-
-```bash
-# Full sync (preserves directory structure):
-scp -r scenes/ulanzi/ mba@hsb1:~/docker/mounts/pixdcon/scenes/ulanzi/
-scp -r scenes/pixoo/ mba@hsb1:~/docker/mounts/pixdcon/scenes/pixoo/
-
-# Create generated-scenes dir if needed:
-ssh mba@hsb1 "mkdir -p ~/docker/mounts/pixdcon/generated-scenes"
-```
-
----
-
-## Useful ops
-
-```bash
-# Logs (live)
-ssh mba@hsb1 "docker logs -f pixdcon"
-
-# Restart
-ssh mba@hsb1 "docker restart pixdcon"
-
-# Recreate pixdcon on the same pinned image (e.g. after a manual config fix): see section 3.
-# A new image only arrives through a new pin in nixcfg (a release), never through docker pull.
-
-# Container status
-ssh mba@hsb1 "docker ps | grep pixdcon"
-```
-
----
-
-## A/B testing a scene safely
-
-Run a new scene version alongside the live one instead of overwriting it:
-
-1. Copy the scene to a dated working file (`home.js` → `home260815a.js`) and `scp`
-   it to the mount.
-2. Add a **new** key to `config.json` pointing at it — additive, changes nothing:
-   ```json
-   "home_v2": { "path": "./scenes/pixoo/home260815a.js" }
-   ```
-   Give the module a distinct `name` / `pretty_name` too, or the web UI lists
-   both versions under the old scene's label.
-3. Switch the device with the API (persists to `config.json` since PIXD-40):
    ```bash
-   ssh mba@hsb1 "curl -sS -X POST localhost:8080/api/scene -H 'Content-Type: application/json' \
-     -d '{\"deviceName\":\"pixoo-159\",\"scene\":\"home_v2\"}'"
+   ssh mba@192.168.1.101 bash -s <<'EOF'
+   set -e
+   B=~/backups/pixdcon/$(date +%Y%m%d-%H%M%S)-<ticket>; mkdir -p "$B"
+   cp -a ~/docker/mounts/pixdcon/scenes/<type>/<s>.js "$B/"; echo "$B"
+   EOF
    ```
-   Note the field is `deviceName`, not `device`.
-4. Roll back by POSTing the original scene key. The original file is never touched.
 
-> Before PIXD-39, editing a scene file _after_ registering it but _before_
-> assigning it to a device left a stale ESM module cached — the panel rendered
-> old code while `/api/scenes` reported the new metadata. Fixed; a restart is no
-> longer needed to pick up such an edit.
+3. **Copy:**
 
-**Land it when you're happy.** The dated file is scaffolding, not a destination —
-copy its contents over the real scene, restore the module's original
-`name`/`pretty_name`, drop the temporary key, point the device back at the
-original key, and delete the working file. Leaving a device pointed at a dated
-scratch filename is how `scenes/` accumulated 19 dead `home2603xx` variants
-before PIXD-43 cleared them out.
+   ```bash
+   scp scenes/<type>/<s>.js mba@192.168.1.101:~/docker/mounts/pixdcon/scenes/<type>/
+   ```
+
+   The watcher (`v2/src/scenes/scenes-watcher.js`) looks at every folder that holds a
+   registered scene (not at subfolders) and counts `*.js` files there; it also watches a scene's
+   own `*-assets` folders, where any file counts. It waits 500 ms after the last event on a file
+   and reloads a scene only when the file really changed. A picture replaced under the same file
+   name still needs a container restart, because `lib/pixoo-image.js` caches decoded pictures.
+
+4. **A new scene** also needs its key in the config (path B, whole file):
+   `"scenes": {"<key>": {"path": "./scenes/<type>/<s>.js"}}`.
+
+5. **Verify** (below).
+
+Scenes may import `../../lib/pixoo-font.js` and `../../lib/pixoo-image.js`. `lib/` and
+`assets/` come from the image, so a change there is path C.
+
+If the new file fails, the display's `effective.phase` goes to `retrying`, and `health.lastError`
+and the log name the error. Copy the backup back; it reloads the same way.
+
+## B. Config (no restart, except `mqtt`)
+
+The page at `http://192.168.1.101:8080` writes into the live config. Never copy a file over it.
+Run these on hsb1 against `http://127.0.0.1:8080`, and print only the parts of the config you need.
+
+**Prefer the targeted calls.** Each changes one thing in one write and leaves the rest of the
+file as it is:
+
+- **Show another scene on a display:**
+
+  ```bash
+  curl -sS -X POST http://127.0.0.1:8080/api/scene -H 'Content-Type: application/json' \
+    -d '{"deviceName":"<device>","scene":"<key>"}'
+  ```
+
+  `{"ok":true}` means it runs and is saved. `"persisted":false` in the answer means it runs but
+  is **not** saved (the config file is invalid, or the display exists only through an overlay)
+  and will not survive a restart. A choice made this way beats and clears a stored scene overlay
+  for that display. The field is `deviceName`, not `device`.
+
+- **Name, comment, IP, enabled, preview of a display:** `POST /api/device/save` with
+  `{"deviceName":"<device>","patch":{…}}`.
+- **Settings of a scene on one display:** `PUT /api/v2/devices/<device>/settings/<scene>` with
+  `{"set":{"<key>":<value>}}`. It stores only the keys you send (and clears their MQTT
+  overlays); `"reset":["<key>"]` removes a saved key. Do not use the v1 call
+  `POST /api/scene-settings/save`: it replaces the whole saved set, so every key you leave out
+  is deleted.
+
+**The whole file**, only for what has no targeted call (a new scene key, for example):
+`POST /api/config/file` replaces the file with what you send and has **no conflict check**. A
+change the page saved after your read is lost. So:
+
+1. Make sure nobody uses the page meanwhile.
+2. `GET /api/config/file` → keep the answer as backup in `~/backups/pixdcon/<ts>-<ticket>/`.
+3. Change a copy of it.
+4. Right before posting, `GET /api/config/file` again and compare it with the backup. If it
+   differs, start again at step 2.
+5. `POST /api/config/file` with the complete config. The server validates first and answers
+   `400 invalid_config` without writing if it is wrong.
+6. `GET /api/config/file` once more and keep it next to the backup as the "after" snapshot.
+
+Rollback: `GET` the live config and compare it with the "after" snapshot. If they match, POST
+the backup. If they differ, someone changed something since: carry those changes into the
+backup first, then POST it, again with nobody using the page.
+
+**Exception:** `mqtt` settings take effect only after a restart. `GET /api/v2/status` →
+`controller.restartRequired` says when one is pending; restart as described under "Restart and
+logs".
+
+v2 also picks up an edit of the file on disk, but the API is the safe way: it validates first.
+
+## C. Image
+
+hsb1 runs a pinned image. Pulling or restarting does not change what runs.
+
+1. Merge the PR. The workflow "Build and Push pixdcon2" (`.github/workflows/pixdcon2.yml`) builds
+   `ghcr.io/markus-barta/pixdcon2:sha-<short>` for amd64 and arm64 and moves `latest`. Wait
+   until it is green.
+2. Read the index digest (the package is public):
+
+   ```bash
+   docker buildx imagetools inspect ghcr.io/markus-barta/pixdcon2:sha-<short> | grep -m1 '^Digest'
+   ```
+
+3. Check the image on the workstation, never on hsb1: pull it by digest in Colima and run it
+   with `--network none`.
+4. If the image changes scenes too, back up the live scenes and config first.
+5. Give OPS the tag, the digest, the pixdcon PR and ticket, and the previous pin for rollback.
+   **OPS** changes `pixdcon2EdgeImage` in a nixcfg PR and switches hsb1. Do not switch yourself.
+6. After the switch: verify, then copy the scene files the change needs (path A).
+
+**Rollback:** OPS pins the previous `sha-<short>@sha256:…` again. Old images stay in GHCR.
+
+A change to code in the image needs the cross-family review gate before merge
+(`paimos model resolve review-gate --author-family <yours>`). A pure scene change does not
+(Markus's rule for display tweaks: implement, test, merge, deploy).
+
+A `v<version>` tag would also publish `pixdcon2:<version>`, but hsb1 pins the `sha-` builds of
+main, and `version.json` has not been bumped for pixdcon2. `GET /api/status` therefore reports the
+`version.json` coordinate, not the build; the image tag in `docker ps` says which build runs.
+
+## Verify
+
+```bash
+ssh mba@192.168.1.101 bash -s <<'EOF'
+docker ps --filter name=pixdcon2-edge --format '{{.ID}} {{.Image}} {{.Status}}'
+curl -s http://127.0.0.1:8080/api/v2/devices/<device>      # desired and effective scene, phase, health
+docker logs --since 5m pixdcon2-edge 2>&1 | grep -E ' (WARN|ERROR) |<scene name>'
+EOF
+```
+
+- A scene is running when `effective.scene` is the expected key, `effective.phase` is
+  `running`, `health.state` is `online` and `health.lastFrameAt` keeps moving.
+- A built-in mode (for example `builtin:clock`) shows `effective.phase` `builtin` and sends no
+  frames of its own; there `health.state` `online` and a moving `health.lastContactAt` are the
+  check.
+- If `desired.scene.source` is `overlay`, a stored MQTT overlay decides what the display shows
+  (for `pixoo-189` the Home Assistant remote toggle). That is a setting, not a fault.
+- **Picture of a display:** the page, or `GET /api/previews` as a PNG:
+
+  ```bash
+  npm install   # once, at the repo root: the script needs sharp
+  node scripts/preview-to-png.js --host 192.168.1.101:8080 --device ulanzi-56 --out /tmp/frame.png --scale 16
+  ```
+
+  Pixoo previews are the exact frame pushed; Ulanzi previews are what the device reports.
+
+## Restart and logs
+
+```bash
+ssh mba@192.168.1.101 "docker logs -f pixdcon2-edge"      # logs
+ssh mba@192.168.1.101 "docker restart pixdcon2-edge"      # same image, same env
+```
+
+A restart takes every display dark for some seconds; tell FUNK and OPS first. Recreating the
+container (new image or env) is OPS's switch, never a `docker compose` call of yours.
+
+## A second version of a scene
+
+Run a new version next to the live one instead of overwriting it:
+
+1. Copy the scene file under a new name and give the module a distinct `name` /
+   `pretty_name`, or the page lists both under the old label. Example: `clock_with_homestats2`
+   (PIXD-132).
+2. A scene that keeps history needs its own state file in the copy, or both versions write the
+   same one. `home2` and `home3` keep the boiler history in `BOILER_STATE_PATH`
+   (`.state/home2-boiler.json`, `.state/home3-boiler.json`): give the copy
+   `.state/<new name>-boiler.json`. Only `scenes/pixoo/.state/` is writable in the container.
+3. Copy it to the mount (path A) and register the new key (path B, whole file). The original
+   file and key stay untouched.
+4. Switch one display to it with `POST /api/scene`. Going back is one `POST /api/scene` with the
+   original key.
+5. Land it or drop it: either the copy replaces the original (restore its `name`, point the
+   display back, remove the trial key and file), or it stays as its own scene on purpose. Do not
+   leave dated scratch copies behind; `scenes/` once held 19 dead `home2603xx` variants
+   (PIXD-43).
+
+## Test state through retained MQTT
+
+Some scenes accept debug overrides on `pixdcon/debug/<key>` (a value overrides, an empty or
+null payload clears):
+
+- `pixdcon/debug/bri_override`: brightness, 1-100 for the Pixoo scenes `home`, `home2`,
+  `home3`, but 1-255 for the Ulanzi scenes `clock_with_homestats`, `clock_with_homestats2`. The
+  same value gives different brightness on the two kinds of display.
+- `pixdcon/debug/mode_override`, `pixdcon/debug/battery_pct`, `pixdcon/debug/battery_state`:
+  the two clock scenes
+- `pixdcon/debug/uv_now_override`, `pixdcon/debug/uv_hourly_override` (14 hourly values
+  06..19): UV tile of `home`
+
+The topics are not per display: every display running a listening scene follows them.
+
+```bash
+H=192.168.1.101
+mosquitto_pub -h $H -u smarthome -P "$MOSQUITTO_PASS" -t pixdcon/debug/bri_override -r -m 20
+node scripts/preview-to-png.js --host $H:8080 --device pixoo-159 --out /tmp/bri.png --scale 8
+mosquitto_pub -h $H -u smarthome -P "$MOSQUITTO_PASS" -t pixdcon/debug/bri_override -r -n   # clear: -n, not an empty -s
+```
+
+The broker password comes from 1Password; an agent never reads it from `/run/agenix`. A retained
+override stays until it is cleared, so always clear it.

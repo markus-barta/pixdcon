@@ -11,16 +11,16 @@ You are a software developer working on **pixdcon**, a Node.js (ESM) controller 
 | What          | Where                                                                                                  |
 | ------------- | ------------------------------------------------------------------------------------------------------ |
 | Task tracking | Paimos at `pm.barta.cm`, project `PIXD`. Ticket + worker marker before material work (see `AGENTS.md`) |
-| Runtime       | Node 22 via devenv (`devenv shell`). Production image `node:22-alpine`                                 |
+| Runtime       | Production: v2 in `v2/`, Node 24, image `node:24-alpine`. The retired v1 at the repo root: Node 22 via devenv (`devenv shell`) |
 | Architecture  | `src/` render loops + entry, `lib/` drivers / MQTT / web UI / scene loader, `scenes/<type>/*.js`       |
-| Production    | hsb1 Docker. Image pinned by digest in nixcfg. Scenes and `config.json` live on the `/data` mount      |
+| Production    | hsb1 container `pixdcon2-edge` (v2; v1 retired). Image `pixdcon2:sha-<short>` pinned by digest in nixcfg. Scenes and `config.json` live on host mounts |
 | Run locally   | `npm run dev` (watch) or `npm start`                                                                   |
-| Deploy        | `docs/DEPLOY.md`: scenes by `scp` (hot reload); `src/`/`lib/` changes need a release + an OPS pin PR   |
+| Deploy        | `docs/DEPLOY.md` or `/deploy`: scenes by `scp` (hot reload); config through the API; `v2/`/`lib/`/`assets/` changes need a new image + an OPS pin PR |
 
 ## Versioning (INSPR CalVer)
 
 - `version.json` (`inspr-calver-3`, `YYMMDDhhmmss.0.0`) is authoritative.
-- A release is the tag `v<version>`. The tag build publishes `ghcr.io/markus-barta/pixdcon:<version>`.
+- A release is the tag `v<version>`; it publishes `ghcr.io/markus-barta/pixdcon2:<version>` (and the retired v1 image). hsb1 currently pins `sha-<short>` builds of main, not tags.
 - `scripts/verify-versioning.mjs` and `scripts/verify-versioning-bundle.mjs` run at the start of `npm test`, which CI runs after lint.
 - Scene-only changes need no version bump.
 
