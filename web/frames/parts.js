@@ -174,6 +174,7 @@ export function captionHtml(frame, showing, now) {
     // and when the next one comes, or why the show stands. Every field is
     // optional; `playing: false` is a state, never a fault.
     // The night: the screen is off (a dark night) or dim (dimmed, or woken for a while); `nightUntil` is when it ends.
+    // Both come from the frame alone: "night now" at the frame is a night outside the hours of its night setting.
     const night = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
     const until = night && typeof state.nightUntil === "number" && state.nightUntil > 0 ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
     const dark = night ? `${night}${until}` : "";

@@ -55,7 +55,7 @@ const FIELDS = {
   order: { label: "Order", group: "show", options: { date: "By date", random: "Shuffled" } },
   night: { label: "Night pause", group: "show", hint: "No picture changes during these hours.", text: nightSpan },
   night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
-  night_wake: { label: "A wake lasts", group: "show", hint: "In a dark night Next, Previous and Resume wake the frame; Pause does not.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
+  night_wake: { label: "A wake lasts", group: "show", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
   night_weekend: { label: "Weekends one hour longer", group: "show", hint: "The night ends an hour later on Saturday and Sunday." },
   night_brightness: { label: "Brightness at night", group: "show", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },

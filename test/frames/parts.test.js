@@ -115,6 +115,8 @@ test("frames parts: the iPad's night (OPS-833): the caption and the chip say it 
   // After midnight the end is today's: only the time.
   const late = new Date("2026-12-03T01:00:00+01:00").getTime();
   assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: until }), undefined, late)), "night (screen off) until 07:00");
+  // "Night now" at the frame: a dark screen with an end outside the night setting's hours reads the same; nothing here looks at the setting.
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: until, photo }, { settings: { night: "off" } }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off) until tomorrow 07:00");
   // By day `nightUntil` alone says nothing.
   assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", nightUntil: until, photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
 });
@@ -132,7 +134,7 @@ test("frames settings: the night's choices: a list of minutes and 'morning' read
   const row = (key) => html.slice(html.indexOf(`data-key="${key}"`), html.indexOf("</div>\n  </div>", html.indexOf(`data-key="${key}"`)));
   // The mixed list keeps its types in the values it sends: numbers as numbers, the word as a string.
   assert.deepEqual([...row("night_wake").matchAll(/type="radio"[^>]*value="([^"]*)"( checked)?/g)].map(([, value, checked]) => [value.replaceAll("&quot;", '"'), Boolean(checked)]), [["5", false], ["10", false], ["30", false], ['"morning"', true]]);
-  assert.match(row("night_wake"), /A wake lasts[\s\S]*5 min[\s\S]*Until morning/);
+  assert.match(row("night_wake"), /A wake lasts[\s\S]*How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it\.[\s\S]*5 min[\s\S]*Until morning/);
   // false and true: one switch, of the row kind "bool" (read back as a boolean), named by the row's label; no radio buttons.
   assert.match(row("night_weekend"), /^data-key="night_weekend" data-kind="bool"/);
   assert.match(row("night_weekend"), /Weekends one hour longer[\s\S]*<input class="vh" type="checkbox" role="switch" id="fx1-night_weekend" aria-labelledby="fx1-night_weekend-l" checked>[\s\S]*>On</);
