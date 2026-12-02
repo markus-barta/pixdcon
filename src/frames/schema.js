@@ -7,11 +7,11 @@
  *              gets a playlist of rendered pictures. Its settings use the
  *              firmware's names; order, fit, orientation, date and gamma are
  *              read only by the server's renderer.
- *  - ipad      iPad slideshow (OPS-828, frame-remote.py). Syncs its own album,
- *              gets settings and commands. The frame reports which values each
- *              setting takes (`capabilities.settings`); those choices replace
- *              the defaults below, so the page offers exactly what the frame
- *              takes.
+ *  - ipad      iPad slideshow (OPS-828, frame-remote.py). Syncs its own album
+ *              and owns its settings: it reports them and the values each takes
+ *              (`capabilities.settings`, which replace the defaults below, so the
+ *              page offers exactly what the frame takes); the page changes them
+ *              with a `set` command.
  *
  * A setting is one of:
  *   enum    {kind: "enum", values: [...]}           one of the values (numbers or strings)
@@ -38,6 +38,7 @@
  * @property {string[]} commands      command names the type takes by default
  * @property {Record<string, SettingSpec>} settings
  * @property {string[]} renderKeys    settings the server's renderer reads (part of an image id)
+ * @property {"server"|"frame"} settingsBy who owns the settings: the server (handed out with sync) or the frame (reported in state, changed by a `set` command)
  */
 
 /** @type {Readonly<Record<"inkplate"|"ipad", ClientType>>} */
@@ -72,11 +73,12 @@ export const CLIENT_TYPES = Object.freeze({
       gamma: { kind: "range", from: 0.4, to: 1, step: 0.05, default: 0.65 },
     },
     renderKeys: ["fit", "orientation", "date", "gamma"],
+    settingsBy: "server",
   },
   ipad: {
     label: "iPad frame",
     capabilities: ["commands"],
-    commands: ["next", "prev", "pause", "resume"],
+    commands: ["next", "prev", "pause", "resume", "set"],
     settings: {
       interval: {
         kind: "enum",
@@ -104,6 +106,7 @@ export const CLIENT_TYPES = Object.freeze({
       brightness: { kind: "range", from: 0, to: 1, default: 1 },
     },
     renderKeys: [],
+    settingsBy: "frame",
   },
 });
 

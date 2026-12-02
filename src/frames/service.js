@@ -134,16 +134,18 @@ export class FramesService {
       client.type === "inkplate"
         ? nextLocalTime(now, String(client.settings.sync_at ?? "03:30"), this.zone)
         : now + IPAD_SYNC_S * 1000;
-    return {
+    const timing = {
       api: 1,
       now: this.#seconds(now),
       tz: posixTz(this.zone),
       tz_name: this.zone,
-      settings: client.settings,
-      settings_rev: client.rev,
       next_sync_in: Math.max(5, this.#seconds(nextSyncAt - now)),
       next_sync_at: this.#seconds(nextSyncAt),
     };
+    // A frame that owns its settings gets none back: what it reports is the truth.
+    return CLIENT_TYPES[client.type].settingsBy === "frame"
+      ? timing
+      : { ...timing, settings: client.settings, settings_rev: client.rev };
   }
 
   /**

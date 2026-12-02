@@ -124,6 +124,30 @@ function photoHtml(frame) {
     : `<div class="fr-shot fr-none t3">No photo reported yet</div>`;
 }
 
+/**
+ * Save button and its status line. A frame that owns its settings (iPad)
+ * gets a change as a `set` command; the line says whether it arrived.
+ *
+ * @param {any} frame
+ */
+function actionsHtml(frame) {
+  if (frame.settingsBy !== "frame")
+    return `<button class="btn primary" type="submit">Save settings</button><span class="t3">The frame takes them at its next sync · settings revision ${frame.settingsRev}</span>`;
+  const last = frame.lastSet;
+  const keys = last ? Object.keys(last.args).join(", ") : "";
+  const status = !last
+    ? "Values as the frame reports them."
+    : last.status === "pending"
+      ? `Sent to the frame (${esc(keys)}), waiting for it…`
+      : last.status === "done"
+        ? frame.ignored.length
+          ? `The frame took the change, except ${esc(frame.ignored.join(", "))}.`
+          : `The frame took the change (${esc(keys)}).`
+        : `Did not arrive (${esc(keys)}): the frame was not reachable within 30 s. It keeps its values.`;
+  const tone = last?.status === "expired" || (last?.status === "done" && frame.ignored.length) ? " warn" : "";
+  return `<button class="btn primary" type="submit">Send to the frame</button><span class="t3${tone}">${status}</span>`;
+}
+
 /** @param {any} frame */
 function cardHtml(frame) {
   const s = frame.state ?? {};
@@ -157,7 +181,7 @@ function cardHtml(frame) {
     <form class="fr-settings" data-name="${esc(frame.name)}">
       <div class="fr-field"><label for="f-dn-${esc(frame.name)}">Name in this page</label><input id="f-dn-${esc(frame.name)}" name="displayName" data-kind="text" maxlength="60" value="${esc(frame.displayName)}"></div>
       ${fields}
-      <div class="fr-actions"><button class="btn primary" type="submit">Save settings</button><span class="t3">settings revision ${frame.settingsRev}</span></div>
+      <div class="fr-actions">${actionsHtml(frame)}</div>
     </form>
   </article>`;
 }
@@ -267,7 +291,7 @@ async function onSubmit(event) {
   try {
     await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(name)}`, formValues(form));
     editing.delete(name);
-    say(`Settings of ${name} saved; the frame takes them at its next sync.`);
+    say(`Settings of ${name} saved.`);
   } catch (error) {
     say(error instanceof Error ? error.message : String(error));
   }

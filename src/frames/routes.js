@@ -216,7 +216,7 @@ export function registerFrameRoutes(server, frames) {
       return server.answer(clients.view(ctx.params.name));
     },
     {
-      summary: "Change a frame's name or settings; each changed setting raises settings_rev",
+      summary: "Change a frame's name or settings: stored for an inkplate (settings_rev rises), sent as one set command to a frame that owns its settings (iPad)",
       body: "{displayName?, settings?: {key: value}}",
       errors: "400 invalid_setting",
     },
@@ -228,11 +228,11 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       const body = await ctx.body();
-      return { status: 201, body: clients.enqueue(ctx.params.name, body.name) };
+      return { status: 201, body: clients.enqueue(ctx.params.name, body.name, body.args) };
     },
     {
-      summary: "Send a command to a frame (iPad: next, prev, pause, resume); dropped after 30 s",
-      body: "{name}",
+      summary: "Send a command to a frame (iPad: next, prev, pause, resume, set); dropped after 30 s",
+      body: "{name, args?} (set: args = {setting: value, …})",
       errors: "400 invalid_command, 409 no_commands",
     },
   );

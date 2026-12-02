@@ -168,21 +168,6 @@ test("background failures are logged, never unhandled: faces.json write and prun
   assert.ok(warnings.some((w) => w.includes("faces.json")), warnings.join(" | "));
 });
 
-test("settings: a value changed by the frame's new choices raises settings_rev and its key revision", async (t) => {
-  const { frames } = await service(t);
-  frames.clients.requestPairing("ipad-wz", `${TOKEN}x`, { type: "ipad", code: "654321" });
-  frames.clients.acceptPairing("ipad-wz", "654321");
-  const before = frames.clients.get("ipad-wz");
-  assert.equal(before.settings.interval, 60);
-  const rev = before.rev;
-  const client = frames.clients.report("ipad-wz", { capabilities: { settings: { interval: [10, 20] } } });
-  assert.equal(client.settings.interval, 10);
-  assert.equal(client.rev, rev + 1);
-  assert.equal(client.keyRev.interval, rev + 1);
-  // A frame change based on the old revision does not overwrite it.
-  frames.clients.report("ipad-wz", { changed: { interval: 20 }, base_rev: rev });
-  assert.equal(frames.clients.get("ipad-wz").settings.interval, 10);
-});
 
 test("buildPlaylist: a retried sync from the same photo gives the same list, also at the end of a random round", () => {
   const all = photos(["a", "b", "c", "d", "e"]);
@@ -230,17 +215,6 @@ test("faces: a busy or failing render pool is retried; only the third failure re
   assert.equal(calls, 2);
 });
 
-test("settings: a setting the frame no longer offers is removed through the revisions", async (t) => {
-  const { frames } = await service(t);
-  frames.clients.requestPairing("ipad-wz", `${TOKEN}y`, { type: "ipad", code: "777777" });
-  frames.clients.acceptPairing("ipad-wz", "777777");
-  frames.clients.report("ipad-wz", { capabilities: { settings: { interval: [10, 20], brightness: { from: 0, to: 1 } } } });
-  const rev = frames.clients.get("ipad-wz").rev;
-  const client = frames.clients.report("ipad-wz", { capabilities: { settings: { interval: [10, 20] } } });
-  assert.equal("brightness" in client.settings, false);
-  assert.equal(client.rev, rev + 1);
-  assert.equal(client.keyRev.brightness, rev + 1);
-});
 
 test("buildPlaylist: an album smaller than a day's list comes round completely, and retries stay the same", () => {
   const all = photos(["a", "b", "c", "d", "e"]);
@@ -292,4 +266,49 @@ test("faces: an unavailable render pool never counts against the photo; detectio
   while (busy > 0) await assert.rejects(frames.image("inkplate6", `${id}.png`), /busy/);
   const png = JSON.parse((await frames.image("inkplate6", `${id}.png`)).toString());
   assert.deepEqual(png.focus, { x: 0.2, y: 0.2, w: 0.1, h: 0.1 });
+});
+
+test("settings of a frame that owns them (iPad): what it reports is the truth; the page sends a set and sees whether it arrived", async (t) => {
+  const { frames, clock } = await service(t);
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}z`, { type: "ipad", code: "888888" });
+  frames.clients.acceptPairing("ipad-wz", "888888");
+  assert.deepEqual(frames.clients.get("ipad-wz").settings, {}, "nothing until the frame reports");
+  const choices = { interval: [10, 20, 60], brightness: { from: 0, to: 1 } };
+  frames.clients.report("ipad-wz", {
+    settings: { interval: 20, brightness: 0.5, nonsense: 7 },
+    capabilities: { commands: ["next", "set"], settings: choices },
+  });
+  assert.deepEqual(frames.clients.get("ipad-wz").settings, { interval: 20, brightness: 0.5 });
+  // The page changes the interval: a set goes out, nothing is stored.
+  frames.clients.update("ipad-wz", { settings: { interval: 60, brightness: 0.5 } });
+  const client = frames.clients.get("ipad-wz");
+  assert.equal(client.settings.interval, 20, "unchanged until the frame reports it");
+  assert.deepEqual(client.commands.map((c) => [c.name, c.args]), [["set", { interval: 60 }]], "only the changed key");
+  assert.equal(client.lastSet?.status, "pending");
+  assert.throws(() => frames.clients.update("ipad-wz", { settings: { interval: 7 } }), /interval: one of 10, 20, 60/);
+  // The frame carries it out and reports the new value.
+  frames.clients.report("ipad-wz", { settings: { interval: 60, brightness: 0.5 }, done: [client.lastSet?.id ?? ""], ignored: [] });
+  assert.equal(frames.clients.get("ipad-wz").settings.interval, 60);
+  assert.equal(frames.clients.get("ipad-wz").lastSet?.status, "done");
+  // A set the frame never fetches expires after 30 s.
+  frames.clients.update("ipad-wz", { settings: { brightness: 0.2 } });
+  await clock.advance(31_000);
+  assert.deepEqual(await frames.clients.waitForCommands("ipad-wz", 0), []);
+  assert.equal(frames.clients.get("ipad-wz").lastSet?.status, "expired");
+  // A frame that owns its settings gets none back in an answer.
+  assert.equal("settings" in frames.answer("ipad-wz"), false);
+  assert.equal("settings" in frames.answer("inkplate6"), true);
+});
+
+test("set: refused for a frame that does not offer it, without args, or with a value outside the frame's choices", async (t) => {
+  const { frames } = await service(t);
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}w`, { type: "ipad", code: "999999" });
+  frames.clients.acceptPairing("ipad-wz", "999999");
+  frames.clients.report("ipad-wz", { capabilities: { commands: ["next"], settings: { interval: [10] } } });
+  assert.throws(() => frames.clients.enqueue("ipad-wz", "set", { interval: 10 }), /Commands: next/);
+  frames.clients.report("ipad-wz", { capabilities: { commands: ["next", "set"], settings: { interval: [10] } } });
+  assert.throws(() => frames.clients.enqueue("ipad-wz", "set", {}), /set needs args/);
+  assert.throws(() => frames.clients.enqueue("ipad-wz", "set", { interval: 30 }), /interval/);
+  assert.throws(() => frames.clients.enqueue("inkplate6", "set", { interval_min: 30 }), /takes no commands/);
+  assert.equal(frames.clients.enqueue("ipad-wz", "set", { interval: 10 }).args?.interval, 10);
 });

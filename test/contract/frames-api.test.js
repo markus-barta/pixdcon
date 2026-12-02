@@ -246,7 +246,7 @@ test("frames: the playlist continues after the photo the inkplate reports; flat 
   assert.equal(unknown.images.length, 3, "an unknown id changes nothing but the pointer it cannot find");
 });
 
-test("frames: iPad settings — first contact adopts the frame's values, then last change wins per key", async (t) => {
+test("frames: iPad settings (contract 2.0) — the frame reports them, the page changes them with set, done and ignored close it", async (t) => {
   const { call, pair } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);
   const choices = {
@@ -257,34 +257,45 @@ test("frames: iPad settings — first contact adopts the frame's values, then la
   const frameSettings = { interval: 20, order: "random", fit: "fit", date: "month", night: "22-7", night_brightness: 0.2, orientation: 90, brightness: 0.7 };
   const first = await call("POST", "/api/v2/clients/ipad-wz/state", {
     token: TOKEN_B,
-    body: { release: "26.12", playing: true, settings: frameSettings, capabilities: { commands: ["next", "prev", "pause", "resume"], settings: choices }, changed: frameSettings, base_rev: null, initial: true },
+    body: { release: "26.12", playing: true, settings: frameSettings, capabilities: { commands: ["next", "prev", "pause", "resume", "set"], settings: choices } },
   });
   assert.equal(first.status, 200);
-  assert.deepEqual(first.body.settings, frameSettings);
-  const rev = first.body.settings_rev;
-  assert.ok(rev >= 2);
-  const sync = (await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body;
-  assert.equal("images" in sync, false);
-  assert.equal(sync.next_sync_in, 60);
-  // The page changes the interval; the frame, still on the old revision, changes brightness and interval.
-  const page = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { interval: 300 } } });
-  assert.equal(page.body.settingsRev, rev + 1);
-  const outOfChoice = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { interval: 7 } } });
-  assert.equal(outOfChoice.status, 400);
-  const frame = await call("POST", "/api/v2/clients/ipad-wz/state", {
-    token: TOKEN_B,
-    body: { settings: { ...frameSettings, brightness: 0.4, interval: 10 }, changed: { brightness: 0.4, interval: 10 }, base_rev: rev, initial: false },
-  });
-  assert.equal(frame.body.settings.brightness, 0.4, "a key the server did not change is taken");
-  assert.equal(frame.body.settings.interval, 300, "a key the server changed after base_rev stays");
-  assert.equal(frame.body.settings_rev, rev + 2);
-  const ignored = await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { ignored: ["night"] } });
-  assert.equal(ignored.status, 200);
+  assert.equal(first.body.api, 1);
+  assert.equal("settings" in first.body, false, "a frame that owns its settings gets none back");
+  assert.equal("settings_rev" in first.body, false);
   const view = (await call("GET", "/api/v2/frames")).body.clients[0];
-  assert.deepEqual(view.ignored, ["night"]);
+  assert.deepEqual(view.settings, frameSettings);
+  assert.equal(view.settingsBy, "frame");
   assert.deepEqual(view.schema.interval.values, choices.interval);
   assert.deepEqual(view.schema.brightness, { kind: "range", from: 0, to: 1, default: 1 });
-  assert.deepEqual(view.commands, ["next", "prev", "pause", "resume"]);
+  assert.deepEqual(view.commands, ["next", "prev", "pause", "resume", "set"]);
+
+  // The page changes two settings: one set command with the changed keys only.
+  const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
+  await new Promise((r) => setTimeout(r, 50));
+  const page = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { ...frameSettings, interval: 300, brightness: 0.4 } } });
+  assert.equal(page.status, 200);
+  assert.equal(page.body.settings.interval, 20, "not stored: the frame's report is the truth");
+  assert.equal(page.body.lastSet.status, "pending");
+  const delivered = (await waiting).body.commands;
+  assert.deepEqual(delivered, [{ id: page.body.lastSet.id, name: "set", args: { interval: 300, brightness: 0.4 } }]);
+  const outOfChoice = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { interval: 7 } } });
+  assert.deepEqual([outOfChoice.status, outOfChoice.body.code], [400, "invalid_setting"]);
+
+  // The frame took the interval, not the brightness (say, no backlight control right now).
+  const after = await call("POST", "/api/v2/clients/ipad-wz/state", {
+    token: TOKEN_B,
+    body: { settings: { ...frameSettings, interval: 300 }, done: [delivered[0].id], ignored: ["brightness"] },
+  });
+  assert.equal(after.status, 200);
+  const settled = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.deepEqual([settled.settings.interval, settled.settings.brightness], [300, 0.7]);
+  assert.deepEqual(settled.ignored, ["brightness"]);
+  assert.equal(settled.lastSet.status, "done");
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [] });
+  // sync is optional for the iPad and carries no settings either.
+  const sync = (await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body;
+  assert.deepEqual([sync.api, "settings" in sync, "images" in sync], [1, false, false]);
 });
 
 test("frames: commands reach a waiting iPad at once, are delivered until done, expire after 30 s, one poll per frame", async (t) => {
@@ -345,15 +356,20 @@ test("frames: the album link is accepted, never answered back, and clients.json 
 test("frames: settings and pairing survive a restart", async (t) => {
   const { call, pair, frames, dir, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);
-  await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Wohnzimmer", settings: { interval: 120 } } });
+  await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Wohnzimmer" } });
+  await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { settings: { interval: 120 }, capabilities: { commands: ["next", "set"], settings: { interval: [60, 120] } } } });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { interval_min: 30 } } });
   await frames.clients.save();
   const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(), render: fakeRender(), zone: "Europe/Vienna" });
   await again.start();
   t.after(() => again.stop());
   const client = again.clients.authenticate("ipad-wz", TOKEN_B);
   assert.equal(client.displayName, "Wohnzimmer");
-  assert.equal(client.settings.interval, 120);
-  assert.equal(client.rev, 2);
+  assert.equal(client.settings.interval, 120, "the frame's reported settings");
+  const ink = again.clients.authenticate("inkplate6", TOKEN_A);
+  assert.equal(ink.settings.interval_min, 30);
+  assert.equal(ink.rev, 2);
 });
 
 test("frames: the controller serves the frames API and page from its data directory (main.js wiring)", async (t) => {

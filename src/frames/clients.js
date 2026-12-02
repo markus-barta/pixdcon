@@ -13,11 +13,12 @@
  * min each) until someone accepts it in the page with the same code; then
  * the token's hash becomes the client's. No person copies a token.
  *
- * Settings: one revision counter per client (settings_rev) and, per key, the
- * revision of its last change. A change from the frame (`changed` with
- * `base_rev`) is taken for every key the server has not changed after
- * base_rev; last change wins per key. `initial: true` adopts all of the
- * frame's values (the frame was set up by hand; no defaults overwrite it).
+ * Settings belong to one side (Markus's decision, Desk fe648c5c, contract 2.0):
+ *  - server-owned (inkplate): kept here, changed in the page, handed to the
+ *    frame with every sync; settings_rev rises with each change
+ *  - frame-owned (ipad): the frame reports them in every state and those
+ *    values are the truth; a change in the page goes to the frame as a
+ *    `set` command, and `lastSet` says whether it arrived
  *
  * Commands (types with the "commands" capability): ids "c<n>", rising per
  * client; delivered until the frame lists them in `done`; dropped after 30 s.
@@ -60,13 +61,13 @@ const SAVE_MS = 200;
  * @property {number} pairedAt
  * @property {Record<string, unknown>} settings
  * @property {number} rev
- * @property {Record<string, number>} keyRev
  * @property {{commands?: string[], settings?: Record<string, unknown>}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
  * @property {string[]} ignored   settings the frame could not take
  * @property {number|null} lastSeenAt
  * @property {number|null} lastSyncAt
- * @property {Array<{id: string, name: string, at: number}>} commands
+ * @property {Array<{id: string, name: string, args?: Record<string, unknown>, at: number}>} commands
+ * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
  * @property {number} nextCommand
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -167,9 +168,14 @@ export class FrameClients {
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
       tokenSha256: typeof raw.tokenSha256 === "string" ? raw.tokenSha256 : "",
       pairedAt: Number(raw.pairedAt) || 0,
-      settings: conform(schema, raw.settings ?? {}),
+      settings:
+        CLIENT_TYPES[type].settingsBy === "frame"
+          ? Object.fromEntries(
+              Object.entries(raw.settings ?? {}).filter(([key, value]) => checkValue(schema[key], value).ok),
+            )
+          : conform(schema, raw.settings ?? {}),
       rev: Number.isInteger(raw.rev) ? raw.rev : 1,
-      keyRev: raw.keyRev && typeof raw.keyRev === "object" ? raw.keyRev : {},
+      lastSet: raw.lastSet && typeof raw.lastSet.id === "string" ? raw.lastSet : null,
       reported: raw.reported ?? null,
       state: raw.state ?? null,
       ignored: Array.isArray(raw.ignored) ? raw.ignored.filter((/** @type {unknown} */ k) => typeof k === "string") : [],
@@ -367,9 +373,10 @@ export class FrameClients {
         displayName: "",
         tokenSha256: request.tokenSha256,
         pairedAt: this.deps.clock.now(),
-        settings: defaultsOf(schema),
+        // A frame that owns its settings has none here until it reports them.
+        settings: CLIENT_TYPES[request.type].settingsBy === "frame" ? {} : defaultsOf(schema),
         rev: 1,
-        keyRev: {},
+        lastSet: null,
         reported: null,
         state: null,
         ignored: [],
@@ -423,7 +430,11 @@ export class FrameClients {
   }
 
   /**
-   * Settings changed in the page.
+   * The page changes a frame's name or settings.
+   *  - server-owned settings (inkplate): stored; each change raises
+   *    settings_rev, the frame gets them at its next sync
+   *  - frame-owned settings (ipad): not stored; they go to the frame as one
+   *    `set` command, and what the frame reports afterwards is the truth
    *
    * @param {string} name
    * @param {{displayName?: unknown, settings?: Record<string, unknown>}} patch
@@ -438,25 +449,20 @@ export class FrameClients {
     if (patch.settings !== undefined) {
       if (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings))
         throw new HttpError(400, "invalid_request", "settings is an object of key → value");
-      const schema = this.schemaOf(client);
-      /** @type {Record<string, unknown>} */
-      const taken = {};
-      for (const [key, value] of Object.entries(patch.settings)) {
-        const checked = checkValue(schema[key], value);
-        if (!checked.ok)
-          throw new HttpError(400, "invalid_setting", `${key}: ${checked.reason}`, { key });
-        taken[key] = checked.value;
-      }
-      const changed = Object.keys(taken).filter(
-        (key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]),
-      );
-      if (changed.length) {
-        client.rev += 1;
-        for (const key of changed) {
-          client.settings[key] = taken[key];
-          client.keyRev[key] = client.rev;
+      const taken = this.#checkSettings(client, patch.settings);
+      if (CLIENT_TYPES[client.type].settingsBy === "frame") {
+        const changed = Object.fromEntries(
+          Object.entries(taken).filter(([key, value]) => JSON.stringify(client.settings[key]) !== JSON.stringify(value)),
+        );
+        if (Object.keys(changed).length) this.enqueue(name, "set", changed);
+      } else {
+        const changed = Object.keys(taken).filter(
+          (key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]),
+        );
+        if (changed.length) {
+          client.rev += 1;
+          for (const key of changed) client.settings[key] = taken[key];
         }
-        client.ignored = client.ignored.filter((key) => !changed.includes(key));
       }
     }
     this.#dirty();
@@ -464,7 +470,31 @@ export class FrameClients {
   }
 
   /**
-   * How a frame stands, and what was changed at it.
+   * Check setting values against the frame's schema.
+   *
+   * @param {ClientRecord} client
+   * @param {Record<string, unknown>} values
+   * @returns {Record<string, unknown>} the values, normalised
+   * @throws {HttpError} 400 invalid_setting
+   */
+  #checkSettings(client, values) {
+    const schema = this.schemaOf(client);
+    /** @type {Record<string, unknown>} */
+    const taken = {};
+    for (const [key, value] of Object.entries(values)) {
+      const checked = checkValue(schema[key], value);
+      if (!checked.ok)
+        throw new HttpError(400, "invalid_setting", `${key}: ${checked.reason}`, { key });
+      taken[key] = checked.value;
+    }
+    return taken;
+  }
+
+  /**
+   * How a frame stands. A frame that owns its settings (ipad) reports them
+   * in `settings`; they are taken as they are (keys and values its schema
+   * knows). `ignored` names the keys of the last `set` the frame could not
+   * take; `done` lists the commands it carried out.
    *
    * @param {string} name
    * @param {Record<string, unknown>} body
@@ -486,77 +516,32 @@ export class FrameClients {
             : undefined,
       };
     }
-    const schema = this.schemaOf(client);
-    // Settings: adopt everything on first contact, else take each changed key
-    // the server has not changed since base_rev.
-    if (body.initial === true && body.settings && typeof body.settings === "object") {
-      this.#takeFromFrame(client, schema, /** @type {Record<string, unknown>} */ (body.settings), () => true);
-    } else if (body.changed && typeof body.changed === "object" && !Array.isArray(body.changed)) {
-      const base = Number.isInteger(body.base_rev) ? /** @type {number} */ (body.base_rev) : -1;
-      this.#takeFromFrame(
-        client,
-        schema,
-        /** @type {Record<string, unknown>} */ (body.changed),
-        (key) => (client.keyRev[key] ?? 0) <= base,
-      );
+    if (
+      CLIENT_TYPES[client.type].settingsBy === "frame" &&
+      body.settings &&
+      typeof body.settings === "object" &&
+      !Array.isArray(body.settings)
+    ) {
+      const schema = this.schemaOf(client);
+      /** @type {Record<string, unknown>} */
+      const mirrored = {};
+      for (const [key, value] of Object.entries(/** @type {Record<string, unknown>} */ (body.settings))) {
+        const checked = checkValue(schema[key], value);
+        if (checked.ok) mirrored[key] = checked.value;
+      }
+      client.settings = mirrored;
     }
-    this.#conformTracked(client, schema);
     if (Array.isArray(body.ignored))
       client.ignored = body.ignored.filter((k) => typeof k === "string" && k.length <= 40).slice(0, 32);
     if (Array.isArray(body.done)) {
       const done = new Set(body.done.filter((id) => typeof id === "string"));
       client.commands = client.commands.filter((command) => !done.has(command.id));
+      if (client.lastSet && client.lastSet.status === "pending" && done.has(client.lastSet.id))
+        client.lastSet = { ...client.lastSet, status: "done" };
     }
     client.state = normaliseState(body, client.state);
     this.#dirty("state");
     return client;
-  }
-
-  /**
-   * Bring a frame's settings in line with its schema (the frame may report
-   * other choices than before). A value that changes this way is a change
-   * like any other: it raises settings_rev and its key's revision, so the
-   * frame gets it and a later change of the frame is judged against it.
-   *
-   * @param {ClientRecord} client
-   * @param {Record<string, import("./schema.js").SettingSpec>} schema
-   */
-  #conformTracked(client, schema) {
-    const next = conform(schema, client.settings);
-    const keys = new Set([...Object.keys(next), ...Object.keys(client.settings)]);
-    // A key that is new, changed or gone (the frame no longer offers it).
-    const changed = [...keys].filter(
-      (key) => JSON.stringify(next[key]) !== JSON.stringify(client.settings[key]),
-    );
-    client.settings = next;
-    if (changed.length) {
-      client.rev += 1;
-      for (const key of changed) client.keyRev[key] = client.rev;
-      this.#dirty();
-    }
-  }
-
-  /**
-   * @param {ClientRecord} client
-   * @param {Record<string, import("./schema.js").SettingSpec>} schema
-   * @param {Record<string, unknown>} values
-   * @param {(key: string) => boolean} allowed
-   */
-  #takeFromFrame(client, schema, values, allowed) {
-    const changed = [];
-    for (const [key, value] of Object.entries(values)) {
-      if (!allowed(key)) continue;
-      const checked = checkValue(schema[key], value);
-      if (!checked.ok) continue;
-      if (JSON.stringify(client.settings[key]) === JSON.stringify(checked.value)) continue;
-      client.settings[key] = checked.value;
-      changed.push(key);
-    }
-    if (changed.length) {
-      client.rev += 1;
-      for (const key of changed) client.keyRev[key] = client.rev;
-      this.#dirty();
-    }
   }
 
   // --- commands --------------------------------------------------------------
@@ -567,19 +552,33 @@ export class FrameClients {
   }
 
   /**
-   * Queue a command for a frame and wake its poll.
+   * Queue a command for a frame and wake its poll. `set` carries setting
+   * values in `args`, checked against the frame's choices.
    *
    * @param {string} name
    * @param {unknown} command
+   * @param {unknown} [args] for set: {key: value, …}
    */
-  enqueue(name, command) {
+  enqueue(name, command, args) {
     const client = this.get(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("commands"))
       throw new HttpError(409, "no_commands", `A ${client.type} takes no commands`);
     if (typeof command !== "string" || !this.commandsOf(client).includes(command))
       throw new HttpError(400, "invalid_command", `Commands: ${this.commandsOf(client).join(", ")}`);
+    /** @type {Record<string, unknown>|undefined} */
+    let checked;
+    if (command === "set") {
+      if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length === 0)
+        throw new HttpError(400, "invalid_command", "set needs args: {setting: value, …}");
+      checked = this.#checkSettings(client, /** @type {Record<string, unknown>} */ (args));
+    }
     this.#dropExpired(client);
+    /** @type {{id: string, name: string, args?: Record<string, unknown>, at: number}} */
     const entry = { id: `c${client.nextCommand++}`, name: command, at: this.deps.clock.now() };
+    if (checked) {
+      entry.args = checked;
+      client.lastSet = { id: entry.id, args: checked, at: entry.at, status: "pending" };
+    }
     client.commands.push(entry);
     if (client.commands.length > MAX_COMMANDS) client.commands.shift();
     const poll = this.polls.get(name);
@@ -596,12 +595,17 @@ export class FrameClients {
   #dropExpired(client) {
     const now = this.deps.clock.now();
     client.commands = client.commands.filter((command) => now - command.at <= COMMAND_TTL_MS);
+    if (
+      client.lastSet?.status === "pending" &&
+      !client.commands.some((command) => command.id === client.lastSet?.id)
+    )
+      client.lastSet = { ...client.lastSet, status: "expired" };
   }
 
   /** @param {ClientRecord} client */
   #deliverable(client) {
     this.#dropExpired(client);
-    return client.commands.map(({ id, name }) => ({ id, name }));
+    return client.commands.map(({ id, name, args }) => (args ? { id, name, args } : { id, name }));
   }
 
   /**
@@ -656,9 +660,11 @@ export class FrameClients {
       capabilities: type.capabilities,
       commands: type.capabilities.includes("commands") ? this.commandsOf(client) : [],
       schema: this.schemaOf(client),
+      settingsBy: type.settingsBy,
       settings: client.settings,
       settingsRev: client.rev,
       ignored: client.ignored,
+      lastSet: client.lastSet,
       state: client.state,
       lastSeenAt: client.lastSeenAt,
       lastSyncAt: client.lastSyncAt,
