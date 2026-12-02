@@ -101,7 +101,9 @@
   .fx-card:not([data-open]) .dv-body::after{display:none}
   .fx-card:not([data-open]) .dv[data-kind="pad"],.fx-card:not([data-open]) .dv[data-kind="pad"] .dv-body{border-radius:9px}
   .fx-card:not([data-open]) .dv[data-kind="pad"] .dv-screen{border-radius:5px}
-  .fx-card:not([data-open]) .dv-cap{grid-area:cap;align-self:start;margin:6px 0 0;min-height:0;text-align:left}
+  /* closed: the name and what kind of frame it is share a line, so the card is as tall as a display's row */
+  .fx-card:not([data-open]) .fc-title > div{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 10px;min-width:0}
+  .fx-card:not([data-open]) .dv-cap{grid-area:cap;align-self:start;margin:4px 0 0;min-height:0;text-align:left}
   .fx-card:not([data-open]) .dv-cmds{grid-area:cmds;margin:0;gap:8px}
   .fx-card:not([data-open]) .cmd{width:36px;height:36px}
   .fx-card:not([data-open]) .cmd.main{width:40px;height:40px}
@@ -253,9 +255,36 @@
   .fx-empty h3{font-size:14px;line-height:20px}
   .fx-empty p{margin:2px 0 0;color:var(--text-2);font-size:13px;line-height:20px;max-width:640px}
 
-  /* ---- the album the frames show ---- */
-  .fx-album{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px 48px;align-items:start;padding:22px 24px 26px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
+  /* ---- the album the frames show: closed, one line like a frame ---- */
+  .fx-album{position:relative;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px 48px;align-items:start;padding:22px 24px 26px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
+  .fx-album:hover{border-color:var(--line-strong);box-shadow:var(--card-lift)}
   .fx-album:has(> .fa-side[hidden]){grid-template-columns:minmax(0,1fr)}
+  .fa-toggle{position:absolute;top:19px;right:20px;padding:0 10px 0 12px}
+  .fa-toggle .i{color:var(--text-2);transition:transform .25s cubic-bezier(.2,.7,.2,1)}
+  .fa-toggle[aria-expanded="true"]{background:var(--tint-2)}
+  .fa-toggle[aria-expanded="true"] .i{transform:rotate(180deg)}
+  .fx-album[data-open] .fa-top{padding-right:120px}
+  .fx-album[data-open] :is(.fa-main,.fa-side){animation:fx-open .3s cubic-bezier(.2,.7,.2,1)}
+  .fx-album:not([data-open]){grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"pic head acts toggle" "pic fig acts toggle" "pic prog prog prog" "pic err err err" "pic note note note";gap:0 24px;align-items:center;min-height:120px;padding:19px 20px}
+  .fx-album:not([data-open]) .fa-main{display:contents}
+  .fx-album:not([data-open]) :is(.fa-kind,.fa-facts,.fa-confirm,.fa-link,.fa-side-h,.fa-steps,.fa-stats,.fa-intro){display:none}
+  .fx-album:not([data-open]) .fa-top{grid-area:head;align-self:end}
+  .fx-album:not([data-open]) .fa-top h3{font:600 16px/22px var(--display)}
+  .fx-album:not([data-open]) .fa-figure{grid-area:fig;align-self:start;margin:4px 0 0;font-size:12px;line-height:18px;color:var(--text-2)}
+  .fx-album:not([data-open]) .fa-figure b{font:500 12px/18px var(--sans);letter-spacing:0;color:var(--text)}
+  .fx-album:not([data-open]) .fa-figure span{font-size:12px;line-height:18px}
+  .fx-album:not([data-open]) .fa-progress{grid-area:prog;margin-top:10px}
+  .fx-album:not([data-open]) .fa-error{grid-area:err;margin-top:10px}
+  .fx-album:not([data-open]) .fa-note{grid-area:note;margin-top:6px}
+  .fx-album:not([data-open]) .fa-note:empty{display:none}
+  .fx-album:not([data-open]) .fa-acts{grid-area:acts;margin:0}
+  .fx-album:not([data-open]) .fa-acts .btn:not([data-act="album-sync"]){display:none}
+  .fx-album:not([data-open]) .fa-toggle{position:static;grid-area:toggle}
+  .fx-album:not([data-open]) .fa-side{grid-area:pic;justify-self:center;width:156px}
+  .fx-album:not([data-open]) .fa-mosaic{grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
+  .fx-album:not([data-open]) .mz:first-child{grid-column:auto;grid-row:auto}
+  .fx-album:not([data-open]) .mz:nth-child(n+4){display:none}
+  .fx-album:not([data-open]) .mz-d{display:none}
   .fa-main{min-width:0}
   .fa-top{display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px;min-height:24px}
   .fa-top h3{font:650 18px/24px var(--display);letter-spacing:-.01em}
@@ -339,6 +368,9 @@
     .fx-card:not([data-open]){grid-template-columns:112px minmax(0,1fr) auto;grid-template-areas:"dv head toggle" "dv cap cap" "alert alert alert" "cmds cmds cmds" "note note note";column-gap:16px}
     .fx-card:not([data-open]) .dv-cmds{margin-top:14px;justify-content:flex-start}
     .fx-card:not([data-open]) .fc-chips{margin-left:0;justify-content:flex-start}
+    .fx-album:not([data-open]){grid-template-columns:112px minmax(0,1fr) auto;grid-template-areas:"pic head toggle" "pic fig fig" "prog prog prog" "err err err" "acts acts acts" "note note note";column-gap:16px}
+    .fx-album:not([data-open]) .fa-side{width:112px}
+    .fx-album:not([data-open]) .fa-acts{margin-top:14px}
   }
   @media (max-width:900px){
     .fc-body{grid-template-columns:minmax(0,1fr)}
@@ -348,7 +380,12 @@
     .fx-h,.fx-msg{padding:0 4px}
     .fx-h{flex-wrap:wrap;gap:0 12px}
     .fx-h .sub{white-space:normal}
-    .fx-album,.fx-card,.fx-card[data-open]{padding:16px}
+    .fx-album,.fx-album:not([data-open]),.fx-card,.fx-card[data-open]{padding:16px}
+    .fx-album:not([data-open]){grid-template-columns:84px minmax(0,1fr) auto;column-gap:12px}
+    .fx-album:not([data-open]) .fa-side{width:84px}
+    .fa-toggle span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+    .fa-toggle{padding:0;width:44px;top:14px;right:14px}
+    .fx-album[data-open] .fa-top{padding-right:52px}
     .fx-card:not([data-open]){grid-template-columns:84px minmax(0,1fr) auto;column-gap:12px}
     .fx-card:not([data-open]) .dv{width:84px}
     .fx-card:not([data-open]) .dv:is([data-rot="90"],[data-rot="270"]){width:54px}
@@ -374,7 +411,7 @@
   }
   @media (prefers-reduced-motion: reduce){
     *,*::before,*::after{animation:none !important;transition:none !important}
-    &,.fx-card{animation:none !important}
+    &,.fx-card,.fx-album{animation:none !important}
     .fa-bar.ind .fa-fill{width:100%;opacity:.45}
   }
 }

@@ -137,6 +137,8 @@ const ui = {
   /** @type {Note|null} */ albumNote: null,
   linkOpen: false,
   albumConfirm: false,
+  /** The album's card shows its facts, its link and the newest photos large. */
+  albumOpen: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
   /** @type {Map<string, {busy?: string, error?: string}>} */ pair: new Map(),
   /** What the screen reader heard last of the sync. */
@@ -254,6 +256,12 @@ function paintAlbum(album, now) {
   const state = !album.set ? "none" : album.syncing ? "syncing" : album.lastError ? "error" : album.lastOkAt ? "ok" : "idle";
   const section = q(".fx-album");
   setAttr(section, "data-state", state);
+  // Closed, the album is one line like a frame; it opens by itself for what needs room: no album yet, the link's form, a question.
+  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm;
+  setAttr(section, "data-open", open ? "" : null);
+  const toggle = q(".fa-toggle");
+  toggle.hidden = !album.set;
+  setAttr(toggle, "aria-expanded", String(open));
   const photos = Number(album.photos) || 0;
   const total = Number(progress?.total) || 0;
   const done = Math.min(total, Number(progress?.done) || 0);
@@ -686,7 +694,7 @@ function updateCard(card, frame, now) {
   paintDevice(card, now);
   setHtml(cq(card, ".dv-cap"), captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now));
   paintCommands(card);
-  setHtml(cq(card, ".fc-facts"), factsHtml(frame));
+  setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
   paintRemove(card);
   const toggle = cq(card, ".fc-toggle");
   setAttr(card.el, "data-open", card.open ? "" : null);
@@ -1014,7 +1022,11 @@ async function onClick(event) {
   else if (act === "cmd") await sendCommand(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "album-clear-yes") await setAlbum(null);
-  else if (act === "album-edit") {
+  else if (act === "album-toggle") {
+    ui.albumOpen = button.getAttribute("aria-expanded") !== "true";
+    if (!ui.albumOpen) [ui.linkOpen, ui.albumConfirm] = [false, false];
+    render();
+  } else if (act === "album-edit") {
     ui.linkOpen = true;
     render();
     const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
@@ -1127,6 +1139,7 @@ function mount(target) {
       </div>
     </div>
     <section class="fx-album" aria-labelledby="fx-h-album" data-state="none">
+      <button class="btn fa-toggle" type="button" data-act="album-toggle" aria-expanded="false" aria-label="Details of the photo album" hidden><span>Details</span>${icon("down", "")}</button>
       <div class="fa-main">
         <div class="fa-top"><h3 id="fx-h-album">Photo album</h3><span class="fa-pill"></span><span class="fa-kind">iCloud shared album · checked every 15 minutes</span></div>
         <p class="fa-figure" hidden></p>

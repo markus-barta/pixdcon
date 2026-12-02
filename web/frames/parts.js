@@ -89,8 +89,9 @@ function gauge(pct) {
 }
 
 /**
- * The status chips of a frame: presence, battery, slideshow, rendered
- * pictures, release.
+ * The status chips of a frame: presence, battery, slideshow, and its
+ * pictures while they are being rendered. What does not change how the frame
+ * is (its release, how many pictures are ready) is in the facts.
  *
  * @param {any} frame
  * @param {{ready?: number, total?: number}|undefined} rendering `render.frames[name]`
@@ -124,17 +125,13 @@ export function chipsHtml(frame, rendering, now) {
         : "";
     chips.push(`<span class="chip">${icon(state.playing ? "play" : "pause")}${state.playing ? "Playing" : "Paused"}${where}</span>`);
   }
+  // Rendering shows only while it runs: that all pictures are ready is the normal state (the facts say how many).
   const total = Number(rendering?.total) || 0;
-  if (total > 0) {
-    const ready = Math.min(total, Number(rendering?.ready) || 0);
+  const ready = Math.min(total, Number(rendering?.ready) || 0);
+  if (total > 0 && ready < total)
     chips.push(
-      ready < total
-        ? `<span class="chip" title="Pictures rendered for this frame's settings">${icon("spinner")}<span class="num">${grouped(ready)} of ${grouped(total)}</span><span class="chip-d">pictures ready</span><span class="chip-m" aria-hidden="true"><i style="width:${Math.round((100 * ready) / total)}%"></i></span></span>`
-        : `<span class="chip" title="Pictures rendered for this frame's settings">${icon("check")}<span class="num">${plural(total, "picture")}</span><span class="chip-d">ready</span></span>`,
+      `<span class="chip" title="Pictures rendered for this frame's settings">${icon("spinner")}<span class="num">${grouped(ready)} of ${grouped(total)}</span><span class="chip-d">pictures ready</span><span class="chip-m" aria-hidden="true"><i style="width:${Math.round((100 * ready) / total)}%"></i></span></span>`,
     );
-  }
-  if (state.release)
-    chips.push(`<span class="chip quiet" title="The release the frame reports"><span class="vh">Release</span><span class="mono">${esc(state.release)}</span></span>`);
   return chips.join("");
 }
 
@@ -203,18 +200,23 @@ export function captionHtml(frame, showing, now) {
 /**
  * The quiet facts under the device.
  *
- * @param {any} frame @returns {string} HTML of a dl's rows
+ * @param {any} frame
+ * @param {{ready?: number, total?: number}|undefined} [rendering] `render.frames[name]`
+ * @returns {string} HTML of a dl's rows
  */
-export function factsHtml(frame) {
+export function factsHtml(frame, rendering) {
   const state = frame.state ?? {};
   /** @type {Array<[string, string]>} */
   const facts = [];
   if (frame.capabilities.includes("images")) facts.push(["Last sync", agoHtml(frame.lastSyncAt)]);
+  const total = Number(rendering?.total) || 0;
+  if (total > 0) facts.push(["Rendered", `<span class="num">${grouped(Math.min(total, Number(rendering?.ready) || 0))} of ${plural(total, "picture")}</span>`]);
   if (typeof state.cached === "number") facts.push(["On the frame", `<span class="num">${plural(state.cached, "picture")}</span>`]);
   if (state.link) facts.push(["Connection", esc(state.link)]);
   const paired = day(frame.pairedAt);
   if (paired) facts.push(["Paired", esc(paired)]);
   if (frame.settingsBy !== "frame") facts.push(["Settings", `<span class="num">revision ${Number(frame.settingsRev) || 0}</span>`]);
+  if (state.release) facts.push(["Release", `<span class="mono">${esc(state.release)}</span>`]);
   return facts.map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join("");
 }
 
