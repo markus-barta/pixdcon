@@ -124,6 +124,8 @@ export class FrameClients {
     this.saveDue = /** @type {number|null} */ (null);
     this.saveTimer = /** @type {AbortController|null} */ (null);
     this.stopped = false;
+    /** A state report removed commands: written before its answer (saveIfNeeded). */
+    this.ackPending = false;
     /** @type {Set<() => void>} */
     this.listeners = new Set();
   }
@@ -259,6 +261,18 @@ export class FrameClients {
     };
     this.saving = this.saving.then(run, run);
     return this.saving;
+  }
+
+  /** Write now if a state report removed carried-out commands. */
+  async saveIfNeeded() {
+    if (!this.ackPending) return;
+    this.ackPending = false;
+    if (this.saveTimer) {
+      this.saveTimer.abort();
+      this.saveTimer = null;
+      this.saveDue = null;
+    }
+    await this.save();
   }
 
   /** End every waiting poll, cancel the timer, write what is pending. */
@@ -538,7 +552,11 @@ export class FrameClients {
       client.ignored = body.ignored.filter((k) => typeof k === "string" && k.length <= 40).slice(0, 32);
     if (Array.isArray(body.done)) {
       const done = new Set(body.done.filter((id) => typeof id === "string"));
+      const before = client.commands.length;
       client.commands = client.commands.filter((command) => !done.has(command.id));
+      // Carried-out commands must not come back after a crash: written before
+      // the answer that confirms them (the route calls saveIfNeeded).
+      if (client.commands.length !== before) this.ackPending = true;
       if (client.lastSet && client.lastSet.status === "pending" && done.has(client.lastSet.id))
         client.lastSet = { ...client.lastSet, status: "done" };
     }

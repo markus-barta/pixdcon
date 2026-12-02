@@ -387,3 +387,15 @@ test("frames: the controller serves the frames API and page from its data direct
   assert.equal(asked.status, 202);
   assert.equal((await fetch(`${stack.base}/frames.html`)).status, 200);
 });
+
+test("frames: a carried-out command is on disk when the state that reports it is answered (no replay after a crash)", async (t) => {
+  const { call, pair, dir } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { capabilities: { commands: ["next"] } } });
+  const sent = (await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "next" } })).body;
+  const answered = await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { done: [sent.id] } });
+  assert.equal(answered.status, 200);
+  // Read the file as a restart would, at once, without waiting for any timer.
+  const stored = JSON.parse(await readFile(join(dir, "clients.json"), "utf8"));
+  assert.deepEqual(stored.clients["ipad-wz"].commands, []);
+});

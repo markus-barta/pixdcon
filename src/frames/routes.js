@@ -141,6 +141,7 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       auth(ctx);
       clients.report(ctx.params.name, await ctx.body());
+      await clients.saveIfNeeded(); // carried-out commands are on disk before we confirm
       return server.answer(frames.answer(ctx.params.name));
     },
     {
