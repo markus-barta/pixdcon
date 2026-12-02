@@ -445,6 +445,43 @@ test("frames: a settings change while another frame's picture renders keeps its 
   assert.equal(tinted.length, 4, "all 4 of inkplate7's pictures in the new style");
 });
 
+test("frames 2.1.0: with caps=captions the frame gets plain pictures plus caption, index and total; a style, date or number change keeps the ids", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { date: "day", number: "x/y" } } });
+  const sync = (/** @type {string} */ query) => call("GET", `/api/v2/clients/inkplate6/sync${query}`, { token: TOKEN_A });
+  const s = (await sync("?caps=captions")).body;
+  assert.equal(s.total, 3);
+  assert.deepEqual(
+    s.images.map((/** @type {any} */ i) => [i.caption, i.index]),
+    [["14. Februar 2021", 1], ["1. Juli 2023", 2], ["17. Mai 2024", 3]],
+  );
+  /** @param {any} image */
+  const drawn = async (image) => JSON.parse((await call("GET", image.url, { token: TOKEN_A })).body.toString().slice(4));
+  const plain = await drawn(s.images[0]);
+  assert.deepEqual([plain.date, plain.number], ["off", ""], "no date, no number in the picture");
+  // Style, date format and number are drawn by the frame: the pictures stay.
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { overlay_style: "tint", date: "month", number: "x" } } });
+  const again = (await sync("?caps=captions")).body;
+  assert.deepEqual(again.images.map((/** @type {any} */ i) => i.id), s.images.map((/** @type {any} */ i) => i.id));
+  assert.equal(again.images[0].caption, "Februar 2021");
+  // What changes the picture itself still makes new ones.
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { gamma: 0.7 } } });
+  const gamma = (await sync("?caps=captions")).body;
+  assert.notEqual(gamma.images[0].id, again.images[0].id);
+  // The page's preview shows the picture as the frame does: with date and number.
+  const preview = JSON.parse((await call("GET", "/api/v2/frames/clients/inkplate6/preview.png")).body.toString().slice(4));
+  assert.equal(preview.date, "month");
+  assert.match(preview.number, /^#[1-3]$/);
+  assert.equal(preview.overlay, "tint");
+  // A sync without the capability: pictures with captions again, no caption fields.
+  const old = (await sync("")).body;
+  assert.equal(old.total, undefined);
+  assert.equal(old.images[0].caption, undefined);
+  assert.notEqual(old.images[0].id.split("-")[1], gamma.images[0].id.split("-")[1]);
+  assert.equal((await drawn(old.images[0])).date, "month");
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);

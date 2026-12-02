@@ -85,6 +85,9 @@
 import { crc32, deflateSync } from "node:zlib";
 import sharp from "sharp";
 import { drawCoverage, measure } from "./caption-font.js";
+import { captionText } from "./caption-text.js";
+
+export { captionText };
 
 /** The panel's 8 grey levels, index = its 3-bit value (0 black … 7 white). */
 export const LEVELS = Object.freeze([0, 36, 73, 109, 146, 182, 219, 255]);
@@ -118,20 +121,6 @@ const LABEL = Object.freeze({ size: 15, strip: 18, baseline: 13 });
 /** Share of a too tall photo's excess that is cut at the top when there is no focus. */
 const TOP_SHARE = 0.3;
 
-const MONTHS_DE = [
-  "Jänner",
-  "Februar",
-  "März",
-  "April",
-  "Mai",
-  "Juni",
-  "Juli",
-  "August",
-  "September",
-  "Oktober",
-  "November",
-  "Dezember",
-];
 
 /** grey value → index in LEVELS, -1 for any other value */
 const LEVEL_INDEX = new Int8Array(256).fill(-1);
@@ -368,25 +357,6 @@ export function ditherTo8(gray, width, height, gamma = DEFAULT_GAMMA) {
     }
   }
   return out;
-}
-
-/**
- * The caption text for a date mode and a `taken` date, or "" for none.
- * @param {DateMode} mode @param {string} taken YYYY-MM-DD (YYYY-MM and YYYY work too)
- */
-export function captionText(mode, taken) {
-  if (mode === "off" || !taken) return "";
-  const match = /^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?/.exec(taken.trim());
-  if (!match) return "";
-  const year = match[1];
-  const month = match[2] ? Number(match[2]) : 0;
-  const day = match[3] ? Number(match[3]) : 0;
-  const monthName = month >= 1 && month <= 12 ? MONTHS_DE[month - 1] : "";
-  if (mode === "year" || !monthName) return year;
-  if (mode === "month" || !(day >= 1 && day <= 31)) {
-    return `${monthName} ${year}`;
-  }
-  return `${day}. ${monthName} ${year}`;
 }
 
 /**
