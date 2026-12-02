@@ -1,0 +1,271 @@
+/**
+ * The save queue of a photo frame's settings form (web/frames/saver.js,
+ * PIXD-114): settings save on change. These tests drive the queue with a
+ * form, a PATCH and a clock of their own: what is sent, when, and what the
+ * rows say. No DOM, no pixdcon, no real timer.
+ *
+ * Owner: UI worker.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { SAVED_MS, SETTLE_MS, changedKeys, createSaver } from "../../web/frames/saver.js";
+
+const NAME = "@name";
+
+/** Let the awaits of the queue run. */
+async function settle() {
+  for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/**
+ * A form (its values by row key), a PATCH that is answered by the test, and
+ * a clock that moves when the test says so.
+ *
+ * @param {Record<string, unknown>} values the form as built
+ * @param {{alive?: () => boolean, problem?: (key: string) => string, byFrame?: boolean}} [o]
+ */
+function rig(values, o = {}) {
+  const form = { ...values };
+  let clock = 1_000_000;
+  /** @type {Array<{at: number, fn: () => void}>} */
+  let timers = [];
+  /** @type {Array<{body: any, ok: () => void, fail: (reason: string) => void}>} */
+  const patches = [];
+  const counts = { after: 0, paint: 0, saved: /** @type {any[]} */ ([]) };
+  const saver = createSaver({
+    read: () => ({ ...form }),
+    problem: o.problem ?? (() => ""),
+    patch: (body) => new Promise((resolve, reject) => patches.push({ body, ok: () => resolve(undefined), fail: (reason) => reject(new Error(reason)) })),
+    after: async () => {
+      counts.after += 1;
+    },
+    paint: () => {
+      counts.paint += 1;
+    },
+    alive: o.alive ?? (() => true),
+    nameKey: NAME,
+    savedText: (key) => (o.byFrame && key !== NAME ? "Sent" : "Saved"),
+    failedText: (error) => `Not ${o.byFrame ? "sent" : "saved"}: ${error instanceof Error ? error.message : String(error)}`,
+    saved: (body) => counts.saved.push(body),
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      const timer = { at: clock + ms, fn };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimer: (timer) => {
+      timers = timers.filter((t) => t !== timer);
+    },
+  });
+  saver.rebase({ ...form });
+  return {
+    saver,
+    form,
+    patches,
+    counts,
+    /** Edit a row as a person does: the value changes, then the queue hears of it. */
+    edit(/** @type {string} */ key, /** @type {unknown} */ value, typed = false) {
+      form[key] = value;
+      saver.edited(key, typed);
+    },
+    /** Let time pass; timers that are due fire in order. */
+    async pass(/** @type {number} */ ms) {
+      clock += ms;
+      for (;;) {
+        const due = timers.filter((t) => t.at <= clock).sort((a, b) => a.at - b.at)[0];
+        if (!due) break;
+        timers = timers.filter((t) => t !== due);
+        due.fn();
+        await settle();
+      }
+      await settle();
+    },
+    now: () => clock,
+    waiting: () => timers.length,
+  };
+}
+
+test("saver: a choice goes at once, with only the key that changed", async () => {
+  const r = rig({ order: "date", fit: "fill", gamma: 0.65 });
+  r.edit("order", "random");
+  assert.equal(r.saver.settling, true, "until the timer of 0 ms fires");
+  await r.pass(0);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { order: "random" } }]);
+  assert.equal(r.saver.busy, true);
+  r.patches[0].ok();
+  await settle();
+  assert.equal(r.saver.busy, false);
+  assert.deepEqual(r.saver.pending(), [], "pixdcon has it now");
+  assert.deepEqual(r.saver.marks.get("order"), { state: "saved", text: "Saved", until: r.now() + SAVED_MS, retry: false });
+  assert.deepEqual(r.counts.saved, [{ settings: { order: "random" } }]);
+  assert.equal(r.counts.after, 1, "a fresh overview follows the save");
+});
+
+test("saver: typing and sliding settle 600 ms; a newer edit starts the wait anew and one PATCH carries the last value", async () => {
+  const r = rig({ gamma: 0.65, battery_mah: 1200 });
+  r.edit("gamma", 0.7, true);
+  await r.pass(SETTLE_MS - 1);
+  assert.equal(r.patches.length, 0, "not before it rests");
+  r.edit("gamma", 0.75, true);
+  r.edit("gamma", 0.8, true);
+  assert.equal(r.waiting(), 1, "one timer, the newest");
+  await r.pass(SETTLE_MS - 1);
+  assert.equal(r.patches.length, 0, "the wait started anew");
+  await r.pass(1);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { gamma: 0.8 } }]);
+  r.patches[0].ok();
+  await settle();
+  // Back to the value pixdcon has before the timer fires: nothing to send.
+  r.edit("battery_mah", 1500, true);
+  r.edit("battery_mah", 1200, true);
+  await r.pass(SETTLE_MS);
+  assert.equal(r.patches.length, 1);
+});
+
+test("saver: the name goes as displayName, settings beside it, in one PATCH", async () => {
+  const r = rig({ [NAME]: "", order: "date" });
+  r.edit(NAME, "Hall", true);
+  r.edit("order", "random");
+  await r.pass(0);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ displayName: "Hall", settings: { order: "random" } }]);
+});
+
+test("saver: one PATCH at a time; what is edited while it runs goes when it is through, alone", async () => {
+  const r = rig({ order: "date", fit: "fill", date: "month" });
+  r.edit("order", "random");
+  await r.pass(0);
+  r.edit("fit", "fit");
+  await r.pass(0);
+  assert.equal(r.patches.length, 1, "the second edit found the queue busy");
+  r.edit("date", "day", true);
+  r.patches[0].ok();
+  await settle();
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { order: "random" } }], "date still settles: its timer sends, with what waits");
+  await r.pass(SETTLE_MS);
+  assert.deepEqual(r.patches[1].body, { settings: { fit: "fit", date: "day" } });
+  r.patches[1].ok();
+  await settle();
+  assert.deepEqual(r.saver.pending(), []);
+  assert.equal(r.patches.length, 2);
+});
+
+test("saver (gate PR #56, 1): an edit whose settle time runs out during 'Send again' is sent when the resend is through", async () => {
+  const r = rig({ brightness: 0.72, order: "date" }, { byFrame: true });
+  const again = r.saver.resend({ settings: { brightness: 0.4 } });
+  assert.equal(r.saver.busy, true);
+  r.edit("order", "random", true);
+  await r.pass(SETTLE_MS);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { brightness: 0.4 } }], "the timer fired while the resend ran: nothing sent yet");
+  assert.equal(r.saver.settling, false);
+  assert.deepEqual(r.saver.pending(), ["order"]);
+  r.patches[0].ok();
+  await settle();
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { brightness: 0.4 } }, { settings: { order: "random" } }], "the resend drained the edit");
+  r.patches[1].ok();
+  // "Send again" is through when what it drained is through.
+  await again;
+  assert.deepEqual(r.saver.pending(), []);
+  assert.equal(r.saver.marks.get("order")?.text, "Sent");
+  // A second "Send again" while one runs is not a second PATCH.
+  void r.saver.resend({ settings: { brightness: 0.4 } });
+  await r.saver.resend({ settings: { brightness: 0.4 } });
+  assert.equal(r.patches.length, 3);
+  r.patches[2].ok();
+  await settle();
+});
+
+test("saver: a failed resend says so in the form's note; a failed change says so at its row with Retry and is not sent again by itself", async () => {
+  const r = rig({ order: "date", fit: "fill" }, { byFrame: true });
+  const again = r.saver.resend({ settings: { brightness: 0.4 } });
+  r.patches[0].fail("pixdcon answered 502");
+  await again;
+  assert.equal(r.saver.note, "Not sent: pixdcon answered 502");
+  r.edit("order", "random");
+  assert.equal(r.saver.note, null, "an edit is a new try");
+  await r.pass(0);
+  r.patches[1].fail("order must be date or random");
+  await settle();
+  assert.deepEqual(r.saver.marks.get("order"), { state: "failed", text: "Not sent: order must be date or random", until: Infinity, retry: true });
+  assert.deepEqual(r.saver.failed(), ["order"]);
+  assert.deepEqual(r.saver.pending(), ["order"], "the form keeps what was chosen");
+  // Another row's change goes; the failed one stays out of it.
+  r.edit("fit", "fit");
+  await r.pass(0);
+  assert.deepEqual(r.patches[2].body, { settings: { fit: "fit" } });
+  r.patches[2].ok();
+  await settle();
+  assert.equal(r.patches.length, 3, "no loop: the failed key is not retried by the drain");
+  // Retry sends it.
+  void r.saver.retry("order");
+  await settle();
+  assert.deepEqual(r.patches[3].body, { settings: { order: "random" } });
+  r.patches[3].ok();
+  await settle();
+  assert.deepEqual([r.saver.failed(), r.saver.pending()], [[], []]);
+  // And so does an edit of the row.
+  r.edit("order", "date");
+  await r.pass(0);
+  r.patches[4].fail("no");
+  await settle();
+  assert.deepEqual(r.saver.failed(), ["order"]);
+  r.edit("order", "newest");
+  assert.deepEqual(r.saver.failed(), [], "what the row said about the last try is gone");
+  await r.pass(0);
+  assert.deepEqual(r.patches[5].body, { settings: { order: "newest" } });
+});
+
+test("saver: a value the browser refuses is not sent and says why, without Retry; the other rows go", async () => {
+  const r = rig({ battery_mah: 1200, order: "date" }, { problem: (key) => (key === "battery_mah" ? "Value must be greater than or equal to 100." : "") });
+  r.edit("battery_mah", 5, true);
+  r.edit("order", "random");
+  await r.pass(0);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { order: "random" } }]);
+  assert.deepEqual(r.saver.marks.get("battery_mah"), { state: "failed", text: "Value must be greater than or equal to 100.", until: Infinity, retry: false });
+  r.patches[0].ok();
+  await settle();
+  assert.equal(r.patches.length, 1);
+});
+
+test("saver: nothing is sent for a card that is gone, and Enter sends at once", async () => {
+  let alive = true;
+  const r = rig({ [NAME]: "" }, { alive: () => alive });
+  r.edit(NAME, "Hall", true);
+  void r.saver.flushNow();
+  await settle();
+  assert.deepEqual(r.patches.map((p) => p.body), [{ displayName: "Hall" }], "Enter does not wait for the settle time");
+  assert.equal(r.saver.settling, false);
+  r.patches[0].ok();
+  await settle();
+  alive = false;
+  r.edit(NAME, "Stairs", true);
+  await r.pass(SETTLE_MS);
+  assert.equal(r.patches.length, 1, "the frame was removed: its timer sends nothing");
+});
+
+test("saver: what rows say has its time; a rebuilt form is the new baseline", async () => {
+  const r = rig({ order: "date", fit: "fill" });
+  r.edit("order", "random");
+  await r.pass(0);
+  r.patches[0].ok();
+  await settle();
+  assert.equal(r.saver.fresh, true);
+  assert.equal(r.saver.expire(r.now() + SAVED_MS - 1), false);
+  assert.equal(r.saver.expire(r.now() + SAVED_MS), true, "the row's Saved is dropped");
+  assert.equal(r.saver.marks.size, 0);
+  await r.pass(2 * SAVED_MS);
+  assert.equal(r.saver.fresh, false);
+  // A failure is dropped with the form it belonged to.
+  r.edit("fit", "fit");
+  await r.pass(0);
+  r.patches[1].fail("no");
+  await settle();
+  r.form.fit = "fill";
+  r.saver.rebase({ ...r.form });
+  assert.deepEqual([r.saver.failed(), r.saver.pending()], [[], []]);
+});
+
+test("saver: changedKeys compares values, also windows and lists", () => {
+  assert.deepEqual(changedKeys({ a: 1, night: { start: "23:00", end: "07:00" }, n: null }, { a: 1, night: { start: "23:00", end: "07:00" }, n: null }), []);
+  assert.deepEqual(changedKeys({ a: 2, night: null, n: null }, { a: 1, night: { start: "23:00", end: "07:00" }, n: null }), ["a", "night"]);
+});

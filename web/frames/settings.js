@@ -11,10 +11,11 @@
  * its value, an int with presets its presets plus "Custom", a window a switch
  * with two times.
  *
- * `readForm` reads the values back in the shape PATCH takes. The page compares
- * them with the first read after the form was built (never with the server's
- * values: a slider snaps a reported 0.73 to its step, which is no edit) and
- * sends the keys that differ, when they change.
+ * `readForm` reads the values back in the shape PATCH takes. The page's save
+ * queue (saver.js) compares them with the first read after the form was
+ * built (never with the server's values: a slider snaps a reported 0.73 to
+ * its step, which is no edit) and sends the keys that differ, when they
+ * change.
  *
  * No calls and no listeners here: frames.js owns both. Owner: UI worker.
  */
@@ -264,14 +265,6 @@ export function readForm(form) {
     if (value !== undefined) values[/** @type {string} */ (row.dataset.key)] = value;
   }
   return values;
-}
-
-/**
- * @param {Record<string, unknown>} values @param {Record<string, unknown>} baseline
- * @returns {string[]} the keys whose value differs
- */
-export function changedKeys(values, baseline) {
-  return Object.keys(values).filter((key) => JSON.stringify(values[key]) !== JSON.stringify(baseline[key]));
 }
 
 /**

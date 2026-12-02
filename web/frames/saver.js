@@ -1,0 +1,224 @@
+/**
+ * The save queue of one frame's settings form (PIXD-114): settings save on
+ * change, there is no Save button.
+ *
+ *  - a choice (button, select, switch) goes at once; what is typed or slid
+ *    settles for SETTLE_MS first, and a newer edit starts that wait anew
+ *  - only the keys whose value differs from what pixdcon has are sent
+ *  - one PATCH at a time; what is edited while one runs goes when it is
+ *    through, whoever started it (an edit, Retry, "Send again")
+ *  - a value the browser refuses is not sent and says why at its row; a
+ *    change pixdcon refused or that did not arrive says so at its row with
+ *    Retry, and is not sent again by itself: an edit of that row or Retry
+ *    sends it
+ *
+ * Pure of the DOM and of pixdcon: the page (frames.js) gives it how to read
+ * the form, how to check a row, how to send, and what to repaint; the tests
+ * (test/frames/saver.test.js) give it stand-ins and a clock of their own.
+ *
+ * Owner: UI worker.
+ */
+
+/** Typing and sliding settle for this long before a change is sent. */
+export const SETTLE_MS = 600;
+/** How long a row says "Saved". */
+export const SAVED_MS = 4000;
+
+/** @typedef {{state: "saved"|"failed", text: string, until: number, retry: boolean}} Mark how the last change of one setting went */
+
+/**
+ * @typedef {object} SaverDeps
+ * @property {() => Record<string, unknown>} read the form's values by row key, in the shape PATCH takes
+ * @property {(key: string) => string} problem why a row's value cannot be sent as it stands, "" when it can
+ * @property {(body: {displayName?: unknown, settings?: Record<string, unknown>}) => Promise<unknown>} patch send it to pixdcon; rejects when it did not go through
+ * @property {() => Promise<unknown>} after what follows every save, good or bad (the page asks for a fresh overview)
+ * @property {() => void} paint what the form shows changed: marks, busy, what waits
+ * @property {() => boolean} alive false once the frame's card is gone: nothing is sent for it any more
+ * @property {string} nameKey the row key of the frame's name, which PATCH takes as `displayName`
+ * @property {(key: string) => string} savedText what a row says when its change went through
+ * @property {(error: unknown) => string} failedText what a row says when it did not
+ * @property {(body: {displayName?: unknown, settings?: Record<string, unknown>}) => void} [saved] a PATCH went through
+ * @property {() => number} [now]
+ * @property {(fn: () => void, ms: number) => unknown} [setTimer]
+ * @property {(timer: any) => void} [clearTimer]
+ */
+
+/**
+ * @param {Record<string, unknown>} values @param {Record<string, unknown>} baseline
+ * @returns {string[]} the keys whose value differs
+ */
+export function changedKeys(values, baseline) {
+  return Object.keys(values).filter((key) => JSON.stringify(values[key]) !== JSON.stringify(baseline[key]));
+}
+
+/** @param {SaverDeps} deps */
+export function createSaver(deps) {
+  const now = deps.now ?? Date.now;
+  const setTimer = deps.setTimer ?? ((/** @type {() => void} */ fn, /** @type {number} */ ms) => setTimeout(fn, ms));
+  const clearTimer = deps.clearTimer ?? clearTimeout;
+
+  /** The form's values as pixdcon has them: when the form was built, and what was saved since. @type {Record<string, unknown>} */
+  let baseline = {};
+  /** What rows say about their last change. @type {Map<string, Mark>} */
+  const marks = new Map();
+  let busy = false;
+  /** The settle time of the newest edit: what setTimer gave, null when none waits. @type {any} */
+  let timer = null;
+  let savedAt = 0;
+  /** A failure that belongs to no row ("Send again"). @type {string|null} */
+  let note = null;
+
+  /** @param {Record<string, unknown>} sent @returns {{displayName?: unknown, settings?: Record<string, unknown>}} what PATCH takes */
+  function bodyOf(sent) {
+    /** @type {{displayName?: unknown, settings?: Record<string, unknown>}} */
+    const body = {};
+    if (Object.hasOwn(sent, deps.nameKey)) body.displayName = sent[deps.nameKey];
+    const settings = Object.fromEntries(Object.entries(sent).filter(([key]) => key !== deps.nameKey));
+    if (Object.keys(settings).length) body.settings = settings;
+    return body;
+  }
+
+  /**
+   * Send what the form has that pixdcon has not, the keys that can go: not
+   * while a save runs (it calls this again when it is through), not a value
+   * the browser refuses, and not one that failed until it is edited or
+   * retried. A card that is gone sends nothing.
+   */
+  async function flush() {
+    if (busy || !deps.alive()) return;
+    const values = deps.read();
+    /** @type {Record<string, unknown>} */
+    const sent = {};
+    for (const key of changedKeys(values, baseline)) {
+      if (marks.get(key)?.state === "failed") continue;
+      const problem = deps.problem(key);
+      if (problem) marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
+      else sent[key] = values[key];
+    }
+    if (Object.keys(sent).length === 0) {
+      deps.paint();
+      return;
+    }
+    await save(bodyOf(sent), sent);
+  }
+
+  /**
+   * One PATCH. Every save ends by sending what was edited while it ran: an
+   * edit whose settle time ran out meanwhile found the queue busy and waits
+   * for exactly this, whoever started the save.
+   *
+   * @param {{displayName?: unknown, settings?: Record<string, unknown>}} body
+   * @param {Record<string, unknown>} sent the form's values that go with it, by row key
+   */
+  async function save(body, sent) {
+    const keys = Object.keys(sent);
+    busy = true;
+    note = null;
+    for (const key of keys) marks.delete(key);
+    deps.paint();
+    try {
+      await deps.patch(body);
+      Object.assign(baseline, sent);
+      savedAt = now();
+      for (const key of keys) marks.set(key, { state: "saved", text: deps.savedText(key), until: savedAt + SAVED_MS, retry: false });
+      deps.saved?.(body);
+    } catch (error) {
+      const text = deps.failedText(error);
+      for (const key of keys) marks.set(key, { state: "failed", text, until: Infinity, retry: true });
+      if (keys.length === 0) note = text;
+    }
+    busy = false;
+    deps.paint();
+    await deps.after();
+    // An edit that still settles goes when its timer fires; one whose timer fired during this save goes now.
+    if (timer === null) await flush();
+  }
+
+  function stopTimer() {
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  }
+
+  return {
+    /**
+     * The form was built anew from what pixdcon answered: its values are the
+     * baseline, and what rows said of failures of the old form is gone.
+     *
+     * @param {Record<string, unknown>} values
+     */
+    rebase(values) {
+      baseline = values;
+      for (const [key, mark] of marks) if (mark.state === "failed") marks.delete(key);
+    },
+    /**
+     * A row was edited: a new try, so what it said about the last one is
+     * gone. A choice goes at once; what is typed or slid waits until it rests.
+     *
+     * @param {string} key the row's key, "" when the edit was in no row @param {boolean} typed
+     */
+    edited(key, typed) {
+      marks.delete(key);
+      note = null;
+      stopTimer();
+      timer = setTimer(() => {
+        timer = null;
+        void flush();
+      }, typed ? SETTLE_MS : 0);
+      deps.paint();
+    },
+    /** What was typed goes now, not after its settle time (Enter in the form). */
+    flushNow() {
+      stopTimer();
+      return flush();
+    },
+    /** Retry of a row whose change did not go through. @param {string} key */
+    retry(key) {
+      marks.delete(key);
+      return flush();
+    },
+    /**
+     * Send a body that is not the form's ("Send again" of a set the frame
+     * never got). Not while a save runs.
+     *
+     * @param {{displayName?: unknown, settings?: Record<string, unknown>}} body
+     */
+    resend(body) {
+      return busy ? Promise.resolve() : save(body, {});
+    },
+    /** Drop what had its time. @param {number} at @returns {boolean} true when something was dropped */
+    expire(at) {
+      let dropped = false;
+      for (const [key, mark] of marks)
+        if (at >= mark.until) {
+          marks.delete(key);
+          dropped = true;
+        }
+      if (savedAt > 0 && at - savedAt >= 2 * SAVED_MS) {
+        savedAt = 0;
+        dropped = true;
+      }
+      return dropped;
+    },
+    /** @returns {string[]} keys whose value pixdcon does not have yet */
+    pending: () => changedKeys(deps.read(), baseline),
+    /** @returns {string[]} keys whose last change did not go through */
+    failed: () => [...marks].filter(([, mark]) => mark.state === "failed").map(([key]) => key),
+    marks,
+    /** A save is on its way. */
+    get busy() {
+      return busy;
+    },
+    /** An edit waits for its settle time. */
+    get settling() {
+      return timer !== null;
+    },
+    /** A save went through within the last 2 × SAVED_MS. */
+    get fresh() {
+      return savedAt > 0 && now() - savedAt < 2 * SAVED_MS;
+    },
+    /** A failure that belongs to no row. */
+    get note() {
+      return note;
+    },
+  };
+}
