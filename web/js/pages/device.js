@@ -31,6 +31,7 @@ import { esc, failureMessage, percent, topicHtml } from "../format.js";
 import { getSession } from "../session.js";
 import { deviceSlot, forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
+import { page as overlaysView } from "./overlays.js";
 import {
   deviceCondition,
   deviceStatus,
@@ -291,7 +292,6 @@ function draw(state) {
   metaParts.push(esc(typeLabel(view.type)), `${size.width}×${size.height}`);
   if (view.desired?.address?.value) metaParts.push(`<span class="mono">${esc(view.desired.address.value)}</span>`);
   if (view.comment) metaParts.push(esc(view.comment));
-  metaParts.push(`<a class="link" style="font-size:13px" href="#/config/${encodeURIComponent(view.name)}">Device settings</a>`);
   setHtml(q(".dev-head .meta"), metaParts.join(" · "));
   const status = deviceStatus(view, state);
   const stCls = status.kind === "shadow" ? "st shadow" : `st ${status.dot === "idle" ? "" : status.dot}`.trim();
@@ -449,7 +449,7 @@ function draw(state) {
     ? `${esc(src.text)}<code>${topicHtml(src.topic)}</code>`
     : esc(src.text);
   const srcSub = src.sub
-    ? `<span class="wsub">${esc(src.sub.replace(/ · Overlays$/, ""))} · <a class="link" href="#/overlays">Overlays</a></span>`
+    ? `<span class="wsub">${esc(src.sub.replace(/ · Overlays$/, ""))} · listed under MQTT overlays below</span>`
     : "";
   setHtml(q(".why .v-src"), `${src.icon ? icon(src.icon) : ""}<span>${srcText}${srcSub}</span>`);
   const disp = /** @type {any} */ (now.display);
@@ -693,6 +693,7 @@ export const page = {
       <div class="dev-head">
         <div class="dh"><div class="dh-line"><h1 tabindex="-1"></h1></div><div class="sub" role="status"></div><div class="meta"></div></div>
         <span class="st-slot"></span>
+        <a class="btn dev-edit" href="#/devices/${encodeURIComponent(name)}/edit" title="Display name, comment and preview of this display">${icon("edit")}Edit</a>
       </div>
       <dl class="facts"></dl>
       <div class="dev-grid">
@@ -734,8 +735,13 @@ export const page = {
               <div style="display:flex;align-items:center;gap:12px;grid-column:1/-1"><button class="btn" type="submit" data-act="copy">${icon("copy")}Create copy</button><span class="slot"></span></div>
             </form>
           </details>
+          <section data-part="overlays" aria-labelledby="h-ov"></section>
         </div>
       </div>`;
+    // The MQTT overlays that act on this display, where they act (PIXD-114):
+    // the view Settings uses for the rest, mounted here for this one display
+    // and gone while it has none.
+    overlaysView.mount(/** @type {HTMLElement} */ (root.querySelector('[data-part="overlays"]')), { device: name });
     form = createSettingsForm(
       /** @type {HTMLElement} */ (root.querySelector(".settings-host")),
       {
@@ -759,6 +765,7 @@ export const page = {
     unsubscribe = null;
     dialog?.close();
     dialog = null;
+    overlaysView.unmount();
     if (form) {
       // Leaving the page reverts what it previewed (approved spec 8): the
       // scenes it switched away from ended when it switched; this ends the

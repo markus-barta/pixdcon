@@ -3,7 +3,11 @@
  * Page: Health.
  * Approved mockups: pixd-health-{default,mqtt-offline} (PIXD-81, -v1-approved-2026-11-16).
  *
- * Version, MQTT, displays with last error, the recent log (last 200 lines, filter, Copy). The displays heading states the time rule (stale after 30 s, offline after 2 min), not v1's '5 failed renders'.
+ * Version, MQTT, the displays that need attention with their last error, the recent log (last 200 lines, filter, Copy). The displays heading states the time rule (stale after 30 s, offline after 2 min), not v1's '5 failed renders'.
+ *
+ * No duplicates (PIXD-114): Devices says how every display is, so this page
+ * lists a display only while something is wrong with it (stale, offline,
+ * render errors in a row); otherwise one line says all of them run.
  *
  * As Tick decided (tick-states-0030.md):
  *  - item 9, restart required: the title status line says "The MQTT
@@ -109,14 +113,22 @@ function render(state) {
         <dt>Health</dt><dd>${offline ? `<span class="t3 num">not published while offline</span>` : `<span class="mono">${esc(status)}</span><span class="t3">${reasons.length ? `· ${esc(reasons.join(", "))} ` : ""}· published to …/health every 30 s</span>`}</dd>
         <dt>Last error</dt><dd>${lastError}</dd>
         ${offline ? `<dt>Waits for MQTT</dt><dd class="t2">Mode, brightness override, clearing overlays</dd>` : ""}
-        <dt>Overlays</dt><dd><a class="link" style="font-size:13px" href="#/overlays">${inEffect > 0 ? `${inEffect} in effect` : "none in effect"}${offline ? ", as last received" : ""}</a></dd>`,
+        <dt>Overlays</dt><dd><span>${inEffect > 0 ? `${inEffect} in effect` : "none in effect"}${offline ? ", as last received" : ""}</span>${inEffect > 0 ? `<span class="t3">· shown on their displays</span>` : ""}</dd>`,
   );
   const writerLine = blobWriterLine(state);
   setHtml(q(".mq-note"), writerLine ? esc(writerLine) : "");
   // Displays
-  const rows = [...state.devices.values()]
-    .map((view) => {
-      const row = healthRow(state, view);
+  const troubled = [...state.devices.values()].map((view) => healthRow(state, view)).filter((row) => row.status.kind === "warn" || row.status.kind === "bad" || Number(row.errors) > 0);
+  const total = state.devices.size;
+  q(".ht").hidden = troubled.length === 0;
+  setHtml(
+    q(".ht-none"),
+    troubled.length > 0
+      ? ""
+      : `${dot(total > 0 ? "ok" : "idle")}<span>${total === 0 ? "No display is configured." : total === 1 ? "The display runs without errors." : `All ${total} displays run without errors.`}</span><a class="link" href="#/devices">Devices</a>`,
+  );
+  const rows = troubled
+    .map((row) => {
       const stCls = row.status.kind === "shadow" ? "st shadow" : `st ${row.status.dot === "idle" ? "" : row.status.dot}`.trim();
       const label = row.status.kind === "shadow" ? "Shadow" : row.status.label;
       return `<div class="ht-row" role="row"><span role="cell"><a href="#/devices/${encodeURIComponent(row.name)}">${esc(row.title)}</a>${row.sub ? ` <span class="mono t3">${esc(row.sub)}</span>` : ""}</span><span role="cell"><span class="${stCls}">${dot(row.status.dot)}${esc(label)}</span></span><span role="cell" class="num${row.lastFrame === "none yet" || row.lastFrame === "not measured" ? " t3" : ""}">${esc(row.lastFrame)}</span><span role="cell" class="num"${row.errorsCls ? ` style="color:var(--${row.errorsCls})"` : ""}>${esc(row.errors)}</span><span role="cell" class="${row.lastError ? "mono" : "t3"}">${esc(row.lastError ?? "none")}</span><span role="cell" class="num${row.powerCyclesMuted ? " t3" : ""}">${esc(row.powerCycles)}</span><span role="cell" class="mono">${esc(row.mqttHealth)}</span></div>`;
@@ -219,7 +231,8 @@ export const page = {
   </div>
   <section class="sec" aria-labelledby="h-dv">
     <div class="sec-h"><h2 id="h-dv">Displays</h2><span class="t3">${esc(HEALTH_RULE)}</span></div>
-    <div role="table" aria-labelledby="h-dv">
+    <p class="ht-none" role="status"></p>
+    <div class="ht" role="table" aria-labelledby="h-dv" hidden>
       <div class="ht-head" role="row"><span role="columnheader">Display</span><span role="columnheader">Status</span><span role="columnheader">Last frame</span><span role="columnheader">Errors in a row</span><span role="columnheader">Last error</span><span role="columnheader">Power cycles</span><span role="columnheader">MQTT health</span></div>
       <div class="ht-body" role="rowgroup"></div>
     </div>

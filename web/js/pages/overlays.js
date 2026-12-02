@@ -1,7 +1,16 @@
 /* global HTMLButtonElement */
 /**
- * Page: Overlays.
- * Approved mockups: pixd-overlays-{default,empty} (PIXD-81, -v1-approved-2026-11-16).
+ * View: MQTT overlays, where they act.
+ * Approved mockups of the rows: pixd-overlays-{default,empty} (PIXD-81, -v1-approved-2026-11-16).
+ *
+ * There is no Overlays page any more (PIXD-114): an overlay shows on the
+ * thing it acts on. The Device page mounts this view for its display
+ * (`params.device`: every retained record of that display, gone when there
+ * is none) and Settings mounts it for the rest (`params.rest`: the config
+ * overlays and records of displays that are not in the config, with the
+ * topics pixdcon listens on). Mounted without either it lists everything,
+ * as the page did; the contract tests drive it that way, and the rows, the
+ * Clear operation and its slot are the same in all three.
  *
  * Device overlays, scene setting overlays, mode and brightness, config overlays; each with topic, value, what it replaces, when it was received, Clear. A cleared row stays, greyed, with its time.
  *
@@ -33,6 +42,8 @@ let unsubscribe = null;
 /** Row ids the page has shown, in order: a row that leaves the list keeps its place. @type {string[]} */
 let shown = [];
 let since = 0;
+/** What the mounted view lists: one display's records, the ones no display's page shows, or (neither) all. @type {{device?: string, rest?: boolean}} */
+let scope = {};
 /**
  * A row's Clear is an operation in the slot `overlay:<id>` (ops.js): one
  * busy owner across openings of the page, its failure or note kept in the
@@ -96,10 +107,16 @@ function render(state) {
   if (!state.loaded) {
     setStatusLine(sub, pageCondition(state) ?? { text: "Loading…" });
     setHtml(body, "");
+    if (scope.device) root.hidden = true;
     return;
   }
   for (const record of state.overlays) if (!shown.includes(record.id)) shown.push(record.id);
-  const rows = overlayRows(state, { shown, since });
+  const all = overlayRows(state, { shown, since });
+  if (scope.device || scope.rest) {
+    renderPart(state, sub, body, all);
+    return;
+  }
+  const rows = all;
   const inEffect = overlaysInEffect(state.overlays);
   setStatusLine(
     sub,
@@ -147,6 +164,51 @@ function render(state) {
   );
 }
 
+/**
+ * The view as a part of another page: one table of the rows in its scope.
+ * On a Device page the part is gone while its display has no record. In
+ * Settings it stays, with the topics pixdcon listens on folded under it.
+ *
+ * @param {import("../store.js").ClientState} state
+ * @param {HTMLElement} sub
+ * @param {HTMLElement} body
+ * @param {import("../view/model.js").OverlayRow[]} all
+ */
+function renderPart(state, sub, body, all) {
+  if (!root) return;
+  const rows = all.filter((row) =>
+    scope.device ? row.device === scope.device : !row.device || !state.devices.has(row.device),
+  );
+  const live = rows.filter((row) => !row.cleared).length;
+  root.hidden = Boolean(scope.device) && rows.length === 0;
+  setStatusLine(sub, { text: live > 0 ? `${live} stored` : scope.rest ? "None stored" : "" });
+  const table = rows.length
+    ? `<div role="table" aria-labelledby="h-ov">${HEAD}${rows.map((row) => rowHtml(state, row)).join("")}</div>`
+    : "";
+  if (scope.device) {
+    setHtml(body, `<p class="lead">Retained MQTT messages for this display, from Home Assistant, Node-RED or any other client. They stay in effect across restarts until they are cleared.</p>${table}`);
+    return;
+  }
+  const ns = state.controller?.mqttNamespace ?? {};
+  const base = esc(ns.baseTopic ?? "home/hsb1/pixdcon");
+  const settings = esc(ns.settingsBaseTopic ?? "pixdcon");
+  setHtml(
+    body,
+    `<p class="lead">Retained MQTT messages change what a display shows and stay in effect across restarts until they are cleared. An overlay for a display is listed on that display's page; here are the ones for the whole config.</p>${table}
+  <details class="ov-topics"><summary>${icon("right")}Topics pixdcon listens on</summary>
+    <p class="none">Publish a retained message to set an overlay, an empty one to clear it.</p>
+    <dl class="kv">
+      <dt>Scene per device</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/scene</dd>
+      <dt>IP or enabled per device</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/ip · …/enabled</dd>
+      <dt>Scene file path</dt><dd class="mono">${base}/overlay/scene/&lt;scene&gt;/path</dd>
+      <dt>Whole config</dt><dd class="mono">${base}/overlay/blob</dd>
+      <dt>Scene settings</dt><dd class="mono">${settings}/&lt;device&gt;/&lt;scene&gt;/settings/&lt;key&gt;</dd>
+      <dt>Mode, brightness override</dt><dd class="mono">${base}/&lt;device&gt;/mode · …/brightness_override</dd>
+    </dl>
+  </details>`,
+  );
+}
+
 /** @param {string} id */
 function clear(id) {
   const key = slotOf(id);
@@ -177,15 +239,21 @@ function onClick(event) {
 
 /** @type {import("../router.js").Page} */
 export const page = {
-  mount(target, _params) {
+  mount(target, params) {
     root = target;
-    root.className = "p-overlays";
+    scope = params.device ? { device: params.device } : params.rest ? { rest: true } : {};
+    const part = Boolean(scope.device || scope.rest);
+    root.className = part ? "p-overlays sec" : "p-overlays";
+    root.hidden = Boolean(scope.device);
     shown = [];
     since = Date.now();
     // A fresh opening: what idle rows said before is gone; a Clear that runs
     // keeps its slot and says its outcome when it comes.
     forgetIdle((key) => key.startsWith("overlay:"));
-    root.innerHTML = `<div class="head"><h1 tabindex="-1">Overlays</h1><span class="sub" role="status"></span></div><div class="ov-body"></div>`;
+    // A part of another page has a section heading; that page's title stays the only h1.
+    root.innerHTML = part
+      ? `<div class="head sec-h"><h2 id="h-ov">MQTT overlays</h2><span class="sub t3" role="status"></span></div><div class="ov-body"></div>`
+      : `<div class="head"><h1 tabindex="-1">Overlays</h1><span class="sub" role="status"></span></div><div class="ov-body"></div>`;
     root.addEventListener("click", onClick);
     unsubscribe = subscribe((state) => state, render);
   },
@@ -194,5 +262,6 @@ export const page = {
     unsubscribe = null;
     root?.removeEventListener("click", onClick);
     root = null;
+    scope = {};
   },
 };

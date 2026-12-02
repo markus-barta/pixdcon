@@ -433,6 +433,35 @@ input[type=range]:disabled{opacity:.5}
   .kv dt{color:var(--text-3);margin:0}.kv dd{margin:0}
   @media (max-width:1100px){.ot-head,.ot-row{grid-template-columns:minmax(130px,.8fr) minmax(220px,1.5fr) minmax(150px,1fr) 120px 96px;column-gap:16px}}
   .sec{margin-top:28px}.sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:0}.sec-h .t3{font-size:12px;margin-left:auto}
+  /* As a part of a Device page or of Settings (PIXD-114): a section of that page. */
+  &.sec{margin-top:32px}
+  &.sec[hidden]{display:none}
+  &.sec > .head{margin:0;min-height:0;padding-bottom:10px;border-bottom:1px solid var(--line)}
+  &.sec .lead{margin:12px 0 0}
+  .ov-topics{margin-top:14px}
+  .ov-topics summary{list-style:none;display:inline-flex;align-items:center;gap:6px;height:32px;cursor:pointer;font-weight:600;font-size:13px}
+  .ov-topics summary::-webkit-details-marker{display:none}
+  .ov-topics[open] summary .i{transform:rotate(90deg)}
+  @media (max-width:760px){
+    .ot-head{display:none}
+    .ot-row{grid-template-columns:minmax(0,1fr) auto;row-gap:6px}
+    .ot-row > :nth-child(2),.ot-row > :nth-child(3){grid-column:1/-1}
+    .kv{grid-template-columns:minmax(0,1fr);row-gap:0}
+    .kv dd{margin-bottom:8px;overflow-wrap:anywhere}
+  }
+}
+/* On a Device page every row is that display's: the Device column says nothing. */
+.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(260px,1.7fr) minmax(190px,1fr) 150px 112px}
+.p-device .p-overlays :is(.ot-head,.ot-row) > :first-child{display:none}
+@media (max-width:1100px){.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
+@media (max-width:760px){.p-device .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
+.p-device .dev-edit{margin-left:16px;flex:none}
+.p-config .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
+.p-config .crumb:hover{color:var(--text);background:var(--tint)}
+@media (max-width:900px){
+  .p-config .ct-head{display:none}
+  .p-config .ct-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;row-gap:2px}
+  .p-config .ef{grid-template-columns:minmax(0,1fr)}
 }
 
 /* ---- Config (pixd-config-default, -edit) ---- */
@@ -497,6 +526,10 @@ input[type=range]:disabled{opacity:.5}
   .ht-head{font-size:12px;line-height:18px;color:var(--text-3);padding:10px 0 8px;border-bottom:1px solid var(--line)}
   .ht-row{min-height:44px;padding:4px 0;border-bottom:1px solid var(--line);font-size:13px}
   .ht-row a{color:var(--text);font-weight:600;text-decoration:none}.ht-row a:hover{text-decoration:underline}
+  .ht[hidden]{display:none}
+  .ht-none{display:flex;align-items:center;gap:8px;margin:0;padding:12px 0 0;font-size:13px;line-height:20px;color:var(--text-2)}
+  .ht-none:empty{display:none}
+  .ht-none .link{margin-left:6px;font-size:13px}
   .logbar{display:flex;align-items:center;gap:12px;padding:10px 0}
   .logbar .seg{width:280px}
   .logbar .t3{font-size:12px;margin-left:auto}

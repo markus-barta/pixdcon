@@ -558,8 +558,13 @@ export function sceneLine(state, view) {
     return { icon: "spinner", text: `Switching to ${sceneName(state, view.pending.target, type)}…` };
   if (scene.source === "overlay" || scene.source === "blob") {
     const what = scene.source === "overlay" ? "MQTT overlay" : "Config overlay";
+    // The record behind it, when the page has it: its topic and when it was received go into the tooltip.
+    const record = (state.overlays ?? []).find((r) =>
+      scene.overlayId ? r.id === scene.overlayId : scene.source === "overlay" ? r.kind === "device-scene" && r.device === view.name && r.inEffect !== false : r.kind === "blob",
+    );
+    const where = record?.topic ? ` · ${record.topic} · received ${clock(record.receivedAt)}` : ` since ${clock(scene.since)}`;
     /** @type {Line & {restore?: {label: string, disabled: boolean, title: string}}} */
-    const line = { cls: "ovr", icon: "layers", text: what, title: `${what} since ${clock(scene.since)}` };
+    const line = { cls: "ovr", icon: "layers", text: what, title: `${what}${where}` };
     const notWriter = scene.source === "blob" && state.controller?.blobWriter?.writer === false;
     if (view.desired?.output !== "shadow" && (choice.scene ?? null) !== null && !notWriter) {
       const mqttOff = state.mqtt?.state !== "connected";
@@ -567,7 +572,7 @@ export function sceneLine(state, view) {
       line.restore = {
         label: `Back to ${mine}`,
         disabled: mqttOff || state.live.state === "lost",
-        title: mqttOff ? "Clearing an overlay needs MQTT" : `Clear the overlay: ${mine} shows again`,
+        title: mqttOff ? "Clearing an overlay needs MQTT" : `Clear the overlay${record?.topic ? ` on ${record.topic}` : ""}: ${mine} shows again`,
       };
     }
     return line;

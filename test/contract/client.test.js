@@ -7419,10 +7419,14 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   const router = await r5Module("router.js", [], replace);
   const examples = [
     ["#/devices", "devices", {}], ["#/devices/a%20b", "device", { name: "a b" }], ["#/devices/d1/recovery", "device", { name: "d1", recovery: "1" }],
-    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/overlays", "overlays", {}], ["#/config/raw", "config-raw", {}], ["#/config/d1", "config", { open: "d1" }],
-    ["#/config", "config", {}], ["#/health", "health", {}], ["#/unknown", "devices", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "devices", {}],
+    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/config/raw", "config-raw", {}],
+    // PIXD-114: Settings is the "settings" view of config.js (no device table); the Overlays page is gone and its address opens Settings.
+    ["#/overlays", "config", { view: "settings" }], ["#/config/add", "config", { view: "settings", open: "add" }],
+    ["#/config", "config", { view: "settings" }], ["#/health", "health", {}], ["#/unknown", "devices", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "devices", {}],
   ];
   for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: String(route).startsWith("config") ? "config" : route === "device" || route === "enlarged" ? "devices" : route });
+  // A display's entry in config.json is edited under that display's address, by config.js's "device" view; the old address of its row leads there.
+  for (const hash of ["#/devices/d1/edit", "#/config/d1"]) assert.deepEqual(router.parseHash(hash), { route: "config", params: { view: "device", device: "d1" }, nav: "devices" });
   const root = pageRoot();
   const nav = makeElement("a"); nav.setAttribute("data-nav", "devices"); fakeDocument.body.append(nav);
   try {
@@ -9213,7 +9217,24 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // "devices mode after a switch", the "row d1 scene line" piece, "PIXD-114
   // C1" and "PIXD-114 fix 4" witness them.
   // Old: f6f5dffe178e5fded4f23295e8982e0d1dc9ef89bcba4b4a3d24a32c81affdf8
-  assert.equal(digest, "1277acb9bd6770201c51667da5faad7d04567eb2aad5ec7ac3a664c263d4d78e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-114 views where they act: 413 -> 423 writers; extractor and owner
+  // tags unchanged. All are synchronous (mount, unmount or render), none in
+  // a continuation:
+  //  - overlays.js mount/unmount: `scope` (=), what the mounted view lists
+  //    (one display's records on its Device page, the rest in Settings, or
+  //    all); mount, render and renderPart: `root.hidden` (=), the part is
+  //    gone while its display has no record. "PIXD-114 overlays where they
+  //    act" witnesses them; the "overlays clear" R4 kind and the r3 sweep
+  //    drive the unscoped view, whose rows and Clear are the same.
+  //  - config.js mount/unmount: `mounted` and `only` (=), which view the
+  //    opening shows (Settings without the device table, one display's
+  //    entry, or all); render: the crumb's textContent (=), the display's
+  //    name on the way back from its entry; render's editor feedback writes
+  //    moved, unchanged, into renderDevices (two rows renamed). "PIXD-114 no duplicates"
+  //    witnesses them; the "config patch"/"config adopt"/"config add
+  //    device" R4 kinds drive the unscoped view.
+  // Old: 1277acb9bd6770201c51667da5faad7d04567eb2aad5ec7ac3a664c263d4d78e
+  assert.equal(digest, "ef9991296dc7c46df78f8b1d97b53d94ee02dcb6a2157c79e87432ab03fdf6e4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -16398,4 +16419,129 @@ test("PIXD-114 fix 2 and 3: the table's own width picks its grid, so no Devices 
   // Its reserved line stays: 18 px under every control, whatever it says (A1); nothing in the phone rules changes a line.
   assert.deepEqual(["height", "margin-top", "overflow"].map((p) => decls(".row-line").get(p)), ["18px", "6px", "hidden"]);
   assert.equal(rules.some((rule) => rule.at.includes("max-width:480px") && rule.selectors.some((s) => /row-line|\.val\b|\.auto\b/.test(s))), false);
+});
+
+// ---------------------------------------------------------------------------
+// PIXD-114, the night of 2026-12-02: no Overlays page, no device table in
+// Settings, no Displays table on Health while all is well. The views moved;
+// these tests witness the moved behaviour on the pages that show it now. The
+// rows, the Clear operation with its slot, and the editor are still
+// pages/overlays.js and pages/config.js, which the harness above drives
+// unscoped.
+// ---------------------------------------------------------------------------
+
+test("PIXD-114 overlays where they act: a display's row says the overlay's topic and time in its tooltip; its page lists that display's records with Clear, the Overlays operation; a display without a record has no such part", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e, source: "overlay" }), view("d2", { epoch: e }), view("d3", { epoch: e })], {
+    overlays: [record("o1", "device-scene", { device: "d1", value: "weather" }), record("o2", "mode", { device: "d2", value: "pause" })],
+  });
+  let root = pageRoot();
+  devicesPage.mount(root, {});
+  try {
+    const topic = "home/hsb1/pixdcon/overlay/o1";
+    assert.equal(root.querySelector('.dt-row [data-line="scene"]').getAttribute("title"), `MQTT overlay · ${topic} · received ${clock(at("18:18:02"))}`, "the row's line: which topic, received when");
+    assert.equal(restoreIn(root).getAttribute("title").startsWith(`Clear the overlay on ${topic}: `), true, "and its clear action names the topic");
+    assert.ok(root.querySelector("[data-wall-frames]"), "Devices leaves the slot the photo frames are put into");
+  } finally {
+    devicesPage.unmount();
+    root.remove();
+  }
+  root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    const part = root.querySelector('[data-part="overlays"]');
+    assert.equal(part.hidden, false, "the display has a record: its part shows");
+    assert.equal(root.querySelectorAll("h1").length, 1, "the part has a section heading; the page keeps its one title");
+    assert.ok(part.querySelector('[data-act="clear"][data-id="o1"]'), "its record, with Clear");
+    assert.equal(part.querySelector('[data-id="o2"]'), null, "another display's record is on that display's page");
+    assert.equal(click(part.querySelector('[data-act="clear"][data-id="o1"]')), true);
+    await settle();
+    assert.equal(calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/api/v2/overlays/o1")).length, 1, "Clear is the Overlays view's operation");
+    assert.match(part.querySelector('[data-act="clear"][data-id="o1"]').textContent, /Clearing…/);
+    // The same slot: a second click sends nothing.
+    click(part.querySelector('[data-act="clear"][data-id="o1"]'));
+    await settle();
+    assert.equal(calls.filter((c) => c.method === "DELETE" && c.url.includes("/api/v2/overlays/")).length, 1);
+  } finally {
+    devicePage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+  root = pageRoot();
+  devicePage.mount(root, { name: "d3" });
+  try {
+    assert.equal(root.querySelector('[data-part="overlays"]').hidden, true, "no record: no part");
+    assert.equal(root.querySelector('[data-part="overlays"] [data-act]'), null);
+    assert.equal(root.querySelector(".dev-edit").getAttribute("href"), "#/devices/d3/edit", "the display's entry in config.json is one step away");
+  } finally {
+    devicePage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+});
+
+test("PIXD-114 no duplicates: Settings has no device table and lists the overlays no display's page shows; a display's entry opens at its own address with the editor open and Save is the row's PATCH; Health lists a display only while something is wrong with it", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })], {
+    overlays: [record("o1", "mode", { device: "d1", value: "pause" }), record("o9", "device-scene", { device: "ghost", value: "clock" }), record("blob", "blob", { value: { devices: [], scenes: {} } })],
+  });
+  let root = pageRoot();
+  configPage.mount(root, { view: "settings" });
+  try {
+    assert.equal(root.querySelector(".ct-body"), null, "Devices lists the displays; Settings does not");
+    assert.equal(root.querySelector('[data-act="edit"]'), null);
+    assert.ok(root.querySelector("form.addf"), "Add device stays");
+    assert.ok(root.querySelector(".st-body"), "the scenes stay");
+    assert.ok(root.querySelector("#theme-seg"), "the theme stays");
+    const part = root.querySelector('[data-part="overlays"]');
+    assert.deepEqual(part.querySelectorAll('[data-act="clear"]').map((/** @type {any} */ b) => b.getAttribute("data-id")).sort(), ["blob", "o9"], "the config overlay and the record of a display that is not in the config; d1's is on d1's page");
+    assert.match(part.textContent, /Topics pixdcon listens on/);
+    assert.equal(root.querySelectorAll("h1").length, 1, "one title");
+  } finally {
+    configPage.unmount();
+    root.remove();
+  }
+  root = pageRoot();
+  configPage.mount(root, { view: "device", device: "d1" });
+  try {
+    assert.equal(root.querySelectorAll(".ct-row").length, 1, "one display's row, of the two in the config");
+    const form = root.querySelector(".ct-edit form");
+    assert.equal(form?.getAttribute("data-device"), "d1", "its editor is open");
+    assert.equal(root.querySelector("form.addf"), null, "nothing of Settings");
+    assert.equal(root.querySelector(".crumb").getAttribute("href"), "#/devices/d1");
+    assert.equal(root.querySelector(".crumb-t").textContent, "d1", "the way back is called what the display is called");
+    typeInto(form.querySelector('[name="displayName"]'), "Bath");
+    assert.equal(click(root.querySelector('[data-act="patch"]')), true);
+    await settle();
+    assert.equal(pending(calls, "PATCH", "/api/v2/devices/d1").body.displayName, "Bath");
+  } finally {
+    configPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+  // Health: all well, one line; a stale display is listed with its last error.
+  root = pageRoot();
+  healthPage.mount(root, {});
+  try {
+    assert.equal(root.querySelector(".ht").hidden, true);
+    assert.match(root.querySelector(".ht-none").textContent, /All 2 displays run without errors\./);
+    assert.equal(root.querySelector('a[href="#/overlays"]'), null, "no link to a page that is gone");
+  } finally {
+    healthPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+  bootPages((e) => [view("d1", { epoch: e, health: "stale" }), view("d2", { epoch: e })]);
+  root = pageRoot();
+  healthPage.mount(root, {});
+  try {
+    assert.equal(root.querySelector(".ht").hidden, false);
+    assert.equal(root.querySelectorAll(".ht-row").length, 1, "only the display that needs attention");
+    assert.match(root.querySelector(".ht-row").textContent, /d1/);
+    assert.equal(root.querySelector(".ht-none").textContent, "");
+  } finally {
+    healthPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
 });
