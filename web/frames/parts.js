@@ -19,8 +19,8 @@ export const GUID = /^[A-Za-z0-9-]{1,64}$/;
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** A frame that stays connected (long poll) is offline after this long without a sign. */
-const ONLINE_MS = 90_000;
+/** A frame that takes commands reports at least every 5 minutes: it is offline after this long without a sign. */
+const ONLINE_MS = 6 * 60_000;
 /** A frame that sleeps and syncs once a day is overdue after this long. */
 const OVERDUE_MS = 26 * 3600_000;
 
@@ -61,9 +61,10 @@ export function agoHtml(at, none = "never") {
 }
 
 /**
- * Whether a frame is where it should be. One that takes commands holds a
- * long poll, so it is online or not; an e-paper frame sleeps between its
- * daily syncs, so it is on schedule or overdue.
+ * Whether a frame is where it should be. One that takes commands (the iPad)
+ * reports at least every five minutes, so it is online until a report is
+ * overdue; an e-paper frame sleeps between its daily syncs, so it is on
+ * schedule or overdue.
  *
  * @param {any} frame @param {number} now
  * @returns {{tone: "ok"|"warn"|"bad"|"idle", label: string, word: string, at: number|null}}
@@ -119,7 +120,7 @@ export function chipsHtml(frame, rendering, now) {
     const position = state.position;
     const where =
       typeof position?.index === "number"
-        ? `<span class="chip-d num">${grouped(position.index + 1)}${typeof position.total === "number" ? ` of ${grouped(position.total)}` : ""}</span>`
+        ? `<span class="chip-d num">${grouped(position.index + 1)}${typeof position.total === "number" ? ` / ${grouped(position.total)}` : ""}</span>`
         : "";
     chips.push(`<span class="chip">${icon(state.playing ? "play" : "pause")}${state.playing ? "Playing" : "Paused"}${where}</span>`);
   }
@@ -156,7 +157,9 @@ export function whenText(at, now) {
  * between them pixdcon works out which one it is at (`showing.estimated`):
  * the page says "probably", when the frame last confirmed a picture and when
  * the next change is due. Without `showing` (an answer that has none) the
- * line says what the frame last reported.
+ * line says what the frame last reported; for a frame that runs its own
+ * show (the iPad: `playing`, `screen`, `nextAt`, `photo.shownAt`) that is
+ * "since 21:48 · next 22:51", or "paused" or "night (dim)" while it stands.
  *
  * @param {any} frame
  * @param {any} showing `render.frames[name].showing`, or nothing
@@ -177,7 +180,20 @@ export function captionHtml(frame, showing, now) {
   const parts = [];
   const date = taken(state.photo?.taken);
   if (date) parts.push(`Taken ${esc(date)}`);
-  if (typeof state.photo?.shownAt === "number" && state.photo.shownAt > 0) parts.push(`shown ${agoHtml(state.photo.shownAt)}`);
+  const shownAt = typeof state.photo?.shownAt === "number" && state.photo.shownAt > 0 ? state.photo.shownAt : 0;
+  if (typeof state.playing === "boolean" || typeof state.screen === "string") {
+    // A frame that runs its own show (the iPad): since when this photo is up
+    // and when the next one comes, or why the show stands. Every field is
+    // optional; `playing: false` is a state, never a fault.
+    const dark = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
+    const second = [];
+    if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
+    if (typeof state.nextAt === "number" && state.nextAt > 0) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
+    else if (state.playing === false && !dark) second.push("paused");
+    if (dark) second.push(dark);
+    return `${parts.length ? `<span>${parts.join(" · ")}</span>` : ""}${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
+  }
+  if (shownAt) parts.push(`shown ${agoHtml(shownAt)}`);
   const position = state.position;
   if (typeof position?.index === "number" && typeof state.playing !== "boolean")
     parts.push(`<span class="num">picture ${grouped(position.index + 1)}${typeof position.total === "number" ? ` of ${grouped(position.total)}` : ""}</span>`);

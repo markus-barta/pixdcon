@@ -1,31 +1,42 @@
 /*
- * pixdcon 2 UI styles. Tokens, type, spacing and every component rule below
- * are taken from the approved mockups (PIXD-81, -v1-approved-2026-11-16): the
- * shared block of every mockup first, then each page's own rules, nested under
- * the page class that pages put on <main> (p-devices, p-device, p-overlays,
- * p-config, p-raw, p-health) so that rules of the same name on two pages
- * (.sec, .sec-h, .kv) keep their page's values. The build additions at the end
- * are what the mockups do not draw: canvas previews, the four states Tick
- * decided (tick-states-0030.md) and the overlay records that are not
- * confirmed (interfaces entry, section 13, items 11 and 12).
+ * pixdcon 2 UI styles. The geometry of every component (rows of 120 px,
+ * controls of 32 px with a reserved line, the grids) comes from the approved
+ * mockups (PIXD-81, -v1-approved-2026-11-16): the shared block first, then
+ * each page's own rules, nested under the page class that pages put on <main>
+ * (p-devices, p-device, p-overlays, p-config, p-raw, p-health) so that rules
+ * of the same name on two pages (.sec, .sec-h, .kv) keep their page's values.
+ * The build additions are what the mockups do not draw: canvas previews, the
+ * four states Tick decided (tick-states-0030.md) and the overlay records that
+ * are not confirmed (interfaces entry, section 13, items 11 and 12).
+ *
+ * The look is "the wall" (last section of this file): what hangs on the wall
+ * is an object on a card. An ink background at night and warm paper by day,
+ * with a faint pixel grid and one wash of light; Bricolage Grotesque for
+ * titles and names, Instrument Sans for the interface, JetBrains Mono for
+ * values (web/fonts, OFL, served by pixdcon itself); cards with a hairline
+ * and a radius; LED previews in a black bezel. Motion: rows rise once when
+ * the page opens, a card lifts under the pointer, a frame's settings unfold.
  *
  * Colour carries state only: green online, amber stale or warning, red
  * offline or error, violet "a value from an outside MQTT client is in
- * effect", blue for your own actions. One background, hairlines between
- * rows, no cards, no gradients, no glows. Owner: UI worker.
+ * effect", blue for your own actions. Owner: UI worker.
  */
 
+@font-face{font-family:"Instrument Sans";font-style:normal;font-weight:400 700;font-display:swap;src:url(/fonts/instrument-sans.woff2) format("woff2")}
+@font-face{font-family:"Bricolage Grotesque";font-style:normal;font-weight:200 800;font-display:swap;src:url(/fonts/bricolage-grotesque.woff2) format("woff2")}
+@font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:100 800;font-display:swap;src:url(/fonts/jetbrains-mono.woff2) format("woff2")}
+
 /* ---- shared (every mockup) ---- */
-:root{color-scheme:light;--bg:#ffffff;--surface:#ffffff;--raised:#ffffff;--tint:#f1f3f5;--tint-2:#e9ecef;--line:#e3e6ea;--line-strong:#c5cbd3;--ctl-line:#8b949e;--text:#1b1f24;--text-2:#4f5862;--text-3:#68717c;--accent:#1d5fbf;--accent-hover:#174f9f;--accent-text:#ffffff;--accent-tint:#eaf1fb;--ok:#1a7f37;--warn:#8f5d00;--bad:#c42b2b;--ovr:#6b3fc4;--bad-tint:#fcecec;--ovr-tint:#f3effb;--pv-line:#000000;--shadow:0 8px 24px rgba(16,24,40,.12), 0 0 0 1px rgba(16,24,40,.06);--code-bg:#f6f8fa;--sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#14171a;--surface:#14171a;--raised:#1b1f24;--tint:#1d2126;--tint-2:#252a30;--line:#2a2f36;--line-strong:#3c434c;--ctl-line:#636c76;--text:#e6e9ed;--text-2:#aab2bc;--text-3:#8d96a1;--accent:#79aefa;--accent-hover:#9cc3fc;--accent-text:#0c1522;--accent-tint:#1a2638;--ok:#4cc263;--warn:#dca236;--bad:#ff6b61;--ovr:#b79cf5;--bad-tint:#2e1918;--ovr-tint:#231d33;--pv-line:#2a2f36;--shadow:0 8px 24px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#101316}}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#14171a;--surface:#14171a;--raised:#1b1f24;--tint:#1d2126;--tint-2:#252a30;--line:#2a2f36;--line-strong:#3c434c;--ctl-line:#636c76;--text:#e6e9ed;--text-2:#aab2bc;--text-3:#8d96a1;--accent:#79aefa;--accent-hover:#9cc3fc;--accent-text:#0c1522;--accent-tint:#1a2638;--ok:#4cc263;--warn:#dca236;--bad:#ff6b61;--ovr:#b79cf5;--bad-tint:#2e1918;--ovr-tint:#231d33;--pv-line:#2a2f36;--shadow:0 8px 24px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#101316}
+:root{color-scheme:light;--bg:#f4f2ee;--surface:#ffffff;--raised:#ffffff;--tint:#f1efea;--tint-2:#e7e4dd;--line:#e6e2da;--line-strong:#cbc6bb;--ctl-line:#8d887d;--text:#1b1a18;--text-2:#55514a;--text-3:#6d6960;--accent:#1c5fd0;--accent-hover:#164eae;--accent-text:#ffffff;--accent-tint:#e8f0fc;--ok:#1a7f37;--warn:#8a5a00;--bad:#c42b2b;--ovr:#6b3fc4;--bad-tint:#fcecec;--ovr-tint:#f3effb;--pv-line:#000000;--shadow:0 12px 32px rgba(40,30,10,.16), 0 0 0 1px rgba(40,30,10,.06);--code-bg:#f8f7f3;--card-shadow:0 1px 2px rgba(40,30,10,.05);--card-lift:0 14px 30px -16px rgba(40,30,10,.28);--grain:rgba(40,30,10,.055);--wash-1:rgba(28,95,208,.07);--wash-2:rgba(240,160,40,.08);--bar:rgba(244,242,238,.82);--sans:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;--display:"Bricolage Grotesque","Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--r:14px;--r-ctl:8px}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0d0f12;--surface:#15181d;--raised:#1c2026;--tint:#1d2127;--tint-2:#282d35;--line:#252a31;--line-strong:#3a414b;--ctl-line:#636c78;--text:#eceef1;--text-2:#adb5bf;--text-3:#8a939f;--accent:#6fb1ff;--accent-hover:#97c7ff;--accent-text:#07121f;--accent-tint:#16273b;--ok:#4fd273;--warn:#e7a73a;--bad:#ff6f64;--ovr:#b9a0f7;--bad-tint:#2f1a19;--ovr-tint:#241e35;--pv-line:#000000;--shadow:0 12px 32px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#0a0c0f;--card-shadow:inset 0 1px 0 rgba(255,255,255,.03), 0 1px 2px rgba(0,0,0,.4);--card-lift:inset 0 1px 0 rgba(255,255,255,.04), 0 16px 32px -18px rgba(0,0,0,.9);--grain:rgba(255,255,255,.04);--wash-1:rgba(111,177,255,.10);--wash-2:rgba(185,160,247,.07);--bar:rgba(13,15,18,.78)}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0d0f12;--surface:#15181d;--raised:#1c2026;--tint:#1d2127;--tint-2:#282d35;--line:#252a31;--line-strong:#3a414b;--ctl-line:#636c78;--text:#eceef1;--text-2:#adb5bf;--text-3:#8a939f;--accent:#6fb1ff;--accent-hover:#97c7ff;--accent-text:#07121f;--accent-tint:#16273b;--ok:#4fd273;--warn:#e7a73a;--bad:#ff6f64;--ovr:#b9a0f7;--bad-tint:#2f1a19;--ovr-tint:#241e35;--pv-line:#000000;--shadow:0 12px 32px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#0a0c0f;--card-shadow:inset 0 1px 0 rgba(255,255,255,.03), 0 1px 2px rgba(0,0,0,.4);--card-lift:inset 0 1px 0 rgba(255,255,255,.04), 0 16px 32px -18px rgba(0,0,0,.9);--grain:rgba(255,255,255,.04);--wash-1:rgba(111,177,255,.10);--wash-2:rgba(185,160,247,.07);--bar:rgba(13,15,18,.78)}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:400 14px/20px var(--sans);min-width:320px}
+body{margin:0;background-color:var(--bg);background-image:radial-gradient(1100px 520px at 12% -8%,var(--wash-1),transparent 62%),radial-gradient(900px 480px at 96% -4%,var(--wash-2),transparent 60%),radial-gradient(circle at 1px 1px,var(--grain) 1px,transparent 1.6px);background-size:auto,auto,22px 22px;background-attachment:fixed;color:var(--text);font:400 14px/20px var(--sans);min-width:320px;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 a{color:var(--accent)}
 button,input,select,textarea{font:inherit;color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.mono{font-family:var(--mono);font-size:12px;letter-spacing:0}
+.mono{font-family:var(--mono);font-size:12px;letter-spacing:0;font-variant-ligatures:none}
 .num{font-variant-numeric:tabular-nums}
 .t2{color:var(--text-2)}.t3{color:var(--text-3)}
 .i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;display:block}
@@ -33,15 +44,23 @@ button,input,select,textarea{font:inherit;color:inherit}
 .vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 
 /* top bar */
-.top{position:sticky;top:0;z-index:20;background:var(--surface);border-bottom:1px solid var(--line)}
-.top-in{max-width:1376px;margin:0 auto;padding:0 32px;height:52px;display:flex;align-items:center;gap:28px}
-.brand{display:flex;align-items:baseline;gap:10px;white-space:nowrap}
-.brand b{font-size:15px;font-weight:650;letter-spacing:-.01em}
+.top{position:sticky;top:0;z-index:20;background:var(--bar);-webkit-backdrop-filter:saturate(1.4) blur(14px);backdrop-filter:saturate(1.4) blur(14px);border-bottom:1px solid var(--line)}
+.top-in{max-width:1376px;margin:0 auto;padding:0 32px;height:56px;display:flex;align-items:center;gap:28px}
+.brand{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.brand b{font:700 18px/24px var(--display);letter-spacing:-.02em}
+/* The mark: three by three pixels, lit like a display. */
+.brand .mark{width:18px;height:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
+.brand .mark i{border-radius:1px;background:var(--text-3);opacity:.35}
+.brand .mark i:nth-child(1),.brand .mark i:nth-child(5){background:var(--bad);opacity:1}
+.brand .mark i:nth-child(2),.brand .mark i:nth-child(9){background:var(--warn);opacity:1}
+.brand .mark i:nth-child(6){background:var(--ok);opacity:1}
+.brand .mark i:nth-child(7){background:var(--accent);opacity:1}
 .nav{display:flex;gap:2px}
-.nav a{height:32px;display:inline-flex;align-items:center;gap:6px;padding:0 12px;border-radius:6px;color:var(--text-2);text-decoration:none;font-weight:500;white-space:nowrap}
+.nav a{height:34px;display:inline-flex;align-items:center;gap:6px;padding:0 14px;border-radius:17px;color:var(--text-2);text-decoration:none;font-weight:500;white-space:nowrap;transition:background-color .15s ease,color .15s ease}
 .nav a:hover{color:var(--text);background:var(--tint)}
-.nav a[aria-current="page"]{color:var(--text);background:var(--tint-2)}
-.nav .count{font:12px var(--mono);color:var(--ovr)}
+.nav a[aria-current="page"]{color:var(--bg);background:var(--text)}
+.nav .count{min-width:18px;height:18px;display:inline-grid;place-items:center;padding:0 5px;border-radius:9px;background:var(--ovr);color:var(--bg);font:600 11px/1 var(--mono)}
+.nav .count[hidden]{display:none}
 .conn{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--text-2);font-size:13px;white-space:nowrap}
 
 /* status dots: filled = reachable, ring = not reachable */
@@ -53,17 +72,19 @@ button,input,select,textarea{font:inherit;color:inherit}
 .st.ok{color:var(--text)}.st.warn{color:var(--warn)}.st.bad{color:var(--bad)}
 
 /* page */
-main{max-width:1376px;margin:0 auto;padding:24px 32px 64px}
-h1{font-size:20px;line-height:28px;font-weight:600;margin:0;letter-spacing:-.01em}
-h2{font-size:16px;line-height:24px;font-weight:600;margin:0}
+main{max-width:1376px;margin:0 auto;padding:28px 32px 72px}
+h1{font:650 30px/36px var(--display);margin:0;letter-spacing:-.025em}
+h2{font:650 18px/24px var(--display);margin:0;letter-spacing:-.01em}
 h3{font-size:13px;line-height:20px;font-weight:600;margin:0}
-.head{display:flex;align-items:baseline;gap:16px;margin:0 0 16px;min-height:32px}
+h4{font-size:13px;line-height:20px;font-weight:600;margin:0}
+.head{display:flex;align-items:baseline;gap:16px;margin:0 0 20px;min-height:36px}
 .head .sub{color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;display:flex;align-items:center;gap:6px}
 .head .sub.warn{color:var(--warn)}.head .sub.bad{color:var(--bad)}
 .head .right{margin-left:auto;display:flex;gap:8px;align-items:center}
 
 /* buttons */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--text);font-weight:500;font-size:13px;line-height:1;cursor:pointer;white-space:nowrap;text-decoration:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border:1px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--surface);color:var(--text);font-weight:500;font-size:13px;line-height:1;cursor:pointer;white-space:nowrap;text-decoration:none;transition:background-color .12s ease,border-color .12s ease,transform .08s ease}
+.btn:active:not(:disabled,[aria-disabled="true"]){transform:translateY(1px)}
 .btn:hover{background:var(--tint)}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
 .btn.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
@@ -78,15 +99,15 @@ h3{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .link.rw{display:inline-grid;justify-items:start}
 .link.rw>span{grid-area:1/1;display:inline-flex;align-items:center;gap:4px}
 .link.rw>span[aria-hidden="true"]{visibility:hidden}
-.ibtn{width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line-strong);border-radius:6px;background:var(--surface);color:var(--text-2);cursor:pointer;padding:0}
+.ibtn{width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);cursor:pointer;padding:0}
 .ibtn:hover{color:var(--text);background:var(--tint)}
 
 /* fields */
 .select{position:relative;display:block}
-.select select{appearance:none;-webkit-appearance:none;width:100%;height:32px;padding:0 32px 0 10px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface);color:var(--text);font-weight:500;font-size:13px;cursor:pointer;text-overflow:ellipsis}
+.select select{appearance:none;-webkit-appearance:none;width:100%;height:32px;padding:0 32px 0 10px;border:1px solid var(--ctl-line);border-radius:var(--r-ctl);background:var(--surface);color:var(--text);font-weight:500;font-size:13px;cursor:pointer;text-overflow:ellipsis}
 .select select:hover{border-color:var(--text-2)}
 .select .i{position:absolute;right:10px;top:8px;pointer-events:none;color:var(--text-2)}
-.input{height:32px;padding:0 10px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface);color:var(--text);font-size:13px;width:100%}
+.input{height:32px;padding:0 10px;border:1px solid var(--ctl-line);border-radius:var(--r-ctl);background:var(--surface);color:var(--text);font-size:13px;width:100%}
 .input.mono{font-family:var(--mono);font-size:12.5px}
 .input:hover{border-color:var(--text-2)}
 .input:disabled{background:var(--tint);color:var(--text-3)}
@@ -94,11 +115,13 @@ h3{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 
 /* segmented control */
-.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:32px;border:1px solid var(--ctl-line);border-radius:6px;overflow:hidden;background:var(--surface)}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:32px;border:1px solid var(--ctl-line);border-radius:var(--r-ctl);overflow:hidden;background:var(--surface)}
 .seg button{border:0;border-left:1px solid var(--ctl-line);background:transparent;color:var(--text-2);font-weight:500;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;padding:0 8px;white-space:nowrap}
 .seg button:first-child{border-left:0}
 .seg button:hover{background:var(--tint);color:var(--text)}
-.seg button[aria-pressed="true"]{background:var(--accent-tint);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent)}
+.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-text)}
+.seg button[aria-pressed="true"]:hover{background:var(--accent-hover);color:var(--accent-text)}
+.seg button[aria-pressed="true"]:disabled{background:var(--accent);color:var(--accent-text);opacity:.6}
 .seg button:disabled{color:var(--text-3);cursor:not-allowed;background:transparent}
 .seg.off{background:var(--tint)}
 
@@ -106,11 +129,11 @@ h3{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .range{display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:12px;align-items:center}
 input[type=range]{width:100%;margin:0;accent-color:var(--accent);height:20px}
 input[type=range]:disabled{opacity:.5}
-.val{height:32px;display:flex;align-items:center;justify-content:flex-end;padding:0 10px;border:1px solid var(--line);border-radius:6px;font:12.5px var(--mono);color:var(--text)}
+.val{height:32px;display:flex;align-items:center;justify-content:flex-end;padding:0 10px;border:1px solid var(--line);border-radius:var(--r-ctl);font:12.5px var(--mono);color:var(--text)}
 .val.off{color:var(--text-3);background:var(--tint)}
 
 /* pixel previews */
-.pv{display:block;background:#000;outline:1px solid var(--pv-line);outline-offset:0;image-rendering:pixelated}
+.pv{display:block;background:#000;outline:1px solid var(--pv-line);outline-offset:0;image-rendering:pixelated;border-radius:2px;box-shadow:0 0 0 4px #050506,0 0 0 5px rgba(255,255,255,.08),0 12px 24px -10px rgba(0,0,0,.55)}
 .pv-empty{display:flex;align-items:center;justify-content:center;color:#9aa3ad;font-size:12px;line-height:16px;text-align:center;padding:0 8px}
 
 /* source line (what is showing and why) */
@@ -156,19 +179,26 @@ input[type=range]:disabled{opacity:.5}
    status, a busy label or a failure appears: the lines clip, the tooltip says
    all. Pixoo previews are 80 px, Ulanzi 176 × 44 (128 × 32 when narrower).
    The table's own width picks its grid, not the window's (a scrollbar or the
-   page padding cannot push a column past the edge): the wide grid needs
-   1274 px (176 + 190 + 260 + 132 + 300 + 76 and five gaps of 28), the
-   compact one 980 px (128 + 150 + 200 + 132 + 240 + 40 and five of 18);
-   narrower than that, one block per display. */
+   page padding cannot push a column past the edge). A row is a card: its
+   grid has the table's width less the card's padding and hairline, 42 px.
+   The wide grid needs 1222 px (176 + 190 + 260 + 132 + 300 + 44 and five gaps
+   of 24), so 1264 px of table; the compact one 976 px (128 + 150 + 200 + 132
+   + 240 + 36 and five of 18), so 1018 px; narrower than 1020 px, one block
+   per display. */
 .p-devices {
   .dt{container-type:inline-size}
-  .dt-head,.dt-row{display:grid;grid-template-columns:176px minmax(190px,1fr) minmax(260px,1.25fr) 132px 300px 76px;column-gap:28px}
-  .dt-head{font-size:12px;line-height:18px;color:var(--text-3);padding:0 0 8px;border-bottom:1px solid var(--line)}
-  .dt-row{height:120px;padding:20px 0 19px;border-bottom:1px solid var(--line);align-items:start}
+  .dt-head,.dt-row{display:grid;grid-template-columns:176px minmax(190px,1fr) minmax(260px,1.25fr) 132px 300px 44px;column-gap:24px}
+  .dt-head{font-size:12px;line-height:18px;color:var(--text-3);padding:0 21px 8px}
+  /* A display is a card: 120 px with its hairline, 19 px above and below the 80 px of the tallest preview. */
+  .dt-row{height:120px;padding:19px 20px;margin-bottom:10px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);align-items:start;transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
+  .dt-row:hover{border-color:var(--line-strong);box-shadow:var(--card-lift)}
+  .dt-row:nth-child(2){animation-delay:.04s}.dt-row:nth-child(3){animation-delay:.08s}.dt-row:nth-child(4){animation-delay:.12s}.dt-row:nth-child(5){animation-delay:.16s}.dt-row:nth-child(n+6){animation-delay:.2s}
   .c-pv{align-self:center;display:flex;align-items:center;height:80px;min-width:0}
   .c-dev,.c-show,.c-mode,.c-bri{min-width:0}
-  .c-dev{padding-top:5px}
-  .name{display:block;font-size:15px;line-height:22px;font-weight:600;color:var(--text);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* A control and its line are 56 px of the row's 80: 12 px above them centre the pair. */
+  .c-show,.c-mode,.c-bri,.c-open{padding-top:12px}
+  .c-dev{padding-top:15px}
+  .name{display:block;font:600 16px/22px var(--display);letter-spacing:-.01em;color:var(--text);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   a.name:hover{text-decoration:underline}
   .pvlink{display:block;line-height:0;border-radius:2px;cursor:zoom-in}
   .c-pv[data-type="pixoo"] .pv{width:80px;height:80px}
@@ -196,29 +226,30 @@ input[type=range]:disabled{opacity:.5}
   .seg.icons{width:132px}
   .seg.icons button{padding:0}
   .bri{display:grid;grid-template-columns:56px minmax(0,1fr) 56px;gap:10px;align-items:center;height:32px}
-  .bri .auto{height:32px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface);color:var(--text-2);font-weight:500;font-size:13px;cursor:pointer;padding:0}
+  .bri .auto{height:32px;border:1px solid var(--ctl-line);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);font-weight:500;font-size:13px;cursor:pointer;padding:0;transition:background-color .12s ease,border-color .12s ease}
   .bri .auto:hover{background:var(--tint);color:var(--text)}
-  .bri .auto[aria-pressed="true"]{background:var(--accent-tint);color:var(--text);box-shadow:inset 0 0 0 1px var(--accent);border-color:var(--accent)}
+  .bri .auto[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
   .bri .auto:disabled{color:var(--text-3);cursor:not-allowed;background:transparent}
-  .bri .auto[aria-pressed="true"]:disabled{background:var(--accent-tint)}
+  .bri .auto[aria-pressed="true"]:disabled{background:var(--accent);color:var(--accent-text);opacity:.6}
   .bri .val{padding:0 8px;white-space:nowrap}
-  .c-open{display:flex;align-items:center;justify-content:flex-end;height:32px}
+  .c-open{display:flex;align-items:center;justify-content:flex-end;height:44px}
   @container (width < 1274px){
-    .dt-head,.dt-row{grid-template-columns:128px minmax(150px,1fr) minmax(200px,1.2fr) 132px 240px 40px;column-gap:18px}
+    .dt-head,.dt-row{grid-template-columns:128px minmax(150px,1fr) minmax(200px,1.2fr) 132px 240px 36px;column-gap:18px}
     .c-pv[data-type="ulanzi"] .pv{width:128px;height:32px}
   }
   /* Narrower than the table: one block per display (A8), the preview, name
      and Open on top, the select under them, then mode and brightness. */
-  @container (width < 980px){
+  @container (width < 1020px){
     .dt-head{display:none}
-    .dt-row{height:auto;padding:16px 0;grid-template-columns:132px minmax(0,1fr) 44px;grid-template-areas:"pv dev open" "show show show" "mode bri bri";column-gap:12px;row-gap:12px}
+    .dt-row{height:auto;padding:14px 12px;grid-template-columns:132px minmax(0,1fr) 44px;grid-template-areas:"pv dev open" "show show show" "mode bri bri";column-gap:12px;row-gap:12px}
     .c-pv{grid-area:pv;height:auto}
+    .c-show,.c-mode,.c-bri,.c-open{padding-top:0}
     .c-dev{grid-area:dev;padding-top:0;align-self:center}
     .name{white-space:normal;overflow-wrap:anywhere}
     .c-show{grid-area:show}
     .c-mode{grid-area:mode}
     .c-bri{grid-area:bri}
-    .c-open{grid-area:open;height:44px;align-self:center}
+    .c-open{grid-area:open;height:44px;padding-top:0;align-self:center}
     .c-open .ibtn{width:44px;height:44px;border-color:transparent}
     .c-pv[data-type="ulanzi"] .pv{width:132px;height:33px}
   }
@@ -238,14 +269,24 @@ input[type=range]:disabled{opacity:.5}
     .dt-row{grid-template-areas:"pv dev open" "show show show" "mode mode mode" "bri bri bri"}
     .bri{grid-template-columns:48px minmax(0,1fr) 54px}
   }
-  .loading-row{height:64px;display:flex;align-items:center;border-bottom:1px solid var(--line);color:var(--text-2)}.loading-row span{display:flex;align-items:center;gap:8px}
+  .loading-row{height:120px;padding:0 20px;display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:var(--text-2)}.loading-row span{display:flex;align-items:center;gap:8px}
   .dt.frozen .dt-row{opacity:.55}.dt.frozen .pv{filter:grayscale(1)}
   .addf{display:grid;grid-template-columns:minmax(160px,220px) minmax(200px,240px) minmax(150px,200px) max-content;justify-content:start;gap:12px;align-items:end}
   .addf label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-2);font-weight:500}
   .addf .btn{align-self:end;justify-self:start}
   @media (max-width:760px){.addf{grid-template-columns:1fr}}
-  .empty{max-width:760px;padding:24px 0 0}.empty h2{margin-bottom:6px}.empty p{margin:0 0 20px;color:var(--text-2);max-width:620px}
+  .empty{padding:28px 28px 24px;border:1px dashed var(--line-strong);border-radius:var(--r)}.empty h2{margin-bottom:6px}.empty p{margin:0 0 20px;color:var(--text-2);max-width:620px}
 }
+
+/* A phone: the cards go nearly edge to edge, so the slider keeps its 160 px
+   (the page's 12 px and the card's 13 px a side; 8 px of page at 480 px and
+   below, where brightness has a line of its own). */
+@media (max-width:760px){main.p-devices{padding-inline:12px}}
+@media (max-width:480px){main.p-devices{padding-inline:8px}}
+
+/* Rows and cards rise once when they are put on the page. */
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion: reduce){.p-devices .dt-row{animation:none;transition:none}}
 
 /* ---- Device (pixd-device-*) ---- */
 .p-device {
@@ -682,4 +723,4 @@ h1[tabindex="-1"]:focus {
   white-space: nowrap;
 }
 
-/* The frames page (PIXD-136, web/frames.html) has its rules in /frames/frames.css. */
+/* The photo frames of the Devices page (PIXD-136, web/frames) have their rules in /frames/frames.css. */

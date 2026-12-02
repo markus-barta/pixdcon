@@ -16259,14 +16259,15 @@ test("PIXD-114 A1/B7: rows of 120 px whose every control has one reserved line o
   const css = r4ReadFile(new URL("../../web/app.css", import.meta.url), "utf8");
   const rules = pixd111CssRules(css);
   const decls = (/** @type {string} */ selector, at = "") => new Map(rules.filter((rule) => rule.selectors.includes(selector) && rule.at === at).flatMap((rule) => rule.decls));
-  assert.deepEqual([decls(".dt-row").get("height"), decls(".dt-row").get("padding"), decls(".dt-row").get("border-bottom")], ["120px", "20px 0 19px", "1px solid var(--line)"], "120 px in every state: 80 px of content, the preview's box");
+  // A row is a card since the night of 2026-12-02: 120 px with its hairline all round, 19 px above and below the 80 px of content.
+  assert.deepEqual([decls(".dt-row").get("height"), decls(".dt-row").get("padding"), decls(".dt-row").get("border")], ["120px", "19px 20px", "1px solid var(--line)"], "120 px in every state: 80 px of content, the preview's box");
   assert.deepEqual(["height", "margin-top", "white-space", "overflow"].map((p) => decls(".row-line").get(p)), ["18px", "6px", "nowrap", "hidden"], "one reserved line of 18 px that never wraps");
   assert.deepEqual([decls('.c-pv[data-type="pixoo"] .pv').get("width"), decls('.c-pv[data-type="pixoo"] .pv').get("height")], ["80px", "80px"]);
   assert.deepEqual([decls('.c-pv[data-type="ulanzi"] .pv').get("width"), decls('.c-pv[data-type="ulanzi"] .pv').get("height")], ["176px", "44px"]);
   assert.equal(decls(".seg.icons").get("width"), "132px");
   assert.equal(decls(".bri").get("grid-template-columns"), "56px minmax(0,1fr) 56px", "Auto and the value keep their width beside the slider");
   assert.equal(rules.some((rule) => rule.selectors.some((s) => /\.ver\b/.test(s))), false, "B6: no build stamp in the bar");
-  assert.equal(decls(".nav a", "@media (max-width:760px)").get("flex"), "1", "A8: four equal tabs on a phone");
+  assert.equal(decls(".nav a", "@media (max-width:760px)").get("flex"), "1", "A8: equal tabs on a phone");
   assert.equal(decls(".brand", "@media (max-width:760px)").get("display"), "none");
   // No state rule of a row changes a box: busy, failed and disabled controls keep theirs.
   const box = /^(?:(?:min-|max-)?(?:width|height)|padding(?:-[a-z]+)*|margin(?:-[a-z]+)*|font-size|line-height|display|grid(?:-[a-z]+)*)$/;
@@ -16345,42 +16346,55 @@ test("PIXD-114 fix 2 and 3: the table's own width picks its grid, so no Devices 
     return value;
   };
   const wideAt = "@container (width < 1274px)";
-  const blockAt = "@container (width < 980px)";
+  const blockAt = "@container (width < 1020px)";
+  const narrow = "@media (max-width:760px)";
+  const phone = "@media (max-width:480px)";
+  // A row is a card: its grid has the table's width less the card's padding and hairline on both sides.
+  /** The left or right padding of a padding shorthand. @param {string} value */
+  const side = (value) => Number.parseFloat(value.split(/\s+/)[value.split(/\s+/).length > 1 ? 1 : 0]);
+  const hairline = Number.parseFloat(prop(".dt-row", "border"));
+  const chrome = 2 * (side(prop(".dt-row", "padding")) + hairline);
+  const blockChrome = 2 * (side(prop(".dt-row", "padding", blockAt)) + hairline);
+  assert.deepEqual([chrome, blockChrome], [42, 26], "what a card takes of the table's width, as a row and as a block");
+  // The page's own padding around the table: 32 px a side, 12 px at 760 px and below, 8 px at 480 px and below.
+  const gutter = (/** @type {number} */ width) => 2 * (width <= 480 ? Number.parseFloat(prop("main.p-devices", "padding-inline", phone)) : width <= 760 ? Number.parseFloat(prop("main.p-devices", "padding-inline", narrow)) : 32);
+  assert.deepEqual([gutter(320), gutter(600), gutter(1024)], [16, 24, 64]);
   assert.equal(decls(".dt").get("container-type"), "inline-size", "fix 3: the table is the container its grid is chosen by");
   const wide = pixd114GridMin(decls(".dt-row").get("grid-template-columns"), decls(".dt-row").get("column-gap"));
   const compact = pixd114GridMin(decls(".dt-row", wideAt).get("grid-template-columns"), decls(".dt-row", wideAt).get("column-gap"));
-  assert.deepEqual([wide, compact], [1274, 980], "the least widths of the wide and the compact grid");
+  assert.deepEqual([wide, compact], [1222, 976], "the least widths of the wide and the compact grid");
+  assert.ok(wide + chrome <= 1274 && compact + chrome <= 1020, "each grid fits in its card at the width where it starts");
   assert.equal(decls(".dt-head", wideAt).get("grid-template-columns"), decls(".dt-row", wideAt).get("grid-template-columns"), "head and rows share the compact grid");
   assert.equal(decls(".dt-row", blockAt).get("grid-template-areas"), '"pv dev open" "show show show" "mode bri bri"', "narrower than the compact grid: one block per display");
   assert.equal(decls(".dt-head", blockAt).get("display"), "none");
   // No rule of the window's width chooses a grid of the table any more (1180 and 1060 px did, whatever the table had).
   assert.deepEqual(rules.filter((rule) => rule.at.startsWith("@media") && rule.selectors.some((s) => /\.dt-(row|head)\b/.test(s)) && rule.decls.some(([p]) => p === "grid-template-columns")).map((rule) => rule.at), []);
-  // Every width from 320 to 1920 px, with and without a 17 px scrollbar: main's padding (32, 16 at 760 px and below) and max-width 1376.
+  // Every width from 320 to 1920 px, with and without a 17 px scrollbar: main's padding (32 a side; 12 at 760 px and below, 8 at 480 px and below), max-width 1376, and the card around the grid.
   for (let width = 320; width <= 1920; width += 1)
     for (const bar of [0, 17]) {
-      const table = Math.min(width - bar, 1376) - (width <= 760 ? 32 : 64);
-      if (table < 980) {
+      const table = Math.min(width - bar, 1376) - gutter(width);
+      if (table < 1020) {
         const block = pixd114GridMin(decls(".dt-row", blockAt).get("grid-template-columns"), decls(".dt-row", blockAt).get("column-gap"));
-        assert.ok(block <= table, `${width} px: the block needs ${block} px of ${table}`);
-      } else assert.ok((table < 1274 ? compact : wide) <= table, `${width} px (scrollbar ${bar}): the ${table < 1274 ? "compact" : "wide"} grid fits in ${table} px`);
+        assert.ok(block + blockChrome <= table, `${width} px: the block needs ${block + blockChrome} px of ${table}`);
+      } else assert.ok((table < 1274 ? compact : wide) + chrome <= table, `${width} px (scrollbar ${bar}): the ${table < 1274 ? "compact" : "wide"} grid fits in its card in ${table} px`);
     }
   // Fix 2: a phone. Brightness gets the row's width: Auto, the slider, the level, and its reserved line under it.
-  const phone = "@media (max-width:480px)";
   assert.equal(decls(".dt-row", phone).get("grid-template-areas"), '"pv dev open" "show show show" "mode mode mode" "bri bri bri"', "brightness on a line of its own");
-  const narrow = "@media (max-width:760px)";
   const gap = Number.parseFloat(prop(".bri", "gap", narrow));
   const slider = (/** @type {string} */ columns, /** @type {number} */ room) => room - pixd114GridMin(columns, String(gap));
+  /** The width of a card's grid on a phone. @param {number} width */
+  const inside = (width) => width - gutter(width) - blockChrome;
   const own = prop(".bri", "grid-template-columns", phone);
   assert.equal(own, "48px minmax(0,1fr) 54px");
   for (const width of [320, 360, 375, 390, 393, 402, 412, 414, 430, 440, 480])
-    assert.ok(slider(own, width - 32) >= 160, `${width} px: ${slider(own, width - 32)} px of slider on its own line`);
-  assert.equal(slider(own, 320 - 32), 170, "170 px of slider at 320 px");
+    assert.ok(slider(own, inside(width)) >= 160, `${width} px: ${slider(own, inside(width))} px of slider on its own line`);
+  assert.equal(slider(own, inside(320)), 160, "160 px of slider at 320 px");
   // Wider than 480 px, beside the mode buttons (132 px and the 12 px gap): never less than at 481 px.
   const shared = prop(".bri", "grid-template-columns", narrow);
   const mode = Number.parseFloat(prop(".seg.icons", "width"));
   const rowGap = Number.parseFloat(prop(".dt-row", "column-gap", blockAt));
-  for (const width of [481, 540, 600, 700, 760]) assert.ok(slider(shared, width - 32 - mode - rowGap) >= 160, `${width} px: the slider beside the mode buttons keeps 160 px or more`);
-  assert.equal(slider(shared, 481 - 32 - mode - rowGap), 179);
+  for (const width of [481, 540, 600, 700, 760]) assert.ok(slider(shared, inside(width) - mode - rowGap) >= 160, `${width} px: the slider beside the mode buttons keeps 160 px or more`);
+  assert.equal(slider(shared, inside(481) - mode - rowGap), 161);
   // Its reserved line stays: 18 px under every control, whatever it says (A1); nothing in the phone rules changes a line.
   assert.deepEqual(["height", "margin-top", "overflow"].map((p) => decls(".row-line").get(p)), ["18px", "6px", "hidden"]);
   assert.equal(rules.some((rule) => rule.at.includes("max-width:480px") && rule.selectors.some((s) => /row-line|\.val\b|\.auto\b/.test(s))), false);

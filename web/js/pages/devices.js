@@ -773,7 +773,8 @@ export const page = {
         <div class="dt-head" role="row"><span role="columnheader">Display</span><span role="columnheader">Device</span><span role="columnheader">Showing</span><span role="columnheader">Mode</span><span role="columnheader">Brightness</span><span role="columnheader"><span class="vh">Open</span></span></div>
         <div class="dt-body" role="rowgroup"></div>
       </div>
-      <div class="empty-slot" hidden></div>`;
+      <div class="empty-slot" hidden></div>
+      <div class="wall-frames" data-wall-frames></div>`;
     rows = new Map();
     sliding = new Map();
     undos = new Map();

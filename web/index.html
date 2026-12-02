@@ -6,13 +6,21 @@
     <meta name="color-scheme" content="light dark" />
     <title>pixdcon</title>
     <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="/frames/frames.css" />
     <!--
       pixdcon 2 UI shell. The approved design is PIXD-81
       "-v1-approved-2026-11-16" (26 mockups, spec, addendum), with Tick's
       build rules of 19:05 and his decisions on the four states without a
       mockup (tick-states-0030.md). Plain HTML and CSS plus the ES modules
       under /js, no framework, no build step, nothing loaded from another
-      host. The icon sprite below is the mockups' own.
+      host. The icon sprite below is the mockups' own, with the few the
+      photo frames add (photo, frame, tablet, prev, next, bolt, link), drawn
+      on the same 24 px grid.
+
+      One page for what hangs on the wall: Devices lists the pixel displays
+      (/js, the device store) and the photo frames (/frames, their own API);
+      the frames' module puts its part into the slot the Devices page leaves.
+      MQTT overlays show where they act, on the display's row and page.
     -->
   </head>
   <body>
@@ -50,18 +58,23 @@
         <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4.5h11l3 3v12H5z"/><path d="M8 4.5v5h7v-5M8 19.5v-6h8v6"/></symbol>
         <symbol id="i-arrowl" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
         <symbol id="i-arrowr" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+        <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="1.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></symbol>
+        <symbol id="i-frame" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2"/><rect x="6.5" y="8" width="11" height="8" rx=".5"/></symbol>
+        <symbol id="i-tablet" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M6.3 12v.1"/></symbol>
+        <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 6v12l-8.5-6z"/><path d="M6.5 6v12"/></symbol>
+        <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6v12l8.5-6z"/><path d="M17.5 6v12"/></symbol>
+        <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5.5 13.5H12l-1 7.5 7.5-10.5H12z"/></symbol>
+        <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3A4 4 0 0 0 13 5.3l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1"/></symbol>
       </defs></svg>
     <header class="top">
       <div class="top-in">
         <!-- No build stamp in the bar (PIXD-114 B6): Health shows the version, with Copy. -->
-        <div class="brand"><b>pixdcon</b></div>
+        <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><b>pixdcon</b></div>
         <nav class="nav" aria-label="Main">
-          <a href="#/devices" data-nav="devices">Devices</a
-          ><a href="#/overlays" data-nav="overlays"
-            >Overlays<span class="count num" id="overlay-count" hidden></span></a
-          ><a href="#/config" data-nav="config">Config</a
-          ><a href="#/health" data-nav="health">Health</a
-          ><a href="/frames.html">Frames</a>
+          <a href="#/devices" data-nav="devices"
+            >Devices<span class="count num" id="overlay-count" title="MQTT overlays in effect" hidden></span></a
+          ><a href="#/config" data-nav="config">Settings</a
+          ><a href="#/health" data-nav="health">Health</a>
         </nav>
         <div class="conn" id="conn" role="status">
           <a class="restart" id="restart" href="#/health" hidden
@@ -73,5 +86,6 @@
     </header>
     <main id="app"></main>
     <script type="module" src="/js/main.js"></script>
+    <script type="module" src="/frames/frames.js"></script>
   </body>
 </html>

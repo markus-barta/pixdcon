@@ -139,7 +139,7 @@ pixdcon/
 │   ├── render/           # scheduler, render loop, preview store
 │   ├── scenes/           # scene registry, runtime, watcher, settings, v1-contract adapter + surface
 │   └── state/            # runtime config, precedence, state store, v1 ownership
-├── web/                  # the web page: index.html, app.css, js/ (ES modules); frames.html + frames/ (photo frames page)
+├── web/                  # the web page: index.html, app.css, js/ (ES modules); frames/ (the photo frames of the Devices page), fonts/ (the page's typefaces, OFL)
 ├── lib/                  # scene helpers the scenes import as ../../lib/…
 │   ├── collectors/       # ping and Shelly RPC pollers (scenes/pixoo/health.js)
 │   ├── pixoo-font.js     # 3×5 bitmap font

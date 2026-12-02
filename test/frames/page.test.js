@@ -1,9 +1,12 @@
 /**
- * The frames page (web/frames.html + web/frames/frames.js, PIXD-136): it is
- * served next to the device app, and every API call it makes is a route the
- * frames API declares, with the method the route takes. The page's own
- * listeners (click, submit, input) and its 5 s poll only call these routes
- * and redraw from the answer.
+ * The photo frames of the Devices page (web/frames/frames.js, PIXD-136; a
+ * page of their own at first, /frames.html, which now sends on to Devices):
+ * the module is served next to the device app and loaded by index.html, and
+ * every API call it makes is a route the frames API declares, with the
+ * method the route takes. Its own listeners (click, submit, input), the
+ * settle time of an edit and its 5 s poll only call these routes and redraw
+ * from the answer. Settings save on change: the page has no Save, Revert or
+ * "Send to the frame".
  *
  * Owner: frames worker.
  */
@@ -49,18 +52,49 @@ test("frames page: every call(method, path) of the page is a declared frames rou
     assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(path)), path);
 });
 
-test("frames page: frames.html and its module are served beside the device app", async (t) => {
+test("frames page: the Devices page loads the frames module and leaves it a slot; frames.html sends on to Devices; the fonts are served", async (t) => {
   const server = new HttpServer({ port: 0, host: "127.0.0.1", webRoot, logger: quiet, position: () => "e-0" });
   const { port } = await server.start();
   t.after(() => server.stop());
-  const html = await fetch(`http://127.0.0.1:${port}/frames.html`);
-  assert.equal(html.status, 200);
-  assert.match(await html.text(), /<script type="module" src="\/frames\/frames\.js">/);
+  const index = await (await fetch(`http://127.0.0.1:${port}/`)).text();
+  assert.match(index, /<script type="module" src="\/frames\/frames\.js">/, "index.html loads the frames module beside main.js");
+  assert.match(index, /<link rel="stylesheet" href="\/frames\/frames\.css"/);
+  assert.doesNotMatch(index, /href="\/frames\.html"/, "the navigation has no entry of its own for the frames");
+  assert.doesNotMatch(index, /#\/overlays/, "nor one for overlays: they show on the display they act on");
   const module = await fetch(`http://127.0.0.1:${port}/frames/frames.js`);
   assert.equal(module.status, 200);
   assert.match(module.headers.get("content-type") ?? "", /javascript/);
-  const index = await (await fetch(`http://127.0.0.1:${port}/`)).text();
-  assert.match(index, /href="\/frames\.html"/, "the main navigation links the frames page");
+  // The slot the module looks for is the one the Devices page builds.
+  const devices = await readFile(resolve(webRoot, "js/pages/devices.js"), "utf8");
+  assert.match(devices, /data-wall-frames/);
+  assert.match(await module.text(), /document\.querySelector\("\[data-wall-frames\]"\)/);
+  // The old address still answers, and only sends on.
+  const old = await fetch(`http://127.0.0.1:${port}/frames.html`);
+  assert.equal(old.status, 200);
+  const html = await old.text();
+  assert.match(html, /http-equiv="refresh" content="0; url=\/#\/devices"/);
+  assert.doesNotMatch(html, /<script/);
+  // The page's typefaces come from pixdcon itself, never from another host.
+  for (const font of ["instrument-sans", "bricolage-grotesque", "jetbrains-mono"]) {
+    const answer = await fetch(`http://127.0.0.1:${port}/fonts/${font}.woff2`);
+    assert.equal(answer.status, 200, font);
+    assert.equal(answer.headers.get("content-type"), "font/woff2");
+    assert.ok((await answer.arrayBuffer()).byteLength > 10_000, font);
+  }
+  const css = await readFile(resolve(webRoot, "app.css"), "utf8");
+  assert.doesNotMatch(css, /url\(\s*["']?https?:/, "app.css loads nothing from another host");
+});
+
+test("frames page: settings save on change; no Save, Revert or Send button is left", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const form = await readFile(resolve(webRoot, "frames/settings.js"), "utf8");
+  assert.doesNotMatch(form, /type="submit"|data-act="revert"|Send to the frame|Save settings/);
+  assert.doesNotMatch(source, /act === "revert"/);
+  // An edit is sent by the input listener after its settle time, and only the changed keys.
+  assert.match(source, /const SETTLE_MS = 600;/);
+  assert.match(source, /settle\(card, typed \? SETTLE_MS : 0\);/);
+  assert.match(source, /for \(const key of changedKeys\(values, card\.baseline\)\)/);
+  assert.match(source, /await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}`, body\);/);
 });
 
 /**

@@ -13,7 +13,8 @@
  *
  * `readForm` reads the values back in the shape PATCH takes. The page compares
  * them with the first read after the form was built (never with the server's
- * values: a slider snaps a reported 0.73 to its step, which is no edit).
+ * values: a slider snaps a reported 0.73 to its step, which is no edit) and
+ * sends the keys that differ, when they change.
  *
  * No calls and no listeners here: frames.js owns both. Owner: UI worker.
  */
@@ -51,6 +52,7 @@ const FIELDS = {
   interval: { label: "Change the photo every", group: "show", text: seconds },
   order: { label: "Order", group: "show", options: { date: "By date", random: "Shuffled" } },
   night: { label: "Night pause", group: "show", hint: "No picture changes during these hours.", text: nightSpan },
+  night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark" } },
   night_brightness: { label: "Brightness at night", group: "show", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
   orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
@@ -71,11 +73,12 @@ const GROUPS = [
   ["other", "More"],
 ];
 
+/** What a setting without an entry above has: its key as words, in the last group. @type {Field} */
+const FALLBACK = { label: "", group: "other" };
+
 /** @param {string} key @returns {Field} */
 function fieldOf(key) {
-  if (Object.hasOwn(FIELDS, key)) return FIELDS[key];
-  const words = key.replaceAll("_", " ");
-  return { label: words.charAt(0).toUpperCase() + words.slice(1), group: "other" };
+  return Object.hasOwn(FIELDS, key) ? FIELDS[key] : FALLBACK;
 }
 
 /** @param {string} key @param {unknown} value @returns {string} how a value reads */
@@ -83,12 +86,19 @@ export function valueText(key, value) {
   const field = fieldOf(key);
   if (field.options && Object.hasOwn(field.options, String(value))) return field.options[String(value)];
   if (field.text) return field.text(value);
-  return typeof value === "number" ? String(Math.round(value * 100) / 100) : String(value);
+  if (typeof value === "number") return String(Math.round(value * 100) / 100);
+  // A choice of a setting this page has no words for: its own word, readable ("dim_slow" → "Dim slow").
+  const words = String(value).replaceAll("_", " ");
+  return field === FALLBACK ? words.charAt(0).toUpperCase() + words.slice(1) : String(value);
 }
 
 /** @param {string} key @returns {string} the label of a setting */
 export function labelOf(key) {
-  return key === NAME_KEY ? "Name" : fieldOf(key).label;
+  if (key === NAME_KEY) return "Name";
+  const field = fieldOf(key);
+  if (field !== FALLBACK) return field.label;
+  const words = key.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /**
@@ -142,7 +152,7 @@ function control(id, key, spec, value, field, frame) {
       .join("");
     return {
       own: false,
-      html: `<div class="ch" role="radiogroup" aria-labelledby="${id}-l">${options}</div>${number(isPreset, ` aria-label="${esc(`${field.label}, custom, ${range}`)}"`)}`,
+      html: `<div class="ch" role="radiogroup" aria-labelledby="${id}-l">${options}</div>${number(isPreset, ` aria-label="${esc(`${labelOf(key)}, custom, ${range}`)}"`)}`,
     };
   }
   if (spec.kind === "time")
@@ -155,7 +165,7 @@ function control(id, key, spec, value, field, frame) {
     return {
       own: false,
       html: `<span class="fs-window"><label class="sw"><input class="vh" type="checkbox" role="switch" id="${id}" data-part="on" aria-labelledby="${id}-l"${on ? " checked" : ""}><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true">${on ? "On" : "Off"}</span></label>
-        <span class="fs-times"><input class="input num fs-time" id="${id}-s" type="time" required data-part="start" aria-label="${esc(`${field.label} from`)}" value="${esc(window?.start ?? fallback.start)}"${off}><span class="t3">to</span><input class="input num fs-time" id="${id}-e" type="time" required data-part="end" aria-label="${esc(`${field.label} until`)}" value="${esc(window?.end ?? fallback.end)}"${off}></span></span>`,
+        <span class="fs-times"><input class="input num fs-time" id="${id}-s" type="time" required data-part="start" aria-label="${esc(`${labelOf(key)} from`)}" value="${esc(window?.start ?? fallback.start)}"${off}><span class="t3">to</span><input class="input num fs-time" id="${id}-e" type="time" required data-part="end" aria-label="${esc(`${labelOf(key)} until`)}" value="${esc(window?.end ?? fallback.end)}"${off}></span></span>`,
     };
   }
   return { own: false, html: "" };
@@ -171,13 +181,15 @@ function row(id, key, kind, label, hint, body, ignored) {
     : `<span class="fs-label" id="${id}-l">${esc(label)}</span>`;
   return `<div class="fs-row${ignored ? " ignored" : ""}" data-key="${esc(key)}" data-kind="${esc(kind)}">
     <div class="fs-k">${name}${hint ? `<span class="fs-hint">${esc(hint)}</span>` : ""}</div>
-    <div class="fs-c">${body.html}${ignored ? `<span class="fs-flag">${icon("alert")}The frame did not take this value</span>` : ""}</div>
+    <div class="fs-c">${body.html}${ignored ? `<span class="fs-flag">${icon("alert")}The frame did not take this value</span>` : ""}<span class="fs-mark" role="status"></span></div>
   </div>`;
 }
 
 /**
- * The form of one frame: its name on this page, its settings by group, and
- * the bar with the status line, Revert and Save.
+ * The form of one frame: its status line (what happens to a change, how the
+ * last one went), its name on this page and its settings by group. Each row
+ * has a slot for how its own change went (`.fs-mark`). There is no Save: the
+ * page sends a change when it is made.
  *
  * @param {any} frame a frame of GET /api/v2/frames
  * @param {string} uid prefix of the form's element ids
@@ -185,11 +197,10 @@ function row(id, key, kind, label, hint, body, ignored) {
  * @returns {string} HTML
  */
 export function formHtml(frame, uid, zone) {
-  const byFrame = frame.settingsBy === "frame";
   /** @type {Record<string, string[]>} */
   const groups = { show: [], picture: [], frame: [], other: [] };
   groups.frame.push(
-    row(`${uid}-name`, NAME_KEY, "text", "Name", "What this page calls the frame.", {
+    row(`${uid}-name`, NAME_KEY, "text", "Name", "What pixdcon calls the frame.", {
       own: true,
       html: `<input class="input fs-name" id="${uid}-name" type="text" maxlength="60" autocomplete="off" placeholder="${esc(frame.name)}" value="${esc(frame.displayName ?? "")}">`,
     }, false),
@@ -206,19 +217,14 @@ export function formHtml(frame, uid, zone) {
     const body = control(id, key, spec, frame.settings?.[key], field, frame);
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
-    groups[field.group].push(row(id, key, spec.kind, field.label, `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
+    groups[field.group].push(row(id, key, spec.kind, labelOf(key), `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)
     .map(([group, title]) => `<fieldset class="fs-g"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
     .join("");
-  return `<form class="fs" data-name="${esc(frame.name)}">
-    <div class="fs-h"><h3>Settings</h3><span class="t3">${byFrame ? "The frame owns these; a change is sent to it" : "Handed to the frame at its next sync"}</span></div>
+  return `<form class="fs" data-name="${esc(frame.name)}" novalidate>
+    <div class="fs-h"><h4>Settings</h4><p class="fs-status" role="status" aria-live="polite"></p></div>
     ${sections}
-    <div class="fs-bar">
-      <p class="fs-status" role="status" aria-live="polite"></p>
-      <button class="btn" type="button" id="${uid}-revert" data-act="revert" data-name="${esc(frame.name)}" aria-disabled="true">${icon("undo")}Revert</button>
-      <button class="btn primary" type="submit" id="${uid}-save" aria-disabled="true">${icon(byFrame ? "send" : "save")}${byFrame ? "Send to the frame" : "Save settings"}</button>
-    </div>
   </form>`;
 }
 

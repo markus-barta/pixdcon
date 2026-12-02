@@ -241,7 +241,7 @@ Comparing the frames with reference pictures is the consumer's job.
 
 Frames that fetch from pixdcon instead of being pushed to: an Inkplate 6 e-paper frame (gets a
 playlist of rendered 800×600 pictures with 8 grey levels) and the iPad slideshow (gets
-settings and commands). Open **Frames** in the page (`/frames.html`):
+settings and commands). Open **Devices** in the page; the photo frames are listed under the pixel displays:
 
 - **Album:** paste the link of a public iCloud shared album. It is synced every 15 minutes into
   `<data dir>/frames/album/`. The page shows the link (a public album link on the LAN); it is never
