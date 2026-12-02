@@ -223,6 +223,7 @@ export function seededShuffle(items, seed) {
  * @property {string[]} [seeds]      the seed of each round in `rounds`
  * @property {Array<{guid: string, round: number}>} handed the last playlist, with each photo's index in `rounds`
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
+ * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  */
 
 /**
@@ -232,6 +233,7 @@ export function seededShuffle(items, seed) {
  * @property {PlaylistState} state   what the frame got last time (rounds may be empty)
  * @property {string|null} lastShown guid of the photo the frame reported last
  * @property {number} count          how many pictures to hand out
+ * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
  */
 
 /**
@@ -265,10 +267,16 @@ export function buildPlaylist(input) {
   const from = input.lastShown
     ? input.state.handed.find((item) => item.guid === input.lastShown)
     : undefined;
-  // The same photo as at the last sync means the frame has not moved (a
-  // retried sync): it is still in rounds[0], even if the photo also closes
-  // the last list.
-  const unmoved = input.lastShown !== null && input.lastShown === input.state.at;
+  // The same photo as at the last sync: either the frame has not moved (a
+  // retried sync; it is still in rounds[0]) or it played the whole list and
+  // stands on the photo that closed it. The time since the list was handed
+  // out tells them apart: enough picture changes for the whole list mean it
+  // was played.
+  const closing = input.state.handed.at(-1);
+  const played =
+    closing?.guid === input.lastShown &&
+    (input.elapsed ?? 0) >= input.state.handed.length - 1;
+  const unmoved = input.lastShown !== null && input.lastShown === input.state.at && !played;
   const which =
     known.length === 0 ? -1 : !unmoved && from && from.round < known.length ? from.round : 0;
   const knownSeeds = input.state.order === input.order ? (input.state.seeds ?? []) : [];

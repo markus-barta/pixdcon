@@ -188,6 +188,7 @@ export class FrameClients {
         order: raw.playlist?.order === "random" ? "random" : raw.playlist?.order === "date" ? "date" : undefined,
         at: typeof raw.playlist?.at === "string" ? raw.playlist.at : null,
         seeds: Array.isArray(raw.playlist?.seeds) ? raw.playlist.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
+        handedAt: Number(raw.playlist?.handedAt) || undefined,
       },
     };
   }

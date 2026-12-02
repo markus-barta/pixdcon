@@ -23,8 +23,10 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
 import { FrameClients } from "./clients.js";
+import { POOL_UNAVAILABLE } from "./render-pool.js";
 import {
   buildPlaylist,
+  changesBetween,
   nextLocalTime,
   playlistLength,
   posixTz,
@@ -193,14 +195,25 @@ export class FramesService {
       night: /** @type {any} */ (client.settings.night) ?? null,
       tz: this.zone,
     });
+    const now = this.deps.clock.now();
+    const elapsed = client.playlist.handedAt
+      ? changesBetween(
+          client.playlist.handedAt,
+          now,
+          Number(client.settings.interval_min) || 60,
+          /** @type {any} */ (client.settings.night) ?? null,
+          this.zone,
+        )
+      : 0;
     const { items, state } = buildPlaylist({
       photos,
       order: client.settings.order === "random" ? "random" : "date",
       state: client.playlist,
       lastShown: shownGuid,
       count,
+      elapsed,
     });
-    this.clients.rememberPlaylist(name, state);
+    this.clients.rememberPlaylist(name, { ...state, handedAt: now });
     const key = this.renderKey(name);
     const images = items.map((item) => {
       const id = `${compact(item.guid)}-${key}`;
@@ -311,9 +324,12 @@ export class FramesService {
       entry = await this.deps.render.focus(photo.file, photo.width, photo.height);
       this.faceFailures.delete(photo.guid);
     } catch (error) {
-      // A busy, restarting or slow render pool is no answer about the photo:
-      // the render fails and is tried again later. Only a photo whose
-      // detection failed three times is rendered without faces for good.
+      // A render pool that could not run the job (busy, stopped, replaced for
+      // another job) says nothing about the photo: the render fails and is
+      // tried again later, and nothing is counted. A failure of the detection
+      // itself (or this job running too long) counts; after three, the photo
+      // is rendered without faces for good.
+      if (/** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE) throw error;
       const failures = (this.faceFailures.get(photo.guid) ?? 0) + 1;
       this.faceFailures.set(photo.guid, failures);
       this.deps.logger.warn(`[Frames] face detection failed for ${photo.guid} (${failures}×): ${error instanceof Error ? error.message : String(error)}`);

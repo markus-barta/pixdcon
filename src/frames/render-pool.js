@@ -22,6 +22,18 @@ import { Worker } from "node:worker_threads";
 
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
 
+/**
+ * The pool could not run the job (busy, stopped, or the job failed with a
+ * worker that was replaced for another job's sake). Says nothing about the
+ * photo: callers try again later.
+ */
+export const POOL_UNAVAILABLE = "POOL_UNAVAILABLE";
+
+/** @param {string} message @returns {Error & {code: string}} */
+function unavailable(message) {
+  return Object.assign(new Error(message), { code: POOL_UNAVAILABLE });
+}
+
 export class RenderPool {
   /**
    * @param {{clock: Clock, logger: Logger, maxPending?: number, timeoutMs?: number}} deps
@@ -43,7 +55,7 @@ export class RenderPool {
     for (const [id, job] of this.pending) {
       this.pending.delete(id);
       job.timer.abort();
-      job.reject(new Error(reason));
+      job.reject(unavailable(reason));
     }
   }
 
@@ -82,9 +94,9 @@ export class RenderPool {
    * @returns {Promise<any>}
    */
   #call(op, args) {
-    if (this.stopped) return Promise.reject(new Error("render pool stopped"));
+    if (this.stopped) return Promise.reject(unavailable("render pool stopped"));
     if (this.pending.size >= this.maxPending)
-      return Promise.reject(new Error("render pool busy"));
+      return Promise.reject(unavailable("render pool busy"));
     const worker = this.#start();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -101,7 +113,7 @@ export class RenderPool {
           for (const [other, job] of this.pending) {
             this.pending.delete(other);
             job.timer.abort();
-            job.reject(new Error("render worker restarted"));
+            job.reject(unavailable("render worker restarted"));
           }
           void worker.terminate();
         }

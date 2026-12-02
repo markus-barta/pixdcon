@@ -258,3 +258,38 @@ test("buildPlaylist: an album smaller than a day's list comes round completely, 
     }
   }
 });
+
+test("buildPlaylist: a frame that plays every full-album list keeps getting new random rounds", () => {
+  const all = photos(["a", "b", "c", "d", "e"]);
+  /** @type {import("../../src/frames/playlist.js").PlaylistState} */
+  let state = { seed: "r1", order: "random", rounds: [], handed: [], at: null };
+  let last = null;
+  /** @type {string[]} */
+  const lists = [];
+  for (let sync = 0; sync < 6; sync++) {
+    const { items, state: next } = buildPlaylist({ photos: all, order: "random", state, lastShown: last, count: 5, elapsed: 24 });
+    assert.deepEqual([...items.map((i) => i.guid)].sort(), ["a", "b", "c", "d", "e"]);
+    lists.push(items.map((i) => i.guid).join(""));
+    state = next;
+    last = items.at(-1)?.guid ?? null; // played to the end
+  }
+  assert.ok(new Set(lists.slice(1)).size > 1, `the order changes: ${lists.join(" ")}`);
+});
+
+test("faces: an unavailable render pool never counts against the photo; detection runs once the pool is back", async (t) => {
+  const { POOL_UNAVAILABLE } = await import("../../src/frames/render-pool.js");
+  let busy = 5;
+  const { frames } = await service(t, {
+    focus: async () => {
+      if (busy-- > 0) throw Object.assign(new Error("render pool busy"), { code: POOL_UNAVAILABLE });
+      return { box: { x: 0.2, y: 0.2, w: 0.1, h: 0.1 }, faces: 1 };
+    },
+  });
+  const { images } = /** @type {any} */ (frames.sync("inkplate6", new URLSearchParams()));
+  frames.warmQueue.clear();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const id = images.at(-1).id;
+  while (busy > 0) await assert.rejects(frames.image("inkplate6", `${id}.png`), /busy/);
+  const png = JSON.parse((await frames.image("inkplate6", `${id}.png`)).toString());
+  assert.deepEqual(png.focus, { x: 0.2, y: 0.2, w: 0.1, h: 0.1 });
+});
