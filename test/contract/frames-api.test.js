@@ -502,6 +502,37 @@ test("frames 2.1.0: a frame without caps keeps exactly the 2.0 picture ids; the 
   assert.notEqual(after.previewKey, before.previewKey);
 });
 
+test("frames: an iPad reports when its photo went up, when the next comes and how its screen is; a snapshot without next_at means the show stands", async (t) => {
+  const { call, pair, clock } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const now = Math.floor(clock.now() / 1000);
+  /** @param {Record<string, unknown>} body */
+  const post = (body) => call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body });
+  /** @returns {Promise<any>} */
+  const state = async () => (await call("GET", "/api/v2/frames")).body.clients[0].state;
+  await post({ playing: true, photo: { id: "A3E3DBE9-BD71-4213-9001-9FDFE7B9470E", shown_at: now - 30 }, next_at: now + 90, screen: "dim" });
+  let s = await state();
+  assert.deepEqual([s.photo.shownAt, s.nextAt, s.screen], [(now - 30) * 1000, (now + 90) * 1000, "dim"]);
+  // Only acknowledgements: nothing about the show changes.
+  await post({ done: [] });
+  s = await state();
+  assert.deepEqual([s.nextAt, s.screen], [(now + 90) * 1000, "dim"]);
+  // A snapshot without next_at: paused, nothing comes next.
+  await post({ playing: false, photo: { id: "A3E3DBE9-BD71-4213-9001-9FDFE7B9470E" }, screen: "on" });
+  s = await state();
+  assert.deepEqual([s.nextAt, s.screen, s.playing], [undefined, "on", false]);
+  // Values that cannot be right are not kept: no number, a time long past or years ahead.
+  await post({ playing: true, next_at: "soon", screen: "blinking" });
+  s = await state();
+  assert.deepEqual([s.nextAt, s.screen], [undefined, undefined]);
+  for (const next_at of [Date.parse("2001-09-10T00:00:00Z") / 1000, Date.parse("2200-01-01T00:00:00Z") / 1000, now - 3600, now + 2 * 86_400]) {
+    await post({ playing: true, next_at });
+    assert.equal((await state()).nextAt, undefined, `next_at ${next_at}`);
+  }
+  await post({ playing: true, next_at: now + 86_400 });
+  assert.equal((await state()).nextAt, (now + 86_400) * 1000, "a day ahead is fine");
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);

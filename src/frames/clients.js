@@ -612,6 +612,11 @@ export class FrameClients {
     const photo = /** @type {any} */ (client.state.photo);
     if (typeof photo?.shownAt === "number" && (photo.shownAt < now - 3 * 86_400_000 || photo.shownAt > now + 600_000))
       photo.shownAt = undefined;
+    // next_at is a change still to come: from a few minutes back (a clock a
+    // little off, a report on its way) to a day ahead (the longest interval).
+    const state = /** @type {any} */ (client.state);
+    if (typeof state.nextAt === "number" && (state.nextAt < now - 600_000 || state.nextAt > now + 86_400_000 + 600_000))
+      state.nextAt = undefined;
     this.#dirty("state");
     return client;
   }
@@ -808,6 +813,11 @@ const shownAtOf = (v) => {
   const seconds = typeof v === "string" && /^\d{9,11}$/.test(v) ? Number(v) : num(v);
   return seconds !== undefined && seconds > 1e9 && seconds < 1e10 ? Math.round(seconds * 1000) : undefined;
 };
+/** epoch seconds (number) → ms, or undefined (also for anything outside 2001…2286) @param {unknown} v */
+const epochMs = (v) => {
+  const seconds = num(v);
+  return seconds !== undefined && seconds > 1e9 && seconds < 1e10 ? Math.round(seconds * 1000) : undefined;
+};
 /** Does a report name another photo than the previous state? @param {any} b @param {any} photo @param {any} previous */
 const photoChanged = (b, photo, previous) => {
   const id = text(photo.id, 64) ?? text(b.showing, 64);
@@ -826,6 +836,7 @@ export function normaliseState(body, previous) {
   const battery = b.battery && typeof b.battery === "object" ? b.battery : {};
   const photo = b.photo && typeof b.photo === "object" ? b.photo : {};
   const position = b.position && typeof b.position === "object" ? b.position : {};
+  const snapshot = "photo" in b || "showing" in b || typeof b.playing === "boolean";
   /** @type {Record<string, unknown>} */
   const state = {
     release: text(b.release, 40) ?? text(b.fw, 40) ?? previous?.release,
@@ -847,6 +858,15 @@ export function normaliseState(body, previous) {
     cached: num(b.cached) ?? previous?.cached,
     link: text(b.link, 40) ?? previous?.link,
     error: b.error === null ? undefined : text(b.error, 200) ?? previous?.error,
+    // iPad (2.1.0): when the next photo comes and how the screen is. A report
+    // that says what the frame shows (photo or playing) is a whole snapshot:
+    // a missing next_at means the show stands (paused, one photo, night). A
+    // report without either (only done/ignored) changes neither.
+    nextAt: snapshot ? epochMs(b.next_at) : epochMs(b.next_at) ?? /** @type {any} */ (previous)?.nextAt,
+    screen: SCREENS.has(b.screen) ? b.screen : snapshot ? undefined : /** @type {any} */ (previous)?.screen,
   };
   return state;
 }
+
+/** How an iPad's screen can be. */
+const SCREENS = new Set(["on", "dim", "off"]);
