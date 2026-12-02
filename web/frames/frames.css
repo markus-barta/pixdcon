@@ -38,7 +38,7 @@
 
   display:block;margin-top:26px;
   [hidden]{display:none !important}
-  &[data-phase="loading"] :is(.fx-live,.fx-down),&[data-phase="down"] :is(.fx-live,.fx-load),&[data-phase="live"] :is(.fx-load,.fx-down){display:none}
+  &[data-phase="loading"] .fx-live,&[data-phase="down"] :is(.fx-live,.fx-load),&[data-phase="live"] .fx-load{display:none}
 
   /* the part's own line: what these cards are, and how many */
   .fx-h{display:flex;align-items:baseline;gap:14px;margin:0 0 10px;padding:0 21px;min-height:26px}
@@ -59,10 +59,6 @@
   @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) & :is(.sk,[data-wait] .mz.ph){--fx-glint:rgba(255,255,255,.06)}}
   :root[data-theme="dark"] & :is(.sk,[data-wait] .mz.ph){--fx-glint:rgba(255,255,255,.06)}
 
-  .fx-down{display:flex;gap:10px;align-items:flex-start;padding:16px 20px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}
-  .fx-down > .i{width:18px;height:18px;color:var(--bad);margin-top:1px}
-  .fx-down p{margin:0;color:var(--text-2);font-size:13px}
-  .fx-down b{color:var(--text);font-weight:600}
 
   /* ---- pairing: a request is the one thing on the page that waits for you ---- */
   .fx-pairing{margin-bottom:10px;display:grid;gap:10px}
@@ -88,7 +84,7 @@
   .fc-title{display:flex;align-items:center;gap:12px;min-width:0}
   .fc-title h3{font:600 16px/22px var(--display);letter-spacing:-.01em;overflow-wrap:anywhere}
   .fc-sub{margin:0;font-size:12px;line-height:18px;color:var(--text-3)}
-  .fc-chips{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;min-height:26px}
+  .fc-chips{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;min-width:0;max-width:100%;min-height:26px}
   .fc-toggle{grid-area:toggle;align-self:center;padding:0 10px 0 12px}
   .fc-toggle .i{color:var(--text-2);transition:transform .25s cubic-bezier(.2,.7,.2,1)}
   .fc-toggle[aria-expanded="true"]{background:var(--tint-2)}
@@ -115,7 +111,9 @@
   .fx-card[data-open] .fc-toggle{align-self:start}
   .fc-body{grid-area:body;display:grid;grid-template-columns:320px minmax(0,1fr);gap:28px 48px;align-items:start;margin-top:20px;padding-top:22px;border-top:1px solid var(--line);animation:fx-open .3s cubic-bezier(.2,.7,.2,1)}
 
-  .chip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:13px;background:var(--tint);font-size:12.5px;line-height:18px;font-weight:500;color:var(--text);white-space:nowrap}
+  .chip{display:inline-flex;align-items:center;gap:6px;height:26px;max-width:100%;padding:0 10px;border-radius:13px;background:var(--tint);font-size:12.5px;line-height:18px;font-weight:500;color:var(--text);white-space:nowrap;overflow:hidden}
+  .chip > *{flex:none}
+  .chip > .chip-d{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
   .chip-d{font-weight:400;color:var(--text-2)}
   .chip .i{color:var(--text-2)}
   .chip.warn,.chip.warn .chip-d{color:var(--warn)}
@@ -253,6 +251,7 @@
   .fx-empty-art span{display:block;width:100%;height:100%;border-radius:2px;background:var(--paper);box-shadow:inset 0 0 0 1px rgba(0,0,0,.22)}
   .fx-empty h3{font-size:14px;line-height:20px}
   .fx-empty p{margin:2px 0 0;color:var(--text-2);font-size:13px;line-height:20px;max-width:640px}
+  .fx-empty-album{margin-left:auto;flex:none}
 
   /* ---- the album the frames show: closed, one line like a frame ---- */
   .fx-album{position:relative;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:28px 48px;align-items:start;padding:22px 24px 26px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
@@ -409,7 +408,17 @@
     .fs-time,.fs-num .input{height:40px}
     .cmd{width:48px;height:48px}
     .cmd.main{width:56px;height:56px}
-    .fx-empty{align-items:flex-start;padding:16px}
+    .fx-empty{align-items:flex-start;flex-wrap:wrap;padding:16px}
+    .fx-empty > div:not(.fx-empty-art){flex:1 1 180px}
+    .fx-empty-album{margin-left:0}
+  }
+  /* A phone: the closed card's chips get the card's width under the object and the name, the caption under them. */
+  @media (max-width:480px){
+    .fx-card:not([data-open]){grid-template-areas:"dv head toggle" "chips chips chips" "cap cap cap" "alert alert alert" "cmds cmds cmds" "note note note"}
+    .fx-card:not([data-open]) .fc-head{display:contents}
+    .fx-card:not([data-open]) .fc-title{grid-area:head}
+    .fx-card:not([data-open]) .fc-chips{grid-area:chips;margin:12px 0 0;justify-content:flex-start}
+    .fx-card:not([data-open]) .dv-cap{margin-top:8px}
   }
   @media (max-width:420px){
     .fx-code b{width:36px;height:48px;font-size:24px}

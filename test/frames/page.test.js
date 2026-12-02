@@ -6,7 +6,8 @@
  * method the route takes. Its own listeners (click, submit, input), the
  * settle time of an edit and its 5 s poll only call these routes and redraw
  * from the answer. Settings save on change: the page has no Save, Revert or
- * "Send to the frame".
+ * "Send to the frame"; the queue that sends them is web/frames/saver.js,
+ * driven in test/frames/saver.test.js.
  *
  * Owner: frames worker.
  */
@@ -86,16 +87,23 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   assert.doesNotMatch(css, /url\(\s*["']?https?:/, "app.css loads nothing from another host");
 });
 
-test("frames page: settings save on change; no Save, Revert or Send button is left", async () => {
+test("frames page: settings save on change through the save queue; no Save, Revert or Send button is left", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const form = await readFile(resolve(webRoot, "frames/settings.js"), "utf8");
   assert.doesNotMatch(form, /type="submit"|data-act="revert"|Send to the frame|Save settings/);
   assert.doesNotMatch(source, /act === "revert"/);
-  // An edit is sent by the input listener after its settle time, and only the changed keys.
-  assert.match(source, /const SETTLE_MS = 600;/);
-  assert.match(source, /settle\(card, typed \? SETTLE_MS : 0\);/);
-  assert.match(source, /for \(const key of changedKeys\(values, card\.baseline\)\)/);
-  assert.match(source, /await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}`, body\);/);
+  // An edit is handed to the card's queue by the input listener: a choice at once, what is typed after its settle time.
+  assert.match(source, /card\.saver\.edited\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : "", typed\);/);
+  assert.match(source, /const typed = target instanceof HTMLInputElement && target\.type !== "radio" && target\.type !== "checkbox";/);
+  // The queue's PATCH is the frame's route; it is the page's only PATCH.
+  assert.match(source, /patch: \(body\) => call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, body\),/);
+  assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
+  // Enter, Retry and "Send again" go through the same queue (gate PR #56, 1: what is edited meanwhile is drained by it).
+  assert.match(source, /await card\.saver\.flushNow\(\);/);
+  assert.match(source, /act === "retry"\) await card\.saver\.retry\(button\.dataset\.key \?\? ""\);/);
+  assert.match(source, /act === "resend" && card\.frame\.lastSet\?\.args\) await card\.saver\.resend\(\{ settings: card\.frame\.lastSet\.args \}\);/);
+  // A form with a change that is not through is never rebuilt.
+  assert.match(source, /card\.saver\.pending\(\)\.length === 0 && !card\.saver\.settling && !card\.saver\.busy && !waits/);
 });
 
 /** The source of one top-level function of a module. @param {string} source @param {string} name */
@@ -106,20 +114,6 @@ function functionSource(source, name) {
   assert.ok(end > start, `the end of ${name}`);
   return source.slice(start, end + 2);
 }
-
-test("frames page (gate PR #56, 1): every save drains the edits made while it ran, Send again too", async () => {
-  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  // flush() gives way to a running save …
-  assert.match(functionSource(source, "flush"), /if \(!form \|\| card\.busy \|\| cards\.get\(card\.frame\.name\) !== card\) return;/);
-  // … so the save itself, whoever called it, sends what waits when it is through: after busy is cleared, and not while an edit still settles.
-  const save = functionSource(source, "save");
-  const [cleared, drained] = [save.indexOf("card.busy = false;"), save.indexOf("if (card.timer === null) await flush(card);")];
-  assert.ok(cleared > 0 && drained > cleared, "save() ends by flushing what was edited meanwhile");
-  // "Send again" and Retry go through that save, and nothing else calls PATCH.
-  assert.match(source, /act === "resend" && card\.frame\.lastSet\?\.args && !card\.busy\) await save\(card, \{ settings: card\.frame\.lastSet\.args \}, \{\}\);/);
-  assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
-  assert.equal(save.includes('call("PATCH"'), true);
-});
 
 test("frames page (gate PR #56, 3): detached from the page the part does nothing: no tick work, no render, no preview retry", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");

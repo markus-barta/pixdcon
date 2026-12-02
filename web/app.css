@@ -59,8 +59,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 .nav a{height:34px;display:inline-flex;align-items:center;gap:6px;padding:0 14px;border-radius:17px;color:var(--text-2);text-decoration:none;font-weight:500;white-space:nowrap;transition:background-color .15s ease,color .15s ease}
 .nav a:hover{color:var(--text);background:var(--tint)}
 .nav a[aria-current="page"]{color:var(--bg);background:var(--text)}
-.nav .count{min-width:18px;height:18px;display:inline-grid;place-items:center;padding:0 5px;border-radius:9px;background:var(--ovr);color:var(--bg);font:600 11px/1 var(--mono)}
-.nav .count[hidden]{display:none}
 .conn{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--text-2);font-size:13px;white-space:nowrap}
 
 /* status dots: filled = reachable, ring = not reachable */
@@ -289,6 +287,27 @@ input[type=range]:disabled{opacity:.5}
    below, where brightness has a line of its own). */
 @media (max-width:760px){main.p-devices{padding-inline:12px}}
 @media (max-width:480px){main.p-devices{padding-inline:8px}}
+/* On a phone the mode's line stands beside its three buttons, which leave it the room, instead of under them: the line keeps its place and its height, and a display's card is a line shorter. */
+@media (max-width:480px){
+  .p-devices .c-mode{display:flex;align-items:center;gap:14px}
+  .p-devices .c-mode > [data-line]{margin-top:0;flex:1 1 0;min-width:0}
+}
+/* A narrow table (a phone: 464 px of table is a window of 480 px) gives the
+   name 28 px of the preview, so most names keep to one line; the narrowest
+   (344 px, a window of 360 px) a smaller preview again, so a name of one
+   long word is not broken in it. The table's own width decides, as for its
+   other grids. */
+@container (width < 465px){
+  .p-devices .dt-body > .dt-row{grid-template-columns:112px minmax(0,1fr) 40px}
+  .p-devices .c-pv[data-type="ulanzi"] .pv{width:112px;height:28px}
+  .p-devices .c-open .ibtn{width:40px}
+}
+@container (width < 345px){
+  .p-devices .dt-body > .dt-row{grid-template-columns:88px minmax(0,1fr) 40px;column-gap:10px}
+  .p-devices .c-pv[data-type="ulanzi"] .pv{width:88px;height:22px}
+  .p-devices .c-pv[data-type="pixoo"] .pv{width:72px;height:72px}
+  .p-devices .name{font-size:15px}
+}
 
 /* Rows and cards rise once when they are put on the page. */
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -463,13 +482,18 @@ input[type=range]:disabled{opacity:.5}
 @media (max-width:1100px){.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
 @media (max-width:760px){.p-device .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
 .p-device .dev-edit{margin-left:16px;flex:none}
+/* A scene without settings has nothing to save: its card is its title and that sentence, no Save. */
+.p-device .settings-host:not(:has(.fr)) .set-acts{display:none}
+.p-device .settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}
 /* A scene's description and its file wrap, and a long path or topic breaks, at any width. */
 .p-device .below{flex-wrap:wrap}
 .p-device .below .mono,.p-device .why code{overflow-wrap:anywhere;min-width:0}
 /* A phone: the title has the line to itself and may wrap; the state and Edit follow under it. */
 @media (max-width:760px){
-  .p-device .dev-head{flex-wrap:wrap;gap:10px 16px}
-  .p-device .dh{flex-basis:100%}
+  .p-device .dev-head{flex-wrap:wrap;align-items:center;gap:10px 16px}
+  .p-device .dev-head .dh{flex:1 1 100%}
+  .p-device .dev-head .st-slot{margin:0}
+  .p-device .why .acts{margin-top:10px}
   .p-device .dh-line h1{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
   .p-device .dh .sub{white-space:normal}
   .p-device .st-slot{margin:0;align-self:center}
@@ -479,6 +503,8 @@ input[type=range]:disabled{opacity:.5}
 }
 .p-config .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
 .p-config .crumb:hover{color:var(--text);background:var(--tint)}
+/* The edit page of one display opens with the editor open: the row's own Edit is not offered a second time. */
+.p-config.one .ct-row .act [data-act="edit"]{display:none}
 
 /* ---- Config (pixd-config-default, -edit) ---- */
 .p-config {
@@ -516,10 +542,10 @@ input[type=range]:disabled{opacity:.5}
 .p-raw {
   .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
   .crumb:hover{color:var(--text);background:var(--tint)}
-  .edbar{display:flex;align-items:center;gap:8px;min-height:44px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 0}
+  .edbar{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 0}
   .edbar .state{margin-right:auto;display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
   .edbar .state.ok{color:var(--ok)}.edbar .state.bad{color:var(--bad)}
-  .ed{display:grid;grid-template-columns:52px minmax(0,1fr);height:calc(100vh - 250px);min-height:360px;border-bottom:1px solid var(--line);background:var(--code-bg)}
+  .ed{display:grid;grid-template-columns:52px minmax(0,1fr);height:calc(100vh - 270px);min-height:360px;margin-top:12px;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:var(--code-bg)}
   .ed .gut{margin:0;padding:12px 10px 12px 0;text-align:right;font:12.5px/20px var(--mono);color:var(--text-3);overflow:hidden;user-select:none;border-right:1px solid var(--line)}
   .ed .gut b{display:block;font-weight:400}
   .ed .gut b.err{color:var(--bad);font-weight:700;background:var(--bad-tint)}

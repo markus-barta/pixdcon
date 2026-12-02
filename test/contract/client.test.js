@@ -7442,7 +7442,10 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
       assert.deepEqual(running.current(), { route: router.parseHash(hash).route, params: router.parseHash(hash).params });
       assert.equal(fakeDocument.activeElement, root.querySelector("h1"), "replacement page receives focus");
     }
+    // The tab is called what the page's entry of the top bar is called (PIXD-114).
+    assert.equal(/** @type {any} */ (fakeDocument).title, "Settings · pixdcon", "the raw config belongs to Settings");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
+    assert.equal(/** @type {any} */ (fakeDocument).title, "Devices · pixdcon");
     assert.equal(global.__r6Routes.zoom.name, "d1");
     const zoom = global.__r6Routes.zoom;
     zoom.options.onStep("d2"); assert.equal(location.hash, "#/devices/d2/enlarged");
@@ -7871,7 +7874,7 @@ test("r4 harness: guard probe r6: bootstrap API and network errors, and a top ba
     for (const kind of ["api", "network"])
       for (const display of ["pretty", "semver"]) {
         /** @type {Map<string, any>} */
-        const nodes = new Map(["app", "overlay-count", "restart", "mqtt-dot", "mqtt-text"].map((id) => [id, makeElement("div")]));
+        const nodes = new Map(["app", "restart", "mqtt-dot", "mqtt-text"].map((id) => [id, makeElement("div")]));
         /** @type {string[]} */
         const asked = [];
         document.getElementById = (/** @type {string} */ id) => { asked.push(id); return nodes.get(id); };
@@ -7894,15 +7897,15 @@ test("r4 harness: guard probe r6: bootstrap API and network errors, and a top ba
         assert.equal(asked.includes("version"), false, "B6: the top bar writes no version");
         assert.deepEqual(copies, [], "B6: nothing in the top bar copies a version");
         assert.equal(nodes.get("mqtt-dot").title, "Own MQTT status", "A8: the dot alone says what it means");
-        assert.equal(nodes.get("overlay-count").textContent, "2"); assert.equal(nodes.get("restart").hidden, false);
-        assert.equal(nodes.get("overlay-count").hidden, false);
+        // PIXD-114: no Overlays entry, so no count in the bar: Devices' title line and each row say what is in effect.
+        assert.equal(asked.includes("overlay-count"), false, "the top bar writes no overlay count");
+        assert.equal(nodes.get("restart").hidden, false);
         assert.equal(nodes.get("restart").title, "Own restart reason");
         assert.equal(nodes.get("mqtt-dot").className, "dot bad");
         assert.equal(nodes.get("mqtt-text").textContent, "Own MQTT status");
         assert.equal(nodes.get("mqtt-text").style.color, "var(--bad)");
         top.overlayCount = 0; top.restart.shown = false; top.mqtt.cls = "";
         paints[0](global.__r6Main.state);
-        assert.equal(nodes.get("overlay-count").textContent, ""); assert.equal(nodes.get("overlay-count").hidden, true);
         assert.equal(nodes.get("restart").hidden, true); assert.equal(nodes.get("mqtt-text").style.color, "");
       }
   } finally { Reflect.deleteProperty(global, "__r6Main"); if (saved) Object.defineProperty(document, "getElementById", saved); else Reflect.deleteProperty(document, "getElementById"); }
@@ -9237,7 +9240,25 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   //    witnesses them; the "config patch"/"config adopt"/"config add
   //    device" R4 kinds drive the unscoped view.
   // Old: 1277acb9bd6770201c51667da5faad7d04567eb2aad5ec7ac3a664c263d4d78e
-  assert.equal(digest, "ef9991296dc7c46df78f8b1d97b53d94ee02dcb6a2157c79e87432ab03fdf6e4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-114 tab title: 423 -> 424 writers; extractor and owner tags
+  // unchanged. router.js markNav: document.title (=), synchronous in follow()
+  // beside the aria-current it already sets, from the same parsed address;
+  // "guard probe r6: route identity …" reads it after its route changes.
+  // Old: ef9991296dc7c46df78f8b1d97b53d94ee02dcb6a2157c79e87432ab03fdf6e4
+  // PIXD-114 no overlay count in the bar: 424 -> 422 writers; extractor and
+  // owner tags unchanged. main.js: the count's `hidden` and `textContent`
+  // writes in the top bar's store subscriber are gone with the badge; the
+  // top-bar guard probe asserts that the bar no longer asks for the element.
+  // Old: a1be65401f5130caf43b3f4aba51209432440c3c2366a7d85c27dcc11369dcf8
+  // PIXD-114 edit page of one display: 422 -> 423 writers; extractor and
+  // owner tags unchanged. config.js backToDisplay: location.hash (=), only
+  // in the "device" view: synchronous on Cancel, and in Save's done, which
+  // runs only while the save is its slot's current operation and only in
+  // the opening that sent it (mine === openings). "PIXD-114 edit page: Save
+  // and Cancel lead back to the display" witnesses both, and that the
+  // unscoped view and Settings stay where they are.
+  // Old: 5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e
+  assert.equal(digest, "00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -16585,3 +16606,46 @@ test("PIXD-114 (gate PR #56, 2): what happens in the photo frames' part of Devic
     await drain(calls);
   }
 });
+
+test("PIXD-114 edit page: Save and Cancel lead back to the display; the row's own Edit is not offered there; other views stay where they are", async () => r6Browser(async ({ location }) => {
+  const calls = heldFetch();
+  const boot = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
+  let root = pageRoot();
+  try {
+    // Cancel
+    location.hash = "#/devices/d1/edit";
+    configPage.mount(root, { view: "device", device: "d1" });
+    assert.match(root.className, /\bone\b/, "the page of one display: its stylesheet hides the row's own Edit");
+    assert.equal(click(root.querySelector('.ct-edit [data-act="cancel"]')), true);
+    assert.equal(location.hash, "#/devices/d1", "Cancel leads back to the display");
+    configPage.unmount();
+    root.remove();
+    // Save
+    root = pageRoot();
+    location.hash = "#/devices/d1/edit";
+    configPage.mount(root, { view: "device", device: "d1" });
+    typeInto(root.querySelector('.ct-edit [name="displayName"]'), "Bath");
+    assert.equal(click(root.querySelector('[data-act="patch"]')), true);
+    await settle();
+    assert.equal(location.hash, "#/devices/d1/edit", "not before pixdcon answered");
+    const saved = view("d1", { epoch: boot.epoch, rev: 2 });
+    saved.displayName = "Bath";
+    pending(calls, "PATCH", "/api/v2/devices/d1").answer(200, { device: saved }, `${boot.epoch}-11`);
+    await settle();
+    assert.equal(location.hash, "#/devices/d1", "saved: back to the display, which shows it");
+    configPage.unmount();
+    root.remove();
+    // The unscoped view (the harness's) and Settings stay: Cancel closes the row, nothing else.
+    root = pageRoot();
+    location.hash = "#/config";
+    configPage.mount(root, { open: "d2" });
+    assert.doesNotMatch(root.className, /\bone\b/);
+    assert.equal(click(root.querySelector('.ct-edit [data-act="cancel"]')), true);
+    assert.equal(location.hash, "#/config");
+    assert.equal(root.querySelector(".ct-edit"), null);
+  } finally {
+    configPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+}));

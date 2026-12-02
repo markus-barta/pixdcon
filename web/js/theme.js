@@ -1,6 +1,6 @@
 /* global document, location */
 /**
- * Theme: System, Light or Dark for this browser (Config › This browser).
+ * Theme: System, Light or Dark for this browser (Settings › This browser).
  * Order: `?theme=dark|light` in the address, then localStorage key
  * "pixdcon.theme", then the system setting. Sets `data-theme` on <html>;
  * app.css does the rest.
@@ -31,7 +31,7 @@ export function currentTheme() {
   return fromAddress() ?? saved();
 }
 
-/** @returns {"system"|"light"|"dark"} what Config › This browser shows as chosen: the saved choice, not the address */
+/** @returns {"system"|"light"|"dark"} what Settings › This browser shows as chosen: the saved choice, not the address */
 export function savedTheme() {
   return saved();
 }

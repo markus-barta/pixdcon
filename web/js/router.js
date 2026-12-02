@@ -74,6 +74,9 @@ export function parseHash(hash) {
   return { route: "devices", params: {}, nav: "devices" };
 }
 
+/** What the tab is called on the pages of each entry of the top bar. @type {Record<string, string>} */
+const TITLES = { devices: "Devices", config: "Settings", health: "Health" };
+
 /** @type {Record<string, Page>} */
 const PAGES = {
   devices: devicesPage,
@@ -97,12 +100,13 @@ export function startRouter(root) {
   /** @type {{close: () => void}|null} */
   let enlarged = null;
 
-  /** @param {string} nav */
+  /** @param {string} nav the entry of the top bar the page belongs to; the tab's title says it too */
   function markNav(nav) {
     for (const link of document.querySelectorAll("[data-nav]")) {
       if (link.getAttribute("data-nav") === nav) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
+    document.title = Object.hasOwn(TITLES, nav) ? `${TITLES[nav]} · pixdcon` : "pixdcon";
   }
 
   /**

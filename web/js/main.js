@@ -15,8 +15,9 @@
  * snapshot can arrive in either order, also across a restart of pixdcon,
  * and the page ends on the newer one.
  *
- * Also here: the top bar (overlay count, MQTT state, "Restart needed"; no
- * build stamp since PIXD-114 B6, Health shows the version with Copy), the
+ * Also here: the top bar (MQTT state, "Restart needed"; no build stamp since
+ * PIXD-114 B6, Health shows the version with Copy; no overlay count since
+ * the Overlays page is gone: Devices' title line and each row say it), the
  * one 1 s clock the ages on screen are computed against, the first frame of
  * every display, and the end of this page's settings previews when the page
  * is left.
@@ -54,7 +55,6 @@ const bootstrap = request("GET", "/api/v2/bootstrap", { resource: "bootstrap" })
 startRouter(app);
 
 // 3. The top bar follows the store.
-const overlayCount = /** @type {HTMLElement} */ (document.getElementById("overlay-count"));
 const restartLink = /** @type {HTMLElement} */ (document.getElementById("restart"));
 const mqttDot = /** @type {HTMLElement} */ (document.getElementById("mqtt-dot"));
 const mqttText = /** @type {HTMLElement} */ (document.getElementById("mqtt-text"));
@@ -63,9 +63,6 @@ subscribe(
   (state) => state,
   (state) => {
     const top = header(state);
-    overlayCount.hidden = top.overlayCount === 0;
-    overlayCount.textContent = top.overlayCount ? String(top.overlayCount) : "";
-    overlayCount.setAttribute("aria-label", `${top.overlayCount} active`);
     restartLink.hidden = !top.restart.shown;
     restartLink.title = top.restart.title;
     mqttDot.className = `dot ${top.mqtt.dot}`;

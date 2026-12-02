@@ -1,4 +1,4 @@
-/* global document, HTMLButtonElement, HTMLFormElement */
+/* global document, location, HTMLButtonElement, HTMLFormElement */
 /**
  * Page: Settings (the route is still #/config).
  * Approved mockups: pixd-config-{default,edit} (PIXD-81, -v1-approved-2026-11-16).
@@ -237,6 +237,11 @@ function renderRest(state, q) {
     button.setAttribute("aria-pressed", String(button.getAttribute("value") === theme));
 }
 
+/** On the edit page of one display (#/devices/<name>/edit): go back to that display's page. Elsewhere nothing. */
+function backToDisplay() {
+  if (only !== null && root) location.hash = `#/devices/${encodeURIComponent(only)}`;
+}
+
 /** @param {string} name */
 function patch(name) {
   const form = /** @type {HTMLFormElement|null} */ (root?.querySelector(`.ct-edit form`) ?? null);
@@ -273,6 +278,8 @@ function patch(name) {
         // The row closes, in the opening that saved it.
         if (mine === openings && open === name) open = null;
         if (root?.contains(document.activeElement)) /** @type {HTMLElement|null} */ (document.activeElement)?.blur?.();
+        // Saved on the edit page of one display: back to that display, which shows what was saved.
+        if (mine === openings) backToDisplay();
       },
     },
   );
@@ -375,6 +382,8 @@ function onClick(event) {
       visits += 1;
       open = null;
       render(getState());
+      // The edit page of one display is its editor: closed, the way leads back to the display.
+      backToDisplay();
       break;
     case "patch":
       patch(String(button.dataset.device));
@@ -406,7 +415,8 @@ export const page = {
     root = target;
     mounted = params.view === "settings" || params.view === "device" ? params.view : "all";
     only = mounted === "device" ? String(params.device ?? "") : null;
-    root.className = "p-config";
+    // "one": the edit page of one display, where the row's own Edit has nothing to open.
+    root.className = only !== null ? "p-config one" : "p-config";
     // The edit page of one display opens with its editor open.
     open = only !== null ? only : params.open && params.open !== "add" ? params.open : null;
     openings += 1;
