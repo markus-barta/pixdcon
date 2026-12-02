@@ -302,10 +302,10 @@ export class FramesService {
     // changes the picture is in the key (a style or date change loads nothing).
     const keys = client.captions ? PICTURE_KEYS : CLIENT_TYPES[client.type].renderKeys;
     const values = keys.map((key) => client.settings[key]);
-    return createHash("sha1")
-      .update(JSON.stringify([RENDER_VERSION, client.captions ? "plain" : "captioned", values]))
-      .digest("hex")
-      .slice(0, 6);
+    // A frame that draws its captions keys "plain" pictures; any other keeps
+    // exactly the 2.0 key, so its pictures and ids stay as they are.
+    const input = client.captions ? [RENDER_VERSION, "plain", values] : [RENDER_VERSION, values];
+    return createHash("sha1").update(JSON.stringify(input)).digest("hex").slice(0, 6);
   }
 
   /**
@@ -554,6 +554,15 @@ export class FramesService {
         showing: now.photo
           ? {
               id: this.#idOf(name, now.photo.guid, numbering),
+              // The page asks for its preview anew when this changes: the
+              // picture's id, and for a frame that draws captions itself also
+              // what it draws (the id does not change with them).
+              previewKey: client.captions
+                ? `${this.#idOf(name, now.photo.guid, numbering)}-${createHash("sha1")
+                    .update(JSON.stringify([client.settings.date, client.settings.overlay_style, this.#numberText(name, now.photo.guid, numbering, true)]))
+                    .digest("hex")
+                    .slice(0, 6)}`
+                : this.#idOf(name, now.photo.guid, numbering),
               guid: now.photo.guid,
               taken: now.photo.taken,
               estimated: now.estimated,

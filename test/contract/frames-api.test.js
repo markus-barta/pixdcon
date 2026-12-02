@@ -482,6 +482,26 @@ test("frames 2.1.0: with caps=captions the frame gets plain pictures plus captio
   assert.equal((await drawn(old.images[0])).date, "month");
 });
 
+test("frames 2.1.0: a frame without caps keeps exactly the 2.0 picture ids; the preview key follows what a captions frame draws", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const legacy = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const { createHash } = await import("node:crypto");
+  const settings = legacy.settings;
+  const values = ["fit", "orientation", "date", "gamma", "overlay_style", "number"].map((key) => settings[key]);
+  const key20 = createHash("sha1").update(JSON.stringify([2, values])).digest("hex").slice(0, 6);
+  assert.equal(legacy.images[0].id.split("-")[1], key20, "the 2.0 key, unchanged");
+  // A captions frame: the preview key changes with the date format, the picture id does not.
+  await call("GET", "/api/v2/clients/inkplate6/sync?caps=captions", { token: TOKEN_A });
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  const before = await showing();
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { date: "day" } } });
+  const after = await showing();
+  assert.equal(after.id, before.id);
+  assert.notEqual(after.previewKey, before.previewKey);
+});
+
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
   const { call, pair } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);
