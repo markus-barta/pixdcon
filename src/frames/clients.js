@@ -612,6 +612,11 @@ export class FrameClients {
     const photo = /** @type {any} */ (client.state.photo);
     if (typeof photo?.shownAt === "number" && (photo.shownAt < now - 3 * 86_400_000 || photo.shownAt > now + 600_000))
       photo.shownAt = undefined;
+    // next_at is a change still to come: from a few minutes back (a clock a
+    // little off, a report on its way) to a day ahead (the longest interval).
+    const state = /** @type {any} */ (client.state);
+    if (typeof state.nextAt === "number" && (state.nextAt < now - 600_000 || state.nextAt > now + 86_400_000 + 600_000))
+      state.nextAt = undefined;
     this.#dirty("state");
     return client;
   }

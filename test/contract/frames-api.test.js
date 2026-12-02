@@ -521,10 +521,16 @@ test("frames: an iPad reports when its photo went up, when the next comes and ho
   await post({ playing: false, photo: { id: "A3E3DBE9-BD71-4213-9001-9FDFE7B9470E" }, screen: "on" });
   s = await state();
   assert.deepEqual([s.nextAt, s.screen, s.playing], [undefined, "on", false]);
-  // Values that cannot be right are not kept.
+  // Values that cannot be right are not kept: no number, a time long past or years ahead.
   await post({ playing: true, next_at: "soon", screen: "blinking" });
   s = await state();
   assert.deepEqual([s.nextAt, s.screen], [undefined, undefined]);
+  for (const next_at of [Date.parse("2001-09-10T00:00:00Z") / 1000, Date.parse("2200-01-01T00:00:00Z") / 1000, now - 3600, now + 2 * 86_400]) {
+    await post({ playing: true, next_at });
+    assert.equal((await state()).nextAt, undefined, `next_at ${next_at}`);
+  }
+  await post({ playing: true, next_at: now + 86_400 });
+  assert.equal((await state()).nextAt, (now + 86_400) * 1000, "a day ahead is fine");
 });
 
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {
