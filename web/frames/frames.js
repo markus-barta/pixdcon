@@ -609,15 +609,15 @@ function setStatus(frame) {
   const last = frame.lastSet;
   if (!last) return ["<span>Changes are sent to the frame as you make them.</span>", ""];
   const keys = esc(Object.keys(last.args ?? {}).map(labelOf).join(", "));
-  if (last.status === "pending") return [`${icon("spinner")}<span>Sent · waiting for the frame to take ${keys}</span>`, ""];
+  if (last.status === "pending") return [`${icon("spinner")}<span>Sent · waiting for the frame to take it (${keys})</span>`, ""];
   if (last.status === "done") {
     const ignored = /** @type {string[]} */ (frame.ignored ?? []);
     return ignored.length
-      ? [`${icon("alert")}<span>Sent · the frame did not take ${esc(ignored.map(labelOf).join(", "))}</span>`, "warn"]
-      : [`${icon("check")}<span>Sent · the frame took ${keys} ${agoHtml(last.at, "")}</span>`, "ok"];
+      ? [`${icon("alert")}<span>Sent · the frame did not take: ${esc(ignored.map(labelOf).join(", "))}</span>`, "warn"]
+      : [`${icon("check")}<span>Sent · the frame took it ${agoHtml(last.at, "")} (${keys})</span>`, "ok"];
   }
   return [
-    `${icon("alert")}<span>${keys} did not arrive: the frame was not reachable within 30 s and keeps its values. <button class="link" type="button" data-act="resend" data-name="${esc(frame.name)}">Send again</button></span>`,
+    `${icon("alert")}<span>Not taken (${keys}): the frame was not reachable within 30 s and keeps its values. <button class="link" type="button" data-act="resend" data-name="${esc(frame.name)}">Send again</button></span>`,
     "warn",
   ];
 }

@@ -263,7 +263,9 @@
   .fa-toggle .i{color:var(--text-2);transition:transform .25s cubic-bezier(.2,.7,.2,1)}
   .fa-toggle[aria-expanded="true"]{background:var(--tint-2)}
   .fa-toggle[aria-expanded="true"] .i{transform:rotate(180deg)}
-  .fx-album[data-open] .fa-top{padding-right:120px}
+  /* opened, Details sits in the card's corner: over the photos' heading, or over the album's when there are no photos beside it */
+  .fx-album[data-open] .fa-side-h{padding-right:116px}
+  .fx-album[data-open]:has(> .fa-side[hidden]) .fa-top{padding-right:120px}
   .fx-album[data-open] :is(.fa-main,.fa-side){animation:fx-open .3s cubic-bezier(.2,.7,.2,1)}
   .fx-album:not([data-open]){grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"pic head acts toggle" "pic fig acts toggle" "pic prog prog prog" "pic err err err" "pic note note note";gap:0 24px;align-items:center;min-height:120px;padding:19px 20px}
   .fx-album:not([data-open]) .fa-main{display:contents}
@@ -363,6 +365,8 @@
 
   @media (max-width:1040px){
     .fx-album{grid-template-columns:minmax(0,1fr)}
+    .fx-album[data-open] .fa-top{padding-right:120px}
+    .fx-album[data-open] .fa-side-h{padding-right:0}
     .fx-pair{grid-template-columns:minmax(0,1fr) auto;gap:16px 28px}
     .fx-pair-acts{grid-column:1/-1;justify-content:start}
     .fx-card:not([data-open]){grid-template-columns:112px minmax(0,1fr) auto;grid-template-areas:"dv head toggle" "dv cap cap" "alert alert alert" "cmds cmds cmds" "note note note";column-gap:16px}

@@ -167,6 +167,9 @@ input[type=range]:disabled{opacity:.5}
   #mqtt-text,.conn .restart-text{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
   .conn .restart{margin-right:4px}
   main{padding:16px}
+  h1{font-size:24px;line-height:30px}
+  .head{flex-wrap:wrap;gap:2px 12px;margin-bottom:14px}
+  .head .sub{white-space:normal;flex-wrap:wrap}
   .btn,.ibtn,.seg,.select select,.input{min-height:44px}
 }
 @media (max-width:380px){
@@ -298,7 +301,7 @@ input[type=range]:disabled{opacity:.5}
   .dev-head .st{margin-left:auto;margin-top:4px;font-size:14px}
   .dev-grid{display:grid;grid-template-columns:360px minmax(0,1fr);column-gap:16px;align-items:start;margin-top:24px}
   /* The display and its two controls are one card; so is each section beside it. */
-  .side{position:sticky;top:76px;display:flex;flex-direction:column;gap:24px;padding:20px 20px 16px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
+  .side{position:sticky;top:76px;display:flex;flex-direction:column;gap:24px;padding:20px 19px 16px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
   .cap{display:flex;align-items:center;justify-content:space-between;margin-top:8px;font-size:12px;line-height:24px;color:var(--text-3)}
   .blk h3{margin-bottom:8px}
   .hint{font-size:12px;line-height:18px;color:var(--text-3);margin-top:8px;min-height:36px}
@@ -407,7 +410,7 @@ input[type=range]:disabled{opacity:.5}
   .cmd{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code-bg);font:12px var(--mono);color:var(--text);max-width:560px}
   .cmd span{flex:1;overflow-x:auto;white-space:nowrap}
   @media (max-width:1100px){.dev-grid{grid-template-columns:340px minmax(0,1fr);column-gap:16px}.opts{grid-template-columns:1fr}.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
-  @media (max-width:760px){.dev-grid{grid-template-columns:1fr;row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.sec,.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
+  @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.sec,.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
   @media (max-width:760px){
     .set-acts{gap:4px}
     .set-acts .btn{padding-inline:8px}
@@ -458,13 +461,22 @@ input[type=range]:disabled{opacity:.5}
 @media (max-width:1100px){.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
 @media (max-width:760px){.p-device .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
 .p-device .dev-edit{margin-left:16px;flex:none}
+/* A scene's description and its file wrap, and a long path or topic breaks, at any width. */
+.p-device .below{flex-wrap:wrap}
+.p-device .below .mono,.p-device .why code{overflow-wrap:anywhere;min-width:0}
+/* A phone: the title has the line to itself and may wrap; the state and Edit follow under it. */
+@media (max-width:760px){
+  .p-device .dev-head{flex-wrap:wrap;gap:10px 16px}
+  .p-device .dh{flex-basis:100%}
+  .p-device .dh-line h1{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+  .p-device .dh .sub{white-space:normal}
+  .p-device .st-slot{margin:0;align-self:center}
+  .p-device .dev-edit{margin-left:auto}
+  .p-device .sec-h{flex-wrap:wrap;gap:2px 16px}
+  .p-device .sec-h .t3{margin-left:0;text-align:left}
+}
 .p-config .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
 .p-config .crumb:hover{color:var(--text);background:var(--tint)}
-@media (max-width:900px){
-  .p-config .ct-head{display:none}
-  .p-config .ct-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;row-gap:2px}
-  .p-config .ef{grid-template-columns:minmax(0,1fr)}
-}
 
 /* ---- Config (pixd-config-default, -edit) ---- */
 .p-config {
@@ -758,6 +770,50 @@ h1[tabindex="-1"]:focus {
 }
 .p-config .ct-row .act .link {
   white-space: nowrap;
+}
+
+/* ---- narrow windows: tables become blocks, nothing runs past the edge ----
+   Checked from 320 px: every page's width is the window's. These rules come
+   last so they win over the grids of the page blocks above. */
+.p-device .side > *,.p-device .pv-host{min-width:0;max-width:100%}
+.p-device .pv-host canvas.pv{max-width:100%;height:auto !important}
+.p-device .pv-host .pv-empty{max-width:100%}
+@media (max-width:900px){
+  /* Settings: a display's entry, the scenes */
+  .p-config .ct-head,.p-config .st-head{display:none}
+  .p-config .ct-row{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
+  .p-config .ct-row > :nth-child(1){grid-column:1;grid-row:1}
+  .p-config .ct-row > :nth-child(6){grid-column:2;grid-row:1 / span 2;align-self:start}
+  .p-config .ct-row > :nth-child(n+2):nth-child(-n+5){grid-column:1}
+  .p-config .ct-row.open{padding:10px 16px}
+  .p-config .ct-row span,.p-config .st-row span{min-width:0;overflow-wrap:anywhere}
+  .p-config .ef{grid-template-columns:minmax(0,1fr)}
+  .p-config .ef-f{flex-wrap:wrap}
+  .p-config .ef-f .slot{flex-basis:100%}
+  .p-config .st-row{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
+  .p-config .st-row > :nth-child(1){grid-column:1 / -1;grid-row:2}
+  .p-config .st-row > :nth-child(2){grid-column:1;grid-row:1;font-weight:600}
+  .p-config .st-row > :nth-child(3){grid-column:2;grid-row:1;color:var(--text-2)}
+  .p-config .st-row > :nth-child(4){grid-column:1 / -1;grid-row:3}
+  .p-config .sec-h{flex-wrap:wrap;gap:2px 16px}
+  .p-config .sec-h .t3{margin-left:0;text-align:left}
+  .p-config .pref{grid-template-columns:minmax(0,1fr);row-gap:8px}
+  .p-config .pref .seg{max-width:320px}
+  /* Health */
+  .p-health .kv{grid-template-columns:96px minmax(0,1fr);column-gap:12px}
+  .p-health .kv dd{flex-wrap:wrap;row-gap:2px;overflow-wrap:anywhere}
+  .p-health .kv dd .mono{overflow-wrap:anywhere;min-width:0}
+  .p-health .sec-h{flex-wrap:wrap;gap:2px 16px}
+  .p-health .sec-h .t3{margin-left:0}
+  .p-health .ht-head{display:none}
+  .p-health .ht-row{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
+  .p-health .ht-row > :nth-child(n+3){grid-column:1 / -1}
+  .p-health .logbar{flex-wrap:wrap}
+  .p-health .logbar .seg{width:auto;flex:1 1 220px}
+  .p-health .logbar .t3{margin-left:0;flex-basis:100%}
+  /* Raw config.json */
+  .p-raw .edbar{flex-wrap:wrap}
+  .p-raw .edbar .state{flex-basis:100%}
 }
 
 /* The photo frames of the Devices page (PIXD-136, web/frames) have their rules in /frames/frames.css. */
