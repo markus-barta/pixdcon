@@ -849,8 +849,6 @@ async function setAlbum(url) {
     await call("PUT", "/api/v2/frames/album", { url });
     const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
     input.value = "";
-    input.type = "password";
-    setAttr(q('[data-act="link-eye"]'), "aria-pressed", "false");
     ui.linkOpen = false;
     ui.albumConfirm = false;
     albumSay(url ? "Album link saved. The first sync is running." : "Album link removed. The frames keep the pictures they have.", "ok");
@@ -922,12 +920,7 @@ async function onClick(event) {
     render();
     q('.fa-confirm [data-act="confirm-no"]').focus();
   } else if (act === "album-cancel" || act === "confirm-no") closeOpen();
-  else if (act === "link-eye") {
-    const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
-    const show = input.type === "password";
-    input.type = show ? "text" : "password";
-    setAttr(button, "aria-pressed", String(show));
-  } else if (!card) return;
+  else if (!card) return;
   else if (act === "remove") {
     card.confirm = true;
     paintRemove(card);
@@ -1044,11 +1037,11 @@ function mount(target) {
         <form class="fa-link" hidden>
           <label class="fa-link-l" for="fx-album-url">Album link</label>
           <div class="fa-link-row">
-            <span class="fa-link-in"><input class="input mono" id="fx-album-url" type="password" required autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="https://www.icloud.com/sharedalbum/#…" aria-describedby="fx-album-hint"><button class="fa-eye" type="button" data-act="link-eye" aria-pressed="false" aria-label="Show the link while typing" title="Show the link while typing">${icon("eye", "")}</button></span>
+            <span class="fa-link-in"><input class="input mono" id="fx-album-url" type="url" required autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="https://www.icloud.com/sharedalbum/#…" aria-describedby="fx-album-hint"></span>
             <button class="btn primary" type="submit">${icon("check")}Save link</button>
             <button class="btn" type="button" data-act="album-cancel">Cancel</button>
           </div>
-          <p class="fa-hint" id="fx-album-hint">The web link of a public iCloud shared album. It is kept on the server only and never shown again.</p>
+          <p class="fa-hint" id="fx-album-hint">The web link of a public iCloud shared album. pixdcon keeps it and checks the album every 15 minutes.</p>
         </form>
         <p class="fa-note slot" role="status" aria-live="polite"></p>
         <p class="vh fa-live" aria-live="polite"></p>

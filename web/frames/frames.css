@@ -119,9 +119,6 @@
   .fa-link-row{display:flex;flex-wrap:wrap;gap:8px}
   .fa-link-in{position:relative;display:flex;flex:1 1 260px;min-width:0}
   .fa-link-in .input{padding-right:38px}
-  .fa-eye{position:absolute;top:2px;right:2px;bottom:2px;width:32px;padding:0;border:0;border-radius:4px;background:none;color:var(--text-3);cursor:pointer;display:grid;place-items:center}
-  .fa-eye:hover{color:var(--text);background:var(--tint)}
-  .fa-eye[aria-pressed="true"]{color:var(--accent)}
   .fa-hint{margin:0;font-size:12px;line-height:18px;color:var(--text-3)}
   .fa-note{margin-top:10px}
 
