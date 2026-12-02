@@ -284,7 +284,7 @@ function paintAlbum(album, now) {
     figure,
     progress && total > 0
       ? `<b class="num">${grouped(done)}</b><span>of ${plural(total, "photo")} downloaded</span>`
-      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>`,
+      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>${album.lastSyncAt ? `<span class="fa-fig-sync">· synced ${agoHtml(album.lastSyncAt)}</span>` : ""}`,
   );
 
   // The sync: bar, phase, steps and figures. The bar's element stays, so its width moves.
@@ -438,7 +438,7 @@ function cardHtml(frame, uid) {
   const images = frame.capabilities.includes("images");
   return `<article class="fx-card" data-frame="${esc(frame.name)}" aria-labelledby="${uid}-h">
     <header class="fc-head">
-      <div class="fc-title"><span class="fc-ico">${icon(images ? "frame" : "tablet", "")}</span><div><h3 id="${uid}-h"></h3><p class="fc-sub"></p></div></div>
+      <div class="fc-title"><div><h3 id="${uid}-h"></h3><p class="fc-sub"></p></div></div>
       <div class="fc-chips" role="group" aria-label="Status"></div>
     </header>
     <button class="btn fc-toggle" type="button" data-act="toggle" data-name="${esc(frame.name)}" aria-expanded="false" aria-controls="${uid}-more"><span>Settings</span>${icon("down", "")}</button>

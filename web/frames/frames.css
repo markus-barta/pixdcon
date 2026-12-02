@@ -86,7 +86,6 @@
   .fx-card:not([data-open]) :is(.fc-facts,.fc-remove,.fc-settings,.dv-empty){display:none}
   .fc-head{grid-area:head;align-self:end;display:flex;align-items:center;flex-wrap:wrap;gap:6px 20px;min-width:0}
   .fc-title{display:flex;align-items:center;gap:12px;min-width:0}
-  .fc-ico{display:none}
   .fc-title h3{font:600 16px/22px var(--display);letter-spacing:-.01em;overflow-wrap:anywhere}
   .fc-sub{margin:0;font-size:12px;line-height:18px;color:var(--text-3)}
   .fc-chips{margin-left:auto;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;min-height:26px}
@@ -272,7 +271,7 @@
   .fx-album:not([data-open]) :is(.fa-kind,.fa-facts,.fa-confirm,.fa-link,.fa-side-h,.fa-steps,.fa-stats,.fa-intro){display:none}
   .fx-album:not([data-open]) .fa-top{grid-area:head;align-self:end}
   .fx-album:not([data-open]) .fa-top h3{font:600 16px/22px var(--display)}
-  .fx-album:not([data-open]) .fa-figure{grid-area:fig;align-self:start;margin:4px 0 0;font-size:12px;line-height:18px;color:var(--text-2)}
+  .fx-album:not([data-open]) .fa-figure{grid-area:fig;align-self:start;gap:0 5px;margin:4px 0 0;font-size:12px;line-height:18px;color:var(--text-2)}
   .fx-album:not([data-open]) .fa-figure b{font:500 12px/18px var(--sans);letter-spacing:0;color:var(--text)}
   .fx-album:not([data-open]) .fa-figure span{font-size:12px;line-height:18px}
   .fx-album:not([data-open]) .fa-progress{grid-area:prog;margin-top:10px}
@@ -295,6 +294,8 @@
   .fa-figure{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 10px;margin:14px 0 0}
   .fa-figure b{font:650 52px/54px var(--display);letter-spacing:-.035em}
   .fa-figure span{font-size:15px;line-height:22px;color:var(--text-2)}
+  /* when it was last synced: beside the count in the closed card, among the facts in the opened one */
+  .fx-album[data-open] .fa-fig-sync{display:none}
 
   .fa-progress{margin-top:14px}
   .fa-bar{height:8px;border-radius:4px;background:var(--tint-2);overflow:hidden}

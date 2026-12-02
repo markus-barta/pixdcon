@@ -1039,8 +1039,9 @@ class FakeElement extends FakeNode {
     this.attrs = new Map();
     /** @type {Map<string, Array<(event: any) => void>>} */
     this.listeners = new Map();
-    /** @type {Record<string, string>} */
-    this.style = { cssText: "" };
+    // Declarations by name; setProperty keeps a custom property (--glow) the way an assignment keeps a known one.
+    /** @type {any} */
+    this.style = { cssText: "", setProperty(/** @type {string} */ name, /** @type {string} */ value) { this[name] = value; } };
     this.clientWidth = 320;
     this.clientHeight = 160;
     this.scrollTop = 0;
@@ -7476,6 +7477,8 @@ test("r4 harness: guard probe r6: pixel frame validity, canvas pixels, grid, vei
         assert.deepEqual([...image.data.slice(0, 4)], scale === 1 ? veil ? [40, 48, 56, 255] : [100, 120, 140, 255] : veil ? [6, 7, 8, 255] : [15, 18, 21, 255]);
         assert.equal(host.querySelector(".pv-empty").hidden, true);
         assert.equal(host.querySelector("canvas").hidden, false);
+        // The light the display throws (PIXD-114): the mean colour of its lit pixels at full strength; a veiled display throws less.
+        assert.deepEqual([host.querySelector("canvas").style["--glow"], host.querySelector("canvas").style["--glow-a"]], ["201 228 255", veil ? "0.20" : "0.50"]);
         preview.draw(frame, { veil, reason: null });
         assert.equal(images.length, before + 1, "unchanged frame and render state are cached");
       }
