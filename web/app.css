@@ -210,6 +210,8 @@ input[type=range]:disabled{opacity:.5}
   .c-pv .pv-empty{font-size:11px;line-height:14px}
   /* The reserved line under each control. */
   .row-line{display:flex;align-items:center;gap:6px;height:18px;margin-top:6px;font-size:12px;line-height:18px;color:var(--text-2);white-space:nowrap;overflow:hidden}
+  /* The ordinary state of a control (Your choice, Playing, Auto) is said quietly, so what differs stands out. */
+  .row-line.idle{color:var(--text-3)}
   .row-line.ovr{color:var(--ovr);font-weight:500}
   .row-line.warn{color:var(--warn)}
   .row-line .ell{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
