@@ -57,10 +57,10 @@
  * and photos/<guid>.<jpg|png>. Every write is a temporary file in the same
  * folder, renamed into place.
  *
- * SECRECY. The album link is a capability: whoever has it sees the album. It
- * is never logged and never part of an error or of status(); messages say
- * "album". Errors are written here, and anything taken from an exception is
- * scrubbed of the token as well.
+ * THE LINK. A public album link: whoever has it sees the album. status()
+ * hands it to the page (LAN; Markus 2026-12-02: a public link, the page shows
+ * it). It is still never logged and never part of an error; messages say
+ * "album", and anything taken from an exception is scrubbed of the token.
  *
  * TIME. Timers come from the injected clock (core/clock.js); its every() never
  * keeps the process alive. stop() cancels them; a sync that is running then
@@ -133,6 +133,7 @@ import { systemClock } from "../core/clock.js";
  * @property {number} photos
  * @property {boolean} syncing
  * @property {AlbumProgress|null} progress what the running sync is doing, null when none runs
+ * @property {string|null} url  the album link, for the page (never logged)
  */
 
 /**
@@ -651,6 +652,7 @@ export class AlbumSync {
       photos: this.entries.length,
       syncing: this.running !== null,
       progress: this.progressNow(),
+      url: this.token === null ? null : `https://www.icloud.com/sharedalbum/#${this.token}`,
     };
   }
 
@@ -892,6 +894,8 @@ export class AlbumSync {
             links,
             generation,
           );
+          // setSource may have run while the file was written: publish nothing then.
+          this.check(generation);
           present.set(guid, { name: saved.name, bytes: saved.bytes });
           fresh.set(guid, saved);
           counts.added += 1;

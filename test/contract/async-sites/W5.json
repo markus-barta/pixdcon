@@ -187,7 +187,7 @@
       "was": "SceneRegistry.sync"
     },
     {
-      "site": "src/frames/album.js:614",
+      "site": "src/frames/album.js:615",
       "id": "timer:this.clock.every#1",
       "input": "the album sync interval (15 min) ticks",
       "metadata": "started flag; ticker handle",
@@ -195,7 +195,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:674",
+      "site": "src/frames/album.js:676",
       "id": "timer:this.clock.every#2",
       "input": "the first sync after the start delay",
       "metadata": "started flag; kick handle (cancelled after its first tick)",
@@ -203,7 +203,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:1106",
+      "site": "src/frames/album.js:1110",
       "id": "timer:this.clock.sleep#1",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -211,7 +211,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1128",
+      "site": "src/frames/album.js:1132",
       "id": "timer:this.clock.sleep#2",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -219,7 +219,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1148",
+      "site": "src/frames/album.js:1152",
       "id": "fetch:this.deps.fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -227,7 +227,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1149",
+      "site": "src/frames/album.js:1153",
       "id": "fetch:fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -235,7 +235,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1175",
+      "site": "src/frames/album.js:1179",
       "id": "timer:this.clock.sleep#3",
       "input": "the timeout of one iCloud request",
       "metadata": "the request's own race",
@@ -243,7 +243,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:252",
+      "site": "src/frames/clients.js:253",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -251,7 +251,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:253",
+      "site": "src/frames/clients.js:254",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -259,7 +259,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:259",
+      "site": "src/frames/clients.js:260",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -267,7 +267,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:277",
+      "site": "src/frames/clients.js:278",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -275,7 +275,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:695",
+      "site": "src/frames/clients.js:696",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -283,7 +283,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:696",
+      "site": "src/frames/clients.js:697",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -291,7 +291,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:696",
+      "site": "src/frames/clients.js:697",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -447,7 +447,7 @@
       "why": "reads one album photo file and changes nothing"
     },
     {
-      "site": "src/frames/service.js:101",
+      "site": "src/frames/service.js:103",
       "id": "work:this.clients.load#1",
       "input": "clients.json read at the start",
       "metadata": "none",
@@ -455,7 +455,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:315",
+      "site": "src/frames/service.js:371",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -463,7 +463,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:315",
+      "site": "src/frames/service.js:371",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -471,7 +471,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:349",
+      "site": "src/frames/service.js:407",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -479,7 +479,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "web/frames/frames.js:57",
+      "site": "web/frames/frames.js:143",
       "id": "fetch:fetch#1",
       "input": "an answer of the frames API in the frames page",
       "metadata": "none: the page redraws from the newest overview",
@@ -487,7 +487,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:63",
+      "site": "web/frames/frames.js:150",
       "id": "then:response.json().catch#1",
       "input": "a non-JSON error answer in the frames page",
       "metadata": "none",
@@ -495,7 +495,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:337",
+      "site": "web/frames/frames.js:1075",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -503,7 +503,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:338",
+      "site": "web/frames/frames.js:1076",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -511,7 +511,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:339",
+      "site": "web/frames/frames.js:1077",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -519,7 +519,34 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:340",
+      "site": "web/frames/frames.js:1078",
+      "id": "listener:root.addEventListener(\"keydown\")#1",
+      "input": "Escape in the frames page",
+      "metadata": "none",
+      "fence": "none",
+      "why": "closes an open confirm or the link editor in the page only; no request, no state outside the page",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:1079",
+      "id": "listener:root.addEventListener(\"load\")#1",
+      "input": "a picture of the frames page arrived (captured)",
+      "metadata": "none",
+      "fence": "none",
+      "why": "marks that one <img> as loaded; no request, nothing outside that element",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:1080",
+      "id": "listener:root.addEventListener(\"error\")#1",
+      "input": "a picture of the frames page failed (captured)",
+      "metadata": "none",
+      "fence": "none",
+      "why": "shows the drawn placeholder for that <img> and retries it with backoff on the next poll; nothing outside that element",
+      "test": "test/frames/page.test.js: frames page: every call(method, path)"
+    },
+    {
+      "site": "web/frames/frames.js:1081",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -584,7 +611,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:226",
+      "site": "src/frames/service.js:238",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -592,7 +619,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:349",
+      "site": "src/frames/service.js:407",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",
@@ -600,7 +627,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/clients.js:292",
+      "site": "src/frames/clients.js:293",
       "id": "then:this.ackChain.catch#1",
       "input": "an earlier acknowledgement check finished, possibly with a failed write",
       "metadata": "the acknowledgement chain",
@@ -608,7 +635,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/clients.js:293",
+      "site": "src/frames/clients.js:294",
       "id": "then:this.ackChain.catch().then#1",
       "input": "this report's turn to make sure its acknowledgement is on disk",
       "metadata": "ackPending flag; strict order of the chain",

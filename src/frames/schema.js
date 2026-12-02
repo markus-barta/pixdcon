@@ -74,8 +74,11 @@ export const CLIENT_TYPES = Object.freeze({
       // How the date (server) and the firmware's battery and status marks
       // sit on the photo: a fine white shadow below black, or a white plate.
       overlay_style: { kind: "enum", values: ["subtle", "plate"], default: "subtle" },
+      // The photo's number in the album (by date, oldest 1), small, bottom
+      // right: "x" draws "#15", "x/y" draws "15/196".
+      number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },
     },
-    renderKeys: ["fit", "orientation", "date", "gamma", "overlay_style"],
+    renderKeys: ["fit", "orientation", "date", "gamma", "overlay_style", "number"],
     settingsBy: "server",
   },
   ipad: {

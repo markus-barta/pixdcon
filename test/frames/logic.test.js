@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { manualClock } from "../../src/core/clock.js";
-import { buildPlaylist, nextLocalTime, zonedEpoch } from "../../src/frames/playlist.js";
+import { buildPlaylist, framePosition, nextLocalTime, zonedEpoch } from "../../src/frames/playlist.js";
 import { FramesService } from "../../src/frames/service.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -413,4 +413,41 @@ test("acknowledged commands: overlapping batches — every report answers only a
   finish[2]();
   await duplicate;
   assert.deepEqual(written[2], [], "c2's acknowledgement is in the write the duplicate waited for");
+});
+
+test("framePosition: steps from the last change, a change due in the night waits for its end", () => {
+  const tz = "Europe/Vienna";
+  const night = { start: "23:00", end: "07:00" };
+  // Shown 21:19 Vienna (20:19 UTC), every 60 min: 22:19, then 23:19 is night → 07:00, then 08:00.
+  const shownAt = Date.parse("2026-12-02T20:19:00Z");
+  const at = (/** @type {string} */ iso) => framePosition({ shownAt, now: Date.parse(iso), intervalMin: 60, night, tz });
+  assert.deepEqual(at("2026-12-02T20:30:00Z"), { steps: 0, nextAt: Date.parse("2026-12-02T21:19:00Z") });
+  assert.deepEqual(at("2026-12-02T21:30:00Z"), { steps: 1, nextAt: Date.parse("2026-12-03T06:00:00Z") });
+  assert.deepEqual(at("2026-12-03T06:30:00Z"), { steps: 2, nextAt: Date.parse("2026-12-03T07:00:00Z") });
+});
+
+test("framePosition: in the autumn overlap a night end of 02:30 is the later 02:30 when the earlier one has passed", () => {
+  // 2026-10-25 Vienna: 03:00 CEST becomes 02:00 CET at 01:00 UTC. Shown 02:50 CEST (00:50 UTC);
+  // +20 min is 02:10 CET, in the night again (23:00–02:30): it waits for 02:30 CET = 01:30 UTC.
+  const position = framePosition({
+    shownAt: Date.parse("2026-10-25T00:50:00Z"),
+    now: Date.parse("2026-10-25T01:15:00Z"),
+    intervalMin: 20,
+    night: { start: "23:00", end: "02:30" },
+    tz: "Europe/Vienna",
+  });
+  assert.deepEqual(position, { steps: 0, nextAt: Date.parse("2026-10-25T01:30:00Z") });
+  assert.equal(nextLocalTime(Date.parse("2026-10-25T01:10:00Z"), "02:30", "Europe/Vienna", 0), Date.parse("2026-10-25T01:30:00Z"));
+  assert.equal(nextLocalTime(Date.parse("2026-10-25T00:10:00Z"), "02:30", "Europe/Vienna", 0), Date.parse("2026-10-25T00:30:00Z"), "before the first 02:30: the first");
+});
+
+test("framePosition: long offline stretches never stop short of now", () => {
+  const shownAt = Date.parse("2026-12-01T00:00:00Z");
+  const now = shownAt + 12 * 24 * 60 * 60_000 + 60_000;
+  const plain = framePosition({ shownAt, now, intervalMin: 5, night: null, tz: "Europe/Vienna" });
+  assert.equal(plain.steps, 12 * 24 * 12);
+  assert.ok(plain.nextAt > now);
+  const nights = framePosition({ shownAt, now, intervalMin: 5, night: { start: "23:00", end: "07:00" }, tz: "Europe/Vienna" });
+  assert.ok(nights.nextAt > now, "the next change lies ahead");
+  assert.equal(nights.steps, 12 * 16 * 12, "16 day hours of 12 changes, 12 days");
 });

@@ -157,6 +157,16 @@ export function nextLocalTime(now, hhmm, tz, leadMs = 60_000) {
       tz,
     );
     if (at >= now + leadMs) return at;
+    // In the autumn overlap the wall time comes twice; zonedEpoch gives the
+    // earlier instant, so the later one (an hour on) may still be ahead.
+    const later = at + 3_600_000;
+    const again = localParts(later, tz);
+    if (
+      later >= now + leadMs &&
+      again.day === base.getUTCDate() &&
+      again.hour * 60 + again.minute === wanted
+    )
+      return later;
   }
   return now + DAY_MS;
 }
@@ -193,14 +203,20 @@ export function changesBetween(from, until, intervalMin, night, tz) {
  */
 export function framePosition(input) {
   const step = Math.max(1, input.intervalMin) * 60_000;
+  if (input.now < input.shownAt) return { steps: 0, nextAt: input.shownAt + step };
+  if (!input.night) {
+    const steps = Math.floor((input.now - input.shownAt) / step);
+    return { steps, nextAt: input.shownAt + (steps + 1) * step };
+  }
   let at = input.shownAt;
   let steps = 0;
-  for (let i = 0; i < MAX_PLAYLIST * 8; i++) {
+  // One step per pass, at most one per minute of the time gone by (and a
+  // night end per day): bounded by the time, never stopping short of now.
+  const bound = Math.ceil((input.now - input.shownAt) / 60_000) + 400;
+  for (let i = 0; i < bound; i++) {
     let next = at + step;
-    if (input.night) {
-      const local = localParts(next, input.tz);
-      if (inNight(local.hour * 60 + local.minute, input.night)) next = nextLocalTime(next, input.night.end, input.tz, 0);
-    }
+    const local = localParts(next, input.tz);
+    if (inNight(local.hour * 60 + local.minute, input.night)) next = nextLocalTime(next, input.night.end, input.tz, 0);
     if (next > input.now) return { steps, nextAt: next };
     steps += 1;
     at = next;
@@ -252,6 +268,9 @@ export function seededShuffle(items, seed) {
  * @property {Array<{guid: string, round: number}>} handed the last playlist, with each photo's index in `rounds`
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
+ * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
+ *                                   the schedule the frame got with that list (set by the caller):
+ *                                   it steps by this one until its next sync, whatever the page set since
  */
 
 /**

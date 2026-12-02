@@ -90,6 +90,8 @@ export class FramesService {
     this.warmQueue = new Map();
     this.warming = false;
     this.stopped = false;
+    /** Pictures being written to render/ (stop waits for these, not for renders). @type {Set<Promise<void>>} */
+    this.writing = new Set();
     /** @type {Promise<void>} */
     this.facesSaving = Promise.resolve();
     /** Failed face detections per photo guid, in memory: retried, given up after 3. @type {Map<string, number>} */
@@ -114,7 +116,9 @@ export class FramesService {
     await this.clients.stop();
     // Renders still running are not waited for: one that waits for its face
     // box could hold up the shutdown until the render pool gives up. The pool
-    // is stopped next (main.js) and fails them.
+    // is stopped next (main.js) and fails them. A picture already being
+    // written is finished (no temp file left), and none starts after this.
+    await Promise.allSettled([...this.writing]);
     await this.facesSaving;
   }
 
@@ -213,10 +217,18 @@ export class FramesService {
       count,
       elapsed,
     });
-    this.clients.rememberPlaylist(name, { ...state, handedAt: now });
-    const key = this.renderKey(name);
+    this.clients.rememberPlaylist(name, {
+      ...state,
+      handedAt: now,
+      // What the frame steps by until it syncs again (showing estimates with it).
+      schedule: {
+        intervalMin: Number(client.settings.interval_min) || 60,
+        night: /** @type {any} */ (client.settings.night) ?? null,
+      },
+    });
+    const numbering = this.#numbering();
     const images = items.map((item) => {
-      const id = `${compact(item.guid)}-${key}`;
+      const id = this.#idOf(name, item.guid, numbering);
       return {
         id,
         url: `/api/v2/clients/${name}/images/${id}.png`,
@@ -229,6 +241,40 @@ export class FramesService {
     this.warmQueue.set(name, images.slice(0, MAX_WARM_PER_FRAME).map((image) => image.id));
     void this.#warm();
     return images;
+  }
+
+  /** Each album photo's number, by date, then guid (oldest 1). @returns {Map<string, number>} */
+  #numbering() {
+    const sorted = [...this.deps.album.photos()].sort(
+      (a, b) => a.taken.localeCompare(b.taken) || (a.guid < b.guid ? -1 : a.guid > b.guid ? 1 : 0),
+    );
+    return new Map(sorted.map((photo, index) => [photo.guid, index + 1]));
+  }
+
+  /**
+   * The number a photo carries on a frame's picture: "#15", "15/196", or ""
+   * when the frame shows none.
+   * @param {string} name @param {string} guid @param {Map<string, number>} numbering
+   */
+  #numberText(name, guid, numbering) {
+    const mode = this.clients.get(name).settings.number;
+    const index = numbering.get(guid);
+    if ((mode !== "x" && mode !== "x/y") || !index) return "";
+    return mode === "x" ? `#${index}` : `${index}/${numbering.size}`;
+  }
+
+  /**
+   * A photo's picture id for a frame: the photo and the render settings, and
+   * its number when the frame shows one (a number that changes, because the
+   * album grew, makes a new picture).
+   * @param {string} name @param {string} guid @param {Map<string, number>} [numbering]
+   */
+  #idOf(name, guid, numbering = this.#numbering()) {
+    const text = this.#numberText(name, guid, numbering);
+    const key = text
+      ? createHash("sha1").update(`${this.renderKey(name)}|${text}`).digest("hex").slice(0, 6)
+      : this.renderKey(name);
+    return `${compact(guid)}-${key}`;
   }
 
   /** 6 hex digits of the settings the renderer reads. @param {string} name */
@@ -258,10 +304,10 @@ export class FramesService {
     const parsed = match ? ID.exec(match[1]) : null;
     if (!match || !parsed)
       throw new HttpError(404, "unknown_image", "No such picture");
-    if (parsed[2] !== this.renderKey(name))
-      throw new HttpError(404, "unknown_image", "This picture was made with other settings; sync again");
     const photo = this.deps.album.photos().find((p) => compact(p.guid) === parsed[1]);
     if (!photo) throw new HttpError(404, "unknown_image", "This photo is no longer in the album");
+    if (match[1] !== this.#idOf(name, photo.guid))
+      throw new HttpError(404, "unknown_image", "This picture was made with other settings; sync again");
     return this.#rendered(name, match[1], photo);
   }
 
@@ -292,7 +338,7 @@ export class FramesService {
     // The id was checked against the settings just now, in the same turn: take
     // the options from that moment, so a change while faces are found cannot
     // put a picture with other settings under this id.
-    const options = this.#renderOptions(name);
+    const options = { ...this.#renderOptions(name), number: this.#numberText(name, photo.guid, this.#numbering()) };
     const work = (async () => {
       try {
         return await readFile(file);
@@ -305,10 +351,20 @@ export class FramesService {
         focus,
         taken: photo.taken,
       });
-      await mkdir(join(this.deps.dir, "render", name), { recursive: true });
-      const temp = `${file}.tmp-${process.pid}`;
-      await writeFile(temp, png);
-      await rename(temp, file);
+      // Shut down meanwhile: hand the picture back, write nothing.
+      if (this.stopped) return png;
+      const write = (async () => {
+        await mkdir(join(this.deps.dir, "render", name), { recursive: true });
+        const temp = `${file}.tmp-${process.pid}`;
+        await writeFile(temp, png);
+        await rename(temp, file);
+      })();
+      this.writing.add(write);
+      try {
+        await write;
+      } finally {
+        this.writing.delete(write);
+      }
       return png;
     })();
     this.inflight.set(key, work);
@@ -338,6 +394,8 @@ export class FramesService {
       this.faceFailures.delete(photo.guid);
     }
     this.faces[photo.guid] = entry;
+    // After stop nothing more is written (the folder may be going away).
+    if (this.stopped) return entry.box;
     const text = `${JSON.stringify(this.faces)}\n`;
     const save = async () => {
       const temp = `${this.facesFile}.tmp-${process.pid}`;
@@ -428,10 +486,10 @@ export class FramesService {
     }
     /** @type {Record<string, {total: number, ready: number, queued: number, showing: Record<string, unknown>|null}>} */
     const frames = {};
+    const numbering = this.#numbering();
     for (const [name, client] of this.clients.clients) {
       if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
-      const key = this.renderKey(name);
-      const ids = client.playlist.handed.map((item) => `${compact(item.guid)}-${key}`);
+      const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
       /** @type {Set<string>} */
       let files = new Set();
       try {
@@ -446,7 +504,7 @@ export class FramesService {
         queued: this.warmQueue.get(name)?.length ?? 0,
         showing: now.photo
           ? {
-              id: `${compact(now.photo.guid)}-${key}`,
+              id: this.#idOf(name, now.photo.guid, numbering),
               guid: now.photo.guid,
               taken: now.photo.taken,
               estimated: now.estimated,
@@ -508,24 +566,35 @@ export class FramesService {
     const byGuid = new Map(photos.map((p) => [p.guid, p]));
     const state = /** @type {any} */ (client.state);
     const reported = byCompact.get(String(state?.photo?.id ?? "").split("-")[0]) ?? null;
-    const handed = client.playlist.handed.filter((item) => byGuid.has(item.guid));
+    // The list as the frame holds it: photos removed from the album since
+    // stay in it (the frame keeps them on its card and steps through them).
+    const handed = client.playlist.handed;
     const shownAt = Number(state?.photo?.shownAt) || client.lastSyncAt;
+    const schedule = client.playlist.schedule ?? {
+      intervalMin: Number(client.settings.interval_min) || 60,
+      night: /** @type {any} */ (client.settings.night) ?? null,
+    };
     /** @type {AlbumPhoto|null} */
     let photo = reported ?? (handed[0] ? byGuid.get(handed[0].guid) ?? null : null);
     let estimated = !reported;
     let nextChangeAt = null;
-    if (photo && shownAt) {
+    if (shownAt && (reported || handed.length)) {
       const { steps, nextAt } = framePosition({
         shownAt,
         now: this.deps.clock.now(),
-        intervalMin: Number(client.settings.interval_min) || 60,
-        night: /** @type {any} */ (client.settings.night) ?? null,
+        intervalMin: schedule.intervalMin,
+        night: schedule.night,
         tz: this.zone,
       });
       nextChangeAt = nextAt;
       if (steps > 0 && handed.length) {
-        const from = handed.findIndex((item) => item.guid === photo?.guid);
-        photo = byGuid.get(handed[(from + steps) % handed.length].guid) ?? photo;
+        const from = reported ? handed.findIndex((item) => item.guid === reported.guid) : 0;
+        const at = (from + steps) % handed.length;
+        // A photo gone from the album cannot be drawn: the next one that is still there.
+        photo = null;
+        for (let k = 0; k < handed.length && !photo; k++) {
+          photo = byGuid.get(handed[(at + k) % handed.length].guid) ?? null;
+        }
         estimated = true;
       }
     }
@@ -548,6 +617,6 @@ export class FramesService {
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
     const { photo } = this.showing(name);
     if (!photo) throw new HttpError(503, "not_ready", "The album has no photos yet");
-    return this.#rendered(name, `${compact(photo.guid)}-${this.renderKey(name)}`, photo);
+    return this.#rendered(name, this.#idOf(name, photo.guid), photo);
   }
 }

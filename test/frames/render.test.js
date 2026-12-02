@@ -556,6 +556,27 @@ test("the subtle caption (default): no box, black text over a white shadow 1 and
   }
 });
 
+test("the number sits bottom right, smaller, on the date's baseline, in the overlay style", async () => {
+  const grey = await greyJpeg(800, 600, () => 60);
+  const plain = await decode(await renderEink(grey, {}));
+  for (const overlay of /** @type {const} */ (["subtle", "plate"])) {
+    const numbered = await decode(await renderEink(grey, { number: "15/196", overlay }));
+    let changed = 0;
+    let black = 0;
+    for (let i = 0; i < numbered.grey.length; i++) {
+      if (numbered.grey[i] === plain.grey[i]) continue;
+      changed++;
+      if (numbered.grey[i] === 0) black++;
+      const x = i % 800;
+      const y = Math.floor(i / 800);
+      assert.ok(x >= 640 && x < 788 && y >= 550 && y < 592, `${overlay}: pixel ${x},${y} outside the bottom-right corner`);
+    }
+    assert.ok(black > 60, `${overlay}: ${black} black pixels`);
+    if (overlay === "plate") assert.equal(numbered.grey[560 * 800 + 784], 255, "the plate is white at its right end");
+    assert.ok(changed > black);
+  }
+});
+
 test("the caption follows the picture: orientation 90 puts it along the buffer's right edge, at the bottom", async () => {
   const white = await greyJpeg(600, 800, () => 255);
   const image = await decode(
@@ -619,6 +640,7 @@ test("options out of range are refused", async () => {
     renderEink(input, { overlay: /** @type {any} */ ("box") }),
     RangeError,
   );
+  await assert.rejects(renderEink(input, { number: "<script>" }), RangeError);
 });
 
 test("the calibration wedge: steps, ramp and the 8 levels, through the same gamma", async () => {

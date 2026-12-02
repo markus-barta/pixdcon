@@ -543,6 +543,33 @@ test("progress while a sync runs: phase, counts, bytes; photos join the index as
   assert.equal(album.status().photos, 3);
 });
 
+test("a photo whose download ends after the album was cleared is not put back", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = ["GUID-A", "GUID-B"].map((guid) => item(guid, { sizes: [[100, 100]] }));
+  /** @type {Array<() => void>} */
+  const waiting = [];
+  fake.state.imageGate = () => new Promise((resolve) => waiting.push(() => resolve(undefined)));
+  album.setSource(LINK);
+  const running = album.syncNow();
+  for (let i = 0; i < 400 && waiting.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(waiting.length, 1);
+  await album.setSource(null);
+  /** @type {() => void} */ (waiting.shift())();
+  await running;
+  assert.deepEqual(album.photos(), []);
+  assert.equal(album.status().photos, 0);
+  assert.equal(album.status().progress, null);
+});
+
+test("status() hands the album link to the page in its canonical form; null without one", async (t) => {
+  const { album } = await setup(t);
+  assert.equal(album.status().url, null);
+  album.setSource(LINK);
+  assert.equal(album.status().url, `https://www.icloud.com/sharedalbum/#${TOKEN}`);
+  album.setSource(null);
+  assert.equal(album.status().url, null);
+});
+
 test("links are asked for 25 photos at a time", async (t) => {
   const { fake, album } = await setup(t);
   fake.state.items = Array.from({ length: 30 }, (_, i) =>

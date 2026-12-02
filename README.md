@@ -240,19 +240,29 @@ Comparing the frames with reference pictures is the consumer's job.
 ## Photo frames (PIXD-136)
 
 Frames that fetch from pixdcon instead of being pushed to: an Inkplate 6 e-paper frame (gets a
-daily playlist of rendered 800×600 pictures with 8 grey levels) and the iPad slideshow (gets
+playlist of rendered 800×600 pictures with 8 grey levels) and the iPad slideshow (gets
 settings and commands). Open **Frames** in the page (`/frames.html`):
 
 - **Album:** paste the link of a public iCloud shared album. It is synced every 15 minutes into
-  `<data dir>/frames/album/` and never shown again (not in git, logs or API answers).
-- **Pairing:** a new frame shows a 6-digit code and asks to be paired; accept it in the page when
-  the codes match. The frame made up its own token; pixdcon keeps only its hash.
-- **Per frame:** state (last seen, battery, photo), settings from the frame's schema, commands
-  (iPad: next, prev, pause, resume), preview and calibration wedge (Inkplate).
+  `<data dir>/frames/album/`. The page shows the link (a public album link on the LAN); it is never
+  in git or in the logs. While a sync
+  runs the page shows its step, photos done of the total, failures, size, speed, time elapsed and
+  left, and the newest photos as they arrive.
+- **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
+  top of the page with the code, accept it when the codes match. The frame made up its own token;
+  pixdcon keeps only its hash.
+- **Per frame:** the device with what it shows (Inkplate: the rendered picture, turned as the
+  frame hangs; iPad: the current photo), status (last seen, battery and time left, release,
+  rendered pictures), settings from the frame's schema with Save and Revert (iPad: sent to the
+  frame, with whether it took them), commands (iPad: previous, pause or resume, next), the
+  calibration wedge (Inkplate), and Remove frame.
 
 Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
-an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering; the date sits
-bottom left. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
+an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering. The date sits
+bottom left in Cormorant Garamond Italic, the iPad frame's face (`vendor/fonts/caption/`, OFL;
+`node dev/caption-font.js` makes the glyph file), over a fine white shadow or on a white plate
+(`overlay_style`); the photo's number ("#15" or "15/196", setting `number`) can sit bottom right.
+An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
 
 ## MQTT topics

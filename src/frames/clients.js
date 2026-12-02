@@ -218,6 +218,7 @@ export class FrameClients {
         at: typeof raw.playlist?.at === "string" ? raw.playlist.at : null,
         seeds: Array.isArray(raw.playlist?.seeds) ? raw.playlist.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
         handedAt: Number(raw.playlist?.handedAt) || undefined,
+        schedule: scheduleOf(raw.playlist?.schedule),
       },
     };
   }
@@ -759,6 +760,15 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+/** The schedule stored with a playlist, or undefined. @param {any} v */
+const scheduleOf = (v) => {
+  if (!v || typeof v !== "object" || !Number.isFinite(v.intervalMin)) return undefined;
+  const night =
+    v.night && typeof v.night.start === "string" && typeof v.night.end === "string"
+      ? { start: v.night.start, end: v.night.end }
+      : null;
+  return { intervalMin: Number(v.intervalMin), night };
+};
 /** epoch seconds (number or digits) → ms, or undefined @param {unknown} v */
 const shownAtOf = (v) => {
   const seconds = typeof v === "string" && /^\d{9,11}$/.test(v) ? Number(v) : num(v);

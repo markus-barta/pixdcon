@@ -55,9 +55,12 @@
  * the box width. That is `overlay` "plate"; "subtle" (the default) draws no
  * box: the text at the same place, over a white copy of itself 1 and 2 px
  * lower, a fine shadow that keeps it legible on dark parts of the photo (the
- * firmware draws its battery and status marks in the same style). The
- * top-right and the bottom-right corners of the picture are left to the
- * firmware's marks.
+ * firmware draws its battery and status marks in the same style).
+ *
+ * Number (`number`, e.g. "#15" or "15/196", from the frame's setting): the
+ * same face at a 24 px em, bottom right, on the date's baseline, 12 px from
+ * the right edge plus the padding, in the same overlay style. The top-right
+ * corner is left to the firmware's marks.
  * A `taken` that is missing or malformed draws no caption; one with less
  * than the mode asks for draws what it has ("2026-05" in day mode: "Mai 2026").
  *
@@ -82,6 +85,7 @@ export const HEIGHT = 600;
 /** Caption geometry, in pixels of the picture. */
 export const CAPTION = Object.freeze({
   size: 32,
+  numberSize: 24,
   baseline: 28,
   height: 38,
   padX: 12,
@@ -130,6 +134,7 @@ LEVELS.forEach((value, index) => {
  *   date?: DateMode,
  *   taken?: string,
  *   overlay?: Overlay,
+ *   number?: string,
  *   locale?: "de",
  * }} RenderOptions
  * @typedef {{
@@ -142,6 +147,7 @@ LEVELS.forEach((value, index) => {
  *   date: DateMode,
  *   taken: string,
  *   overlay: Overlay,
+ *   number: string,
  * }} Settings
  * @typedef {"subtle" | "plate"} Overlay
  */
@@ -184,6 +190,10 @@ function settings(options) {
       `date must be "off", "year", "month" or "day", got ${date}`,
     );
   }
+  const number = o.number ?? "";
+  if (typeof number !== "string" || !/^[#0-9/]{0,12}$/.test(number)) {
+    throw new RangeError(`number must be up to 12 of # 0-9 /, got ${number}`);
+  }
   const overlay = o.overlay ?? "subtle";
   if (overlay !== "subtle" && overlay !== "plate") {
     throw new RangeError(`overlay must be "subtle" or "plate", got ${overlay}`);
@@ -201,6 +211,7 @@ function settings(options) {
     date,
     taken: typeof o.taken === "string" ? o.taken : "",
     overlay,
+    number,
   };
 }
 
@@ -365,13 +376,15 @@ export function captionText(mode, taken) {
  * corners ("plate"), or over a white shadow 1 and 2 px below it ("subtle").
  * @param {Uint8Array} picture @param {number} width @param {number} height @param {string} text
  * @param {Overlay} [overlay]
+ * @param {"left"|"right"} [align] bottom left (the date) or bottom right (the number)
+ * @param {number} [size] em in px
  * @returns {{x: number, y: number, w: number, h: number} | null} the box drawn
  */
-function drawCaption(picture, width, height, text, overlay = "plate") {
+function drawCaption(picture, width, height, text, overlay = "plate", align = "left", size = CAPTION.size) {
   if (!text) return null;
-  const { size, baseline, height: boxH, padX, margin, radius } = CAPTION;
+  const { baseline, height: boxH, padX, margin, radius } = CAPTION;
   const boxW = Math.min(width - 2 * margin, Math.ceil(measure(text, size)) + 2 * padX);
-  const x0 = margin;
+  const x0 = align === "right" ? width - margin - boxW : margin;
   const y0 = height - margin - boxH;
   if (boxW <= 2 * radius || y0 < 0) return null;
   if (overlay === "subtle") {
@@ -554,6 +567,7 @@ async function composePicture(input, pw, ph, s) {
  *   gamma          default 0.65
  *   date, taken    the caption (module comment), default off
  *   overlay        "subtle" (default) or "plate", how the caption sits on the photo
+ *   number         the photo's number ("#15", "15/196"), bottom right, smaller; "" none
  *   locale         "de", the only one
  * @returns {Promise<Buffer>} PNG, 4-bit palette of the 8 LEVELS
  */
@@ -564,6 +578,7 @@ export async function renderEink(input, options = {}) {
   const ph = portrait ? s.width : s.height;
   const picture = await composePicture(input, pw, ph, s);
   drawCaption(picture, pw, ph, captionText(s.date, s.taken), s.overlay);
+  drawCaption(picture, pw, ph, s.number, s.overlay, "right", CAPTION.numberSize);
   return encodePalettePng(
     intoBuffer(picture, pw, ph, s.orientation, s.width, s.height),
     s.width,
