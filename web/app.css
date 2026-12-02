@@ -463,6 +463,9 @@ input[type=range]:disabled{opacity:.5}
 @media (max-width:1100px){.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
 @media (max-width:760px){.p-device .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
 .p-device .dev-edit{margin-left:16px;flex:none}
+/* A scene without settings has nothing to save: its card is its title and that sentence, no Save. */
+.p-device .settings-host:not(:has(.fr)) .set-acts{display:none}
+.p-device .settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}
 /* A scene's description and its file wrap, and a long path or topic breaks, at any width. */
 .p-device .below{flex-wrap:wrap}
 .p-device .below .mono,.p-device .why code{overflow-wrap:anywhere;min-width:0}

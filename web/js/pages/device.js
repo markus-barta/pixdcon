@@ -449,7 +449,7 @@ function draw(state) {
     ? `${esc(src.text)}<code>${topicHtml(src.topic)}</code>`
     : esc(src.text);
   const srcSub = src.sub
-    ? `<span class="wsub">${esc(src.sub)} · listed under MQTT overlays below</span>`
+    ? `<span class="wsub">${esc(src.sub)} · listed under MQTT overlays</span>`
     : "";
   setHtml(q(".why .v-src"), `${src.icon ? icon(src.icon) : ""}<span>${srcText}${srcSub}</span>`);
   const disp = /** @type {any} */ (now.display);
@@ -720,6 +720,7 @@ export const page = {
             <div class="k" style="grid-row:4">Your choice</div><div class="v v-choice" style="grid-row:4"></div>
             <div class="acts"></div>
           </div>
+          <section data-part="overlays" aria-labelledby="h-ov"></section>
           <section class="sec" aria-labelledby="h-scene">
             <div class="sec-h"><h2 id="h-scene">Scene</h2><span class="t3 scene-note"></span></div>
             <div class="opts" role="radiogroup"></div>
@@ -735,12 +736,12 @@ export const page = {
               <div style="display:flex;align-items:center;gap:12px;grid-column:1/-1"><button class="btn" type="submit" data-act="copy">${icon("copy")}Create copy</button><span class="slot"></span></div>
             </form>
           </details>
-          <section data-part="overlays" aria-labelledby="h-ov"></section>
         </div>
       </div>`;
     // The MQTT overlays that act on this display, where they act (PIXD-114):
     // the view Settings uses for the rest, mounted here for this one display
-    // and gone while it has none.
+    // and gone while it has none. It follows "Showing now", which names the
+    // overlay as the source: what overrides stands beside what it overrides.
     overlaysView.mount(/** @type {HTMLElement} */ (root.querySelector('[data-part="overlays"]')), { device: name });
     form = createSettingsForm(
       /** @type {HTMLElement} */ (root.querySelector(".settings-host")),

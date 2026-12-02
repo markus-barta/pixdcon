@@ -278,7 +278,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/device.js:756",
+      "site": "web/js/pages/device.js:757",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -286,7 +286,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:757",
+      "site": "web/js/pages/device.js:758",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -295,7 +295,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/device.js:758",
+      "site": "web/js/pages/device.js:759",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -303,7 +303,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:759",
+      "site": "web/js/pages/device.js:760",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "Create copy (Separate copy of this scene)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -311,7 +311,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:760",
+      "site": "web/js/pages/device.js:761",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "arrow keys in the scene radio group",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -319,7 +319,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:761",
+      "site": "web/js/pages/device.js:762",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
       "metadata": "none: the store calls it after a change it applied",

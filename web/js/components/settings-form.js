@@ -961,7 +961,7 @@ export function createSettingsForm(host, options) {
     else line = { text: "No unsaved changes", cls: "" };
     setClass(status, `set-status${line.cls ? ` ${line.cls}` : ""}`);
     const waiting = context.waiting
-      ? `<br><span class="t3" style="font-weight:400">${esc(context.waiting)} · listed under MQTT overlays below</span>`
+      ? `<br><span class="t3" style="font-weight:400">${esc(context.waiting)} · listed under MQTT overlays</span>`
       : "";
     setHtml(status, `${esc(line.text)}${waiting}`);
   }
