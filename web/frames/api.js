@@ -44,6 +44,18 @@ export function timedOut(error) {
   return error instanceof Error && error.name === "TimeoutError";
 }
 
+/**
+ * What the page says when "Sync now" did not come back with a result. Past
+ * the page's wait the sync goes on in pixdcon (its progress shows in the
+ * overview): that is not a failure.
+ * @param {unknown} error
+ * @returns {{text: string, tone: "ok"|"bad"}}
+ */
+export function syncNote(error) {
+  if (timedOut(error)) return { text: "The sync is still running in pixdcon; its progress shows above.", tone: "ok" };
+  return { text: `The sync could not be started: ${reason(error)}`, tone: "bad" };
+}
+
 /** @param {unknown} error */
 export function reason(error) {
   if (timedOut(error)) return "pixdcon did not answer in time";

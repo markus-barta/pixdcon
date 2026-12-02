@@ -62,7 +62,7 @@ import {
   taken,
 } from "./parts.js";
 import { NAME_KEY, changedKeys, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
-import { SYNC_TIMEOUT_MS, call, reason, timedOut } from "./api.js";
+import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
 
 const TICK_MS = 1000;
 const POLL_MS = 5000;
@@ -811,9 +811,8 @@ async function syncAlbum() {
     if (result.ok) albumSay(`Synced: ${plural(Number(result.photos) || 0, "photo")}, ${Number(result.added) || 0} new, ${Number(result.removed) || 0} removed.`, "ok");
     else albumSay(`The sync failed: ${result.error ?? "no reason given"}`, "bad");
   } catch (error) {
-    // Past the page's wait the sync goes on in pixdcon: its progress shows above.
-    if (timedOut(error)) albumSay("The sync is still running in pixdcon; its progress shows above.", "ok");
-    else albumSay(`The sync could not be started: ${reason(error)}`, "bad");
+    const note = syncNote(error);
+    albumSay(note.text, note.tone);
   }
   ui.albumBusy = "";
   await refresh();

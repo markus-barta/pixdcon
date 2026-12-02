@@ -15,7 +15,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
-import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, call, reason, timedOut } from "../../web/frames/api.js";
+import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -121,4 +121,21 @@ test("frames page api: every call has a deadline, changes too; a timeout reads a
   assert.deepEqual(seen.map((s) => s.method), ["GET", "PATCH", "POST", "PUT", "DELETE"]);
   assert.ok(seen.every((s) => s.signal instanceof AbortSignal), "every request carries a signal");
   assert.ok(GET_TIMEOUT_MS <= CHANGE_TIMEOUT_MS && CHANGE_TIMEOUT_MS <= 30_000, "changes are bounded too");
+});
+
+test("frames page: a sync past the page's wait is still running, not a failure; other errors are", async () => {
+  // The page's syncAlbum says syncNote(error) when the POST does not come back.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(source, /call\("POST", "\/api\/v2\/frames\/album\/sync", undefined, SYNC_TIMEOUT_MS\)/);
+  assert.match(source, /const note = syncNote\(error\);\s*albumSay\(note\.text, note\.tone\);/);
+  assert.ok(SYNC_TIMEOUT_MS >= 10 * 60_000, "a first sync of a large album takes minutes");
+  const hang = /** @param {string} _url @param {RequestInit} init */ (_url, init) =>
+    new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
+  /** @type {unknown} */
+  let error;
+  await withFetch(/** @type {any} */ (hang), async () => {
+    error = await call("POST", "/api/v2/frames/album/sync", undefined, 30).catch((e) => e);
+  });
+  assert.deepEqual(syncNote(error), { text: "The sync is still running in pixdcon; its progress shows above.", tone: "ok" });
+  assert.deepEqual(syncNote(new Error("pixdcon answered 502")), { text: "The sync could not be started: pixdcon answered 502", tone: "bad" });
 });
