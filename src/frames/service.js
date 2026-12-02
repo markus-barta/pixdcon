@@ -609,8 +609,12 @@ export class FramesService {
     }
     // Confirmed only right after a report that names a photo of the album,
     // before the first step; anything else (a step, even round the whole
-    // list back to it) is worked out.
-    const estimated = lost || steps > 0 || !reported || photo !== reported;
+    // list back to it) is worked out. Between a sync and the state report
+    // that ends that wake-up the frame may already show another picture (a
+    // due change, or new settings), so a report older than the sync confirms
+    // nothing either.
+    const stale = client.lastSyncAt !== null && (client.lastStateAt ?? 0) < client.lastSyncAt;
+    const estimated = lost || stale || steps > 0 || !reported || photo !== reported;
     if (!photo) {
       photo = photos[0] ?? null;
     }

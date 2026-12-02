@@ -271,7 +271,7 @@ test("frames: the page's picture is the photo the inkplate reported, stepped on 
   const previewTaken = async () =>
     JSON.parse((await call("GET", "/api/v2/frames/clients/inkplate6/preview.png")).body.toString().slice(4)).taken;
   let now = await showing();
-  assert.deepEqual([now.id, now.estimated], [shown.id, false], "right after the sync: what it reported");
+  assert.deepEqual([now.id, now.estimated], [shown.id, true], "right after the sync: what it reported, not confirmed until its state report");
   assert.equal(now.confirmedAt, Date.parse("2026-12-02T10:00:00Z"));
   assert.equal(now.nextChangeAt, Date.parse("2026-12-02T11:00:00Z"), "interval_min 60");
   assert.equal(await previewTaken(), shown.taken);
@@ -365,6 +365,26 @@ test("frames: without a report the estimate starts at the list's first picture; 
   await clock.advance(15 * 24 * 60 * 60_000);
   now = await showing();
   assert.deepEqual([now.estimated, now.nextChangeAt], [true, null]);
+});
+
+test("frames: 'on the frame now' only after a state report newer than the last sync (a style change can move the frame within a wake-up)", async (t) => {
+  const { call, pair, clock } = await stack(t, { photos: 5 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  assert.equal((await showing()).estimated, true, "a sync alone confirms nothing");
+  await clock.advance(60_000);
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id, shown_at: Math.floor(clock.now() / 1000) } });
+  assert.equal((await showing()).estimated, false, "the state report that ends the wake-up confirms");
+  // The next wake-up: a sync with new settings; until its state report the frame may show another picture.
+  await clock.advance(5 * 60_000);
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { overlay_style: "tint" } } });
+  await call("GET", `/api/v2/clients/inkplate6/sync?photo=${s.images[0].id}`, { token: TOKEN_A });
+  assert.equal((await showing()).estimated, true, "between the sync and its state report: worked out");
+  await clock.advance(60_000);
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id.replace(/-.*/, "-aaaaaa"), shown_at: Math.floor(clock.now() / 1000) - 360 } });
+  assert.equal((await showing()).estimated, false, "confirmed again");
 });
 
 test("frames: a shown_at outside the last three days (a frame clock that is off) is not used", async (t) => {

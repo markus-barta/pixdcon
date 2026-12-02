@@ -66,6 +66,7 @@ const SAVE_MS = 200;
  * @property {string[]} ignored   settings the frame could not take
  * @property {number|null} lastSeenAt
  * @property {number|null} lastSyncAt
+ * @property {number|null} [lastStateAt] the last POST /state (the frame's word on what it shows after a wake-up)
  * @property {Array<{id: string, name: string, args?: Record<string, unknown>, at: number}>} commands
  * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
  * @property {number} nextCommand
@@ -198,6 +199,7 @@ export class FrameClients {
       ignored: Array.isArray(raw.ignored) ? raw.ignored.filter((/** @type {unknown} */ k) => typeof k === "string") : [],
       lastSeenAt: Number(raw.lastSeenAt) || null,
       lastSyncAt: Number(raw.lastSyncAt) || null,
+      lastStateAt: Number(raw.lastStateAt) || null,
       // Unexpired commands survive a restart (a `set` the page sent just
       // before is still delivered); #dropExpired removes the old ones.
       commands: Array.isArray(raw.commands)
@@ -436,6 +438,7 @@ export class FrameClients {
         ignored: [],
         lastSeenAt: null,
         lastSyncAt: null,
+        lastStateAt: null,
         commands: [],
         nextCommand: 1,
         playlist: { seed: `r${this.deps.clock.now().toString(36)}`, rounds: [], handed: [] },
@@ -747,6 +750,11 @@ export class FrameClients {
     const client = this.get(name);
     client.lastSyncAt = client.lastSeenAt = this.deps.clock.now();
     this.#dirty("state");
+  }
+
+  /** A POST /state arrived (after a sync it ends the frame's wake-up). @param {string} name */
+  stated(name) {
+    this.get(name).lastStateAt = this.deps.clock.now();
   }
 
   /**
