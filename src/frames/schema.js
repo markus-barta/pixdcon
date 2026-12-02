@@ -71,9 +71,11 @@ export const CLIENT_TYPES = Object.freeze({
         default: "month",
       },
       gamma: { kind: "range", from: 0.4, to: 1, step: 0.05, default: 0.65 },
-      // How the date (server) and the firmware's battery and status marks
-      // sit on the photo: a fine white shadow below black, or a white plate.
-      overlay_style: { kind: "enum", values: ["subtle", "plate"], default: "plate" },
+      // How the date and number (server) and the firmware's battery and
+      // status marks sit on the photo (eink.js module comment). Markus's
+      // choice of INK's test styles; "subtle" was dropped (load maps it to
+      // the default).
+      overlay_style: { kind: "enum", values: ["soft", "outline", "raster", "tint", "plate"], default: "soft" },
       // The photo's number in the album (by date, oldest 1), small, bottom
       // right: "x" draws "#15", "x/y" draws "15/196".
       number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },

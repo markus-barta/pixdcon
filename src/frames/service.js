@@ -321,7 +321,8 @@ export class FramesService {
       fit: s.fit === "fit" ? "fit" : "fill",
       gamma: Number(s.gamma) || 0.65,
       date: typeof s.date === "string" ? s.date : "month",
-      overlay: s.overlay_style === "subtle" ? "subtle" : "plate",
+      // One of the schema's values (settings are conformed on load and checked on change).
+      overlay: typeof s.overlay_style === "string" ? s.overlay_style : "soft",
       locale: "de",
     };
   }

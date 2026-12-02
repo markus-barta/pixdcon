@@ -44,19 +44,30 @@
  *
  * Date caption (`date`, from `taken` YYYY-MM-DD): off | year "2026" | month
  * "Mai 2026" | day "17. Mai 2026", Austrian German month names ("Jänner"), as
- * the iPad frame writes them. Bottom left as the
- * picture is seen: a white box 38 px high, 12 px from the left and bottom
- * edges (in the 800×600 landscape picture y 550…587; the firmware's WAKE tab
- * at x 0…44, y 503…547 stays clear), corners rounded by 7 px, 12 px padding
- * left and right. The text is Cormorant Garamond SemiBold Italic, the iPad
- * frame's date face (src/frames/caption-font.js), at a 32 px em, kerned,
- * black: cap height 20 px, baseline 28 px below the box top (y 578),
- * descenders end 9 px further down. The mode changes only
- * the box width. That is `overlay` "plate" (the default; Markus found the
- * shadow on the panel looking like a fault, a new style may follow from
- * INK's trials); "subtle" draws no box: the text at the same place, over a white copy of itself 1 and 2 px
- * lower, a fine shadow that keeps it legible on dark parts of the photo (the
- * firmware draws its battery and status marks in the same style).
+ * the iPad frame writes them. Bottom left as the picture is seen, in a box
+ * 38 px high, 12 px from the left and bottom edges (in the 800×600 landscape
+ * picture y 550…587; the firmware's WAKE tab at x 0…160, y 503…547 stays
+ * clear), 12 px padding left and right. The text is Cormorant Garamond
+ * SemiBold Italic, the iPad frame's date face (src/frames/caption-font.js),
+ * at a 32 px em, kerned, black: cap height 20 px, baseline 28 px below the
+ * box top (y 578), descenders end 9 px further down. The mode changes only
+ * the width.
+ *
+ * Overlay (`overlay`, Markus's choice from INK's test picture; one setting
+ * for the date, the number and the firmware's own marks, so all look alike;
+ * pixel rules from INK). "Ink" is every pixel the text covers at all; the
+ * backing lies under it, and the text's anti-aliased edge is mixed against
+ * the backing, not the photo:
+ *   soft     (default) ring 1 (Chebyshev distance 1 from the ink) white,
+ *            ring 2 grey 182
+ *   outline  ring 1 white
+ *   raster   the ink's box plus 6 px across and 5 px up and down, corners
+ *            cut (where x is beyond ±4 and y beyond ±3 of the box): a
+ *            checkerboard, white where x + y is even in panel buffer
+ *            coordinates, photo elsewhere; then ring 1 white
+ *   tint     a rectangle round the ink's box, 6 px across, 5 px up and down,
+ *            radius 5, filled with 219; the text mixed against 219
+ *   plate    the white box, 1 px rim of 146, radius 7
  *
  * Number (`number`, e.g. "#15" or "15/196", from the frame's setting): the
  * same face at a 24 px em, bottom right, on the date's baseline, 12 px from
@@ -93,6 +104,13 @@ export const CAPTION = Object.freeze({
   margin: 12,
   radius: 7,
 });
+
+/** Overlay greys (INK's spec): the plate's rim, soft's second ring, tint's fill. */
+const PLATE_RIM = 146;
+const SOFT_RING = 182;
+const TINT = 219;
+/** The overlay styles, as the setting overlay_style names them. */
+export const OVERLAYS = Object.freeze(["outline", "soft", "raster", "tint", "plate"]);
 
 /** Wedge step labels: em, the strip they sit in, baseline in the strip (old-style figures descend). */
 const LABEL = Object.freeze({ size: 15, strip: 18, baseline: 13 });
@@ -150,7 +168,7 @@ LEVELS.forEach((value, index) => {
  *   overlay: Overlay,
  *   number: string,
  * }} Settings
- * @typedef {"subtle" | "plate"} Overlay
+ * @typedef {"outline" | "soft" | "raster" | "tint" | "plate"} Overlay
  */
 
 /**
@@ -195,9 +213,9 @@ function settings(options) {
   if (typeof number !== "string" || !/^[#0-9/]{0,12}$/.test(number)) {
     throw new RangeError(`number must be up to 12 of # 0-9 /, got ${number}`);
   }
-  const overlay = o.overlay ?? "plate";
-  if (overlay !== "subtle" && overlay !== "plate") {
-    throw new RangeError(`overlay must be "subtle" or "plate", got ${overlay}`);
+  const overlay = o.overlay ?? "soft";
+  if (!OVERLAYS.includes(overlay)) {
+    throw new RangeError(`overlay must be one of ${OVERLAYS.join(", ")}, got ${overlay}`);
   }
   if (o.locale !== undefined && o.locale !== "de") {
     throw new RangeError(`locale must be "de", got ${o.locale}`);
@@ -372,52 +390,130 @@ export function captionText(mode, taken) {
 }
 
 /**
- * Draw the caption bottom left into a picture of LEVELS values, anti-aliased
- * and rounded to the nearest level: black text on a white box with rounded
- * corners ("plate"), or over a white shadow 1 and 2 px below it ("subtle").
+ * Draw the caption bottom left (the date) or bottom right (the number) into
+ * a picture of LEVELS values, in one of the overlay styles (module comment;
+ * the pixel rules are INK's, so the firmware's marks look the same). "Ink"
+ * is every pixel the text covers at all; the backing lies under it, and the
+ * text's anti-aliased edge is mixed against the backing (white, or 219 for
+ * tint), not against the photo. Values are rounded to the nearest level.
+ *
  * @param {Uint8Array} picture @param {number} width @param {number} height @param {string} text
  * @param {Overlay} [overlay]
  * @param {"left"|"right"} [align] bottom left (the date) or bottom right (the number)
  * @param {number} [size] em in px
- * @returns {{x: number, y: number, w: number, h: number} | null} the box drawn
+ * @param {number} [parity] 0 or 1: added to x + y for the raster, so its squares sit on the buffer's grid
+ * @returns {{x: number, y: number, w: number, h: number} | null} the caption's box
  */
-function drawCaption(picture, width, height, text, overlay = "plate", align = "left", size = CAPTION.size) {
+function drawCaption(picture, width, height, text, overlay = "plate", align = "left", size = CAPTION.size, parity = 0) {
   if (!text) return null;
   const { baseline, height: boxH, padX, margin, radius } = CAPTION;
   const boxW = Math.min(width - 2 * margin, Math.ceil(measure(text, size)) + 2 * padX);
   const x0 = align === "right" ? width - margin - boxW : margin;
   const y0 = height - margin - boxH;
   if (boxW <= 2 * radius || y0 < 0) return null;
-  if (overlay === "subtle") {
-    // Below the box line too: a descender's shadow reaches 2 px further.
-    const inkH = Math.min(height - y0, boxH + 4);
-    const ink = new Float32Array(boxW * inkH);
-    drawCoverage(ink, boxW, inkH, text, size, padX, baseline);
-    for (let y = 0; y < inkH; y++) {
+  if (overlay === "plate") {
+    const ink = new Float32Array(boxW * boxH);
+    drawCoverage(ink, boxW, boxH, text, size, padX, baseline);
+    for (let y = 0; y < boxH; y++) {
       for (let x = 0; x < boxW; x++) {
+        // A white box with a 1 px rim of 146.
+        const outer = roundedCoverage(x, y, boxW, boxH, radius);
+        const inner =
+          x >= 1 && y >= 1 && x < boxW - 1 && y < boxH - 1
+            ? roundedCoverage(x - 1, y - 1, boxW - 2, boxH - 2, radius - 1)
+            : 0;
         const t = ink[y * boxW + x];
-        const shadow = Math.max(y >= 1 ? ink[(y - 1) * boxW + x] : 0, y >= 2 ? ink[(y - 2) * boxW + x] : 0);
-        if (shadow <= 0 && t <= 0) continue;
+        if (outer <= 0 && t <= 0) continue;
         const i = (y0 + y) * width + x0 + x;
-        const lit = picture[i] * (1 - shadow) + 255 * shadow;
-        picture[i] = LEVELS[nearestLevel(lit * (1 - t))];
+        const paper = picture[i] * (1 - outer) + PLATE_RIM * (outer - inner) + 255 * inner;
+        picture[i] = LEVELS[nearestLevel(paper * (1 - t))];
       }
     }
     return { x: x0, y: y0, w: boxW, h: boxH };
   }
-  const ink = new Float32Array(boxW * boxH);
-  drawCoverage(ink, boxW, boxH, text, size, padX, baseline);
-  for (let y = 0; y < boxH; y++) {
-    for (let x = 0; x < boxW; x++) {
-      const box = roundedCoverage(x, y, boxW, boxH, radius);
-      const t = ink[y * boxW + x];
-      if (box <= 0 && t <= 0) continue;
-      const i = (y0 + y) * width + x0 + x;
-      const paper = picture[i] * (1 - box) + 255 * box;
-      picture[i] = LEVELS[nearestLevel(paper * (1 - t))];
+  // outline, soft, raster, tint: around the ink itself, in a region with room.
+  const room = 8;
+  const rx = Math.max(0, x0 - room);
+  const ry = Math.max(0, y0 - room);
+  const rw = Math.min(width, x0 + boxW + room) - rx;
+  const rh = Math.min(height, y0 + boxH + room) - ry;
+  const ink = new Float32Array(rw * rh);
+  drawCoverage(ink, rw, rh, text, size, x0 + padX - rx, y0 + baseline - ry);
+  // Chebyshev distance to the ink, up to 2 (3 = farther).
+  const dist = new Uint8Array(rw * rh).fill(3);
+  let minX = rw;
+  let maxX = -1;
+  let minY = rh;
+  let maxY = -1;
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      if (ink[y * rw + x] <= 0) continue;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+      for (let dy = -2; dy <= 2; dy++) {
+        const yy = y + dy;
+        if (yy < 0 || yy >= rh) continue;
+        for (let dx = -2; dx <= 2; dx++) {
+          const xx = x + dx;
+          if (xx < 0 || xx >= rw) continue;
+          const d = Math.max(Math.abs(dx), Math.abs(dy));
+          if (d < dist[yy * rw + xx]) dist[yy * rw + xx] = d;
+        }
+      }
     }
   }
-  return { x: x0, y: y0, w: boxW, h: boxH };
+  if (maxX < 0) return null;
+  const tintX = minX - 6;
+  const tintY = minY - 5;
+  const tintW = maxX - minX + 1 + 12;
+  const tintH = maxY - minY + 1 + 10;
+  for (let y = 0; y < rh; y++) {
+    for (let x = 0; x < rw; x++) {
+      const k = y * rw + x;
+      const t = ink[k];
+      const d = dist[k];
+      const i = (ry + y) * width + rx + x;
+      let paper = picture[i];
+      let base = 255;
+      let touched = false;
+      if (overlay === "tint") {
+        const inside = x >= tintX && y >= tintY && x < tintX + tintW && y < tintY + tintH;
+        const c = inside ? roundedCoverage(x - tintX, y - tintY, tintW, tintH, 5) : 0;
+        if (c > 0) {
+          paper = paper * (1 - c) + TINT * c;
+          touched = true;
+        }
+        base = TINT;
+      } else {
+        if (overlay === "raster") {
+          // The ink's box plus 6 px across and 5 px up and down, its corners cut.
+          const outX = x < minX - 4 || x > maxX + 4;
+          const outY = y < minY - 3 || y > maxY + 3;
+          const inBox = x >= minX - 6 && x <= maxX + 6 && y >= minY - 5 && y <= maxY + 5 && !(outX && outY);
+          if (inBox && ((rx + x + ry + y + parity) & 1) === 0) {
+            paper = 255;
+            touched = true;
+          }
+        }
+        if (overlay === "soft" && d === 2) {
+          paper = SOFT_RING;
+          touched = true;
+        }
+        if (d === 1) {
+          paper = 255;
+          touched = true;
+        }
+      }
+      if (t > 0) {
+        paper = base * (1 - t);
+        touched = true;
+      }
+      if (touched) picture[i] = LEVELS[nearestLevel(paper)];
+    }
+  }
+  return { x: rx + minX, y: ry + minY, w: maxX - minX + 1, h: maxY - minY + 1 };
 }
 
 /**
@@ -567,7 +663,7 @@ async function composePicture(input, pw, ph, s) {
  *   focus          the region "fill" keeps, fractions of the upright photo
  *   gamma          default 0.65
  *   date, taken    the caption (module comment), default off
- *   overlay        "plate" (default) or "subtle", how the caption sits on the photo
+ *   overlay        how date and number sit on the photo: "soft" (default), "outline", "raster", "tint", "plate"
  *   number         the photo's number ("#15", "15/196"), bottom right, smaller; "" none
  *   locale         "de", the only one
  * @returns {Promise<Buffer>} PNG, 4-bit palette of the 8 LEVELS
@@ -578,8 +674,11 @@ export async function renderEink(input, options = {}) {
   const pw = portrait ? s.height : s.width;
   const ph = portrait ? s.width : s.height;
   const picture = await composePicture(input, pw, ph, s);
-  drawCaption(picture, pw, ph, captionText(s.date, s.taken), s.overlay);
-  drawCaption(picture, pw, ph, s.number, s.overlay, "right", CAPTION.numberSize);
+  // The raster's squares sit on the panel buffer's grid, whatever the turn.
+  const parity =
+    s.orientation === 90 ? (pw - 1) & 1 : s.orientation === 180 ? (pw + ph) & 1 : s.orientation === 270 ? (ph - 1) & 1 : 0;
+  drawCaption(picture, pw, ph, captionText(s.date, s.taken), s.overlay, "left", CAPTION.size, parity);
+  drawCaption(picture, pw, ph, s.number, s.overlay, "right", CAPTION.numberSize, parity);
   return encodePalettePng(
     intoBuffer(picture, pw, ph, s.orientation, s.width, s.height),
     s.width,

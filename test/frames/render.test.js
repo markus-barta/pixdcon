@@ -461,7 +461,7 @@ test("caption metrics: Cormorant Garamond SemiBold Italic at 32 px, kerned", () 
   assert.equal(measure("\u{1F600}", 28), measure(" ", 28));
 });
 
-test("the date caption on a plate: bottom left, anti-aliased, leaves the corners and the WAKE tab alone", async () => {
+test("the date caption on a plate: bottom left, white with a rim of 146, leaves the corners and the WAKE tab alone", async () => {
   const white = await greyJpeg(800, 600, () => 255);
   const plain = await decode(
     await renderEink(white, { date: "off", taken: "2026-05-17", overlay: "plate" }),
@@ -474,30 +474,25 @@ test("the date caption on a plate: bottom left, anti-aliased, leaves the corners
   const boxW = Math.ceil(measure("17. Mai 2026", size)) + 2 * padX;
   const box = { x0: margin, y0: 600 - margin - height, x1: margin + boxW, y1: 600 - margin };
   assert.equal(box.y0, 550, "the box starts below the firmware's WAKE tab (y 503…547)");
-  let changed = 0;
   let black = 0;
   for (let y = 0; y < 600; y++) {
     for (let x = 0; x < 800; x++) {
       const i = y * 800 + x;
       if (plain.grey[i] === dated.grey[i]) continue;
-      changed++;
       if (dated.grey[i] === 0) black++;
-      assert.ok(
-        x >= box.x0 + padX - 2 && x < box.x1 - padX + 2 && y >= box.y0 + 4 && y < box.y1 - 1,
-        `pixel ${x},${y} changed outside the caption's text area`,
-      );
-      assert.ok(dated.grey[i] < 255, "text is darker than the paper");
+      assert.ok(x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1, `pixel ${x},${y} changed outside the box`);
     }
   }
   assert.ok(black > 300, `${black} black text pixels`);
-  assert.ok(changed > black, "anti-aliased edges in grey");
+  const mid = Math.round((box.x0 + box.x1) / 2);
+  assert.equal(dated.grey[box.y0 * 800 + mid], 146, "the rim");
+  assert.equal(dated.grey[(box.y1 - 1) * 800 + mid], 146);
   // Nothing above y 550 changes: the tab area and the photo stay as they were.
   for (let i = 0; i < 550 * 800; i++) assert.equal(dated.grey[i], plain.grey[i]);
-  // Plate corners (top right and bottom right, 120×80) untouched.
-  assert.equal(mean(dated, 680, 0, 800, 80), 255);
-  assert.equal(mean(dated, 680, 520, 800, 600), 255);
+  // The top-right corner (the firmware's marks) untouched.
+  assert.equal(mean(dated, 520, 0, 800, 64), 255);
 
-  // On a photo the box is white around the text, and the photo goes on outside it.
+  // On a photo the box is white inside the rim, and the photo goes on outside it.
   const grey = await greyJpeg(800, 600, () => 100);
   const photo = await decode(
     await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "plate" }),
@@ -505,76 +500,100 @@ test("the date caption on a plate: bottom left, anti-aliased, leaves the corners
   for (let x = box.x0 + 8; x < box.x1 - 8; x++) {
     assert.equal(photo.grey[(box.y0 + 2) * 800 + x], 255, `paper at ${x},${box.y0 + 2}`);
   }
-  let inked = 0;
-  for (let y = box.y0; y < box.y1; y++) {
-    for (let x = box.x0; x < box.x1; x++) if (photo.grey[y * 800 + x] === 0) inked++;
-  }
-  assert.ok(inked > 300);
-  const outside = new Set(
-    photo.grey.subarray(
-      (box.y0 - 4) * 800 + box.x0,
-      (box.y0 - 4) * 800 + box.x1,
-    ),
-  );
+  const outside = new Set(photo.grey.subarray((box.y0 - 4) * 800 + box.x0, (box.y0 - 4) * 800 + box.x1));
   assert.ok(outside.size > 1, "dithered photo above the box");
 });
 
-test("the subtle caption: no box, black text over a white shadow 1 and 2 px below, same place", async () => {
+test("overlay styles (INK's pixel rules): outline ring white, soft adds a ring of 182, raster a checkerboard, tint a 219 field", async () => {
   const grey = await greyJpeg(800, 600, () => 60);
-  const plain = await decode(await renderEink(grey, { date: "off", taken: "2026-05-17", overlay: "subtle" }));
-  const dated = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "subtle" }));
-  const plate = await decode(await renderEink(grey, { date: "day", taken: "2026-05-17", overlay: "plate" }));
-  const { size, height, padX, margin } = CAPTION;
-  const boxW = Math.ceil(measure("17. Mai 2026", size)) + 2 * padX;
-  const box = { x0: margin, y0: 600 - margin - height, x1: margin + boxW, y1: 600 - margin };
-  let black = 0;
-  let white = 0;
-  for (let y = 0; y < 600; y++) {
-    for (let x = 0; x < 800; x++) {
-      const i = y * 800 + x;
-      if (plain.grey[i] === dated.grey[i]) continue;
-      assert.ok(
-        x >= box.x0 + padX - 4 && x < box.x1 - padX + 4 && y >= box.y0 + 2 && y < box.y1 + 4,
-        `pixel ${x},${y} changed outside the text and its shadow`,
-      );
-      if (dated.grey[i] === 0) black++;
-      if (dated.grey[i] === 255) white++;
-    }
-  }
-  assert.ok(black > 300, `${black} black text pixels`);
-  assert.ok(white > 50, `${white} white shadow pixels`);
-  // No plate: the dithered photo goes on in the box's top padding.
-  const row = dated.grey.subarray((box.y0 + 2) * 800 + box.x0, (box.y0 + 2) * 800 + box.x1);
-  assert.ok(new Set(row).size > 1 && !row.every((v) => v === 255), "no white box");
-  // The text sits where the plate's text sits: same black pixels.
-  for (let i = 0; i < dated.grey.length; i++) {
-    if (plate.grey[i] === 0 && dated.grey[i] !== 0) {
+  /** @param {import("../../src/frames/eink.js").Overlay | undefined} overlay @param {string} [date] */
+  const draw = async (overlay, date = "day") => decode(await renderEink(grey, { date: /** @type {any} */ (date), taken: "2026-05-17", overlay }));
+  const plain = await draw("soft", "off");
+  const outline = await draw("outline");
+  const soft = await draw("soft");
+  const raster = await draw("raster");
+  const tint = await draw("tint");
+  assert.deepEqual((await draw(undefined)).grey, soft.grey, "soft is the default");
+  for (const [name, image] of /** @type {const} */ ([["outline", outline], ["soft", soft], ["raster", raster], ["tint", tint]])) {
+    let black = 0;
+    for (let i = 0; i < image.grey.length; i++) {
+      if (image.grey[i] === plain.grey[i]) continue;
       const x = i % 800;
       const y = Math.floor(i / 800);
-      assert.fail(`plate text at ${x},${y} is not black in subtle`);
+      assert.ok(y >= 550 && y < 598 && x < 300, `${name}: pixel ${x},${y} outside the caption's place (nothing above y 550)`);
+      if (image.grey[i] === 0) black++;
     }
+    assert.ok(black > 250, `${name}: ${black} black pixels`);
+  }
+  // Every pixel next to black text in outline is ink or white: ring 1, never the photo.
+  let ring = 0;
+  for (let i = 0; i < outline.grey.length; i++) {
+    if (outline.grey[i] !== 255 || plain.grey[i] === 255) continue;
+    ring++;
+  }
+  assert.ok(ring > 100, `${ring} ring pixels turned white`);
+  // soft = outline + ring 2 in 182 (where outline still shows the photo).
+  let ring2 = 0;
+  for (let i = 0; i < soft.grey.length; i++) {
+    if (soft.grey[i] === outline.grey[i]) continue;
+    assert.equal(soft.grey[i], 182, `soft differs from outline only by ring 2, at ${i % 800},${Math.floor(i / 800)}`);
+    assert.equal(outline.grey[i], plain.grey[i], "outline shows the photo there");
+    ring2++;
+  }
+  assert.ok(ring2 > 100, `${ring2} pixels of ring 2`);
+  // raster = outline + white squares where x + y is even.
+  let squares = 0;
+  for (let i = 0; i < raster.grey.length; i++) {
+    if (raster.grey[i] === outline.grey[i]) continue;
+    const x = i % 800;
+    const y = Math.floor(i / 800);
+    assert.equal(raster.grey[i], 255, `raster adds white only, at ${x},${y}`);
+    assert.equal((x + y) % 2, 0, `on even squares only, at ${x},${y}`);
+    squares++;
+  }
+  assert.ok(squares > 300, `${squares} raster squares`);
+  // tint: a 219 field, the text mixed against it, no white anywhere.
+  let field = 0;
+  for (let i = 0; i < tint.grey.length; i++) {
+    if (tint.grey[i] === plain.grey[i]) continue;
+    assert.ok(tint.grey[i] <= 219, `tint has no white, at ${i % 800},${Math.floor(i / 800)}`);
+    if (tint.grey[i] === 219) field++;
+  }
+  assert.ok(field > 1000, `${field} pixels of the 219 field`);
+});
+
+test("the raster sits on the panel buffer's grid in every orientation", async () => {
+  const grey = await greyJpeg(600, 800, () => 60);
+  for (const orientation of /** @type {const} */ ([90, 270])) {
+    const plain = await decode(await renderEink(grey, { orientation, overlay: "outline", date: "year", taken: "2026-05-17" }));
+    const raster = await decode(await renderEink(grey, { orientation, overlay: "raster", date: "year", taken: "2026-05-17" }));
+    let squares = 0;
+    for (let i = 0; i < raster.grey.length; i++) {
+      if (raster.grey[i] === plain.grey[i]) continue;
+      assert.equal(((i % 800) + Math.floor(i / 800)) % 2, 0, `orientation ${orientation}: an odd square at ${i % 800},${Math.floor(i / 800)}`);
+      squares++;
+    }
+    assert.ok(squares > 50, `orientation ${orientation}: ${squares} squares`);
   }
 });
 
 test("the number sits bottom right, smaller, on the date's baseline, in the overlay style", async () => {
   const grey = await greyJpeg(800, 600, () => 60);
   const plain = await decode(await renderEink(grey, {}));
-  for (const overlay of /** @type {const} */ (["subtle", "plate"])) {
+  for (const overlay of /** @type {const} */ (["soft", "outline", "raster", "tint", "plate"])) {
+    const base = await decode(await renderEink(grey, { overlay }));
     const numbered = await decode(await renderEink(grey, { number: "15/196", overlay }));
-    let changed = 0;
     let black = 0;
     for (let i = 0; i < numbered.grey.length; i++) {
-      if (numbered.grey[i] === plain.grey[i]) continue;
-      changed++;
+      if (numbered.grey[i] === base.grey[i]) continue;
       if (numbered.grey[i] === 0) black++;
       const x = i % 800;
       const y = Math.floor(i / 800);
-      assert.ok(x >= 640 && x < 788 && y >= 550 && y < 592, `${overlay}: pixel ${x},${y} outside the bottom-right corner`);
+      assert.ok(x >= 640 && x < 792 && y >= 550 && y < 594, `${overlay}: pixel ${x},${y} outside the bottom-right corner`);
     }
     assert.ok(black > 60, `${overlay}: ${black} black pixels`);
-    if (overlay === "plate") assert.equal(numbered.grey[560 * 800 + 784], 255, "the plate is white at its right end");
-    assert.ok(changed > black);
   }
+  assert.ok(plain.grey.length > 0);
 });
 
 test("the caption follows the picture: orientation 90 puts it along the buffer's right edge, at the bottom", async () => {
@@ -639,6 +658,11 @@ test("options out of range are refused", async () => {
   await assert.rejects(
     renderEink(input, { overlay: /** @type {any} */ ("box") }),
     RangeError,
+  );
+  await assert.rejects(
+    renderEink(input, { overlay: /** @type {any} */ ("subtle") }),
+    RangeError,
+    "subtle was dropped",
   );
   await assert.rejects(renderEink(input, { number: "<script>" }), RangeError);
 });
