@@ -8,9 +8,12 @@
  * its buttons, in one line. Opened, the card shows the object large, its
  * facts and its settings. Colour is for state only (green as it should be,
  * amber warning, red error, blue your own action). Three things are drawn as
- * objects: the mosaic of the newest photos, the e-paper frame (paper tone,
- * light bezel, in either theme: it is a thing on a wall, not a surface of the
- * page) and the iPad.
+ * objects, as they hang (Markus 2026-12-03), in either theme: they are
+ * things on a wall, not surfaces of the page. The mosaic of the newest
+ * photos; the e-paper frame (paper tone in a black case with a broad
+ * bezel); and the iPad mini (gold model: white front, a rose-gold ring round
+ * the home button, its proportions 203.2 × 134.8 mm round a 4:3 screen of
+ * 160.5 × 120.4 mm), drawn upright or across as its orientation says.
  *
  * Motion: the sync bar's width and its sheen, the pulse of the running step,
  * a shimmer while something is on its way, photos fading in, a card's
@@ -30,11 +33,12 @@
 
 .p-frames {
   --paper:#f3f1ea;--paper-2:#e8e5db;--paper-ink:#4b4841;--paper-ink-2:#77736a;
-  --bezel:#eeece7;--bezel-line:rgba(20,22,26,.16);--pad:#15171a;
+  --bezel:#1c1c1e;--bezel-line:rgba(255,255,255,.07);
+  --pad:#f7f6f3;--pad-edge:#e3c2b1;--pad-ring:#d4a991;--pad-line:rgba(20,22,26,.14);
   @media (prefers-color-scheme: dark){
-    :root:not([data-theme="light"]) & {--paper:#e9e6dd;--paper-2:#dcd9cf;--bezel:#d9d7d1;--bezel-line:rgba(0,0,0,.4);--pad:#0b0c0e}
+    :root:not([data-theme="light"]) & {--paper:#e9e6dd;--paper-2:#dcd9cf;--bezel:#141416;--bezel-line:rgba(255,255,255,.1);--pad:#ecebe8;--pad-line:rgba(0,0,0,.4)}
   }
-  :root[data-theme="dark"] & {--paper:#e9e6dd;--paper-2:#dcd9cf;--bezel:#d9d7d1;--bezel-line:rgba(0,0,0,.4);--pad:#0b0c0e}
+  :root[data-theme="dark"] & {--paper:#e9e6dd;--paper-2:#dcd9cf;--bezel:#141416;--bezel-line:rgba(255,255,255,.1);--pad:#ecebe8;--pad-line:rgba(0,0,0,.4)}
 
   display:block;margin-top:26px;
   [hidden]{display:none !important}
@@ -131,25 +135,58 @@
      turned: its picture is the panel's buffer and so comes out upright. */
   .fc-device{display:flex;flex-direction:column;align-items:center;min-width:0}
   .dv{position:relative;width:100%;max-width:320px;aspect-ratio:4/3;border-radius:10px;box-shadow:0 14px 28px -18px rgba(16,24,40,.5)}
-  .dv-body{position:absolute;inset:0;padding:12px;border-radius:10px;background:var(--bezel);box-shadow:inset 0 0 0 1px var(--bezel-line),inset 0 2px 0 rgba(255,255,255,.55)}
-  .dv-body::after{content:"";position:absolute;right:18px;bottom:4px;width:4px;height:4px;border-radius:50%;background:rgba(0,0,0,.2)}
-  .dv-screen{position:relative;width:100%;height:100%;border-radius:2px;overflow:hidden;background-color:var(--paper);box-shadow:inset 0 0 0 1px rgba(0,0,0,.24)}
+  .dv-body{position:absolute;inset:0;border-radius:10px;background:var(--bezel)}
+  .dv-screen{position:absolute;overflow:hidden;background-color:var(--paper)}
   .dv-img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}
-  .dv[data-kind="paper"] .dv-img{mix-blend-mode:multiply}
-  .dv[data-rot="90"],.dv[data-rot="270"]{max-width:240px;aspect-ratio:3/4}
-  .dv[data-rot="90"] .dv-body,.dv[data-rot="270"] .dv-body{inset:auto;top:50%;left:50%;width:133.3333%;height:75%;transform:translate(-50%,-50%) rotate(90deg)}
-  .dv[data-rot="270"] .dv-body{transform:translate(-50%,-50%) rotate(270deg)}
-  .dv[data-rot="180"] .dv-body{transform:rotate(180deg)}
-  .dv-empty{position:absolute;inset:12px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:14px;text-align:center;font-size:12px;line-height:17px;color:var(--paper-ink-2);pointer-events:none}
+  .dv-empty{position:absolute;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:14px;text-align:center;font-size:12px;line-height:17px;color:var(--paper-ink-2);pointer-events:none}
   .dv-empty b{font-size:13.5px;line-height:20px;font-weight:600;color:var(--paper-ink)}
   .dv-empty .i{width:30px;height:30px;stroke-width:1.3;color:var(--paper-ink-2);margin-bottom:6px}
   .dv[data-state="ready"] .dv-empty{display:none}
-  .dv[data-kind="pad"]{border-radius:20px}
-  .dv[data-kind="pad"] .dv-body{padding:11px;border-radius:20px;background:var(--pad);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1)}
-  .dv[data-kind="pad"] .dv-body::after{right:auto;bottom:auto;left:4px;top:calc(50% - 1.5px);width:3px;height:3px;background:rgba(255,255,255,.22)}
-  .dv[data-kind="pad"] .dv-screen{border-radius:8px;background-color:#000;box-shadow:none}
+
+  /* The Inkplate: a black case, its bezel 24 of 320 units all round (twice
+     the old one), round an exact 4:3 panel: the case is 320 × 252, the panel
+     sits 7.5 % in from the sides and 9.524 % from top and bottom (each a
+     share of the case's own width and height, so it holds when the case is
+     drawn turned). Turned, the case is drawn across and rotated; its picture
+     is the panel's buffer and so comes out upright. */
+  .dv[data-kind="paper"]{aspect-ratio:320/252}
+  .dv[data-kind="paper"] .dv-body{box-shadow:inset 0 0 0 1px var(--bezel-line),inset 0 1px 0 rgba(255,255,255,.08)}
+  .dv[data-kind="paper"] .dv-screen{inset:9.524% 7.5%;border-radius:1px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.35)}
+  .dv[data-kind="paper"] .dv-img{mix-blend-mode:multiply}
+  .dv[data-kind="paper"] .dv-empty{inset:9.524% 7.5%}
+  .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]){max-width:252px;aspect-ratio:252/320}
+  .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]) .dv-body{inset:auto;top:50%;left:50%;width:126.984%;height:78.75%;transform:translate(-50%,-50%) rotate(90deg)}
+  .dv[data-kind="paper"][data-rot="270"] .dv-body{transform:translate(-50%,-50%) rotate(270deg)}
+  .dv[data-kind="paper"][data-rot="180"] .dv-body{transform:rotate(180deg)}
+  .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]) .dv-empty{inset:7.5% 9.524%}
+
+  /* The iPad mini, gold: white front, a rose-gold edge and home button ring.
+     Across (orientation 90/270) it is 203.2 × 134.8 mm, the side bezels
+     21.35 mm (10.507 % of its width), top and bottom 7.2 mm (5.341 %); the
+     home button (10.9 mm) sits in the middle of one side bezel, the camera
+     in the other. Turned clockwise by 90 the home button is on the left,
+     by 270 on the right; upright (0) at the bottom, by 180 at the top. The
+     photo stays upright: the iPad turns it, so only the case changes. */
+  .dv[data-kind="pad"]{aspect-ratio:203.2/134.8;border-radius:7.4%/11.1%}
+  .dv[data-kind="pad"] .dv-body{border-radius:inherit;background:var(--pad);box-shadow:inset 0 0 0 1.5px var(--pad-edge),inset 0 0 0 2.5px rgba(255,255,255,.7),0 0 0 1px var(--pad-line)}
+  .dv[data-kind="pad"] .dv-screen{inset:5.341% 10.507%;border-radius:1px;background-color:#000;box-shadow:0 0 0 1px rgba(0,0,0,.08)}
+  .dv[data-kind="pad"] .dv-empty{inset:5.341% 10.507%;color:#a8afb8}
+  .dv[data-kind="pad"] .dv-body::before,.dv[data-kind="pad"] .dv-body::after{content:"";position:absolute;aspect-ratio:1;border-radius:50%}
+  /* camera */
+  .dv[data-kind="pad"] .dv-body::before{width:1.2%;background:radial-gradient(circle at 40% 40%,#4a4d55 0 30%,#1d1e22 60%);box-shadow:0 0 0 1px rgba(0,0,0,.08)}
+  /* home button */
+  .dv[data-kind="pad"] .dv-body::after{width:5.364%;background:radial-gradient(circle,#fbfaf8 0 62%,#efedea 100%);box-shadow:inset 0 0 0 1.5px var(--pad-ring),inset 0 0 0 2.5px rgba(255,255,255,.6),0 0 0 .5px rgba(0,0,0,.12)}
+  .dv[data-kind="pad"]:not([data-rot="0"],[data-rot="180"]) .dv-body::before{top:50%;right:5.253%;transform:translate(50%,-50%)}
+  .dv[data-kind="pad"]:not([data-rot="0"],[data-rot="180"]) .dv-body::after{top:50%;left:5.253%;transform:translate(-50%,-50%)}
+  .dv[data-kind="pad"][data-rot="270"] .dv-body::before{right:auto;left:5.253%;transform:translate(-50%,-50%)}
+  .dv[data-kind="pad"][data-rot="270"] .dv-body::after{left:auto;right:5.253%;transform:translate(50%,-50%)}
+  .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]){max-width:212px;aspect-ratio:134.8/203.2;border-radius:11.1%/7.4%}
+  .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]) :is(.dv-screen,.dv-empty){inset:10.507% 5.341%}
+  .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]) .dv-body::before{width:1.81%;left:50%;top:5.253%;transform:translate(-50%,-50%)}
+  .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]) .dv-body::after{width:8.086%;left:50%;bottom:5.253%;transform:translate(-50%,50%)}
+  .dv[data-kind="pad"][data-rot="180"] .dv-body::before{top:auto;bottom:5.253%;transform:translate(-50%,50%)}
+  .dv[data-kind="pad"][data-rot="180"] .dv-body::after{bottom:auto;top:5.253%;transform:translate(-50%,-50%)}
   .dv[data-kind="pad"][data-fit="fit"] .dv-img{object-fit:contain}
-  .dv[data-kind="pad"] .dv-empty{inset:11px;color:#a8afb8}
   .dv[data-kind="pad"] .dv-empty b{color:#e6e9ed}
   .dv[data-kind="pad"] .dv-empty .i{color:#a8afb8}
   .dv[data-kind="pad"][data-state="loading"] .dv-screen{--fx-glint:rgba(255,255,255,.08)}
