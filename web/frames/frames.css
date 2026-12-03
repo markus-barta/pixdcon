@@ -97,12 +97,11 @@
   .fc-toggle[aria-expanded="true"] .i{transform:rotate(180deg)}
   .fc-alert{grid-area:alert}
   .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:104px;border-radius:7px}
-  .fx-card:not([data-open]) .dv:is([data-rot="90"],[data-rot="270"]){width:60px}
+  /* standing: a turned e-paper case and an upright iPad are narrower, about as tall as the others */
+  .fx-card:not([data-open]) .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]){width:60px}
+  .fx-card:not([data-open]) .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]){width:50px}
   .fx-card:not([data-open]) .dv{cursor:pointer}
-  .fx-card:not([data-open]) .dv-body{padding:5px;border-radius:7px}
-  .fx-card:not([data-open]) .dv-body::after{display:none}
-  .fx-card:not([data-open]) .dv[data-kind="pad"],.fx-card:not([data-open]) .dv[data-kind="pad"] .dv-body{border-radius:9px}
-  .fx-card:not([data-open]) .dv[data-kind="pad"] .dv-screen{border-radius:5px}
+  .fx-card:not([data-open]) .dv[data-kind="paper"],.fx-card:not([data-open]) .dv[data-kind="paper"] .dv-body{border-radius:7px}
   /* closed: the name and what kind of frame it is share a line, so the card is as tall as a display's row */
   .fx-card:not([data-open]) .fc-title > div{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 10px;min-width:0}
   .fx-card:not([data-open]) .dv-cap{grid-area:cap;align-self:start;margin:4px 0 0;min-height:0;text-align:left}
@@ -432,7 +431,8 @@
     .fx-album[data-open] .fa-top{padding-right:52px}
     .fx-card:not([data-open]){grid-template-columns:84px minmax(0,1fr) auto;column-gap:12px}
     .fx-card:not([data-open]) .dv{width:84px}
-    .fx-card:not([data-open]) .dv:is([data-rot="90"],[data-rot="270"]){width:54px}
+    .fx-card:not([data-open]) .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]){width:54px}
+    .fx-card:not([data-open]) .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]){width:45px}
     /* closed, on a phone: who it is and how it is; the release is in the opened card */
     .fx-card:not([data-open]) .chip.quiet{display:none}
     .fc-toggle span{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
