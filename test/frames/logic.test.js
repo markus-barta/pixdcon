@@ -57,54 +57,55 @@ test("buildPlaylist random: across a wrap every photo still comes once per round
     assert.deepEqual([...shown.slice(start, start + 5)].sort(), ["a", "b", "c", "d", "e"], `round at ${start}: ${shown.slice(start, start + 5)}`);
 });
 
-test("buildPlaylist startAt: the chosen photo comes first, the photo shown now closes the list, every photo once", () => {
+test("buildPlaylist startAt: the list is the round from the chosen photo on, without the photo shown now", () => {
   const all = photos(["a", "b", "c", "d", "e", "f"]);
   const empty = { seed: "r1", rounds: /** @type {string[][]} */ ([]), handed: /** @type {Array<{guid: string, round: number}>} */ ([]) };
   const guids = (/** @type {any} */ r) => r.items.map((/** @type {any} */ i) => i.guid);
-  // Shown now c, chosen e (after it) and a (before it), the whole album handed.
-  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "e" })), ["e", "f", "a", "b", "d", "c"]);
-  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "a" })), ["a", "b", "d", "e", "f", "c"]);
-  // The handed list says the same (the page's estimate steps through it), and the frame stood on c.
+  // Shown now c; chosen e (after it) or a (before it). The firmware does not find c and starts at the first.
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "e" })), ["e", "f", "a", "b", "d"]);
   const r = buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "a" });
-  assert.deepEqual(r.state.handed.map((h) => h.guid), ["a", "b", "d", "e", "f", "c"]);
+  assert.deepEqual(guids(r), ["a", "b", "d", "e", "f"]);
+  // The handed list says the same (the page's estimate steps through it); the round the frame is in
+  // is the list, the photo shown now at its end; the frame stood on c.
+  assert.deepEqual(r.state.handed.map((h) => h.guid), ["a", "b", "d", "e", "f"]);
+  assert.deepEqual(r.state.rounds, [["a", "b", "d", "e", "f", "c"]]);
   assert.equal(r.state.at, "c");
   // Choosing the photo shown now, or one not in the album, changes nothing.
   const plain = guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6 }));
   assert.deepEqual(plain, ["d", "e", "f", "a", "b", "c"]);
   assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "c" })), plain);
   assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "zz" })), plain);
-  // A shorter list starts with the chosen photo; the photo shown now is left out where it does not fit.
+  // A shorter list; no report yet.
   assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 3, startAt: "e" })), ["e", "f", "a"]);
-  // No report yet: the list simply starts with it.
   assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: null, count: 6, startAt: "d" })), ["d", "e", "f", "a", "b", "c"]);
-  // Shuffled: the chosen photo first, the photo shown now last, each photo once.
+  // Shuffled: from the chosen photo on in the round, the photo shown now left out.
   const first = buildPlaylist({ photos: all, order: "random", state: empty, lastShown: null, count: 6 });
-  const shownNow = first.items[2].guid;
-  const chosen = first.items[4].guid;
-  const again = guids(buildPlaylist({ photos: all, order: "random", state: first.state, lastShown: shownNow, count: 6, startAt: chosen }));
-  assert.equal(again[0], chosen);
-  assert.equal(again.at(-1), shownNow);
-  assert.deepEqual([...again].sort(), ["a", "b", "c", "d", "e", "f"]);
+  const round = first.items.map((i) => i.guid);
+  const again = guids(buildPlaylist({ photos: all, order: "random", state: first.state, lastShown: round[2], count: 6, startAt: round[4] }));
+  assert.deepEqual(again, [round[4], round[5], round[0], round[1], round[3]]);
 });
 
-test("buildPlaylist startAt, shuffled: after the chosen list was played, the next sync starts a new round, nothing repeats early", () => {
+test("buildPlaylist startAt: the next sync goes on from where the frame stands, nothing twice before the round is through", () => {
+  // Date order (Codex round 2): shown c, chosen a -> [a, b, d, e, f]; the frame reports f.
+  const six = photos(["a", "b", "c", "d", "e", "f"]);
+  const chosen = buildPlaylist({ photos: six, order: "date", state: { seed: "r1", rounds: [], handed: [] }, lastShown: "c", count: 6, startAt: "a" });
+  const next = buildPlaylist({ photos: six, order: "date", state: chosen.state, lastShown: "f", count: 6, elapsed: 4 }).items.map((i) => i.guid);
+  assert.equal(next.indexOf("a") > next.indexOf("c"), true, `c comes again before a: ${next}`);
   for (const seed of ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"]) {
     const all = photos(["a", "b", "c"]);
     const first = buildPlaylist({ photos: all, order: "random", state: { seed, rounds: [], handed: [] }, lastShown: null, count: 3 });
     const round = first.items.map((i) => i.guid);
-    // Showing the second of the round, the third chosen (Codex's case: [c, a, b], showing a, choose b).
-    const chosen = buildPlaylist({ photos: all, order: "random", state: first.state, lastShown: round[1], count: 3, startAt: round[2] });
-    const list = chosen.items.map((i) => i.guid);
-    assert.deepEqual([list[0], list.at(-1)], [round[2], round[1]], seed);
-    assert.deepEqual(chosen.state.rounds[0], list, "the round the frame is in is the list it holds");
-    // Played to its end: the next list is a whole new round, its first photo not the last one shown.
-    const next = buildPlaylist({ photos: all, order: "random", state: chosen.state, lastShown: list.at(-1) ?? null, count: 3, elapsed: 2 });
-    const after = next.items.map((i) => i.guid);
+    // Codex round 1: [c, a, b], showing a, choose b.
+    const picked = buildPlaylist({ photos: all, order: "random", state: first.state, lastShown: round[1], count: 3, startAt: round[2] });
+    const list = picked.items.map((i) => i.guid);
+    assert.deepEqual(list, [round[2], round[0]], seed);
+    // Played to its end: the photo that was on the screen closes the round, then a new round.
+    const after = buildPlaylist({ photos: all, order: "random", state: picked.state, lastShown: list[1], count: 3, elapsed: 1 }).items.map((i) => i.guid);
+    assert.equal(after[0], round[1], seed);
     assert.deepEqual([...after].sort(), ["a", "b", "c"], seed);
-    assert.notEqual(after[0], list.at(-1), seed);
-    // Stopped half way (it reports the chosen list's second photo): it goes on with the third.
-    const half = buildPlaylist({ photos: all, order: "random", state: chosen.state, lastShown: list[1], count: 3, elapsed: 1 });
-    assert.equal(half.items[0].guid, list[2], seed);
+    // Stopped on the first: it goes on with the second.
+    const half = buildPlaylist({ photos: all, order: "random", state: picked.state, lastShown: list[0], count: 3, elapsed: 0 });
+    assert.equal(half.items[0].guid, list[1], seed);
   }
 });
 

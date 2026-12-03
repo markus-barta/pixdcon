@@ -236,12 +236,13 @@ export class FramesService {
     });
     this.clients.rememberPlaylist(name, {
       ...state,
-      // The choice holds until the frame reports another photo than the one
-      // it shows now (clients.js report): every sync before that hands the
-      // same list.
+      // The choice holds until the frame shows it has moved on (clients.js
+      // report); every sync before that hands the same list. When it first
+      // went out, and from which photo, stay as they were.
       next: chosen,
       nextHanded: chosen !== null,
-      nextFrom: chosen !== null ? shownGuid : null,
+      nextFrom: chosen === null ? null : client.playlist.nextHanded === true && client.playlist.next === chosen ? (client.playlist.nextFrom ?? null) : shownGuid,
+      nextHandedAt: chosen === null ? null : client.playlist.nextHanded === true && client.playlist.next === chosen && client.playlist.nextHandedAt ? client.playlist.nextHandedAt : now,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
       schedule: {
@@ -763,7 +764,9 @@ export class FramesService {
     } else if (body.step === 1 || body.step === -1) {
       const order = this.#orderOf(name);
       if (!order.length) throw new HttpError(503, "not_ready", "The album has no photos yet");
-      const from = client.playlist.next && order.includes(client.playlist.next) ? client.playlist.next : now;
+      // From the choice the page shows (a choice that is up already is not shown), else from the photo shown now.
+      const visible = this.nextOf(name)?.guid ?? null;
+      const from = visible && order.includes(visible) ? visible : now;
       const at = from ? order.indexOf(from) : -1;
       guid = order[(((at < 0 ? (body.step === 1 ? -1 : 0) : at) + body.step) % order.length + order.length) % order.length];
     } else throw new HttpError(400, "invalid_choice", "Send step 1 or -1, or photo: a photo's guid (null: the frame's own order)");

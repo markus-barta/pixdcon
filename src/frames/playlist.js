@@ -275,10 +275,12 @@ export function seededShuffle(items, seed) {
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
+ * @property {boolean} [chosenRound] rounds[0] began with a photo chosen in the page: kept until it is through, in date order too
  * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
  * @property {boolean} [nextHanded]  a list that starts with it was handed out
- * @property {string|null} [nextFrom] the photo the frame showed when that list went out: the choice
- *   holds (every sync hands the same list) until the frame reports another photo
+ * @property {string|null} [nextFrom] the photo the frame showed when that list went out
+ * @property {number|null} [nextHandedAt] when it first went out (epoch ms). The choice holds (every
+ *   sync hands the same list) until the frame reports another photo, or one drawn after that
  *                                   the schedule the frame got with that list (set by the caller):
  *                                   it steps by this one until its next sync, whatever the page set since
  */
@@ -291,9 +293,8 @@ export function seededShuffle(items, seed) {
  * @property {string|null} lastShown guid of the photo the frame reported last
  * @property {number} count          how many pictures to hand out
  * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
- * @property {string|null} [startAt] a photo chosen to come next: the list starts with it, and the photo
- *   shown now closes it (the firmware finds that one in the list and goes on after it, so the next
- *   change is the chosen photo either way; INK 2026-12-03)
+ * @property {string|null} [startAt] a photo chosen to come next: the list starts with it and leaves the
+ *   photo shown now out (the firmware then starts at the list's first; INK 2026-12-03)
  */
 
 /**
@@ -352,9 +353,12 @@ export function buildPlaylist(input) {
     return [...kept, ...fresh(seed).filter((guid) => !inRound.has(guid))];
   };
   let seed = which >= 0 ? seedOf(which, input.state.seed) : input.state.seed;
+  // A round that began with a photo chosen in the page is kept until it is
+  // through, in date order too (date order otherwise makes each round anew).
+  const keepChosen = which === 0 && input.state.chosenRound === true;
   /** @type {string[]} */
   let round =
-    input.order === "date" || which < 0 ? fresh(seed) : current(known[which], seed);
+    (input.order === "date" && !keepChosen) || which < 0 ? fresh(seed) : current(known[which], seed);
   const count = Math.max(0, Math.min(input.count, sorted.length));
   const rounds = [round];
   const seeds = [seed];
@@ -362,16 +366,41 @@ export function buildPlaylist(input) {
   const items = [];
   /** @type {Array<{guid: string, round: number}>} */
   const handed = [];
-  // A photo chosen to come next starts the list where it stands in the
-  // round (not the photo shown now: that one comes next anyway).
+  // A photo chosen to come next: the list is the round the frame is in,
+  // from that photo on and once round, without the photo shown now. The
+  // firmware does not find its photo in the list and starts at its first
+  // (INK), so the chosen photo comes at the next change (after a long press
+  // at once). That list is the round the frame is in from now on, the photo
+  // shown now at its end: the next sync goes on from where the frame stands,
+  // in either order, and nothing comes twice before the round is through.
   const start =
     input.startAt && input.startAt !== input.lastShown && round.includes(input.startAt) ? input.startAt : null;
+  if (start) {
+    const from = round.indexOf(start);
+    const rotated = [...round.slice(from), ...round.slice(0, from)];
+    const listed = rotated.filter((guid) => guid !== input.lastShown).slice(0, count);
+    const inList = new Set(listed);
+    return {
+      items: listed.map((guid) => {
+        const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
+        return { guid: photo.guid, taken: photo.taken };
+      }),
+      state: {
+        seed,
+        order: input.order,
+        rounds: [[...listed, ...rotated.filter((guid) => !inList.has(guid))]],
+        seeds: [seed],
+        handed: listed.map((guid) => ({ guid, round: 0 })),
+        at: input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null,
+        chosenRound: true,
+      },
+    };
+  }
   // The photo shown now counts as already in the list: at a wrap it goes to
   // the new round's end too, so it does not come back right away and a frame
-  // that reports it again is not mistaken for one in the next round. From a
-  // chosen photo, it is passed over where it stands and closes the list.
-  const seen = new Set(input.lastShown && byGuid.has(input.lastShown) && !start ? [input.lastShown] : []);
-  let index = start ? round.indexOf(start) : input.lastShown ? round.indexOf(input.lastShown) + 1 : 0;
+  // that reports it again is not mistaken for one in the next round.
+  const seen = new Set(input.lastShown && byGuid.has(input.lastShown) ? [input.lastShown] : []);
+  let index = input.lastShown ? round.indexOf(input.lastShown) + 1 : 0;
   while (items.length < count) {
     if (index >= round.length) {
       // The next round: the stored one when there is one (a retried sync
@@ -400,12 +429,6 @@ export function buildPlaylist(input) {
       index = 0;
     }
     const guid = round[index++];
-    if (start && guid === input.lastShown && !seen.has(guid)) {
-      // Passed over; from here on it is seen, so where the walk meets it
-      // again it closes the list (below).
-      seen.add(guid);
-      continue;
-    }
     if (seen.has(guid)) {
       // Only when the list covers the whole album: the photo shown now
       // closes it, so a small album still comes round completely.
@@ -421,27 +444,6 @@ export function buildPlaylist(input) {
     items.push({ guid: photo.guid, taken: photo.taken });
     handed.push({ guid, round: rounds.length - 1 });
   }
-  // From a chosen photo, the one shown now closes the list when it was
-  // passed over before the walk came round to it again (it stood before the
-  // chosen one), so the frame keeps its picture on the card.
-  if (start && input.lastShown && byGuid.has(input.lastShown) && items.length < count && !handed.some((item) => item.guid === input.lastShown)) {
-    const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(input.lastShown));
-    items.push({ guid: photo.guid, taken: photo.taken });
-    handed.push({ guid: photo.guid, round: rounds.length - 1 });
-  }
   const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
-  if (start) {
-    // From a chosen photo the list is no longer a stretch of the stored
-    // rounds (the photo shown now moved to its end): the round the frame is
-    // in becomes the list itself, the photos it does not hold after it, so
-    // the next sync goes on from where the frame stands without repeats.
-    const listed = items.map((item) => item.guid);
-    const inList = new Set(listed);
-    const round0 = [...listed, ...fresh(seed).filter((guid) => !inList.has(guid))];
-    return {
-      items,
-      state: { seed, order: input.order, rounds: [round0], seeds: [seed], handed: listed.map((guid) => ({ guid, round: 0 })), at },
-    };
-  }
-  return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };
+  return { items, state: { seed, order: input.order, rounds, seeds, handed, at, chosenRound: keepChosen } };
 }

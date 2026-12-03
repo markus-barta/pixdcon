@@ -228,6 +228,8 @@ export class FrameClients {
         next: typeof raw.playlist?.next === "string" ? raw.playlist.next : null,
         nextHanded: raw.playlist?.nextHanded === true,
         nextFrom: typeof raw.playlist?.nextFrom === "string" ? raw.playlist.nextFrom : null,
+        nextHandedAt: Number(raw.playlist?.nextHandedAt) || null,
+        chosenRound: raw.playlist?.chosenRound === true,
       },
     };
   }
@@ -610,20 +612,6 @@ export class FrameClients {
         client.lastSet = { ...client.lastSet, status: "done" };
     }
     client.state = normaliseState(body, client.state);
-    // A photo chosen in the page holds while the frame still shows the photo
-    // it showed when the list that starts with the choice went out: a sync
-    // before its next change, or one whose download failed, gets that list
-    // again. Another photo (the chosen one, or one stepped to at the frame)
-    // ends it.
-    const chosen = client.playlist;
-    if (chosen?.next && chosen.nextHanded && chosen.nextFrom) {
-      const shown = String(/** @type {any} */ (client.state)?.photo?.id ?? "").split("-")[0].toUpperCase();
-      if (shown && shown !== chosen.nextFrom.replace(/-/g, "").toUpperCase()) {
-        chosen.next = null;
-        chosen.nextHanded = false;
-        chosen.nextFrom = null;
-      }
-    }
     // shown_at from a frame clock that is off (or a made-up value) is not
     // used: only a time from the last three days up to ten minutes ahead.
     const photo = /** @type {any} */ (client.state.photo);
@@ -637,6 +625,24 @@ export class FrameClients {
     // night_until likewise: the night's end, at most a day ahead.
     if (typeof state.nightUntil === "number" && (state.nightUntil < now - 600_000 || state.nightUntil > now + 86_400_000 + 600_000))
       state.nightUntil = undefined;
+    // A photo chosen in the page, handed with a sync, holds (every sync
+    // hands the same list again: one before the frame's next change, or one
+    // whose download failed) until the frame shows it has moved on: it
+    // reports the chosen photo, another photo than the one it showed when
+    // the list went out, or a picture drawn after that.
+    const chosen = client.playlist;
+    if (chosen?.next && chosen.nextHanded) {
+      const flat = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
+      const shown = String(state?.photo?.id ?? "").split("-")[0].toUpperCase();
+      const moved = shown !== "" && (shown === flat(chosen.next) || (chosen.nextFrom !== null && chosen.nextFrom !== undefined && shown !== flat(chosen.nextFrom)));
+      const drawnSince = typeof state?.photo?.shownAt === "number" && typeof chosen.nextHandedAt === "number" && state.photo.shownAt > chosen.nextHandedAt;
+      if (moved || drawnSince) {
+        chosen.next = null;
+        chosen.nextHanded = false;
+        chosen.nextFrom = null;
+        chosen.nextHandedAt = null;
+      }
+    }
     this.#dirty("state");
     return client;
   }
@@ -813,6 +819,7 @@ export class FrameClients {
     client.playlist.next = guid;
     client.playlist.nextHanded = false;
     client.playlist.nextFrom = null;
+    client.playlist.nextHandedAt = null;
     this.#dirty();
   }
 

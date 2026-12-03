@@ -658,7 +658,7 @@ test("frames: a setting added to the schema is filled in on load, with a new rev
   await fourth.stop();
 });
 
-test("frames: the page chooses the inkplate's next photo; it goes out first with the next sync, the photo shown now last", async (t) => {
+test("frames: the page chooses the inkplate's next photo; it goes out first with the next sync, until the frame has moved on", async (t) => {
   const { call, pair, clock, base } = await stack(t, { photos: 3 });
   await pair("inkplate6", "inkplate", TOKEN_A);
   // Oldest first: three photos of 2010, then 2021, 2023, 2024.
@@ -690,9 +690,10 @@ test("frames: the page chooses the inkplate's next photo; it goes out first with
   assert.deepEqual([preview.status, preview.headers.get("content-type")], [200, "image/png"]);
   const missing = await fetch(`${base}/api/v2/frames/clients/inkplate6/preview.png?photo=nope`);
   assert.equal(missing.status, 404);
-  // The next sync hands it first and the photo shown now last, every photo once.
+  // The next sync hands the round from it on, without the photo shown now (the firmware does not
+  // find its photo and starts at the first).
   const handed = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[1])}`, { token: TOKEN_A })).body;
-  assert.deepEqual(handed.images.map((/** @type {any} */ i) => i.id), [order[4], order[5], order[0], order[2], order[3], order[1]].map(idOf));
+  assert.deepEqual(handed.images.map((/** @type {any} */ i) => i.id), [order[4], order[5], order[0], order[2], order[3]].map(idOf));
   assert.equal((await view()).next.handed, true, "went out: it comes at the frame's next change");
   // The state report of that wake-up (the daily sync: the photo shown now stays up, or a download
   // that failed) still shows the old photo: the choice holds, and a sync before the next change
@@ -706,12 +707,23 @@ test("frames: the page chooses the inkplate's next photo; it goes out first with
   await clock.advance(61 * 60_000);
   let after = await view();
   assert.deepEqual([after.showing.guid, after.showing.estimated, after.next], [order[4], true, null]);
-  // The frame says so at its next sync: the choice is done, the list goes on after it.
+  // Next and Previous now step from the photo up (the chosen one), not from the hidden choice.
+  assert.equal((await choose({ step: 1 })).body.next.guid, order[5]);
+  await choose({ photo: order[4] });
+  // The frame says so at its next sync: the choice is done, the list goes on after it, and the photo
+  // that was on the screen when the choice went out comes before anything repeats.
   const onward = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[4])}`, { token: TOKEN_A })).body;
-  assert.equal(onward.images[0].id, idOf(order[5]), "after the chosen photo, the frame's own order");
+  assert.deepEqual(onward.images.map((/** @type {any} */ i) => i.id).slice(0, 5), [order[5], order[0], order[2], order[3], order[1]].map(idOf));
   assert.equal(new Set(onward.images.map((/** @type {any} */ i) => i.id)).size, onward.images.length);
   after = await view();
   assert.equal(after.next, null);
+  // A choice made before the frame ever said what it shows ends when it shows it; a frame back on the
+  // old photo after a whole round (a picture drawn since the list went out) ends it too.
+  await choose({ photo: order[2] });
+  await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A });
+  await clock.advance(5 * 60_000);
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: idOf(order[5]), shown_at: Math.floor(clock.now() / 1000) } });
+  assert.equal((await view()).next, null, "a picture drawn after the list went out");
   // A long press: the frame draws the chosen photo right after the sync and says so.
   await choose({ photo: order[0] });
   await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[4])}`, { token: TOKEN_A });
@@ -726,6 +738,21 @@ test("frames: the page chooses the inkplate's next photo; it goes out first with
   await pair("ipad-wz", "ipad", TOKEN_B);
   const ipad = await call("POST", "/api/v2/frames/clients/ipad-wz/next", { body: { step: 1 } });
   assert.deepEqual([ipad.status, ipad.body.code], [404, "no_images"]);
+});
+
+test("frames: a next photo chosen before the frame ever reported ends when the frame shows it", async (t) => {
+  const { call, pair } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const guid = "22222222-BBBB-4000-8000-000000000002";
+  const chosen = await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: guid } });
+  assert.equal(chosen.body.next.guid, guid);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.equal(s.images[0].id.startsWith("22222222BBBB"), true, "it comes first");
+  // A report naming the old nothing: still to come; naming the chosen photo: done.
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { battery_v: 4.1 } });
+  assert.equal((await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.next?.guid, guid);
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id } });
+  assert.equal((await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.next, null);
 });
 
 test("frames: the inkplate's menu_previews and permanent marks are JSON booleans, on by default, and switching them loads no picture", async (t) => {

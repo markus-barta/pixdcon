@@ -273,8 +273,8 @@ The Inkplate's menu shows small previews of the previous and next photo (setting
 on by default; off opens the menu faster; it changes no picture). Its permanent marks top right can
 be switched off one by one: the battery (`mark_battery`) and the charging line (`mark_charging`); at
 15 % or less the battery shows anyway, error marks always. Previous and Next under the Inkplate's
-picture (or its left and right half) choose the photo it shows next: it goes out first in the list of
-its next sync (03:30, or at once with a long press on the frame), the photo shown now last.
+picture (or its left and right half) choose the photo it shows next: the list of its next sync (03:30,
+or at once with a long press on the frame) starts with it, without the photo shown now.
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
 
