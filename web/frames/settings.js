@@ -328,6 +328,16 @@ export function readForm(form) {
 export function syncRow(row) {
   const kind = row.dataset.kind;
   const key = row.dataset.key ?? "";
+  // "Chosen years" needs a year (the server refuses it without): picking it
+  // with none ticks the newest, so both go out in the same save.
+  if (key === "range" && readRow(row) === "years") {
+    const years = row.closest("form")?.querySelector('.fs-row[data-key="range_years"]');
+    if (years && !years.querySelector("input[type=checkbox]:checked")) {
+      const boxes = years.querySelectorAll("input[type=checkbox]");
+      const newest = /** @type {HTMLInputElement|undefined} */ (boxes[boxes.length - 1]);
+      if (newest) newest.checked = true;
+    }
+  }
   if (kind === "range") {
     const input = row.querySelector("input[type=range]");
     const output = row.querySelector("output");
