@@ -560,6 +560,29 @@ test("frames: an iPad reports when its photo went up, when the next comes and ho
   assert.equal((await state()).nextAt, (now + 86_400) * 1000, "a day ahead is fine");
 });
 
+test("frames: marks hidden at the inkplate (\"Anzeige\"): the state says so, the page's preview has no date and number", async (t) => {
+  const { call, pair, render, base } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { date: "day", number: "x/y" } } });
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync?caps=captions", { token: TOKEN_A })).body;
+  /** @param {any} body */
+  const report = async (body) => {
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id, ...body } });
+    return (await call("GET", "/api/v2/frames")).body;
+  };
+  const shown = await report({});
+  const before = shown.render.frames.inkplate6.showing.previewKey;
+  await fetch(`${base}/api/v2/frames/clients/inkplate6/preview.png`);
+  assert.deepEqual([render.calls.at(-1)?.date, render.calls.at(-1)?.number], ["day", "1/3"]);
+  const hidden = await report({ marks_hidden: true });
+  assert.equal(hidden.clients[0].state.marksHidden, true);
+  assert.notEqual(hidden.render.frames.inkplate6.showing.previewKey, before, "the page asks for its preview anew");
+  await fetch(`${base}/api/v2/frames/clients/inkplate6/preview.png`);
+  assert.deepEqual([render.calls.at(-1)?.date, render.calls.at(-1)?.number], ["off", ""], "the preview as the frame shows it");
+  assert.equal((await report({})).clients[0].state.marksHidden, true, "a report without it keeps it");
+  assert.equal((await report({ marks_hidden: false })).clients[0].state.marksHidden, false);
+});
+
 test("frames: an iPad says what holds its show (held: night | battery); a snapshot without it means nothing does", async (t) => {
   const { call, pair } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);

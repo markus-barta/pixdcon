@@ -706,7 +706,8 @@ export class FramesService {
     const client = this.clients.get(name);
     const id = this.#idOf(name, guid, numbering);
     if (!client.captions) return id;
-    const drawn = JSON.stringify([client.settings.date, client.settings.overlay_style, this.#numberText(name, guid, numbering, true)]);
+    const hidden = /** @type {any} */ (client.state)?.marksHidden === true;
+    const drawn = JSON.stringify([client.settings.date, client.settings.overlay_style, this.#numberText(name, guid, numbering, true), hidden]);
     return `${id}-${createHash("sha1").update(drawn).digest("hex").slice(0, 6)}`;
   }
 
@@ -809,6 +810,11 @@ export class FramesService {
       number: this.#numberText(name, photo.guid, this.#numbering(), true),
       taken: photo.taken,
     };
+    // Marks hidden at the frame ("Anzeige" in its menu): no date, no number.
+    if (/** @type {any} */ (client.state)?.marksHidden === true) {
+      options.date = "off";
+      options.number = "";
+    }
     const key = `${photo.guid}|${JSON.stringify(options)}`;
     const kept = this.previews.get(name) ?? [];
     const hit = kept.find((entry) => entry.key === key);
