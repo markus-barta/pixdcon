@@ -933,8 +933,10 @@ export function normaliseState(body, previous) {
     screen: SCREENS.has(b.screen) ? b.screen : snapshot ? undefined : /** @type {any} */ (previous)?.screen,
     // iPad: what holds the show right now ("night": a dark night; "battery":
     // "Bitte laden" on the photo at 5 % or less), null when nothing does. A
-    // snapshot without it means nothing holds it; another value is ignored.
-    held: HOLDS.has(b.held) ? b.held : snapshot || b.held === null ? undefined : /** @type {any} */ (previous)?.held,
+    // snapshot without it means nothing holds it; a report that leaves it
+    // out keeps it; any other value (null, or one pixdcon does not know)
+    // says nothing holds it that the page could name.
+    held: HOLDS.has(b.held) ? b.held : snapshot || "held" in b ? undefined : /** @type {any} */ (previous)?.held,
   };
   return state;
 }

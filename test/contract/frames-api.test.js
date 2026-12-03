@@ -570,6 +570,8 @@ test("frames: an iPad says what holds its show (held: night | battery); a snapsh
   };
   assert.equal((await report({ playing: true, screen: "on", held: "battery" })).held, "battery");
   assert.equal((await report({ done: [] })).held, "battery", "a report of done commands only changes nothing");
+  assert.equal((await report({ done: [], held: "sleepy" })).held, undefined, "an unknown value in a partial report clears it too");
+  assert.equal((await report({ playing: true, screen: "on", held: "battery" })).held, "battery");
   assert.equal((await report({ playing: true, screen: "off", held: "night" })).held, "night");
   assert.equal((await report({ playing: true, screen: "on" })).held, undefined, "a snapshot without it: nothing holds the show");
   assert.equal((await report({ playing: true, screen: "on", held: "sleepy" })).held, undefined, "an unknown value is ignored");
