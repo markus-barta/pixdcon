@@ -810,6 +810,33 @@ test("frames: a choice taken back while the frame is in its second shuffled roun
   assert.deepEqual(await run(true), await run(false));
 });
 
+test("frames: a choice taken back after the frame came round its whole list counts from when that list went out (Codex round 5)", async (t) => {
+  /** @param {boolean} choose */
+  const run = async (choose) => {
+    const { call, pair, clock } = await stack(t, { photos: 3 });
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order: "random" } } });
+    const sync = async (/** @type {string} */ photo) =>
+      (await call("GET", `/api/v2/clients/inkplate6/sync${photo ? `?photo=${photo}` : ""}`, { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id);
+    const guidOf = (/** @type {string} */ id) => {
+      const flat = id.split("-")[0];
+      return `${flat.slice(0, 8)}-${flat.slice(8, 12)}-${flat.slice(12, 16)}-${flat.slice(16, 20)}-${flat.slice(20)}`;
+    };
+    const a = await sync("");
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: a[0] } });
+    const b = await sync(a[0]);
+    // Six hourly changes later the frame stands on the photo that closed its list again.
+    await clock.advance(6 * 60 * 60_000 + 60_000);
+    if (choose) {
+      await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: guidOf(b[2]) } });
+      assert.equal((await sync(a[0]))[0], b[2]);
+      await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+    }
+    return sync(a[0]);
+  };
+  assert.deepEqual(await run(true), await run(false));
+});
+
 test("frames: the inkplate's menu_previews and permanent marks are JSON booleans, on by default, and switching them loads no picture", async (t) => {
   const { call, pair } = await stack(t);
   await pair("inkplate6", "inkplate", TOKEN_A);

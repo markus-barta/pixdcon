@@ -860,6 +860,7 @@ function storedPlaylist(v) {
     seeds: Array.isArray(v.seeds) ? v.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
     handed: v.handed.filter((/** @type {any} */ h) => h && typeof h.guid === "string" && Number.isInteger(h.round)),
     at: typeof v.at === "string" ? v.at : null,
+    handedAt: Number(v.handedAt) || undefined,
   };
 }
 

@@ -213,21 +213,21 @@ export class FramesService {
     // picture on its card and downloads only the ids it does not have yet.
     const count = Math.min(MAX_PLAYLIST, photos.length);
     const now = this.deps.clock.now();
-    const elapsed = client.playlist.handedAt
+    // A choice taken back before the frame moved on: go on from the
+    // playlist as it was before it (its list, and when that went out).
+    const base = client.playlist.resume ?? client.playlist;
+    const elapsed = base.handedAt
       ? changesBetween(
-          client.playlist.handedAt,
+          base.handedAt,
           now,
           Number(client.settings.interval_min) || 60,
           /** @type {any} */ (client.settings.night) ?? null,
           this.zone,
         )
       : 0;
-    // A photo chosen in the page comes first; the photo shown now closes the
-    // list, so the frame's next change is the chosen one (playlist.js).
+    // A photo chosen in the page comes first and the photo shown now is
+    // left out, so the frame's next change is the chosen one (playlist.js).
     const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
-    // A choice taken back before the frame moved on: go on from the
-    // playlist as it was before it.
-    const base = client.playlist.resume ?? client.playlist;
     const { items, state } = buildPlaylist({
       photos,
       order: client.settings.order === "random" ? "random" : "date",
@@ -252,7 +252,7 @@ export class FramesService {
           ? null
           : client.playlist.nextHanded === true && client.playlist.next === chosen
             ? (client.playlist.beforeChoice ?? null)
-            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null },
+            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null, handedAt: base.handedAt },
       resume: null,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
