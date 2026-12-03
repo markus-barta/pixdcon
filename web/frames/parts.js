@@ -136,6 +136,17 @@ export function whenText(at, now) {
 }
 
 /**
+ * A time the frame announced that is still to come. "next 08:04" at 08:10 is
+ * a promise already broken (the frame went offline, or its timer ran late),
+ * so a time that has passed is not shown at all; the next report brings the
+ * new one.
+ *
+ * @param {unknown} at epoch ms
+ * @param {number} now
+ */
+const ahead = (at, now) => typeof at === "number" && at > now;
+
+/**
  * The lines under the device: what is on it, and how sure that is.
  *
  * An e-paper frame changes its picture on its own between two syncs, so
@@ -161,7 +172,7 @@ export function captionHtml(frame, showing, now) {
     const first = `<b>${showing.estimated ? "Probably showing" : "On the frame now"}</b>${date ? ` · taken ${esc(date)}` : ""}`;
     const second = [];
     if (typeof showing.confirmedAt === "number" && showing.confirmedAt > 0) second.push(`confirmed ${agoHtml(showing.confirmedAt)}`);
-    if (typeof showing.nextChangeAt === "number" && showing.nextChangeAt > 0)
+    if (ahead(showing.nextChangeAt, now))
       second.push(`next change <span class="num">${esc(whenText(showing.nextChangeAt, now))}</span>`);
     return `<span>${first}</span>${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
   }
@@ -176,11 +187,11 @@ export function captionHtml(frame, showing, now) {
     // The night: the screen is off (a dark night) or dim (dimmed, or woken for a while); `nightUntil` is when it ends.
     // Both come from the frame alone: "night now" at the frame is a night outside the hours of its night setting.
     const night = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
-    const until = night && typeof state.nightUntil === "number" && state.nightUntil > 0 ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
+    const until = night && ahead(state.nightUntil, now) ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
     const dark = night ? `${night}${until}` : "";
     const second = [];
     if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
-    if (typeof state.nextAt === "number" && state.nextAt > 0) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
+    if (ahead(state.nextAt, now)) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
     // That the show is paused is the slideshow chip's word; the caption adds only what the chip does not say.
     if (dark) second.push(dark);
     return `${parts.length ? `<span>${parts.join(" · ")}</span>` : ""}${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
