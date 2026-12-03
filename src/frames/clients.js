@@ -558,10 +558,15 @@ export class FrameClients {
       // A change from the page lands on the grid of a range with a step (the
       // frame ignores a value off it, iPad settings v2); what a frame reports
       // is taken as it is.
-      if (spec?.kind === "range" && spec.step && typeof checked.value === "number") {
-        const steps = (checked.value - spec.from) / spec.step;
+      if (spec?.kind === "range" && spec.step && typeof value === "number") {
+        // On the raw value (checkValue rounds to three decimals, finer than a step may be).
+        const steps = (value - spec.from) / spec.step;
         if (Math.abs(steps - Math.round(steps)) > 1e-6)
           throw new HttpError(400, "invalid_setting", `${key}: in steps of ${spec.step} from ${spec.from}`, { key });
+        // The grid point itself, as precise as the step and its start are written.
+        const places = (/** @type {number} */ n) => (String(n).split(".")[1] ?? "").length;
+        taken[key] = Number((spec.from + Math.round(steps) * spec.step).toFixed(Math.max(places(spec.step), places(spec.from))));
+        continue;
       }
       taken[key] = checked.value;
     }

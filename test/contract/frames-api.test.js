@@ -642,6 +642,13 @@ test("frames: iPad settings v2 — choices in the schema's own shapes (int with 
   const offGrid = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { night_brightness: 0.371 } } });
   assert.deepEqual([offGrid.status, offGrid.body.code], [400, "invalid_setting"]);
   assert.equal((await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { night_brightness: 0.37 } } })).status, 200);
+  // A step finer than three decimals keeps its grid point (Codex round 1 on #70).
+  await call("POST", "/api/v2/clients/ipad-wz/state", {
+    token: TOKEN_B,
+    body: { playing: true, settings: { ...settings, brightness: 0.5 }, capabilities: { commands: ["next", "prev", "pause", "resume", "set", "night_now", "sync"], settings: { ...choices, brightness: { kind: "range", from: 0, to: 1, step: 0.0025 } } } },
+  });
+  const fine = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { brightness: 0.0075 } } });
+  assert.deepEqual([fine.status, fine.body.lastSet.args.brightness], [200, 0.0075]);
   const noYears = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "years", range_years: [] } } });
   assert.deepEqual([noYears.status, noYears.body.code], [400, "invalid_setting"]);
   assert.equal((await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "all", range_years: [] } } })).status, 200);
