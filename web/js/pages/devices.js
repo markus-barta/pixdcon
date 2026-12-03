@@ -181,7 +181,7 @@ function createRow(view) {
  * A reserved line: its class, its tooltip and what it says.
  *
  * @param {HTMLElement} line
- * @param {string} cls the line's own classes: "" or "ovr", "warn" for a source; "st-line <kind>", "dev-note"
+ * @param {string} cls the line's own classes: "" or "ovr", "warn" for a source; "idle" for the ordinary state (Your choice, Playing, Auto), which is said quietly; "st-line <kind>", "dev-note"
  * @param {string} html
  * @param {string|null} [title] the whole sentence, for a line that clips
  */
@@ -323,7 +323,7 @@ function updateRow(row, view, state) {
     const asked = MODE_REFUSED[/** @type {"play"|"pause"|"stop"} */ (String(moding.value))];
     const text = asked && said.startsWith("Not changed: ") ? `${asked}: ${said.slice("Not changed: ".length)}` : said;
     writeLine(row.modeLine, "", failHtml(text), text);
-  } else writeLine(row.modeLine, "", `<span class="ell">${esc(mode.label)}</span>`, mode.title);
+  } else writeLine(row.modeLine, mode.value === "play" ? "idle" : "", `<span class="ell">${esc(mode.label)}</span>`, mode.title);
 
   // Brightness: Auto, the slider (always live, A6) and the level
   const bri = brightnessCell(view);
@@ -348,7 +348,7 @@ function updateRow(row, view, state) {
   else if (briOp.failure) {
     const text = failureMessage(briOp.failure, "Not changed");
     writeLine(row.brightnessLine, "", failHtml(text), text);
-  } else writeLine(row.brightnessLine, bri.cls, `<span class="ell">${esc(bri.text)}</span>`, bri.title || bri.text);
+  } else writeLine(row.brightnessLine, bri.cls || (bri.auto ? "idle" : ""), `<span class="ell">${esc(bri.text)}</span>`, bri.title || bri.text);
 
   // Open
   setAttr(row.open, "href", deviceHash(view.name));
@@ -409,7 +409,8 @@ function sceneCell(row, view, state, switching, frozen) {
     : "";
   writeLine(
     row.sceneLine,
-    base.cls ?? "",
+    // "Your choice" with nothing beside it is the ordinary state: said quietly ("idle"), like Playing and Auto.
+    base.cls ?? (base.text === "Your choice" && !extra && !action ? "idle" : ""),
     `${base.icon ? icon(base.icon) : ""}<span class="ell">${esc(base.text)}</span>${extra}${action ? `${sep}${action}` : ""}`,
     base.extra ? `${base.text} · ${base.extra.title ?? base.extra.text}` : (base.title ?? null),
   );
@@ -777,6 +778,7 @@ export const page = {
     root.className = "p-devices";
     root.innerHTML = `
       <div class="head"><h1 tabindex="-1">Devices</h1><span class="sub" role="status"></span><div class="right"></div></div>
+      <div class="wall-pairing" data-wall-pairing></div>
       <div class="dt" role="table" aria-label="Devices">
         <div class="dt-head" role="row"><span role="columnheader"><span class="vh">Preview</span></span><span role="columnheader">Display</span><span role="columnheader">Scene</span><span role="columnheader">Mode</span><span role="columnheader">Brightness</span><span role="columnheader"><span class="vh">Open</span></span></div>
         <div class="dt-body" role="rowgroup"></div>

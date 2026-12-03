@@ -16649,3 +16649,72 @@ test("PIXD-114 edit page: Save and Cancel lead back to the display; the row's ow
     await drain(calls);
   }
 }));
+
+test("PIXD-114 (gate PR #57): pairing requests come first in the document: the Devices page has their slot between its title and the display rows, the photo frames' slot after them, in every state of the page", async () => {
+  const calls = heldFetch();
+  /** The page's blocks in document order, by what they are. @param {any} root */
+  const blocks = (root) => root.children.map((/** @type {any} */ child) => (child.hasAttribute("data-wall-pairing") ? "pairing" : child.hasAttribute("data-wall-frames") ? "frames" : child.className.split(" ")[0]));
+  const root = pageRoot();
+  try {
+    // Displays listed.
+    bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
+    devicesPage.mount(root, {});
+    assert.deepEqual(blocks(root), ["head", "pairing", "dt", "empty-slot", "frames"], "title, pairing requests, displays, photo frames");
+    const [pairing, table] = [root.querySelector("[data-wall-pairing]"), root.querySelector(".dt")];
+    assert.equal(root.children.indexOf(pairing) < root.children.indexOf(table), true, "the banner's slot comes before the display rows");
+    assert.equal(table.querySelectorAll(".dt-row").length, 2);
+    assert.equal(pairing.querySelector(".dt-row"), null, "it is a block of its own, not a part of the table");
+    // What the frames module puts there is theirs: an Accept there starts nothing of the Devices page.
+    pairing.innerHTML = `<section class="p-frames fx-pairing"><button type="button" data-act="pair-accept" data-name="ipad-kitchen" data-code="482913">The codes match: accept</button></section>`;
+    click(pairing.querySelector("button"));
+    await settle();
+    assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), []);
+    // No display yet: the same order, the empty state where the table was.
+    devicesPage.unmount();
+    bootPages(() => []);
+    devicesPage.mount(root, {});
+    assert.deepEqual(blocks(root), ["head", "pairing", "dt", "empty-slot", "frames"]);
+    assert.equal(root.querySelector(".dt").hidden, true);
+  } finally {
+    devicesPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+});
+
+test("PIXD-114 (gate PR #59, 2): on the edit page of a display that exists only in the MQTT config overlay, a failed 'Add to config.json' says why under its row, the editor stays, and the button retries", async () => r6Browser(async ({ location }) => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e, origin: "blob" }), view("d2", { epoch: e })]);
+  const root = pageRoot();
+  try {
+    location.hash = "#/devices/d1/edit";
+    configPage.mount(root, { view: "device", device: "d1" });
+    const adopt = () => root.querySelector('[data-act="adopt"][data-device="d1"]');
+    assert.ok(adopt(), "the row offers to add the display");
+    assert.ok(root.querySelector(".ct-edit form"), "the editor is open");
+    assert.equal(click(adopt()), true);
+    await settle();
+    const post = pending(calls, "POST", "/api/v2/devices/d1/adopt");
+    assert.deepEqual(post.body, {});
+    assert.match(adopt().textContent, /Adding…/);
+    post.answer(500, {});
+    await settle();
+    // The failure is said, between the row and its editor, and nothing else changed.
+    const rows = root.querySelector(".ct-body").children.map((/** @type {any} */ child) => child.className);
+    assert.deepEqual(rows, ["ct-row open", "slot ct-note open", "ct-edit"], "row, what its action said, editor");
+    assert.match(root.querySelector(".ct-note").textContent, /^Not added: pixdcon failed to answer \(500\)\.$/);
+    assert.ok(root.querySelector(".ct-edit form"), "the editor stays");
+    assert.equal(location.hash, "#/devices/d1/edit", "and the page");
+    assert.equal(adopt().disabled, false, "the button is there for another try");
+    assert.match(adopt().textContent, /Add to config\.json/);
+    // Another try sends again; while it runs the old failure is not said.
+    assert.equal(click(adopt()), true);
+    await settle();
+    assert.equal(calls.filter((c) => c.method === "POST" && c.url.endsWith("/api/v2/devices/d1/adopt")).length, 2);
+    assert.equal(root.querySelector(".ct-note"), null);
+  } finally {
+    configPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+}));

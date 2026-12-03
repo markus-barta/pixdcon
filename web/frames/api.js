@@ -34,7 +34,11 @@ export async function call(method, path, body, timeoutMs) {
     if (response.ok) throw new Error(text ? "pixdcon's answer was not readable" : "pixdcon's answer was empty");
     throw new Error(`pixdcon answered ${response.status}`);
   }
-  if (!response.ok) throw new Error(answer?.error ?? `pixdcon answered ${response.status}`);
+  if (!response.ok) {
+    // The frames API says why in `error`, a sentence; the device API's envelope has it in `error.message`. Anything else: the status.
+    const why = typeof answer?.error === "string" ? answer.error : typeof answer?.error?.message === "string" ? answer.error.message : "";
+    throw new Error(why || `pixdcon answered ${response.status}`);
+  }
   if (answer === null || typeof answer !== "object") throw new Error("pixdcon's answer was not readable");
   return answer;
 }

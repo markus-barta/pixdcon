@@ -11,7 +11,9 @@
  * It builds its part once and puts it into the slot the Devices page leaves
  * for it (`[data-wall-frames]`, web/js/pages/devices.js) whenever that page
  * is open; while another page is open the part waits detached and asks
- * nothing. It shares app.css and the pure helpers dom.js and format.js; its
+ * nothing. Pairing requests are a block of their own in a second slot of
+ * that page, above the displays (`[data-wall-pairing]`): a request waits
+ * for you, so it comes first, on the screen and for the keyboard alike. It shares app.css and the pure helpers dom.js and format.js; its
  * own pieces are parts.js (what things read like), settings.js (the form of
  * a frame) and frames.css. Every call to pixdcon is made here, through `call`.
  *
@@ -79,6 +81,7 @@ import {
 } from "./parts.js";
 import { NAME_KEY, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
 import { createSaver } from "./saver.js";
+import { createPairingAnswers, seatPairing } from "./pairing.js";
 import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
 
 const TICK_MS = 1000;
@@ -111,6 +114,8 @@ const TILES = 21;
 
 /** @type {HTMLElement|null} */
 let root = null;
+/** The block of pairing requests: an element of its own, in the Devices page's slot above the displays. @type {HTMLElement|null} */
+let pairing = null;
 /** The last answer of GET /api/v2/frames. @type {any} */
 let data = null;
 let loadError = "";
@@ -132,7 +137,6 @@ const ui = {
   /** The album's card shows its facts, its link and the newest photos large. */
   albumOpen: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
-  /** @type {Map<string, {busy?: string, error?: string}>} */ pair: new Map(),
   /** What the screen reader heard last of the sync. */
   live: { phase: "", decile: -1, syncing: false },
   /** The speed the page works out when the answer has none. */
@@ -415,10 +419,11 @@ function paintMosaic(album, photos) {
 
 function paintPairing() {
   const requests = data.pairing ?? [];
-  const section = q(".fx-pairing");
-  for (const name of [...ui.pair.keys()]) if (!requests.some((/** @type {any} */ r) => r.name === name)) ui.pair.delete(name);
+  const section = pairing;
+  if (!section) return;
+  answers.keep(requests.map((/** @type {any} */ r) => r.name));
   keepFocus(section, () =>
-    setHtml(section, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, ui.pair.get(r.name))).join("")),
+    setHtml(section, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),
   );
   section.hidden = requests.length === 0;
 }
@@ -579,12 +584,20 @@ function paintCommands(card) {
     });
   }
   slot.hidden = commands.length === 0;
+  // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
+  const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && command !== "pause" ? " · wakes the frame" : "");
   const button = slot.querySelector("[data-toggle]");
   if (button) {
     const command = playing ? "pause" : "resume";
     setAttr(button, "data-command", command);
-    setAttr(button, "aria-label", COMMANDS[command].label);
-    setAttr(button, "title", COMMANDS[command].label);
+    setAttr(button, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
+    setAttr(button, "title", `${COMMANDS[command].label}${wakes(command)}`);
+  }
+  for (const each of slot.querySelectorAll("[data-command]:not([data-toggle])")) {
+    const command = each.getAttribute("data-command") ?? "";
+    if (!Object.hasOwn(COMMANDS, command)) continue;
+    setAttr(each, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
+    setAttr(each, "title", `${COMMANDS[command].label}${wakes(command)}`);
   }
   const waiting = Number(frame.pendingCommands) || 0;
   const note = cq(card, ".dv-note");
@@ -854,24 +867,22 @@ async function sendCommand(button, name) {
   await refresh();
 }
 
-/** @param {"accept"|"reject"} what @param {string} name @param {string} code */
-async function answerPairing(what, name, code) {
-  ui.pair.set(name, { busy: what });
-  paintPairing();
-  try {
-    if (what === "accept") {
-      await call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code });
-      say(`${name} is paired.`);
-    } else {
-      await call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`);
-      say(`The request of ${name} was rejected.`);
-    }
-    ui.pair.delete(name);
-  } catch (error) {
-    ui.pair.set(name, { error: `Not ${what}ed: ${reason(error)}` });
-  }
-  await refresh();
-}
+/**
+ * The answers to pairing requests (pairing.js): one POST per request at a
+ * time, whoever asks for it and however often.
+ */
+const answers = createPairingAnswers({
+  send: (what, name, code) =>
+    what === "accept"
+      ? call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code })
+      : call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`),
+  said: (what, name) => say(what === "accept" ? `${name} is paired.` : `The request of ${name} was rejected.`),
+  failedText: (what, error) => `Not ${what}ed: ${reason(error)}`,
+  paint: () => {
+    if (data) paintPairing();
+  },
+  after: refresh,
+});
 
 async function syncAlbum() {
   ui.albumBusy = "sync";
@@ -950,12 +961,22 @@ function closeOpen() {
 /** @param {Event} event */
 async function onClick(event) {
   const button = event.target instanceof Element ? event.target.closest("[data-act]") : null;
+  if (!button && event.target instanceof Element) {
+    // The picture of a closed card opens it, as its Settings button does (the button is the keyboard's way).
+    const closed = event.target.closest(".fx-card:not([data-open]) .dv");
+    const card = closed ? cards.get(closed.closest("[data-frame]")?.getAttribute("data-frame") ?? "") : undefined;
+    if (card && data) {
+      card.open = true;
+      updateCard(card, card.frame, Date.now());
+    }
+    return;
+  }
   if (!(button instanceof HTMLElement) || !data || button.getAttribute("aria-disabled") === "true") return;
   const act = button.dataset.act;
   const name = button.dataset.name ?? "";
   const card = cards.get(name);
-  if (act === "pair-accept") await answerPairing("accept", name, button.dataset.code ?? "");
-  else if (act === "pair-reject") await answerPairing("reject", name, "");
+  if (act === "pair-accept") await answers.answer("accept", name, button.dataset.code ?? "");
+  else if (act === "pair-reject") await answers.answer("reject", name, "");
   else if (act === "cmd") await sendCommand(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "album-clear-yes") await setAlbum(null);
@@ -1052,7 +1073,6 @@ function mount(target) {
   <p class="fx-msg slot" role="status" aria-live="polite"></p>
   <div class="fx-load" aria-hidden="true"><div class="sk sk-card"></div></div>
   <div class="fx-live">
-    <section class="fx-pairing" aria-label="Pairing requests" hidden></section>
     <div class="fx-list"></div>
     <div class="fx-empty" hidden>
       <div class="fx-empty-art" aria-hidden="true"><span></span></div>
@@ -1112,18 +1132,25 @@ function mount(target) {
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);
   root.addEventListener("error", onPicture, true);
+  // Pairing requests: their own block with the part's look (.p-frames). place() seats it, with the one listener its clicks get (pairing.js).
+  pairing = document.createElement("section");
+  pairing.className = "p-frames fx-pairing";
+  pairing.setAttribute("aria-label", "Pairing requests");
+  pairing.hidden = true;
   setInterval(tick, TICK_MS);
   void refresh();
 }
 
 /**
- * Put the part into the slot the Devices page leaves for it, when that page
- * is open. The router mounts its page first (its listener is the older one),
+ * Put the part into the slot the Devices page leaves for it, and the
+ * pairing requests into the slot above the displays, when that page is open. The router mounts its page first (its listener is the older one),
  * so the slot is there when this runs. Coming back to the page asks at once.
  */
 function place() {
   const slot = document.querySelector("[data-wall-frames]");
-  if (!root || !slot || root.parentElement === slot) return;
+  if (!root || !pairing || !slot || root.parentElement === slot) return;
+  // The requests go into their own slot above the displays. A Devices page without that slot (an older copy of it, still open across an update) keeps them at the head of the part: never lost, and never heard twice.
+  seatPairing(pairing, root, document.querySelector("[data-wall-pairing]"), onClick);
   slot.append(root);
   // What was answered while it was away is painted now; then a fresh answer when the last is old.
   render();

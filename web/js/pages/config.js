@@ -110,9 +110,9 @@ function rowHtml(state, view) {
   // the device's life (ops.js): adopt is the Device page's slot too.
   const adopting = op(deviceSlot("adopt", view));
   if (view.origin === "blob") {
+    // A display that exists only in the MQTT config overlay has no entry to save into yet: its row offers to add it, on its own edit page too.
     const busy = adopting.busy;
-    // The Device page's title line has this action; the edit page of one display does not repeat it.
-    action = only !== null ? "" : `<button class="link" type="button" data-act="adopt" data-device="${esc(view.name)}"${busy ? " disabled" : ""}>${busy ? `${icon("spinner")}Adding…` : "Add to config.json"}</button>`;
+    action = `<button class="link" type="button" data-act="adopt" data-device="${esc(view.name)}"${busy ? " disabled" : ""}>${busy ? `${icon("spinner")}Adding…` : "Add to config.json"}</button>`;
   } else
     action = `<button class="btn" type="button" data-act="edit" data-device="${esc(view.name)}" aria-expanded="${isOpen}">${icon("edit")}Edit</button>`;
   const row = `<div class="ct-row${isOpen ? " open" : ""}" role="row">
@@ -123,11 +123,13 @@ function rowHtml(state, view) {
         <span role="cell">${choiceCell}</span>
         <span role="cell" class="act">${action}</span>
       </div>`;
+  // Why "Add to config.json" did not go through, under the row whose action it is: also while the row's editor is open
+  // (the edit page of one display opens it), where the note is the open block's middle part.
   const adoptNote = adopting.failure && view.origin === "blob"
-    ? `<div class="slot" style="color:var(--bad)">${esc(failureMessage(adopting.failure, "Not added"))}</div>`
+    ? `<div class="slot${isOpen ? " ct-note open" : ""}" style="color:var(--bad)">${esc(failureMessage(adopting.failure, "Not added"))}</div>`
     : "";
   if (!isOpen) return row + adoptNote;
-  return row + editHtml(view);
+  return row + adoptNote + editHtml(view);
 }
 
 /** @param {any} view @returns {string} the open row: B-079's dialog as a row (pixd-config-edit) */

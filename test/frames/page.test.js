@@ -66,24 +66,40 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   const module = await fetch(`http://127.0.0.1:${port}/frames/frames.js`);
   assert.equal(module.status, 200);
   assert.match(module.headers.get("content-type") ?? "", /javascript/);
-  // The slot the module looks for is the one the Devices page builds.
+  // The slots the module looks for are the ones the Devices page builds: pairing requests above the display rows, the frames after them (gate PR #57: in the document's order, so the keyboard reaches a request first too).
   const devices = await readFile(resolve(webRoot, "js/pages/devices.js"), "utf8");
-  assert.match(devices, /data-wall-frames/);
-  assert.match(await module.text(), /document\.querySelector\("\[data-wall-frames\]"\)/);
+  const [pairingSlot, rows, framesSlot] = [devices.indexOf("data-wall-pairing></div>"), devices.indexOf('<div class="dt" role="table"'), devices.indexOf("data-wall-frames></div>")];
+  assert.ok(pairingSlot > 0 && pairingSlot < rows && rows < framesSlot, "pairing slot, display rows, frames slot");
+  const source = await module.text();
+  assert.match(source, /document\.querySelector\("\[data-wall-frames\]"\)/);
+  assert.match(source, /document\.querySelector\("\[data-wall-pairing\]"\)/);
+  // The pairing block is an element of its own, not a child of the frames' part's markup; pairing.js seats it and gives its clicks exactly one listener (gate PR #59: test/frames/pairing.test.js places it both ways) …
+  assert.match(source, /pairing = document\.createElement\("section"\);\s*pairing\.className = "p-frames fx-pairing";/);
+  assert.match(source, /seatPairing\(pairing, root, document\.querySelector\("\[data-wall-pairing\]"\), onClick\);/);
+  assert.doesNotMatch(source, /pairing\.addEventListener/, "frames.js adds no listener of its own to the block");
+  // … and Accept and Reject go through the one-at-a-time answers.
+  assert.match(source, /act === "pair-accept"\) await answers\.answer\("accept", name, button\.dataset\.code \?\? ""\);/);
+  assert.match(source, /act === "pair-reject"\) await answers\.answer\("reject", name, ""\);/);
+  assert.doesNotMatch(source, /<section class="fx-pairing"/);
+  // … and no stylesheet rule reorders the Devices page.
+  const css = await readFile(resolve(webRoot, "app.css"), "utf8");
+  assert.doesNotMatch(css, /\border\s*:/, "app.css uses no flex order");
+  assert.doesNotMatch(await readFile(resolve(webRoot, "frames/frames.css"), "utf8"), /\border\s*:/, "nor does frames.css");
   // The old address still answers, and only sends on.
   const old = await fetch(`http://127.0.0.1:${port}/frames.html`);
   assert.equal(old.status, 200);
   const html = await old.text();
   assert.match(html, /http-equiv="refresh" content="0; url=\/#\/devices"/);
   assert.doesNotMatch(html, /<script/);
-  // The page's typefaces come from pixdcon itself, never from another host.
+  // The page's typefaces come from pixdcon itself, never from another host; the two every page opens with are preloaded from there.
+  assert.deepEqual([...index.matchAll(/<link rel="preload" href="([^"]+)" as="font" type="font\/woff2" crossorigin \/>/g)].map(([, href]) => href), ["/fonts/instrument-sans.woff2", "/fonts/bricolage-grotesque.woff2"]);
+  assert.doesNotMatch(index, /(?:href|src)="https?:/, "index.html loads nothing from another host");
   for (const font of ["instrument-sans", "bricolage-grotesque", "jetbrains-mono"]) {
     const answer = await fetch(`http://127.0.0.1:${port}/fonts/${font}.woff2`);
     assert.equal(answer.status, 200, font);
     assert.equal(answer.headers.get("content-type"), "font/woff2");
     assert.ok((await answer.arrayBuffer()).byteLength > 10_000, font);
   }
-  const css = await readFile(resolve(webRoot, "app.css"), "utf8");
   assert.doesNotMatch(css, /url\(\s*["']?https?:/, "app.css loads nothing from another host");
 });
 
@@ -157,6 +173,13 @@ test("frames page api: a cut, empty or unreadable good answer is an error, never
   });
   await withFetch(async () => new Response("null", { status: 200 }), async () => {
     await assert.rejects(call("GET", "/api/v2/frames"), /not readable/);
+  });
+  // A refusal says why in words, whichever envelope carries them; never "[object Object]".
+  await withFetch(async () => Response.json({ error: { code: "not_found", message: "No route for this address" } }, { status: 404 }), async () => {
+    await assert.rejects(call("POST", "/api/v2/frames/pairing/x/accept", {}), /^Error: No route for this address$/);
+  });
+  await withFetch(async () => Response.json({ error: { code: 7 } }, { status: 503 }), async () => {
+    await assert.rejects(call("POST", "/api/v2/frames/pairing/x/accept", {}), /^Error: pixdcon answered 503$/);
   });
   await withFetch(async () => Response.json({ error: "No such frame", code: "unknown_client" }, { status: 404 }), async () => {
     await assert.rejects(call("PATCH", "/api/v2/frames/clients/x", {}), /No such frame/);

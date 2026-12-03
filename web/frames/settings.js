@@ -7,9 +7,10 @@
  * a new setting is still editable.
  *
  * Controls: a few choices are radio buttons drawn as buttons (arrow keys and
- * the form work without script), many choices a select, a range a slider with
- * its value, an int with presets its presets plus "Custom", a window a switch
- * with two times.
+ * the form work without script), many choices a select, a choice of false and
+ * true a switch (read back as a boolean), a range a slider with its value, an
+ * int with presets its presets plus "Custom", a window a switch with two
+ * times.
  *
  * `readForm` reads the values back in the shape PATCH takes. The page's save
  * queue (saver.js) compares them with the first read after the form was
@@ -53,7 +54,9 @@ const FIELDS = {
   interval: { label: "Change the photo every", group: "show", text: seconds },
   order: { label: "Order", group: "show", options: { date: "By date", random: "Shuffled" } },
   night: { label: "Night pause", group: "show", hint: "No picture changes during these hours.", text: nightSpan },
-  night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark" } },
+  night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
+  night_wake: { label: "A wake lasts", group: "show", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
+  night_weekend: { label: "Weekends one hour longer", group: "show", hint: "The night ends an hour later on Saturday and Sunday." },
   night_brightness: { label: "Brightness at night", group: "show", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
   orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
@@ -103,11 +106,29 @@ export function labelOf(key) {
 }
 
 /**
+ * A choice of exactly false and true is a switch: its row has the kind
+ * "bool", and its value is read back as a boolean, never as a string.
+ *
+ * @param {any} spec @returns {boolean}
+ */
+function isSwitch(spec) {
+  const values = Array.isArray(spec?.values) ? spec.values : [];
+  return spec?.kind === "enum" && values.length === 2 && values.includes(true) && values.includes(false);
+}
+
+/**
  * @param {string} id @param {string} key @param {any} spec @param {unknown} value
  * @param {Field} field @param {any} frame
  * @returns {{html: string, own: boolean}} the control; own: it is one input the row's label names with `for`
  */
 function control(id, key, spec, value, field, frame) {
+  if (isSwitch(spec)) {
+    const on = value === true;
+    return {
+      own: false,
+      html: `<label class="sw"><input class="vh" type="checkbox" role="switch" id="${id}" aria-labelledby="${id}-l"${on ? " checked" : ""}><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true">${on ? "On" : "Off"}</span></label>`,
+    };
+  }
   if (spec.kind === "enum") {
     const values = /** @type {Array<string|number>} */ (spec.values ?? []);
     if (values.length > 8) {
@@ -218,7 +239,7 @@ export function formHtml(frame, uid, zone) {
     const body = control(id, key, spec, frame.settings?.[key], field, frame);
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
-    groups[field.group].push(row(id, key, spec.kind, labelOf(key), `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
+    groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)
     .map(([group, title]) => `<fieldset class="fs-g"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
@@ -234,6 +255,7 @@ function readRow(row) {
   const kind = row.dataset.kind;
   const q = (/** @type {string} */ selector) => /** @type {HTMLInputElement|null} */ (row.querySelector(selector));
   if (kind === "text") return q("input")?.value.trim() ?? "";
+  if (kind === "bool") return Boolean(q("input[type=checkbox]")?.checked);
   if (kind === "enum") {
     const select = row.querySelector("select");
     const raw = select instanceof HTMLSelectElement ? select.value : q("input[type=radio]:checked")?.value;
@@ -289,6 +311,10 @@ export function syncRow(row) {
       wrap.hidden = !custom;
       if (!custom) number.value = picked.value;
     }
+  } else if (kind === "bool") {
+    const on = row.querySelector("input[type=checkbox]");
+    const text = row.querySelector(".sw-l");
+    if (on instanceof HTMLInputElement && text) text.textContent = on.checked ? "On" : "Off";
   } else if (kind === "window") {
     const on = row.querySelector('[data-part="on"]');
     if (!(on instanceof HTMLInputElement)) return;

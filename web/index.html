@@ -9,6 +9,9 @@
     <title>pixdcon</title>
     <!-- The tab's icon is the mark of the top bar: three by three pixels, lit. Inline, so nothing more is fetched. -->
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3.5' fill='%230d0f12'/%3E%3Crect x='3' y='3' width='3' height='3' fill='%23ff6f64'/%3E%3Crect x='6.5' y='3' width='3' height='3' fill='%23e7a73a'/%3E%3Crect x='10' y='3' width='3' height='3' fill='%233a414b'/%3E%3Crect x='3' y='6.5' width='3' height='3' fill='%233a414b'/%3E%3Crect x='6.5' y='6.5' width='3' height='3' fill='%23ff6f64'/%3E%3Crect x='10' y='6.5' width='3' height='3' fill='%234fd273'/%3E%3Crect x='3' y='10' width='3' height='3' fill='%236fb1ff'/%3E%3Crect x='6.5' y='10' width='3' height='3' fill='%233a414b'/%3E%3Crect x='10' y='10' width='3' height='3' fill='%23e7a73a'/%3E%3C/svg%3E" />
+    <!-- The two faces every page opens with are asked for at once, so the first paint has them (app.css names all three). -->
+    <link rel="preload" href="/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/app.css" />
     <link rel="stylesheet" href="/frames/frames.css" />
     <!--
@@ -71,7 +74,7 @@
     <header class="top">
       <div class="top-in">
         <!-- No build stamp in the bar (PIXD-114 B6): Health shows the version, with Copy. -->
-        <div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><b>pixdcon</b></div>
+        <a class="brand" href="#/devices" aria-label="pixdcon: Devices"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><b>pixdcon</b></a>
         <nav class="nav" aria-label="Main">
           <a href="#/devices" data-nav="devices">Devices</a
           ><a href="#/config" data-nav="config">Settings</a
