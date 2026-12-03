@@ -96,7 +96,7 @@
   .fc-toggle[aria-expanded="true"]{background:var(--tint-2)}
   .fc-toggle[aria-expanded="true"] .i{transform:rotate(180deg)}
   .fc-alert{grid-area:alert}
-  .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:104px;border-radius:7px}
+  .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:104px}
   /* standing: a turned e-paper case and an upright iPad are narrower, about as tall as the others */
   .fx-card:not([data-open]) .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]){width:60px}
   .fx-card:not([data-open]) .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]){width:50px}
@@ -194,6 +194,17 @@
   .dv-cap b{font-weight:600;color:var(--text)}
 
   .dv-cmds{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:10px}
+  /* The halves of the picture step like Previous and Next (an e-paper frame: the photo to come; the
+     iPad: its show). For the pointer only; the buttons below are the keyboard's. A chevron shows on hover. */
+  .dv-half{position:absolute;top:0;bottom:0;z-index:1;width:50%;display:flex;align-items:center;padding:0 5%;border:0;background:none;color:#fff;cursor:pointer;opacity:0;transition:opacity .15s ease}
+  .dv-half[data-side="prev"]{left:0;justify-content:flex-start}
+  .dv-half[data-side="next"]{right:0;justify-content:flex-end}
+  .dv-half .i{width:22px;height:22px;padding:7px;box-sizing:content-box;border-radius:50%;background:rgba(16,18,22,.6);box-shadow:0 2px 8px rgba(0,0,0,.25)}
+  .dv:hover .dv-half{opacity:.5}
+  .dv .dv-half:hover{opacity:1}
+  .dv-half[data-state="busy"]{opacity:1;cursor:progress}
+  @media (hover: none){.dv-half{opacity:.35}}
+  .fx-card:not([data-open]) .dv-half{display:none}
   .cmd{width:40px;height:40px;padding:0;display:grid;place-items:center;border:1px solid var(--line-strong);border-radius:50%;background:var(--surface);color:var(--text);cursor:pointer;transition:background-color .12s ease,transform .08s ease}
   .cmd:hover{background:var(--tint)}
   .cmd:active{transform:scale(.94)}

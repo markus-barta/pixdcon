@@ -275,6 +275,14 @@ export function seededShuffle(items, seed) {
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
+ * @property {PlaylistState|null} [beforeChoice] the playlist as it was before a chosen list went out
+ * @property {PlaylistState|null} [resume] a choice taken back before the frame moved on: the next sync goes on from
+ *   this (the playlist before it), while the page still estimates with the list the frame holds
+ * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
+ * @property {boolean} [nextHanded]  a list that starts with it was handed out
+ * @property {string|null} [nextFrom] the photo the frame showed when that list went out
+ * @property {number|null} [nextHandedAt] when it first went out (epoch ms). The choice holds (every
+ *   sync hands the same list) until the frame reports another photo, or one drawn after that
  *                                   the schedule the frame got with that list (set by the caller):
  *                                   it steps by this one until its next sync, whatever the page set since
  */
@@ -287,6 +295,8 @@ export function seededShuffle(items, seed) {
  * @property {string|null} lastShown guid of the photo the frame reported last
  * @property {number} count          how many pictures to hand out
  * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
+ * @property {string|null} [startAt] a photo chosen to come next: the list starts with it and leaves the
+ *   photo shown now out (the firmware then starts at the list's first; INK 2026-12-03)
  */
 
 /**
@@ -355,6 +365,37 @@ export function buildPlaylist(input) {
   const items = [];
   /** @type {Array<{guid: string, round: number}>} */
   const handed = [];
+  // A photo chosen to come next: the list is the round the frame is in,
+  // from that photo on and once round, without the photo shown now. The
+  // firmware does not find its photo in the list and starts at its first
+  // (INK), so the chosen photo comes at the next change (after a long press
+  // at once). Shuffled, that list is the round the frame is in from now on,
+  // the photo shown now at its end, so nothing comes twice before the round
+  // is through. By date a choice is a jump: the frame goes on by date from
+  // the chosen photo, and the photo shown now comes again at its date (date
+  // order makes each round anew from where the frame stands, as always).
+  const start =
+    input.startAt && input.startAt !== input.lastShown && round.includes(input.startAt) ? input.startAt : null;
+  if (start) {
+    const from = round.indexOf(start);
+    const rotated = [...round.slice(from), ...round.slice(0, from)];
+    const listed = rotated.filter((guid) => guid !== input.lastShown).slice(0, count);
+    const inList = new Set(listed);
+    return {
+      items: listed.map((guid) => {
+        const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
+        return { guid: photo.guid, taken: photo.taken };
+      }),
+      state: {
+        seed,
+        order: input.order,
+        rounds: [[...listed, ...rotated.filter((guid) => !inList.has(guid))]],
+        seeds: [seed],
+        handed: listed.map((guid) => ({ guid, round: 0 })),
+        at: input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null,
+      },
+    };
+  }
   // The photo shown now counts as already in the list: at a wrap it goes to
   // the new round's end too, so it does not come back right away and a frame
   // that reports it again is not mistaken for one in the next round.

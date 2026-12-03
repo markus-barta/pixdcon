@@ -84,6 +84,15 @@ export const CLIENT_TYPES = Object.freeze({
       // off opens the menu faster (INK, Markus 2026-12-03). The firmware
       // only: not a render key, so a change loads nothing.
       menu_previews: { kind: "enum", values: [false, true], default: true },
+      // The firmware's permanent marks, top right (INK ui.cpp; Markus
+      // 2026-12-03: switch each on or off). mark_battery: the battery cell,
+      // with the time left at 30 % or less, while it does not charge (also on
+      // USB once full: "plugged in" cannot be measured, charging is read from
+      // the voltage). mark_charging: the cell with "lädt …" while it charges.
+      // At 15 % or less the cell shows anyway, as a warning; error marks
+      // always show. The firmware only: not render keys.
+      mark_battery: { kind: "enum", values: [false, true], default: true },
+      mark_charging: { kind: "enum", values: [false, true], default: true },
     },
     renderKeys: ["fit", "orientation", "date", "gamma", "overlay_style", "number"],
     settingsBy: "server",

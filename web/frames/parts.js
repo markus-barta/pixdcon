@@ -166,6 +166,38 @@ const ahead = (at, now) => typeof at === "number" && at > now;
  * @returns {string} HTML
  */
 export function captionHtml(frame, showing, now) {
+  return showingCaptionHtml(frame, showing, now);
+}
+
+/**
+ * The lines under an e-paper frame whose next photo was chosen in the page
+ * (`render.frames[name].next`): which photo, and when it comes. The server
+ * hands it with the next sync, the daily one or a long press on the frame
+ * (then it comes at once); until the state report of that wake-up it stays
+ * chosen ("handed": the frame has it and shows it at its next change).
+ *
+ * @param {any} frame
+ * @param {{taken?: string, index?: number, handed?: boolean}} next
+ * @param {number} [total] the album's size
+ * @returns {string} HTML
+ */
+export function nextCaptionHtml(frame, next, total) {
+  const date = taken(next.taken);
+  const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(total) > 0 ? `/${Number(total)}` : ""}</span>` : "";
+  const first = `<b>Up next</b>${date ? ` · taken ${esc(date)}` : ""}${place}`;
+  const syncAt = typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : "";
+  const when = next.handed ? "The frame has it; it comes at its next change" : `Comes after the next sync${syncAt}, or at once with a long press on the frame`;
+  const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
+  return `<span>${first}</span><span>${when} · ${back}</span>`;
+}
+
+/**
+ * @param {any} frame
+ * @param {any} showing
+ * @param {number} now
+ * @returns {string} HTML
+ */
+function showingCaptionHtml(frame, showing, now) {
   const state = frame.state ?? {};
   if (showing && typeof showing === "object") {
     const date = taken(showing.taken);

@@ -225,6 +225,12 @@ export class FrameClients {
         seeds: Array.isArray(raw.playlist?.seeds) ? raw.playlist.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
         handedAt: Number(raw.playlist?.handedAt) || undefined,
         schedule: scheduleOf(raw.playlist?.schedule),
+        next: typeof raw.playlist?.next === "string" ? raw.playlist.next : null,
+        nextHanded: raw.playlist?.nextHanded === true,
+        nextFrom: typeof raw.playlist?.nextFrom === "string" ? raw.playlist.nextFrom : null,
+        nextHandedAt: Number(raw.playlist?.nextHandedAt) || null,
+        beforeChoice: storedPlaylist(raw.playlist?.beforeChoice),
+        resume: storedPlaylist(raw.playlist?.resume),
       },
     };
   }
@@ -620,6 +626,25 @@ export class FrameClients {
     // night_until likewise: the night's end, at most a day ahead.
     if (typeof state.nightUntil === "number" && (state.nightUntil < now - 600_000 || state.nightUntil > now + 86_400_000 + 600_000))
       state.nightUntil = undefined;
+    // A photo chosen in the page, handed with a sync, holds (every sync
+    // hands the same list again: one before the frame's next change, or one
+    // whose download failed) until the frame shows it has moved on: it
+    // reports the chosen photo, another photo than the one it showed when
+    // the list went out, or a picture drawn after that.
+    const chosen = client.playlist;
+    if (chosen?.next && chosen.nextHanded) {
+      const flat = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
+      const shown = String(state?.photo?.id ?? "").split("-")[0].toUpperCase();
+      const moved = shown !== "" && (shown === flat(chosen.next) || (chosen.nextFrom !== null && chosen.nextFrom !== undefined && shown !== flat(chosen.nextFrom)));
+      const drawnSince = typeof state?.photo?.shownAt === "number" && typeof chosen.nextHandedAt === "number" && state.photo.shownAt > chosen.nextHandedAt;
+      if (moved || drawnSince) {
+        chosen.next = null;
+        chosen.nextHanded = false;
+        chosen.nextFrom = null;
+        chosen.nextHandedAt = null;
+        chosen.beforeChoice = null;
+      }
+    }
     this.#dirty("state");
     return client;
   }
@@ -787,6 +812,26 @@ export class FrameClients {
   }
 
   /**
+   * The photo the page chose to come next on an inkplate (null: the frame's
+   * own order). It goes out with the next sync's list.
+   * @param {string} name @param {string|null} guid
+   */
+  chooseNext(name, guid) {
+    const client = this.get(name);
+    // A choice that went out but the frame has not moved on from is taken
+    // back (or replaced): the next sync goes on from the playlist as it was
+    // before it (its rounds, and where in them the frame stood). The list it
+    // was handed stays the one the page estimates with until then.
+    if (client.playlist.nextHanded && client.playlist.beforeChoice) client.playlist.resume = client.playlist.beforeChoice;
+    client.playlist.beforeChoice = null;
+    client.playlist.next = guid;
+    client.playlist.nextHanded = false;
+    client.playlist.nextFrom = null;
+    client.playlist.nextHandedAt = null;
+    this.#dirty();
+  }
+
+  /**
    * Remember the playlist handed out (inkplate).
    *
    * @param {string} name
@@ -802,6 +847,23 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+/**
+ * A playlist kept to go back to (before a choice of the page), or null.
+ * @param {any} v @returns {import("./playlist.js").PlaylistState|null}
+ */
+function storedPlaylist(v) {
+  if (!v || typeof v !== "object" || !Array.isArray(v.rounds) || !Array.isArray(v.handed)) return null;
+  return {
+    seed: typeof v.seed === "string" ? v.seed : "r1",
+    order: v.order === "random" ? "random" : v.order === "date" ? "date" : undefined,
+    rounds: v.rounds.filter((/** @type {unknown} */ r) => Array.isArray(r)).slice(-2),
+    seeds: Array.isArray(v.seeds) ? v.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
+    handed: v.handed.filter((/** @type {any} */ h) => h && typeof h.guid === "string" && Number.isInteger(h.round)),
+    at: typeof v.at === "string" ? v.at : null,
+    handedAt: Number(v.handedAt) || undefined,
+  };
+}
+
 /** The schedule stored with a playlist, or undefined. @param {any} v */
 const scheduleOf = (v) => {
   if (!v || typeof v !== "object" || !Number.isFinite(v.intervalMin)) return undefined;

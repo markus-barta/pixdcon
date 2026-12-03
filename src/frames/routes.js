@@ -254,13 +254,34 @@ export function registerFrameRoutes(server, frames) {
   );
 
   server.route(
+    "POST",
+    "/api/v2/frames/clients/:name/next",
+    async (ctx) => {
+      checkName(ctx.params.name);
+      const body = await ctx.body();
+      return server.answer({ next: frames.chooseNext(ctx.params.name, body) });
+    },
+    {
+      summary: "Choose the photo an inkplate shows next: a step through its order, or a photo (null: its own order); it goes out with the next sync",
+      body: "{step: 1 | -1} | {photo: guid | null}",
+      ok: "{next: {guid, id, previewKey, taken, index, handed} | null}",
+      errors: "400 invalid_choice, 404 no_images, 404 unknown_photo",
+    },
+  );
+
+  server.route(
     "GET",
     "/api/v2/frames/clients/:name/preview.png",
     async (ctx) => {
       checkName(ctx.params.name);
-      return sendBinary(ctx, await frames.preview(ctx.params.name), "image/png", "no-cache");
+      const photo = ctx.query.get("photo");
+      if (photo !== null && !/^[A-Za-z0-9-]{1,64}$/.test(photo)) throw new HttpError(404, "unknown_photo", "No such photo");
+      return sendBinary(ctx, await frames.preview(ctx.params.name, photo), "image/png", "no-cache");
     },
-    { summary: "The picture an inkplate shows now, rendered with its current settings", ok: "image/png" },
+    {
+      summary: "The picture an inkplate shows now (or, with ?photo=<guid>, that photo of the album), rendered with its current settings",
+      ok: "image/png",
+    },
   );
 
   server.route(

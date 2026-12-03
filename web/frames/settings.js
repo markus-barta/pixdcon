@@ -41,7 +41,7 @@ const nightSpan = (/** @type {unknown} */ v) => {
 /**
  * @typedef {object} Field
  * @property {string} label
- * @property {"show"|"picture"|"frame"|"other"} group
+ * @property {"show"|"picture"|"screen"|"frame"|"other"} group
  * @property {string} [hint]
  * @property {string} [unit]
  * @property {(value: any) => string} [text] how a value reads
@@ -60,9 +60,11 @@ const FIELDS = {
   night_brightness: { label: "Brightness at night", group: "show", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
   orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
-  date: { label: "Date on the picture", group: "picture", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
-  overlay_style: { label: "Date, number and status marks", group: "picture", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
-  number: { label: "Photo number", group: "picture", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
+  date: { label: "Date on the picture", group: "screen", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
+  overlay_style: { label: "Date, number and status marks", group: "screen", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
+  number: { label: "Photo number", group: "screen", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
+  mark_battery: { label: "Battery mark", group: "screen", hint: "Top right while the frame runs on its battery (or on USB once full); at 15 % or less it shows anyway." },
+  mark_charging: { label: "Charging mark", group: "screen", hint: "Top right while it charges: the battery with “lädt” and the time to full." },
   gamma: { label: "E-paper gamma", group: "picture", hint: "Lower lifts the shadows; 1 leaves the photo as it is.", text: (v) => Number(v).toFixed(2) },
   brightness: { label: "Brightness", group: "picture", text: share },
   sync_at: { label: "Daily sync at", group: "frame", hint: "When the frame wakes to fetch pictures and settings." },
@@ -74,6 +76,7 @@ const FIELDS = {
 const GROUPS = [
   ["show", "Slideshow"],
   ["picture", "Picture"],
+  ["screen", "On the screen"],
   ["frame", "Frame"],
   ["other", "More"],
 ];
@@ -221,7 +224,7 @@ function row(id, key, kind, label, hint, body, ignored) {
  */
 export function formHtml(frame, uid, zone) {
   /** @type {Record<string, string[]>} */
-  const groups = { show: [], picture: [], frame: [], other: [] };
+  const groups = { show: [], picture: [], screen: [], frame: [], other: [] };
   groups.frame.push(
     row(`${uid}-name`, NAME_KEY, "text", "Name", "What pixdcon calls the frame.", {
       own: true,
