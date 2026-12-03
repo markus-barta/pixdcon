@@ -229,7 +229,7 @@ export class FrameClients {
         nextHanded: raw.playlist?.nextHanded === true,
         nextFrom: typeof raw.playlist?.nextFrom === "string" ? raw.playlist.nextFrom : null,
         nextHandedAt: Number(raw.playlist?.nextHandedAt) || null,
-        chosenRound: raw.playlist?.chosenRound === true,
+        beforeChoice: raw.playlist?.beforeChoice && typeof raw.playlist.beforeChoice === "object" && Array.isArray(raw.playlist.beforeChoice.rounds) ? raw.playlist.beforeChoice : null,
       },
     };
   }
@@ -641,6 +641,7 @@ export class FrameClients {
         chosen.nextHanded = false;
         chosen.nextFrom = null;
         chosen.nextHandedAt = null;
+        chosen.beforeChoice = null;
       }
     }
     this.#dirty("state");
@@ -816,6 +817,18 @@ export class FrameClients {
    */
   chooseNext(name, guid) {
     const client = this.get(name);
+    // A choice that went out but the frame has not moved on from is taken
+    // back (or replaced): the rounds go back to how they were before it, so
+    // the next sync goes on in the frame's own order. The list it was handed
+    // stays the one the page estimates with until then.
+    const before = client.playlist.nextHanded ? client.playlist.beforeChoice : null;
+    if (before) {
+      client.playlist.seed = before.seed;
+      client.playlist.order = before.order;
+      client.playlist.rounds = before.rounds;
+      client.playlist.seeds = before.seeds ?? [];
+    }
+    client.playlist.beforeChoice = null;
     client.playlist.next = guid;
     client.playlist.nextHanded = false;
     client.playlist.nextFrom = null;

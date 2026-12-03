@@ -243,6 +243,18 @@ export class FramesService {
       nextHanded: chosen !== null,
       nextFrom: chosen === null ? null : client.playlist.nextHanded === true && client.playlist.next === chosen ? (client.playlist.nextFrom ?? null) : shownGuid,
       nextHandedAt: chosen === null ? null : client.playlist.nextHanded === true && client.playlist.next === chosen && client.playlist.nextHandedAt ? client.playlist.nextHandedAt : now,
+      // The rounds before the choice first went out, to go back to if it is taken back.
+      beforeChoice:
+        chosen === null
+          ? null
+          : client.playlist.nextHanded === true && client.playlist.next === chosen
+            ? (client.playlist.beforeChoice ?? null)
+            : {
+                seed: client.playlist.seed,
+                order: client.playlist.order,
+                rounds: client.playlist.rounds,
+                seeds: client.playlist.seeds,
+              },
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
       schedule: {

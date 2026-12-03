@@ -275,7 +275,8 @@ export function seededShuffle(items, seed) {
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
- * @property {boolean} [chosenRound] rounds[0] began with a photo chosen in the page: kept until it is through, in date order too
+ * @property {{seed: string, order?: "date"|"random", rounds: string[][], seeds?: string[]}|null} [beforeChoice]
+ *   the rounds as they were before a chosen list went out: a choice taken back before the frame moved on restores them
  * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
  * @property {boolean} [nextHanded]  a list that starts with it was handed out
  * @property {string|null} [nextFrom] the photo the frame showed when that list went out
@@ -353,12 +354,9 @@ export function buildPlaylist(input) {
     return [...kept, ...fresh(seed).filter((guid) => !inRound.has(guid))];
   };
   let seed = which >= 0 ? seedOf(which, input.state.seed) : input.state.seed;
-  // A round that began with a photo chosen in the page is kept until it is
-  // through, in date order too (date order otherwise makes each round anew).
-  const keepChosen = which === 0 && input.state.chosenRound === true;
   /** @type {string[]} */
   let round =
-    (input.order === "date" && !keepChosen) || which < 0 ? fresh(seed) : current(known[which], seed);
+    input.order === "date" || which < 0 ? fresh(seed) : current(known[which], seed);
   const count = Math.max(0, Math.min(input.count, sorted.length));
   const rounds = [round];
   const seeds = [seed];
@@ -370,9 +368,11 @@ export function buildPlaylist(input) {
   // from that photo on and once round, without the photo shown now. The
   // firmware does not find its photo in the list and starts at its first
   // (INK), so the chosen photo comes at the next change (after a long press
-  // at once). That list is the round the frame is in from now on, the photo
-  // shown now at its end: the next sync goes on from where the frame stands,
-  // in either order, and nothing comes twice before the round is through.
+  // at once). Shuffled, that list is the round the frame is in from now on,
+  // the photo shown now at its end, so nothing comes twice before the round
+  // is through. By date a choice is a jump: the frame goes on by date from
+  // the chosen photo, and the photo shown now comes again at its date (date
+  // order makes each round anew from where the frame stands, as always).
   const start =
     input.startAt && input.startAt !== input.lastShown && round.includes(input.startAt) ? input.startAt : null;
   if (start) {
@@ -392,7 +392,6 @@ export function buildPlaylist(input) {
         seeds: [seed],
         handed: listed.map((guid) => ({ guid, round: 0 })),
         at: input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null,
-        chosenRound: true,
       },
     };
   }
@@ -445,5 +444,5 @@ export function buildPlaylist(input) {
     handed.push({ guid, round: rounds.length - 1 });
   }
   const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
-  return { items, state: { seed, order: input.order, rounds, seeds, handed, at, chosenRound: keepChosen } };
+  return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };
 }

@@ -86,11 +86,12 @@ test("buildPlaylist startAt: the list is the round from the chosen photo on, wit
 });
 
 test("buildPlaylist startAt: the next sync goes on from where the frame stands, nothing twice before the round is through", () => {
-  // Date order (Codex round 2): shown c, chosen a -> [a, b, d, e, f]; the frame reports f.
+  // By date a choice is a jump: shown c, chosen a -> [a, b, d, e, f]; the frame goes on by date from
+  // where it stands, and c comes again at its date.
   const six = photos(["a", "b", "c", "d", "e", "f"]);
   const chosen = buildPlaylist({ photos: six, order: "date", state: { seed: "r1", rounds: [], handed: [] }, lastShown: "c", count: 6, startAt: "a" });
-  const next = buildPlaylist({ photos: six, order: "date", state: chosen.state, lastShown: "f", count: 6, elapsed: 4 }).items.map((i) => i.guid);
-  assert.equal(next.indexOf("a") > next.indexOf("c"), true, `c comes again before a: ${next}`);
+  const fromE = buildPlaylist({ photos: six, order: "date", state: chosen.state, lastShown: "e", count: 6, elapsed: 3 }).items.map((i) => i.guid);
+  assert.deepEqual(fromE, ["f", "a", "b", "c", "d", "e"]);
   for (const seed of ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7"]) {
     const all = photos(["a", "b", "c"]);
     const first = buildPlaylist({ photos: all, order: "random", state: { seed, rounds: [], handed: [] }, lastShown: null, count: 3 });
