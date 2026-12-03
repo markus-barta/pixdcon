@@ -693,15 +693,25 @@ test("frames: the page chooses the inkplate's next photo; it goes out first with
   // The next sync hands it first and the photo shown now last, every photo once.
   const handed = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[1])}`, { token: TOKEN_A })).body;
   assert.deepEqual(handed.images.map((/** @type {any} */ i) => i.id), [order[4], order[5], order[0], order[2], order[3], order[1]].map(idOf));
-  assert.equal((await view()).next.handed, true, "went out; a top-up sync before the state report gets the same list");
+  assert.equal((await view()).next.handed, true, "went out: it comes at the frame's next change");
+  // The state report of that wake-up (the daily sync: the photo shown now stays up, or a download
+  // that failed) still shows the old photo: the choice holds, and a sync before the next change
+  // (a top-up, "Aktualisieren") gets the same list again.
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: idOf(order[1]), shown_at: shownAt } });
+  assert.equal((await view()).next.guid, order[4]);
   const again = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[1])}`, { token: TOKEN_A })).body;
   assert.deepEqual(again.images.map((/** @type {any} */ i) => i.id), handed.images.map((/** @type {any} */ i) => i.id));
-  // The state report that ends the wake-up (the daily sync: the photo shown now stays up) ends the choice.
   await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: idOf(order[1]), shown_at: shownAt } });
-  assert.equal((await view()).next, null);
-  // Its next change is the chosen photo.
+  // Its next change is the chosen photo; the page shows it as up, no longer to come.
   await clock.advance(61 * 60_000);
-  assert.deepEqual([(await view()).showing.guid, (await view()).showing.estimated], [order[4], true]);
+  let after = await view();
+  assert.deepEqual([after.showing.guid, after.showing.estimated, after.next], [order[4], true, null]);
+  // The frame says so at its next sync: the choice is done, the list goes on after it.
+  const onward = (await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[4])}`, { token: TOKEN_A })).body;
+  assert.equal(onward.images[0].id, idOf(order[5]), "after the chosen photo, the frame's own order");
+  assert.equal(new Set(onward.images.map((/** @type {any} */ i) => i.id)).size, onward.images.length);
+  after = await view();
+  assert.equal(after.next, null);
   // A long press: the frame draws the chosen photo right after the sync and says so.
   await choose({ photo: order[0] });
   await call("GET", `/api/v2/clients/inkplate6/sync?photo=${idOf(order[4])}`, { token: TOKEN_A });

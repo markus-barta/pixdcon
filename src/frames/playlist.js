@@ -276,7 +276,9 @@ export function seededShuffle(items, seed) {
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
  * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
- * @property {boolean} [nextHanded]  that list was handed out; the state report that ends the wake-up clears the choice
+ * @property {boolean} [nextHanded]  a list that starts with it was handed out
+ * @property {string|null} [nextFrom] the photo the frame showed when that list went out: the choice
+ *   holds (every sync hands the same list) until the frame reports another photo
  *                                   the schedule the frame got with that list (set by the caller):
  *                                   it steps by this one until its next sync, whatever the page set since
  */
@@ -428,5 +430,18 @@ export function buildPlaylist(input) {
     handed.push({ guid: photo.guid, round: rounds.length - 1 });
   }
   const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
+  if (start) {
+    // From a chosen photo the list is no longer a stretch of the stored
+    // rounds (the photo shown now moved to its end): the round the frame is
+    // in becomes the list itself, the photos it does not hold after it, so
+    // the next sync goes on from where the frame stands without repeats.
+    const listed = items.map((item) => item.guid);
+    const inList = new Set(listed);
+    const round0 = [...listed, ...fresh(seed).filter((guid) => !inList.has(guid))];
+    return {
+      items,
+      state: { seed, order: input.order, rounds: [round0], seeds: [seed], handed: listed.map((guid) => ({ guid, round: 0 })), at },
+    };
+  }
   return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };
 }

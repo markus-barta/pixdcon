@@ -236,10 +236,12 @@ export class FramesService {
     });
     this.clients.rememberPlaylist(name, {
       ...state,
-      // The choice stays until the state report that ends this wake-up (a
-      // top-up sync before it gets the same list).
+      // The choice holds until the frame reports another photo than the one
+      // it shows now (clients.js report): every sync before that hands the
+      // same list.
       next: chosen,
       nextHanded: chosen !== null,
+      nextFrom: chosen !== null ? shownGuid : null,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
       schedule: {
@@ -572,7 +574,7 @@ export class FramesService {
               nextChangeAt: now.nextChangeAt,
             }
           : null,
-        next: this.nextOf(name, numbering),
+        next: this.nextOf(name, numbering, now.photo?.guid ?? null),
       };
     }
     return {
@@ -715,20 +717,24 @@ export class FramesService {
   /**
    * The photo chosen in the page to come next on an inkplate, for the page:
    * null when it follows its own order.
-   * @param {string} name @param {Map<string, number>} [numbering]
+   * @param {string} name @param {Map<string, number>} [numbering] @param {string|null} [shown] the photo it shows now (estimated)
    */
-  nextOf(name, numbering = this.#numbering()) {
+  nextOf(name, numbering = this.#numbering(), shown = this.showing(name).photo?.guid ?? null) {
     const client = this.clients.get(name);
     const guid = client.playlist.next;
     const photo = guid ? this.deps.album.photo(guid) : null;
     if (!guid || !photo) return null;
+    // Handed, and by its schedule the frame has moved on from the photo it
+    // showed then: the chosen photo is up (the estimate says so), no longer
+    // to come. It still holds for a sync until the frame says so itself.
+    if (client.playlist.nextHanded && client.playlist.nextFrom && shown && shown !== client.playlist.nextFrom) return null;
     return {
       guid,
       id: this.#idOf(name, guid, numbering),
       previewKey: this.#previewKey(name, guid, numbering),
       taken: photo.taken,
       index: numbering.get(guid) ?? 0,
-      // Went out with a sync already; the state report of that wake-up ends the choice.
+      // Went out with a sync already: it comes at the frame's next change.
       handed: client.playlist.nextHanded === true,
     };
   }

@@ -227,6 +227,7 @@ export class FrameClients {
         schedule: scheduleOf(raw.playlist?.schedule),
         next: typeof raw.playlist?.next === "string" ? raw.playlist.next : null,
         nextHanded: raw.playlist?.nextHanded === true,
+        nextFrom: typeof raw.playlist?.nextFrom === "string" ? raw.playlist.nextFrom : null,
       },
     };
   }
@@ -609,6 +610,20 @@ export class FrameClients {
         client.lastSet = { ...client.lastSet, status: "done" };
     }
     client.state = normaliseState(body, client.state);
+    // A photo chosen in the page holds while the frame still shows the photo
+    // it showed when the list that starts with the choice went out: a sync
+    // before its next change, or one whose download failed, gets that list
+    // again. Another photo (the chosen one, or one stepped to at the frame)
+    // ends it.
+    const chosen = client.playlist;
+    if (chosen?.next && chosen.nextHanded && chosen.nextFrom) {
+      const shown = String(/** @type {any} */ (client.state)?.photo?.id ?? "").split("-")[0].toUpperCase();
+      if (shown && shown !== chosen.nextFrom.replace(/-/g, "").toUpperCase()) {
+        chosen.next = null;
+        chosen.nextHanded = false;
+        chosen.nextFrom = null;
+      }
+    }
     // shown_at from a frame clock that is off (or a made-up value) is not
     // used: only a time from the last three days up to ten minutes ahead.
     const photo = /** @type {any} */ (client.state.photo);
@@ -786,14 +801,6 @@ export class FrameClients {
     const client = this.get(name);
     client.lastStateAt = this.deps.clock.now();
     client.stateAfterSync = true;
-    // A photo chosen in the page went out with the list of this wake-up: the
-    // frame has it now (it comes at its next change, or came already after a
-    // long press), so the choice is done.
-    if (client.playlist.nextHanded) {
-      client.playlist.next = null;
-      client.playlist.nextHanded = false;
-      this.#dirty();
-    }
   }
 
   /**
@@ -805,6 +812,7 @@ export class FrameClients {
     const client = this.get(name);
     client.playlist.next = guid;
     client.playlist.nextHanded = false;
+    client.playlist.nextFrom = null;
     this.#dirty();
   }
 
