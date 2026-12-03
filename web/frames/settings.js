@@ -333,8 +333,10 @@ export function syncRow(row) {
   if (key === "range" && readRow(row) === "years") {
     const years = row.closest("form")?.querySelector('.fs-row[data-key="range_years"]');
     if (years && !years.querySelector("input[type=checkbox]:checked")) {
-      const boxes = years.querySelectorAll("input[type=checkbox]");
-      const newest = /** @type {HTMLInputElement|undefined} */ (boxes[boxes.length - 1]);
+      // The newest by value, not by place (the frame's order of years is not promised).
+      const boxes = /** @type {HTMLInputElement[]} */ ([...years.querySelectorAll("input[type=checkbox]")]);
+      const year = (/** @type {HTMLInputElement} */ box) => Number(JSON.parse(box.value)) || 0;
+      const newest = boxes.reduce((/** @type {HTMLInputElement|undefined} */ best, box) => (!best || year(box) > year(best) ? box : best), undefined);
       if (newest) newest.checked = true;
     }
   }
