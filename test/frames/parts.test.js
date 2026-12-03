@@ -184,7 +184,7 @@ test("an inkplate with its marks hidden at the frame says so under the picture",
   assert.doesNotMatch(text(captionHtml({ ...ink, state: { marksHidden: false } }, showing, NOW)), /hidden/);
 });
 
-test("iPad settings v2 in the page: an int with named presets offers them with Custom, and a window or set draws as such", () => {
+test("iPad settings v2 in the page: an int with named presets offers them with Custom, a window draws as such, a set as chips", () => {
   const frame = {
     name: "ipad-mini", type: "ipad", capabilities: ["commands"], settingsBy: "frame",
     schema: {
@@ -207,7 +207,8 @@ test("iPad settings v2 in the page: an int with named presets offers them with C
   assert.match(row("interval"), /<span class="fs-num"><input[^>]*value="90"[^>]*>[\s\S]*<span class="fs-unit">s<\/span>/);
   // The night as a window: switch and two times.
   assert.match(row("night"), /^data-key="night" data-kind="window"[\s\S]*value="21:30"[\s\S]*value="06:45"/);
-  // A set has no control yet in this page: no row (the admin draws it).
-  assert.equal(html.includes('data-key="range_years"'), false);
+  // A set: one chip per value, the picked ones on; the row's kind "set" reads back a list (P-OPS on #68).
+  assert.match(row("range_years"), /^data-key="range_years" data-kind="set"[\s\S]*Years/);
+  assert.deepEqual([...row("range_years").matchAll(/type="checkbox"[^>]*value="([^"]*)"( checked)?/g)].map(([, value, checked]) => [value, Boolean(checked)]), [["2019", true], ["2021", false]]);
   assert.match(row("motion"), /Slow zoom[\s\S]*Weak/);
 });

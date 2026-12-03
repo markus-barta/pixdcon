@@ -57,6 +57,7 @@ const FIELDS = {
   night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
   night_wake: { label: "A wake lasts", group: "show", unit: "min", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
   range: { label: "Photos from", group: "show", options: { all: "All", d30: "Last 30 days", d90: "Last 90 days", m12: "Last 12 months", m24: "Last 24 months", ytd: "This year", lastyear: "Last year", thismonth: "This month", onthisday: "On this day", years: "Chosen years" } },
+  range_years: { label: "Years", group: "show", hint: "For “Chosen years”: the years whose photos the frame shows.", text: (v) => String(v) },
   effect: { label: "Transition", group: "show", options: { none: "None", fade: "Fade", slide: "Slide", zoom: "Zoom", flip: "Flip", random: "Mixed" } },
   motion: { label: "Slow zoom", group: "show", hint: "A gentle zoom across the photo while it is up.", options: { off: "Off", weak: "Weak", medium: "Medium", strong: "Strong" } },
   motion_target: { label: "Zoom towards", group: "show", options: { eyes: "The eyes", center: "The middle", random: "Anywhere" } },
@@ -192,6 +193,18 @@ function control(id, key, spec, value, field, frame) {
       html: `<div class="ch" role="radiogroup" aria-labelledby="${id}-l">${options}</div>${number(isPreset, ` aria-label="${esc(`${labelOf(key)}, custom, ${range}`)}"`)}`,
     };
   }
+  if (spec.kind === "set") {
+    // Some of the values (iPad range_years): one chip per value, any number of them on.
+    const values = /** @type {Array<string|number>} */ (spec.values ?? []);
+    const picked = Array.isArray(value) ? value : [];
+    const options = values
+      .map(
+        (v, i) =>
+          `<label class="ch-o"><input class="vh" type="checkbox" id="${id}-${i}" value="${esc(JSON.stringify(v))}"${picked.includes(v) ? " checked" : ""}><span>${esc(valueText(key, v))}</span></label>`,
+      )
+      .join("");
+    return { own: false, html: `<div class="ch" role="group" aria-labelledby="${id}-l">${options}</div>` };
+  }
   if (spec.kind === "time")
     return { own: true, html: `<input class="input num fs-time" id="${id}" type="time" required value="${esc(String(value))}">` };
   if (spec.kind === "window") {
@@ -271,6 +284,8 @@ function readRow(row) {
   const q = (/** @type {string} */ selector) => /** @type {HTMLInputElement|null} */ (row.querySelector(selector));
   if (kind === "text") return q("input")?.value.trim() ?? "";
   if (kind === "bool") return Boolean(q("input[type=checkbox]")?.checked);
+  if (kind === "set")
+    return [...row.querySelectorAll("input[type=checkbox]:checked")].map((input) => JSON.parse(/** @type {HTMLInputElement} */ (input).value));
   if (kind === "enum") {
     const select = row.querySelector("select");
     const raw = select instanceof HTMLSelectElement ? select.value : q("input[type=radio]:checked")?.value;
@@ -313,6 +328,16 @@ export function readForm(form) {
 export function syncRow(row) {
   const kind = row.dataset.kind;
   const key = row.dataset.key ?? "";
+  // "Chosen years" needs a year (the server refuses it without): picking it
+  // with none ticks the newest, so both go out in the same save.
+  if (key === "range" && readRow(row) === "years") {
+    const years = row.closest("form")?.querySelector('.fs-row[data-key="range_years"]');
+    if (years && !years.querySelector("input[type=checkbox]:checked")) {
+      const boxes = years.querySelectorAll("input[type=checkbox]");
+      const newest = /** @type {HTMLInputElement|undefined} */ (boxes[boxes.length - 1]);
+      if (newest) newest.checked = true;
+    }
+  }
   if (kind === "range") {
     const input = row.querySelector("input[type=range]");
     const output = row.querySelector("output");
