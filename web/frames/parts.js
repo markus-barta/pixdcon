@@ -221,8 +221,9 @@ function showingCaptionHtml(frame, showing, now) {
     const night = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
     const until = night && ahead(state.nightUntil, now) ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
     const dark = night ? `${night}${until}` : "";
-    // "Bitte laden" covers the photo (on battery at 5 % or less): the show waits until it charges.
-    const waits = state.held === "battery" && !night ? "waits for charging" : "";
+    // "Bitte laden" covers the photo (on battery at 5 % or less): the show waits until it charges,
+    // also when a wake in the night dims the screen (a dark night reports held "night" instead).
+    const waits = state.held === "battery" ? "waits for charging" : "";
     const second = [];
     if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
     if (ahead(state.nextAt, now)) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);

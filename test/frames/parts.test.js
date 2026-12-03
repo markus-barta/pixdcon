@@ -172,5 +172,7 @@ test("an iPad held by its battery says the show waits for charging; a dark night
   const photo = { taken: "2023-08-20", shownAt: NOW - 5 * MIN };
   assert.match(text(captionHtml(ipad({ playing: true, screen: "on", held: "battery", photo }), undefined, NOW)), /· waits for charging$/);
   assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "off", held: "night", photo }), undefined, NOW)), /charging/);
+  // Woken in the night with a low battery: dim, and still held by the battery (Codex round 2).
+  assert.match(text(captionHtml(ipad({ playing: true, screen: "dim", held: "battery", photo }), undefined, NOW)), /night \(dim\) · waits for charging$/);
   assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "on", photo }), undefined, NOW)), /charging/);
 });
