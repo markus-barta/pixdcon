@@ -268,4 +268,7 @@ test("saver: what rows say has its time; a rebuilt form is the new baseline", as
 test("saver: changedKeys compares values, also windows and lists", () => {
   assert.deepEqual(changedKeys({ a: 1, night: { start: "23:00", end: "07:00" }, n: null }, { a: 1, night: { start: "23:00", end: "07:00" }, n: null }), []);
   assert.deepEqual(changedKeys({ a: 2, night: null, n: null }, { a: 1, night: { start: "23:00", end: "07:00" }, n: null }), ["a", "night"]);
+  // A set's list (iPad range_years): the same years are no change, another pick is.
+  assert.deepEqual(changedKeys({ range_years: [2019, 2021] }, { range_years: [2019, 2021] }), []);
+  assert.deepEqual(changedKeys({ range_years: [2019] }, { range_years: [2019, 2021] }), ["range_years"]);
 });
