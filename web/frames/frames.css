@@ -11,7 +11,7 @@
  * objects, as they hang (Markus 2026-12-03), in either theme: they are
  * things on a wall, not surfaces of the page. The mosaic of the newest
  * photos; the e-paper frame (paper tone in a black case with a broad
- * bezel); and the iPad mini (gold model: white front, a rose-gold ring round
+ * bezel); and the iPad mini 4 (gold model: white front, a rose-gold ring round
  * the home button, its proportions 203.2 × 134.8 mm round a 4:3 screen of
  * 160.5 × 120.4 mm), drawn upright or across as its orientation says.
  *
@@ -159,7 +159,7 @@
   .dv[data-kind="paper"][data-rot="180"] .dv-body{transform:rotate(180deg)}
   .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]) .dv-empty{inset:7.5% 9.524%}
 
-  /* The iPad mini, gold: white front, a rose-gold edge and home button ring.
+  /* The iPad mini 4, gold (the mini 5 has the same body): white front, a rose-gold edge and home button ring.
      Across (orientation 90/270) it is 203.2 × 134.8 mm, the side bezels
      21.35 mm (10.507 % of its width), top and bottom 7.2 mm (5.341 %); the
      home button (10.9 mm) sits in the middle of one side bezel, the camera

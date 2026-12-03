@@ -601,6 +601,48 @@ test("frames: an iPad says what holds its show (held: night | battery); a snapsh
   assert.equal((await report({ playing: true, screen: "on", held: null })).held, undefined);
 });
 
+test("frames: iPad settings v2 — choices in the schema's own shapes (int with named presets, range with presets, window, set), and set checks them", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const choices = {
+    interval: { kind: "int", min: 5, max: 86400, presets: [5, 10, 20, 30, 60, 120, 300, 900] },
+    night_wake: { kind: "int", min: 1, max: 240, presets: [5, 10, 30, "morning"] },
+    night_brightness: { kind: "range", from: 0, to: 0.5, step: 0.01, presets: [0, 0.05, 0.1, 0.2, 0.3] },
+    night: { kind: "window", nullable: true, step_minutes: 15, presets: [{ start: "21:00", end: "06:00" }, { start: "22:00", end: "07:00" }, { start: "nonsense" }] },
+    range: { kind: "enum", values: ["all", "d30", "years"] },
+    range_years: { kind: "set", values: [2014, 2019, 2021, 2026] },
+    motion_time: { kind: "int", min: 1, max: 120, presets: [3, 5, 10, "half", "full"] },
+    effect: ["none", "fade", "slide"],
+    brightness: { from: 0, to: 1 },
+    odd: { kind: "sparkle" },
+  };
+  const settings = { interval: 90, night_wake: "morning", night_brightness: 0.12, night: { start: "21:30", end: "06:45" }, range: "years", range_years: [2019, 2021], motion_time: "half", effect: "fade", brightness: 0.7 };
+  await call("POST", "/api/v2/clients/ipad-wz/state", {
+    token: TOKEN_B,
+    body: { playing: true, settings, capabilities: { commands: ["next", "prev", "pause", "resume", "set", "night_now", "sync"], settings: choices } },
+  });
+  const view = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.deepEqual(view.schema.night_wake, { kind: "int", min: 1, max: 240, presets: [5, 10, 30, "morning"], default: 5 });
+  assert.deepEqual(view.schema.night_brightness, { kind: "range", from: 0, to: 0.5, step: 0.01, presets: [0, 0.05, 0.1, 0.2, 0.3], default: 0.1 });
+  assert.deepEqual(view.schema.night, { kind: "window", nullable: true, presets: [{ start: "21:00", end: "06:00" }, { start: "22:00", end: "07:00" }], step_minutes: 15, default: null }, "an invalid preset is left out");
+  assert.deepEqual(view.schema.range_years, { kind: "set", values: [2014, 2019, 2021, 2026], default: [] });
+  assert.equal("odd" in view.schema, false, "a kind pixdcon does not know is not offered");
+  assert.deepEqual(view.settings, settings, "every reported value fits its choice and is mirrored");
+  // set: whole numbers in range or a named preset, a window or null, a subset of a set.
+  const ok = await call("PATCH", "/api/v2/frames/clients/ipad-wz", {
+    body: { settings: { ...settings, interval: 45, night_wake: 10, night: null, range_years: [2026, 2014, 2014], motion_time: "full" } },
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.body.lastSet.args, { interval: 45, night_wake: 10, night: null, range_years: [2026, 2014], motion_time: "full" });
+  for (const bad of [{ night_wake: 241 }, { night_wake: "noon" }, { range_years: [2019, 2030] }, { night: { start: "21:00", end: "21:00" } }, { night_brightness: 0.6 }]) {
+    const refused = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { ...settings, ...bad } } });
+    assert.deepEqual([refused.status, refused.body.code], [400, "invalid_setting"], JSON.stringify(bad));
+  }
+  // The new commands the frame lists are taken.
+  const moon = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "night_now" } });
+  assert.equal(moon.status, 201);
+});
+
 test("frames: iPad night mode settings — mixed and yes/no choices are offered and sent as they are; night_until is kept while the night lasts", async (t) => {
   const { call, pair, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);
