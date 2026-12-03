@@ -649,6 +649,27 @@ test("frames: a changed render setting gives every picture a new id; the old ids
   assert.equal((await call("GET", second.images[0].url, { token: TOKEN_A })).status, 200);
 });
 
+test("frames: the inkplate's POST /state answer carries settings, settings_rev and the next sync, so a frame can load its settings with it (INK's 'Einstellungen laden')", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const sync = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  // A setting changed in the page after the last sync …
+  const patched = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { interval_min: 30, overlay_style: "plate" } } });
+  assert.equal(patched.status, 200);
+  // … is in the answer to the frame's next state report, with its revision; no playlist.
+  const state = await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: sync.images[0].id } });
+  assert.equal(state.status, 200);
+  assert.equal(state.body.settings_rev, 2);
+  assert.deepEqual([state.body.settings.interval_min, state.body.settings.overlay_style], [30, "plate"]);
+  assert.deepEqual(Object.keys(state.body.settings).sort(), Object.keys(sync.settings).sort(), "the whole settings object, as in sync");
+  assert.equal(typeof state.body.next_sync_at, "number");
+  assert.ok(state.body.next_sync_at > state.body.now, "the next sync is ahead");
+  // Both are whole seconds rounded down on their own: they agree to a second.
+  assert.ok(Math.abs(state.body.next_sync_in - Math.max(5, state.body.next_sync_at - state.body.now)) <= 1);
+  assert.deepEqual([state.body.api, typeof state.body.tz, typeof state.body.tz_name], [1, "string", "string"]);
+  assert.equal("images" in state.body, false);
+});
+
 test("frames: the playlist continues after the photo the inkplate reports; flat state keys are taken", async (t) => {
   const { call, pair } = await stack(t);
   await pair("inkplate6", "inkplate", TOKEN_A);
