@@ -175,7 +175,7 @@ test("pairing: while an answer for a frame is on its way, a second one for it is
   await settle();
   assert.equal(p.handled(), 4, "four deliveries");
   assert.equal(p.posts.length, 1, "one POST");
-  assert.deepEqual(p.answers.marks.get("ipad-kitchen"), { busy: "accept" });
+  assert.equal(p.answers.marks.get("ipad-kitchen")?.busy, "accept");
   assert.equal(await p.answers.answer("reject", "ipad-kitchen", ""), false, "nor another answer while that one runs");
   // Refused: the request says why, and the next click sends again.
   p.posts[0].fail("the codes do not match");
@@ -195,4 +195,30 @@ test("pairing: while an answer for a frame is on its way, a second one for it is
   p.answers.marks.set("inkplate7", { busy: "accept" });
   p.answers.keep(["inkplate7"]);
   assert.deepEqual([...p.answers.marks.keys()], ["inkplate7"]);
+});
+
+test("pairing: a request that vanishes from the overview while its answer runs, and asks again, gets no second answer meanwhile", async () => {
+  const p = page();
+  seatPairing(p.block, p.part, null, p.onClick);
+  p.accept.click();
+  await settle();
+  assert.equal(p.posts.length, 1);
+  // A refresh in which the request is gone (the server took the accept already, or it expired) …
+  p.answers.keep([]);
+  assert.equal(p.answers.marks.get("ipad-kitchen")?.busy, "accept", "an answer on its way is not forgotten");
+  // … and the frame asks again: no second answer while the first runs.
+  assert.equal(await p.answers.answer("accept", "ipad-kitchen", "111111"), false);
+  assert.equal(p.posts.length, 1);
+  // The first answer settles: its own mark goes, nothing else is touched.
+  p.posts[0].ok();
+  await settle();
+  assert.equal(p.answers.marks.has("ipad-kitchen"), false);
+  // A mark that is not the answer's own (set meanwhile) survives that answer's settling.
+  p.accept.click();
+  await settle();
+  assert.equal(p.posts.length, 2);
+  p.answers.marks.set("ipad-kitchen", { error: "said by someone else" });
+  p.posts[1].ok();
+  await settle();
+  assert.deepEqual(p.answers.marks.get("ipad-kitchen"), { error: "said by someone else" });
 });

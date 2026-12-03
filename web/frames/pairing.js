@@ -54,7 +54,7 @@ export function seatPairing(block, part, slot, onClick) {
  * @param {AnswerDeps} deps
  */
 export function createPairingAnswers(deps) {
-  /** What the block says of each request, by the frame's name: its answer is on its way, or why it failed. @type {Map<string, {busy?: string, error?: string}>} */
+  /** What the block says of each request, by the frame's name: its answer is on its way, or why it failed. @type {Map<string, {busy?: string, error?: string, token?: object}>} */
   const marks = new Map();
   return {
     marks,
@@ -64,21 +64,29 @@ export function createPairingAnswers(deps) {
      */
     async answer(what, name, code) {
       if (marks.get(name)?.busy) return false;
-      marks.set(name, { busy: what });
+      // This answer's own mark: what it does when it settles applies only
+      // while the mark is still its own (a refresh cannot hand it to another).
+      const token = {};
+      marks.set(name, { busy: what, token });
       deps.paint();
       try {
         await deps.send(what, name, code);
-        marks.delete(name);
+        if (marks.get(name)?.token === token) marks.delete(name);
         deps.said(what, name);
       } catch (error) {
-        marks.set(name, { error: deps.failedText(what, error) });
+        if (marks.get(name)?.token === token) marks.set(name, { error: deps.failedText(what, error) });
       }
       await deps.after();
       return true;
     },
-    /** Forget what was said of requests that are gone. @param {string[]} names the frames that still ask */
+    /**
+     * Forget what was said of requests that are gone, but never an answer
+     * still on its way: a request that disappears from the overview while its
+     * POST runs (and asks again) must not get a second answer meanwhile.
+     * @param {string[]} names the frames that still ask
+     */
     keep(names) {
-      for (const name of [...marks.keys()]) if (!names.includes(name)) marks.delete(name);
+      for (const [name, mark] of [...marks]) if (!names.includes(name) && !mark.busy) marks.delete(name);
     },
   };
 }
