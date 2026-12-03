@@ -551,10 +551,35 @@ export class FrameClients {
     /** @type {Record<string, unknown>} */
     const taken = {};
     for (const [key, value] of Object.entries(values)) {
-      const checked = checkValue(schema[key], value);
+      const spec = schema[key];
+      const checked = checkValue(spec, value);
       if (!checked.ok)
         throw new HttpError(400, "invalid_setting", `${key}: ${checked.reason}`, { key });
+      // A change from the page lands on the grid of a range with a step (the
+      // frame ignores a value off it, iPad settings v2); what a frame reports
+      // is taken as it is.
+      if (spec?.kind === "range" && spec.step && typeof value === "number") {
+        // On the raw value (checkValue rounds to three decimals, finer than a step may be).
+        const steps = (value - spec.from) / spec.step;
+        if (Math.abs(steps - Math.round(steps)) > 1e-6)
+          throw new HttpError(400, "invalid_setting", `${key}: in steps of ${spec.step} from ${spec.from}`, { key });
+        // The grid point itself, as precise as the step and its start are written.
+        // Decimals as written, also in exponent form (1e-7 has 7, 1.5e-7 has 8).
+        const places = (/** @type {number} */ n) => {
+          const [mantissa, exponent] = String(n).toLowerCase().split("e");
+          return Math.min(20, Math.max(0, (mantissa.split(".")[1] ?? "").length - Number(exponent ?? 0)));
+        };
+        taken[key] = Number((spec.from + Math.round(steps) * spec.step).toFixed(Math.max(places(spec.step), places(spec.from))));
+        continue;
+      }
       taken[key] = checked.value;
+    }
+    // "Chosen years" needs at least one year (the frame ignores it without).
+    if (("range" in taken || "range_years" in taken) && schema.range && schema.range_years) {
+      const range = "range" in taken ? taken.range : client.settings.range;
+      const years = "range_years" in taken ? taken.range_years : client.settings.range_years;
+      if (range === "years" && (!Array.isArray(years) || years.length === 0))
+        throw new HttpError(400, "invalid_setting", "range_years: pick at least one year for the chosen years", { key: "range_years" });
     }
     return taken;
   }
