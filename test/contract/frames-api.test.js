@@ -186,6 +186,7 @@ test("frames: an inkplate sync answers api 1, POSIX and IANA zone, its settings,
   assert.deepEqual(s.settings, {
     interval_min: 60, night: { start: "23:00", end: "07:00" }, sync_at: "03:30", battery_mah: 1200,
     order: "date", fit: "fill", orientation: 0, date: "month", gamma: 0.65, overlay_style: "soft", number: "off",
+    menu_previews: true,
   });
   assert.equal(s.settings_rev, 1);
   // 03:30 Vienna on 3 December = 02:30 UTC.
@@ -655,6 +656,29 @@ test("frames: a setting added to the schema is filled in on load, with a new rev
   const mapped = fourth.clients.authenticate("inkplate6", TOKEN_A);
   assert.deepEqual([mapped.settings.overlay_style, mapped.rev], ["soft", 6]);
   await fourth.stop();
+});
+
+test("frames: the inkplate's menu_previews is a JSON boolean, on by default, and switching it loads no picture", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const first = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const plain = (await call("GET", "/api/v2/clients/inkplate6/sync?caps=captions", { token: TOKEN_A })).body;
+  assert.equal(first.settings.menu_previews, true, "on by default, a boolean, not a string");
+  const off = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { menu_previews: false } } });
+  assert.equal(off.status, 200);
+  assert.equal(off.body.settingsRev, 2);
+  const view = (await call("GET", "/api/v2/frames")).body.clients[0];
+  assert.deepEqual(view.schema.menu_previews, { kind: "enum", values: [false, true], default: true }, "the page draws it as a switch");
+  // Not a render key: the same picture ids, drawn by the server or by the frame.
+  const second = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  const plain2 = (await call("GET", "/api/v2/clients/inkplate6/sync?caps=captions", { token: TOKEN_A })).body;
+  assert.deepEqual([second.settings.menu_previews, second.settings_rev], [false, 2]);
+  assert.deepEqual(second.images.map((/** @type {any} */ i) => i.id).sort(), first.images.map((/** @type {any} */ i) => i.id).sort());
+  assert.deepEqual(plain2.images.map((/** @type {any} */ i) => i.id).sort(), plain.images.map((/** @type {any} */ i) => i.id).sort());
+  const state = await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: second.images[0].id } });
+  assert.equal(state.body.settings.menu_previews, false, "the state answer carries it too");
+  const text = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { menu_previews: "false" } } });
+  assert.deepEqual([text.status, text.body.code], [400, "invalid_setting"], "a string is not a boolean");
 });
 
 test("frames: a changed render setting gives every picture a new id; the old ids answer 404", async (t) => {

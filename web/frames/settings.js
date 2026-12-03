@@ -67,6 +67,7 @@ const FIELDS = {
   brightness: { label: "Brightness", group: "picture", text: share },
   sync_at: { label: "Daily sync at", group: "frame", hint: "When the frame wakes to fetch pictures and settings." },
   battery_mah: { label: "Battery capacity", group: "frame", unit: "mAh", hint: "For the estimate of the time left." },
+  menu_previews: { label: "Previews in the menu", group: "frame", hint: "Small pictures of the previous and next photo in the frame's menu. Off opens the menu faster." },
 };
 
 /** @type {Array<[Field["group"], string]>} */

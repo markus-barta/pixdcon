@@ -79,6 +79,11 @@ export const CLIENT_TYPES = Object.freeze({
       // The photo's number in the album (by date, oldest 1), small, bottom
       // right: "x" draws "#15", "x/y" draws "15/196".
       number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },
+      // The firmware's menu shows small previews of the previous and next
+      // photo, decoded from the cached pictures (about 1.5 s each, once);
+      // off opens the menu faster (INK, Markus 2026-12-03). The firmware
+      // only: not a render key, so a change loads nothing.
+      menu_previews: { kind: "enum", values: [false, true], default: true },
     },
     renderKeys: ["fit", "orientation", "date", "gamma", "overlay_style", "number"],
     settingsBy: "server",
