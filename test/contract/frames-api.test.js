@@ -781,6 +781,35 @@ test("frames: a handed choice taken back before the frame moved on: the next syn
   }
 });
 
+test("frames: a choice taken back while the frame is in its second shuffled round goes on there (Codex round 4)", async (t) => {
+  // Two frames with the same history (same clock, same seed); one gets a choice that is taken back.
+  /** @param {boolean} choose */
+  const run = async (choose) => {
+    const { call, pair } = await stack(t, { photos: 3 });
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order: "random" } } });
+    const sync = async (/** @type {string} */ photo) =>
+      (await call("GET", `/api/v2/clients/inkplate6/sync${photo ? `?photo=${photo}` : ""}`, { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id);
+    const guidOf = (/** @type {string} */ id) => {
+      const flat = id.split("-")[0];
+      return `${flat.slice(0, 8)}-${flat.slice(8, 12)}-${flat.slice(12, 16)}-${flat.slice(16, 20)}-${flat.slice(20)}`;
+    };
+    const a = await sync("");
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: a[4] } });
+    // On the fifth: this list runs into the next round; the frame plays into it without a sync.
+    const b = await sync(a[4]);
+    const inSecond = b[2];
+    if (choose) {
+      await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: guidOf(b[4]) } });
+      const handed = await sync(inSecond);
+      assert.equal(handed[0], b[4]);
+      await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+    }
+    return sync(inSecond);
+  };
+  assert.deepEqual(await run(true), await run(false));
+});
+
 test("frames: the inkplate's menu_previews and permanent marks are JSON booleans, on by default, and switching them loads no picture", async (t) => {
   const { call, pair } = await stack(t);
   await pair("inkplate6", "inkplate", TOKEN_A);

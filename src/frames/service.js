@@ -225,10 +225,13 @@ export class FramesService {
     // A photo chosen in the page comes first; the photo shown now closes the
     // list, so the frame's next change is the chosen one (playlist.js).
     const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
+    // A choice taken back before the frame moved on: go on from the
+    // playlist as it was before it.
+    const base = client.playlist.resume ?? client.playlist;
     const { items, state } = buildPlaylist({
       photos,
       order: client.settings.order === "random" ? "random" : "date",
-      state: client.playlist,
+      state: base,
       lastShown: shownGuid,
       count,
       elapsed,
@@ -243,18 +246,14 @@ export class FramesService {
       nextHanded: chosen !== null,
       nextFrom: chosen === null ? null : client.playlist.nextHanded === true && client.playlist.next === chosen ? (client.playlist.nextFrom ?? null) : shownGuid,
       nextHandedAt: chosen === null ? null : client.playlist.nextHanded === true && client.playlist.next === chosen && client.playlist.nextHandedAt ? client.playlist.nextHandedAt : now,
-      // The rounds before the choice first went out, to go back to if it is taken back.
+      // The playlist before the choice first went out, to go on from if it is taken back.
       beforeChoice:
         chosen === null
           ? null
           : client.playlist.nextHanded === true && client.playlist.next === chosen
             ? (client.playlist.beforeChoice ?? null)
-            : {
-                seed: client.playlist.seed,
-                order: client.playlist.order,
-                rounds: client.playlist.rounds,
-                seeds: client.playlist.seeds,
-              },
+            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null },
+      resume: null,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
       schedule: {

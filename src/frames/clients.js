@@ -229,7 +229,8 @@ export class FrameClients {
         nextHanded: raw.playlist?.nextHanded === true,
         nextFrom: typeof raw.playlist?.nextFrom === "string" ? raw.playlist.nextFrom : null,
         nextHandedAt: Number(raw.playlist?.nextHandedAt) || null,
-        beforeChoice: raw.playlist?.beforeChoice && typeof raw.playlist.beforeChoice === "object" && Array.isArray(raw.playlist.beforeChoice.rounds) ? raw.playlist.beforeChoice : null,
+        beforeChoice: storedPlaylist(raw.playlist?.beforeChoice),
+        resume: storedPlaylist(raw.playlist?.resume),
       },
     };
   }
@@ -818,16 +819,10 @@ export class FrameClients {
   chooseNext(name, guid) {
     const client = this.get(name);
     // A choice that went out but the frame has not moved on from is taken
-    // back (or replaced): the rounds go back to how they were before it, so
-    // the next sync goes on in the frame's own order. The list it was handed
-    // stays the one the page estimates with until then.
-    const before = client.playlist.nextHanded ? client.playlist.beforeChoice : null;
-    if (before) {
-      client.playlist.seed = before.seed;
-      client.playlist.order = before.order;
-      client.playlist.rounds = before.rounds;
-      client.playlist.seeds = before.seeds ?? [];
-    }
+    // back (or replaced): the next sync goes on from the playlist as it was
+    // before it (its rounds, and where in them the frame stood). The list it
+    // was handed stays the one the page estimates with until then.
+    if (client.playlist.nextHanded && client.playlist.beforeChoice) client.playlist.resume = client.playlist.beforeChoice;
     client.playlist.beforeChoice = null;
     client.playlist.next = guid;
     client.playlist.nextHanded = false;
@@ -852,6 +847,22 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+/**
+ * A playlist kept to go back to (before a choice of the page), or null.
+ * @param {any} v @returns {import("./playlist.js").PlaylistState|null}
+ */
+function storedPlaylist(v) {
+  if (!v || typeof v !== "object" || !Array.isArray(v.rounds) || !Array.isArray(v.handed)) return null;
+  return {
+    seed: typeof v.seed === "string" ? v.seed : "r1",
+    order: v.order === "random" ? "random" : v.order === "date" ? "date" : undefined,
+    rounds: v.rounds.filter((/** @type {unknown} */ r) => Array.isArray(r)).slice(-2),
+    seeds: Array.isArray(v.seeds) ? v.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
+    handed: v.handed.filter((/** @type {any} */ h) => h && typeof h.guid === "string" && Number.isInteger(h.round)),
+    at: typeof v.at === "string" ? v.at : null,
+  };
+}
+
 /** The schedule stored with a playlist, or undefined. @param {any} v */
 const scheduleOf = (v) => {
   if (!v || typeof v !== "object" || !Number.isFinite(v.intervalMin)) return undefined;

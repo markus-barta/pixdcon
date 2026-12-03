@@ -275,8 +275,9 @@ export function seededShuffle(items, seed) {
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
- * @property {{seed: string, order?: "date"|"random", rounds: string[][], seeds?: string[]}|null} [beforeChoice]
- *   the rounds as they were before a chosen list went out: a choice taken back before the frame moved on restores them
+ * @property {PlaylistState|null} [beforeChoice] the playlist as it was before a chosen list went out
+ * @property {PlaylistState|null} [resume] a choice taken back before the frame moved on: the next sync goes on from
+ *   this (the playlist before it), while the page still estimates with the list the frame holds
  * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
  * @property {boolean} [nextHanded]  a list that starts with it was handed out
  * @property {string|null} [nextFrom] the photo the frame showed when that list went out
