@@ -931,9 +931,15 @@ export function normaliseState(body, previous) {
     // iPad night mode: when the night ends (only during it, or after "night now").
     nightUntil: snapshot ? epochMs(b.night_until) : epochMs(b.night_until) ?? /** @type {any} */ (previous)?.nightUntil,
     screen: SCREENS.has(b.screen) ? b.screen : snapshot ? undefined : /** @type {any} */ (previous)?.screen,
+    // iPad: what holds the show right now ("night": a dark night; "battery":
+    // "Bitte laden" on the photo at 5 % or less), null when nothing does. A
+    // snapshot without it means nothing holds it; another value is ignored.
+    held: HOLDS.has(b.held) ? b.held : snapshot || b.held === null ? undefined : /** @type {any} */ (previous)?.held,
   };
   return state;
 }
 
 /** How an iPad's screen can be. */
 const SCREENS = new Set(["on", "dim", "off"]);
+/** What can hold an iPad's show. */
+const HOLDS = new Set(["night", "battery"]);

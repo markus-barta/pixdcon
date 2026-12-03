@@ -221,11 +221,14 @@ function showingCaptionHtml(frame, showing, now) {
     const night = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
     const until = night && ahead(state.nightUntil, now) ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
     const dark = night ? `${night}${until}` : "";
+    // "Bitte laden" covers the photo (on battery at 5 % or less): the show waits until it charges.
+    const waits = state.held === "battery" && !night ? "waits for charging" : "";
     const second = [];
     if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
     if (ahead(state.nextAt, now)) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
     // That the show is paused is the slideshow chip's word; the caption adds only what the chip does not say.
     if (dark) second.push(dark);
+    if (waits) second.push(waits);
     return `${parts.length ? `<span>${parts.join(" · ")}</span>` : ""}${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
   }
   if (shownAt) parts.push(`shown ${agoHtml(shownAt)}`);

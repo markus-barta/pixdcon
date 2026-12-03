@@ -560,6 +560,22 @@ test("frames: an iPad reports when its photo went up, when the next comes and ho
   assert.equal((await state()).nextAt, (now + 86_400) * 1000, "a day ahead is fine");
 });
 
+test("frames: an iPad says what holds its show (held: night | battery); a snapshot without it means nothing does", async (t) => {
+  const { call, pair } = await stack(t);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  /** @param {any} body */
+  const report = async (body) => {
+    await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body });
+    return (await call("GET", "/api/v2/frames")).body.clients[0].state;
+  };
+  assert.equal((await report({ playing: true, screen: "on", held: "battery" })).held, "battery");
+  assert.equal((await report({ done: [] })).held, "battery", "a report of done commands only changes nothing");
+  assert.equal((await report({ playing: true, screen: "off", held: "night" })).held, "night");
+  assert.equal((await report({ playing: true, screen: "on" })).held, undefined, "a snapshot without it: nothing holds the show");
+  assert.equal((await report({ playing: true, screen: "on", held: "sleepy" })).held, undefined, "an unknown value is ignored");
+  assert.equal((await report({ playing: true, screen: "on", held: null })).held, undefined);
+});
+
 test("frames: iPad night mode settings — mixed and yes/no choices are offered and sent as they are; night_until is kept while the night lasts", async (t) => {
   const { call, pair, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);

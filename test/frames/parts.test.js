@@ -166,3 +166,11 @@ test("a photo chosen to come next: which one, when it comes, and the way back to
   // Handed with a sync: the frame has it.
   assert.match(text(nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: true }, 196)), /The frame has it; it comes at its next change/);
 });
+
+test("an iPad held by its battery says the show waits for charging; a dark night says night", () => {
+  const ipad = (/** @type {any} */ state) => ({ name: "ipad-mini", type: "ipad", capabilities: ["commands"], state });
+  const photo = { taken: "2023-08-20", shownAt: NOW - 5 * MIN };
+  assert.match(text(captionHtml(ipad({ playing: true, screen: "on", held: "battery", photo }), undefined, NOW)), /· waits for charging$/);
+  assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "off", held: "night", photo }), undefined, NOW)), /charging/);
+  assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "on", photo }), undefined, NOW)), /charging/);
+});
