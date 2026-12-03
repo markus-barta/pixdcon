@@ -55,6 +55,19 @@ test("frames parts: the iPad's caption says since when the photo is up and when 
   assert.match(text(captionHtml(ipad({ playing: true, photo: { shownAt: NOW - 24 * 60 * MIN }, nextAt: NOW + 24 * 60 * MIN }), undefined, NOW)), /^since yesterday 21:50 · next tomorrow 21:50$/);
 });
 
+test("frames parts: a time the frame announced that has passed is not shown: no 'next 08:04' at 08:10, no night 'until' that is over, no e-paper 'next change' gone by", () => {
+  const photo = { taken: "2023-08-20", shownAt: NOW - 2 * MIN };
+  // The iPad went offline, or its timer ran late: its last next_at is behind us.
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW - 6 * MIN }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48", "due this very moment is not ahead");
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW + 1000 }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · next 21:50");
+  // A night whose end has passed while the screen still reports dark: the night, without an end in the past.
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: NOW - MIN, photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off)");
+  // The e-paper estimate: a next change gone by is dropped as well.
+  const at = { taken: "2023-08-18", estimated: true, confirmedAt: NOW - 5 * MIN, nextChangeAt: NOW - MIN };
+  assert.match(text(captionHtml(inkplate(), at, NOW)), /^Probably showing · taken 18 Aug 2023 confirmed[^·]*$/);
+});
+
 test("frames parts: an e-paper frame's caption says what pixdcon knows of the picture it is at", () => {
   const at = { id: "x", taken: "2023-08-18", estimated: true, confirmedAt: NOW - 15 * MIN, nextChangeAt: NOW + 44 * MIN };
   assert.match(text(captionHtml(inkplate(), at, NOW)), /^Probably showing · taken 18 Aug 2023 confirmed · next change 22:34$/);
