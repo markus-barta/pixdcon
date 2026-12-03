@@ -206,6 +206,8 @@ function showingCaptionHtml(frame, showing, now) {
     if (typeof showing.confirmedAt === "number" && showing.confirmedAt > 0) second.push(`confirmed ${agoHtml(showing.confirmedAt)}`);
     if (ahead(showing.nextChangeAt, now))
       second.push(`next change <span class="num">${esc(whenText(showing.nextChangeAt, now))}</span>`);
+    // "Anzeige" in the frame's menu hides date, number and battery marks there (the settings stay as they are).
+    if (state.marksHidden === true) second.push("date, number and battery hidden at the frame");
     return `<span>${first}</span>${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
   }
   const parts = [];

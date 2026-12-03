@@ -176,3 +176,10 @@ test("an iPad held by its battery says the show waits for charging; a dark night
   assert.match(text(captionHtml(ipad({ playing: true, screen: "dim", held: "battery", photo }), undefined, NOW)), /night \(dim\) · waits for charging$/);
   assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "on", photo }), undefined, NOW)), /charging/);
 });
+
+test("an inkplate with its marks hidden at the frame says so under the picture", () => {
+  const ink = { name: "inkplate6", type: "inkplate", capabilities: ["images", "battery"], state: { marksHidden: true } };
+  const showing = { taken: "2023-08-20", estimated: false, confirmedAt: NOW - 60_000, nextChangeAt: NOW + 10 * MIN };
+  assert.match(text(captionHtml(ink, showing, NOW)), /date, number and battery hidden at the frame$/);
+  assert.doesNotMatch(text(captionHtml({ ...ink, state: { marksHidden: false } }, showing, NOW)), /hidden/);
+});

@@ -937,6 +937,10 @@ export function normaliseState(body, previous) {
     // out keeps it; any other value (null, or one pixdcon does not know)
     // says nothing holds it that the page could name.
     held: HOLDS.has(b.held) ? b.held : snapshot || "held" in b ? undefined : /** @type {any} */ (previous)?.held,
+    // Inkplate: "Anzeige" in the frame's menu hides date, number and the
+    // battery marks at the frame until it is switched back (Markus via INK);
+    // every POST /state says it. A report without it keeps the last word.
+    marksHidden: typeof b.marks_hidden === "boolean" ? b.marks_hidden : /** @type {any} */ (previous)?.marksHidden,
   };
   return state;
 }
