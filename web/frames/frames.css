@@ -96,7 +96,7 @@
   .fc-toggle[aria-expanded="true"]{background:var(--tint-2)}
   .fc-toggle[aria-expanded="true"] .i{transform:rotate(180deg)}
   .fc-alert{grid-area:alert}
-  .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:104px;border-radius:7px}
+  .fx-card:not([data-open]) .dv{grid-area:dv;justify-self:center;width:104px}
   /* standing: a turned e-paper case and an upright iPad are narrower, about as tall as the others */
   .fx-card:not([data-open]) .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]){width:60px}
   .fx-card:not([data-open]) .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]){width:50px}

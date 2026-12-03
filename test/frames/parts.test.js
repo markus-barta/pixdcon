@@ -18,7 +18,7 @@ import test from "node:test";
 // does not follow, as the device app's pages are in the client tests. What
 // these tests call needs no DOM.
 /** @type {any} */
-const { captionHtml, chipsHtml, factsHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+const { captionHtml, chipsHtml, factsHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
 const { formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
@@ -156,4 +156,13 @@ test("frames settings: the night's choices: a list of minutes and 'morning' read
   assert.match(row("some_flag"), /^data-key="some_flag" data-kind="bool"[\s\S]*Some flag[\s\S]*role="switch" id="fx1-some_flag" aria-labelledby="fx1-some_flag-l">[\s\S]*>Off</);
   // The form reads a "bool" row from its checkbox: a boolean, never a string.
   assert.equal(html.includes('data-kind="bool"'), true);
+});
+
+test("a photo chosen to come next: which one, when it comes, and the way back to its own order", () => {
+  const ink = { name: "inkplate6", settings: { sync_at: "03:30" } };
+  const chosen = nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: false }, 196);
+  assert.equal(text(chosen), "Up next · taken 5 Dec 2023 · 57/196 Comes after the next sync (03:30), or at once with a long press on the frame · Keep its own order");
+  assert.match(chosen, /data-act="pick" data-step="clear" data-name="inkplate6"/);
+  // Handed with a sync: the frame has it.
+  assert.match(text(nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: true }, 196)), /The frame has it; it comes at its next change/);
 });
