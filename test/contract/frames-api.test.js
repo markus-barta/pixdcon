@@ -649,6 +649,15 @@ test("frames: iPad settings v2 — choices in the schema's own shapes (int with 
   });
   const fine = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { brightness: 0.0075 } } });
   assert.deepEqual([fine.status, fine.body.lastSet.args.brightness], [200, 0.0075]);
+  // Exponent-form steps and starts keep their precision (Codex round 2 on #70).
+  for (const [spec, value] of [[{ from: 0, step: 1e-7 }, 3e-7], [{ from: 1.5e-7, step: 1e-7 }, 4.5e-7]]) {
+    await call("POST", "/api/v2/clients/ipad-wz/state", {
+      token: TOKEN_B,
+      body: { playing: true, settings: { ...settings, brightness: spec.from }, capabilities: { commands: ["next", "prev", "pause", "resume", "set", "night_now", "sync"], settings: { ...choices, brightness: { kind: "range", from: spec.from, to: 1, step: spec.step } } } },
+    });
+    const tiny = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { brightness: value } } });
+    assert.deepEqual([tiny.status, tiny.body.lastSet?.args?.brightness], [200, value], JSON.stringify(spec));
+  }
   const noYears = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "years", range_years: [] } } });
   assert.deepEqual([noYears.status, noYears.body.code], [400, "invalid_setting"]);
   assert.equal((await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "all", range_years: [] } } })).status, 200);

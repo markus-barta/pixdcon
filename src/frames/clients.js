@@ -564,7 +564,11 @@ export class FrameClients {
         if (Math.abs(steps - Math.round(steps)) > 1e-6)
           throw new HttpError(400, "invalid_setting", `${key}: in steps of ${spec.step} from ${spec.from}`, { key });
         // The grid point itself, as precise as the step and its start are written.
-        const places = (/** @type {number} */ n) => (String(n).split(".")[1] ?? "").length;
+        // Decimals as written, also in exponent form (1e-7 has 7, 1.5e-7 has 8).
+        const places = (/** @type {number} */ n) => {
+          const [mantissa, exponent] = String(n).toLowerCase().split("e");
+          return Math.min(20, Math.max(0, (mantissa.split(".")[1] ?? "").length - Number(exponent ?? 0)));
+        };
         taken[key] = Number((spec.from + Math.round(steps) * spec.step).toFixed(Math.max(places(spec.step), places(spec.from))));
         continue;
       }
