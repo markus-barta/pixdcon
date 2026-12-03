@@ -154,6 +154,9 @@ const COMMANDS = /** @type {Record<string, {icon: string, label: string, sent: s
   next: { icon: "next", label: "Next photo", sent: "Next" },
   pause: { icon: "pause", label: "Pause the slideshow", sent: "Pause" },
   resume: { icon: "play", label: "Resume the slideshow", sent: "Resume" },
+  // iPad settings v2: dark until morning now (the frame's moon), and fetch the album now.
+  night_now: { icon: "moon", label: "Night now: dark until morning", sent: "Night now" },
+  sync: { icon: "reload", label: "Fetch the album now", sent: "Sync" },
 });
 
 /** @param {string} selector @returns {HTMLElement} an element of the page's skeleton */
@@ -611,7 +614,7 @@ function paintCommands(card) {
     }
   } else if (sig !== card.cmdSig) {
     card.cmdSig = sig;
-    const order = ["prev", ...(toggle ? ["toggle"] : ["pause", "resume"]), "next"];
+    const order = ["prev", ...(toggle ? ["toggle"] : ["pause", "resume"]), "next", "night_now", "sync"];
     const shown = [...order.filter((c) => c === "toggle" || commands.includes(c)), ...commands.filter((c) => !Object.hasOwn(COMMANDS, c))];
     const marks = `<span class="cmd-busy">${icon("spinner", "")}</span><span class="cmd-ok">${icon("check", "")}</span>`;
     keepFocus(slot, () => {
@@ -630,7 +633,7 @@ function paintCommands(card) {
   slot.hidden = !picks && commands.length === 0;
   if (!picks) setAttr(slot, "aria-label", "Slideshow");
   // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
-  const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && command !== "pause" ? " · wakes the frame" : "");
+  const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && ["next", "prev", "resume"].includes(command) ? " · wakes the frame" : "");
   const button = slot.querySelector("[data-toggle]");
   if (button) {
     const command = playing ? "pause" : "resume";

@@ -107,6 +107,8 @@
   .fx-card:not([data-open]) .dv-cap{grid-area:cap;align-self:start;margin:4px 0 0;min-height:0;text-align:left}
   .fx-card:not([data-open]) .dv-cmds{grid-area:cmds;margin:0;gap:8px}
   .fx-card:not([data-open]) .cmd{width:36px;height:36px}
+  /* closed: the show's transport only; Night now and Sync are in the opened card */
+  .fx-card:not([data-open]) .cmd:is([data-command="night_now"],[data-command="sync"]){display:none}
   .fx-card:not([data-open]) .cmd.main{width:40px;height:40px}
   .fx-card:not([data-open]) .dv-note{grid-area:note;justify-content:flex-start;margin-top:6px}
   .fx-card:not([data-open]) .dv-note:empty{display:none}
