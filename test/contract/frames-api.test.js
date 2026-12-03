@@ -367,6 +367,32 @@ test("frames: without a report the estimate starts at the list's first picture; 
   assert.deepEqual([now.estimated, now.nextChangeAt], [true, null]);
 });
 
+test("frames: a state report between syncs (photos stepped in the frame's menu) is 'on the frame now' and restarts the count from its shown_at", async (t) => {
+  const { call, pair, clock } = await stack(t, { photos: 6 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const s = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  /** @returns {Promise<any>} */
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing;
+  const wake = Date.parse("2026-12-02T10:00:00Z");
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[0].id, shown_at: wake / 1000 } });
+  // 25 minutes later somebody steps three photos on in the menu; the frame
+  // reports once when the menu closes, with no sync before it.
+  await clock.advance(25 * 60_000);
+  const stepped = Math.floor(clock.now() / 1000) - 4;
+  const menu = await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: s.images[3].id, shown_at: stepped } });
+  assert.equal(menu.status, 200);
+  assert.equal("images" in menu.body, false, "a state report gets no pictures");
+  let now = await showing();
+  assert.deepEqual([now.id, now.estimated], [s.images[3].id, false], "the stepped-to photo, on the frame now");
+  assert.equal(now.nextChangeAt, stepped * 1000 + 60 * 60_000, "the next change counts from the menu step, not from the wake-up");
+  // One interval after the step (not after the wake-up): the next of the handed list.
+  await clock.advance(60 * 60_000 - 5_000);
+  assert.equal((await showing()).id, s.images[3].id, "just before: still the stepped-to photo");
+  await clock.advance(10_000);
+  now = await showing();
+  assert.deepEqual([now.id, now.estimated], [s.images[4].id, true], "after: the next one, worked out");
+});
+
 test("frames: 'on the frame now' only after a state report newer than the last sync (a style change can move the frame within a wake-up)", async (t) => {
   const { call, pair, clock } = await stack(t, { photos: 5 });
   await pair("inkplate6", "inkplate", TOKEN_A);
