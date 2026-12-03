@@ -14,21 +14,29 @@
  *              with a `set` command.
  *
  * A setting is one of:
- *   enum    {kind: "enum", values: [...]}           one of the values (numbers or strings)
- *   range   {kind: "range", from, to, step?}        a number in [from, to]
- *   int     {kind: "int", min, max, presets?}       an integer in [min, max]
- *   time    {kind: "time"}                          "HH:MM", 24 h
- *   window  {kind: "window", nullable: true}        {start: "HH:MM", end: "HH:MM"} or null
+ *   enum    {kind: "enum", values: [...]}             one of the values (numbers or strings)
+ *   range   {kind: "range", from, to, step?, presets?} a number in [from, to]
+ *   int     {kind: "int", min, max, presets?}         an integer in [min, max], or one of the
+ *                                                     presets that is a name ("morning")
+ *   time    {kind: "time"}                            "HH:MM", 24 h
+ *   window  {kind: "window", nullable: true, presets?, step_minutes?}
+ *                                                     {start: "HH:MM", end: "HH:MM"} or null
+ *   set     {kind: "set", values: [...]}              a list of some of the values (iPad range_years)
+ *
+ * A frame that owns its settings reports its choices in these shapes (iPad
+ * settings v2): an array is an enum, {from, to} a range, and an object with
+ * `kind` the spec itself.
  *
  * Owner: frames worker.
  */
 
 /**
  * @typedef {{kind: "enum", values: Array<string|number|boolean>, default: string|number|boolean}
- *   | {kind: "range", from: number, to: number, step?: number, default: number}
- *   | {kind: "int", min: number, max: number, presets?: number[], default: number}
+ *   | {kind: "range", from: number, to: number, step?: number, presets?: number[], default: number}
+ *   | {kind: "int", min: number, max: number, presets?: Array<number|string>, default: number|string}
  *   | {kind: "time", default: string}
- *   | {kind: "window", nullable: true, default: {start: string, end: string}|null}} SettingSpec
+ *   | {kind: "window", nullable: true, presets?: Array<{start: string, end: string}>, step_minutes?: number, default: {start: string, end: string}|null}
+ *   | {kind: "set", values: Array<string|number>, default: Array<string|number>}} SettingSpec
  */
 
 /**
@@ -178,6 +186,9 @@ export function schemaFor(type, reported) {
           ? /** @type {string|number|boolean} */ (known.default)
           : values[0];
       schema[key] = { kind: "enum", values, default: fallback };
+    } else if (choice && typeof choice === "object" && typeof (/** @type {any} */ (choice).kind) === "string") {
+      const spec = reportedSpec(/** @type {any} */ (choice), known);
+      if (spec) schema[key] = spec;
     } else if (
       choice &&
       typeof choice === "object" &&
@@ -197,6 +208,60 @@ export function schemaFor(type, reported) {
     for (const [key, spec] of Object.entries(base))
       if (!schema[key]) schema[key] = structuredClone(spec);
   return schema;
+}
+
+/**
+ * A spec a frame reported in the schema's own language (an object with
+ * `kind`), checked and trimmed; null when it is not one pixdcon can offer.
+ *
+ * @param {any} choice @param {SettingSpec|undefined} known the type's own spec for the key
+ * @returns {SettingSpec|null}
+ */
+function reportedSpec(choice, known) {
+  const num = (/** @type {unknown} */ v) => typeof v === "number" && Number.isFinite(v);
+  const name = (/** @type {unknown} */ v) => typeof v === "string" && v.length > 0 && v.length <= 40;
+  const plain = (/** @type {unknown} */ v) => num(v) || name(v) || typeof v === "boolean";
+  switch (choice.kind) {
+    case "enum": {
+      const values = Array.isArray(choice.values) ? choice.values.filter(plain).slice(0, 64) : [];
+      if (values.length === 0) return null;
+      const fallback = known && "default" in known && values.includes(/** @type {any} */ (known.default)) ? known.default : values[0];
+      return { kind: "enum", values, default: /** @type {string|number|boolean} */ (fallback) };
+    }
+    case "int": {
+      if (!Number.isInteger(choice.min) || !Number.isInteger(choice.max) || choice.min >= choice.max) return null;
+      const presets = Array.isArray(choice.presets)
+        ? choice.presets.filter((/** @type {unknown} */ v) => (Number.isInteger(v) && /** @type {number} */ (v) >= choice.min && /** @type {number} */ (v) <= choice.max) || name(v)).slice(0, 16)
+        : [];
+      const fits = (/** @type {unknown} */ v) => (Number.isInteger(v) && /** @type {number} */ (v) >= choice.min && /** @type {number} */ (v) <= choice.max) || presets.includes(/** @type {any} */ (v));
+      const fallback = known && "default" in known && fits(known.default) ? known.default : (presets[0] ?? choice.min);
+      return { kind: "int", min: choice.min, max: choice.max, ...(presets.length ? { presets } : {}), default: /** @type {number|string} */ (fallback) };
+    }
+    case "range": {
+      if (!num(choice.from) || !num(choice.to) || choice.from >= choice.to) return null;
+      const step = num(choice.step) && choice.step > 0 ? choice.step : undefined;
+      const presets = Array.isArray(choice.presets) ? choice.presets.filter((/** @type {unknown} */ v) => num(v) && /** @type {number} */ (v) >= choice.from && /** @type {number} */ (v) <= choice.to).slice(0, 16) : [];
+      // The type's own default when it fits (also from an enum the frame offered before, iPad night_brightness).
+      const own = /** @type {any} */ (known)?.default;
+      const fallback = num(own) && own >= choice.from && own <= choice.to ? own : choice.to;
+      return { kind: "range", from: choice.from, to: choice.to, ...(step ? { step } : {}), ...(presets.length ? { presets } : {}), default: fallback };
+    }
+    case "window": {
+      const presets = Array.isArray(choice.presets)
+        ? choice.presets.filter((/** @type {any} */ w) => checkValue({ kind: "window", nullable: true, default: null }, w).ok && w !== null).slice(0, 16)
+        : [];
+      const step = Number.isInteger(choice.step_minutes) && choice.step_minutes > 0 && choice.step_minutes <= 60 ? choice.step_minutes : undefined;
+      const fallback = known?.kind === "window" ? known.default : null;
+      return { kind: "window", nullable: true, ...(presets.length ? { presets: presets.map((/** @type {any} */ w) => ({ start: w.start, end: w.end })) } : {}), ...(step ? { step_minutes: step } : {}), default: fallback };
+    }
+    case "set": {
+      const values = Array.isArray(choice.values) ? choice.values.filter((/** @type {unknown} */ v) => num(v) || name(v)).slice(0, 64) : [];
+      if (values.length === 0) return null;
+      return { kind: "set", values, default: [] };
+    }
+    default:
+      return null;
+  }
 }
 
 /** @param {Record<string, SettingSpec>} schema @returns {Record<string, unknown>} */
@@ -227,12 +292,22 @@ export function checkValue(spec, value) {
         value <= spec.to
         ? { ok: true, value: Math.round(value * 1000) / 1000 }
         : { ok: false, reason: `a number from ${spec.from} to ${spec.to}` };
-    case "int":
+    case "int": {
+      const named = (spec.presets ?? []).filter((preset) => typeof preset === "string");
+      if (typeof value === "string" && named.includes(value)) return { ok: true, value };
       return Number.isInteger(value) &&
         /** @type {number} */ (value) >= spec.min &&
         /** @type {number} */ (value) <= spec.max
         ? { ok: true, value }
-        : { ok: false, reason: `a whole number from ${spec.min} to ${spec.max}` };
+        : { ok: false, reason: `a whole number from ${spec.min} to ${spec.max}${named.length ? ` or ${named.join(", ")}` : ""}` };
+    }
+    case "set": {
+      if (!Array.isArray(value)) return { ok: false, reason: "a list" };
+      const picked = [...new Set(value)];
+      return picked.every((v) => spec.values.some((choice) => choice === v))
+        ? { ok: true, value: picked }
+        : { ok: false, reason: `a list of ${spec.values.join(", ")}` };
+    }
     case "time":
       return typeof value === "string" && HHMM.test(value)
         ? { ok: true, value }

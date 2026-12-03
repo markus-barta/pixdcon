@@ -51,11 +51,20 @@ const nightSpan = (/** @type {unknown} */ v) => {
 /** @type {Record<string, Field>} */
 const FIELDS = {
   interval_min: { label: "Change the picture every", group: "show", unit: "min", text: minutes },
-  interval: { label: "Change the photo every", group: "show", text: seconds },
+  interval: { label: "Change the photo every", group: "show", unit: "s", text: seconds },
   order: { label: "Order", group: "show", options: { date: "By date", random: "Shuffled" } },
   night: { label: "Night pause", group: "show", hint: "No picture changes during these hours.", text: nightSpan },
   night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
-  night_wake: { label: "A wake lasts", group: "show", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
+  night_wake: { label: "A wake lasts", group: "show", unit: "min", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
+  range: { label: "Photos from", group: "show", options: { all: "All", d30: "Last 30 days", d90: "Last 90 days", m12: "Last 12 months", m24: "Last 24 months", ytd: "This year", lastyear: "Last year", thismonth: "This month", onthisday: "On this day", years: "Chosen years" } },
+  effect: { label: "Transition", group: "show", options: { none: "None", fade: "Fade", slide: "Slide", zoom: "Zoom", flip: "Flip", random: "Mixed" } },
+  motion: { label: "Slow zoom", group: "show", hint: "A gentle zoom across the photo while it is up.", options: { off: "Off", weak: "Weak", medium: "Medium", strong: "Strong" } },
+  motion_target: { label: "Zoom towards", group: "show", options: { eyes: "The eyes", center: "The middle", random: "Anywhere" } },
+  motion_faces: { label: "Zoom to faces", group: "show" },
+  motion_way: { label: "Zoom", group: "show", options: { in: "In", out: "Out", both: "In and out" } },
+  motion_time: { label: "Zoom lasts", group: "show", unit: "s", text: (v) => (v === "half" ? "Half the time" : v === "full" ? "The whole time" : seconds(Number(v))) },
+  motion_ease: { label: "Ease the zoom", group: "show" },
+  date_faint: { label: "Faint date", group: "screen", hint: "The date in a lighter tone." },
   night_weekend: { label: "Weekends one hour longer", group: "show", hint: "The night ends an hour later on Saturday and Sunday." },
   night_brightness: { label: "Brightness at night", group: "show", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
@@ -163,17 +172,19 @@ function control(id, key, spec, value, field, frame) {
     };
   }
   if (spec.kind === "int") {
-    const presets = /** @type {number[]} */ (spec.presets ?? []);
+    // Presets may include a name ("morning"): radio values are JSON, so a name comes back as a string.
+    const presets = /** @type {Array<number|string>} */ (spec.presets ?? []);
     const unit = field.unit ? `<span class="fs-unit">${esc(field.unit)}</span>` : "";
     const range = `${Number(spec.min)} to ${Number(spec.max)}${field.unit ? ` ${field.unit}` : ""}`;
+    const custom = typeof value === "number" ? String(value) : "";
     const number = (/** @type {boolean} */ hidden, /** @type {string} */ name) =>
-      `<span class="fs-num"${hidden ? " hidden" : ""}><input class="input num" id="${id}" type="number" inputmode="numeric" min="${Number(spec.min)}" max="${Number(spec.max)}" step="1" required value="${esc(String(value))}"${name} title="${esc(range)}">${unit}</span>`;
+      `<span class="fs-num"${hidden ? " hidden" : ""}><input class="input num" id="${id}" type="number" inputmode="numeric" min="${Number(spec.min)}" max="${Number(spec.max)}" step="1" required value="${esc(custom)}"${name} title="${esc(range)}">${unit}</span>`;
     if (presets.length === 0) return { own: true, html: number(false, "") };
-    const isPreset = presets.includes(/** @type {number} */ (value));
-    const options = [...presets.map(String), "custom"]
+    const isPreset = presets.includes(/** @type {number|string} */ (value));
+    const options = [...presets, "custom"]
       .map(
         (v, i) =>
-          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}-p" value="${v}"${(v === "custom" ? !isPreset : Number(v) === value) ? " checked" : ""}><span>${v === "custom" ? "Custom" : esc(valueText(key, Number(v)))}</span></label>`,
+          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}-p" value="${v === "custom" && i === presets.length ? "custom" : esc(JSON.stringify(v))}"${(i === presets.length ? !isPreset : v === value) ? " checked" : ""}><span>${i === presets.length ? "Custom" : esc(valueText(key, v))}</span></label>`,
       )
       .join("");
     return {
@@ -267,7 +278,7 @@ function readRow(row) {
   }
   if (kind === "int") {
     const picked = q("input[type=radio]:checked");
-    if (picked && picked.value !== "custom") return Number(picked.value);
+    if (picked && picked.value !== "custom") return JSON.parse(picked.value);
     const text = q("input[type=number]")?.value ?? "";
     return text === "" ? null : Math.round(Number(text));
   }
@@ -313,7 +324,10 @@ export function syncRow(row) {
     if (picked instanceof HTMLInputElement && wrap instanceof HTMLElement && number instanceof HTMLInputElement) {
       const custom = picked.value === "custom";
       wrap.hidden = !custom;
-      if (!custom) number.value = picked.value;
+      if (!custom) {
+        const preset = JSON.parse(picked.value);
+        if (typeof preset === "number") number.value = String(preset);
+      }
     }
   } else if (kind === "bool") {
     const on = row.querySelector("input[type=checkbox]");

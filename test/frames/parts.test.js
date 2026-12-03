@@ -183,3 +183,31 @@ test("an inkplate with its marks hidden at the frame says so under the picture",
   assert.match(text(captionHtml(ink, showing, NOW)), /date, number and battery hidden at the frame$/);
   assert.doesNotMatch(text(captionHtml({ ...ink, state: { marksHidden: false } }, showing, NOW)), /hidden/);
 });
+
+test("iPad settings v2 in the page: an int with named presets offers them with Custom, and a window or set draws as such", () => {
+  const frame = {
+    name: "ipad-mini", type: "ipad", capabilities: ["commands"], settingsBy: "frame",
+    schema: {
+      night_wake: { kind: "int", min: 1, max: 240, presets: [5, 10, 30, "morning"], default: 5 },
+      interval: { kind: "int", min: 5, max: 86400, presets: [5, 60, 120], default: 60 },
+      night: { kind: "window", nullable: true, presets: [{ start: "21:00", end: "06:00" }], step_minutes: 15, default: null },
+      range_years: { kind: "set", values: [2019, 2021], default: [] },
+      motion: { kind: "enum", values: ["off", "weak"], default: "off" },
+    },
+    settings: { night_wake: "morning", interval: 90, night: { start: "21:30", end: "06:45" }, range_years: [2019], motion: "weak" },
+  };
+  const html = formHtml(frame, "fx1", "Europe/Vienna");
+  const row = (/** @type {string} */ key) => html.slice(html.indexOf(`data-key="${key}"`), html.indexOf("</div>\n  </div>", html.indexOf(`data-key="${key}"`)));
+  // A name among the presets is checked, as JSON; the custom field stays empty and hidden.
+  const radios = (/** @type {string} */ key) => [...row(key).matchAll(/type="radio"[^>]*value="([^"]*)"( checked)?/g)].map(([, value, checked]) => [value.replaceAll("&quot;", '"'), Boolean(checked)]);
+  assert.deepEqual(radios("night_wake"), [["5", false], ["10", false], ["30", false], ['"morning"', true], ["custom", false]]);
+  assert.match(row("night_wake"), /Until morning[\s\S]*Custom[\s\S]*<span class="fs-num" hidden><input[^>]*value=""/);
+  // A value off the presets: Custom, with the number in the field and its unit.
+  assert.deepEqual(radios("interval").at(-1), ["custom", true]);
+  assert.match(row("interval"), /<span class="fs-num"><input[^>]*value="90"[^>]*>[\s\S]*<span class="fs-unit">s<\/span>/);
+  // The night as a window: switch and two times.
+  assert.match(row("night"), /^data-key="night" data-kind="window"[\s\S]*value="21:30"[\s\S]*value="06:45"/);
+  // A set has no control yet in this page: no row (the admin draws it).
+  assert.equal(html.includes('data-key="range_years"'), false);
+  assert.match(row("motion"), /Slow zoom[\s\S]*Weak/);
+});
