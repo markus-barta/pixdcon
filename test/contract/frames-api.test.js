@@ -638,6 +638,14 @@ test("frames: iPad settings v2 — choices in the schema's own shapes (int with 
     const refused = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { ...settings, ...bad } } });
     assert.deepEqual([refused.status, refused.body.code], [400, "invalid_setting"], JSON.stringify(bad));
   }
+  // A range with a step: a change from the page lands on its grid. "Chosen years" needs a year.
+  const offGrid = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { night_brightness: 0.371 } } });
+  assert.deepEqual([offGrid.status, offGrid.body.code], [400, "invalid_setting"]);
+  assert.equal((await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { night_brightness: 0.37 } } })).status, 200);
+  const noYears = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "years", range_years: [] } } });
+  assert.deepEqual([noYears.status, noYears.body.code], [400, "invalid_setting"]);
+  assert.equal((await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "all", range_years: [] } } })).status, 200);
+  assert.equal((await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { settings: { range: "years", range_years: [2021] } } })).status, 200);
   // The new commands the frame lists are taken.
   const moon = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "night_now" } });
   assert.equal(moon.status, 201);

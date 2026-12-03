@@ -551,10 +551,26 @@ export class FrameClients {
     /** @type {Record<string, unknown>} */
     const taken = {};
     for (const [key, value] of Object.entries(values)) {
-      const checked = checkValue(schema[key], value);
+      const spec = schema[key];
+      const checked = checkValue(spec, value);
       if (!checked.ok)
         throw new HttpError(400, "invalid_setting", `${key}: ${checked.reason}`, { key });
+      // A change from the page lands on the grid of a range with a step (the
+      // frame ignores a value off it, iPad settings v2); what a frame reports
+      // is taken as it is.
+      if (spec?.kind === "range" && spec.step && typeof checked.value === "number") {
+        const steps = (checked.value - spec.from) / spec.step;
+        if (Math.abs(steps - Math.round(steps)) > 1e-6)
+          throw new HttpError(400, "invalid_setting", `${key}: in steps of ${spec.step} from ${spec.from}`, { key });
+      }
       taken[key] = checked.value;
+    }
+    // "Chosen years" needs at least one year (the frame ignores it without).
+    if (("range" in taken || "range_years" in taken) && schema.range && schema.range_years) {
+      const range = "range" in taken ? taken.range : client.settings.range;
+      const years = "range_years" in taken ? taken.range_years : client.settings.range_years;
+      if (range === "years" && (!Array.isArray(years) || years.length === 0))
+        throw new HttpError(400, "invalid_setting", "range_years: pick at least one year for the chosen years", { key: "range_years" });
     }
     return taken;
   }
