@@ -67,6 +67,7 @@ import {
   PHASES,
   agoHtml,
   captionHtml,
+  nextCaptionHtml,
   chipsHtml,
   deviceEmptyHtml,
   factsHtml,
@@ -103,6 +104,7 @@ const TILES = 21;
  * @property {boolean} hold keep the sent values on screen until the frame answered the set
  * @property {boolean} open the card shows its settings and facts
  * @property {Note|null} cmdNote outcome of the last command
+ * @property {boolean} picking a choice of the next photo is on its way
  * @property {string} cmdSig what the command buttons were built from
  * @property {boolean} confirm "Remove frame" asks
  * @property {string} imgKey the picture asked for
@@ -445,6 +447,8 @@ function cardHtml(frame, uid) {
         <div class="dv" data-kind="${images ? "paper" : "pad"}" data-rot="0" data-state="empty">
           <div class="dv-body"><div class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden></div></div>
           <div class="dv-empty"></div>
+          <button class="dv-half" type="button" data-side="prev" tabindex="-1" aria-hidden="true" hidden>${icon("prev", "")}</button>
+          <button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("next", "")}</button>
         </div>
         <p class="dv-cap"></p>
         <div class="dv-cmds" role="group" aria-label="Slideshow" hidden></div>
@@ -487,6 +491,7 @@ function newCard(frame) {
     open: false,
     cmdNote: null,
     cmdSig: "",
+    picking: false,
     confirm: false,
     imgKey: "",
     imgState: "empty",
@@ -517,6 +522,13 @@ function buildForm(card) {
 function pictureOf(frame) {
   if (frame.capabilities.includes("images")) {
     if (!data.album?.set || !(Number(data.album.photos) > 0)) return null;
+    // A photo chosen to come next is what the device shows while it is chosen.
+    const next = data.render?.frames?.[frame.name]?.next;
+    if (next && typeof next.guid === "string" && typeof next.previewKey === "string")
+      return {
+        key: `next-${next.previewKey}`,
+        src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?photo=${encodeURIComponent(next.guid)}&r=${encodeURIComponent(next.previewKey)}`,
+      };
     // What the server says the frame is at; an answer without it has only what the frame last reported.
     const showing = data.render?.frames?.[frame.name]?.showing;
     const key =
@@ -564,8 +576,36 @@ function paintCommands(card) {
   const commands = /** @type {string[]} */ (frame.commands ?? []).filter((c) => c !== "set");
   const playing = frame.state?.playing;
   const toggle = commands.includes("pause") && commands.includes("resume") && typeof playing === "boolean";
-  const sig = `${commands.join(",")}|${toggle}`;
-  if (sig !== card.cmdSig) {
+  // An e-paper frame takes no commands; its next photo is chosen here and
+  // goes out with its next sync (Previous and Next step through its order).
+  const picks = frame.capabilities.includes("images") && Boolean(data.album?.set) && Number(data.album?.photos) > 1;
+  const sig = picks ? "pick" : `${commands.join(",")}|${toggle}`;
+  // The halves of the device do the same as the buttons, for the pointer (the buttons are the keyboard's).
+  for (const half of card.el.querySelectorAll(".dv-half")) {
+    const side = half.getAttribute("data-side") ?? "";
+    const can = picks || commands.includes(side);
+    /** @type {HTMLElement} */ (half).hidden = !can;
+    setAttr(half, "data-act", can ? (picks ? "pick" : "cmd") : null);
+    setAttr(half, "data-name", frame.name);
+    setAttr(half, "data-step", picks ? (side === "next" ? "1" : "-1") : null);
+    setAttr(half, "data-command", picks ? null : side);
+    setAttr(half, "title", picks ? (side === "next" ? "Next photo to come" : "Previous photo to come") : COMMANDS[side]?.label ?? null);
+  }
+  if (picks) {
+    if (sig !== card.cmdSig) {
+      card.cmdSig = sig;
+      const marks = `<span class="cmd-busy">${icon("spinner", "")}</span>`;
+      keepFocus(slot, () => {
+        slot.innerHTML = [
+          ["-1", "prev", "Previous photo to come"],
+          ["1", "next", "Next photo to come"],
+        ]
+          .map(([step, glyph, label]) => `<button class="cmd" type="button" data-act="pick" data-name="${esc(frame.name)}" data-step="${step}" aria-label="${label}" title="${label}"><span class="cmd-i">${icon(glyph, "")}</span>${marks}</button>`)
+          .join("");
+      });
+      setAttr(slot, "aria-label", "Choose the photo it shows next");
+    }
+  } else if (sig !== card.cmdSig) {
     card.cmdSig = sig;
     const order = ["prev", ...(toggle ? ["toggle"] : ["pause", "resume"]), "next"];
     const shown = [...order.filter((c) => c === "toggle" || commands.includes(c)), ...commands.filter((c) => !Object.hasOwn(COMMANDS, c))];
@@ -583,7 +623,8 @@ function paintCommands(card) {
         .join("");
     });
   }
-  slot.hidden = commands.length === 0;
+  slot.hidden = !picks && commands.length === 0;
+  if (!picks) setAttr(slot, "aria-label", "Slideshow");
   // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
   const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && command !== "pause" ? " · wakes the frame" : "");
   const button = slot.querySelector("[data-toggle]");
@@ -717,7 +758,13 @@ function updateCard(card, frame, now) {
   alert.hidden = !frame.state?.error;
   setHtml(alert, frame.state?.error ? `${icon("alert")}<span><b>The frame reports an error.</b> ${esc(frame.state.error)}</span>` : "");
   paintDevice(card, now);
-  setHtml(cq(card, ".dv-cap"), captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now));
+  const chosen = data.render?.frames?.[frame.name]?.next;
+  setHtml(
+    cq(card, ".dv-cap"),
+    chosen && typeof chosen === "object"
+      ? nextCaptionHtml(frame, chosen, Number(data.album?.photos) || 0)
+      : captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now),
+  );
   paintCommands(card);
   setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
   paintRemove(card);
@@ -868,6 +915,33 @@ async function sendCommand(button, name) {
 }
 
 /**
+ * Step the photo an e-paper frame shows next (Previous / Next, or the halves
+ * of its picture), or go back to its own order. The server keeps the choice
+ * and hands it with the frame's next sync; the device shows the chosen
+ * photo at once, from the answer.
+ * @param {HTMLElement} button @param {string} name
+ */
+async function pickNext(button, name) {
+  const card = cards.get(name);
+  if (!card || card.picking) return;
+  card.picking = true;
+  button.dataset.state = "busy";
+  const step = button.dataset.step ?? "";
+  try {
+    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, step === "clear" ? { photo: null } : { step: Number(step) });
+    const entry = data?.render?.frames?.[name];
+    if (entry) entry.next = answer.next ?? null;
+    card.cmdNote = null;
+  } catch (error) {
+    card.cmdNote = { text: `Not chosen: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+  }
+  button.removeAttribute("data-state");
+  card.picking = false;
+  if (data) updateCard(card, card.frame, Date.now());
+  await refresh();
+}
+
+/**
  * The answers to pairing requests (pairing.js): one POST per request at a
  * time, whoever asks for it and however often.
  */
@@ -978,6 +1052,7 @@ async function onClick(event) {
   if (act === "pair-accept") await answers.answer("accept", name, button.dataset.code ?? "");
   else if (act === "pair-reject") await answers.answer("reject", name, "");
   else if (act === "cmd") await sendCommand(button, name);
+  else if (act === "pick") await pickNext(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "album-clear-yes") await setAlbum(null);
   else if (act === "album-toggle") {

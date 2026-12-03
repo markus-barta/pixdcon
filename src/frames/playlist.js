@@ -275,6 +275,8 @@ export function seededShuffle(items, seed) {
  * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
+ * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
+ * @property {boolean} [nextHanded]  that list was handed out; the state report that ends the wake-up clears the choice
  *                                   the schedule the frame got with that list (set by the caller):
  *                                   it steps by this one until its next sync, whatever the page set since
  */
@@ -287,6 +289,9 @@ export function seededShuffle(items, seed) {
  * @property {string|null} lastShown guid of the photo the frame reported last
  * @property {number} count          how many pictures to hand out
  * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
+ * @property {string|null} [startAt] a photo chosen to come next: the list starts with it, and the photo
+ *   shown now closes it (the firmware finds that one in the list and goes on after it, so the next
+ *   change is the chosen photo either way; INK 2026-12-03)
  */
 
 /**
@@ -355,11 +360,16 @@ export function buildPlaylist(input) {
   const items = [];
   /** @type {Array<{guid: string, round: number}>} */
   const handed = [];
+  // A photo chosen to come next starts the list where it stands in the
+  // round (not the photo shown now: that one comes next anyway).
+  const start =
+    input.startAt && input.startAt !== input.lastShown && round.includes(input.startAt) ? input.startAt : null;
   // The photo shown now counts as already in the list: at a wrap it goes to
   // the new round's end too, so it does not come back right away and a frame
-  // that reports it again is not mistaken for one in the next round.
-  const seen = new Set(input.lastShown && byGuid.has(input.lastShown) ? [input.lastShown] : []);
-  let index = input.lastShown ? round.indexOf(input.lastShown) + 1 : 0;
+  // that reports it again is not mistaken for one in the next round. From a
+  // chosen photo, it is passed over where it stands and closes the list.
+  const seen = new Set(input.lastShown && byGuid.has(input.lastShown) && !start ? [input.lastShown] : []);
+  let index = start ? round.indexOf(start) : input.lastShown ? round.indexOf(input.lastShown) + 1 : 0;
   while (items.length < count) {
     if (index >= round.length) {
       // The next round: the stored one when there is one (a retried sync
@@ -388,6 +398,12 @@ export function buildPlaylist(input) {
       index = 0;
     }
     const guid = round[index++];
+    if (start && guid === input.lastShown && !seen.has(guid)) {
+      // Passed over; from here on it is seen, so where the walk meets it
+      // again it closes the list (below).
+      seen.add(guid);
+      continue;
+    }
     if (seen.has(guid)) {
       // Only when the list covers the whole album: the photo shown now
       // closes it, so a small album still comes round completely.
@@ -402,6 +418,14 @@ export function buildPlaylist(input) {
     const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
     items.push({ guid: photo.guid, taken: photo.taken });
     handed.push({ guid, round: rounds.length - 1 });
+  }
+  // From a chosen photo, the one shown now closes the list when it was
+  // passed over before the walk came round to it again (it stood before the
+  // chosen one), so the frame keeps its picture on the card.
+  if (start && input.lastShown && byGuid.has(input.lastShown) && items.length < count && !handed.some((item) => item.guid === input.lastShown)) {
+    const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(input.lastShown));
+    items.push({ guid: photo.guid, taken: photo.taken });
+    handed.push({ guid: photo.guid, round: rounds.length - 1 });
   }
   const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
   return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };

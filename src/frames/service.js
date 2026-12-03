@@ -70,6 +70,8 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /** Pictures waiting to be rendered ahead, per frame at most one playlist. */
 const MAX_WARM_PER_FRAME = 400;
+/** Previews kept per frame (the one shown, and the next ones the page steps through). */
+const PREVIEWS_KEPT = 6;
 /** Newest album photos the page shows. */
 const RECENT_PHOTOS = 24;
 
@@ -95,7 +97,7 @@ export class FramesService {
     this.stopped = false;
     /** Pictures being written to render/ (stop waits for these, not for renders). @type {Set<Promise<void>>} */
     this.writing = new Set();
-    /** The last page preview of each frame that draws captions itself. @type {Map<string, {key: string, png: Buffer}>} */
+    /** The last page previews of each frame that draws captions itself, newest first. @type {Map<string, Array<{key: string, png: Buffer}>>} */
     this.previews = new Map();
     /** @type {Promise<void>} */
     this.facesSaving = Promise.resolve();
@@ -220,6 +222,9 @@ export class FramesService {
           this.zone,
         )
       : 0;
+    // A photo chosen in the page comes first; the photo shown now closes the
+    // list, so the frame's next change is the chosen one (playlist.js).
+    const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
     const { items, state } = buildPlaylist({
       photos,
       order: client.settings.order === "random" ? "random" : "date",
@@ -227,9 +232,14 @@ export class FramesService {
       lastShown: shownGuid,
       count,
       elapsed,
+      startAt: chosen,
     });
     this.clients.rememberPlaylist(name, {
       ...state,
+      // The choice stays until the state report that ends this wake-up (a
+      // top-up sync before it gets the same list).
+      next: chosen,
+      nextHanded: chosen !== null,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
       schedule: {
@@ -533,7 +543,7 @@ export class FramesService {
       checked += 1;
       if (entry.faces > 0) withFaces += 1;
     }
-    /** @type {Record<string, {total: number, ready: number, queued: number, showing: Record<string, unknown>|null}>} */
+    /** @type {Record<string, {total: number, ready: number, queued: number, showing: Record<string, unknown>|null, next: Record<string, unknown>|null}>} */
     const frames = {};
     const numbering = this.#numbering();
     for (const [name, client] of this.clients.clients) {
@@ -554,15 +564,7 @@ export class FramesService {
         showing: now.photo
           ? {
               id: this.#idOf(name, now.photo.guid, numbering),
-              // The page asks for its preview anew when this changes: the
-              // picture's id, and for a frame that draws captions itself also
-              // what it draws (the id does not change with them).
-              previewKey: client.captions
-                ? `${this.#idOf(name, now.photo.guid, numbering)}-${createHash("sha1")
-                    .update(JSON.stringify([client.settings.date, client.settings.overlay_style, this.#numberText(name, now.photo.guid, numbering, true)]))
-                    .digest("hex")
-                    .slice(0, 6)}`
-                : this.#idOf(name, now.photo.guid, numbering),
+              previewKey: this.#previewKey(name, now.photo.guid, numbering),
               guid: now.photo.guid,
               taken: now.photo.taken,
               estimated: now.estimated,
@@ -570,6 +572,7 @@ export class FramesService {
               nextChangeAt: now.nextChangeAt,
             }
           : null,
+        next: this.nextOf(name, numbering),
       };
     }
     return {
@@ -680,31 +683,118 @@ export class FramesService {
   }
 
   /**
-   * The picture an inkplate shows now (showing: reported, or estimated from
-   * its schedule), rendered with its current settings, for the page.
-   *
-   * @param {string} name
+   * The key the page asks for a preview with: it changes when the picture
+   * does (its id), and for a frame that draws captions itself also with what
+   * it draws (the id does not change with them).
+   * @param {string} name @param {string} guid @param {Map<string, number>} numbering
    */
-  async preview(name) {
+  #previewKey(name, guid, numbering) {
+    const client = this.clients.get(name);
+    const id = this.#idOf(name, guid, numbering);
+    if (!client.captions) return id;
+    const drawn = JSON.stringify([client.settings.date, client.settings.overlay_style, this.#numberText(name, guid, numbering, true)]);
+    return `${id}-${createHash("sha1").update(drawn).digest("hex").slice(0, 6)}`;
+  }
+
+  /**
+   * An inkplate's photos in the order it steps through them: oldest first,
+   * or, shuffled, the list it was handed (photos not in it after it, oldest
+   * first).
+   * @param {string} name @returns {string[]} guids
+   */
+  #orderOf(name) {
+    const client = this.clients.get(name);
+    const byDate = [...this.#numbering().keys()];
+    if (client.settings.order !== "random") return byDate;
+    const inAlbum = new Set(byDate);
+    const handed = client.playlist.handed.map((item) => item.guid).filter((guid) => inAlbum.has(guid));
+    const listed = new Set(handed);
+    return [...handed, ...byDate.filter((guid) => !listed.has(guid))];
+  }
+
+  /**
+   * The photo chosen in the page to come next on an inkplate, for the page:
+   * null when it follows its own order.
+   * @param {string} name @param {Map<string, number>} [numbering]
+   */
+  nextOf(name, numbering = this.#numbering()) {
+    const client = this.clients.get(name);
+    const guid = client.playlist.next;
+    const photo = guid ? this.deps.album.photo(guid) : null;
+    if (!guid || !photo) return null;
+    return {
+      guid,
+      id: this.#idOf(name, guid, numbering),
+      previewKey: this.#previewKey(name, guid, numbering),
+      taken: photo.taken,
+      index: numbering.get(guid) ?? 0,
+      // Went out with a sync already; the state report of that wake-up ends the choice.
+      handed: client.playlist.nextHanded === true,
+    };
+  }
+
+  /**
+   * Choose the photo an inkplate shows next: a step through its order from
+   * the photo chosen so far (or from the one it shows now), or a photo; null
+   * goes back to its own order. Choosing the photo it shows now is the same.
+   * It goes out with the next sync (03:30, or a long press: then it comes at
+   * once).
+   * @param {string} name @param {{step?: unknown, photo?: unknown}} body
+   */
+  chooseNext(name, body) {
+    const client = this.clients.get(name);
+    if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
+      throw new HttpError(404, "no_images", `A ${client.type} steps through its photos itself`);
+    const now = this.showing(name).photo?.guid ?? null;
+    /** @type {string|null} */
+    let guid;
+    if (body.photo === null) guid = null;
+    else if (typeof body.photo === "string") {
+      const wanted = body.photo;
+      const photo = this.deps.album.photo(wanted) ?? this.deps.album.photos().find((p) => compact(p.guid) === compact(wanted));
+      if (!photo) throw new HttpError(404, "unknown_photo", "No such photo in the album");
+      guid = photo.guid;
+    } else if (body.step === 1 || body.step === -1) {
+      const order = this.#orderOf(name);
+      if (!order.length) throw new HttpError(503, "not_ready", "The album has no photos yet");
+      const from = client.playlist.next && order.includes(client.playlist.next) ? client.playlist.next : now;
+      const at = from ? order.indexOf(from) : -1;
+      guid = order[(((at < 0 ? (body.step === 1 ? -1 : 0) : at) + body.step) % order.length + order.length) % order.length];
+    } else throw new HttpError(400, "invalid_choice", "Send step 1 or -1, or photo: a photo's guid (null: the frame's own order)");
+    this.clients.chooseNext(name, guid === now ? null : guid);
+    return this.nextOf(name);
+  }
+
+  /**
+   * The picture an inkplate shows now (showing: reported, or estimated from
+   * its schedule), or a photo of the album (the one chosen to come next),
+   * rendered with its current settings, for the page.
+   *
+   * @param {string} name @param {string|null} [guid]
+   */
+  async preview(name, guid = null) {
     const client = this.clients.get(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
-    const { photo } = this.showing(name);
+    const photo = guid ? this.deps.album.photo(guid) : this.showing(name).photo;
+    if (guid && !photo) throw new HttpError(404, "unknown_photo", "No such photo in the album");
     if (!photo) throw new HttpError(503, "not_ready", "The album has no photos yet");
     if (!client.captions) return this.#rendered(name, this.#idOf(name, photo.guid), photo);
     // The frame draws date and number on the plain picture; the page shows
     // the picture as the frame does, drawn here in the same style (the last
-    // one is kept per frame, the page asks for it on every refresh).
+    // few are kept per frame: the page asks for the one shown on every
+    // refresh, and steps back and forth through the next ones).
     const options = {
       ...this.#renderOptions(name, true),
       number: this.#numberText(name, photo.guid, this.#numbering(), true),
       taken: photo.taken,
     };
     const key = `${photo.guid}|${JSON.stringify(options)}`;
-    const kept = this.previews.get(name);
-    if (kept?.key === key) return kept.png;
+    const kept = this.previews.get(name) ?? [];
+    const hit = kept.find((entry) => entry.key === key);
+    if (hit) return hit.png;
     const png = await this.deps.render.renderEink(photo.file, { ...options, focus: await this.#focus(photo) });
-    this.previews.set(name, { key, png });
+    this.previews.set(name, [{ key, png }, ...kept.filter((entry) => entry.key !== key)].slice(0, PREVIEWS_KEPT));
     return png;
   }
 }

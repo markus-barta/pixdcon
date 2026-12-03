@@ -225,6 +225,8 @@ export class FrameClients {
         seeds: Array.isArray(raw.playlist?.seeds) ? raw.playlist.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
         handedAt: Number(raw.playlist?.handedAt) || undefined,
         schedule: scheduleOf(raw.playlist?.schedule),
+        next: typeof raw.playlist?.next === "string" ? raw.playlist.next : null,
+        nextHanded: raw.playlist?.nextHanded === true,
       },
     };
   }
@@ -784,6 +786,26 @@ export class FrameClients {
     const client = this.get(name);
     client.lastStateAt = this.deps.clock.now();
     client.stateAfterSync = true;
+    // A photo chosen in the page went out with the list of this wake-up: the
+    // frame has it now (it comes at its next change, or came already after a
+    // long press), so the choice is done.
+    if (client.playlist.nextHanded) {
+      client.playlist.next = null;
+      client.playlist.nextHanded = false;
+      this.#dirty();
+    }
+  }
+
+  /**
+   * The photo the page chose to come next on an inkplate (null: the frame's
+   * own order). It goes out with the next sync's list.
+   * @param {string} name @param {string|null} guid
+   */
+  chooseNext(name, guid) {
+    const client = this.get(name);
+    client.playlist.next = guid;
+    client.playlist.nextHanded = false;
+    this.#dirty();
   }
 
   /**

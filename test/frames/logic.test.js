@@ -57,6 +57,36 @@ test("buildPlaylist random: across a wrap every photo still comes once per round
     assert.deepEqual([...shown.slice(start, start + 5)].sort(), ["a", "b", "c", "d", "e"], `round at ${start}: ${shown.slice(start, start + 5)}`);
 });
 
+test("buildPlaylist startAt: the chosen photo comes first, the photo shown now closes the list, every photo once", () => {
+  const all = photos(["a", "b", "c", "d", "e", "f"]);
+  const empty = { seed: "r1", rounds: /** @type {string[][]} */ ([]), handed: /** @type {Array<{guid: string, round: number}>} */ ([]) };
+  const guids = (/** @type {any} */ r) => r.items.map((/** @type {any} */ i) => i.guid);
+  // Shown now c, chosen e (after it) and a (before it), the whole album handed.
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "e" })), ["e", "f", "a", "b", "d", "c"]);
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "a" })), ["a", "b", "d", "e", "f", "c"]);
+  // The handed list says the same (the page's estimate steps through it), and the frame stood on c.
+  const r = buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "a" });
+  assert.deepEqual(r.state.handed.map((h) => h.guid), ["a", "b", "d", "e", "f", "c"]);
+  assert.equal(r.state.at, "c");
+  // Choosing the photo shown now, or one not in the album, changes nothing.
+  const plain = guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6 }));
+  assert.deepEqual(plain, ["d", "e", "f", "a", "b", "c"]);
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "c" })), plain);
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 6, startAt: "zz" })), plain);
+  // A shorter list starts with the chosen photo; the photo shown now is left out where it does not fit.
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: "c", count: 3, startAt: "e" })), ["e", "f", "a"]);
+  // No report yet: the list simply starts with it.
+  assert.deepEqual(guids(buildPlaylist({ photos: all, order: "date", state: empty, lastShown: null, count: 6, startAt: "d" })), ["d", "e", "f", "a", "b", "c"]);
+  // Shuffled: the chosen photo first, the photo shown now last, each photo once.
+  const first = buildPlaylist({ photos: all, order: "random", state: empty, lastShown: null, count: 6 });
+  const shownNow = first.items[2].guid;
+  const chosen = first.items[4].guid;
+  const again = guids(buildPlaylist({ photos: all, order: "random", state: first.state, lastShown: shownNow, count: 6, startAt: chosen }));
+  assert.equal(again[0], chosen);
+  assert.equal(again.at(-1), shownNow);
+  assert.deepEqual([...again].sort(), ["a", "b", "c", "d", "e", "f"]);
+});
+
 test("buildPlaylist: a frame still in the old round continues there; removed photos drop out, new ones join the round's end", () => {
   const all = photos(["a", "b", "c", "d", "e"]);
   const first = buildPlaylist({ photos: all, order: "random", state: { seed: "s", rounds: [], handed: [] }, lastShown: null, count: 4 });
