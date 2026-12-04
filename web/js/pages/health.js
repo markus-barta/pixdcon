@@ -125,7 +125,7 @@ function render(state) {
     q(".ht-none"),
     troubled.length > 0
       ? ""
-      : `${dot(total > 0 ? "ok" : "idle")}<span>${total === 0 ? "No display is configured." : total === 1 ? "The display runs without errors." : `All ${total} displays run without errors.`}</span><a class="link" href="#/devices">Devices</a>`,
+      : `${dot(total > 0 ? "ok" : "idle")}<span>${total === 0 ? "No display is configured." : total === 1 ? "The display runs without errors." : `All ${total} displays run without errors.`}</span><a class="link" href="#/displays">Displays</a>`,
   );
   const rows = troubled
     .map((row) => {

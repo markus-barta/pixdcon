@@ -16958,3 +16958,42 @@ test("PIXD-141: the admin's options survive a scene switch and a display switch 
     r4Close(ctx);
   }
 });
+
+test("PIXD-145: Add a display opens the new display once added; one typed into meanwhile neither navigates nor clears the form (Codex P3 on #86)", async () => r6Browser(async ({ location }) => {
+  if (!r8HarnessLoaded) await r8HarnessReady;
+  for (const key of [...r4State().ops.keys()]) r4SetOp(key, null);
+  fakeDocument.activeElement = null;
+  const world = r4World(r4d1());
+  /** @type {any} */
+  const ctx = { world, calls: r4Server(world), kind: { name: "admin add display", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  world.story = ctx;
+  r4NewEpoch(world);
+  try {
+    location.hash = "#/displays/d1";
+    r4Open(ctx, "displays");
+    await settle();
+    const form = ctx.root.querySelector("form.adm-addf");
+    const add = async (/** @type {string} */ name) => {
+      r4Type(form.querySelector('[name="name"]'), name);
+      r4Type(form.querySelector('[name="ip"]'), "192.168.1.9");
+      form.dispatchEvent(new FakeEvent("submit"));
+      await settle();
+      return r4Pending(ctx, "POST", "/api/v2/devices");
+    };
+    // Added: the admin opens it.
+    (await add("d9")).ok();
+    await settle();
+    assert.equal(location.hash, "#/displays/d9", "the new display opens");
+    assert.equal(r4Value(form.querySelector('[name="name"]')), "", "the form is cleared");
+    // Typed into while the add runs: no navigation, the form keeps what was typed.
+    location.hash = "#/displays/d1";
+    const second = await add("d8");
+    r4Type(form.querySelector('[name="name"]'), "d7");
+    second.ok();
+    await settle();
+    assert.equal(location.hash, "#/displays/d1", "no navigation after a newer edit");
+    assert.equal(r4Value(form.querySelector('[name="name"]')), "d7", "what was typed meanwhile stays");
+  } finally {
+    r4Close(ctx);
+  }
+}));

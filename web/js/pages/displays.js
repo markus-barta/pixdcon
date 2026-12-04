@@ -626,6 +626,11 @@ function addDisplay(form) {
 function paintAdd() {
   const form = /** @type {HTMLFormElement|null} */ (root?.querySelector("form.adm-addf") ?? null);
   if (!form) return;
+  // A name config.json does not take says so under the field (Codex P3 on #86), not only by a disabled button.
+  const typed = String(new FormData(form).get("name") ?? "").trim();
+  const nameInput = /** @type {HTMLElement} */ (form.querySelector('[name="name"]'));
+  setAttr(nameInput, "aria-invalid", typed !== "" && !NAME_RE.test(typed) ? "true" : null);
+  setAttr(/** @type {HTMLElement} */ (form.querySelector(".adm-add-h")), "data-tone", typed !== "" && !NAME_RE.test(typed) ? "bad" : null);
   const adding = op("add-device");
   const button = /** @type {HTMLButtonElement} */ (form.querySelector('button[type="submit"]'));
   const disabled = adding.busy || !addReady(form);
@@ -763,13 +768,14 @@ export const page = {
     listSig = "";
     paneSig = "";
     root.innerHTML = `<div class="adm">
+      <div class="adm-pairing" data-wall-pairing></div>
       <aside class="adm-side" aria-labelledby="adm-h">
         <div class="adm-side-h"><h1 id="adm-h" tabindex="-1">Displays</h1><span class="adm-count num"></span></div>
         <nav class="adm-list" aria-label="Displays by room"></nav>
         <details class="adm-add">
           <summary class="btn adm-add-b">${icon("plus")}Add a display</summary>
           <form class="adm-addf" aria-label="Add a display">
-            <label>Name<input class="input mono" name="name" placeholder="ulanzi-58" autocomplete="off" spellcheck="false"></label>
+            <label>Name<input class="input mono" name="name" placeholder="ulanzi-58" autocomplete="off" spellcheck="false" aria-describedby="adm-add-nh"><span class="adm-add-h" id="adm-add-nh">Letters, digits, dot, dash and underscore; no spaces; up to 63 characters.</span></label>
             <label>Type<span class="select"><select name="type"><option value="ulanzi">Ulanzi / AWTRIX (32×8)</option><option value="pixoo">Pixoo64 (64×64)</option></select>${icon("down", "")}</span></label>
             <label>Address<input class="input mono" name="ip" placeholder="192.168.1.xx" autocomplete="off" inputmode="decimal" spellcheck="false"></label>
             <button class="btn primary" type="submit" disabled>${icon("plus")}Add</button>
@@ -778,7 +784,6 @@ export const page = {
         </details>
       </aside>
       <section class="adm-pane" aria-label="The selected display">
-        <div class="adm-pairing" data-wall-pairing></div>
         <a class="adm-back" href="#/displays">${icon("prev")}All displays</a>
         <div class="adm-none" role="status"></div>
         <div class="adm-pixel" hidden></div>
