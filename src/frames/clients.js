@@ -260,6 +260,7 @@ export class FrameClients {
           : [],
         order: raw.playlist?.order === "random" ? "random" : raw.playlist?.order === "date" ? "date" : undefined,
         at: typeof raw.playlist?.at === "string" ? raw.playlist.at : null,
+        ...(typeof raw.playlist?.anchor === "string" || raw.playlist?.anchor === null ? { anchor: raw.playlist.anchor } : {}),
         seeds: Array.isArray(raw.playlist?.seeds) ? raw.playlist.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
         handedAt: Number(raw.playlist?.handedAt) || undefined,
         schedule: scheduleOf(raw.playlist?.schedule),

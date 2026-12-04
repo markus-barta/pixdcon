@@ -413,25 +413,31 @@ export function buildPlaylist(input) {
   /** @type {string|null} */
   let anchor = input.lastShown;
   if (placed) {
-    const stored = which >= 0 ? known[which] : undefined;
-    const at = stored ? stored.indexOf(/** @type {string} */ (input.lastShown)) : -1;
-    if (unmoved && input.state.anchor !== undefined) anchor = input.state.anchor;
-    else if (at >= 0) {
-      anchor = null;
-      for (let i = at - 1; i >= 0; i -= 1)
-        if (byGuid.has(stored?.[i] ?? "")) {
-          anchor = /** @type {string} */ (stored?.[i]);
+    anchor = null;
+    const shown = /** @type {string} */ (input.lastShown);
+    if (input.order === "date") {
+      // By date the place is the date: after the photos taken before it (whatever list went out last).
+      const shownTaken = input.shownTaken;
+      if (shownTaken)
+        for (const guid of round) {
+          const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
+          if (photo.taken < shownTaken || (photo.taken === shownTaken && guid < shown)) anchor = guid;
+          else break;
+        }
+    } else {
+      // Shuffled: in the stored round the builder goes on in, the nearest photo before it that is still there. Once
+      // a list went out without it (a retry, the frame unmoved), from the place that list went on from: that photo,
+      // or before it when it is left out too.
+      const stored = which >= 0 ? known[which] : undefined;
+      const at = stored ? stored.indexOf(shown) : -1;
+      let from = at - 1;
+      if (stored && at < 0 && unmoved && typeof input.state.anchor === "string") from = stored.indexOf(input.state.anchor);
+      for (let i = from; stored && i >= 0; i -= 1)
+        if (byGuid.has(stored[i])) {
+          anchor = stored[i];
           break;
         }
-    } else if (input.order === "date" && input.shownTaken) {
-      anchor = null;
-      const shownTaken = input.shownTaken;
-      for (const guid of round) {
-        const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
-        if (photo.taken < shownTaken || (photo.taken === shownTaken && guid < /** @type {string} */ (input.lastShown))) anchor = guid;
-        else break;
-      }
-    } else anchor = null;
+    }
     if (anchor && !round.includes(anchor)) anchor = null;
   }
   let index = anchor ? round.indexOf(anchor) + 1 : 0;

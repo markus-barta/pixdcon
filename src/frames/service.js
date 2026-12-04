@@ -93,7 +93,9 @@ const keyOfGuid = (guid) => compact(guid).toUpperCase();
 export function photoKeyOf(id) {
   if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return null;
   if (/^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/.test(id)) return keyOfGuid(id);
-  const image = /^([A-Za-z0-9_]{1,64})-[0-9a-f]{6}$/.exec(id);
+  // An inkplate's image id: a UUID without dashes and 6 hex digits of its render. Any other name is a photo's
+  // own name, never read as an image id (so "legacy-abcdef" is never "legacy").
+  const image = /^([0-9A-Fa-f]{32})-[0-9a-f]{6}$/.exec(id);
   if (image) return image[1].toUpperCase();
   const key = keyOfGuid(id);
   return key.length >= 1 && key.length <= 64 ? key : null;
@@ -658,10 +660,9 @@ export class FramesService {
 
   /**
    * A photo's key, the album first: an album photo of that guid (any case),
-   * then a key left out already, then an image id of an album photo, then
-   * what the id says by itself
-   * (photoKeyOf). So a photoGuid with a dash and six hex digits at its end
-   * is not taken for an image id.
+   * then a key left out already, then what the id says by itself
+   * (photoKeyOf: only a UUID's image id is read as one, so a name like
+   * "legacy-abcdef" is never "legacy").
    * @param {unknown} id @returns {string|null}
    */
   #keyOf(id) {
@@ -672,9 +673,6 @@ export class FramesService {
     if (named) return keyOfGuid(named.guid);
     // A photo left out already, under this name: the same key, also after it left the album.
     if (/^[A-Za-z0-9_-]{1,80}$/.test(id) && this.clients.isHiddenKey(keyOfGuid(id))) return keyOfGuid(id);
-    const image = /^([A-Za-z0-9_]{1,64})-[0-9a-f]{6}$/.exec(id);
-    const drawn = image ? photos.find((photo) => keyOfGuid(photo.guid) === image[1].toUpperCase()) : undefined;
-    if (drawn) return keyOfGuid(drawn.guid);
     return photoKeyOf(id);
   }
 
