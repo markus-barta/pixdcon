@@ -8,11 +8,12 @@
  *
  * The frames live outside the device store and its ordering model, so this
  * module does not load the device app: index.html loads it beside main.js.
- * It builds its part once and puts it into the slot the Devices page leaves
- * for it (`[data-wall-frames]`, web/js/pages/devices.js) whenever that page
- * is open; while another page is open the part waits detached and asks
- * nothing. Pairing requests are a block of their own in a second slot of
- * that page, above the displays (`[data-wall-pairing]`): a request waits
+ * It builds its part once and puts it into the slot a page leaves for it
+ * (`[data-wall-frames]`: the Display Admin's pane, web/js/pages/displays.js,
+ * or the Photos page's album) whenever such a page is open; while another
+ * page is open the part waits detached and asks nothing. Pairing requests
+ * are a block of their own in a second slot of the Display Admin, above the
+ * sidebar and the pane (`[data-wall-pairing]`): a request waits
  * for you, so it comes first, on the screen and for the keyboard alike. It shares app.css and the pure helpers dom.js and format.js; its
  * own pieces are parts.js (what things read like), settings.js (the form of
  * a frame) and frames.css. Every call to pixdcon is made here, through `call`.

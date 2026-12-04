@@ -71,10 +71,10 @@ test("gate r3 UI contract: all 25 request shapes through real HttpServer + regis
     ["PUT", `${d}/scene`, {scene:"contract"}, 200],
     ["POST", "/api/v2/devices/adopt-me/adopt", {}, 200],
     ["PUT", `${d}/mode`, {mode:"pause"}, 200],
-    // PIXD-114: the Devices row's Play/Pause/Stop (web/js/pages/devices.js setMode), the Device page's route and body.
+    // PIXD-114: Play/Pause/Stop (the Devices row's, web/js/pages/devices.js setMode, retired in PIXD-151; today the Display Admin's and the control page's), the Device page's route and body.
     ["PUT", `${d}/mode`, {mode:"stop"}, 200],
     ["PUT", `${d}/brightness`, {override:30}, 200],
-    // PIXD-114: the Devices row's Auto, beside its slider (web/js/pages/devices.js setBrightness): null gives the level back to the scene.
+    // PIXD-114: Auto beside a brightness slider (first the Devices row's, retired in PIXD-151): null gives the level back to the scene.
     ["PUT", `${d}/brightness`, {override:null}, 200],
     ["POST", `${d}/retry`, {}, 200],
     ["DELETE", `${d}/scene-overlay`, undefined, 200],

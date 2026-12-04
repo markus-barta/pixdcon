@@ -327,47 +327,6 @@
       "test": "test/contract/client.test.js: r3 gate 2.2 (finding 6, failed cleanup):"
     },
     {
-      "site": "web/js/pages/devices.js:794",
-      "id": "listener:root.addEventListener(\"change\")#1",
-      "input": "a scene chosen in a row's select",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot scene:<device>@<epoch>/<incarnation>, shared with the Device page: a switch from either page owns the row's select, and its failure is said in the select's own line",
-      "test": "test/contract/client.test.js: r3 gate Q6 (one busy owner across pages):"
-    },
-    {
-      "site": "web/js/pages/devices.js:795",
-      "id": "listener:root.addEventListener(\"click\")#1",
-      "input": "Restore in a row",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot restore:<device>@<epoch>/<incarnation>, shared with the Device page's Return to your choice; the busy label stands in the width the button reserves; a failure stands before the button, which stays",
-      "test": "test/contract/client.test.js: r3 gate 2.3 (finding 8, Restore across lives):"
-    },
-    {
-      "site": "web/js/pages/devices.js:796",
-      "id": "listener:root.addEventListener(\"input\")#1",
-      "input": "typing in the empty state's Add device form",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "none",
-      "why": "it only enables the Add device button; nothing is sent",
-      "test": "test/contract/client.test.js: client controls:"
-    },
-    {
-      "site": "web/js/pages/devices.js:797",
-      "id": "listener:root.addEventListener(\"submit\")#1",
-      "input": "Add device in the empty state",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot add-device, shared with Config; the button and its line are drawn from the slot",
-      "test": "test/contract/client.test.js: r3 ops (the operation rule):"
-    },
-    {
-      "site": "web/js/pages/devices.js:798",
-      "id": "subscribe:subscribe#1",
-      "input": "the store's state, for the Devices page",
-      "metadata": "none: the store calls it after a change it applied",
-      "fence": "store.js: a subscriber is called only after the store applied a change, and the store applies nothing unless the fence (ordering.js) answered apply",
-      "test": "test/contract/client.test.js: client store:"
-    },
-    {
       "site": "web/js/pages/health.js:245",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "the log filter, Copy, the version display",
@@ -459,7 +418,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:796",
+      "site": "web/js/pages/displays.js:804",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -467,7 +426,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:797",
+      "site": "web/js/pages/displays.js:805",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -475,7 +434,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:798",
+      "site": "web/js/pages/displays.js:806",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -484,7 +443,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:799",
+      "site": "web/js/pages/displays.js:807",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -493,7 +452,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:800",
+      "site": "web/js/pages/displays.js:808",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -501,7 +460,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:801",
+      "site": "web/js/pages/displays.js:809",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",

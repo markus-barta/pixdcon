@@ -66,10 +66,10 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   const module = await fetch(`http://127.0.0.1:${port}/frames/frames.js`);
   assert.equal(module.status, 200);
   assert.match(module.headers.get("content-type") ?? "", /javascript/);
-  // The slots the module looks for are the ones the Devices page builds: pairing requests above the display rows, the frames after them (gate PR #57: in the document's order, so the keyboard reaches a request first too).
-  const devices = await readFile(resolve(webRoot, "js/pages/devices.js"), "utf8");
-  const [pairingSlot, rows, framesSlot] = [devices.indexOf("data-wall-pairing></div>"), devices.indexOf('<div class="dt" role="table"'), devices.indexOf("data-wall-frames></div>")];
-  assert.ok(pairingSlot > 0 && pairingSlot < rows && rows < framesSlot, "pairing slot, display rows, frames slot");
+  // The slots the module looks for are the ones the Display Admin builds (PIXD-145; the Devices page retired, PIXD-151): pairing requests first, above the sidebar and the pane, the frames' slot in the pane; earlier: the Devices page's, pairing above the rows, the frames after them (gate PR #57: in the document's order, so the keyboard reaches a request first too).
+  const admin = await readFile(resolve(webRoot, "js/pages/displays.js"), "utf8");
+  const [pairingSlot, list, framesSlot] = [admin.indexOf('<div class="adm-pairing" data-wall-pairing></div>'), admin.indexOf('<nav class="adm-list"'), admin.indexOf("data-wall-frames data-admin-frames")];
+  assert.ok(pairingSlot > 0 && pairingSlot < list && list < framesSlot, "pairing slot, the displays' list, the frames' slot");
   const source = await module.text();
   assert.match(source, /document\.querySelector\("\[data-wall-frames\]"\)/);
   assert.match(source, /document\.querySelector\("\[data-wall-pairing\]"\)/);
