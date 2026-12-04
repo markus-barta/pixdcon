@@ -263,10 +263,11 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   for the iPad the card says whether the frame took what was sent.
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
-display by room), **Photos** (the album and the photos left out of the frames), **Devices** (the pixel displays and the
-photo frames; it retires once Displays has Add a display) and **System**, with its sections Health (version, MQTT, log),
+display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
+the photos left out of the frames) and **System**, with its sections Health (version, MQTT, log),
 Scenes, MQTT overlays, raw `config.json` and Theme. The old addresses (`#/health`, `#/config`, `#/config/raw`,
-`#/overlays`) lead to their sections; `#/config/add` still opens Add device. A retained MQTT
+`#/overlays`) lead to their sections; `#/devices` (the old overview, retired, PIXD-145) leads to Displays, and a
+display's control page stays at `#/devices/<name>`. A retained MQTT
 overlay shows on the display it acts on, with Clear; the overlays of the whole config are in
 System → MQTT overlays. A display's entry in `config.json` opens from its page (Edit).
 

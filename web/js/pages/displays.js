@@ -1,4 +1,4 @@
-/* global document, HTMLElement, HTMLInputElement */
+/* global document, location, HTMLElement, HTMLFormElement, HTMLInputElement */
 /**
  * Page: Display Admin (PIXD-138, first version). Every display of the house
  * as one kind of thing: a sidebar grouped by room, and a pane for the
@@ -489,6 +489,7 @@ function render() {
 
 function draw() {
   if (!root) return;
+  paintAdd();
   const list = entries();
   paintList(list);
   const id = selected(list);
@@ -575,6 +576,83 @@ function returnToChoice(name) {
   render();
 }
 
+/** This page's openings, and the edits of its Add form: an add's end clears the form and opens the display only if
+ *  neither changed meanwhile (what a person typed since is not wiped; the config page's rule). */
+let openings = 0;
+let addRevision = 0;
+
+/** A display name config.json takes (config-schema.js NAME). */
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+/** @param {HTMLFormElement} form @returns {boolean} the Add form has a valid name and an address */
+function addReady(form) {
+  const data = new FormData(form);
+  return NAME_RE.test(String(data.get("name") ?? "").trim()) && String(data.get("ip") ?? "").trim() !== "";
+}
+
+/**
+ * Add a display (PIXD-145; it was on Settings and the empty Devices page): POST /api/v2/devices in the slot `add-device`
+ * those pages share, so a press on any of them is the same operation. Once added, the admin opens it.
+ * @param {HTMLFormElement} form
+ */
+function addDisplay(form) {
+  const data = new FormData(form);
+  const name = String(data.get("name") ?? "").trim();
+  start(
+    "add-device",
+    async () =>
+      applyAnswer(
+        await request("POST", "/api/v2/devices", {
+          resource: `device:${name}`,
+          key: "add-device",
+          body: { name, type: data.get("type"), ip: String(data.get("ip") ?? "").trim() },
+        }),
+      ),
+    {
+      owns: { opening: () => openings, revision: () => addRevision },
+      effects: { done: ["epoch", "opening", "revision"] },
+      label: "Adding…",
+      done: () => {
+        form.reset();
+        location.hash = displayHash(name);
+      },
+      note: () => `Added ${name}. pixdcon saved it to config.json and starts it now. Choose what it shows here.`,
+    },
+  );
+  render();
+}
+
+/** The Add form's button and line from its slot: busy, the failure, or what the last add said. */
+function paintAdd() {
+  const form = /** @type {HTMLFormElement|null} */ (root?.querySelector("form.adm-addf") ?? null);
+  if (!form) return;
+  // A name config.json does not take says so under the field (Codex P3 on #86), not only by a disabled button.
+  const typed = String(new FormData(form).get("name") ?? "").trim();
+  const nameInput = /** @type {HTMLElement} */ (form.querySelector('[name="name"]'));
+  setAttr(nameInput, "aria-invalid", typed !== "" && !NAME_RE.test(typed) ? "true" : null);
+  setAttr(/** @type {HTMLElement} */ (form.querySelector(".adm-add-h")), "data-tone", typed !== "" && !NAME_RE.test(typed) ? "bad" : null);
+  const adding = op("add-device");
+  const button = /** @type {HTMLButtonElement} */ (form.querySelector('button[type="submit"]'));
+  const disabled = adding.busy || !addReady(form);
+  if (button.disabled !== disabled) button.disabled = disabled;
+  setHtml(button, adding.busy ? `${icon("spinner")}Adding…` : `${icon("plus")}Add`);
+  setHtml(
+    /** @type {HTMLElement} */ (form.querySelector(".adm-add-s")),
+    adding.failure
+      ? `${icon("alert")}${esc(adding.failure)}`
+      : esc(adding.note ?? "pixdcon saves it to config.json and starts it at once. A photo frame adds itself: it asks to be paired."),
+  );
+  setAttr(/** @type {HTMLElement} */ (form.querySelector(".adm-add-s")), "data-tone", adding.failure ? "bad" : null);
+}
+
+/** @param {Event} event the Add form sent */
+function onSubmit(event) {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || !form.classList.contains("adm-addf")) return;
+  event.preventDefault();
+  if (addReady(form) && !op("add-device").busy) addDisplay(form);
+}
+
 /** @param {string} name @param {string} mode */
 function setMode(name, mode) {
   const view = getState().devices.get(name);
@@ -646,8 +724,13 @@ function onChange(event) {
   else if (field === "brightness") setBrightness(name, Math.round(Number(input.value)));
 }
 
-/** @param {Event} event the slider's level while it moves: only its label */
+/** @param {Event} event the slider's level while it moves: only its label; in the Add form, its button */
 function onInput(event) {
+  if (event.target instanceof HTMLElement && event.target.closest("form.adm-addf")) {
+    addRevision += 1;
+    paintAdd();
+    return;
+  }
   const input = event.target;
   if (!(input instanceof HTMLInputElement) || input.getAttribute("data-field") !== "brightness") return;
   const out = input.parentElement?.querySelector("output");
@@ -680,13 +763,25 @@ export const page = {
   /** @param {HTMLElement} target @param {Record<string, string>} params */
   mount(target, params) {
     root = target;
+    openings += 1;
     route = { name: params.name ?? "", tab: tabOf(params.tab) };
     listSig = "";
     paneSig = "";
     root.innerHTML = `<div class="adm">
+      <div class="adm-pairing" data-wall-pairing></div>
       <aside class="adm-side" aria-labelledby="adm-h">
         <div class="adm-side-h"><h1 id="adm-h" tabindex="-1">Displays</h1><span class="adm-count num"></span></div>
         <nav class="adm-list" aria-label="Displays by room"></nav>
+        <details class="adm-add">
+          <summary class="btn adm-add-b">${icon("plus")}Add a display</summary>
+          <form class="adm-addf" aria-label="Add a display">
+            <label>Name<input class="input mono" name="name" placeholder="ulanzi-58" autocomplete="off" spellcheck="false" aria-describedby="adm-add-nh"><span class="adm-add-h" id="adm-add-nh">Starts with a letter or digit; then letters, digits, dot, dash or underscore; no spaces; up to 63 characters.</span></label>
+            <label>Type<span class="select"><select name="type"><option value="ulanzi">Ulanzi / AWTRIX (32×8)</option><option value="pixoo">Pixoo64 (64×64)</option></select>${icon("down", "")}</span></label>
+            <label>Address<input class="input mono" name="ip" placeholder="192.168.1.xx" autocomplete="off" inputmode="decimal" spellcheck="false"></label>
+            <button class="btn primary" type="submit" disabled>${icon("plus")}Add</button>
+            <p class="adm-add-s" role="status">pixdcon saves it to config.json and starts it at once. A photo frame adds itself: it asks to be paired.</p>
+          </form>
+        </details>
       </aside>
       <section class="adm-pane" aria-label="The selected display">
         <a class="adm-back" href="#/displays">${icon("prev")}All displays</a>
@@ -702,6 +797,7 @@ export const page = {
     root.addEventListener("change", onChange);
     root.addEventListener("input", onInput);
     root.addEventListener("keydown", onKeydown);
+    root.addEventListener("submit", onSubmit);
     unsubscribe = subscribe((state) => state, () => render());
     render();
   },
@@ -718,6 +814,7 @@ export const page = {
     if (pane && !wide()) pane.scrollIntoView?.({ block: "start" });
   },
   unmount() {
+    openings += 1;
     unsubscribe?.();
     unsubscribe = null;
     closeOpts();

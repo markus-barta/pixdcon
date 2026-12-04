@@ -688,7 +688,7 @@ export const page = {
     previewFailure = null;
     root.className = "p-device";
     root.innerHTML = `
-      <a class="crumb" href="#/devices">${icon("left")}Devices</a>
+      <a class="crumb" href="#/displays">${icon("left")}Displays</a>
       <div class="missing" hidden></div>
       <div class="dev-head">
         <div class="dh"><div class="dh-line"><h1 tabindex="-1"></h1></div><div class="sub" role="status"></div><div class="meta"></div></div>

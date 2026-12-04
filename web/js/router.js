@@ -2,7 +2,7 @@
 /**
  * Router: hash routes, one page module per route.
  *
- *   #/devices                       pages/devices.js      Devices overview
+ *   #/devices                       Displays (the Devices overview retired, PIXD-145; pages/devices.js is no route)
  *   #/devices/<name>                pages/device.js       Device control
  *   #/devices/<name>/recovery       pages/device.js       with the recovery dialog open
  *   #/devices/<name>/edit           pages/config.js       that display's entry in config.json, its editor open
@@ -32,7 +32,6 @@ import { openEnlargedPreview } from "./components/enlarged-preview.js";
 import { page as configPage } from "./pages/config.js";
 import { page as configRawPage } from "./pages/config-raw.js";
 import { page as devicePage } from "./pages/device.js";
-import { page as devicesPage } from "./pages/devices.js";
 import { page as displaysPage } from "./pages/displays.js";
 import { page as healthPage } from "./pages/health.js";
 import { page as photosPage } from "./pages/photos.js";
@@ -62,13 +61,13 @@ export function parseHash(hash) {
     });
   const [first, second, third] = parts;
   if (first === "devices" && second && third === "enlarged")
-    return { route: "enlarged", params: { name: second }, nav: "devices" };
+    return { route: "enlarged", params: { name: second }, nav: "displays" };
   if (first === "devices" && second && third === "edit")
-    return { route: "config", params: { view: "device", device: second }, nav: "devices" };
+    return { route: "config", params: { view: "device", device: second }, nav: "displays" };
   if (first === "devices" && second && third === "recovery")
-    return { route: "device", params: { name: second, recovery: "1" }, nav: "devices" };
+    return { route: "device", params: { name: second, recovery: "1" }, nav: "displays" };
   if (first === "devices" && second)
-    return { route: "device", params: { name: second }, nav: "devices" };
+    return { route: "device", params: { name: second }, nav: "displays" };
   // System (PIXD-149): its sections, and the old addresses that lead to them.
   if (first === "system" || first === "health" || first === "overlays" || (first === "config" && (second === "raw" || second === undefined))) {
     const section =
@@ -85,20 +84,21 @@ export function parseHash(hash) {
     return { route: "config", params: { view: "settings", open: "add" }, nav: "system" };
   // A display's entry in config.json is edited under that display's address.
   if (first === "config" && second)
-    return { route: "config", params: { view: "device", device: second }, nav: "devices" };
+    return { route: "config", params: { view: "device", device: second }, nav: "displays" };
   if (first === "photos" || (first === "displays" && second === "_house")) return { route: "photos", params: {}, nav: "photos" };
   if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
-  return { route: "devices", params: {}, nav: "devices" };
+  // The Devices overview retired (PIXD-145): #/devices, an empty or unknown address open Displays. A display's own
+  // control page (#/devices/<name>) stays, under Displays.
+  return { route: "displays", params: {}, nav: "displays" };
 }
 
 /** What the tab is called on the pages of each entry of the top bar. @type {Record<string, string>} */
-const TITLES = { displays: "Displays", photos: "Photos", devices: "Devices", system: "System" };
+const TITLES = { displays: "Displays", photos: "Photos", system: "System" };
 /** System's sections, in the strip's order. */
 const SYSTEM_SECTIONS = ["health", "scenes", "overlays", "config", "theme"];
 
 /** @type {Record<string, Page>} */
 const PAGES = {
-  devices: devicesPage,
   device: devicePage,
   config: configPage,
   "config-raw": configRawPage,
@@ -117,7 +117,7 @@ export function startRouter(root) {
   /** @type {Page|null} */
   let mounted = null;
   /** The route under the enlarged view, to go back to when it closes. */
-  let under = "#/devices";
+  let under = "#/displays";
   /** @type {{close: () => void}|null} */
   let enlarged = null;
 
@@ -155,7 +155,7 @@ export function startRouter(root) {
     }
     mounted?.unmount();
     root.replaceChildren();
-    mounted = PAGES[route] ?? devicesPage;
+    mounted = PAGES[route] ?? displaysPage;
     current = { route, params };
     mounted.mount(root, params);
     const title = /** @type {HTMLElement|null} */ (root.querySelector("h1"));
@@ -190,7 +190,7 @@ export function startRouter(root) {
       enlarged = null;
       closing.close();
     }
-    under = location.hash || "#/devices";
+    under = location.hash || "#/displays";
     mount(route, params);
   }
 
