@@ -79,7 +79,7 @@ function fakeRender() {
   };
 }
 
-/** @param {import('node:test').TestContext} t @param {{photos?: number}} [options] extra album photos */
+/** @param {import('node:test').TestContext} t @param {{photos?: number, logger?: any}} [options] extra album photos; a logger to read */
 async function stack(t, options = {}) {
   requireNetGuard();
   const dir = await mkdtemp(join(tmpdir(), "pixd136-frames-"));
@@ -89,7 +89,7 @@ async function stack(t, options = {}) {
   const frames = new FramesService({
     dir,
     clock,
-    logger: quiet,
+    logger: options.logger ?? quiet,
     album,
     render,
     zone: "Europe/Vienna",
@@ -1466,4 +1466,28 @@ test("frames: a carried-out command is on disk when the state that reports it is
   // Read the file as a restart would, at once, without waiting for any timer.
   const stored = JSON.parse(await readFile(join(dir, "clients.json"), "utf8"));
   assert.deepEqual(stored.clients["ipad-wz"].commands, []);
+});
+
+test("frames: every change of the left-out lists is one log line; a repeat says nothing (PIXD-144)", async (t) => {
+  /** @type {string[]} */
+  const lines = [];
+  const logger = { ...quiet, info: (/** @type {string} */ line) => lines.push(line) };
+  const { call, pair } = await stack(t, { logger });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const B = "22222222-BBBB-4000-8000-000000000002";
+  const hidden = () => lines.filter((line) => /leaves out|shows again/.test(line));
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B.toLowerCase(), scope: "all" } });
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B, scope: "all" } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } });
+  await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "frame", frame: "inkplate6" } });
+  await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } });
+  assert.deepEqual(hidden(), [
+    `[Frames] ipad-wz leaves out ${B} of every frame (rev 1)`,
+    `[Frames] inkplate6 leaves out ${B} of itself (rev 2)`,
+    `[Frames] the page shows again ${B} on every frame (rev 3)`,
+    `[Frames] the page shows again ${B} on inkplate6 (rev 4)`,
+  ]);
+  assert.ok(lines.every((line) => !line.includes(TOKEN_A) && !line.includes(TOKEN_B)), "no token in a line");
 });

@@ -725,9 +725,10 @@ export class FramesService {
       throw new HttpError(400, "invalid_request", 'scope is "device" or "all"');
     const key = this.#keyOf(b?.photo, name);
     if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid or an image id");
-    if (show) this.clients.unhide(name, key, scope, true);
-    else {
-      this.clients.hide(name, key, scope);
+    if (show) {
+      if (this.clients.unhide(name, key, scope, true)) this.#logHidden(`${name} shows again`, key, scope === "all" ? "on every frame and itself" : "on itself");
+    } else {
+      if (this.clients.hide(name, key, scope)) this.#logHidden(`${name} leaves out`, key, scope === "all" ? "of every frame" : "of itself");
       // A photo chosen in the page to come next on an inkplate, now left out of it: the choice is taken back as
       // the page takes it back (its playlist goes on as before it, when it has not moved on yet).
       for (const other of scope === "all" ? this.clients.list().map((client) => client.name) : [name]) {
@@ -751,12 +752,22 @@ export class FramesService {
     const b = /** @type {any} */ (body);
     const key = this.#keyOf(b?.photo);
     if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid");
-    if (b?.scope === "all") this.clients.unhide("", key, "all");
-    else if (b?.scope === "frame" && typeof b?.frame === "string") {
+    if (b?.scope === "all") {
+      if (this.clients.unhide("", key, "all")) this.#logHidden("the page shows again", key, "on every frame");
+    } else if (b?.scope === "frame" && typeof b?.frame === "string") {
       this.clients.get(b.frame);
-      this.clients.unhide(b.frame, key, "device");
+      if (this.clients.unhide(b.frame, key, "device")) this.#logHidden("the page shows again", key, `on ${b.frame}`);
     } else throw new HttpError(400, "invalid_request", 'scope is "all", or "frame" with frame: a frame\'s name');
     return { ok: true };
+  }
+
+  /**
+   * One line per change of the left-out lists (PIXD-144): who, the photo in the album's spelling, where, the new
+   * rev. A repeat that changes nothing says nothing.
+   * @param {string} who @param {string} key @param {string} where
+   */
+  #logHidden(who, key, where) {
+    this.deps.logger.info(`[Frames] ${who} ${this.#guidOfKey(key)} ${where} (rev ${this.clients.hidden.rev})`);
   }
 
   /** @param {unknown} url */
