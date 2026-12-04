@@ -281,3 +281,50 @@ test("saver: changedKeys compares values, also windows and lists", () => {
   assert.deepEqual(changedKeys({ range_years: [2019, 2021] }, { range_years: [2019, 2021] }), []);
   assert.deepEqual(changedKeys({ range_years: [2019] }, { range_years: [2019, 2021] }), ["range_years"]);
 });
+
+test("saver (PIXD-146): a typed value is a draft: no save sends it, not even another row's, until it is committed", async () => {
+  const r = rig({ [NAME]: "Kitchen", "@room": "", interval: 60 });
+  // Room is committed and goes; while its PATCH runs, the name is typed (a draft).
+  r.edit("@room", "Esszimmer");
+  await r.pass(0);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ room: "Esszimmer" }]);
+  r.form[NAME] = "K";
+  r.saver.draft(NAME);
+  assert.equal(r.waiting(), 0, "a draft schedules nothing");
+  r.patches[0].ok();
+  await r.pass(SETTLE_MS * 4);
+  assert.equal(r.patches.length, 1, "the save's follow-up does not take the draft");
+  // A choice of another row goes, without the draft.
+  r.edit("interval", 120);
+  await r.pass(0);
+  assert.deepEqual(r.patches[1].body, { settings: { interval: 120 } });
+  r.patches[1].ok();
+  await r.pass(0);
+  assert.ok(r.saver.drafting);
+  // The field is left: the name goes.
+  r.form[NAME] = "Küche";
+  r.edit(NAME, "Küche");
+  await r.pass(0);
+  assert.deepEqual(r.patches[2].body, { displayName: "Küche" });
+  assert.equal(r.saver.drafting, false);
+});
+
+test("saver (PIXD-146): the page changing commits every draft; Enter (flushNow) too", async () => {
+  const r = rig({ [NAME]: "a", "@room": "" });
+  r.form[NAME] = "ab";
+  r.saver.draft(NAME);
+  void r.saver.commitDrafts();
+  await r.pass(0);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ displayName: "ab" }]);
+  r.patches[0].ok();
+  await r.pass(0);
+  r.form["@room"] = "Bad";
+  r.saver.draft("@room");
+  void r.saver.flushNow();
+  await r.pass(0);
+  assert.deepEqual(r.patches[1].body, { room: "Bad" });
+  r.patches[1].ok();
+  await r.pass(0);
+  assert.equal(await r.saver.commitDrafts(), undefined, "nothing to commit: nothing sent");
+  assert.equal(r.patches.length, 2);
+});

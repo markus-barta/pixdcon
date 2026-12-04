@@ -111,7 +111,9 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   // An edit is handed to the card's queue: a choice at once by the input listener, a slider after it rests; what is
   // typed only when the field is left or Enter is pressed (the change listener, and submit), never while typing
   // (PIXD-146: the field drawn anew moved the cursor).
-  assert.match(source, /if \(typedField\(target\)\) return;\s*\/\/ A choice goes at once; what is slid waits until it rests \(saver\.js\)\.\s*const slid = target instanceof HTMLInputElement && target\.type === "range";\s*card\.saver\.edited\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : "", slid\);/);
+  assert.match(source, /if \(typedField\(target\)\) \{\s*card\.saver\.draft\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : ""\);\s*return;\s*\}\s*\/\/ A choice goes at once; what is slid waits until it rests \(saver\.js\)\.\s*const slid = target instanceof HTMLInputElement && target\.type === "range";\s*card\.saver\.edited\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : "", slid\);/);
+  // The page changing commits what was being typed (the field may be gone without a change event).
+  assert.match(functionSource(source, "place"), /for \(const card of cards\.values\(\)\) void card\.saver\.commitDrafts\(\);/);
   assert.match(source, /const TYPED = new Set\(\["text", "number", "time", "search", "url", "email", "tel"\]\);/);
   assert.match(source, /root\.addEventListener\("change", onChange\);/);
   assert.match(functionSource(source, "onChange"), /card\.saver\.edited\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : "", false\);/);

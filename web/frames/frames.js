@@ -1163,8 +1163,12 @@ function onInput(event) {
   if (!card) return;
   const row = target.closest(".fs-row");
   if (row instanceof HTMLElement) syncRow(row);
-  // What is typed goes when the field is left or Enter is pressed (onChange), not while typing (PIXD-146).
-  if (typedField(target)) return;
+  // What is typed is a draft: it goes when the field is left or Enter is pressed (onChange, submit) or the page
+  // changes (place), never while typing, not even with another row's save (PIXD-146).
+  if (typedField(target)) {
+    card.saver.draft(row instanceof HTMLElement ? (row.dataset.key ?? "") : "");
+    return;
+  }
   // A choice goes at once; what is slid waits until it rests (saver.js).
   const slid = target instanceof HTMLInputElement && target.type === "range";
   card.saver.edited(row instanceof HTMLElement ? (row.dataset.key ?? "") : "", slid);
@@ -1304,6 +1308,8 @@ function mount(target) {
  * so the slot is there when this runs. Coming back to the page asks at once.
  */
 function place() {
+  // The page changed: what was being typed is committed now; the field may be gone without a change event (PIXD-146).
+  for (const card of cards.values()) void card.saver.commitDrafts();
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !pairing || !slot) return;
   // Already in its slot: the Display Admin may have switched it between House and a frame (attributes on the slot,
