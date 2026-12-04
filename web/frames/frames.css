@@ -81,6 +81,17 @@
   .fx-pair-acts{display:grid;grid-template-columns:auto auto;gap:8px;justify-content:end}
   .fx-pair p.fx-pair-err{grid-column:1/-1;display:flex;align-items:center;gap:6px;margin:0;color:var(--bad);font-weight:500;font-size:12px}
 
+  /* ---- left-out photos (PIXD-139): a quiet list in the album's card, each with Show again ---- */
+  .fa-hidden{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+  .fa-hidden-h{display:flex;align-items:baseline;gap:8px;font-size:14px;font-weight:600}
+  .fa-hidden-n{font-size:12px;font-weight:500;color:var(--text-3)}
+  .fa-hidden-p{margin:4px 0 10px;font-size:12.5px;line-height:18px;color:var(--text-2)}
+  .fa-hidden-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+  .fh-row{display:grid;grid-template-columns:56px minmax(0,1fr) auto;align-items:center;gap:12px}
+  .fh-img{width:56px;height:42px;object-fit:cover;border-radius:6px;background:var(--tint);box-shadow:0 0 0 1px var(--line)}
+  .fh-t{display:grid;gap:2px;min-width:0;font-size:13px;line-height:18px}
+  .fh-where{color:var(--text-3);font-size:12px}
+
   /* ---- a frame: closed, one line like a display's row ---- */
   .fx-card{display:grid;grid-template-columns:176px minmax(0,1fr) auto auto;grid-template-areas:"dv head cmds toggle" "dv cap cmds toggle" ". alert alert alert" ". note note note";align-items:center;column-gap:24px;min-height:120px;margin-bottom:10px;padding:19px 20px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
   .fx-card:hover{border-color:var(--line-strong);box-shadow:var(--card-lift)}

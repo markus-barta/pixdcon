@@ -103,6 +103,15 @@ test("admin page: it listens on its own root and to the store only; it leaves th
   assert.match(frames, /card\.open \|\| card\.el\.closest\("\[data-admin-frames\]"\)/);
 });
 
+test("admin page: House (PIXD-139) is the first row; its pane is the frames part's album card, opened, with the left-out photos", () => {
+  assert.match(page, /const HOUSE = "_house";/);
+  assert.match(page, /class="adm-row adm-house" href="\$\{displayHash\(HOUSE\)\}" data-id="\$\{HOUSE\}"/);
+  assert.match(page, /if \(id === HOUSE\) \{[\s\S]*?paintHouse\(\);/);
+  assert.match(page, /setAttr\(slot, "data-admin-house", ""\)/);
+  assert.match(frames, /Boolean\(root\?\.closest\("\[data-admin-house\]"\)\)/, "the album card is open in the House pane");
+  assert.match(frames, /else if \(act === "show-again"\) await showAgain\(button\);/);
+});
+
 test("admin page: the router opens #/displays, and another display or tab updates the page in place", () => {
   assert.match(router, /if \(first === "displays"\) return \{ route: "displays"/);
   assert.match(router, /if \(current\.route === route && mounted\?\.update\) \{/);

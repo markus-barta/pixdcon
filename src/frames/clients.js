@@ -110,6 +110,32 @@ export function bearerOf(req) {
   return match ? match[1] : null;
 }
 
+/**
+ * The left-out photos as clients.json keeps them; anything else is dropped,
+ * and a frame's list only while the frame is paired.
+ *
+ * @param {any} raw @param {Set<string>} names
+ * @returns {{rev: number, all: Map<string, number>, frames: Map<string, Map<string, number>>}}
+ */
+function reviveHidden(raw, names) {
+  const entries = (/** @type {any} */ obj) =>
+    new Map(
+      Object.entries(obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {}).filter(
+        ([guid, at]) => GUID_KEY.test(guid) && Number.isFinite(Number(at)),
+      ).map(([guid, at]) => [guid, Number(at)]),
+    );
+  /** @type {Map<string, Map<string, number>>} */
+  const frames = new Map();
+  for (const [name, list] of Object.entries(raw?.frames && typeof raw.frames === "object" ? raw.frames : {})) {
+    const kept = entries(list);
+    if (names.has(name) && kept.size) frames.set(name, kept);
+  }
+  return { rev: Number.isInteger(raw?.rev) && raw.rev >= 0 ? raw.rev : 0, all: entries(raw?.all), frames };
+}
+
+/** A photoGuid as pixdcon keeps it (iCloud's, dashed). */
+const GUID_KEY = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
+
 export class FrameClients {
   /**
    * @param {{dir: string, clock: Clock, logger: Logger}} deps
@@ -136,6 +162,14 @@ export class FrameClients {
     this.listeners = new Set();
     /** load() conformed a frame's settings to the schema (a setting was added). */
     this.revived = false;
+    /**
+     * Photos left out (PIXD-138/139, "hide photo"): for every frame (all) and
+     * per frame, by photoGuid, with when it was hidden. A frame's playlist
+     * leaves out all ∪ its own; rev rises with each change (the iPad takes
+     * the lists when it changes).
+     * @type {{rev: number, all: Map<string, number>, frames: Map<string, Map<string, number>>}}
+     */
+    this.hidden = { rev: 0, all: new Map(), frames: new Map() };
   }
 
   /** Read clients.json; a missing file is an empty store, a broken one is kept aside. */
@@ -156,6 +190,7 @@ export class FrameClients {
         this.clients.set(name, this.#revive(/** @type {any} */ (raw)));
       }
       if (this.revived) this.#dirty();
+      this.hidden = reviveHidden(data.hidden, new Set(this.clients.keys()));
       this.pairing = Array.isArray(data.pairing)
         ? data.pairing.filter(
             (/** @type {any} */ p) =>
@@ -284,7 +319,12 @@ export class FrameClients {
       for (const [name, client] of this.clients) {
         clients[name] = client;
       }
-      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing }, null, 1)}\n`;
+      const hidden = {
+        rev: this.hidden.rev,
+        all: Object.fromEntries(this.hidden.all),
+        frames: Object.fromEntries([...this.hidden.frames].map(([name, list]) => [name, Object.fromEntries(list)])),
+      };
+      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden }, null, 1)}\n`;
       const temp = `${this.file}.tmp-${process.pid}`;
       await writeFile(temp, text, { mode: 0o600 });
       await rename(temp, this.file);
@@ -473,10 +513,63 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /**
+   * Leave a photo out: of every frame ("all") or of this frame ("device").
+   * Idempotent: a photo already left out in that scope keeps its time.
+   *
+   * @param {string} name the frame that asks, or whose list it is
+   * @param {string} guid the photo, as pixdcon names it
+   * @param {"all"|"device"} scope
+   * @returns {boolean} the lists changed
+   */
+  hide(name, guid, scope) {
+    const list = scope === "all" ? this.hidden.all : (this.hidden.frames.get(name) ?? new Map());
+    if (list.has(guid)) return false;
+    list.set(guid, this.deps.clock.now());
+    if (scope === "device") this.hidden.frames.set(name, list);
+    this.hidden.rev += 1;
+    this.#dirty();
+    return true;
+  }
+
+  /**
+   * Show a photo again, in one scope; idempotent.
+   *
+   * @param {string} name @param {string} guid @param {"all"|"device"} scope
+   * @returns {boolean} the lists changed
+   */
+  unhide(name, guid, scope) {
+    const list = scope === "all" ? this.hidden.all : this.hidden.frames.get(name);
+    if (!list?.delete(guid)) return false;
+    if (scope === "device" && list.size === 0) this.hidden.frames.delete(name);
+    this.hidden.rev += 1;
+    this.#dirty();
+    return true;
+  }
+
+  /** @param {string} name @returns {Set<string>} what this frame leaves out: all ∪ its own */
+  hiddenFor(name) {
+    return new Set([...this.hidden.all.keys(), ...(this.hidden.frames.get(name)?.keys() ?? [])]);
+  }
+
+  /** @param {string} name @returns {{rev: number, all: string[], device: string[]}} the lists as a frame takes them */
+  hiddenLists(name) {
+    return { rev: this.hidden.rev, all: [...this.hidden.all.keys()].sort(), device: [...(this.hidden.frames.get(name)?.keys() ?? [])].sort() };
+  }
+
+  /** @returns {Array<{guid: string, scope: string, at: number}>} every left-out photo with its scope ("all" or a frame's name), newest first */
+  hiddenEntries() {
+    const rows = [...this.hidden.all].map(([guid, at]) => ({ guid, scope: "all", at }));
+    for (const [name, list] of this.hidden.frames) for (const [guid, at] of list) rows.push({ guid, scope: name, at });
+    return rows.sort((a, b) => b.at - a.at || a.guid.localeCompare(b.guid) || a.scope.localeCompare(b.scope));
+  }
+
   /** Remove a frame; its token stops working at once. @param {string} name */
   remove(name) {
     if (!this.clients.delete(name))
       throw new HttpError(404, "unknown_client", `No frame named ${name}`);
+    // Its own left-out photos go with it; those left out for every frame stay.
+    if (this.hidden.frames.delete(name)) this.hidden.rev += 1;
     const poll = this.polls.get(name);
     if (poll) {
       poll.wake.abort();

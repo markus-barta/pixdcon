@@ -156,9 +156,10 @@ export class FramesService {
       next_sync_in: Math.max(5, this.#seconds(nextSyncAt - now)),
       next_sync_at: this.#seconds(nextSyncAt),
     };
-    // A frame that owns its settings gets none back: what it reports is the truth.
+    // A frame that owns its settings gets none back: what it reports is the truth. It steps through the album
+    // itself, so it gets the left-out photos (contract 2.3.0): every frame's and its own, with their revision.
     return CLIENT_TYPES[client.type].settingsBy === "frame"
-      ? timing
+      ? { ...timing, hidden: this.clients.hiddenLists(name) }
       : { ...timing, settings: client.settings, settings_rev: client.rev };
   }
 
@@ -191,6 +192,9 @@ export class FramesService {
     }
     const answer = this.answer(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images")) return answer;
+    // No album set: no playlist at all, and the frame keeps the pictures it has (contract 2.3.0). An album with
+    // nothing left for this frame (everything left out) is an empty one.
+    if (!this.deps.album.status().set) return answer;
     const images = this.#playlist(name);
     return client.captions ? { ...answer, total: this.#numbering().size, images } : { ...answer, images };
   }
@@ -202,7 +206,9 @@ export class FramesService {
    */
   #playlist(name) {
     const client = this.clients.get(name);
-    const photos = this.deps.album.photos();
+    // What this frame leaves out (every frame's and its own) is not in its playlist until it is shown again.
+    const hidden = this.clients.hiddenFor(name);
+    const photos = this.deps.album.photos().filter((photo) => !hidden.has(photo.guid));
     const byCompact = new Map(photos.map((photo) => [compact(photo.guid), photo]));
     const shown = String(/** @type {any} */ (client.state?.photo)?.id ?? "");
     const shownGuid =
@@ -598,7 +604,71 @@ export class FramesService {
       ),
       clients: this.clients.list(),
       pairing: this.clients.pendingPairing(),
+      // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
+      hidden: this.clients.hiddenEntries().map((row) => ({ ...row, taken: this.deps.album.photo(row.guid)?.taken ?? null })),
     };
+  }
+
+  /**
+   * A photo as pixdcon names it, from what a frame or the page sends: a
+   * photoGuid (the iPad's photo id), or an inkplate's image id
+   * ("<photoGuid without dashes>-<6 hex>"). The album's spelling when it
+   * has the photo, else the dashed form in capitals (a photo that left the
+   * album stays named the same). null when it is neither.
+   *
+   * @param {unknown} id
+   * @returns {string|null}
+   */
+  photoGuidOf(id) {
+    if (typeof id !== "string") return null;
+    const hex = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/.test(id)
+      ? compact(id)
+      : (/^([0-9A-Fa-f]{32})(?:-[0-9A-Fa-f]{6})?$/.exec(id)?.[1] ?? null);
+    if (!hex) return null;
+    const upper = hex.toUpperCase();
+    const known = this.deps.album.photos().find((photo) => compact(photo.guid).toUpperCase() === upper);
+    return known?.guid ?? `${upper.slice(0, 8)}-${upper.slice(8, 12)}-${upper.slice(12, 16)}-${upper.slice(16, 20)}-${upper.slice(20)}`;
+  }
+
+  /**
+   * POST /api/v2/clients/{name}/hide and /unhide: a frame leaves a photo out
+   * (of itself or of every frame) or shows it again. Idempotent; a photo no
+   * longer in the album is taken too, so a frame's queue of them drains.
+   *
+   * @param {string} name @param {unknown} body @param {boolean} show true for /unhide
+   * @returns {{ok: true, photo: string, scope: "all"|"device"}}
+   * @throws {HttpError} 400 invalid_request
+   */
+  hideAt(name, body, show) {
+    const b = /** @type {any} */ (body);
+    const scope = b?.scope;
+    if (scope !== "all" && scope !== "device")
+      throw new HttpError(400, "invalid_request", 'scope is "device" or "all"');
+    const guid = this.photoGuidOf(b?.photo);
+    if (!guid) throw new HttpError(400, "invalid_request", "photo is a photoGuid or an image id");
+    if (show) this.clients.unhide(name, guid, scope);
+    else this.clients.hide(name, guid, scope);
+    return { ok: true, photo: guid, scope };
+  }
+
+  /**
+   * POST /api/v2/frames/hidden/show: the page shows a left-out photo again,
+   * in the scope it was left out in ("all", or the frame's name).
+   *
+   * @param {unknown} body
+   * @returns {{ok: true}}
+   * @throws {HttpError} 400 invalid_request, 404 unknown_client
+   */
+  showAgain(body) {
+    const b = /** @type {any} */ (body);
+    const guid = this.photoGuidOf(b?.photo);
+    if (!guid) throw new HttpError(400, "invalid_request", "photo is a photoGuid");
+    if (b?.scope === "all") this.clients.unhide("", guid, "all");
+    else if (typeof b?.scope === "string") {
+      this.clients.get(b.scope);
+      this.clients.unhide(b.scope, guid, "device");
+    } else throw new HttpError(400, "invalid_request", 'scope is "all" or a frame\'s name');
+    return { ok: true };
   }
 
   /** @param {unknown} url */

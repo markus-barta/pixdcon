@@ -18,7 +18,7 @@ import test from "node:test";
 // does not follow, as the device app's pages are in the client tests. What
 // these tests call needs no DOM.
 /** @type {any} */
-const { captionHtml, chipsHtml, factsHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+const { captionHtml, chipsHtml, factsHtml, hiddenHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
 const { formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
@@ -218,4 +218,17 @@ test("iPad settings v2 in the page: an int with named presets offers them with C
   assert.match(row("range_years"), /^data-key="range_years" data-kind="set"[\s\S]*Years/);
   assert.deepEqual([...row("range_years").matchAll(/type="checkbox"[^>]*value="([^"]*)"( checked)?/g)].map(([, value, checked]) => [value, Boolean(checked)]), [["2019", true], ["2021", false]]);
   assert.match(row("motion"), /Slow zoom[\s\S]*Weak/);
+});
+
+test("frames parts: the left-out photos (PIXD-139): newest first as given, the day taken, where (all frames or one by its name), Show again per scope", () => {
+  const rows = [
+    { guid: "11111111-AAAA-4000-8000-000000000001", scope: "all", at: 2, taken: "2023-07-01" },
+    { guid: "22222222-BBBB-4000-8000-000000000002", scope: "inkplate6", at: 1, taken: null },
+  ];
+  const html = hiddenHtml(rows, [{ name: "inkplate6", displayName: "Kitchen e-paper" }], new Set(["22222222-BBBB-4000-8000-000000000002|inkplate6"]));
+  assert.equal(text(html), "Taken 1 Jul 2023 All frames Show again No longer in the album Only Kitchen e-paper Showing…");
+  assert.match(html, /src="\/api\/v2\/frames\/photos\/11111111-AAAA-4000-8000-000000000001\.jpg\?r=1"/);
+  assert.match(html, /data-act="show-again" data-guid="11111111-AAAA-4000-8000-000000000001" data-scope="all">/);
+  assert.match(html, /data-scope="inkplate6" aria-disabled="true"/, "a Show again that runs takes no click");
+  assert.equal(hiddenHtml([], []), "", "nothing left out: no list");
 });

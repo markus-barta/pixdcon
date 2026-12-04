@@ -41,8 +41,9 @@ function fakeAlbum(extra = 0) {
     { guid: "33333333-CCCC-4000-8000-000000000003", taken: "2024-05-17" },
     ...more,
   ].map((p) => ({ ...p, width: 4032, height: 3024, file: `/nowhere/${p.guid}.jpg`, bytes: 1 }));
+  // An album with photos has its link set, as pixdcon's has (an album without a link is empty); a test removes it with setSource(null).
   /** @type {string|null} */
-  let source = null;
+  let source = "https://www.icloud.com/sharedalbum/#fake";
   return {
     /** take a photo out of the album (a test's deletion) @param {string} guid */
     remove(guid) {
@@ -1138,6 +1139,75 @@ test("frames: the album link is accepted, shown to the page, never logged; clien
   const stored = await readFile(join(dir, "clients.json"), "utf8");
   assert.equal(stored.includes(TOKEN_A), false);
   assert.match(stored, /"tokenSha256": "[0-9a-f]{64}"/);
+});
+
+test("frames: hide a photo (PIXD-139, contract 2.3.0): of one frame or of every frame, by photoGuid or image id; the playlists leave it out, the iPad gets the lists, the page shows it again", async (t) => {
+  const { call, pair, frames, dir, clock, album } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
+  const playlist = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  const compactOf = (/** @type {string} */ g) => g.replaceAll("-", "");
+  const first = await playlist();
+  assert.ok(first.includes(compactOf(A)) && first.includes(compactOf(B)));
+  const ipadRev = async () => (await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { playing: true } })).body.hidden;
+  assert.deepEqual(await ipadRev(), { rev: 0, all: [], device: [] }, "the iPad gets the lists in its answers");
+
+  // The inkplate leaves A out of itself, by its image id: 200, idempotent, its playlist leaves it out from the next sync on.
+  const imageId = `${compactOf(A)}-abc123`;
+  const hid = await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: imageId, scope: "device" } });
+  assert.deepEqual([hid.status, hid.body], [200, { ok: true, photo: A, scope: "device" }]);
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: imageId, scope: "device" } })).status, 200, "a repeat is fine");
+  assert.equal((await playlist()).includes(compactOf(A)), false);
+  assert.deepEqual(await ipadRev(), { rev: 1, all: [], device: [] }, "the inkplate's own list is not the iPad's");
+
+  // The iPad leaves B out of every frame, by its photoGuid: gone from the inkplate's playlist too, in the iPad's lists.
+  assert.equal((await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B.toLowerCase(), scope: "all" } })).body.photo, B, "the album's spelling");
+  assert.equal((await playlist()).includes(compactOf(B)), false);
+  assert.deepEqual(await ipadRev(), { rev: 2, all: [B], device: [] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body.hidden, { rev: 2, all: [B], device: [] }, "and in its sync");
+
+  // A photo no longer in the album is taken (a frame's queue drains); a malformed body is refused; another frame's token is not this one's.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "99999999-EEEE-4000-8000-000000000009", scope: "device" } })).status, 200);
+  for (const body of [{ photo: A }, { photo: A, scope: "everything" }, { photo: "not-a-photo", scope: "all" }, { scope: "all" }])
+    assert.deepEqual([(await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body })).body.code], ["invalid_request"], JSON.stringify(body));
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_B, body: { photo: C, scope: "all" } })).status, 401);
+
+  // The page lists them, newest first, with the scope and the date the photo was taken.
+  const listed = (await call("GET", "/api/v2/frames")).body.hidden;
+  assert.deepEqual(listed.map((/** @type {any} */ h) => [h.guid, h.scope, h.taken]).sort(), [[A, "inkplate6", "2023-07-01"], [B, "all", "2021-02-14"], ["99999999-EEEE-4000-8000-000000000009", "inkplate6", null]].sort());
+
+  // Everything left out of a frame: an empty list. No album at all: no list, the frame keeps its pictures.
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: C, scope: "device" } });
+  for (const extra of album.photos().filter((p) => p.guid.includes("DDDD")).map((p) => p.guid))
+    await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: extra, scope: "device" } });
+  assert.deepEqual((await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images, []);
+  album.setSource(null);
+  const bare = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.equal("images" in bare, false);
+  assert.ok(bare.settings && typeof bare.settings_rev === "number", "settings without images: no playlist from the server");
+  album.setSource("https://www.icloud.com/sharedalbum/#fake");
+
+  // Shown again: by the frame (its own scope), by the page (in the scope it was left out in); 404 for a frame that is not paired.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: C, scope: "device" } })).status, 200);
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "inkplate6" } })).status, 200);
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } })).status, 200);
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "no-such-frame" } })).status], [404]);
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "x", scope: "all" } })).body.code], ["invalid_request"]);
+  const back = await playlist();
+  for (const guid of [A, B, C]) assert.ok(back.includes(compactOf(guid)), `${guid} is back`);
+  assert.equal((await ipadRev()).all.length, 0);
+
+  // The lists survive a restart; a removed frame's own list goes with it.
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: C, scope: "all" } });
+  await frames.clients.save();
+  const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(3), render: fakeRender(), zone: "Europe/Vienna" });
+  await again.start();
+  t.after(() => again.stop());
+  assert.ok(again.clients.hiddenFor("inkplate6").has(C), "every frame's list after a restart");
+  assert.ok(again.clients.hiddenFor("inkplate6").has("99999999-EEEE-4000-8000-000000000009"), "and the frame's own");
+  assert.equal((await call("DELETE", "/api/v2/frames/clients/inkplate6")).status, 200);
+  assert.deepEqual(frames.clients.hiddenEntries().map((h) => h.scope), ["all"], "the removed frame's own list is gone, every frame's stays");
 });
 
 test("frames: settings and pairing survive a restart", async (t) => {

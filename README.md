@@ -278,6 +278,10 @@ be switched off one by one: the battery (`mark_battery`) and the charging line (
 15 % or less the battery shows anyway, error marks always. Previous and Next under the Inkplate's
 picture (or its left and right half) choose the photo it shows next: the list of its next sync (03:30,
 or at once with a long press on the frame) starts with it, without the photo shown now.
+A frame can leave a photo out (PIXD-139): of itself or of every frame (`POST
+/api/v2/clients/<name>/hide`); its playlist leaves it out from the next sync on, and the iPad gets
+the lists in its answers. The Display Admin's **House** row lists the left-out photos with
+**Show again**. Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
 
