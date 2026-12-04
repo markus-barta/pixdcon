@@ -8277,14 +8277,14 @@ function r6StoreOwners(module) {
 test("r4 harness: guard probe r6: store caches follow exact device life, snapshot membership and epoch", async () => r6StoreOwners(await r5Module("store.js")));
 
 test("r4 harness: guard probe r6: page openings retire only their idle outcomes and detach owned listeners", async () => {
-  // PIXD-151: the Devices page retired; the Display Admin takes its place here. It retires no idle outcome on opening
-  // (no forgetIdle), so it owns none in this probe; its listeners are still checked.
+  // PIXD-151: the Devices page retired; the Display Admin takes its place here. PIXD-152: it retires the idle
+  // outcomes of the slots it shows on opening, as the control page does.
   for (const page of ["config", "device", "displays", "raw", "health", "overlays"]) {
     const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
     const scope = `d1@${world.epoch}/1`;
-    const owned = page === "config" ? [`patch:${scope}`, `adopt:${scope}`, "add-device"] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`] : [];
+    const owned = page === "config" ? [`patch:${scope}`, `adopt:${scope}`, "add-device"] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `displayName:${scope}`, `room:${scope}`, `comment:${scope}`, "add-device"] : [];
     const busy = owned.map((key) => `${key}/busy`);
-    const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
+    const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `adopt:${scope}`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
     for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key), label: "own operation", value: null, failure: null, note: "own kept note" });
     const root = pageRoot(); const module = R4_PAGES[page].module();
     try {
@@ -16396,4 +16396,20 @@ test("PIXD-114 real switch refused, on the Display Admin: a scene that left conf
   assert.equal(r4Text(line), "Scene cannot run: test-pattern.", "C3: the failure is said under the choices");
   assert.equal(measured().desired.scene.scene, "clock", "real W1/W4 still shows Clock");
   assert.equal(root.querySelector('.adm-choice[data-scene="clock"]').disabled, false, "the choices stay for a retry");
+});
+
+test("PIXD-152: opening the Display Admin keeps a running Add a display (its real key, busy) and forgets an idle one", async () => {
+  const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
+  const root = pageRoot();
+  try {
+    r4SetOp("add-device", { token: 901, busy: true, label: "Adding…", value: null, failure: null, note: null });
+    displaysPage.mount(root, {});
+    assert.equal(r4State().ops.get("add-device")?.busy, true, "a running add keeps its slot");
+    displaysPage.unmount();
+    r4SetOp("add-device", { token: 902, busy: false, label: "", value: null, failure: "own failure", note: null });
+    displaysPage.mount(root, {});
+    assert.equal(r4State().ops.has("add-device"), false, "an idle add's outcome goes with the opening");
+  } finally {
+    displaysPage.unmount(); root.remove(); r4SetOp("add-device", null); await r4AnswerAll({ calls });
+  }
 });
