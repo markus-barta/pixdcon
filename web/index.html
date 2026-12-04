@@ -81,17 +81,26 @@
           <a href="#/displays" data-nav="displays">Displays</a
           ><a href="#/photos" data-nav="photos">Photos</a
           ><a href="#/devices" data-nav="devices">Devices</a
-          ><a href="#/config" data-nav="config">Settings</a
-          ><a href="#/health" data-nav="health">Health</a>
+          ><a href="#/system" data-nav="system">System</a>
         </nav>
         <div class="conn" id="conn" role="status">
-          <a class="restart" id="restart" href="#/health" hidden
+          <a class="restart" id="restart" href="#/system/health" hidden
             ><span class="dot warn" aria-hidden="true"></span><span class="restart-text">Restart needed</span></a
           ><span class="dot idle" id="mqtt-dot" aria-hidden="true"></span
           ><span id="mqtt-text">MQTT status unknown</span>
         </div>
       </div>
     </header>
+    <!-- System's sections (PIXD-149): shown under the bar while a page of System is open. -->
+    <nav class="subnav" aria-label="System" data-subnav hidden>
+      <div class="subnav-in">
+        <a href="#/system/health" data-sub="health">Health</a
+        ><a href="#/system/scenes" data-sub="scenes">Scenes</a
+        ><a href="#/system/overlays" data-sub="overlays">MQTT overlays</a
+        ><a href="#/system/config" data-sub="config">config.json</a
+        ><a href="#/system/theme" data-sub="theme">Theme</a>
+      </div>
+    </nav>
     <main id="app"></main>
     <script type="module" src="/js/main.js"></script>
     <script type="module" src="/frames/frames.js"></script>
