@@ -240,11 +240,11 @@ function nowHtml(view, state) {
     action = `<button class="btn primary" type="button" data-act="return"${now.action.disabled || restoring.busy ? " disabled" : ""}${now.action.title ? ` title="${esc(now.action.title)}"` : ""}>${restoring.busy ? `${icon("spinner")}${esc(restoring.label || "Clearing the overlay…")}` : `${icon("undo")}${esc(now.action.label)}`}</button>`;
   else if (now.action?.kind === "recovery") action = `<a class="btn" href="#/devices/${encodeURIComponent(view.name)}/recovery">${icon("info")}${esc(now.action.label)}</a>`;
   else if (now.action?.kind === "fixconfig") action = `<a class="btn" href="#/config/raw">${icon("file")}Fix config.json</a>`;
-  return `<div class="adm-now" data-tint="${esc(now.tint || "")}" role="status">
-      <p class="adm-now-t"><b>${esc(now.label)}</b> ${esc(now.showing.name)}</p>
-      <p class="adm-now-s">${esc(src.text)}${src.topic ? ` <code>${esc(src.topic)}</code>` : ""}</p>
-      <p class="adm-now-s">${esc(now.choice.text)}${now.choice.note ? ` · ${esc(now.choice.note)}` : ""}</p>
-      <div class="adm-now-a">${action}${now.action?.kind === "return" && restoring.failure && !restoring.busy ? `<span class="adm-now-f">${esc(`Not cleared: ${restoring.failure}`)}</span>` : ""}</div>
+  return `<div class="adm-ovr" data-tint="${esc(now.tint || "")}" role="status">
+      <p class="adm-ovr-t"><b>${esc(now.label)}</b> ${esc(now.showing.name)}</p>
+      <p class="adm-ovr-s">${esc(src.text)}${src.topic ? ` <code>${esc(src.topic)}</code>` : ""}</p>
+      <p class="adm-ovr-s">${esc(now.choice.text)}${now.choice.note ? ` · ${esc(now.choice.note)}` : ""}</p>
+      <div class="adm-ovr-a">${action}${now.action?.kind === "return" && restoring.failure && !restoring.busy ? `<span class="adm-ovr-f">${esc(`Not cleared: ${restoring.failure}`)}</span>` : ""}</div>
     </div>`;
 }
 
@@ -486,7 +486,33 @@ function paintFrame(name) {
 
 // --- painting ----------------------------------------------------------------------------
 
+/** A render runs; one asked for meanwhile runs right after it (the Device page's guard, Codex round 2 on #79). */
+let rendering = false;
+let renderAgain = false;
+
+/**
+ * Paint the page. Not inside itself: the options form's cleanup (end, setScene) publishes to the store at once,
+ * and a nested paint would build a form in a host about to be replaced, or loop; it runs once this one is done.
+ */
 function render() {
+  if (!root) return;
+  if (rendering) {
+    renderAgain = true;
+    return;
+  }
+  rendering = true;
+  try {
+    draw();
+  } finally {
+    rendering = false;
+  }
+  if (renderAgain) {
+    renderAgain = false;
+    render();
+  }
+}
+
+function draw() {
   if (!root) return;
   const list = entries();
   paintList(list);

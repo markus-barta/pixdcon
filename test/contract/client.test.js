@@ -3026,7 +3026,7 @@ const R4_PAGES = {
       // page's restore slot; and the options form under Shows, the control page's (components/settings-form.js).
       // A settings preview whose end failed, with Retry (the control page's title status line; Codex on #79).
       ["admin d1 failed end", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-end-fail"))} | ${r4Button(root.querySelector('.adm-end-fail [data-act="end-retry"]'))}`],
-      ["admin d1 override", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-now"))} | ${r4Button(root.querySelector('.adm-now [data-act="return"]'))}`],
+      ["admin d1 override", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr [data-act="return"]'))}`],
       ["admin d1 settings context", ["epoch", "life", "scene", "membership"], r4Text(root.querySelector(".adm-opts .set-desc"))],
       // The form's title, rows, load state and status line, as on the Device page (r7: each outcome leaf has a piece).
       ["admin d1 scene definition shown", ["epoch", "life", "scene", "schema"], r4Definition(root)],
@@ -3278,7 +3278,7 @@ const R4_KINDS = [
   // PIXD-138: the Display Admin's pane of a pixel display: Shows (a scene), Play/Pause/Stop, and in Settings the
   // brightness and the entry's room, in the slots the Devices and config pages use.
   { name: "displays scene", site: "web/js/pages/displays.js (chooseScene)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
-  { name: "displays restore", site: "web/js/pages/displays.js (returnToChoice)", page: "displays", world: r4d1({ source: "overlay" }), request: ["DELETE", "/api/v2/devices/d1/scene-overlay"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-now [data-act="return"]')) },
+  { name: "displays restore", site: "web/js/pages/displays.js (returnToChoice)", page: "displays", world: r4d1({ source: "overlay" }), request: ["DELETE", "/api/v2/devices/d1/scene-overlay"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-ovr [data-act="return"]')) },
   { name: "displays mode", site: "web/js/pages/displays.js (setMode)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-acts [data-act="mode"][data-mode="pause"]')) },
   // The slider is held while its level is being set, as on the Devices row (Codex round 3 on #76).
   { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change"), invariant: r4RangeHeld },
@@ -9366,7 +9366,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // host's `hidden`, synchronously, from render; the form's own state and
   // requests are components/settings-form.js's (as on the Device page; the
   // displays stories run its commit, newer draft and other field changes).
-  assert.equal(digest, "9ae394059ff40d3996a1ce5e4d7c7246b7a20d7c4e908bb87d3fc63b84eab316", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 9ae394059ff40d3996a1ce5e4d7c7246b7a20d7c4e908bb87d3fc63b84eab316
+  // PIXD-141 round 2 (Codex on #79): 468 -> 472 writers. displays.js render
+  // is the Device page's guard: `rendering` and `renderAgain`, set and
+  // cleared synchronously in render around draw(); a render asked for
+  // during one runs once it is done (the form's cleanup publishes at once).
+  assert.equal(digest, "4cddbf4fa6f77c62c8194043b7e7a81ce84c07602c2d7a4a40729569d6d6d959", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -16858,10 +16863,50 @@ test("PIXD-141: the Display Admin's options form closes cleanly on a tab switch 
     await settle();
     assert.equal(ctx.root.querySelector(".adm-opts .set-body"), null, "Settings has no options form");
     assert.ok(ctx.calls.some((/** @type {any} */ c) => c.method === "DELETE" && c.path.endsWith(`/settings/${r4Showing(world)}/preview`)), "its preview was ended");
+    r4Pending(ctx, "DELETE", `/settings/${r4Showing(world)}/preview`).ok();
+    await settle();
     // Back on Shows: a new form for the display, no crash on the way.
     displaysPage.update({ name: "d1", tab: "shows" });
     await settle();
     assert.ok(ctx.root.querySelector(".adm-opts .set-h"), "Shows has its form again");
+  } finally {
+    r4Close(ctx);
+  }
+});
+
+test("PIXD-141: the admin's options survive a scene switch and a display switch after a preview, without nested paints (Codex round 2 on #79)", async () => {
+  if (!r8HarnessLoaded) await r8HarnessReady;
+  for (const key of [...r4State().ops.keys()]) r4SetOp(key, null);
+  fakeDocument.activeElement = null;
+  const world = r4World({ devices: [{ name: "d1", o: {} }, { name: "d2", o: {} }] });
+  /** @type {any} */
+  const ctx = { world, calls: r4Server(world), kind: { name: "admin options, then switches", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  world.story = ctx;
+  r4NewEpoch(world);
+  const deletes = () => ctx.calls.filter((/** @type {any} */ c) => c.method === "DELETE" && c.path.includes("/settings/")).length;
+  try {
+    r4Open(ctx, "displays");
+    await settle();
+    // The opening's load answers first: the form starts from this world's values, not a story before it.
+    r4Pending(ctx, "GET", `/settings/${r4Showing(world)}`).ok();
+    await settle();
+    await r4FormReady(ctx);
+    r4Edit(ctx, "n", "3");
+    await settle();
+    r4Pending(ctx, "PUT", `/settings/${r4Showing(world)}/preview`).ok();
+    await settle();
+    // The display switches scene (the live channel): the form's scope changes; its cleanup publishes at once.
+    const before = deletes();
+    r4Switch(ctx);
+    await settle();
+    assert.ok(deletes() - before <= 1, `one end of the old preview, not a loop (${deletes() - before} DELETEs)`);
+    assert.ok(ctx.root.querySelector(".adm-opts .set-h"), "the form follows the new scene");
+    // Another display: the old form ends; the new one is built in the new pane's host and stays there.
+    displaysPage.update({ name: "d2", tab: "shows" });
+    await settle();
+    const host = ctx.root.querySelector(".adm-opts");
+    assert.ok(host && !host.hidden && host.querySelector(".set-h"), "d2's Shows has its options form");
+    assert.match(r4Text(host.querySelector("#h-settings")), /Settings/);
   } finally {
     r4Close(ctx);
   }

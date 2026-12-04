@@ -89,15 +89,15 @@
 .adm-mode-fail{margin:4px 0 0}
 .adm-fail:empty{display:none}
 /* PIXD-141: what overrides the choice (an automation's overlay), and the options of what it shows */
-.adm-now{display:grid;gap:4px;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:var(--r-ctl);background:var(--tint)}
-.adm-now[data-tint="ovr"]{border-left-color:var(--ovr);background:var(--ovr-tint)}
-.adm-now p{margin:0}
-.adm-now-t{font-size:14px}
-.adm-now-s{font-size:12.5px;color:var(--text-2);overflow-wrap:anywhere}
-.adm-now-s code{font-size:12px}
-.adm-now-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:6px}
-.adm-now-a:empty{display:none}
-.adm-now-f{color:var(--bad);font-size:12.5px}
+.adm-ovr{display:grid;gap:4px;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:var(--r-ctl);background:var(--tint)}
+.adm-ovr[data-tint="ovr"]{border-left-color:var(--ovr);background:var(--ovr-tint)}
+.adm-ovr p{margin:0}
+.adm-ovr-t{font-size:14px}
+.adm-ovr-s{font-size:12.5px;color:var(--text-2);overflow-wrap:anywhere}
+.adm-ovr-s code{font-size:12px}
+.adm-ovr-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:6px}
+.adm-ovr-a:empty{display:none}
+.adm-ovr-f{color:var(--bad);font-size:12.5px}
 .adm-opts{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 
 /* Settings of a pixel display: the frames' rows (frames.css under .p-frames) */
