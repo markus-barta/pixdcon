@@ -16283,3 +16283,117 @@ test("PIXD-114 (gate PR #56, 2), on the Display Admin: what happens in the photo
     await drain(calls);
   }
 });
+
+/** PIXD-151: the Devices rows' real-server tests (PIXD-114), whole, on the Display Admin's controls: the same
+ *  requests and slots, real W1/W4 answering. @param {any} t @param {Record<string, string>} [params] */
+async function pixd151Admin(t, params = {}) {
+  const ctx = await intRealClient(t);
+  const ops = await import("../../web/js/ops.js");
+  const page = (await r5Module("pages/displays.js")).page;
+  const root = pageRoot();
+  page.mount(root, { name: "ulanzi-t", ...params });
+  t.after(() => { page.unmount(); root.remove(); });
+  return {
+    ...ctx, ops, root,
+    view: () => ctx.store.getState().devices.get("ulanzi-t"),
+    /** @param {string} tail */
+    sent: (tail) => ctx.calls.filter((/** @type {any} */ call) => call.method === "PUT" && call.path === `${ctx.d}/${tail}`),
+    measured: () => ctx.app.modules.state.view("ulanzi-t"),
+  };
+}
+
+test("PIXD-114 real mode change, on the Display Admin: the control page's request and slot, busy on both pages; a refused Stop (MQTT offline, 503) is said under the buttons, real W1/W4 still pauses, and Stop stays for a retry (PIXD-151)", async (t) => {
+  const ctx = await pixd151Admin(t);
+  const { root, sent, measured, ops } = ctx;
+  const button = (/** @type {string} */ mode) => root.querySelector(`.adm-pixel [data-act="mode"][data-mode="${mode}"]`);
+  assert.equal(measured().desired.mode.value, "play");
+  const transport = pixd105HoldBody((path, method) => path === `${ctx.d}/mode` && method === "PUT");
+  try {
+    r4Click(button("pause"));
+    await intWaitFor(() => transport.held.length === 1);
+    assert.deepEqual(sent("mode").map((call) => [call.body, call.status]), [[{ mode: "pause" }, 200]], "the admin sends the control page's request, and real W1/W4 takes it");
+    assert.equal(measured().desired.mode.value, "pause");
+    assert.equal(ops.op(ops.deviceSlot("mode", ctx.view())).busy, true, "the operation runs in the control page's mode slot");
+    assert.equal(button("stop").disabled, true, "while it runs the buttons take no click");
+    const device = (await r5Module("pages/device.js")).page;
+    const other = pageRoot();
+    device.mount(other, { name: "ulanzi-t" });
+    try {
+      assert.match(r4Text(other.querySelector(".mode-hint")), /…$/, "the control page shows the admin's Pause busy");
+      assert.ok(other.querySelectorAll('[data-act="mode"]').every((/** @type {any} */ b) => b.disabled), "and takes no mode click meanwhile");
+    } finally { device.unmount(); other.remove(); }
+    transport.held[0].release();
+    await settle();
+  } finally { transport.restore(); }
+  assert.ok(button("play"), "paused, the admin offers Play");
+  // A refused request: the broker is gone, real W1/W4 answers 503 mqtt_offline.
+  await ctx.mqtt.stop();
+  r4Click(button("stop"));
+  await intWaitFor(() => sent("mode").length === 2 && sent("mode")[1].status !== 0);
+  await settle();
+  assert.deepEqual([sent("mode")[1].body, sent("mode")[1].status], [{ mode: "stop" }, 503]);
+  assert.equal(r4Text(root.querySelector(".adm-mode-fail")), "Not changed: MQTT is offline.", "C3: the failure is said under the buttons");
+  assert.equal(measured().desired.mode.value, "pause", "real W1/W4 still pauses");
+  assert.equal(button("stop").disabled, false, "the button stays for a retry");
+});
+
+test("PIXD-114 real brightness change, on the Display Admin: Fixed sets the slider's level, the slider's release sets another (dragging sends nothing, the controls held while it runs), Scene decides gives it back (null); a refused level (MQTT offline, 503) is said beside it and real W1/W4 keeps Auto (PIXD-151)", async (t) => {
+  const ctx = await pixd151Admin(t, { tab: "settings" });
+  const { root, sent, measured, ops } = ctx;
+  const range = () => root.querySelector('[data-field="brightness"]');
+  const mark = () => r4Text(root.querySelector('[data-mark="brightness"]'));
+  assert.equal(measured().desired.brightness.override, null, "the scene decides");
+  typeInto(range(), "40", "input");
+  r4Click(root.querySelector('[data-act="bri-fixed"]'));
+  assert.equal(range().disabled, true, "the slider is held while its request runs (gate r4 §5)");
+  assert.equal(ops.op(ops.deviceSlot("brightness", ctx.view())).busy, true, "in the control page's brightness slot");
+  await intWaitFor(() => sent("brightness").length === 1 && sent("brightness")[0].status !== 0);
+  await settle();
+  assert.deepEqual([sent("brightness")[0].body, sent("brightness")[0].status], [{ override: 40 }, 200]);
+  assert.equal(measured().desired.brightness.override, 40);
+  typeInto(range(), "55", "input");
+  await settle();
+  assert.equal(sent("brightness").length, 1, "dragging sends nothing");
+  typeInto(range(), "55", "change");
+  await intWaitFor(() => sent("brightness").length === 2 && sent("brightness")[1].status !== 0);
+  await settle();
+  assert.deepEqual([sent("brightness")[1].body, sent("brightness")[1].status], [{ override: 55 }, 200], "letting go sends the level");
+  assert.equal(measured().desired.brightness.override, 55);
+  r4Click(root.querySelector('[data-act="bri-auto"]'));
+  await intWaitFor(() => sent("brightness").length === 3 && sent("brightness")[2].status !== 0);
+  await settle();
+  assert.deepEqual([sent("brightness")[2].body, sent("brightness")[2].status], [{ override: null }, 200], "Scene decides sends null through the same request");
+  assert.equal(measured().desired.brightness.override, null);
+  // A refused request: the broker is gone, real W1/W4 answers 503 mqtt_offline.
+  await ctx.mqtt.stop();
+  typeInto(range(), "70", "input");
+  r4Click(root.querySelector('[data-act="bri-fixed"]'));
+  await intWaitFor(() => sent("brightness").length === 4 && sent("brightness")[3].status !== 0);
+  await settle();
+  assert.deepEqual([sent("brightness")[3].body, sent("brightness")[3].status], [{ override: 70 }, 503]);
+  assert.equal(mark(), "Not set: MQTT is offline.", "C3: the failure is said beside the control");
+  assert.equal(measured().desired.brightness.override, null, "real W1/W4 kept Auto");
+  assert.equal(range().disabled, false, "the slider stays for a retry");
+});
+
+test("PIXD-114 real switch refused, on the Display Admin: a scene that left config.json, which the page has not heard of yet, is refused with 400; the failure is said, real W1/W4 still shows Clock, and the choices stay for a retry (PIXD-151)", async (t) => {
+  const ctx = await pixd151Admin(t);
+  const { root, sent, measured } = ctx;
+  assert.equal(measured().desired.scene.scene, "clock", "real W1/W4 shows Clock");
+  const raw = await request("GET", "/api/v2/config/raw", { resource: "config" });
+  const config = JSON.parse(raw.body.text);
+  delete config.scenes["test-pattern"];
+  await request("PUT", "/api/v2/config/raw", { resource: "config", body: { text: JSON.stringify(config) } });
+  await intWaitFor(() => !ctx.app.modules.scenes.get("test-pattern"), "test-pattern left the registry");
+  const choice = root.querySelector('.adm-choice[data-scene="test-pattern"]');
+  assert.ok(choice, "the page has not heard of it yet: it still offers Test pattern");
+  r4Click(choice);
+  await intWaitFor(() => sent("scene").length === 1 && sent("scene")[0].status !== 0);
+  await settle();
+  assert.deepEqual([sent("scene")[0].body, sent("scene")[0].status], [{ scene: "test-pattern" }, 400]);
+  // The choices' own line (the mode's and an end's have the class too).
+  const line = root.querySelectorAll(".adm-fail").find((/** @type {any} */ e) => e.className === "adm-fail");
+  assert.equal(r4Text(line), "Scene cannot run: test-pattern.", "C3: the failure is said under the choices");
+  assert.equal(measured().desired.scene.scene, "clock", "real W1/W4 still shows Clock");
+  assert.equal(root.querySelector('.adm-choice[data-scene="clock"]').disabled, false, "the choices stay for a retry");
+});
