@@ -132,6 +132,11 @@ test("frames parts: the iPad's night (OPS-833): the caption and the chip say it 
   assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: until, photo }, { settings: { night: "off" } }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off) until tomorrow 07:00");
   // By day `nightUntil` alone says nothing.
   assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", nightUntil: until, photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
+  // Held by the battery ("Bitte laden"): the show waits, so the chip says so, not "Playing" (seen live 2026-12-04 07:15).
+  const empty = ipad({ playing: true, screen: "on", held: "battery", photo, position: { index: 72, total: 194 }, battery: { pct: 5, charging: false } });
+  assert.match(text(chipsHtml(empty, undefined, NOW)), /Waiting 73 \/ 194$/);
+  assert.doesNotMatch(text(chipsHtml(empty, undefined, NOW)), /Playing|Paused/);
+  assert.match(text(captionHtml(empty, undefined, NOW)), /waits for charging$/);
 });
 
 test("frames settings: the night's choices: a list of minutes and 'morning' reads as such, false and true are a switch that is a boolean", () => {
