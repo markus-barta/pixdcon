@@ -32,8 +32,8 @@ import { dot, icon, setAttr, setHtml } from "../dom.js";
 import { ago, clock, esc } from "../format.js";
 import { deviceSlot, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
-import { deviceStatus, previewState, sceneChoices, sceneMeta, sceneName, sizeOf } from "../view/model.js";
-import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, tabOf } from "../view/displays-model.js";
+import { deviceStatus, previewState, sceneName, sizeOf } from "../view/model.js";
+import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoices, tabOf } from "../view/displays-model.js";
 import { framesData } from "../../frames/shared.js";
 import { chipsHtml, presence } from "../../frames/parts.js";
 
@@ -42,7 +42,7 @@ const WIDE = "(min-width: 900px)";
 /** @returns {boolean} the sidebar and the pane side by side (a page without matchMedia counts as wide) */
 const wide = () => globalThis.matchMedia?.(WIDE)?.matches ?? true;
 /** @param {ParentNode} host @returns {Map<string, HTMLElement>} the sidebar's rows by display name */
-const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row) => [row.getAttribute("data-name") ?? "", /** @type {HTMLElement} */ (row)]));
+const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row) => [row.getAttribute("data-id") ?? "", /** @type {HTMLElement} */ (row)]));
 const TABS = /** @type {const} */ ([
   ["shows", "Shows"],
   ["settings", "Settings"],
@@ -72,11 +72,10 @@ function entries() {
   return [...pixels, ...frames];
 }
 
-/** @param {import("../view/displays-model.js").DisplayEntry[]} list @returns {string} the name to show, "" for the list alone */
+/** @param {import("../view/displays-model.js").DisplayEntry[]} list @returns {string} the id of the display to show, "" for the list alone */
 function selected(list) {
-  if (route.name && list.some((e) => e.name === route.name)) return route.name;
   if (route.name) return route.name;
-  return wide() ? (byRoom(list)[0]?.entries[0]?.name ?? "") : "";
+  return wide() ? (byRoom(list)[0]?.entries[0]?.id ?? "") : "";
 }
 
 /** @param {any} frame @param {number} now @returns {{dot: string, label: string}} */
@@ -113,7 +112,7 @@ function frameThumb(frame) {
 function paintList(list) {
   const host = /** @type {HTMLElement} */ (root?.querySelector(".adm-list"));
   const groups = byRoom(list);
-  const sig = JSON.stringify(groups.map((g) => [g.room, g.entries.map((e) => [e.name, e.kind, e.look, e.title, e.badge])]));
+  const sig = JSON.stringify(groups.map((g) => [g.room, g.entries.map((e) => [e.id, e.look, e.title, e.badge])]));
   if (sig !== listSig) {
     listSig = sig;
     for (const thumb of thumbs.values()) thumb.preview.destroy();
@@ -124,7 +123,7 @@ function paintList(list) {
         <h2 class="adm-room" id="adm-g${gi}">${esc(group.room || NO_ROOM)}</h2>
         <ul class="adm-rows">${group.entries
           .map(
-            (e) => `<li><a class="adm-row" href="${displayHash(e.name)}" data-name="${esc(e.name)}">
+            (e) => `<li><a class="adm-row" href="${displayHash(e.id)}" data-id="${esc(e.id)}">
               <span class="adm-thumb" data-look="${e.look}">${e.kind === "frame" ? `<img alt="" decoding="async" hidden>` : ""}</span>
               <span class="adm-row-t"><span class="adm-row-n">${esc(e.title)}</span><span class="adm-row-s"><span class="adm-badge">${esc(e.badge)}</span><span class="adm-row-c"></span></span></span>
               <span class="adm-row-r"><span class="adm-row-d"></span><span class="adm-row-b num"></span></span>
@@ -137,27 +136,27 @@ function paintList(list) {
     const built = rowsOf(host);
     for (const e of list)
       if (e.kind === "pixel") {
-        const slot = /** @type {HTMLElement|null} */ (built.get(e.name)?.querySelector(".adm-thumb") ?? null);
-        if (slot) thumbs.set(e.name, { preview: createPixelPreview(slot, { scale: 1, grid: false, box: "css", size: e.look === "pixoo" ? { width: 64, height: 64 } : { width: 32, height: 8 } }), frame: undefined, key: "" });
+        const slot = /** @type {HTMLElement|null} */ (built.get(e.id)?.querySelector(".adm-thumb") ?? null);
+        if (slot) thumbs.set(e.id, { preview: createPixelPreview(slot, { scale: 1, grid: false, box: "css", size: e.look === "pixoo" ? { width: 64, height: 64 } : { width: 32, height: 8 } }), frame: undefined, key: "" });
       }
   }
   const state = getState();
   const now = state.now ?? Date.now();
-  const name = selected(list);
+  const chosen = selected(list);
   setAttr(/** @type {HTMLElement} */ (root?.querySelector(".adm-count")), "data-n", String(list.length));
   setHtml(/** @type {HTMLElement} */ (root?.querySelector(".adm-count")), String(list.length));
   const rows = rowsOf(host);
   for (const e of list) {
-    const row = rows.get(e.name);
+    const row = rows.get(e.id);
     if (!row) continue;
-    setAttr(row, "aria-current", e.name === name ? "page" : null);
+    setAttr(row, "aria-current", e.id === chosen ? "page" : null);
     const s = stateOf(e, now);
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-c")), esc(e.content));
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), `${dot(s.dot)}<span class="vh">${esc(s.label)}</span>`);
     setAttr(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), "title", s.label);
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-b")), e.battery === null ? "" : `${e.charging ? icon("bolt") : ""}${e.battery} %`);
     if (e.kind === "pixel") {
-      const thumb = thumbs.get(e.name);
+      const thumb = thumbs.get(e.id);
       const view = state.devices.get(e.name);
       if (thumb && view) drawPreview(thumb, previewState(state, view));
     } else {
@@ -194,17 +193,17 @@ function rowHtml(id, label, hint, control, key) {
 
 /** @param {any} view @param {any} state @returns {string} the Shows tab: the one thing it shows, chosen from a list with fit marks */
 function showsHtml(view, state) {
-  const choices = sceneChoices(state, view);
+  const choices = showChoices(state, view);
   const slot = op(deviceSlot("scene", view));
   const showing = choices.value;
-  const items = choices.groups.flatMap((group) => group.options.map((o) => ({ ...o, group: group.label })));
+  const items = choices.items;
   return `<ul class="adm-choices" aria-label="What ${esc(view.displayName || view.name)} shows">${items
     .map((o) => {
-      const meta = o.value && !o.value.startsWith("builtin:") ? sceneMeta(state, o.value) : null;
-      const fit = fitOf(meta ?? null, o.value, view);
+      const meta = o.meta;
+      const fit = fitOf(meta, o.value, view);
       const now = o.value === showing;
       const busy = slot.busy && slot.value === o.value;
-      const about = meta?.description || (o.group === "Built-in modes" ? "Drawn by the display itself, without pixdcon." : o.value === "" ? "Nothing: the display stays as it is." : "");
+      const about = meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? "Nothing: the display stays as it is." : "");
       return `<li><button class="adm-choice" type="button" data-act="scene" data-scene="${esc(o.value)}" aria-pressed="${now}"${slot.busy ? " disabled" : ""}>
         <span class="adm-choice-t"><b>${esc(o.label)}</b>${now ? `<span class="adm-now">Showing now</span>` : ""}${busy ? `<span class="adm-now">Switching…</span>` : ""}</span>
         ${about ? `<span class="adm-choice-d">${esc(about)}</span>` : ""}
@@ -212,21 +211,22 @@ function showsHtml(view, state) {
       </button></li>`;
     })
     .join("")}</ul>
-    ${slot.failure ? `<p class="adm-fail" role="alert">${icon("alert")}${esc(slot.failure)}</p>` : ""}
+    <p class="adm-fail" role="alert">${slot.failure ? `${icon("alert")}${esc(slot.failure)}` : ""}</p>
     <p class="adm-more">The options of a scene (colours, times, sensors) are on <a href="#/devices/${encodeURIComponent(view.name)}">the control page</a>.</p>`;
 }
 
 /** @param {any} view @param {any} state @returns {string} the Settings tab */
 function settingsHtml(view, state) {
   const id = "adm-p";
+  const life = esc(lifeOf(view));
   const rooms = [...new Set([...state.devices.values()].map((v) => v.room).concat((framesData()?.clients ?? []).map((/** @type {any} */ f) => f.room)).filter(Boolean))].sort();
   const override = view.desired?.brightness?.override;
   const fixed = typeof override === "number";
   return `<div class="p-frames adm-pform"><div class="fs adm-form">
     <fieldset class="fs-g"><legend>Name and room</legend>
-      ${rowHtml(`${id}-name`, "Name", "What the household calls it.", `<input class="input" id="${id}-name" data-field="displayName" type="text" maxlength="60" autocomplete="off" placeholder="${esc(view.name)}" value="${esc(view.displayName ?? "")}">`, "displayName")}
-      ${rowHtml(`${id}-room`, "Room", "The sidebar groups the displays by it.", `<input class="input" id="${id}-room" data-field="room" type="text" maxlength="40" autocomplete="off" list="${id}-rooms" placeholder="${NO_ROOM}" value="${esc(view.room ?? "")}"><datalist id="${id}-rooms">${rooms.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`, "room")}
-      ${rowHtml(`${id}-note`, "Note", "Shown only here.", `<input class="input" id="${id}-note" data-field="comment" type="text" maxlength="200" autocomplete="off" value="${esc(view.comment ?? "")}">`, "comment")}
+      ${rowHtml(`${id}-name`, "Name", "What the household calls it.", `<input class="input" id="${id}-name" data-field="displayName" data-life="${life}" type="text" maxlength="60" autocomplete="off" placeholder="${esc(view.name)}" value="${esc(view.displayName ?? "")}">`, "displayName")}
+      ${rowHtml(`${id}-room`, "Room", "The sidebar groups the displays by it.", `<input class="input" id="${id}-room" data-field="room" data-life="${life}" type="text" maxlength="40" autocomplete="off" list="${id}-rooms" placeholder="${NO_ROOM}" value="${esc(view.room ?? "")}"><datalist id="${id}-rooms">${rooms.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`, "room")}
+      ${rowHtml(`${id}-note`, "Note", "Shown only here.", `<input class="input" id="${id}-note" data-field="comment" data-life="${life}" type="text" maxlength="200" autocomplete="off" value="${esc(view.comment ?? "")}">`, "comment")}
     </fieldset>
     <fieldset class="fs-g"><legend>Picture</legend>
       <div class="fs-row adm-srow" data-key="brightness">
@@ -235,7 +235,7 @@ function settingsHtml(view, state) {
           <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-auto" value="auto" data-act="bri-auto"${fixed ? "" : " checked"}><span>Scene decides</span></label>
           <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-fixed" value="fixed" data-act="bri-fixed"${fixed ? " checked" : ""}><span>Fixed</span></label>
         </div>
-        <div class="adm-range"${fixed ? "" : " hidden"}><input class="range" id="${id}-bri" type="range" min="1" max="100" step="1" value="${fixed ? override : 60}" aria-labelledby="${id}-bri-l" data-field="brightness"><output class="num" for="${id}-bri">${fixed ? override : 60} %</output></div>
+        <div class="adm-range"${fixed ? "" : " hidden"}><input class="range" id="${id}-bri" type="range" min="1" max="100" step="1" value="${fixed ? override : 60}" aria-labelledby="${id}-bri-l" data-field="brightness" data-life="${life}"><output class="num" for="${id}-bri">${fixed ? override : 60} %</output></div>
         <span class="fs-mark adm-mark" role="status" data-mark="brightness"></span></div>
       </div>
     </fieldset>
@@ -275,30 +275,34 @@ function tabsHtml(tab, name) {
   ).join("")}</div>`;
 }
 
+/** @param {any} view @returns {string} one life of a device: another epoch of pixdcon or another incarnation is another life */
+const lifeOf = (view) => `${view.name}@${view.epoch ?? ""}/${Number(view.incarnation ?? 0)}`;
+
 /** @param {any} view @param {any} state */
 function paintPixel(view, state) {
   const pane = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
   const entry = pixelEntry(view, (key, type) => sceneName(state, key, type));
   const status = deviceStatus(view, state);
-  // What a settings row's last change did is its slot's (ops.js): busy, or the failure it kept.
-  // Name, room and note share the config page's slot (patch); its value names the field it saves.
-  const patching = op(deviceSlot("patch", view));
+  // What a settings row's last change did is its slot's (ops.js): busy, or the failure it kept. Name, room and
+  // note have a slot each, so a change of one never waits for, or is lost behind, a change of another.
   const bri = op(deviceSlot("brightness", view));
   const rowMarks = ["displayName", "room", "comment"].map((field) => {
-    const mine = patching.value && typeof patching.value === "object" && Object.hasOwn(patching.value, field);
-    return [field, mine && patching.busy ? "Saving…" : mine && patching.failure ? `Not saved: ${patching.failure}` : "", mine && patching.failure ? "bad" : ""];
+    const own = op(deviceSlot(field, view));
+    return [field, own.busy ? "Saving…" : own.failure ? `Not saved: ${own.failure}` : "", own.failure ? "bad" : ""];
   });
   rowMarks.push(["brightness", bri.busy ? bri.label : bri.failure ? `Not set: ${bri.failure}` : "", bri.failure ? "bad" : ""]);
-  // The pane's frame is built once per display: its preview keeps drawing while the rest follows the store.
-  if (paneSig !== view.name || !pane.querySelector(".adm-head")) {
-    paneSig = view.name;
+  // The pane's frame is built once per life of a display: its preview keeps drawing while the rest follows the
+  // store. Another life (a restart of pixdcon, the device removed and added) builds it anew, dropping what was typed.
+  if (paneSig !== lifeOf(view) || !pane.querySelector(".adm-head")) {
+    paneSig = lifeOf(view);
     pane.innerHTML = `<header class="adm-head"><div class="adm-pv" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div>`;
     if (head) head.preview.destroy();
     const host = /** @type {HTMLElement} */ (pane.querySelector(".adm-pv"));
     head = { name: view.name, preview: createPixelPreview(host, { scale: view.type === "pixoo" ? 4 : 8, grid: false, box: "css", size: sizeOf(view), label: `What ${entry.title} shows` }), frame: undefined, key: "" };
   }
   const mode = view.desired?.mode?.value ?? "play";
-  const modeBusy = op(deviceSlot("mode", view)).busy;
+  const modeOp = op(deviceSlot("mode", view));
+  const modeBusy = modeOp.busy;
   setHtml(
     /** @type {HTMLElement} */ (pane.querySelector(".adm-ht")),
     `<h2 class="adm-name">${esc(entry.title)}</h2>
@@ -308,7 +312,8 @@ function paintPixel(view, state) {
         <button class="btn ib" type="button" data-act="mode" data-mode="${mode === "play" ? "pause" : "play"}" aria-label="${mode === "play" ? "Pause" : "Play"}" title="${mode === "play" ? "Pause" : "Play"}"${modeBusy ? " disabled" : ""}>${icon(mode === "play" ? "pause" : "play", "")}</button>
         <button class="btn ib" type="button" data-act="mode" data-mode="stop" aria-label="Stop" title="Stop: the display goes blank"${modeBusy || mode === "stop" ? " disabled" : ""}>${icon("stop", "")}</button>
         <a class="btn" href="#/devices/${encodeURIComponent(view.name)}">Control page</a>
-      </div>`,
+      </div>
+      <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>`,
   );
   setHtml(/** @type {HTMLElement} */ (pane.querySelector(".adm-tabw")), tabsHtml(route.tab, view.name));
   // Not while a person types in it: what they typed stays until they leave the field (change).
@@ -334,7 +339,7 @@ function paintFrame(name) {
   setAttr(slot, "data-admin-tab", route.tab);
   setAttr(slot, "data-admin-frame", name);
   const tabs = /** @type {HTMLElement} */ (slot.querySelector(".adm-ftabs"));
-  setHtml(tabs, tabsHtml(route.tab, name));
+  setHtml(tabs, tabsHtml(route.tab, `~${name}`));
   const answer = framesData();
   const frame = (answer?.clients ?? []).find((/** @type {any} */ f) => f.name === name);
   const entry = frame ? frameEntry(frame) : null;
@@ -357,10 +362,10 @@ function render() {
   if (!root) return;
   const list = entries();
   paintList(list);
-  const name = selected(list);
-  const entry = list.find((e) => e.name === name) ?? null;
+  const id = selected(list);
+  const entry = list.find((e) => e.id === id) ?? null;
   const state = getState();
-  setAttr(/** @type {HTMLElement} */ (root.querySelector(".adm")), "data-view", name ? "pane" : "list");
+  setAttr(/** @type {HTMLElement} */ (root.querySelector(".adm")), "data-view", id ? "pane" : "list");
   const pixel = /** @type {HTMLElement} */ (root.querySelector(".adm-pixel"));
   const fslot = /** @type {HTMLElement} */ (root.querySelector(".adm-fslot"));
   const none = /** @type {HTMLElement} */ (root.querySelector(".adm-none"));
@@ -369,7 +374,7 @@ function render() {
   none.hidden = Boolean(entry);
   if (!entry) {
     paneSig = "";
-    setHtml(none, !state.loaded || framesData() === null ? "Loading the displays…" : name ? `There is no display “${esc(name)}”.` : "Choose a display.");
+    setHtml(none, !state.loaded || framesData() === null ? "Loading the displays…" : id ? `There is no display “${esc(id)}”.` : "Choose a display.");
     return;
   }
   if (entry.kind === "pixel") {
@@ -385,21 +390,22 @@ function render() {
 
 /**
  * One change of a pixel display's entry in config.json (name, room, note):
- * PATCH, in the config page's slot of the device's life (patch).
+ * PATCH, in the field's own slot of the device's life, so two fields saved
+ * one after the other both go.
  *
  * @param {string} name @param {"displayName"|"room"|"comment"} field @param {string} value
  */
 function patchDevice(name, field, value) {
   const view = getState().devices.get(name);
   if (!view || (view[field] ?? "") === value) return;
-  const key = deviceSlot("patch", view);
+  const key = deviceSlot(field, view);
   start(
     key,
     async () =>
       applyAnswer(
         await request("PATCH", `/api/v2/devices/${encodeURIComponent(name)}`, { resource: `device:${name}`, key, body: { [field]: value } }),
       ),
-    { device: name, label: "Saving…", value: { [field]: value } },
+    { device: name, label: "Saving…", value },
   );
   render();
 }
@@ -451,10 +457,22 @@ function setBrightness(name, override) {
 }
 
 /** @param {Event} event */
+/** @returns {any} the DeviceView of the pixel display the pane shows, null when it shows none */
+function shownView() {
+  const list = entries();
+  const entry = list.find((e) => e.id === selected(list));
+  return entry?.kind === "pixel" ? (getState().devices.get(entry.name) ?? null) : null;
+}
+
+/** @param {Event} event */
 function onClick(event) {
-  const target = /** @type {HTMLElement|null} */ (event.target instanceof HTMLElement ? event.target.closest("[data-act]") : null);
+  // The click may land on a button's icon (an SVG element): the control is the nearest [data-act].
+  const hit = /** @type {any} */ (event.target);
+  const target = /** @type {HTMLElement|null} */ (typeof hit?.closest === "function" ? hit.closest("[data-act]") : null);
   if (!target || !root?.querySelector(".adm-pixel")?.contains(target)) return;
-  const name = route.name || selected(entries());
+  const view = shownView();
+  if (!view) return;
+  const name = view.name;
   const act = target.getAttribute("data-act");
   if (act === "scene") chooseScene(name, target.getAttribute("data-scene") ?? "");
   else if (act === "mode") setMode(name, target.getAttribute("data-mode") ?? "play");
@@ -469,7 +487,10 @@ function onClick(event) {
 function onChange(event) {
   const input = event.target;
   if (!(input instanceof HTMLInputElement) || !root?.querySelector(".adm-pixel")?.contains(input)) return;
-  const name = route.name || selected(entries());
+  const view = shownView();
+  // A value typed for another life of the device (pixdcon restarted, the device replaced) is not sent to this one.
+  if (!view || input.getAttribute("data-life") !== lifeOf(view)) return;
+  const name = view.name;
   const field = input.getAttribute("data-field");
   if (field === "displayName" || field === "room" || field === "comment") patchDevice(name, field, input.value.trim());
   else if (field === "brightness") setBrightness(name, Math.round(Number(input.value)));
@@ -536,9 +557,13 @@ export const page = {
   },
   /** The same page for another display or tab: no new page, the pane follows (router.js). @param {Record<string, string>} params */
   update(params) {
+    // A tab taken with the keyboard keeps the focus on the tab bar: its links are drawn anew with the pane.
+    const onTab = Boolean(/** @type {any} */ (document.activeElement)?.closest?.(".adm-tab"));
     route = { name: params.name ?? "", tab: tabOf(params.tab) };
     paneSig = "";
     render();
+    if (onTab)
+      /** @type {HTMLElement|undefined} */ ([...(root?.querySelectorAll('.adm-tab[aria-selected="true"]') ?? [])].find((tab) => !tab.closest("[hidden]")))?.focus();
     const pane = /** @type {HTMLElement|null} */ (root?.querySelector(".adm-pane"));
     if (pane && !wide()) pane.scrollIntoView?.({ block: "start" });
   },

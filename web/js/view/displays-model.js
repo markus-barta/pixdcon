@@ -11,7 +11,8 @@
 /**
  * @typedef {object} DisplayEntry
  * @property {"pixel"|"frame"} kind
- * @property {string} name the id (device name or frame name)
+ * @property {string} id what the page's address and rows know it by: the device's name, a frame's name after "~" (the two lists may share a name; "~" is in neither's names)
+ * @property {string} name the device's or the frame's name
  * @property {string} title what the household calls it
  * @property {string} room "" for none
  * @property {string} badge the hardware, short: "Pixoo64", "TC001", "iPad", "Inkplate"
@@ -31,6 +32,7 @@ export function pixelEntry(view, sceneName) {
   const size = view.size?.width && view.size?.height ? view.size : pixoo ? { width: 64, height: 64 } : { width: 32, height: 8 };
   return {
     kind: "pixel",
+    id: view.name,
     name: view.name,
     title: view.displayName || view.name,
     room: typeof view.room === "string" ? view.room.trim() : "",
@@ -49,6 +51,7 @@ export function frameEntry(frame) {
   const pct = Number(frame.state?.battery?.pct);
   return {
     kind: "frame",
+    id: `~${frame.name}`,
     name: frame.name,
     title: frame.displayName || frame.name,
     room: typeof frame.room === "string" ? frame.room.trim() : "",
@@ -80,7 +83,7 @@ export function byRoom(entries) {
   }
   return [...groups.entries()]
     .sort(([a], [b]) => (a === "" ? 1 : b === "" ? -1 : order.compare(a, b)))
-    .map(([room, list]) => ({ room, entries: list.sort((x, y) => order.compare(x.title, y.title) || order.compare(x.name, y.name)) }));
+    .map(([room, list]) => ({ room, entries: list.sort((x, y) => order.compare(x.title, y.title) || order.compare(x.id, y.id)) }));
 }
 
 /**
@@ -110,8 +113,37 @@ export function tabOf(tab) {
   return tab === "settings" || tab === "advanced" ? tab : "shows";
 }
 
-/** @param {string} name @param {string} [tab] @returns {string} the address of a display (and a tab of it) */
-export function displayHash(name, tab) {
+/** @param {string} id an entry's id @param {string} [tab] @returns {string} the address of a display (and a tab of it) */
+export function displayHash(id, tab) {
   const t = tabOf(tab);
-  return `#/displays/${encodeURIComponent(name)}${t === "shows" ? "" : `/${t}`}`;
+  return `#/displays/${encodeURIComponent(id)}${t === "shows" ? "" : `/${t}`}`;
+}
+
+/**
+ * The choices of a pixel display's Shows: every registered scene (a scene's
+ * device type is a filter of the old pages only; pixdcon runs any scene on
+ * any display, and the fit mark says how it suits), the display's own
+ * built-in modes, and nothing. The scene it shows is in the list even when
+ * it is not registered.
+ *
+ * @param {{scenes?: any[], builtins?: Record<string, any[]>}} state
+ * @param {{type: string, desired?: any}} view
+ * @returns {{value: string, items: Array<{value: string, label: string, kind: "scene"|"builtin"|"none", meta: any}>}}
+ */
+export function showChoices(state, view) {
+  const showing = view.desired?.scene?.scene ?? "";
+  /** @type {Array<{value: string, label: string, kind: "scene"|"builtin"|"none", meta: any}>} */
+  const items = (state.scenes ?? []).map((scene) => ({
+    value: scene.key,
+    label: `${scene.pretty_name || scene.name || scene.key}${scene.status === "broken" ? " (broken)" : ""}`,
+    kind: "scene",
+    meta: scene,
+  }));
+  // Made for this display first, then any size, then the other size; the order of the registry within each.
+  const rank = (/** @type {any} */ meta) => (meta.deviceType === view.type ? 0 : !meta.deviceType ? 1 : 2);
+  items.sort((a, b) => rank(a.meta) - rank(b.meta));
+  for (const mode of state.builtins?.[view.type] ?? []) items.push({ value: mode.key, label: mode.label, kind: "builtin", meta: null });
+  if (showing && !items.some((item) => item.value === showing)) items.push({ value: showing, label: `${showing} (not registered)`, kind: "scene", meta: null });
+  items.push({ value: "", label: "None (idle)", kind: "none", meta: null });
+  return { value: showing, items };
 }

@@ -459,23 +459,23 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:530",
+      "site": "web/js/pages/displays.js:551",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots scene:, mode:, brightness:<device>@<epoch>/<incarnation>, shared with the Devices and Device pages; the scene list is disabled while its slot is busy and says which choice is switching",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots scene:, mode:, brightness:<device>@<epoch>/<incarnation>, shared with the Devices and Device pages; the scene list is disabled while its slot is busy and says which choice is switching; a refused Play/Pause/Stop is said beside the buttons",
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:531",
+      "site": "web/js/pages/displays.js:552",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots displayName:, room:, comment:, brightness:<device>@<epoch>/<incarnation>; an unchanged value sends nothing; the row's line says Saving…, Saved or the failure",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots displayName:, room:, comment: and brightness:<device>@<epoch>/<incarnation>, one per field, so a second field's change never waits behind or is lost to the first's; an unchanged value sends nothing; a value typed for another life of the device (data-life) is not sent; the row's line says Saving… or the failure the slot kept",
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:532",
+      "site": "web/js/pages/displays.js:553",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -484,7 +484,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:533",
+      "site": "web/js/pages/displays.js:554",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -493,7 +493,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:534",
+      "site": "web/js/pages/displays.js:555",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",

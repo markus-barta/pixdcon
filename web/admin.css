@@ -86,6 +86,8 @@
 .adm-fit[data-level="2"] .adm-bars i:nth-child(-n+2){background:var(--warn)}
 .adm-fit[data-level="3"] .adm-bars i{background:var(--ok)}
 .adm-fail{display:flex;align-items:center;gap:6px;margin:12px 0 0;color:var(--bad);font-size:13px}
+.adm-mode-fail{margin:4px 0 0}
+.adm-fail:empty{display:none}
 .adm-more{margin:16px 0 0;font-size:13px;color:var(--text-2)}
 .adm-more a{color:var(--accent)}
 
@@ -103,7 +105,12 @@
 
 /* ---- a frame's pane: the frames part's card, by tab ---- */
 .adm-fslot .p-frames{margin-top:0}
-.adm-fslot .p-frames :is(.fx-h,.fx-msg,.fx-load,.fx-empty,.fx-album){display:none}
+/* The part's heading and album are the Devices page's; what it says of a failure stays: its message line (a frame
+   not removed, an album not saved) and its status line when pixdcon does not answer. */
+.adm-fslot .p-frames :is(.fx-load,.fx-empty,.fx-album){display:none}
+.adm-fslot .p-frames .fx-h h2,.adm-fslot .p-frames .fx-h .sub:not(.bad){display:none}
+.adm-fslot .p-frames .fx-h:not(:has(.sub.bad)){display:none}
+.adm-fslot .p-frames .fx-msg{margin:12px 0 0}
 .adm-fslot .fx-pairing{display:none}
 .adm-fslot .fx-card:not([data-admin-on]){display:none}
 .adm-fslot .p-frames .fx-card[data-admin-on]{display:block;border:0;box-shadow:none;background:none;padding:0}
