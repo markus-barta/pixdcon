@@ -563,7 +563,16 @@ test("frames: an iPad reports when its photo went up, when the next comes and ho
 });
 
 test("frames: marks hidden at the inkplate (\"Anzeige\"): the state says so, the page's preview has no date and number", async (t) => {
-  const { call, pair, render, base } = await stack(t);
+  const { call, pair, render, base, frames } = await stack(t);
+  // The sync starts the warm queue (renders ahead): the preview's render is read once it has drained and is quiet,
+  // so no warm render lands after it (PIXD-143: it did now and then under load).
+  const quiet = async () => {
+    for (let i = 0; i < 400 && frames.warmPending() > 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    for (let n = -1; n !== render.calls.length; ) {
+      n = render.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  };
   await pair("inkplate6", "inkplate", TOKEN_A);
   await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { date: "day", number: "x/y" } } });
   const s = (await call("GET", "/api/v2/clients/inkplate6/sync?caps=captions", { token: TOKEN_A })).body;
@@ -574,11 +583,13 @@ test("frames: marks hidden at the inkplate (\"Anzeige\"): the state says so, the
   };
   const shown = await report({});
   const before = shown.render.frames.inkplate6.showing.previewKey;
+  await quiet();
   await fetch(`${base}/api/v2/frames/clients/inkplate6/preview.png`);
   assert.deepEqual([render.calls.at(-1)?.date, render.calls.at(-1)?.number], ["day", "1/3"]);
   const hidden = await report({ marks_hidden: true });
   assert.equal(hidden.clients[0].state.marksHidden, true);
   assert.notEqual(hidden.render.frames.inkplate6.showing.previewKey, before, "the page asks for its preview anew");
+  await quiet();
   await fetch(`${base}/api/v2/frames/clients/inkplate6/preview.png`);
   assert.deepEqual([render.calls.at(-1)?.date, render.calls.at(-1)?.number], ["off", ""], "the preview as the frame shows it");
   assert.equal((await report({})).clients[0].state.marksHidden, true, "a report without it keeps it");
