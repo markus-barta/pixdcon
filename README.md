@@ -268,7 +268,7 @@ photo frames; it retires once Displays has Add a display) and **System**, with i
 Scenes, MQTT overlays, raw `config.json` and Theme. The old addresses (`#/health`, `#/config`, `#/config/raw`,
 `#/overlays`) lead to their sections; `#/config/add` still opens Add device. A retained MQTT
 overlay shows on the display it acts on, with Clear; the overlays of the whole config are in
-Settings. A display's entry in `config.json` opens from its page (Edit).
+System → MQTT overlays. A display's entry in `config.json` opens from its page (Edit).
 
 Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
 an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering. The date sits
