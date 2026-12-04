@@ -80,7 +80,8 @@ import {
   taken,
   tileDate,
 } from "./parts.js";
-import { NAME_KEY, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
+import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
+import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
 import { createPairingAnswers, seatPairing } from "./pairing.js";
 import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
@@ -213,6 +214,7 @@ async function refresh() {
     if (mine > answered) {
       answered = mine;
       data = answer;
+      setFrames(answer);
       loadError = "";
       lastAnswerAt = Date.now();
     }
@@ -483,7 +485,8 @@ function newCard(frame) {
       paint: () => paintStatus(card),
       alive: () => cards.get(card.frame.name) === card,
       nameKey: NAME_KEY,
-      savedText: (key) => (byFrame() && key !== NAME_KEY ? "Sent" : "Saved"),
+      roomKey: ROOM_KEY,
+      savedText: (key) => (byFrame() && key !== NAME_KEY && key !== ROOM_KEY ? "Sent" : "Saved"),
       failedText: (error) => `Not ${byFrame() ? "sent" : "saved"}: ${reason(error)}`,
       // What was sent to a frame that owns its settings stays on screen until the frame answered the set.
       saved: (body) => {
@@ -507,7 +510,7 @@ function newCard(frame) {
 
 /** @param {any} frame @returns {string} what a frame's form is built from */
 function sigOf(frame) {
-  return JSON.stringify([frame.schema, frame.settings, frame.ignored, frame.displayName, frame.settingsBy, frame.settingsRev, frame.lastSet?.id ?? "", frame.lastSet?.status ?? "", data?.zone]);
+  return JSON.stringify([frame.schema, frame.settings, frame.ignored, frame.displayName, frame.room, frame.settingsBy, frame.settingsRev, frame.lastSet?.id ?? "", frame.lastSet?.status ?? "", data?.zone]);
 }
 
 /** @param {Card} card build the form anew from the frame as last answered */
@@ -776,7 +779,8 @@ function updateCard(card, frame, now) {
   setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
   paintRemove(card);
   const toggle = cq(card, ".fc-toggle");
-  setAttr(card.el, "data-open", card.open ? "" : null);
+  // In the Display Admin's pane (PIXD-138) a frame is always open: its settings are the pane's tabs.
+  setAttr(card.el, "data-open", card.open || card.el.closest("[data-admin-frames]") ? "" : null);
   setAttr(toggle, "aria-expanded", String(card.open));
   setAttr(toggle, "aria-label", `Settings of ${title}`);
   // The form: never while a change of it is not through, and not while the frame has yet to answer what was sent.

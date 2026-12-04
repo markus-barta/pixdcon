@@ -10,6 +10,7 @@
  *   #/config                        pages/config.js       Settings (#/config/add = Add device; the old #/config/<name> opens #/devices/<name>/edit)
  *   #/config/raw                    pages/config-raw.js
  *   #/health                        pages/health.js
+ *   #/displays[/<name>[/<tab>]]     pages/displays.js     Display Admin (PIXD-138): sidebar by room, Shows / Settings / Advanced; another display or tab updates the page in place
  *
  * There is no page for MQTT overlays and none for the photo frames: an
  * overlay shows on its display's page (pages/overlays.js is mounted there
@@ -28,12 +29,14 @@ import { page as configPage } from "./pages/config.js";
 import { page as configRawPage } from "./pages/config-raw.js";
 import { page as devicePage } from "./pages/device.js";
 import { page as devicesPage } from "./pages/devices.js";
+import { page as displaysPage } from "./pages/displays.js";
 import { page as healthPage } from "./pages/health.js";
 
 /**
  * @typedef {object} Page
  * @property {(root: HTMLElement, params: Record<string, string>) => void} mount
  * @property {() => void} unmount
+ * @property {(params: Record<string, string>) => void} [update] the same page with other params, without a new mount (Display Admin)
  */
 
 /**
@@ -71,11 +74,12 @@ export function parseHash(hash) {
     return { route: "config", params: { view: "device", device: second }, nav: "devices" };
   if (first === "config") return { route: "config", params: { view: "settings" }, nav: "config" };
   if (first === "health") return { route: "health", params: {}, nav: "health" };
+  if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
   return { route: "devices", params: {}, nav: "devices" };
 }
 
 /** What the tab is called on the pages of each entry of the top bar. @type {Record<string, string>} */
-const TITLES = { devices: "Devices", config: "Settings", health: "Health" };
+const TITLES = { displays: "Displays", devices: "Devices", config: "Settings", health: "Health" };
 
 /** @type {Record<string, Page>} */
 const PAGES = {
@@ -84,6 +88,7 @@ const PAGES = {
   config: configPage,
   "config-raw": configRawPage,
   health: healthPage,
+  displays: displaysPage,
 };
 
 /**
@@ -118,6 +123,12 @@ export function startRouter(root) {
       current.route === route &&
       JSON.stringify(current.params) === JSON.stringify(params);
     if (same && mounted) return;
+    // Another display or tab of the Display Admin: the page stays, its pane follows.
+    if (current.route === route && mounted?.update) {
+      current = { route, params };
+      mounted.update(params);
+      return;
+    }
     mounted?.unmount();
     root.replaceChildren();
     mounted = PAGES[route] ?? devicesPage;

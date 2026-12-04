@@ -45,6 +45,7 @@ function rig(values, o = {}) {
     },
     alive: o.alive ?? (() => true),
     nameKey: NAME,
+    roomKey: "@room",
     savedText: (key) => (o.byFrame && key !== NAME ? "Sent" : "Saved"),
     failedText: (error) => `Not ${o.byFrame ? "sent" : "saved"}: ${error instanceof Error ? error.message : String(error)}`,
     saved: (body) => counts.saved.push(body),
@@ -129,6 +130,14 @@ test("saver: the name goes as displayName, settings beside it, in one PATCH", as
   r.edit("order", "random");
   await r.pass(0);
   assert.deepEqual(r.patches.map((p) => p.body), [{ displayName: "Hall", settings: { order: "random" } }]);
+});
+
+test("saver: the room goes as room (Display Admin, PIXD-138), beside the name and the settings, in one PATCH", async () => {
+  const r = rig({ [NAME]: "", "@room": "", order: "date" });
+  r.edit("@room", "Wohnzimmer", true);
+  r.edit("order", "random");
+  await r.pass(0);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ room: "Wohnzimmer", settings: { order: "random" } }]);
 });
 
 test("saver: one PATCH at a time; what is edited while it runs goes when it is through, alone", async () => {

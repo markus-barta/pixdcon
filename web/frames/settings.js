@@ -27,6 +27,8 @@ import { orientGlyph } from "./parts.js";
 
 /** The key the frame's name on this page has in the read values (no setting key can be this). */
 export const NAME_KEY = "@name";
+/** The row of the frame's room (Display Admin, PIXD-138); like the name, not a setting of the frame. */
+export const ROOM_KEY = "@room";
 
 const minutes = (/** @type {number} */ n) =>
   n >= 1440 && n % 1440 === 0 ? `${n / 1440} ${n === 1440 ? "day" : "days"}` : n >= 60 && n % 60 === 0 ? `${n / 60} h` : `${n} min`;
@@ -53,9 +55,9 @@ const FIELDS = {
   interval_min: { label: "Change the picture every", group: "show", unit: "min", text: minutes },
   interval: { label: "Change the photo every", group: "show", unit: "s", text: seconds },
   order: { label: "Order", group: "show", options: { date: "By date", random: "Shuffled" } },
-  night: { label: "Night pause", group: "show", hint: "No picture changes during these hours.", text: nightSpan },
-  night_style: { label: "At night", group: "show", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
-  night_wake: { label: "A wake lasts", group: "show", unit: "min", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
+  night: { label: "Night pause", group: "night", hint: "No picture changes during these hours.", text: nightSpan },
+  night_style: { label: "At night", group: "night", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
+  night_wake: { label: "A wake lasts", group: "night", unit: "min", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
   range: { label: "Photos from", group: "show", options: { all: "All", d30: "Last 30 days", d90: "Last 90 days", m12: "Last 12 months", m24: "Last 24 months", ytd: "This year", lastyear: "Last year", thismonth: "This month", onthisday: "On this day", years: "Chosen years" } },
   range_years: { label: "Years", group: "show", hint: "For “Chosen years”: the years whose photos the frame shows.", text: (v) => String(v) },
   effect: { label: "Transition", group: "show", options: { none: "None", fade: "Fade", slide: "Slide", zoom: "Zoom", flip: "Flip", random: "Mixed" } },
@@ -66,8 +68,8 @@ const FIELDS = {
   motion_time: { label: "Zoom lasts", group: "show", unit: "s", text: (v) => (v === "half" ? "Half the time" : v === "full" ? "The whole time" : seconds(Number(v))) },
   motion_ease: { label: "Ease the zoom", group: "show" },
   date_faint: { label: "Faint date", group: "screen", hint: "The date in a lighter tone." },
-  night_weekend: { label: "Weekends one hour longer", group: "show", hint: "The night ends an hour later on Saturday and Sunday." },
-  night_brightness: { label: "Brightness at night", group: "show", text: share },
+  night_weekend: { label: "Weekends one hour longer", group: "night", hint: "The night ends an hour later on Saturday and Sunday." },
+  night_brightness: { label: "Brightness at night", group: "night", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
   orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
   date: { label: "Date on the picture", group: "screen", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
@@ -85,6 +87,7 @@ const FIELDS = {
 /** @type {Array<[Field["group"], string]>} */
 const GROUPS = [
   ["show", "Slideshow"],
+  ["night", "Night"],
   ["picture", "Picture"],
   ["screen", "On the screen"],
   ["frame", "Frame"],
@@ -113,6 +116,7 @@ export function valueText(key, value) {
 /** @param {string} key @returns {string} the label of a setting */
 export function labelOf(key) {
   if (key === NAME_KEY) return "Name";
+  if (key === ROOM_KEY) return "Room";
   const field = fieldOf(key);
   if (field !== FALLBACK) return field.label;
   const words = key.replaceAll("_", " ");
@@ -248,11 +252,15 @@ function row(id, key, kind, label, hint, body, ignored) {
  */
 export function formHtml(frame, uid, zone) {
   /** @type {Record<string, string[]>} */
-  const groups = { show: [], picture: [], screen: [], frame: [], other: [] };
+  const groups = { show: [], night: [], picture: [], screen: [], frame: [], other: [] };
   groups.frame.push(
     row(`${uid}-name`, NAME_KEY, "text", "Name", "What pixdcon calls the frame.", {
       own: true,
       html: `<input class="input fs-name" id="${uid}-name" type="text" maxlength="60" autocomplete="off" placeholder="${esc(frame.name)}" value="${esc(frame.displayName ?? "")}">`,
+    }, false),
+    row(`${uid}-room`, ROOM_KEY, "text", "Room", "Where it hangs; the Display Admin groups the displays by it.", {
+      own: true,
+      html: `<input class="input fs-name" id="${uid}-room" type="text" maxlength="40" autocomplete="off" placeholder="No room" value="${esc(frame.room ?? "")}">`,
     }, false),
   );
   const known = Object.keys(FIELDS);
@@ -270,7 +278,7 @@ export function formHtml(frame, uid, zone) {
     groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)
-    .map(([group, title]) => `<fieldset class="fs-g"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
+    .map(([group, title]) => `<fieldset class="fs-g" data-group="${group}"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
     .join("");
   return `<form class="fs" data-name="${esc(frame.name)}" novalidate>
     <div class="fs-h"><h4>Settings</h4><p class="fs-status" role="status" aria-live="polite"></p></div>

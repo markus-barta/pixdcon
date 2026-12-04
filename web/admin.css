@@ -1,0 +1,141 @@
+/*
+ * The Display Admin (PIXD-138; web/js/pages/displays.js): every display in
+ * one page. A sidebar of the displays grouped by room, and a pane with the
+ * selected display: its header (what it shows, how it is, its buttons), then
+ * three tabs, Shows, Settings and Advanced. The design Markus approved on
+ * 2026-12-03 (Fable round 3). Tokens, type, buttons, fields and dots are
+ * app.css's; a frame's pane is the frames part's own card (frames.css), laid
+ * out here by tab.
+ */
+
+.adm{display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);gap:24px;align-items:start;padding-block:24px 48px}
+.adm [hidden]{display:none !important}
+
+/* ---- the sidebar ---- */
+.adm-side{position:sticky;top:72px;max-height:calc(100dvh - 96px);overflow:auto;padding:4px 4px 12px;scrollbar-width:thin}
+.adm-side-h{display:flex;align-items:baseline;gap:8px;padding:4px 10px 10px}
+.adm-side-h h1{font:600 24px/30px var(--display);letter-spacing:-.02em;outline:none}
+.adm-count{font-size:13px;color:var(--text-3)}
+.adm-group{margin-top:14px}
+.adm-room{padding:0 10px 6px;font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
+.adm-rows{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.adm-row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;color:var(--text);text-decoration:none;position:relative;transition:background-color .12s ease}
+.adm-row:hover{background:var(--tint)}
+.adm-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.adm-row[aria-current="page"]{background:var(--tint-2)}
+.adm-row[aria-current="page"]::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
+.adm-thumb{display:grid;place-items:center;width:64px;height:40px}
+.adm-thumb[data-look="pixoo"]{height:56px}
+.adm-thumb .pv{width:auto;max-width:64px;height:auto;max-height:56px;border-radius:3px;background:#000}
+.adm-thumb[data-look="pixoo"] .pv{width:56px;height:56px}
+.adm-thumb[data-look="ulanzi"] .pv{width:64px;height:16px}
+.adm-thumb .pv-empty{width:56px;height:56px;border-radius:3px;font-size:0;overflow:hidden}
+.adm-thumb[data-look="ulanzi"] .pv-empty{width:64px;height:16px}
+.adm-thumb img{display:block;max-width:64px;max-height:44px;border-radius:4px;box-shadow:0 0 0 1px var(--line);object-fit:cover}
+.adm-thumb[data-look="pad"] img{width:60px;height:44px;border:3px solid #f2efe9;border-radius:6px}
+.adm-thumb[data-look="paper"] img{width:58px;height:44px;border:4px solid #1c1c1e;border-radius:4px;filter:grayscale(1)}
+.adm-row-t{display:grid;gap:3px;min-width:0}
+.adm-row-n{font-size:14px;line-height:19px;font-weight:550;overflow-wrap:anywhere}
+.adm-row-s{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--text-3)}
+.adm-badge{flex:none;padding:0 5px;border:1px solid var(--line-strong);border-radius:4px;font-size:11px;line-height:15px;color:var(--text-2)}
+.adm-row-c{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px}
+.adm-row-r{display:grid;justify-items:end;gap:4px;font-size:12px;color:var(--text-3)}
+.adm-row-b .i{width:12px;height:12px}
+
+/* ---- the pane ---- */
+.adm-pane{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--card-shadow);padding:24px 28px 32px}
+.adm-back{display:none}
+.adm-none{padding:48px 0;text-align:center;color:var(--text-2)}
+.adm-head{display:flex;align-items:center;gap:28px;padding-bottom:22px}
+.adm-pv{flex:none;display:grid;place-items:center;padding:10px;border-radius:12px;background:#0b0c0e;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 14px 28px -18px rgba(16,24,40,.6)}
+.adm-pv[data-look="pixoo"] .pv{width:256px;height:256px}
+.adm-pv[data-look="ulanzi"] .pv{width:320px;height:80px}
+.adm-pv .pv-empty{width:256px;height:256px}
+.adm-pv[data-look="ulanzi"] .pv-empty{width:320px;height:80px}
+.adm-ht{display:grid;gap:6px;min-width:0}
+.adm-name{font:600 24px/30px var(--display);letter-spacing:-.02em;overflow-wrap:anywhere}
+.adm-hw{margin:0;font-size:13px;line-height:19px;color:var(--text-2)}
+.adm-st{margin:0;display:flex;align-items:center;gap:8px;font-size:13px;line-height:19px}
+.adm-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.adm-acts .ib{width:36px;padding:0}
+.adm-chips{margin:2px 0 0 !important;display:flex !important;flex-wrap:wrap;gap:6px}
+
+/* the tabs: a quiet segmented bar under the header */
+.adm-tabs{display:inline-flex;gap:2px;padding:3px;margin:0 0 4px;border-radius:10px;background:var(--tint)}
+.adm-tab{padding:6px 14px;border-radius:8px;font-size:14px;line-height:20px;font-weight:500;color:var(--text-2);text-decoration:none}
+.adm-tab:hover{color:var(--text)}
+.adm-tab[aria-selected="true"]{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 1px var(--line)}
+.adm-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.adm-tabp{padding-top:12px;border-top:1px solid var(--line);margin-top:14px}
+
+/* Shows: one thing at a time, chosen from the list; how well each fits is marked, never blocked */
+.adm-choices{list-style:none;margin:0;padding:0;display:grid}
+.adm-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t fit" "d fit";gap:2px 24px;width:100%;padding:14px 12px 14px 16px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--text);text-align:left;font:inherit;cursor:pointer;position:relative;border-radius:0}
+.adm-choice:hover:not(:disabled){background:var(--tint)}
+.adm-choice:disabled{cursor:progress}
+.adm-choice:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+.adm-choice[aria-pressed="true"]::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
+.adm-choice-t{grid-area:t;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.adm-choice-t b{font-family:var(--mono);font-size:13.5px;font-weight:600}
+.adm-now{font-size:12px;font-weight:500;color:var(--accent)}
+.adm-choice-d{grid-area:d;font-size:13px;line-height:19px;color:var(--text-2)}
+.adm-fit{grid-area:fit;align-self:center;display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--text-2);text-align:right}
+.adm-bars{display:inline-flex;gap:2px;align-items:flex-end}
+.adm-bars i{width:4px;height:13px;border-radius:1px;background:var(--line-strong)}
+.adm-fit[data-level="1"] .adm-bars i:nth-child(1),
+.adm-fit[data-level="2"] .adm-bars i:nth-child(-n+2){background:var(--warn)}
+.adm-fit[data-level="3"] .adm-bars i{background:var(--ok)}
+.adm-fail{display:flex;align-items:center;gap:6px;margin:12px 0 0;color:var(--bad);font-size:13px}
+.adm-mode-fail{margin:4px 0 0}
+.adm-fail:empty{display:none}
+.adm-more{margin:16px 0 0;font-size:13px;color:var(--text-2)}
+.adm-more a{color:var(--accent)}
+
+/* Settings of a pixel display: the frames' rows (frames.css under .p-frames) */
+.adm-pform{margin-top:0 !important}
+.adm-pform .input{width:100%;max-width:420px}
+.adm-pform .adm-range{display:grid;grid-template-columns:minmax(0,1fr) 56px;gap:12px;align-items:center;margin-top:10px;max-width:420px}
+.adm-mark[data-tone="ok"]{color:var(--ok)}
+.adm-mark[data-tone="bad"]{color:var(--bad)}
+
+/* Advanced */
+.adm-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 32px;border-top:0;padding-top:4px}
+.adm-facts dd{white-space:normal;overflow-wrap:anywhere}
+.adm-links{list-style:none;margin:22px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+
+/* ---- a frame's pane: the frames part's card, by tab ---- */
+.adm-fslot .p-frames{margin-top:0}
+/* The part's heading and album are the Devices page's; what it says of a failure stays: its message line (a frame
+   not removed, an album not saved) and its status line when pixdcon does not answer. */
+.adm-fslot .p-frames :is(.fx-load,.fx-empty,.fx-album){display:none}
+.adm-fslot .p-frames .fx-h h2,.adm-fslot .p-frames .fx-h .sub:not(.bad){display:none}
+.adm-fslot .p-frames .fx-h:not(:has(.sub.bad)){display:none}
+.adm-fslot .p-frames .fx-msg{margin:12px 0 0}
+.adm-fslot .fx-pairing{display:none}
+.adm-fslot .fx-card:not([data-admin-on]){display:none}
+.adm-fslot .p-frames .fx-card[data-admin-on]{display:block;border:0;box-shadow:none;background:none;padding:0}
+.adm-fslot .p-frames .fx-card[data-admin-on]:hover{box-shadow:none}
+.adm-fslot .p-frames .fx-card[data-admin-on] :is(.fc-head,.fc-toggle){display:none}
+.adm-fslot .p-frames .fx-card[data-admin-on] .fc-body{margin-top:14px;padding-top:20px;border-top:1px solid var(--line);animation:none}
+.adm-fslot .p-frames .fs-h h4{display:none}
+.adm-fslot[data-admin-tab="shows"] .p-frames .fs-g:not([data-group="show"]),
+.adm-fslot[data-admin-tab="settings"] .p-frames .fs-g[data-group="show"],
+.adm-fslot[data-admin-tab="advanced"] .p-frames .fc-settings,
+.adm-fslot:not([data-admin-tab="advanced"]) .p-frames :is(.fc-facts,.fc-remove){display:none}
+.adm-fhead{padding-bottom:16px}
+
+/* ---- narrow: the sidebar is the first screen; a display opens full width with a way back ---- */
+@media (max-width: 899px){
+  .adm{grid-template-columns:minmax(0,1fr);gap:0;padding-block:16px 40px}
+  .adm-side{position:static;max-height:none;overflow:visible;padding:0}
+  .adm[data-view="pane"] .adm-side,.adm[data-view="list"] .adm-pane{display:none}
+  .adm-back{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-size:14px;color:var(--accent);text-decoration:none}
+  .adm-pane{padding:16px 16px 24px;border-radius:12px}
+  .adm-head{flex-direction:column;align-items:flex-start;gap:16px}
+  .adm-pv[data-look="pixoo"] .pv,.adm-pv .pv-empty{width:min(256px,calc(100vw - 84px));height:auto;aspect-ratio:1}
+  .adm-pv[data-look="ulanzi"] .pv,.adm-pv[data-look="ulanzi"] .pv-empty{width:min(320px,calc(100vw - 84px));height:auto;aspect-ratio:4}
+  .adm-tabs{display:flex}
+  .adm-tab{flex:1;text-align:center;padding:6px 8px}
+  .adm-choice{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "d" "fit";gap:4px}
+  .adm-fit{justify-content:flex-start;text-align:left}
+}

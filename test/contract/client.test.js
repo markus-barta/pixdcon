@@ -1408,6 +1408,7 @@ const loadPage = async (name) => (await import(new URL(`../../web/js/pages/${nam
 const rawPage = await loadPage("config-raw");
 const devicePage = await loadPage("device");
 const devicesPage = await loadPage("devices");
+const displaysPage = await loadPage("displays");
 
 let pageEpochs = 0;
 /**
@@ -2944,7 +2945,7 @@ function r4Switch(ctx) {
  * one line can say a slot outcome or preview feedback.
  *
  * @typedef {string[] | ((said: string) => string[])} R4Deps
- * @type {Record<string, {module: () => any, params?: any, pieces: (root: any) => Array<[string, R4Deps, string]>, type?: (ctx: any) => void}>}
+ * @type {Record<string, {module: () => any, file?: string, params?: any, pieces: (root: any) => Array<[string, R4Deps, string]>, type?: (ctx: any) => void}>}
  */
 const R4_PAGES = {
   raw: {
@@ -3007,6 +3008,40 @@ const R4_PAGES = {
         ["focus", ["opening", "revision"], r4Focus(root)],
         ["Add device button and outcome", ["epoch", "token"], `${r4Button(empty?.querySelector("form.addf button"))} | ${r4Text(empty?.querySelector(".slot"))}`],
       ];
+    },
+  },
+  // PIXD-138: the Display Admin's pane of a pixel display. Its slots are the Devices and config pages' (scene, mode,
+  // brightness, patch): what the pane says of a request is the slot's, across openings (rule 5).
+  displays: {
+    module: () => displaysPage,
+    params: { name: "d1" },
+    pieces: (root) => [
+      // Each choice as it reads ("Showing now", "Switching…", its fit), pressed and enabled, and the slot's failure line.
+      ["admin d1 shows", ["epoch", "life", "token"], `${root.querySelectorAll(".adm-choice").map((/** @type {any} */ b) => `${r4Text(b)}${b.getAttribute("aria-pressed") === "true" ? " [pressed]" : ""}${b.disabled ? " [disabled]" : ""}`).join(" / ")} | ${r4Text(root.querySelector(".adm-tabp .adm-fail"))} | ${r4Text(root.querySelector(".adm-more"))}`],
+      ["admin d1 mode", ["epoch", "life", "token"], `${root.querySelectorAll('.adm-acts [data-act="mode"]').map((/** @type {any} */ b) => `${b.getAttribute("data-mode")}${b.disabled ? "x" : "o"}`).join(" ")} | ${r4Text(root.querySelector(".adm-mode-fail"))}`],
+      ["focus", ["opening", "revision"], r4Focus(root)],
+    ],
+  },
+  "displays settings": {
+    module: () => displaysPage,
+    file: "displays",
+    params: { name: "d1", tab: "settings" },
+    pieces: (root) => [
+      // Each field as it reads (drawn per opening; the stories type into the note, the first field that takes changes,
+      // so only the note depends on what a person typed), and whether each takes a change: a field whose own save
+      // runs takes none until pixdcon answered, a state of its slot (token) that outlives the opening (rule 5).
+      ["admin d1 name", ["opening", "epoch", "life"], r4Value(root.querySelector('[data-field="displayName"]'))],
+      ["admin d1 room", ["opening", "epoch", "life"], r4Value(root.querySelector('[data-field="room"]'))],
+      ["admin d1 note", ["opening", "epoch", "life", "revision"], r4Value(root.querySelector('[data-field="comment"]'))],
+      ["admin d1 fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
+      ["admin d1 save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
+      ["admin d1 brightness", ["epoch", "life", "token"], `${r4Value(root.querySelector('[data-field="brightness"]'))}${root.querySelector('[data-field="brightness"]')?.disabled ? " [disabled]" : ""} | ${["bri-auto", "bri-fixed"].map((act) => `${root.querySelector(`[data-act="${act}"]`)?.checked ? "*" : ""}${root.querySelector(`[data-act="${act}"]`)?.disabled ? "x" : "o"}`).join("")} | ${r4Text(root.querySelector('[data-mark="brightness"]'))}`],
+      ["focus", ["opening", "revision"], r4Focus(root)],
+    ],
+    // A person types in a field that takes changes: the one whose own save runs takes none until pixdcon answered.
+    type: (ctx) => {
+      const field = ["comment", "displayName", "room"].map((key) => ctx.root.querySelector(`[data-field="${key}"]`)).find((input) => input && !input.disabled);
+      r4Type(field, "Typed later");
     },
   },
   device: {
@@ -3220,6 +3255,13 @@ const R4_KINDS = [
     },
     invariant: r4RangeHeld,
   },
+  // PIXD-138: the Display Admin's pane of a pixel display: Shows (a scene), Play/Pause/Stop, and in Settings the
+  // brightness and the entry's room, in the slots the Devices and config pages use.
+  { name: "displays scene", site: "web/js/pages/displays.js (chooseScene)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
+  { name: "displays mode", site: "web/js/pages/displays.js (setMode)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-acts [data-act="mode"][data-mode="pause"]')) },
+  // The slider is held while its level is being set, as on the Devices row (Codex round 3 on #76).
+  { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change"), invariant: r4RangeHeld },
+  { name: "displays patch", site: "web/js/pages/displays.js (patchDevice)", page: "displays settings", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="room"]'), "Bad", "change") },
   {
     name: "devices add device", site: "web/js/pages/devices.js:375", page: "devices", world: { devices: [] }, request: ["POST", "/api/v2/devices"],
     setup: (ctx) => {
@@ -9072,6 +9114,14 @@ const R4_INVENTORY = [
   "web/js/pages/devices.js · setBrightness · await · store",
   "web/js/pages/devices.js · restore · await · store",
   "web/js/pages/devices.js · addDevice · await · store",
+  // PIXD-138: the Display Admin's pane of a pixel display acts through the
+  // Devices and config pages' requests and slots (scene, mode, brightness,
+  // patch); only the store's fence takes the answers, the slots say busy and
+  // failure, and the page draws both from the slots.
+  "web/js/pages/displays.js · patchDevice · await · store",
+  "web/js/pages/displays.js · chooseScene · await · store",
+  "web/js/pages/displays.js · setMode · await · store",
+  "web/js/pages/displays.js · setBrightness · await · store",
   "web/js/pages/health.js · loadLog · ops failed · render",
   "web/js/pages/health.js · loadLog · await · store",
   "web/js/pages/overlays.js · clear · ops done · slot note",
@@ -9258,7 +9308,28 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // and Cancel lead back to the display" witnesses both, and that the
   // unscoped view and Settings stay where they are.
   // Old: 5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e
-  assert.equal(digest, "00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-138 Display Admin: -> 461 writers; extractor and owner tags
+  // unchanged. All are synchronous (render, a person's input, mount and
+  // unmount), none in a continuation:
+  //  - pages/displays.js: the sidebar (paintList: listSig, its innerHTML,
+  //    thumbnails' img.src/hidden, thumbs .set/.clear; drawPreview's
+  //    slot.frame/key), the pane of a pixel display (paintPixel: paneSig,
+  //    pane.innerHTML and head once per life of a display; input.disabled
+  //    of a field whose own save runs, and of the brightness slider and
+  //    choice while a level is set (r4RangeHeld); rowMarks, the lines its
+  //    Settings rows read from the name, room, note and brightness slots), a frame's
+  //    chips' ages (paintFrame), the three panes' `hidden` (render), the
+  //    slider's label (onInput), and mount/update/unmount (root, route,
+  //    listSig, paneSig, unsubscribe, head, root.innerHTML). The R4 kinds
+  //    "displays scene/mode/brightness/patch" drive them, and the pieces
+  //    "admin d1 …" observe what they draw.
+  //  - view/displays-model.js byRoom: local list .push and groups .set;
+  //    showChoices: local items .push (built-in modes, a scene that is not
+  //    registered, None).
+  //  - router.js mount: `current` in the branch that hands another display
+  //    or tab to the page's update() instead of a new mount.
+  // Old: 00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72
+  assert.equal(digest, "4456b7c7419159451d46d5fd4a236ec7ec75038423649c5121731e59cacdfc6e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -10447,7 +10518,8 @@ async function r7ObservedModules(sites) {
   }
   /** @type {Record<string, any>} */ const modules = {};
   for (const [page, definition] of Object.entries(R4_PAGES)) {
-    const file = page === "raw" ? "config-raw" : page;
+    // A page key names its file, unless the entry says which (two openings of one page, PIXD-138).
+    const file = definition.file ?? (page === "raw" ? "config-raw" : page);
     const url = urls.get(`web/js/pages/${file}.js`);
     modules[page] = url ? (await import(url)).page : definition.module();
   }
@@ -11155,7 +11227,7 @@ function r7PageSources(files, sites) {
     Object.keys(R4_PAGES).map((page) => {
       const seen = new Set();
       dependencies(
-        `web/js/pages/${page === "raw" ? "config-raw" : page}.js`,
+        `web/js/pages/${R4_PAGES[page].file ?? (page === "raw" ? "config-raw" : page)}.js`,
         seen,
       );
       return [page, sites.filter((site) => seen.has(site.file))];
@@ -12992,13 +13064,18 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * PIXD-114 fix 1: 36 -> 38, a row's Undo record (undos, undos.get(key)),
  * armed by its switch's done once pixdcon answered. Fix 2: still 38; the
  * record now draws only "Switched from X" (no Undo until PIXD-118).
+ * PIXD-138: 38 -> 43, the Display Admin's pane of a pixel display reads the
+ * scene slot (Shows), the mode slot (its buttons and their failure line),
+ * the slot of each of name, room and note (their rows' lines, and whether
+ * each field takes a change), and the brightness slot; its pieces observe
+ * them.
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
-  assert.ok(sites.length >= 38, `B3 callback observation: ${sites.length} sources; 37 sources fails`);
+  assert.ok(sites.length >= 43, `B3 callback observation: ${sites.length} sources; 42 sources fails`);
   assert.ok(sites.some((site) => site.id.startsWith("web/js/pages/device.js · state · previewFailure · ")), "B3 callback observation still lists pages/device.js · state · previewFailure");
 }
 
-test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 37 sources fails", async (t) => {
+test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 42 sources fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const evidence = await r7RunAudits(t);
   r5B3RequirePreviewSource(evidence.sites);
@@ -13009,7 +13086,7 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sites } = await r7RunAudits(t);
   r5B3RequirePreviewSource(sites);
-  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /37 sources fails/);
+  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /42 sources fails/);
   const files = r4WebFiles();
   for (const shape of ["spread", "late assignment"]) {
     const changed = files.map((file) => {
@@ -13031,8 +13108,8 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
       return { ...file, src: file.src.slice(0, call.start) + replacement + file.src.slice(call.end) };
     });
     const extracted = r7OutcomeSites(changed);
-    assert.equal(extracted.length, 37, shape + ": the historical extraction gap is reproduced");
-    assert.throws(() => r5B3RequirePreviewSource(extracted), /37 sources fails/);
+    assert.equal(extracted.length, 42, shape + ": the historical extraction gap is reproduced");
+    assert.throws(() => r5B3RequirePreviewSource(extracted), /42 sources fails/);
   }
 });
 
