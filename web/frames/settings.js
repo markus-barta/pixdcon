@@ -71,7 +71,7 @@ const FIELDS = {
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
   orientation: { label: "Orientation", group: "picture", hint: "How the frame hangs, turned clockwise.", text: (v) => `${v}°` },
   date: { label: "Date on the picture", group: "screen", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
-  overlay_style: { label: "Date, number and status marks", group: "screen", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
+  overlay_style: { label: "Date, number and status marks", group: "screen", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { fade: "Dark fade", soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
   number: { label: "Photo number", group: "screen", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
   mark_battery: { label: "Battery mark", group: "screen", hint: "Top right while the frame runs on its battery (or on USB once full); at 15 % or less it shows anyway." },
   mark_charging: { label: "Charging mark", group: "screen", hint: "Top right while it charges: the battery with “lädt” and the time to full." },
