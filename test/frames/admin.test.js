@@ -13,7 +13,7 @@ import { readFile } from "node:fs/promises";
 /** @type {any} */
 const model = await import(new URL("../../web/js/view/displays-model.js", import.meta.url).href);
 /** @type {any} */
-const { formHtml, ROOM_KEY } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+const { formHtml, labelOf, ROOM_KEY } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
 const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
 const router = await readFile(new URL("../../web/js/router.js", import.meta.url), "utf8");
@@ -75,6 +75,7 @@ test("admin model: tabs and addresses: Shows by default, a display's tab in its 
 test("admin: a frame's form has a Room row beside its name, and every group says which it is (the tabs show groups)", () => {
   const html = formHtml({ name: "ipad-mini", displayName: "", room: "Wohnzimmer", schema: { interval: { kind: "enum", values: [60, 120] }, night: { kind: "window", nullable: true }, fit: { kind: "enum", values: ["fit", "fill"] } }, settings: { interval: 60, night: null, fit: "fill" } }, "t");
   assert.equal(ROOM_KEY, "@room");
+  assert.equal(labelOf(ROOM_KEY), "Room", "a failure of the room's change names the row (Codex round 2 on #76)");
   assert.match(html, /data-key="@room" data-kind="text"[\s\S]*?Room[\s\S]*?id="t-room"[^>]*maxlength="40"[^>]*value="Wohnzimmer"/);
   const groups = [...html.matchAll(/<fieldset class="fs-g" data-group="([a-z]+)"><legend>([^<]+)</g)].map(([, g, l]) => `${g}:${l}`);
   assert.deepEqual(groups, ["show:Slideshow", "night:Night", "picture:Picture", "frame:Frame"]);

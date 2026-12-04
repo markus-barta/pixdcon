@@ -116,6 +116,7 @@ export function valueText(key, value) {
 /** @param {string} key @returns {string} the label of a setting */
 export function labelOf(key) {
   if (key === NAME_KEY) return "Name";
+  if (key === ROOM_KEY) return "Room";
   const field = fieldOf(key);
   if (field !== FALLBACK) return field.label;
   const words = key.replaceAll("_", " ");

@@ -3027,12 +3027,22 @@ const R4_PAGES = {
     file: "displays",
     params: { name: "d1", tab: "settings" },
     pieces: (root) => [
-      ["admin d1 name, room and note", ["opening", "epoch", "life", "revision"], ["displayName", "room", "comment"].map((key) => r4Value(root.querySelector(`[data-field="${key}"]`))).join(" | ")],
+      // Each field as it reads (drawn per opening; the stories type into the note, the first field that takes changes,
+      // so only the note depends on what a person typed), and whether each takes a change: a field whose own save
+      // runs takes none until pixdcon answered, a state of its slot (token) that outlives the opening (rule 5).
+      ["admin d1 name", ["opening", "epoch", "life"], r4Value(root.querySelector('[data-field="displayName"]'))],
+      ["admin d1 room", ["opening", "epoch", "life"], r4Value(root.querySelector('[data-field="room"]'))],
+      ["admin d1 note", ["opening", "epoch", "life", "revision"], r4Value(root.querySelector('[data-field="comment"]'))],
+      ["admin d1 fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
       ["admin d1 save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
       ["admin d1 brightness", ["epoch", "life", "token"], `${r4Value(root.querySelector('[data-field="brightness"]'))} | ${r4Text(root.querySelector('[data-mark="brightness"]'))}`],
       ["focus", ["opening", "revision"], r4Focus(root)],
     ],
-    type: (ctx) => r4Type(ctx.root.querySelector('[data-field="room"]'), "Typed later"),
+    // A person types in a field that takes changes: the one whose own save runs takes none until pixdcon answered.
+    type: (ctx) => {
+      const field = ["comment", "displayName", "room"].map((key) => ctx.root.querySelector(`[data-field="${key}"]`)).find((input) => input && !input.disabled);
+      r4Type(field, "Typed later");
+    },
   },
   device: {
     module: () => devicePage,
@@ -9297,13 +9307,14 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // and Cancel lead back to the display" witnesses both, and that the
   // unscoped view and Settings stay where they are.
   // Old: 5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e
-  // PIXD-138 Display Admin: -> 459 writers; extractor and owner tags
+  // PIXD-138 Display Admin: -> 460 writers; extractor and owner tags
   // unchanged. All are synchronous (render, a person's input, mount and
   // unmount), none in a continuation:
   //  - pages/displays.js: the sidebar (paintList: listSig, its innerHTML,
   //    thumbnails' img.src/hidden, thumbs .set/.clear; drawPreview's
   //    slot.frame/key), the pane of a pixel display (paintPixel: paneSig,
-  //    pane.innerHTML and head once per display; rowMarks, the lines its
+  //    pane.innerHTML and head once per life of a display; input.disabled
+  //    of a field whose own save runs; rowMarks, the lines its
   //    Settings rows read from the name, room, note and brightness slots), a frame's
   //    chips' ages (paintFrame), the three panes' `hidden` (render), the
   //    slider's label (onInput), and mount/update/unmount (root, route,
@@ -9316,7 +9327,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   //  - router.js mount: `current` in the branch that hands another display
   //    or tab to the page's update() instead of a new mount.
   // Old: 00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72
-  assert.equal(digest, "a8973de5f36597766aa26518d88512cb851d91e34cd42c67bebe0eb8be918b5d", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "a49558eafca6cb261e88e594774d42af3fdb520de0a31930c2b39b6e230a9d1e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -13051,17 +13062,18 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * PIXD-114 fix 1: 36 -> 38, a row's Undo record (undos, undos.get(key)),
  * armed by its switch's done once pixdcon answered. Fix 2: still 38; the
  * record now draws only "Switched from X" (no Undo until PIXD-118).
- * PIXD-138: 38 -> 42, the Display Admin's pane of a pixel display reads the
+ * PIXD-138: 38 -> 43, the Display Admin's pane of a pixel display reads the
  * scene slot (Shows), the mode slot (its buttons and their failure line),
- * the slot of each of name, room and note, and the brightness slot (its
- * Settings rows' lines); its pieces observe them.
+ * the slot of each of name, room and note (their rows' lines, and whether
+ * each field takes a change), and the brightness slot; its pieces observe
+ * them.
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
-  assert.ok(sites.length >= 42, `B3 callback observation: ${sites.length} sources; 41 sources fails`);
+  assert.ok(sites.length >= 43, `B3 callback observation: ${sites.length} sources; 42 sources fails`);
   assert.ok(sites.some((site) => site.id.startsWith("web/js/pages/device.js · state · previewFailure · ")), "B3 callback observation still lists pages/device.js · state · previewFailure");
 }
 
-test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 41 sources fails", async (t) => {
+test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 42 sources fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const evidence = await r7RunAudits(t);
   r5B3RequirePreviewSource(evidence.sites);
@@ -13072,7 +13084,7 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sites } = await r7RunAudits(t);
   r5B3RequirePreviewSource(sites);
-  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /41 sources fails/);
+  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /42 sources fails/);
   const files = r4WebFiles();
   for (const shape of ["spread", "late assignment"]) {
     const changed = files.map((file) => {
@@ -13094,8 +13106,8 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
       return { ...file, src: file.src.slice(0, call.start) + replacement + file.src.slice(call.end) };
     });
     const extracted = r7OutcomeSites(changed);
-    assert.equal(extracted.length, 41, shape + ": the historical extraction gap is reproduced");
-    assert.throws(() => r5B3RequirePreviewSource(extracted), /41 sources fails/);
+    assert.equal(extracted.length, 42, shape + ": the historical extraction gap is reproduced");
+    assert.throws(() => r5B3RequirePreviewSource(extracted), /42 sources fails/);
   }
 });
 

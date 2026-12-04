@@ -316,11 +316,18 @@ function paintPixel(view, state) {
       <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>`,
   );
   setHtml(/** @type {HTMLElement} */ (pane.querySelector(".adm-tabw")), tabsHtml(route.tab, view.name));
-  // Not while a person types in it: what they typed stays until they leave the field (change).
+  // Not while a person is in one of its fields (typing, or holding the slider): what they have stays until they
+  // commit it (change); the rows' lines below follow their slots meanwhile.
   const active = /** @type {HTMLElement|null} */ (document.activeElement);
   const panel = /** @type {HTMLElement} */ (pane.querySelector(".adm-tabp"));
-  if (!(active instanceof HTMLInputElement && panel.contains(active) && active.type === "text"))
+  if (!(active instanceof HTMLInputElement && panel.contains(active) && (active.type === "text" || active.type === "range")))
     setHtml(panel, route.tab === "shows" ? showsHtml(view, state) : route.tab === "settings" ? settingsHtml(view, state) : advancedHtml(view, state));
+  // A field whose own change is saving takes no other until pixdcon answered: a second one would not be sent.
+  for (const field of ["displayName", "room", "comment"]) {
+    const input = /** @type {HTMLInputElement|null} */ (panel.querySelector(`input[data-field="${field}"]`));
+    const busy = op(deviceSlot(field, view)).busy;
+    if (input && input.disabled !== busy) input.disabled = busy;
+  }
   if (head) drawPreview(head, previewState(state, view));
   for (const [key, text, tone] of rowMarks) {
     const slotEl = /** @type {HTMLElement|null} */ (pane.querySelector(`[data-mark="${key}"]`));
