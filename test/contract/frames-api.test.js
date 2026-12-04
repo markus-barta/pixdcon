@@ -1265,6 +1265,33 @@ test("frames: hide a photo (Codex round 2 on #77): the photo shown stays the pho
   assert.equal((await ids()).includes("legacyabcdef"), false, "and it is left out");
 });
 
+test("frames: hide a photo (Codex round 3 on #77): the photo the frame stands on left out, its list goes on as before without it, in both orders and on a retry; a left-out name stays one after its photo left the album", async (t) => {
+  for (const order of ["date", "random"]) {
+    const { call, pair, album } = await stack(t, { photos: 4 });
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order } } });
+    const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+    const first = await ids();
+    // The frame stands on the list's third photo and syncs (a list of its own from there), then that photo is left out.
+    const on = first[2];
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${on}-abcdef` } });
+    const before = await ids();
+    await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: on, scope: "device" } });
+    const after = await ids();
+    assert.deepEqual(after, before.filter((/** @type {string} */ id) => id !== on), `${order}: the same list without it`);
+    assert.deepEqual(await ids(), after, `${order}: a retry hands the same list`);
+    void album;
+  }
+  // A left-out photoGuid that left the album is shown again under the same name.
+  const { call, pair, album } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  album.photos().push({ guid: "legacy-abcdef", taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } });
+  album.remove("legacy-abcdef");
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } })).body.photo, "LEGACYABCDEF");
+  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 0, "shown again: nothing left out");
+});
+
 test("frames: settings and pairing survive a restart", async (t) => {
   const { call, pair, frames, dir, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);

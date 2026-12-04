@@ -241,7 +241,7 @@ export class FramesService {
     // before it in the frame's order that is not left out (not from the start of the round). The photo shown
     // stays what it is for everything else (its round, a choice, what is left out of the list).
     const shownGuid = reported;
-    const anchor = reported && left(reported) ? this.#before(name, reported, all, left) : undefined;
+    const shownTaken = reported && left(reported) ? (all.find((photo) => photo.guid === reported)?.taken ?? null) : null;
     // One whole round of the album (contract 2.0.2): the frame keeps every
     // picture on its card and downloads only the ids it does not have yet.
     const count = Math.min(MAX_PLAYLIST, photos.length);
@@ -266,7 +266,7 @@ export class FramesService {
       order: client.settings.order === "random" ? "random" : "date",
       state: base,
       lastShown: shownGuid,
-      anchor,
+      shownTaken,
       count,
       elapsed,
       startAt: chosen,
@@ -286,7 +286,7 @@ export class FramesService {
           ? null
           : client.playlist.nextHanded === true && client.playlist.next === chosen
             ? (client.playlist.beforeChoice ?? null)
-            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null, handedAt: base.handedAt },
+            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null, ...(base.anchor !== undefined ? { anchor: base.anchor } : {}), handedAt: base.handedAt },
       resume: null,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
@@ -658,7 +658,8 @@ export class FramesService {
 
   /**
    * A photo's key, the album first: an album photo of that guid (any case),
-   * then an image id of an album photo, then what the id says by itself
+   * then a key left out already, then an image id of an album photo, then
+   * what the id says by itself
    * (photoKeyOf). So a photoGuid with a dash and six hex digits at its end
    * is not taken for an image id.
    * @param {unknown} id @returns {string|null}
@@ -669,15 +670,12 @@ export class FramesService {
     const upper = id.toUpperCase();
     const named = photos.find((photo) => photo.guid.toUpperCase() === upper);
     if (named) return keyOfGuid(named.guid);
+    // A photo left out already, under this name: the same key, also after it left the album.
+    if (/^[A-Za-z0-9_-]{1,80}$/.test(id) && this.clients.isHiddenKey(keyOfGuid(id))) return keyOfGuid(id);
     const image = /^([A-Za-z0-9_]{1,64})-[0-9a-f]{6}$/.exec(id);
     const drawn = image ? photos.find((photo) => keyOfGuid(photo.guid) === image[1].toUpperCase()) : undefined;
     if (drawn) return keyOfGuid(drawn.guid);
     return photoKeyOf(id);
-  }
-
-  /** @param {Array<{guid: string, taken: string}>} all @returns {string[]} the album by date, as the playlist orders it */
-  #byDate(all) {
-    return [...all].sort((a, b) => a.taken.localeCompare(b.taken) || (a.guid < b.guid ? -1 : a.guid > b.guid ? 1 : 0)).map((photo) => photo.guid);
   }
 
   /** @param {string} key a photo's key (photoKeyOf) @returns {string} the album's photoGuid for it, else the dashed form of 32 hex digits, else the key */
@@ -691,27 +689,6 @@ export class FramesService {
   #leftOut(name) {
     const keys = this.clients.hiddenFor(name);
     return (guid) => keys.has(keyOfGuid(guid));
-  }
-
-  /**
-   * The nearest photo before `guid` in the frame's order that it does not
-   * leave out (shuffled: in the round it is in; by date: the album by date),
-   * null when there is none.
-   * @param {string} name @param {string} guid @param {Array<{guid: string, taken: string}>} all @param {(guid: string) => boolean} left
-   */
-  #before(name, guid, all, left) {
-    const client = this.clients.get(name);
-    // Shuffled: the round the photo was handed out in (its list says which), else any stored round that holds it.
-    const rounds = client.playlist.rounds ?? [];
-    const handedIn = client.playlist.handed.find((item) => item.guid === guid)?.round;
-    const stored =
-      client.settings.order === "random"
-        ? (handedIn !== undefined && rounds[handedIn]?.includes(guid) ? rounds[handedIn] : rounds.find((r) => r.includes(guid)))
-        : undefined;
-    const round = stored ?? this.#byDate(all);
-    const at = round.indexOf(guid);
-    for (let i = at - 1; i >= 0; i -= 1) if (!left(round[i]) && all.some((photo) => photo.guid === round[i])) return round[i];
-    return null;
   }
 
   /**

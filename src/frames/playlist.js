@@ -272,7 +272,10 @@ export function seededShuffle(items, seed) {
  * @property {string[][]} rounds     1 or 2 rounds of photo guids; rounds[0] is the one the frame was in at the last sync
  * @property {string[]} [seeds]      the seed of each round in `rounds`
  * @property {Array<{guid: string, round: number}>} handed the last playlist, with each photo's index in `rounds`
- * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0])
+ * @property {string|null} [at]      the photo the frame showed at the last sync (in rounds[0]; also when it was not
+ *                                   among the photos any more, PIXD-139)
+ * @property {string|null} [anchor]  that photo not among the photos: where the list went on from (the nearest
+ *                                   photo before it that was), so a retried sync goes on from the same place
  * @property {number} [handedAt]     when the last list was handed out (epoch ms; set by the caller)
  * @property {{intervalMin: number, night: {start: string, end: string}|null}} [schedule]
  * @property {PlaylistState|null} [beforeChoice] the playlist as it was before a chosen list went out
@@ -293,8 +296,8 @@ export function seededShuffle(items, seed) {
  * @property {"date"|"random"} order
  * @property {PlaylistState} state   what the frame got last time (rounds may be empty)
  * @property {string|null} lastShown guid of the photo the frame reported last
- * @property {string|null} [anchor] where the list goes on from when that photo is not in the photos any more (left out
- *   of this frame, PIXD-139): the nearest photo before it in the frame's order that is; absent: lastShown itself
+ * @property {string|null} [shownTaken] the date that photo was taken, when it is not among the photos (left out of
+ *   this frame or gone from the album, PIXD-139): by date, the list goes on after the photos taken before it
  * @property {number} count          how many pictures to hand out
  * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
  * @property {string|null} [startAt] a photo chosen to come next: the list starts with it and leaves the
@@ -402,7 +405,35 @@ export function buildPlaylist(input) {
   // the new round's end too, so it does not come back right away and a frame
   // that reports it again is not mistaken for one in the next round.
   const seen = new Set(input.lastShown && byGuid.has(input.lastShown) ? [input.lastShown] : []);
-  const anchor = input.anchor !== undefined ? input.anchor : input.lastShown;
+  // The photo shown is not among the photos any more (left out of this frame, or gone from the album; PIXD-139):
+  // the list goes on from its place, after the nearest photo before it in the round it was in that still is. A
+  // retried sync (the frame unmoved) goes on from the same place; by date with no stored round, the photos taken
+  // before it come before it.
+  const placed = Boolean(input.lastShown && !byGuid.has(input.lastShown));
+  /** @type {string|null} */
+  let anchor = input.lastShown;
+  if (placed) {
+    const stored = which >= 0 ? known[which] : undefined;
+    const at = stored ? stored.indexOf(/** @type {string} */ (input.lastShown)) : -1;
+    if (unmoved && input.state.anchor !== undefined) anchor = input.state.anchor;
+    else if (at >= 0) {
+      anchor = null;
+      for (let i = at - 1; i >= 0; i -= 1)
+        if (byGuid.has(stored?.[i] ?? "")) {
+          anchor = /** @type {string} */ (stored?.[i]);
+          break;
+        }
+    } else if (input.order === "date" && input.shownTaken) {
+      anchor = null;
+      const shownTaken = input.shownTaken;
+      for (const guid of round) {
+        const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
+        if (photo.taken < shownTaken || (photo.taken === shownTaken && guid < /** @type {string} */ (input.lastShown))) anchor = guid;
+        else break;
+      }
+    } else anchor = null;
+    if (anchor && !round.includes(anchor)) anchor = null;
+  }
   let index = anchor ? round.indexOf(anchor) + 1 : 0;
   while (items.length < count) {
     if (index >= round.length) {
@@ -447,6 +478,6 @@ export function buildPlaylist(input) {
     items.push({ guid: photo.guid, taken: photo.taken });
     handed.push({ guid, round: rounds.length - 1 });
   }
-  const at = input.lastShown && byGuid.has(input.lastShown) ? input.lastShown : null;
-  return { items, state: { seed, order: input.order, rounds, seeds, handed, at } };
+  const at = input.lastShown && (byGuid.has(input.lastShown) || placed) ? input.lastShown : null;
+  return { items, state: { seed, order: input.order, rounds, seeds, handed, at, ...(placed ? { anchor } : {}) } };
 }

@@ -548,6 +548,11 @@ export class FrameClients {
     return true;
   }
 
+  /** @param {string} key @returns {boolean} the key is in a left-out list (every frame's or a frame's own) */
+  isHiddenKey(key) {
+    return this.hidden.all.has(key) || [...this.hidden.frames.values()].some((list) => list.has(key));
+  }
+
   /** @param {string} name @returns {Set<string>} what this frame leaves out: all ∪ its own */
   hiddenFor(name) {
     return new Set([...this.hidden.all.keys(), ...(this.hidden.frames.get(name)?.keys() ?? [])]);
@@ -986,6 +991,7 @@ function storedPlaylist(v) {
     seeds: Array.isArray(v.seeds) ? v.seeds.filter((/** @type {unknown} */ x) => typeof x === "string").slice(-2) : [],
     handed: v.handed.filter((/** @type {any} */ h) => h && typeof h.guid === "string" && Number.isInteger(h.round)),
     at: typeof v.at === "string" ? v.at : null,
+    ...(typeof v.anchor === "string" || v.anchor === null ? { anchor: v.anchor } : {}),
     handedAt: Number(v.handedAt) || undefined,
   };
 }
