@@ -110,7 +110,15 @@ export function chipsHtml(frame, rendering, now) {
         ? `<span class="chip-d num">${grouped(position.index + 1)}${typeof position.total === "number" ? ` / ${grouped(position.total)}` : ""}</span>`
         : "";
     // In a dark night the screen is off and the show stands; `playing` stays the day's setting, so the chip says the night, not "Playing".
-    const [mark, word] = state.screen === "off" ? ["clock", "Night"] : state.playing ? ["play", "Playing"] : ["pause", "Paused"];
+    // The same while the battery holds it ("Bitte laden" at 5 % or less on battery): the show waits, the caption says for what.
+    const [mark, word] =
+      state.screen === "off"
+        ? ["clock", "Night"]
+        : state.held === "battery"
+          ? ["pause", "Waiting"]
+          : state.playing
+            ? ["play", "Playing"]
+            : ["pause", "Paused"];
     chips.push(`<span class="chip">${icon(mark)}${word}${where}</span>`);
   }
   // Rendering shows only while it runs: that all pictures are ready is the normal state (the facts say how many).
