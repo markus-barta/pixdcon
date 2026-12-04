@@ -1299,27 +1299,26 @@ test("frames: hide a photo (Codex round 4 on #77): a restart, a choice then a hi
   await pair("inkplate6", "inkplate", TOKEN_A);
   const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
   const hide = (/** @type {string} */ photo) => call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo, scope: "device" } });
-  // Shuffled: the frame stands on X; X left out; then the place the list goes on from (P) left out before it moves:
-  // the list is the one before without P, not the round's start.
+  // Shuffled: the frame stands on X; X left out; then another photo (P) left out before it moves: each time the
+  // list is the one it had, without what is left out (left-out photos keep their place in the round).
   await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order: "random" } } });
   const first = await ids();
   const X = first[3];
   await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${X}-abcdef` } });
-  await ids();
+  const atX = await ids();
   await hide(X);
   const withoutX = await ids();
-  const round = (await frames.clients.get("inkplate6")).playlist;
-  const P = round.anchor;
-  assert.equal(typeof P, "string", "the place is kept");
-  await hide(/** @type {string} */ (P));
-  assert.deepEqual(await ids(), withoutX.filter((/** @type {string} */ id) => id !== String(P).replaceAll("-", "")), "the place left out too: the same list without it");
-  // A restart keeps the place (clients.json holds it; the builder goes on from it on the retry after).
+  assert.deepEqual(withoutX, atX.filter((/** @type {string} */ id) => id !== X));
+  const P = withoutX[1];
+  await hide(P);
+  assert.deepEqual(await ids(), withoutX.filter((/** @type {string} */ id) => id !== P), "a second photo left out: the same list without it");
+  // A restart reads the same playlist state back, so the sync after it hands the same list (the builder needs nothing else).
   await ids();
   await frames.clients.save();
-  // Read as a restart would (the file only; the running service stays the one that writes it).
   const again = new FrameClients({ dir, clock, logger: quiet });
   await again.load();
-  assert.equal(again.get("inkplate6").playlist.anchor, frames.clients.get("inkplate6").playlist.anchor, "the place survives a restart");
+  const strip = (/** @type {any} */ playlist) => JSON.parse(JSON.stringify({ ...playlist, handedAt: undefined }));
+  assert.deepEqual(strip(again.get("inkplate6").playlist), strip(frames.clients.get("inkplate6").playlist), "the playlist survives a restart");
 
   // By date, after a choice: the frame shows the chosen photo, then it is left out: the list goes on by date after it.
   const { call: call2, pair: pair2 } = await stack(t, { photos: 4 });

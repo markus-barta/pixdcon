@@ -235,15 +235,12 @@ export class FramesService {
     const photos = all.filter((photo) => !left(photo.guid));
     const byCompact = new Map(all.map((photo) => [compact(photo.guid), photo]));
     const shown = String(/** @type {any} */ (client.state?.photo)?.id ?? "");
-    const reported =
+    // The photo shown is looked up in the whole album: one left out keeps its place, and the list goes on from it
+    // as it would without the hide (playlist.js leftOut).
+    const shownGuid =
       byCompact.get(shown.split("-")[0])?.guid ??
       all.find((photo) => photo.guid === shown)?.guid ??
       null;
-    // The photo on the frame is left out now: the list goes on from where it stands, after the nearest photo
-    // before it in the frame's order that is not left out (not from the start of the round). The photo shown
-    // stays what it is for everything else (its round, a choice, what is left out of the list).
-    const shownGuid = reported;
-    const shownTaken = reported && left(reported) ? (all.find((photo) => photo.guid === reported)?.taken ?? null) : null;
     // One whole round of the album (contract 2.0.2): the frame keeps every
     // picture on its card and downloads only the ids it does not have yet.
     const count = Math.min(MAX_PLAYLIST, photos.length);
@@ -264,11 +261,11 @@ export class FramesService {
     // left out, so the frame's next change is the chosen one (playlist.js).
     const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
     const { items, state } = buildPlaylist({
-      photos,
+      photos: all,
+      leftOut: new Set(all.filter((photo) => left(photo.guid)).map((photo) => photo.guid)),
       order: client.settings.order === "random" ? "random" : "date",
       state: base,
       lastShown: shownGuid,
-      shownTaken,
       count,
       elapsed,
       startAt: chosen,
@@ -288,7 +285,7 @@ export class FramesService {
           ? null
           : client.playlist.nextHanded === true && client.playlist.next === chosen
             ? (client.playlist.beforeChoice ?? null)
-            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null, ...(base.anchor !== undefined ? { anchor: base.anchor } : {}), handedAt: base.handedAt },
+            : { seed: base.seed, order: base.order, rounds: base.rounds, seeds: base.seeds, handed: base.handed, at: base.at ?? null, handedAt: base.handedAt },
       resume: null,
       handedAt: now,
       // What the frame steps by until it syncs again (showing estimates with it).
