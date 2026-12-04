@@ -3025,6 +3025,9 @@ const R4_PAGES = {
       // PIXD-141: what overrides the choice (an automation's scene overlay) and Return to your choice, in the control
       // page's restore slot; and the options form under Shows, the control page's (components/settings-form.js).
       // A settings preview whose end failed, with Retry (the control page's title status line; Codex on #79).
+      // PIXD-145: the Add a display form (its fields drawn per opening and typed into) and its slot's button and line.
+      ["admin Add a display fields", ["opening", "revision"], `${r4Value(root.querySelector('form.adm-addf [name="name"]'))} | ${r4Value(root.querySelector('form.adm-addf [name="ip"]'))} | ${r4Value(root.querySelector('form.adm-addf [name="type"]'))}`],
+      ["admin Add a display button and outcome", ["epoch", "token"], `${r4Button(root.querySelector('form.adm-addf button[type="submit"]'))} | ${r4Text(root.querySelector(".adm-add-s"))}`],
       ["admin d1 failed end", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-end-fail"))} | ${r4Button(root.querySelector('.adm-end-fail [data-act="end-retry"]'))}`],
       ["admin d1 override", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr [data-act="return"]'))}`],
       ["admin d1 settings context", ["epoch", "life", "scene", "membership"], r4Text(root.querySelector(".adm-opts .set-desc"))],
@@ -3039,8 +3042,9 @@ const R4_PAGES = {
       ["focus", ["opening", "revision"], r4Focus(root)],
     ];
     },
-    // Shows has one kind of field to type into: the options form's (PIXD-141); a typed value of n is an edit there.
-    type: (ctx) => r4Type(field(ctx.root, "n"), "7"),
+    // Typing: in the Add a display form (PIXD-145), as on the config page; the options form's typed values are its
+    // edits, run by the commit, newer draft and other field changes (PIXD-141).
+    type: (ctx) => r4Type(ctx.root.querySelector('form.adm-addf [name="name"]'), "typed-later"),
   },
   "displays settings": {
     module: () => displaysPage,
@@ -3283,6 +3287,15 @@ const R4_KINDS = [
   // The slider is held while its level is being set, as on the Devices row (Codex round 3 on #76).
   { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change"), invariant: r4RangeHeld },
   { name: "displays patch", site: "web/js/pages/displays.js (patchDevice)", page: "displays settings", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="room"]'), "Bad", "change") },
+  {
+    // PIXD-145: Add a display, under the Display Admin's sidebar, in the slot the other pages' Add device share.
+    name: "displays add display", site: "web/js/pages/displays.js (addDisplay)", page: "displays", world: r4d1(), request: ["POST", "/api/v2/devices"],
+    setup: (ctx) => {
+      r4Type(ctx.root.querySelector('form.adm-addf [name="name"]'), "d9");
+      r4Type(ctx.root.querySelector('form.adm-addf [name="ip"]'), "192.168.1.9");
+    },
+    begin: (ctx) => ctx.root.querySelector("form.adm-addf").dispatchEvent(new FakeEvent("submit")),
+  },
   {
     name: "devices add device", site: "web/js/pages/devices.js:375", page: "devices", world: { devices: [] }, request: ["POST", "/api/v2/devices"],
     setup: (ctx) => {
@@ -7479,15 +7492,17 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   global.__r6Routes = { log, zoom: null };
   const stub = (/** @type {string} */ code) => `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
   const replace = /** @type {Record<string, string>} */ ({});
-  for (const route of ["config", "config-raw", "device", "devices", "health", "overlays"])
+  for (const route of ["config", "config-raw", "device", "devices", "displays", "health", "overlays", "photos"])
     replace[`./pages/${route}.js`] = stub(`export const page={mount(root,params){globalThis.__r6Routes.log.push(['mount',${JSON.stringify(route)},params]);root.innerHTML='<h1>route</h1>';},unmount(){globalThis.__r6Routes.log.push(['unmount',${JSON.stringify(route)}]);}};`);
   replace["./components/enlarged-preview.js"] = stub("export function openEnlargedPreview(name,opener,options){globalThis.__r6Routes.zoom={name,options};return {close(){globalThis.__r6Routes.log.push(['close',name]);options.onClose();}};}");
   const router = await r5Module("router.js", [], replace);
   const examples = [
-    ["#/devices", "devices", {}], ["#/devices/a%20b", "device", { name: "a b" }], ["#/devices/d1/recovery", "device", { name: "d1", recovery: "1" }],
-    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/unknown", "devices", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "devices", {}],
+    // PIXD-145: the Devices overview retired; its address, an unknown and an empty one open Displays. A display's
+    // control page stays, under Displays.
+    ["#/devices", "displays", {}], ["#/devices/a%20b", "device", { name: "a b" }], ["#/devices/d1/recovery", "device", { name: "d1", recovery: "1" }],
+    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/unknown", "displays", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "displays", {}],
   ];
-  for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: route === "device" || route === "enlarged" ? "devices" : route });
+  for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: "displays" });
   // PIXD-149: System and its sections; the old addresses of Settings, Health, the raw config and Overlays lead to them.
   const system = [
     ["#/system", { route: "health", params: {}, nav: "system", sub: "health" }], ["#/system/health", { route: "health", params: {}, nav: "system", sub: "health" }],
@@ -7502,13 +7517,13 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   ];
   for (const [hash, expected] of system) assert.deepEqual(router.parseHash(hash), expected, String(hash));
   // A display's entry in config.json is edited under that display's address, by config.js's "device" view; the old address of its row leads there.
-  for (const hash of ["#/devices/d1/edit", "#/config/d1"]) assert.deepEqual(router.parseHash(hash), { route: "config", params: { view: "device", device: "d1" }, nav: "devices" });
+  for (const hash of ["#/devices/d1/edit", "#/config/d1"]) assert.deepEqual(router.parseHash(hash), { route: "config", params: { view: "device", device: "d1" }, nav: "displays" });
   const root = pageRoot();
-  const nav = makeElement("a"); nav.setAttribute("data-nav", "devices"); fakeDocument.body.append(nav);
+  const nav = makeElement("a"); nav.setAttribute("data-nav", "displays"); fakeDocument.body.append(nav);
   try {
     const running = router.startRouter(root);
     assert.equal(nav.getAttribute("aria-current"), "page");
-    assert.deepEqual(running.current(), { route: "devices", params: {} });
+    assert.deepEqual(running.current(), { route: "displays", params: {} });
     const before = log.length;
     window.dispatchEvent(new FakeEvent("hashchange"));
     assert.equal(log.length, before, "same route and params reuse the opening");
@@ -7520,7 +7535,7 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
     // The tab is called what the page's entry of the top bar is called (PIXD-114).
     assert.equal(/** @type {any} */ (fakeDocument).title, "System · pixdcon", "the raw config belongs to System (PIXD-149)");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
-    assert.equal(/** @type {any} */ (fakeDocument).title, "Devices · pixdcon");
+    assert.equal(/** @type {any} */ (fakeDocument).title, "Displays · pixdcon");
     assert.equal(global.__r6Routes.zoom.name, "d1");
     const zoom = global.__r6Routes.zoom;
     zoom.options.onStep("d2"); assert.equal(location.hash, "#/devices/d2/enlarged");
@@ -9156,6 +9171,9 @@ const R4_INVENTORY = [
   "web/js/pages/displays.js · setMode · await · store",
   "web/js/pages/displays.js · setBrightness · await · store",
   "web/js/pages/displays.js · returnToChoice · await · store",
+  "web/js/pages/displays.js · addDisplay · await · store",
+  "web/js/pages/displays.js · addDisplay · ops done · reset",
+  "web/js/pages/displays.js · addDisplay · ops note · slot note",
   "web/js/pages/health.js · loadLog · ops failed · render",
   "web/js/pages/health.js · loadLog · await · store",
   "web/js/pages/overlays.js · clear · ops done · slot note",
@@ -9391,7 +9409,13 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // root.innerHTML in one more place (the scenes, overlays and theme views,
   // System's sections; same opening, same owner tags); router.js markNav
   // sets the System strip's `hidden`, synchronously, on each route.
-  assert.equal(digest, "6d5370e0fdf0416276013bc5b8447df44ae6b9ee9dc9e6c580704c374ea02d78", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 6d5370e0fdf0416276013bc5b8447df44ae6b9ee9dc9e6c580704c374ea02d78
+  // PIXD-145 Add a display: 472 -> 477 writers. displays.js mount and
+  // unmount raise `openings`, onInput raises `addRevision` (the Add form's
+  // edits), paintAdd sets the button's `disabled`; all synchronous. The
+  // add's done (form reset, open the new display) is admitted only while
+  // the opening and the revision it started in hold (ops.js owns/effects).
+  assert.equal(digest, "32dd13ea283f787035e0213fe22ad83d3a0b3f60dfde8432dc0526666e7dde9c", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -13133,13 +13157,16 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * them.
  * PIXD-141: 43 -> 44, the pane's Shows reads the restore slot (Return to your
  * choice, the control page's slot); its "admin d1 override" piece observes it.
+ * PIXD-145: 44 -> 46, the Add a display form reads the shared add-device slot
+ * (its button and its line); "admin Add a display button and outcome"
+ * observes them.
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
-  assert.ok(sites.length >= 44, `B3 callback observation: ${sites.length} sources; 43 sources fails`);
+  assert.ok(sites.length >= 46, `B3 callback observation: ${sites.length} sources; 45 sources fails`);
   assert.ok(sites.some((site) => site.id.startsWith("web/js/pages/device.js · state · previewFailure · ")), "B3 callback observation still lists pages/device.js · state · previewFailure");
 }
 
-test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 43 sources fails", async (t) => {
+test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 45 sources fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const evidence = await r7RunAudits(t);
   r5B3RequirePreviewSource(evidence.sites);
@@ -13150,7 +13177,7 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sites } = await r7RunAudits(t);
   r5B3RequirePreviewSource(sites);
-  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /43 sources fails/);
+  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /45 sources fails/);
   const files = r4WebFiles();
   for (const shape of ["spread", "late assignment"]) {
     const changed = files.map((file) => {
@@ -13172,8 +13199,8 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
       return { ...file, src: file.src.slice(0, call.start) + replacement + file.src.slice(call.end) };
     });
     const extracted = r7OutcomeSites(changed);
-    assert.equal(extracted.length, 43, shape + ": the historical extraction gap is reproduced");
-    assert.throws(() => r5B3RequirePreviewSource(extracted), /43 sources fails/);
+    assert.equal(extracted.length, 45, shape + ": the historical extraction gap is reproduced");
+    assert.throws(() => r5B3RequirePreviewSource(extracted), /45 sources fails/);
   }
 });
 

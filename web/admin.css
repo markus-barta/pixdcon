@@ -158,3 +158,16 @@
 .ph-slot[data-album-page] .p-frames .fx-h:not(:has(.sub.bad)){display:none}
 .ph-slot[data-album-page] .p-frames .fx-h h2,.ph-slot[data-album-page] .p-frames .fx-h .sub:not(.bad){display:none}
 .ph-slot[data-album-page] .fx-pairing{display:none}
+
+/* Add a display (PIXD-145): under the sidebar's list; a photo frame adds itself by pairing */
+.adm-add{margin-top:14px}
+.adm-add summary{list-style:none;cursor:pointer;display:inline-flex}
+.adm-add summary::-webkit-details-marker{display:none}
+.adm-addf{display:grid;gap:10px;margin-top:12px;padding:14px;border:1px solid var(--line);border-radius:var(--r-ctl);background:var(--surface)}
+.adm-addf label{display:grid;gap:6px;font-size:13px;color:var(--text-2)}
+.adm-addf .btn{justify-self:start}
+.adm-add-s{margin:0;font-size:12.5px;color:var(--text-3);display:flex;gap:6px;align-items:center}
+.adm-add-s[data-tone="bad"]{color:var(--bad)}
+/* A new photo frame's pairing request: at the top of the pane, whatever display is open */
+.adm-pairing:empty{display:none}
+.adm-pairing{margin-bottom:14px}

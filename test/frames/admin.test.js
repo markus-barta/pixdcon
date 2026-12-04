@@ -88,15 +88,16 @@ test("admin page: pixel displays act through the Devices page's requests and the
     ["brightness", /deviceSlot\("brightness", view\)[\s\S]*?\/brightness`/],
     ["name, room, note", /deviceSlot\(field, view\)[\s\S]*?request\("PATCH", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}`/],
     ["return to your choice (PIXD-141)", /deviceSlot\("restore", view\)[\s\S]*?\/scene-overlay`/],
+    ["add a display (PIXD-145), in the slot the other pages' Add device share", /"add-device",[\s\S]*?request\("POST", "\/api\/v2\/devices"/],
   ])
     assert.match(page, /** @type {RegExp} */ (pattern), /** @type {string} */ (what));
-  assert.equal((page.match(/\bstart\(/g) ?? []).length, 5, "every action is a start() of ops.js: ignored while its slot is busy");
-  assert.equal((page.match(/applyAnswer\(/g) ?? []).length, 5, "every answer goes through the store's fence");
+  assert.equal((page.match(/\bstart\(/g) ?? []).length, 6, "every action is a start() of ops.js: ignored while its slot is busy");
+  assert.equal((page.match(/applyAnswer\(/g) ?? []).length, 6, "every answer goes through the store's fence");
 });
 
 test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames", () => {
   const listeners = [...page.matchAll(/root\.addEventListener\("([a-z]+)"/g)].map(([, kind]) => kind);
-  assert.deepEqual(listeners, ["click", "change", "input", "keydown"]);
+  assert.deepEqual(listeners, ["click", "change", "input", "keydown", "submit"]);
   assert.equal((page.match(/\bsubscribe\(/g) ?? []).length, 1);
   assert.match(page, /class="adm-fslot" data-wall-frames data-admin-frames/);
   assert.doesNotMatch(page, /\/api\/v2\/frames"|call\(/, "the frames' answer comes from frames/shared.js");
@@ -141,7 +142,7 @@ test("admin page (PIXD-141): a pixel display's Shows carries its content's optio
   assert.match(page, /function closeOpts\(\) \{\s*if \(!opts\) return;[\s\S]*?const closing = opts;\s*opts = null;\s*void closing\.form\.end\(\);\s*closing\.form\.destroy\(\);/);
   assert.match(page, /if \(route\.tab !== "shows" \|\| \(opts && opts\.sig !== sig\)\) closeOpts\(\);/);
   assert.match(page, /if \(entry\?\.kind !== "pixel"\) closeOpts\(\);/);
-  assert.match(page, /unmount\(\) \{\s*unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
+  assert.match(page, /unmount\(\) \{\s*openings \+= 1;\s*unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
   assert.doesNotMatch(page, /The options of a scene \(colours, times, sensors\) are on/, "no pointer to the control page for them any more");
   // The override: Return to your choice clears the scene overlay in the control page's restore slot.
   assert.match(page, /const key = deviceSlot\("restore", view\);[\s\S]*?request\("DELETE", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene-overlay`/);
