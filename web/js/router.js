@@ -10,6 +10,7 @@
  *   #/config                        pages/config.js       Settings (#/config/add = Add device; the old #/config/<name> opens #/devices/<name>/edit)
  *   #/config/raw                    pages/config-raw.js
  *   #/health                        pages/health.js
+ *   #/photos                        pages/photos.js       Photos (PIXD-148): the album, its sync, the newest and the left-out photos (#/displays/_house, the old House row, leads here)
  *   #/displays[/<name>[/<tab>]]     pages/displays.js     Display Admin (PIXD-138): sidebar by room, Shows / Settings / Advanced; another display or tab updates the page in place
  *
  * There is no page for MQTT overlays and none for the photo frames: an
@@ -31,6 +32,7 @@ import { page as devicePage } from "./pages/device.js";
 import { page as devicesPage } from "./pages/devices.js";
 import { page as displaysPage } from "./pages/displays.js";
 import { page as healthPage } from "./pages/health.js";
+import { page as photosPage } from "./pages/photos.js";
 
 /**
  * @typedef {object} Page
@@ -74,12 +76,13 @@ export function parseHash(hash) {
     return { route: "config", params: { view: "device", device: second }, nav: "devices" };
   if (first === "config") return { route: "config", params: { view: "settings" }, nav: "config" };
   if (first === "health") return { route: "health", params: {}, nav: "health" };
+  if (first === "photos" || (first === "displays" && second === "_house")) return { route: "photos", params: {}, nav: "photos" };
   if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
   return { route: "devices", params: {}, nav: "devices" };
 }
 
 /** What the tab is called on the pages of each entry of the top bar. @type {Record<string, string>} */
-const TITLES = { displays: "Displays", devices: "Devices", config: "Settings", health: "Health" };
+const TITLES = { displays: "Displays", photos: "Photos", devices: "Devices", config: "Settings", health: "Health" };
 
 /** @type {Record<string, Page>} */
 const PAGES = {
@@ -89,6 +92,7 @@ const PAGES = {
   "config-raw": configRawPage,
   health: healthPage,
   displays: displaysPage,
+  photos: photosPage,
 };
 
 /**

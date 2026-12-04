@@ -104,15 +104,17 @@ test("admin page: it listens on its own root and to the store only; it leaves th
   assert.match(frames, /card\.open \|\| card\.el\.closest\("\[data-admin-frames\]"\)/);
 });
 
-test("admin page: House (PIXD-139) is the first row; its pane is the frames part's album card, opened, with the left-out photos", () => {
-  assert.match(page, /const HOUSE = "_house";/);
-  assert.match(page, /class="adm-row adm-house" href="\$\{displayHash\(HOUSE\)\}" data-id="\$\{HOUSE\}"/);
-  assert.match(page, /if \(id === HOUSE\) \{[\s\S]*?paintHouse\(\);/);
-  assert.match(page, /setAttr\(slot, "data-admin-house", ""\)/);
-  assert.match(frames, /Boolean\(root\?\.closest\("\[data-admin-house\]"\)\)/, "the album card is open in the House pane");
+test("Photos (PIXD-148): the album and the left-out photos are a page of their own, not a row of the Displays sidebar", async () => {
+  const photos = await readFile(new URL("../../web/js/pages/photos.js", import.meta.url), "utf8");
+  const index = await readFile(new URL("../../web/index.html", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /_house|HOUSE|paintHouse|data-admin-house/, "no House row or pane in the admin");
+  // The page is a slot for the frames part, which shows its album card opened there.
+  assert.match(photos, /<div class="ph-slot" data-wall-frames data-album-page><\/div>/);
+  assert.match(frames, /Boolean\(root\?\.closest\("\[data-album-page\]"\)\)/, "the album card is open on the Photos page");
   assert.match(frames, /else if \(act === "show-again"\) await showAgain\(button\);/);
-  // Switching between House and a frame keeps the part in its slot: it paints for the new mode at once (Codex P3 on #77).
-  assert.match(frames, /if \(root\.parentElement === slot\) \{\s*render\(\);\s*return;\s*\}/);
+  // The route, the old House address, and the nav entry beside Displays.
+  assert.match(router, /if \(first === "photos" \|\| \(first === "displays" && second === "_house"\)\) return \{ route: "photos", params: \{\}, nav: "photos" \};/);
+  assert.match(index, /<a href="#\/displays" data-nav="displays">Displays<\/a\s*><a href="#\/photos" data-nav="photos">Photos<\/a/);
 });
 
 test("admin page: the router opens #/displays, and another display or tab updates the page in place", () => {
