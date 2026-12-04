@@ -775,7 +775,7 @@ export const page = {
         <details class="adm-add">
           <summary class="btn adm-add-b">${icon("plus")}Add a display</summary>
           <form class="adm-addf" aria-label="Add a display">
-            <label>Name<input class="input mono" name="name" placeholder="ulanzi-58" autocomplete="off" spellcheck="false" aria-describedby="adm-add-nh"><span class="adm-add-h" id="adm-add-nh">Letters, digits, dot, dash and underscore; no spaces; up to 63 characters.</span></label>
+            <label>Name<input class="input mono" name="name" placeholder="ulanzi-58" autocomplete="off" spellcheck="false" aria-describedby="adm-add-nh"><span class="adm-add-h" id="adm-add-nh">Starts with a letter or digit; then letters, digits, dot, dash or underscore; no spaces; up to 63 characters.</span></label>
             <label>Type<span class="select"><select name="type"><option value="ulanzi">Ulanzi / AWTRIX (32×8)</option><option value="pixoo">Pixoo64 (64×64)</option></select>${icon("down", "")}</span></label>
             <label>Address<input class="input mono" name="ip" placeholder="192.168.1.xx" autocomplete="off" inputmode="decimal" spellcheck="false"></label>
             <button class="btn primary" type="submit" disabled>${icon("plus")}Add</button>
