@@ -59,6 +59,13 @@ button,input,select,textarea{font:inherit;color:inherit}
 .nav a{height:34px;display:inline-flex;align-items:center;gap:6px;padding:0 14px;border-radius:17px;color:var(--text-2);text-decoration:none;font-weight:500;white-space:nowrap;transition:background-color .15s ease,color .15s ease}
 .nav a:hover{color:var(--text);background:var(--tint)}
 .nav a[aria-current="page"]{color:var(--bg);background:var(--text)}
+/* System's sections (PIXD-149): a strip under the bar while a page of System is open */
+.subnav{border-bottom:1px solid var(--line);background:var(--bg)}
+.subnav-in{max-width:1376px;margin:0 auto;padding:0 32px;height:44px;display:flex;align-items:center;gap:2px;overflow-x:auto;scrollbar-width:none}
+.subnav a{height:30px;display:inline-flex;align-items:center;padding:0 12px;border-radius:15px;color:var(--text-2);text-decoration:none;font-size:13.5px;font-weight:500;white-space:nowrap}
+.subnav a:hover{color:var(--text);background:var(--tint)}
+.subnav a[aria-current="page"]{color:var(--text);background:var(--tint-2)}
+@media (max-width:760px){.subnav-in{padding:0 16px}}
 .conn{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--text-2);font-size:13px;white-space:nowrap}
 
 /* status dots: filled = reachable, ring = not reachable */
