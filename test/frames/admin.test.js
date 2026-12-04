@@ -128,7 +128,8 @@ test("admin page (PIXD-141): a pixel display's Shows carries its content's optio
   assert.match(page, /createSettingsForm\(host, \{ device: view\.name, session: getSession \}\)/);
   assert.match(page, /opts\.form\.setScene\(scene \|\| null,/);
   // Leaving ends what it previewed: another tab, display or life, a frame or House, the page.
-  assert.match(page, /function closeOpts\(\) \{\s*if \(!opts\) return;\s*void opts\.form\.end\(\);\s*opts\.form\.destroy\(\);/);
+  // Taken first, then ended: the render its end causes may close again (Codex P1 on #79).
+  assert.match(page, /function closeOpts\(\) \{\s*if \(!opts\) return;[\s\S]*?const closing = opts;\s*opts = null;\s*void closing\.form\.end\(\);\s*closing\.form\.destroy\(\);/);
   assert.match(page, /if \(route\.tab !== "shows" \|\| \(opts && opts\.sig !== sig\)\) closeOpts\(\);/);
   assert.match(page, /if \(entry\?\.kind !== "pixel"\) closeOpts\(\);/);
   assert.match(page, /unmount\(\) \{\s*unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
