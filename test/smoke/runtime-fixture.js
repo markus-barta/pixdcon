@@ -28,9 +28,14 @@ export function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-/** @param {() => unknown} predicate @param {string} [message] */
-export async function until(predicate, message = "condition") {
-  const end = Date.now() + 1000;
+/**
+ * Wait, by the wall clock, until `predicate` holds. A wait, not a timing assertion: the ceiling only bounds a failing
+ * run, so it is generous (a loaded CI runner took more than 1 s for a first frame, PIXD-150). A test that promises a
+ * bound passes it as `ms`.
+ * @param {() => unknown} predicate @param {string} [message] @param {number} [ms]
+ */
+export async function until(predicate, message = "condition", ms = 5000) {
+  const end = Date.now() + ms;
   while (!predicate() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 1));
   assert.ok(predicate(), message);
 }
