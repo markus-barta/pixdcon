@@ -10,6 +10,10 @@
  *   #/config                        pages/config.js       Settings (#/config/add = Add device; the old #/config/<name> opens #/devices/<name>/edit)
  *   #/config/raw                    pages/config-raw.js
  *   #/health                        pages/health.js
+ *   #/system[/<section>]            System (PIXD-149): health (pages/health.js), scenes, overlays and theme (pages/config.js
+ *                                   views), config (pages/config-raw.js); a strip under the bar names the sections.
+ *                                   The old #/health, #/config, #/config/raw and #/overlays lead to their sections.
+ *   #/photos                        pages/photos.js       Photos (PIXD-148): the album, its sync, the newest and the left-out photos (#/displays/_house, the old House row, leads here)
  *   #/displays[/<name>[/<tab>]]     pages/displays.js     Display Admin (PIXD-138): sidebar by room, Shows / Settings / Advanced; another display or tab updates the page in place
  *
  * There is no page for MQTT overlays and none for the photo frames: an
@@ -31,6 +35,7 @@ import { page as devicePage } from "./pages/device.js";
 import { page as devicesPage } from "./pages/devices.js";
 import { page as displaysPage } from "./pages/displays.js";
 import { page as healthPage } from "./pages/health.js";
+import { page as photosPage } from "./pages/photos.js";
 
 /**
  * @typedef {object} Page
@@ -41,7 +46,7 @@ import { page as healthPage } from "./pages/health.js";
 
 /**
  * @param {string} hash
- * @returns {{route: string, params: Record<string, string>, nav: string}}
+ * @returns {{route: string, params: Record<string, string>, nav: string, sub?: string}}
  */
 export function parseHash(hash) {
   const parts = hash
@@ -64,22 +69,32 @@ export function parseHash(hash) {
     return { route: "device", params: { name: second, recovery: "1" }, nav: "devices" };
   if (first === "devices" && second)
     return { route: "device", params: { name: second }, nav: "devices" };
-  if (first === "overlays") return { route: "config", params: { view: "settings" }, nav: "config" };
-  if (first === "config" && second === "raw")
-    return { route: "config-raw", params: {}, nav: "config" };
+  // System (PIXD-149): its sections, and the old addresses that lead to them.
+  if (first === "system" || first === "health" || first === "overlays" || (first === "config" && (second === "raw" || second === undefined))) {
+    const section =
+      first === "system" ? (SYSTEM_SECTIONS.includes(String(second)) ? String(second) : "health")
+      : first === "health" ? "health"
+      : first === "overlays" ? "overlays"
+      : second === "raw" ? "config"
+      : "scenes";
+    if (section === "health") return { route: "health", params: {}, nav: "system", sub: "health" };
+    if (section === "config") return { route: "config-raw", params: {}, nav: "system", sub: "config" };
+    return { route: "config", params: { view: section }, nav: "system", sub: section };
+  }
   if (first === "config" && second === "add")
-    return { route: "config", params: { view: "settings", open: "add" }, nav: "config" };
+    return { route: "config", params: { view: "settings", open: "add" }, nav: "system" };
   // A display's entry in config.json is edited under that display's address.
   if (first === "config" && second)
     return { route: "config", params: { view: "device", device: second }, nav: "devices" };
-  if (first === "config") return { route: "config", params: { view: "settings" }, nav: "config" };
-  if (first === "health") return { route: "health", params: {}, nav: "health" };
+  if (first === "photos" || (first === "displays" && second === "_house")) return { route: "photos", params: {}, nav: "photos" };
   if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
   return { route: "devices", params: {}, nav: "devices" };
 }
 
 /** What the tab is called on the pages of each entry of the top bar. @type {Record<string, string>} */
-const TITLES = { displays: "Displays", devices: "Devices", config: "Settings", health: "Health" };
+const TITLES = { displays: "Displays", photos: "Photos", devices: "Devices", system: "System" };
+/** System's sections, in the strip's order. */
+const SYSTEM_SECTIONS = ["health", "scenes", "overlays", "config", "theme"];
 
 /** @type {Record<string, Page>} */
 const PAGES = {
@@ -89,6 +104,7 @@ const PAGES = {
   "config-raw": configRawPage,
   health: healthPage,
   displays: displaysPage,
+  photos: photosPage,
 };
 
 /**
@@ -105,10 +121,18 @@ export function startRouter(root) {
   /** @type {{close: () => void}|null} */
   let enlarged = null;
 
-  /** @param {string} nav the entry of the top bar the page belongs to; the tab's title says it too */
-  function markNav(nav) {
+  /**
+   * @param {string} nav the entry of the top bar the page belongs to; the tab's title says it too
+   * @param {string} [sub] System's section: the strip under the bar shows it (PIXD-149)
+   */
+  function markNav(nav, sub) {
     for (const link of document.querySelectorAll("[data-nav]")) {
       if (link.getAttribute("data-nav") === nav) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    for (const strip of document.querySelectorAll("[data-subnav]")) /** @type {HTMLElement} */ (strip).hidden = nav !== "system";
+    for (const link of document.querySelectorAll("[data-sub]")) {
+      if (nav === "system" && link.getAttribute("data-sub") === sub) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
     document.title = Object.hasOwn(TITLES, nav) ? `${TITLES[nav]} · pixdcon` : "pixdcon";
@@ -140,8 +164,8 @@ export function startRouter(root) {
   }
 
   function follow() {
-    const { route, params, nav } = parseHash(location.hash);
-    markNav(nav);
+    const { route, params, nav, sub } = parseHash(location.hash);
+    markNav(nav, sub);
     if (route === "enlarged") {
       if (!mounted) mount("device", { name: params.name });
       // An open view steps by itself (Previous, Next, the arrow keys); the

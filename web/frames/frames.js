@@ -265,8 +265,8 @@ function paintAlbum(album, now) {
   const section = q(".fx-album");
   setAttr(section, "data-state", state);
   // Closed, the album is one line like a frame; it opens by itself for what needs room: no album yet, the link's form, a question.
-  // The Display Admin's House pane (PIXD-139) shows the album opened: it is the pane's whole subject.
-  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm || Boolean(root?.closest("[data-admin-house]"));
+  // The Photos page (PIXD-148) shows the album opened: it is the page's whole subject.
+  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm || Boolean(root?.closest("[data-album-page]"));
   setAttr(section, "data-open", open ? "" : null);
   const toggle = q(".fa-toggle");
   toggle.hidden = !album.set;
@@ -853,14 +853,20 @@ function render() {
   }
   // Nothing of the frames is set up: one quiet line. The album's card comes when it is asked for, or with the first frame.
   const unused = (data.clients ?? []).length === 0 && (data.pairing ?? []).length === 0 && !album.set && !album.syncing;
-  // In the Display Admin's House pane the album is the subject, also before anything is set up (PIXD-139).
-  q(".fx-album").hidden = unused && !ui.albumOpen && !root.closest("[data-admin-house]");
+  // On the Photos page the album is the subject, also before anything is set up (PIXD-148).
+  q(".fx-album").hidden = unused && !ui.albumOpen && !root.closest("[data-album-page]");
   q(".fx-empty-album").hidden = !unused || ui.albumOpen;
   paintMsg();
   paintPairing();
   paintAlbum(album, now);
   paintCards(now);
   tickText(now);
+  // In the Display Admin the selected frame's card is the one on show: the slot names it. Marked here too, after the
+  // cards are drawn, since the admin may have chosen it before the part was seated in its slot (Photos → Displays;
+  // Codex on #84).
+  const chosen = root.closest("[data-admin-frame]")?.getAttribute("data-admin-frame") ?? null;
+  if (chosen !== null)
+    for (const el of root.querySelectorAll(".fx-card")) setAttr(/** @type {HTMLElement} */ (el), "data-admin-on", el.getAttribute("data-frame") === chosen ? "" : null);
 }
 
 /** @param {number} now the texts that move with the clock */
@@ -1332,7 +1338,7 @@ function place() {
   for (const card of cards.values()) void card.saver.commitDrafts();
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !pairing || !slot) return;
-  // Already in its slot: the Display Admin may have switched it between House and a frame (attributes on the slot,
+  // Already in its slot: the Display Admin may have switched it between frames and tabs (attributes on the slot,
   // PIXD-139): painted for that now, not at the next answer.
   if (root.parentElement === slot) {
     render();

@@ -262,10 +262,13 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   settle 600 ms first); there is no Save button. The Inkplate takes a change at its next sync;
   for the iPad the card says whether the frame took what was sent.
 
-The page has three entries: **Devices** (the pixel displays and the photo frames), **Settings**
-(add device, scenes, raw `config.json`, theme) and **Health** (version, MQTT, log). A retained MQTT
+The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
+display by room), **Photos** (the album and the photos left out of the frames), **Devices** (the pixel displays and the
+photo frames; it retires once Displays has Add a display) and **System**, with its sections Health (version, MQTT, log),
+Scenes, MQTT overlays, raw `config.json` and Theme. The old addresses (`#/health`, `#/config`, `#/config/raw`,
+`#/overlays`) lead to their sections; `#/config/add` still opens Add device. A retained MQTT
 overlay shows on the display it acts on, with Clear; the overlays of the whole config are in
-Settings. A display's entry in `config.json` opens from its page (Edit).
+System → MQTT overlays. A display's entry in `config.json` opens from its page (Edit).
 
 Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
 an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering. The date sits

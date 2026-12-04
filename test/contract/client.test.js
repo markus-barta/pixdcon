@@ -7485,12 +7485,22 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   const router = await r5Module("router.js", [], replace);
   const examples = [
     ["#/devices", "devices", {}], ["#/devices/a%20b", "device", { name: "a b" }], ["#/devices/d1/recovery", "device", { name: "d1", recovery: "1" }],
-    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/config/raw", "config-raw", {}],
-    // PIXD-114: Settings is the "settings" view of config.js (no device table); the Overlays page is gone and its address opens Settings.
-    ["#/overlays", "config", { view: "settings" }], ["#/config/add", "config", { view: "settings", open: "add" }],
-    ["#/config", "config", { view: "settings" }], ["#/health", "health", {}], ["#/unknown", "devices", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "devices", {}],
+    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/unknown", "devices", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "devices", {}],
   ];
-  for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: String(route).startsWith("config") ? "config" : route === "device" || route === "enlarged" ? "devices" : route });
+  for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: route === "device" || route === "enlarged" ? "devices" : route });
+  // PIXD-149: System and its sections; the old addresses of Settings, Health, the raw config and Overlays lead to them.
+  const system = [
+    ["#/system", { route: "health", params: {}, nav: "system", sub: "health" }], ["#/system/health", { route: "health", params: {}, nav: "system", sub: "health" }],
+    ["#/system/scenes", { route: "config", params: { view: "scenes" }, nav: "system", sub: "scenes" }],
+    ["#/system/overlays", { route: "config", params: { view: "overlays" }, nav: "system", sub: "overlays" }],
+    ["#/system/config", { route: "config-raw", params: {}, nav: "system", sub: "config" }],
+    ["#/system/theme", { route: "config", params: { view: "theme" }, nav: "system", sub: "theme" }],
+    ["#/system/nope", { route: "health", params: {}, nav: "system", sub: "health" }],
+    ["#/health", { route: "health", params: {}, nav: "system", sub: "health" }], ["#/config", { route: "config", params: { view: "scenes" }, nav: "system", sub: "scenes" }],
+    ["#/config/raw", { route: "config-raw", params: {}, nav: "system", sub: "config" }], ["#/overlays", { route: "config", params: { view: "overlays" }, nav: "system", sub: "overlays" }],
+    ["#/config/add", { route: "config", params: { view: "settings", open: "add" }, nav: "system" }],
+  ];
+  for (const [hash, expected] of system) assert.deepEqual(router.parseHash(hash), expected, String(hash));
   // A display's entry in config.json is edited under that display's address, by config.js's "device" view; the old address of its row leads there.
   for (const hash of ["#/devices/d1/edit", "#/config/d1"]) assert.deepEqual(router.parseHash(hash), { route: "config", params: { view: "device", device: "d1" }, nav: "devices" });
   const root = pageRoot();
@@ -7508,7 +7518,7 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
       assert.equal(fakeDocument.activeElement, root.querySelector("h1"), "replacement page receives focus");
     }
     // The tab is called what the page's entry of the top bar is called (PIXD-114).
-    assert.equal(/** @type {any} */ (fakeDocument).title, "Settings · pixdcon", "the raw config belongs to Settings");
+    assert.equal(/** @type {any} */ (fakeDocument).title, "System · pixdcon", "the raw config belongs to System (PIXD-149)");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
     assert.equal(/** @type {any} */ (fakeDocument).title, "Devices · pixdcon");
     assert.equal(global.__r6Routes.zoom.name, "d1");
@@ -9371,7 +9381,17 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // is the Device page's guard: `rendering` and `renderAgain`, set and
   // cleared synchronously in render around draw(); a render asked for
   // during one runs once it is done (the form's cleanup publishes at once).
-  assert.equal(digest, "4cddbf4fa6f77c62c8194043b7e7a81ce84c07602c2d7a4a40729569d6d6d959", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 4cddbf4fa6f77c62c8194043b7e7a81ce84c07602c2d7a4a40729569d6d6d959
+  // PIXD-148 Photos page: 472 -> 471 writers. pages/photos.js mount and
+  // unmount write `root` and its innerHTML, synchronously (the page is a
+  // slot for the frames part, which owns its state); displays.js loses the
+  // House row and pane (their writers are gone).
+  // Old: f89af6733957a0391c1f3ddb4b7ed8a1e0b9d29b2ac028395151ae48d497e8ad
+  // PIXD-149 System: 471 -> 472 writers. pages/config.js mount writes
+  // root.innerHTML in one more place (the scenes, overlays and theme views,
+  // System's sections; same opening, same owner tags); router.js markNav
+  // sets the System strip's `hidden`, synchronously, on each route.
+  assert.equal(digest, "6d5370e0fdf0416276013bc5b8447df44ae6b9ee9dc9e6c580704c374ea02d78", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

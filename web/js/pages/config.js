@@ -415,7 +415,7 @@ function onSubmit(event) {
 export const page = {
   mount(target, params) {
     root = target;
-    mounted = params.view === "settings" || params.view === "device" ? params.view : "all";
+    mounted = ["settings", "device", "scenes", "overlays", "theme"].includes(String(params.view)) ? /** @type {any} */ (params.view) : "all";
     only = mounted === "device" ? String(params.device ?? "") : null;
     // "one": the edit page of one display, where the row's own Edit has nothing to open.
     root.className = only !== null ? "p-config one" : "p-config";
@@ -434,12 +434,34 @@ export const page = {
       <div class="ct-body" role="rowgroup"></div>
     </div>
   </section>`;
+    // System's sections (PIXD-149): one section of the settings page each, under its own heading.
+    const scenesHtml = `
+  <section class="sec" aria-labelledby="h-sc">
+    <div class="sec-h"><h2 id="h-sc">Scenes</h2><span class="t3">Scene files registered in config.json. A changed file reloads by itself.</span></div>
+    <div role="table" aria-labelledby="h-sc">
+      <div class="st-head" role="row"><span role="columnheader">Key</span><span role="columnheader">Name</span><span role="columnheader">For</span><span role="columnheader">File</span></div>
+      <div class="st-body" role="rowgroup"></div>
+    </div>
+  </section>`;
+    const themeHtml = `
+  <section class="sec" aria-labelledby="h-ui">
+    <div class="sec-h"><h2 id="h-ui">This browser</h2></div>
+    <div class="pref"><span>Theme</span><div class="seg" id="theme-seg" role="group" aria-label="Theme"><button type="button" value="system">System</button><button type="button" value="light">Light</button><button type="button" value="dark">Dark</button></div><span class="t3">Stored in this browser only.</span></div>
+  </section>`;
+    const section = (/** @type {string} */ title, /** @type {string} */ body) => `
+  <div class="head"><h1 tabindex="-1">${title}</h1><span class="sub" role="status"></span></div>${body}`;
+    if (mounted === "scenes" || mounted === "overlays" || mounted === "theme")
+      root.innerHTML =
+        mounted === "scenes" ? section("Scenes", scenesHtml)
+        : mounted === "theme" ? section("Theme", themeHtml)
+        : section("MQTT overlays", `<section data-part="overlays" aria-labelledby="h-ov"></section>`);
+    else
     root.innerHTML = only !== null
       ? `
   <a class="crumb" href="#/devices/${encodeURIComponent(only)}">${icon("left")}<span class="crumb-t">${esc(only)}</span></a>
   <div class="head"><h1 tabindex="-1">Edit display</h1><span class="sub" role="status"></span></div>${devices("In config.json", ' style="margin-top:12px"')}`
       : `
-  <div class="head"><h1 tabindex="-1">Settings</h1><span class="sub" role="status"></span><div class="right"><a class="btn" href="#/config/raw">${icon("file")}Raw config.json</a></div></div>${mounted === "all" ? devices("Devices", ' style="margin-top:12px"') : ""}
+  <div class="head"><h1 tabindex="-1">Settings</h1><span class="sub" role="status"></span><div class="right"><a class="btn" href="#/system/config">${icon("file")}Raw config.json</a></div></div>${mounted === "all" ? devices("Devices", ' style="margin-top:12px"') : ""}
   <section class="sec" id="add" aria-labelledby="h-add">
     <div class="sec-h"><h2 id="h-add">Add device</h2></div>
     <div style="padding-top:14px"><form class="addf" aria-label="Add device">
@@ -468,7 +490,7 @@ export const page = {
     root.addEventListener("submit", onSubmit);
     unsubscribe = subscribe((state) => state, render);
     // The overlays no display's page shows: the config overlays, and the topics pixdcon listens on.
-    if (mounted === "settings") overlaysView.mount(/** @type {HTMLElement} */ (root.querySelector('[data-part="overlays"]')), { rest: "1" });
+    if (mounted === "settings" || mounted === "overlays") overlaysView.mount(/** @type {HTMLElement} */ (root.querySelector('[data-part="overlays"]')), { rest: "1" });
     if (params.open === "add") {
       root.querySelector("#add")?.scrollIntoView();
       /** @type {HTMLInputElement|null} */ (root.querySelector('#add input[name="name"]'))?.focus();
@@ -478,7 +500,7 @@ export const page = {
     openings += 1;
     unsubscribe?.();
     unsubscribe = null;
-    if (mounted === "settings") overlaysView.unmount();
+    if (mounted === "settings" || mounted === "overlays") overlaysView.unmount();
     mounted = "all";
     only = null;
     if (root) {
