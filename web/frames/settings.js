@@ -48,7 +48,32 @@ const nightSpan = (/** @type {unknown} */ v) => {
  * @property {string} [unit]
  * @property {(value: any) => string} [text] how a value reads
  * @property {Record<string, string>} [options] how an enum's values read
+ * @property {(value: any, now: Date) => string} [valueHint] the hint for the chosen value (it follows the choice)
  */
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/**
+ * What each "Photos from" choice shows, in plain words (PIXD-142; the iPad's
+ * own sheet says the same since its release 22). "This month" and "On this
+ * day" pick from every year, not only this one.
+ * @param {any} value @param {Date} now @returns {string}
+ */
+function rangeHint(value, now) {
+  /** @type {Record<string, string>} */
+  const lines = {
+    all: "Every photo in the album.",
+    d30: "Photos taken in the last 30 days.",
+    d90: "Photos taken in the last 90 days.",
+    m12: "Photos taken in the last 12 months.",
+    m24: "Photos taken in the last 24 months.",
+    ytd: "Photos taken since 1 January this year.",
+    lastyear: "Photos taken last year, January to December.",
+    thismonth: `This month in every year: now every ${MONTHS[now.getMonth()]}.`,
+    onthisday: "Around today's date in every year, a week either side.",
+    years: "The years ticked below, one or more.",
+  };
+  return lines[String(value)] ?? "Which photos the frame shows.";
+}
 
 /** @type {Record<string, Field>} */
 const FIELDS = {
@@ -58,8 +83,8 @@ const FIELDS = {
   night: { label: "Night pause", group: "night", hint: "No picture changes during these hours.", text: nightSpan },
   night_style: { label: "At night", group: "night", hint: "What the screen does during the night pause.", options: { dim: "Dim", dark: "Dark (screen off)" } },
   night_wake: { label: "A wake lasts", group: "night", unit: "min", hint: "How long a tap or a Next, Previous or Resume from here keeps the frame awake in a dark night; Pause does not wake it.", text: (v) => (v === "morning" ? "Until morning" : minutes(Number(v))) },
-  range: { label: "Photos from", group: "show", options: { all: "All", d30: "Last 30 days", d90: "Last 90 days", m12: "Last 12 months", m24: "Last 24 months", ytd: "This year", lastyear: "Last year", thismonth: "This month", onthisday: "On this day", years: "Chosen years" } },
-  range_years: { label: "Years", group: "show", hint: "For “Chosen years”: the years whose photos the frame shows.", text: (v) => String(v) },
+  range: { label: "Photos from", group: "show", options: { all: "All", d30: "Last 30 days", d90: "Last 90 days", m12: "Last 12 months", m24: "Last 24 months", ytd: "This year", lastyear: "Last year", thismonth: "This month", onthisday: "On this day", years: "Chosen years" }, valueHint: rangeHint },
+  range_years: { label: "Years", group: "show", hint: "For “Chosen years”: tick one or more.", text: (v) => String(v) },
   effect: { label: "Transition", group: "show", options: { none: "None", fade: "Fade", slide: "Slide", zoom: "Zoom", flip: "Flip", random: "Mixed" } },
   motion: { label: "Slow zoom", group: "show", hint: "A gentle zoom across the photo while it is up.", options: { off: "Off", weak: "Weak", medium: "Medium", strong: "Strong" } },
   motion_target: { label: "Zoom towards", group: "show", options: { eyes: "The eyes", center: "The middle", random: "Anywhere" } },
@@ -310,7 +335,8 @@ export function formHtml(frame, uid, zone) {
     const body = control(id, key, spec, frame.settings?.[key], field, frame);
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
-    groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${field.hint ?? ""}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
+    const hint = field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
+    groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)
     .map(([group, title]) => `<fieldset class="fs-g" data-group="${group}"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
@@ -371,6 +397,10 @@ export function readForm(form) {
 export function syncRow(row) {
   const kind = row.dataset.kind;
   const key = row.dataset.key ?? "";
+  // A hint that explains the chosen value follows the choice (PIXD-142).
+  const valueHint = fieldOf(key).valueHint;
+  const hintEl = row.querySelector(".fs-hint");
+  if (valueHint && hintEl) hintEl.textContent = valueHint(readRow(row), new Date());
   // "Chosen years" needs a year (the server refuses it without): picking it
   // with none ticks the newest, so both go out in the same save.
   if (key === "range" && readRow(row) === "years") {

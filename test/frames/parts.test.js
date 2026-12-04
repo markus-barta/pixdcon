@@ -20,7 +20,7 @@ import test from "node:test";
 /** @type {any} */
 const { captionHtml, chipsHtml, factsHtml, hiddenHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
-const { bandHtml, formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+const { bandHtml, formHtml, labelOf, syncRow, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
 const NOW = new Date("2026-12-02T21:50:00+01:00").getTime();
 const MIN = 60_000;
@@ -261,4 +261,50 @@ test("frame settings in the approved design (PIXD-140): a few choices as one seg
   assert.match(bandHtml({ start: "21:00:00", end: "07:00" }, { start: "21:00", end: "07:00" }), /left:37\.50%;width:41\.67%/, "seconds from a time input are fine");
   assert.match(bandHtml({ start: "06:00", end: "12:00" }, { start: "06:00", end: "12:00" }), /<i style="left:75\.00%;width:25\.00%"><\/i><b style="left:75\.00%"><\/b><b style="left:100\.00%"><\/b>/, "a night ending at noon ends at the band's end");
   assert.deepEqual([...bandHtml(null, { start: "23:00", end: "07:00" }).matchAll(/>(\d\d:\d\d)</g)].map((m) => m[1]), ["12:00", "18:00", "00:00", "06:00", "12:00"]);
+});
+
+test("frame settings (PIXD-142): \"Photos from\" says what the chosen value shows, as the iPad does; This month and On this day are every year", () => {
+  const frame = {
+    name: "ipad-mini", type: "ipad", capabilities: ["commands"], settingsBy: "frame",
+    schema: {
+      range: { kind: "enum", values: ["all", "d30", "d90", "m12", "m24", "ytd", "lastyear", "thismonth", "onthisday", "years"], default: "all" },
+      range_years: { kind: "set", values: [2024, 2025], default: [] },
+    },
+    settings: { range: "thismonth", range_years: [] },
+  };
+  const html = formHtml(frame, "fx1", "Europe/Vienna");
+  const month = new Date().toLocaleString("en-GB", { month: "long" });
+  assert.match(html, new RegExp(`data-key="range"[\\s\\S]*?<span class="fs-hint">This month in every year: now every ${month}\\.</span>`));
+  assert.match(html, /data-key="range_years"[\s\S]*?<span class="fs-hint">For “Chosen years”: tick one or more\.<\/span>/);
+  const onthisday = formHtml({ ...frame, settings: { range: "onthisday" } }, "fx1", "Europe/Vienna");
+  assert.match(onthisday, /Around today(?:'|&#39;|&#x27;)s date in every year, a week either side\./);
+  // The hint follows the choice: syncRow rewrites it from the row's value (Codex P3 on #80: run it, on fake rows).
+  /** @type {any} */ (globalThis).HTMLSelectElement ??= class {};
+  const Select = /** @type {any} */ (globalThis).HTMLSelectElement;
+  /** @param {string} key @param {{radio?: string, select?: string}} pick @param {boolean} [withHint] */
+  const fakeRow = (key, pick, withHint = true) => {
+    const hint = { textContent: "old" };
+    const select = pick.select === undefined ? null : Object.assign(new Select(), { value: JSON.stringify(pick.select) });
+    return {
+      hint,
+      dataset: { kind: "enum", key },
+      querySelector: (/** @type {string} */ selector) =>
+        selector === ".fs-hint" ? (withHint ? hint : null)
+        : selector === "select" ? select
+        : selector === "input[type=radio]:checked" && pick.radio !== undefined ? { value: JSON.stringify(pick.radio) }
+        : null,
+      querySelectorAll: () => [],
+      closest: () => null,
+    };
+  };
+  const radio = fakeRow("range", { radio: "onthisday" });
+  syncRow(/** @type {any} */ (radio));
+  assert.equal(radio.hint.textContent, "Around today's date in every year, a week either side.");
+  const dropdown = fakeRow("range", { select: "d90" });
+  syncRow(/** @type {any} */ (dropdown));
+  assert.equal(dropdown.hint.textContent, "Photos taken in the last 90 days.");
+  const other = fakeRow("motion", { radio: "weak" });
+  syncRow(/** @type {any} */ (other));
+  assert.equal(other.hint.textContent, "old", "a row without value hints keeps its hint");
+  assert.doesNotThrow(() => syncRow(/** @type {any} */ (fakeRow("range", { radio: "all" }, false))), "a row without a hint line is fine");
 });
