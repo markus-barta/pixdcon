@@ -2,8 +2,11 @@
  * The save queue of one frame's settings form (PIXD-114): settings save on
  * change, there is no Save button.
  *
- *  - a choice (button, select, switch) goes at once; what is typed or slid
- *    settles for SETTLE_MS first, and a newer edit starts that wait anew
+ *  - a choice (button, select, switch) goes at once; what is slid settles
+ *    for SETTLE_MS first, and a newer edit starts that wait anew
+ *  - what is typed is a draft (PIXD-146): no save sends it, not even one
+ *    another row started, until it is committed (the field left, Enter, or
+ *    the page changing: commitDrafts)
  *  - only the keys whose value differs from what pixdcon has are sent
  *  - one PATCH at a time; what is edited while one runs goes when it is
  *    through, whoever started it (an edit, Retry, "Send again")
@@ -68,6 +71,8 @@ export function createSaver(deps) {
   let savedAt = 0;
   /** A failure that belongs to no row ("Send again"). @type {string|null} */
   let note = null;
+  /** Rows being typed in: their value is a draft, sent by no save until it is committed (PIXD-146). @type {Set<string>} */
+  const drafts = new Set();
 
   /** @param {Record<string, unknown>} sent @returns {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} what PATCH takes */
   function bodyOf(sent) {
@@ -92,7 +97,7 @@ export function createSaver(deps) {
     /** @type {Record<string, unknown>} */
     const sent = {};
     for (const key of changedKeys(values, baseline)) {
-      if (marks.get(key)?.state === "failed") continue;
+      if (marks.get(key)?.state === "failed" || drafts.has(key)) continue;
       const problem = deps.problem(key);
       if (problem) marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
       else sent[key] = values[key];
@@ -159,6 +164,7 @@ export function createSaver(deps) {
      * @param {string} key the row's key, "" when the edit was in no row @param {boolean} typed
      */
     edited(key, typed) {
+      drafts.delete(key);
       marks.delete(key);
       note = null;
       stopTimer();
@@ -168,8 +174,40 @@ export function createSaver(deps) {
       }, typed ? SETTLE_MS : 0);
       deps.paint();
     },
-    /** What was typed goes now, not after its settle time (Enter in the form). */
+    /**
+     * A row is being typed in: its value is a draft. Nothing is scheduled,
+     * and no save sends it until edited() or commitDrafts() commits it.
+     * @param {string} key
+     */
+    draft(key) {
+      if (!key) return;
+      drafts.add(key);
+      marks.delete(key);
+      note = null;
+      deps.paint();
+    },
+    /**
+     * The field was left (or its change came): its draft, if it has one, is committed and goes now. A row without a
+     * draft is left as it is: focus passing through says nothing new (a failed row waits for Retry or an edit).
+     * @param {string} key
+     */
+    commit(key) {
+      if (!drafts.has(key)) return;
+      this.edited(key, false);
+    },
+    /** The page changes (or Enter): every draft is committed and sent now. */
+    commitDrafts() {
+      if (drafts.size === 0) return Promise.resolve();
+      // A newer value is a new try: what its row said about an older one that failed is gone, as edited() does.
+      for (const key of drafts) marks.delete(key);
+      drafts.clear();
+      stopTimer();
+      return flush();
+    },
+    /** What was typed or slid goes now, not after its settle time (Enter in the form): drafts too. */
     flushNow() {
+      for (const key of drafts) marks.delete(key);
+      drafts.clear();
       stopTimer();
       return flush();
     },
@@ -213,6 +251,10 @@ export function createSaver(deps) {
     /** An edit waits for its settle time. */
     get settling() {
       return timer !== null;
+    },
+    /** A row is being typed in (its draft is not committed yet). */
+    get drafting() {
+      return drafts.size > 0;
     },
     /** A save went through within the last 2 × SAVED_MS. */
     get fresh() {
