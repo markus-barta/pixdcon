@@ -317,6 +317,64 @@ input[type=range]:disabled{opacity:.5}
 @media (prefers-reduced-motion: reduce){.p-devices .dt-row,.p-devices .loading-row{animation:none;transition:none}}
 
 /* ---- Device (pixd-device-*) ---- */
+/* The scene settings form (components/settings-form.js): on a Device page and under a pixel display's Shows
+   in the Display Admin (PIXD-141). Before .p-device, so the Device page's narrow-width rules below still win
+   (Codex on #79). */
+:is(.p-device, .adm-opts) {
+  .grp{margin-top:20px}
+  .grp h3{padding:0 0 4px}
+  .set-h{display:grid;grid-template-columns:minmax(0,1fr) 384px;column-gap:24px;align-items:start;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  .set-desc{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--text-3);max-width:520px}
+  .set-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+  /* The minimum widths are the approved layout. What keeps idle and busy at
+     one width in any font is the other label, hidden in the label's grid cell. */
+  .set-acts [data-act="save"]{min-width:104px;display:inline-grid;flex:none}
+  .set-acts [data-act="revert"]{min-width:116px;display:inline-grid;flex:none}
+  /* Save and Revert: the icon and label span, centred, over a hidden copy of
+     the busy label padded by the 14 px icon and the 6 px gap. */
+  .set-acts [data-act="save"]>span,.set-acts [data-act="revert"]>span{grid-area:1/1;display:inline-flex;align-items:center;gap:6px;justify-self:center}
+  .set-acts [data-act="save"]::after,.set-acts [data-act="revert"]::after{content:attr(data-busy-label);grid-area:1/1;padding-inline-start:20px;visibility:hidden}
+  .set-acts [data-act="clear"]{min-width:148px;display:inline-grid;grid-template-columns:16px auto;flex:none}
+  .set-acts [data-act="clear"] .i{grid-area:1/1}
+  .set-acts [data-act="clear"]>span{grid-area:1/2}
+  /* Large overlay counts also reserve their idle text while Clearing… is shown. */
+  .set-acts [data-act="clear"]::after{content:attr(data-idle-label);grid-area:1/2;visibility:hidden}
+  .slot-clear{flex:1;display:flex;justify-content:flex-end;min-width:0}
+  .slot-revert{min-width:116px;flex:none;display:flex;justify-content:flex-end}
+  .set-status{margin-top:6px;min-height:36px;font-size:12.5px;line-height:18px;color:var(--text-2);text-align:right;text-wrap:pretty}
+  .set-status.chg{color:var(--text);font-weight:500}
+  .set-status.warn{color:var(--warn);font-weight:500}
+  .fr{display:grid;grid-template-columns:minmax(170px,1fr) minmax(220px,1.4fr) 196px;column-gap:16px;align-items:center;min-height:48px;margin:0 -8px;padding:6px 8px;border-bottom:1px solid var(--line)}
+  .fr:last-child{border-bottom:0}
+  .fr.changed{background:var(--accent-tint)}
+  .fr.changed .rng,.fr.changed .hint2{color:var(--text-2)}
+  .fr.tall{align-items:start}
+  .fr label{font-size:13px;line-height:18px}
+  .fr .rng{display:block;font:11.5px/16px var(--mono);color:var(--text-3)}
+  .fr .hint2{display:block;font-size:12px;line-height:16px;color:var(--text-3)}
+  .fr .ctl{display:flex;align-items:center;gap:8px;min-width:0}
+  .fr .input.n{width:128px}
+  .fr input[type=color]{width:44px;height:32px;padding:2px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface)}
+  .jbox{width:100%;display:flex;flex-direction:column;gap:4px}
+  .input.json{height:auto;min-height:76px;padding:6px 10px;line-height:18px;resize:vertical;white-space:pre}
+  .jerr{min-height:18px;display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--bad)}
+  .mk{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;column-gap:6px;font-size:12px;line-height:18px;text-align:right}
+  .mk .dflt{color:var(--text-3)}
+  .mk .saved{color:var(--text-2)}
+  .mk .ov{color:var(--ovr);font-weight:500;display:inline-flex;align-items:center;gap:4px}
+  .mk .under{color:var(--text-3)}
+  .mk .chg{color:var(--accent);font-weight:500}
+  .mk .bad{color:var(--bad);font-weight:500}
+  @media (max-width:760px){
+    .set-acts{gap:4px}
+    .set-acts .btn{padding-inline:8px}
+    .set-acts [data-act="save"]{min-width:96px}
+    .set-acts [data-act="revert"]{min-width:108px}
+    .set-acts [data-act="clear"]{min-width:140px}
+    .slot-revert{min-width:108px}
+  }
+  @media (max-width:380px){.set-acts{flex-wrap:wrap}.slot-clear{flex-basis:100%;min-height:44px}}
+}
 .p-device {
   .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
   .crumb:hover{color:var(--text);background:var(--tint)}
@@ -391,63 +449,6 @@ input[type=range]:disabled{opacity:.5}
   .cmd span{flex:1;overflow-x:auto;white-space:nowrap}
   @media (max-width:1100px){.dev-grid{grid-template-columns:340px minmax(0,1fr);column-gap:16px}.opts{grid-template-columns:1fr}.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
   @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.sec,.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
-}
-/* The scene settings form (components/settings-form.js): on a Device page and under a pixel display's Shows
-   in the Display Admin (PIXD-141). */
-:is(.p-device, .adm-opts) {
-  .grp{margin-top:20px}
-  .grp h3{padding:0 0 4px}
-  .set-h{display:grid;grid-template-columns:minmax(0,1fr) 384px;column-gap:24px;align-items:start;padding-bottom:8px;border-bottom:1px solid var(--line)}
-  .set-desc{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--text-3);max-width:520px}
-  .set-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-  /* The minimum widths are the approved layout. What keeps idle and busy at
-     one width in any font is the other label, hidden in the label's grid cell. */
-  .set-acts [data-act="save"]{min-width:104px;display:inline-grid;flex:none}
-  .set-acts [data-act="revert"]{min-width:116px;display:inline-grid;flex:none}
-  /* Save and Revert: the icon and label span, centred, over a hidden copy of
-     the busy label padded by the 14 px icon and the 6 px gap. */
-  .set-acts [data-act="save"]>span,.set-acts [data-act="revert"]>span{grid-area:1/1;display:inline-flex;align-items:center;gap:6px;justify-self:center}
-  .set-acts [data-act="save"]::after,.set-acts [data-act="revert"]::after{content:attr(data-busy-label);grid-area:1/1;padding-inline-start:20px;visibility:hidden}
-  .set-acts [data-act="clear"]{min-width:148px;display:inline-grid;grid-template-columns:16px auto;flex:none}
-  .set-acts [data-act="clear"] .i{grid-area:1/1}
-  .set-acts [data-act="clear"]>span{grid-area:1/2}
-  /* Large overlay counts also reserve their idle text while Clearing… is shown. */
-  .set-acts [data-act="clear"]::after{content:attr(data-idle-label);grid-area:1/2;visibility:hidden}
-  .slot-clear{flex:1;display:flex;justify-content:flex-end;min-width:0}
-  .slot-revert{min-width:116px;flex:none;display:flex;justify-content:flex-end}
-  .set-status{margin-top:6px;min-height:36px;font-size:12.5px;line-height:18px;color:var(--text-2);text-align:right;text-wrap:pretty}
-  .set-status.chg{color:var(--text);font-weight:500}
-  .set-status.warn{color:var(--warn);font-weight:500}
-  .fr{display:grid;grid-template-columns:minmax(170px,1fr) minmax(220px,1.4fr) 196px;column-gap:16px;align-items:center;min-height:48px;margin:0 -8px;padding:6px 8px;border-bottom:1px solid var(--line)}
-  .fr:last-child{border-bottom:0}
-  .fr.changed{background:var(--accent-tint)}
-  .fr.changed .rng,.fr.changed .hint2{color:var(--text-2)}
-  .fr.tall{align-items:start}
-  .fr label{font-size:13px;line-height:18px}
-  .fr .rng{display:block;font:11.5px/16px var(--mono);color:var(--text-3)}
-  .fr .hint2{display:block;font-size:12px;line-height:16px;color:var(--text-3)}
-  .fr .ctl{display:flex;align-items:center;gap:8px;min-width:0}
-  .fr .input.n{width:128px}
-  .fr input[type=color]{width:44px;height:32px;padding:2px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface)}
-  .jbox{width:100%;display:flex;flex-direction:column;gap:4px}
-  .input.json{height:auto;min-height:76px;padding:6px 10px;line-height:18px;resize:vertical;white-space:pre}
-  .jerr{min-height:18px;display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--bad)}
-  .mk{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;column-gap:6px;font-size:12px;line-height:18px;text-align:right}
-  .mk .dflt{color:var(--text-3)}
-  .mk .saved{color:var(--text-2)}
-  .mk .ov{color:var(--ovr);font-weight:500;display:inline-flex;align-items:center;gap:4px}
-  .mk .under{color:var(--text-3)}
-  .mk .chg{color:var(--accent);font-weight:500}
-  .mk .bad{color:var(--bad);font-weight:500}
-  @media (max-width:760px){
-    .set-acts{gap:4px}
-    .set-acts .btn{padding-inline:8px}
-    .set-acts [data-act="save"]{min-width:96px}
-    .set-acts [data-act="revert"]{min-width:108px}
-    .set-acts [data-act="clear"]{min-width:140px}
-    .slot-revert{min-width:108px}
-  }
-  @media (max-width:380px){.set-acts{flex-wrap:wrap}.slot-clear{flex-basis:100%;min-height:44px}}
 }
 /* The Display Admin's options: the Device page's narrow-width form rules, for the pane's width. */
 .adm-opts {

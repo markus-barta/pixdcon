@@ -3024,6 +3024,8 @@ const R4_PAGES = {
       ["admin d1 shows", ["epoch", "life", "token"], `${root.querySelectorAll(".adm-choice").map((/** @type {any} */ b) => `${r4Text(b)}${b.getAttribute("aria-pressed") === "true" ? " [pressed]" : ""}${b.disabled ? " [disabled]" : ""}`).join(" / ")} | ${r4Text(root.querySelector(".adm-tabp .adm-fail"))} | ${r4Text(root.querySelector(".adm-more"))}`],
       // PIXD-141: what overrides the choice (an automation's scene overlay) and Return to your choice, in the control
       // page's restore slot; and the options form under Shows, the control page's (components/settings-form.js).
+      // A settings preview whose end failed, with Retry (the control page's title status line; Codex on #79).
+      ["admin d1 failed end", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-end-fail"))} | ${r4Button(root.querySelector('.adm-end-fail [data-act="end-retry"]'))}`],
       ["admin d1 override", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-now"))} | ${r4Button(root.querySelector('.adm-now [data-act="return"]'))}`],
       ["admin d1 settings context", ["epoch", "life", "scene", "membership"], r4Text(root.querySelector(".adm-opts .set-desc"))],
       // The form's title, rows, load state and status line, as on the Device page (r7: each outcome leaf has a piece).
@@ -16832,3 +16834,35 @@ test("PIXD-114 (gate PR #59, 2): on the edit page of a display that exists only 
     await drain(calls);
   }
 }));
+
+test("PIXD-141: the Display Admin's options form closes cleanly on a tab switch after a preview, and ends its preview (Codex P1 on #79)", async () => {
+  if (!r8HarnessLoaded) await r8HarnessReady;
+  for (const key of [...r4State().ops.keys()]) r4SetOp(key, null);
+  fakeDocument.activeElement = null;
+  const world = r4World(r4d1());
+  /** @type {any} */
+  const ctx = { world, calls: r4Server(world), kind: { name: "admin options, then Settings", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  world.story = ctx;
+  r4NewEpoch(world);
+  try {
+    r4Open(ctx, "displays");
+    await settle();
+    await r4FormReady(ctx);
+    assert.ok(ctx.root.querySelector(".adm-opts .set-body"), "the options form is under Shows");
+    r4Edit(ctx, "n", "2");
+    await settle();
+    r4Pending(ctx, "PUT", `/settings/${r4Showing(world)}/preview`).ok();
+    await settle();
+    // The answer published the preview; the switch to Settings ends it, and the render its end causes may close again.
+    displaysPage.update({ name: "d1", tab: "settings" });
+    await settle();
+    assert.equal(ctx.root.querySelector(".adm-opts .set-body"), null, "Settings has no options form");
+    assert.ok(ctx.calls.some((/** @type {any} */ c) => c.method === "DELETE" && c.path.endsWith(`/settings/${r4Showing(world)}/preview`)), "its preview was ended");
+    // Back on Shows: a new form for the display, no crash on the way.
+    displaysPage.update({ name: "d1", tab: "shows" });
+    await settle();
+    assert.ok(ctx.root.querySelector(".adm-opts .set-h"), "Shows has its form again");
+  } finally {
+    r4Close(ctx);
+  }
+});

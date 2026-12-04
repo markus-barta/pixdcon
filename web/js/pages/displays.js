@@ -28,9 +28,9 @@
 
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
-import { createSettingsForm } from "../components/settings-form.js";
+import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
 import { dot, icon, setAttr, setHtml } from "../dom.js";
-import { ago, clock, esc } from "../format.js";
+import { ago, clock, esc, failureMessage } from "../format.js";
 import { deviceSlot, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { getSession } from "../session.js";
@@ -77,9 +77,11 @@ let opts = null;
 /** End the options form's preview and drop the form. */
 function closeOpts() {
   if (!opts) return;
-  void opts.form.end();
-  opts.form.destroy();
+  // Taken first: end() can publish to the store at once, and the render that follows may close again (Codex on #79).
+  const closing = opts;
   opts = null;
+  void closing.form.end();
+  closing.form.destroy();
 }
 
 /** @returns {import("../view/displays-model.js").DisplayEntry[]} */
@@ -332,6 +334,18 @@ function tabsHtml(tab, name) {
 /** @param {any} view @returns {string} one life of a device: another epoch of pixdcon or another incarnation is another life */
 const lifeOf = (view) => `${view.name}@${view.epoch ?? ""}/${Number(view.incarnation ?? 0)}`;
 
+/**
+ * A settings preview whose end failed (on leaving Shows, another display, the page): it may still show on the
+ * display, so the pane says so with Retry, as the control page's title status line does (Codex on #79).
+ * @param {any} view @param {any} state @returns {string}
+ */
+function endedHtml(view, state) {
+  const ended = failedEnds(view)[0];
+  if (!ended) return `<p class="adm-fail adm-end-fail" role="alert"></p>`;
+  const text = failureMessage(ended.failure, `Settings preview of ${sceneName(state, ended.scene, view.type)} not ended`);
+  return `<p class="adm-fail adm-end-fail" role="alert">${icon("alert")}<span>${esc(text)}</span> <button class="btn" type="button" data-act="end-retry" data-scene="${esc(ended.scene)}"${ended.busy ? " disabled" : ""}>${ended.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry`}</button></p>`;
+}
+
 /** @param {any} view @param {any} state */
 function paintPixel(view, state) {
   const pane = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
@@ -368,7 +382,8 @@ function paintPixel(view, state) {
         <button class="btn ib" type="button" data-act="mode" data-mode="stop" aria-label="Stop" title="Stop: the display goes blank"${modeBusy || mode === "stop" ? " disabled" : ""}>${icon("stop", "")}</button>
         <a class="btn" href="#/devices/${encodeURIComponent(view.name)}">Control page</a>
       </div>
-      <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>`,
+      <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>
+      ${endedHtml(view, state)}`,
   );
   setHtml(/** @type {HTMLElement} */ (pane.querySelector(".adm-tabw")), tabsHtml(route.tab, view.name));
   // Not while a person is in one of its fields (typing, or holding the slider): what they have stays until they
@@ -617,6 +632,7 @@ function onClick(event) {
   if (act === "scene") chooseScene(name, target.getAttribute("data-scene") ?? "");
   else if (act === "mode") setMode(name, target.getAttribute("data-mode") ?? "play");
   else if (act === "return") returnToChoice(name);
+  else if (act === "end-retry") retryEnd(view, String(target.getAttribute("data-scene") ?? ""), getSession());
   else if (act === "bri-auto") setBrightness(name, null);
   else if (act === "bri-fixed") {
     const range = /** @type {HTMLInputElement|null} */ (root.querySelector('[data-field="brightness"]'));
