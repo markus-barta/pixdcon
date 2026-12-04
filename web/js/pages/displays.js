@@ -28,11 +28,13 @@
 
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
+import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
 import { dot, icon, setAttr, setHtml } from "../dom.js";
-import { ago, clock, esc } from "../format.js";
+import { ago, clock, esc, failureMessage } from "../format.js";
 import { deviceSlot, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
-import { deviceStatus, previewState, sceneName, sizeOf } from "../view/model.js";
+import { getSession } from "../session.js";
+import { deviceStatus, previewState, sceneName, showingNow, sizeOf, waitingSettingsLine } from "../view/model.js";
 import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoices, tabOf } from "../view/displays-model.js";
 import { framesData } from "../../frames/shared.js";
 import { chipsHtml, presence } from "../../frames/parts.js";
@@ -65,6 +67,22 @@ let paneSig = "";
 const thumbs = new Map();
 /** The preview in the pane's header. @type {{name: string, preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}|null} */
 let head = null;
+/**
+ * The options of what a pixel display shows, under its Shows (PIXD-141): the control page's settings form, one
+ * per display and life while Shows is open. Leaving (another tab, display or life, a frame, the page) ends what
+ * it previewed, as leaving the control page does. @type {{sig: string, form: ReturnType<typeof createSettingsForm>}|null}
+ */
+let opts = null;
+
+/** End the options form's preview and drop the form. */
+function closeOpts() {
+  if (!opts) return;
+  // Taken first: end() can publish to the store at once, and the render that follows may close again (Codex on #79).
+  const closing = opts;
+  opts = null;
+  void closing.form.end();
+  closing.form.destroy();
+}
 
 /** @returns {import("../view/displays-model.js").DisplayEntry[]} */
 function entries() {
@@ -203,13 +221,40 @@ function rowHtml(id, label, hint, control, key) {
   </div>`;
 }
 
-/** @param {any} view @param {any} state @returns {string} the Shows tab: the one thing it shows, chosen from a list with fit marks */
+/**
+ * What overrides the display's choice, from the control page's "Showing now" (showingNow): an automation's scene
+ * overlay (MQTT, Home Assistant) with Return to your choice, a display that needs recovery, a config that does
+ * not parse. Nothing while the display shows what was chosen.
+ * @param {any} view @param {any} state @returns {string}
+ */
+function nowHtml(view, state) {
+  // A preview that did not reach the display is said by the form's own status line ("Not previewed: …"), under it.
+  const now = showingNow(state, view);
+  const scene = view.desired?.scene ?? {};
+  const overlaid = scene.source === "overlay" || scene.source === "blob";
+  if (!now.action && !overlaid) return "";
+  const src = /** @type {any} */ (now.source);
+  const restoring = op(deviceSlot("restore", view));
+  let action = "";
+  if (now.action?.kind === "return")
+    action = `<button class="btn primary" type="button" data-act="return"${now.action.disabled || restoring.busy ? " disabled" : ""}${now.action.title ? ` title="${esc(now.action.title)}"` : ""}>${restoring.busy ? `${icon("spinner")}${esc(restoring.label || "Clearing the overlay…")}` : `${icon("undo")}${esc(now.action.label)}`}</button>`;
+  else if (now.action?.kind === "recovery") action = `<a class="btn" href="#/devices/${encodeURIComponent(view.name)}/recovery">${icon("info")}${esc(now.action.label)}</a>`;
+  else if (now.action?.kind === "fixconfig") action = `<a class="btn" href="#/config/raw">${icon("file")}Fix config.json</a>`;
+  return `<div class="adm-ovr" data-tint="${esc(now.tint || "")}" role="status">
+      <p class="adm-ovr-t"><b>${esc(now.label)}</b> ${esc(now.showing.name)}</p>
+      <p class="adm-ovr-s">${esc(src.text)}${src.topic ? ` <code>${esc(src.topic)}</code>` : ""}</p>
+      <p class="adm-ovr-s">${esc(now.choice.text)}${now.choice.note ? ` · ${esc(now.choice.note)}` : ""}</p>
+      <div class="adm-ovr-a">${action}${now.action?.kind === "return" && restoring.failure && !restoring.busy ? `<span class="adm-ovr-f">${esc(`Not cleared: ${restoring.failure}`)}</span>` : ""}</div>
+    </div>`;
+}
+
+/** @param {any} view @param {any} state @returns {string} the Shows tab: what overrides it, the one thing it shows, chosen from a list with fit marks (its options follow, in their own host) */
 function showsHtml(view, state) {
   const choices = showChoices(state, view);
   const slot = op(deviceSlot("scene", view));
   const showing = choices.value;
   const items = choices.items;
-  return `<ul class="adm-choices" aria-label="What ${esc(view.displayName || view.name)} shows">${items
+  return `${nowHtml(view, state)}<ul class="adm-choices" aria-label="What ${esc(view.displayName || view.name)} shows">${items
     .map((o) => {
       const meta = o.meta;
       const fit = fitOf(meta, o.value, view);
@@ -223,8 +268,7 @@ function showsHtml(view, state) {
       </button></li>`;
     })
     .join("")}</ul>
-    <p class="adm-fail" role="alert">${slot.failure ? `${icon("alert")}${esc(slot.failure)}` : ""}</p>
-    <p class="adm-more">The options of a scene (colours, times, sensors) are on <a href="#/devices/${encodeURIComponent(view.name)}">the control page</a>.</p>`;
+    <p class="adm-fail" role="alert">${slot.failure ? `${icon("alert")}${esc(slot.failure)}` : ""}</p>`;
 }
 
 /** @param {any} view @param {any} state @returns {string} the Settings tab */
@@ -290,6 +334,18 @@ function tabsHtml(tab, name) {
 /** @param {any} view @returns {string} one life of a device: another epoch of pixdcon or another incarnation is another life */
 const lifeOf = (view) => `${view.name}@${view.epoch ?? ""}/${Number(view.incarnation ?? 0)}`;
 
+/**
+ * A settings preview whose end failed (on leaving Shows, another display, the page): it may still show on the
+ * display, so the pane says so with Retry, as the control page's title status line does (Codex on #79).
+ * @param {any} view @param {any} state @returns {string}
+ */
+function endedHtml(view, state) {
+  const ended = failedEnds(view)[0];
+  if (!ended) return `<p class="adm-fail adm-end-fail" role="alert"></p>`;
+  const text = failureMessage(ended.failure, `Settings preview of ${sceneName(state, ended.scene, view.type)} not ended`);
+  return `<p class="adm-fail adm-end-fail" role="alert">${icon("alert")}<span>${esc(text)}</span> <button class="btn" type="button" data-act="end-retry" data-scene="${esc(ended.scene)}"${ended.busy ? " disabled" : ""}>${ended.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry`}</button></p>`;
+}
+
 /** @param {any} view @param {any} state */
 function paintPixel(view, state) {
   const pane = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
@@ -307,7 +363,8 @@ function paintPixel(view, state) {
   // store. Another life (a restart of pixdcon, the device removed and added) builds it anew, dropping what was typed.
   if (paneSig !== lifeOf(view) || !pane.querySelector(".adm-head")) {
     paneSig = lifeOf(view);
-    pane.innerHTML = `<header class="adm-head"><div class="adm-pv" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div>`;
+    closeOpts();
+    pane.innerHTML = `<header class="adm-head"><div class="adm-pv" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div><section class="adm-opts settings-host" aria-label="Options of what it shows" hidden></section>`;
     if (head) head.preview.destroy();
     const host = /** @type {HTMLElement} */ (pane.querySelector(".adm-pv"));
     head = { name: view.name, preview: createPixelPreview(host, { scale: view.type === "pixoo" ? 4 : 8, grid: false, box: "css", size: sizeOf(view), label: `What ${entry.title} shows` }), frame: undefined, key: "" };
@@ -325,7 +382,8 @@ function paintPixel(view, state) {
         <button class="btn ib" type="button" data-act="mode" data-mode="stop" aria-label="Stop" title="Stop: the display goes blank"${modeBusy || mode === "stop" ? " disabled" : ""}>${icon("stop", "")}</button>
         <a class="btn" href="#/devices/${encodeURIComponent(view.name)}">Control page</a>
       </div>
-      <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>`,
+      <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>
+      ${endedHtml(view, state)}`,
   );
   setHtml(/** @type {HTMLElement} */ (pane.querySelector(".adm-tabw")), tabsHtml(route.tab, view.name));
   // Not while a person is in one of its fields (typing, or holding the slider): what they have stays until they
@@ -346,6 +404,7 @@ function paintPixel(view, state) {
     if (input.disabled !== bri.busy) input.disabled = bri.busy;
   }
   if (head) drawPreview(head, previewState(state, view));
+  paintOpts(view, state, /** @type {HTMLElement} */ (pane.querySelector(".adm-opts")));
   for (const [key, text, tone] of rowMarks) {
     const slotEl = /** @type {HTMLElement|null} */ (pane.querySelector(`[data-mark="${key}"]`));
     if (slotEl) {
@@ -353,6 +412,37 @@ function paintPixel(view, state) {
       setAttr(slotEl, "data-tone", tone || null);
     }
   }
+}
+
+/**
+ * The options of what the display shows, under Shows (PIXD-141): the control page's settings form, fed the same
+ * way (device.js render): the scene in this life of the display, its SettingsState from the store, and the
+ * context lines. Another display, life or tab closes it (closeOpts).
+ * @param {any} view @param {any} state @param {HTMLElement} host
+ */
+function paintOpts(view, state, host) {
+  const sig = lifeOf(view);
+  if (route.tab !== "shows" || (opts && opts.sig !== sig)) closeOpts();
+  if (host.hidden !== (route.tab !== "shows")) host.hidden = route.tab !== "shows";
+  if (route.tab !== "shows") return;
+  if (!opts)
+    opts = {
+      sig,
+      form: createSettingsForm(host, { device: view.name, session: getSession }),
+    };
+  const scene = view.desired?.scene?.scene ?? "";
+  opts.form.setScene(scene || null, scene ? sceneName(state, scene, view.type) : undefined, {
+    epoch: view.epoch ?? null,
+    incarnation: Number(view.incarnation ?? 0),
+  });
+  opts.form.update(state.settings.get(`${view.name}/${scene}`), {
+    frozen: state.live.state === "lost",
+    mqttConnected: state.mqtt?.state === "connected",
+    shadow: view.desired?.output === "shadow",
+    configInvalid: state.config?.valid === false,
+    overlayOnly: view.origin === "blob",
+    waiting: scene ? waitingSettingsLine(state, view.name, scene) : null,
+  });
 }
 
 // --- the pane of a frame ----------------------------------------------------------------
@@ -396,7 +486,33 @@ function paintFrame(name) {
 
 // --- painting ----------------------------------------------------------------------------
 
+/** A render runs; one asked for meanwhile runs right after it (the Device page's guard, Codex round 2 on #79). */
+let rendering = false;
+let renderAgain = false;
+
+/**
+ * Paint the page. Not inside itself: the options form's cleanup (end, setScene) publishes to the store at once,
+ * and a nested paint would build a form in a host about to be replaced, or loop; it runs once this one is done.
+ */
 function render() {
+  if (!root) return;
+  if (rendering) {
+    renderAgain = true;
+    return;
+  }
+  rendering = true;
+  try {
+    draw();
+  } finally {
+    rendering = false;
+  }
+  if (renderAgain) {
+    renderAgain = false;
+    render();
+  }
+}
+
+function draw() {
   if (!root) return;
   const list = entries();
   paintList(list);
@@ -407,6 +523,8 @@ function render() {
   const pixel = /** @type {HTMLElement} */ (root.querySelector(".adm-pixel"));
   const fslot = /** @type {HTMLElement} */ (root.querySelector(".adm-fslot"));
   const none = /** @type {HTMLElement} */ (root.querySelector(".adm-none"));
+  // Not a pixel display: its options form (if one was open) ends its preview.
+  if (entry?.kind !== "pixel") closeOpts();
   if (id === HOUSE) {
     pixel.hidden = true;
     fslot.hidden = false;
@@ -473,6 +591,23 @@ function chooseScene(name, scene) {
   render();
 }
 
+/**
+ * Return to your choice: clear the automation's scene overlay, in the control page's slot (`restore`), so a
+ * press on either page is the same operation. @param {string} name
+ */
+function returnToChoice(name) {
+  const view = getState().devices.get(name);
+  if (!view) return;
+  const key = deviceSlot("restore", view);
+  start(
+    key,
+    async () =>
+      applyAnswer(await request("DELETE", `/api/v2/devices/${encodeURIComponent(name)}/scene-overlay`, { resource: `device:${name}`, key })),
+    { device: name, label: "Clearing the overlay…" },
+  );
+  render();
+}
+
 /** @param {string} name @param {string} mode */
 function setMode(name, mode) {
   const view = getState().devices.get(name);
@@ -522,6 +657,8 @@ function onClick(event) {
   const act = target.getAttribute("data-act");
   if (act === "scene") chooseScene(name, target.getAttribute("data-scene") ?? "");
   else if (act === "mode") setMode(name, target.getAttribute("data-mode") ?? "play");
+  else if (act === "return") returnToChoice(name);
+  else if (act === "end-retry") retryEnd(view, String(target.getAttribute("data-scene") ?? ""), getSession());
   else if (act === "bri-auto") setBrightness(name, null);
   else if (act === "bri-fixed") {
     const range = /** @type {HTMLInputElement|null} */ (root.querySelector('[data-field="brightness"]'));
@@ -616,6 +753,7 @@ export const page = {
   unmount() {
     unsubscribe?.();
     unsubscribe = null;
+    closeOpts();
     for (const thumb of thumbs.values()) thumb.preview.destroy();
     thumbs.clear();
     head?.preview.destroy();

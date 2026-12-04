@@ -87,10 +87,11 @@ test("admin page: pixel displays act through the Devices page's requests and the
     ["mode", /deviceSlot\("mode", view\)[\s\S]*?\/mode`/],
     ["brightness", /deviceSlot\("brightness", view\)[\s\S]*?\/brightness`/],
     ["name, room, note", /deviceSlot\(field, view\)[\s\S]*?request\("PATCH", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}`/],
+    ["return to your choice (PIXD-141)", /deviceSlot\("restore", view\)[\s\S]*?\/scene-overlay`/],
   ])
     assert.match(page, /** @type {RegExp} */ (pattern), /** @type {string} */ (what));
-  assert.equal((page.match(/\bstart\(/g) ?? []).length, 4, "every action is a start() of ops.js: ignored while its slot is busy");
-  assert.equal((page.match(/applyAnswer\(/g) ?? []).length, 4, "every answer goes through the store's fence");
+  assert.equal((page.match(/\bstart\(/g) ?? []).length, 5, "every action is a start() of ops.js: ignored while its slot is busy");
+  assert.equal((page.match(/applyAnswer\(/g) ?? []).length, 5, "every answer goes through the store's fence");
 });
 
 test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames", () => {
@@ -118,4 +119,25 @@ test("admin page: the router opens #/displays, and another display or tab update
   assert.match(router, /if \(first === "displays"\) return \{ route: "displays"/);
   assert.match(router, /if \(current\.route === route && mounted\?\.update\) \{/);
   assert.match(page, /update\(params\) \{/);
+});
+
+test("admin page (PIXD-141): a pixel display's Shows carries its content's options (the control page's form) and says when an automation overrides the choice", () => {
+  // The options: the control page's settings form, in its own host under the choices (the tab panel is redrawn).
+  assert.match(page, /import \{ createSettingsForm, failedEnds, retryEnd \} from "\.\.\/components\/settings-form\.js";/);
+  // A preview whose end failed is said in the pane, with Retry (Codex P2 on #79).
+  assert.match(page, /else if \(act === "end-retry"\) retryEnd\(view, String\(target\.getAttribute\("data-scene"\) \?\? ""\), getSession\(\)\);/);
+  assert.match(page, /<section class="adm-opts settings-host" aria-label="Options of what it shows" hidden><\/section>/);
+  assert.match(page, /createSettingsForm\(host, \{ device: view\.name, session: getSession \}\)/);
+  assert.match(page, /opts\.form\.setScene\(scene \|\| null,/);
+  // Leaving ends what it previewed: another tab, display or life, a frame or House, the page.
+  // Taken first, then ended: the render its end causes may close again (Codex P1 on #79).
+  assert.match(page, /function closeOpts\(\) \{\s*if \(!opts\) return;[\s\S]*?const closing = opts;\s*opts = null;\s*void closing\.form\.end\(\);\s*closing\.form\.destroy\(\);/);
+  assert.match(page, /if \(route\.tab !== "shows" \|\| \(opts && opts\.sig !== sig\)\) closeOpts\(\);/);
+  assert.match(page, /if \(entry\?\.kind !== "pixel"\) closeOpts\(\);/);
+  assert.match(page, /unmount\(\) \{\s*unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
+  assert.doesNotMatch(page, /The options of a scene \(colours, times, sensors\) are on/, "no pointer to the control page for them any more");
+  // The override: Return to your choice clears the scene overlay in the control page's restore slot.
+  assert.match(page, /const key = deviceSlot\("restore", view\);[\s\S]*?request\("DELETE", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene-overlay`/);
+  assert.match(page, /else if \(act === "return"\) returnToChoice\(name\);/);
+  assert.match(page, /\$\{nowHtml\(view, state\)\}<ul class="adm-choices"/);
 });
