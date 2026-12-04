@@ -28,7 +28,7 @@
       "test": "test/contract/client.test.js: client previews:"
     },
     {
-      "site": "web/js/components/enlarged-preview.js:167",
+      "site": "web/js/components/enlarged-preview.js:171",
       "id": "listener:document.addEventListener(\"keydown\")#1",
       "input": "Esc and the arrow keys in the enlarged view",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -37,7 +37,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/components/enlarged-preview.js:168",
+      "site": "web/js/components/enlarged-preview.js:172",
       "id": "listener:zoom.addEventListener(\"click\")#1",
       "input": "Previous, Next, Close, a click beside the image",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -46,7 +46,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/components/enlarged-preview.js:169",
+      "site": "web/js/components/enlarged-preview.js:173",
       "id": "listener:zoom.addEventListener(\"dblclick\")#1",
       "input": "a double click on the image",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -55,7 +55,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/components/enlarged-preview.js:170",
+      "site": "web/js/components/enlarged-preview.js:174",
       "id": "listener:window.addEventListener(\"resize\")#1",
       "input": "the window resized",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -64,7 +64,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/components/enlarged-preview.js:171",
+      "site": "web/js/components/enlarged-preview.js:175",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the enlarged view",
       "metadata": "none: the store calls it after a change it applied",
@@ -418,7 +418,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:810",
+      "site": "web/js/pages/displays.js:812",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -426,7 +426,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:811",
+      "site": "web/js/pages/displays.js:813",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -434,7 +434,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:812",
+      "site": "web/js/pages/displays.js:814",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -443,7 +443,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:813",
+      "site": "web/js/pages/displays.js:815",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -452,7 +452,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:814",
+      "site": "web/js/pages/displays.js:816",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -460,7 +460,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:815",
+      "site": "web/js/pages/displays.js:817",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",

@@ -171,6 +171,8 @@ function paintList(list) {
     setAttr(row, "aria-current", e.id === chosen ? "page" : null);
     const s = stateOf(e, now);
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-c")), esc(e.content));
+    // A narrow sidebar (320 px) cuts what it shows with an ellipsis: the whole of it is the tooltip (PIXD-119).
+    setAttr(/** @type {HTMLElement} */ (row.querySelector(".adm-row-c")), "title", e.content || null);
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), `${dot(s.dot)}<span class="vh">${esc(s.label)}</span>`);
     setAttr(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), "title", s.label);
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-b")), e.battery === null ? "" : `${e.charging ? icon("bolt") : ""}${e.battery} %`);

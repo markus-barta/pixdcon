@@ -90,14 +90,18 @@ export function openEnlargedPreview(device, opener, options = {}) {
       });
     }
     const pv = previewState(state, view);
-    // A built-in mode has its tile here too, as in its Devices row (PIXD-114 B2).
+    // A built-in mode has its tile here too, as in the Display Admin (PIXD-114 B2).
     preview.draw(pv.frame, { veil: pv.veil, reason: pv.reason, spinner: pv.spinner, icon: pv.builtin ? "clock" : null });
     const scale = preview.scale();
     const status = deviceStatus(view, state);
+    // A built-in mode shows no frame of pixdcon's: the one pixdcon still holds is of the scene before, so the footer
+    // does not date it (PIXD-119). Otherwise it dates the last frame, also a bad or stale one.
     const frame = state.previews.get(view.name);
-    const received = frame?.receivedAt
-      ? `last frame ${clock(frame.receivedAt)}, ${ago(frame.receivedAt, state.now)}`
-      : "no frame yet";
+    const received = pv.builtin
+      ? "drawn by the display itself"
+      : frame?.receivedAt
+        ? `last frame ${clock(frame.receivedAt)}, ${ago(frame.receivedAt, state.now)}`
+        : "no frame yet";
     setHtml(
       /** @type {HTMLElement} */ (zoom.querySelector(".zoom-f")),
       `${dot(status.dot)}${esc(status.label)} · ${size.width} × ${size.height} shown at ${scale}× · ${esc(received)} · pixel grid ${view.preview?.showGrid ? "on" : "off"}`,

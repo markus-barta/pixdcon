@@ -7564,6 +7564,25 @@ test("r4 harness: guard probe r6: pixel frame validity, canvas pixels, grid, vei
   } finally { preview.destroy(); host.remove(); }
 }));
 
+test("PIXD-119: the enlarged view of a built-in mode does not date the frame pixdcon still holds (it is of the scene before); a scene's frame is dated", async () => r6Browser(async () => {
+  const world = r4World({ devices: [{ name: "d1", o: { scene: "builtin:clock" } }, { name: "d2" }] });
+  r4NewEpoch(world);
+  const frame = (/** @type {string} */ device) => ({ device, width: 32, height: 8, source: "runtime", receivedAt: at("18:42:06"), frameSeq: 1, rgbBase64: Buffer.alloc(32 * 8 * 3).toString("base64") });
+  r4Live(world, "preview", frame("d1"));
+  r4Live(world, "preview", frame("d2"));
+  const enlarged = await r5Module("components/enlarged-preview.js");
+  const opener = pageRoot();
+  let preview = enlarged.openEnlargedPreview("d1", opener);
+  try {
+    const foot = () => r4Text(fakeDocument.body.querySelector(".zoom-f"));
+    assert.match(foot(), /drawn by the display itself/);
+    assert.doesNotMatch(foot(), /last frame/, "the held frame is of the scene before: not dated");
+    preview.close();
+    preview = enlarged.openEnlargedPreview("d2", opener);
+    assert.match(foot(), /last frame \d\d:\d\d/, "a scene's frame is dated");
+  } finally { preview.close(); opener.remove(); }
+}));
+
 test("r4 harness: guard probe r6: enlarged preview follows device ids, replacement lives, keyboard, resize and close ownership", async () => r6Browser(async ({ window }) => {
   const world = r4World({ devices: [{ name: "d1" }, { name: "d2", o: { scene: "weather", source: "overlay" } }] });
   r4NewEpoch(world);
