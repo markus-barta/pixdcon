@@ -378,6 +378,23 @@ input[type=range]:disabled{opacity:.5}
   .opt .tag.mine{color:var(--text-2)}
   .opt-sep{height:1px;background:var(--line);margin:6px 10px}
   .below{min-height:20px;margin-top:10px;font-size:12px;line-height:20px;color:var(--text-3);display:flex;gap:8px;align-items:center}
+  .adv{margin-top:16px;padding:0 24px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
+  .adv summary{list-style:none;display:flex;align-items:center;gap:6px;height:48px;cursor:pointer;font-weight:600;font-size:13px}
+  .adv summary::-webkit-details-marker{display:none}
+  .adv[open] summary .i{transform:rotate(90deg)}
+  .adv .t3{font-size:12px;font-weight:400;margin-left:8px}
+  .recov{margin:14px 0 0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:12px}
+  .recov li{display:grid;grid-template-columns:24px minmax(0,1fr);column-gap:8px;font-size:13px;line-height:20px;color:var(--text-2)}
+  .recov li::before{counter-increment:s;content:counter(s);width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--line-strong);font-size:11px;line-height:20px;text-align:center;color:var(--text-2);margin-top:0}
+  .recov b{color:var(--text);font-weight:600}
+  .cmd{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code-bg);font:12px var(--mono);color:var(--text);max-width:560px}
+  .cmd span{flex:1;overflow-x:auto;white-space:nowrap}
+  @media (max-width:1100px){.dev-grid{grid-template-columns:340px minmax(0,1fr);column-gap:16px}.opts{grid-template-columns:1fr}.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
+  @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.sec,.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
+}
+/* The scene settings form (components/settings-form.js): on a Device page and under a pixel display's Shows
+   in the Display Admin (PIXD-141). */
+:is(.p-device, .adm-opts) {
   .grp{margin-top:20px}
   .grp h3{padding:0 0 4px}
   .set-h{display:grid;grid-template-columns:minmax(0,1fr) 384px;column-gap:24px;align-items:start;padding-bottom:8px;border-bottom:1px solid var(--line)}
@@ -422,19 +439,6 @@ input[type=range]:disabled{opacity:.5}
   .mk .under{color:var(--text-3)}
   .mk .chg{color:var(--accent);font-weight:500}
   .mk .bad{color:var(--bad);font-weight:500}
-  .adv{margin-top:16px;padding:0 24px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-  .adv summary{list-style:none;display:flex;align-items:center;gap:6px;height:48px;cursor:pointer;font-weight:600;font-size:13px}
-  .adv summary::-webkit-details-marker{display:none}
-  .adv[open] summary .i{transform:rotate(90deg)}
-  .adv .t3{font-size:12px;font-weight:400;margin-left:8px}
-  .recov{margin:14px 0 0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:12px}
-  .recov li{display:grid;grid-template-columns:24px minmax(0,1fr);column-gap:8px;font-size:13px;line-height:20px;color:var(--text-2)}
-  .recov li::before{counter-increment:s;content:counter(s);width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--line-strong);font-size:11px;line-height:20px;text-align:center;color:var(--text-2);margin-top:0}
-  .recov b{color:var(--text);font-weight:600}
-  .cmd{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code-bg);font:12px var(--mono);color:var(--text);max-width:560px}
-  .cmd span{flex:1;overflow-x:auto;white-space:nowrap}
-  @media (max-width:1100px){.dev-grid{grid-template-columns:340px minmax(0,1fr);column-gap:16px}.opts{grid-template-columns:1fr}.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
-  @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.sec,.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
   @media (max-width:760px){
     .set-acts{gap:4px}
     .set-acts .btn{padding-inline:8px}
@@ -444,6 +448,11 @@ input[type=range]:disabled{opacity:.5}
     .slot-revert{min-width:108px}
   }
   @media (max-width:380px){.set-acts{flex-wrap:wrap}.slot-clear{flex-basis:100%;min-height:44px}}
+}
+/* The Display Admin's options: the Device page's narrow-width form rules, for the pane's width. */
+.adm-opts {
+  @media (max-width:1100px){.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
+  @media (max-width:760px){.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}}
 }
 
 /* ---- Overlays (pixd-overlays-*) ---- */

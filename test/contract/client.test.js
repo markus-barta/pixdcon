@@ -2749,7 +2749,8 @@ function r4Server(world) {
           // The story's edit objects, captured at submission: values alone
           // cannot acknowledge an equal-valued replacement (gate F).
           submitted: new Map(world.story?.edits ?? []),
-          formScope: world.story?.page === "device" ? r4FormScope(world.story) : null,
+          // The settings form's scope: on the Device page and under the Display Admin's Shows (PIXD-141).
+          formScope: world.story?.page === "device" || world.story?.page === "displays" ? r4FormScope(world.story) : null,
           opening: world.story?.opening,
           storyTime: world.story?.clock ?? 0,
           /** @param {number} status @param {unknown} [answer] */
@@ -3015,12 +3016,29 @@ const R4_PAGES = {
   displays: {
     module: () => displaysPage,
     params: { name: "d1" },
-    pieces: (root) => [
+    pieces: (root) => {
+      const shown = r4State().devices.get("d1");
+      const action = shown && r4State().ops.get(`settings:d1/${shown.desired.scene.scene}@${shown.epoch}/${shown.incarnation}`);
+      return [
       // Each choice as it reads ("Showing now", "Switching…", its fit), pressed and enabled, and the slot's failure line.
       ["admin d1 shows", ["epoch", "life", "token"], `${root.querySelectorAll(".adm-choice").map((/** @type {any} */ b) => `${r4Text(b)}${b.getAttribute("aria-pressed") === "true" ? " [pressed]" : ""}${b.disabled ? " [disabled]" : ""}`).join(" / ")} | ${r4Text(root.querySelector(".adm-tabp .adm-fail"))} | ${r4Text(root.querySelector(".adm-more"))}`],
+      // PIXD-141: what overrides the choice (an automation's scene overlay) and Return to your choice, in the control
+      // page's restore slot; and the options form under Shows, the control page's (components/settings-form.js).
+      ["admin d1 override", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-now"))} | ${r4Button(root.querySelector('.adm-now [data-act="return"]'))}`],
+      ["admin d1 settings context", ["epoch", "life", "scene", "membership"], r4Text(root.querySelector(".adm-opts .set-desc"))],
+      // The form's title, rows, load state and status line, as on the Device page (r7: each outcome leaf has a piece).
+      ["admin d1 scene definition shown", ["epoch", "life", "scene", "schema"], r4Definition(root)],
+      ["admin d1 settings load outcome", (said) => said === "∅ | ∅" ? ["epoch", "life", "scene", "token"] : ["opening", "epoch", "life", "scene", "token"], `${r4Text(root.querySelector(".set-body .below"))} | ${r4Button(root.querySelector('.set-body [data-act="retry"]'))}`],
+      ["admin d1 settings status line", (said) => r4StatusDeps(said, action), r4Text(root.querySelector(".set-status"))],
+      ["admin d1 field n", R4_BOOKKEEPING, r4Value(field(root, "n"))],
+      ["admin d1 row marker of n", r4MarkerDeps, r4Marker(root, "n")],
+      ["admin d1 settings Save and Revert", ["epoch", "life", "scene", "token"], `${r4Button(root.querySelector('.adm-opts [data-act="save"]'))} | ${r4Button(root.querySelector('.adm-opts [data-act="revert"]'))} | ${r4Button(root.querySelector('.adm-opts [data-act="clear"]'))}`],
       ["admin d1 mode", ["epoch", "life", "token"], `${root.querySelectorAll('.adm-acts [data-act="mode"]').map((/** @type {any} */ b) => `${b.getAttribute("data-mode")}${b.disabled ? "x" : "o"}`).join(" ")} | ${r4Text(root.querySelector(".adm-mode-fail"))}`],
       ["focus", ["opening", "revision"], r4Focus(root)],
-    ],
+    ];
+    },
+    // Shows has one kind of field to type into: the options form's (PIXD-141); a typed value of n is an edit there.
+    type: (ctx) => r4Type(field(ctx.root, "n"), "7"),
   },
   "displays settings": {
     module: () => displaysPage,
@@ -3258,6 +3276,7 @@ const R4_KINDS = [
   // PIXD-138: the Display Admin's pane of a pixel display: Shows (a scene), Play/Pause/Stop, and in Settings the
   // brightness and the entry's room, in the slots the Devices and config pages use.
   { name: "displays scene", site: "web/js/pages/displays.js (chooseScene)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
+  { name: "displays restore", site: "web/js/pages/displays.js (returnToChoice)", page: "displays", world: r4d1({ source: "overlay" }), request: ["DELETE", "/api/v2/devices/d1/scene-overlay"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-now [data-act="return"]')) },
   { name: "displays mode", site: "web/js/pages/displays.js (setMode)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-acts [data-act="mode"][data-mode="pause"]')) },
   // The slider is held while its level is being set, as on the Devices row (Codex round 3 on #76).
   { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change"), invariant: r4RangeHeld },
@@ -3427,7 +3446,9 @@ R4_KINDS.push(
  */
 function r4Unreachable(kind, change) {
   if (change === "type" && !R4_PAGES[kind.page].type && !(kind.page === "devices" && !(kind.world.devices ?? []).length)) return `the ${kind.page} page has no field to type into`;
-  if ((change === "commit" || change === "newer draft" || change === "other field") && kind.page !== "device") return `the ${kind.page} page has no settings form`;
+  // The settings form is on the Device page and, under Shows, in the Display Admin (PIXD-141).
+  if ((change === "commit" || change === "newer draft" || change === "other field") && kind.page !== "device" && kind.page !== "displays")
+    return `the ${kind.page} page has no settings form`;
   if (change === "commit" && ["settings save", "settings reset save", "settings save rejected", "settings revert", "settings clear overlays"].includes(kind.name))
     return "Save, Revert and Clear are one busy slot: Save stays disabled while the operation runs";
   // The Save is clicked and sent, and pixdcon refuses it by the same definition that refuses the preview: nothing is committed.
@@ -9122,6 +9143,7 @@ const R4_INVENTORY = [
   "web/js/pages/displays.js · chooseScene · await · store",
   "web/js/pages/displays.js · setMode · await · store",
   "web/js/pages/displays.js · setBrightness · await · store",
+  "web/js/pages/displays.js · returnToChoice · await · store",
   "web/js/pages/health.js · loadLog · ops failed · render",
   "web/js/pages/health.js · loadLog · await · store",
   "web/js/pages/overlays.js · clear · ops done · slot note",
@@ -9334,7 +9356,15 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // unchanged. displays.js render: the House branch writes the three panes'
   // `hidden` and paneSig, synchronously, as the frame branch does; its pane is
   // the frames part's album card (web/frames, outside this inventory).
-  assert.equal(digest, "dfc2e05899deebc04248c4f014325de06cb14e61b619ae322206da769e941828", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: dfc2e05899deebc04248c4f014325de06cb14e61b619ae322206da769e941828
+  // PIXD-141 options under Shows: 465 -> 468 writers; extractor and owner
+  // tags unchanged. displays.js closeOpts and paintOpts write `opts` (the
+  // settings form of the shown display's life while Shows is open; ended and
+  // destroyed on another tab, display, life, a frame or unmount) and the
+  // host's `hidden`, synchronously, from render; the form's own state and
+  // requests are components/settings-form.js's (as on the Device page; the
+  // displays stories run its commit, newer draft and other field changes).
+  assert.equal(digest, "9ae394059ff40d3996a1ce5e4d7c7246b7a20d7c4e908bb87d3fc63b84eab316", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -13074,13 +13104,15 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * the slot of each of name, room and note (their rows' lines, and whether
  * each field takes a change), and the brightness slot; its pieces observe
  * them.
+ * PIXD-141: 43 -> 44, the pane's Shows reads the restore slot (Return to your
+ * choice, the control page's slot); its "admin d1 override" piece observes it.
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
-  assert.ok(sites.length >= 43, `B3 callback observation: ${sites.length} sources; 42 sources fails`);
+  assert.ok(sites.length >= 44, `B3 callback observation: ${sites.length} sources; 43 sources fails`);
   assert.ok(sites.some((site) => site.id.startsWith("web/js/pages/device.js · state · previewFailure · ")), "B3 callback observation still lists pages/device.js · state · previewFailure");
 }
 
-test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 42 sources fails", async (t) => {
+test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 43 sources fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const evidence = await r7RunAudits(t);
   r5B3RequirePreviewSource(evidence.sites);
@@ -13091,7 +13123,7 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sites } = await r7RunAudits(t);
   r5B3RequirePreviewSource(sites);
-  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /42 sources fails/);
+  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /43 sources fails/);
   const files = r4WebFiles();
   for (const shape of ["spread", "late assignment"]) {
     const changed = files.map((file) => {
@@ -13113,8 +13145,8 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
       return { ...file, src: file.src.slice(0, call.start) + replacement + file.src.slice(call.end) };
     });
     const extracted = r7OutcomeSites(changed);
-    assert.equal(extracted.length, 42, shape + ": the historical extraction gap is reproduced");
-    assert.throws(() => r5B3RequirePreviewSource(extracted), /42 sources fails/);
+    assert.equal(extracted.length, 43, shape + ": the historical extraction gap is reproduced");
+    assert.throws(() => r5B3RequirePreviewSource(extracted), /43 sources fails/);
   }
 });
 

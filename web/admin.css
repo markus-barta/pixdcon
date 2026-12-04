@@ -88,8 +88,17 @@
 .adm-fail{display:flex;align-items:center;gap:6px;margin:12px 0 0;color:var(--bad);font-size:13px}
 .adm-mode-fail{margin:4px 0 0}
 .adm-fail:empty{display:none}
-.adm-more{margin:16px 0 0;font-size:13px;color:var(--text-2)}
-.adm-more a{color:var(--accent)}
+/* PIXD-141: what overrides the choice (an automation's overlay), and the options of what it shows */
+.adm-now{display:grid;gap:4px;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:var(--r-ctl);background:var(--tint)}
+.adm-now[data-tint="ovr"]{border-left-color:var(--ovr);background:var(--ovr-tint)}
+.adm-now p{margin:0}
+.adm-now-t{font-size:14px}
+.adm-now-s{font-size:12.5px;color:var(--text-2);overflow-wrap:anywhere}
+.adm-now-s code{font-size:12px}
+.adm-now-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:6px}
+.adm-now-a:empty{display:none}
+.adm-now-f{color:var(--bad);font-size:12.5px}
+.adm-opts{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 
 /* Settings of a pixel display: the frames' rows (frames.css under .p-frames) */
 .adm-pform{margin-top:0 !important}
