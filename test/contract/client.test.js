@@ -9371,7 +9371,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // is the Device page's guard: `rendering` and `renderAgain`, set and
   // cleared synchronously in render around draw(); a render asked for
   // during one runs once it is done (the form's cleanup publishes at once).
-  assert.equal(digest, "4cddbf4fa6f77c62c8194043b7e7a81ce84c07602c2d7a4a40729569d6d6d959", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 4cddbf4fa6f77c62c8194043b7e7a81ce84c07602c2d7a4a40729569d6d6d959
+  // PIXD-148 Photos page: 472 -> 471 writers. pages/photos.js mount and
+  // unmount write `root` and its innerHTML, synchronously (the page is a
+  // slot for the frames part, which owns its state); displays.js loses the
+  // House row and pane (their writers are gone).
+  assert.equal(digest, "f89af6733957a0391c1f3ddb4b7ed8a1e0b9d29b2ac028395151ae48d497e8ad", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

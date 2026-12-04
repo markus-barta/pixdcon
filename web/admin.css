@@ -132,12 +132,6 @@
 .adm-fslot[data-admin-tab="advanced"] .p-frames .fc-settings,
 .adm-fslot:not([data-admin-tab="advanced"]) .p-frames :is(.fc-facts,.fc-remove){display:none}
 .adm-fhead{padding-bottom:16px}
-/* House (PIXD-139): the album's card, opened, with the left-out photos; no frame, no tabs */
-.adm-fslot[data-admin-house] .p-frames .fx-album{display:grid}
-.adm-fslot[data-admin-house] .p-frames .fx-card{display:none}
-.adm-fslot[data-admin-house] .p-frames .fa-toggle{display:none}
-.adm-house-i{display:grid;place-items:center;height:40px;border-radius:8px;background:var(--tint);color:var(--text-2)}
-.adm-house{margin-bottom:6px}
 
 /* ---- narrow: the sidebar is the first screen; a display opens full width with a way back ---- */
 @media (max-width: 899px){
@@ -154,3 +148,13 @@
   .adm-choice{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "d" "fit";gap:4px}
   .adm-fit{justify-content:flex-start;text-align:left}
 }
+
+/* Photos (PIXD-148): the frames part's album card, opened, with the left-out photos; no frame cards */
+.ph-slot[data-album-page] .p-frames .fx-album{display:grid}
+.ph-slot[data-album-page] .p-frames .fx-card{display:none}
+.ph-slot[data-album-page] .p-frames .fa-toggle{display:none}
+.ph-slot[data-album-page] .p-frames{margin-top:0}
+.ph-slot[data-album-page] .p-frames :is(.fx-load,.fx-empty){display:none}
+.ph-slot[data-album-page] .p-frames .fx-h:not(:has(.sub.bad)){display:none}
+.ph-slot[data-album-page] .p-frames .fx-h h2,.ph-slot[data-album-page] .p-frames .fx-h .sub:not(.bad){display:none}
+.ph-slot[data-album-page] .fx-pairing{display:none}
