@@ -189,12 +189,15 @@ export function createSaver(deps) {
     /** The page changes (or Enter): every draft is committed and sent now. */
     commitDrafts() {
       if (drafts.size === 0) return Promise.resolve();
+      // A newer value is a new try: what its row said about an older one that failed is gone, as edited() does.
+      for (const key of drafts) marks.delete(key);
       drafts.clear();
       stopTimer();
       return flush();
     },
     /** What was typed or slid goes now, not after its settle time (Enter in the form): drafts too. */
     flushNow() {
+      for (const key of drafts) marks.delete(key);
       drafts.clear();
       stopTimer();
       return flush();

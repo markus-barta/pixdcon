@@ -328,3 +328,18 @@ test("saver (PIXD-146): the page changing commits every draft; Enter (flushNow) 
   assert.equal(await r.saver.commitDrafts(), undefined, "nothing to commit: nothing sent");
   assert.equal(r.patches.length, 2);
 });
+
+test("saver (PIXD-146, Codex round 2 on #83): a draft committed by the page changing replaces an older failure of its row and goes", async () => {
+  const r = rig({ [NAME]: "a", "@room": "" });
+  r.edit(NAME, "First");
+  await r.pass(0);
+  r.form[NAME] = "Second";
+  r.saver.draft(NAME);
+  r.patches[0].fail("no answer");
+  await r.pass(0);
+  assert.equal(r.saver.marks.get(NAME)?.state, "failed", "the first try failed");
+  assert.equal(r.patches.length, 1, "the draft did not go with the follow-up");
+  void r.saver.commitDrafts();
+  await r.pass(0);
+  assert.deepEqual(r.patches[1]?.body, { displayName: "Second" }, "the newer value goes, the old failure gone");
+});
