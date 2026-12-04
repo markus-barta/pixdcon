@@ -110,6 +110,8 @@ test("admin page: House (PIXD-139) is the first row; its pane is the frames part
   assert.match(page, /setAttr\(slot, "data-admin-house", ""\)/);
   assert.match(frames, /Boolean\(root\?\.closest\("\[data-admin-house\]"\)\)/, "the album card is open in the House pane");
   assert.match(frames, /else if \(act === "show-again"\) await showAgain\(button\);/);
+  // Switching between House and a frame keeps the part in its slot: it paints for the new mode at once (Codex P3 on #77).
+  assert.match(frames, /if \(root\.parentElement === slot\) \{\s*render\(\);\s*return;\s*\}/);
 });
 
 test("admin page: the router opens #/displays, and another display or tab updates the page in place", () => {

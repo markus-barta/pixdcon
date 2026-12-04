@@ -1274,7 +1274,13 @@ function mount(target) {
  */
 function place() {
   const slot = document.querySelector("[data-wall-frames]");
-  if (!root || !pairing || !slot || root.parentElement === slot) return;
+  if (!root || !pairing || !slot) return;
+  // Already in its slot: the Display Admin may have switched it between House and a frame (attributes on the slot,
+  // PIXD-139): painted for that now, not at the next answer.
+  if (root.parentElement === slot) {
+    render();
+    return;
+  }
   // The requests go into their own slot above the displays. A Devices page without that slot (an older copy of it, still open across an update) keeps them at the head of the part: never lost, and never heard twice.
   seatPairing(pairing, root, document.querySelector("[data-wall-pairing]"), onClick);
   slot.append(root);

@@ -182,8 +182,7 @@ export class FramesService {
     // A frame that owns its settings gets none back: what it reports is the truth. It steps through the album
     // itself, so it gets the left-out photos (contract 2.3.0): every frame's and its own, with their revision.
     if (CLIENT_TYPES[client.type].settingsBy !== "frame") return { ...timing, settings: client.settings, settings_rev: client.rev };
-    const lists = this.clients.hiddenLists(name);
-    return { ...timing, hidden: { rev: lists.rev, all: lists.all.map((key) => this.#guidOfKey(key)), device: lists.device.map((key) => this.#guidOfKey(key)) } };
+    return { ...timing, ...this.hiddenAnswer(name) };
   }
 
   /**
@@ -656,13 +655,17 @@ export class FramesService {
   }
 
   /**
-   * A photo's key, the album first: an album photo of that guid (any case),
-   * then a key left out already, then what the id says by itself
-   * (photoKeyOf: only a UUID's image id is read as one, so a name like
-   * "legacy-abcdef" is never "legacy").
-   * @param {unknown} id @returns {string|null}
+   * A photo's key, in this order: an album photo of that guid (any case);
+   * a key left out already (a name keeps its meaning after its photo left
+   * the album); an image id of an album photo; what the id says by itself
+   * (photoKeyOf: a UUID, a UUID's image id, else the name). An image id of
+   * a non-UUID guid counts only as exactly the id this server hands that
+   * frame now, so "legacy-abcdef" is the photo of that name unless it is
+   * the very id of "legacy" for this frame (codex rounds 2–5 on #77). For
+   * iCloud's photoGuids (UUIDs) no id can be read two ways.
+   * @param {unknown} id @param {string|null} [frame] the frame that sends it @returns {string|null}
    */
-  #keyOf(id) {
+  #keyOf(id, frame = /** @type {string|null} */ (null)) {
     if (typeof id !== "string") return null;
     const photos = this.deps.album.photos();
     const upper = id.toUpperCase();
@@ -670,6 +673,13 @@ export class FramesService {
     if (named) return keyOfGuid(named.guid);
     // A photo left out already, under this name: the same key, also after it left the album.
     if (/^[A-Za-z0-9_-]{1,80}$/.test(id) && this.clients.isHiddenKey(keyOfGuid(id))) return keyOfGuid(id);
+    // An image id this server hands the frame for an album photo now (its photoGuid without dashes, a dash, the 6 hex
+    // digits of its render), whatever its guid's shape. A UUID's image id from older settings is read by photoKeyOf.
+    const image = /^([A-Za-z0-9_]{1,64})-[0-9a-f]{6}$/.exec(id);
+    const drawn = image && frame && CLIENT_TYPES[this.clients.get(frame).type].capabilities.includes("images")
+      ? photos.find((photo) => keyOfGuid(photo.guid) === image[1].toUpperCase())
+      : undefined;
+    if (drawn && this.#idOf(/** @type {string} */ (frame), drawn.guid) === id) return keyOfGuid(drawn.guid);
     return photoKeyOf(id);
   }
 
@@ -687,6 +697,19 @@ export class FramesService {
   }
 
   /**
+   * The left-out lists for a frame that owns its settings (the iPad), in
+   * the album's spelling: in its state, sync and command answers (2.3.0).
+   * Other frames: nothing (their playlists leave the photos out).
+   * @param {string} name
+   * @returns {{hidden?: {rev: number, all: string[], device: string[]}}}
+   */
+  hiddenAnswer(name) {
+    if (CLIENT_TYPES[this.clients.get(name).type].settingsBy !== "frame") return {};
+    const lists = this.clients.hiddenLists(name);
+    return { hidden: { rev: lists.rev, all: lists.all.map((key) => this.#guidOfKey(key)), device: lists.device.map((key) => this.#guidOfKey(key)) } };
+  }
+
+  /**
    * POST /api/v2/clients/{name}/hide and /unhide: a frame leaves a photo out
    * (of itself or of every frame) or shows it again. Idempotent; a photo no
    * longer in the album is taken too, so a frame's queue of them drains.
@@ -700,10 +723,18 @@ export class FramesService {
     const scope = b?.scope;
     if (scope !== "all" && scope !== "device")
       throw new HttpError(400, "invalid_request", 'scope is "device" or "all"');
-    const key = this.#keyOf(b?.photo);
+    const key = this.#keyOf(b?.photo, name);
     if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid or an image id");
-    if (show) this.clients.unhide(name, key, scope);
-    else this.clients.hide(name, key, scope);
+    if (show) this.clients.unhide(name, key, scope, true);
+    else {
+      this.clients.hide(name, key, scope);
+      // A photo chosen in the page to come next on an inkplate, now left out of it: the choice is taken back as
+      // the page takes it back (its playlist goes on as before it, when it has not moved on yet).
+      for (const other of scope === "all" ? this.clients.list().map((client) => client.name) : [name]) {
+        const next = this.clients.get(other).playlist?.next;
+        if (next && keyOfGuid(next) === key) this.clients.chooseNext(other, null);
+      }
+    }
     return { ok: true, photo: this.#guidOfKey(key), scope };
   }
 

@@ -1079,7 +1079,7 @@ test("frames: iPad settings (contract 2.0) — the frame reports them, the page 
   assert.deepEqual([settled.settings.interval, settled.settings.brightness], [300, 0.7]);
   assert.deepEqual(settled.ignored, ["brightness"]);
   assert.equal(settled.lastSet.status, "done");
-  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [], hidden: { rev: 0, all: [], device: [] } });
   // sync is optional for the iPad and carries no settings either.
   const sync = (await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body;
   assert.deepEqual([sync.api, "settings" in sync, "images" in sync], [1, false, false]);
@@ -1097,31 +1097,31 @@ test("frames: commands reach a waiting iPad at once, are delivered until done, e
   assert.deepEqual([invalid.status, invalid.body.code], [400, "invalid_command"]);
 
   const empty = await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B });
-  assert.deepEqual(empty.body, { commands: [] });
+  assert.deepEqual(empty.body, { commands: [], hidden: { rev: 0, all: [], device: [] } }, "the left-out lists ride along (2.3.0)");
 
   const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
   await new Promise((r) => setTimeout(r, 50));
   const sent = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "next" } });
   assert.equal(sent.status, 201);
-  assert.deepEqual((await waiting).body, { commands: [{ id: "c1", name: "next" }] });
+  assert.deepEqual((await waiting).body.commands, [{ id: "c1", name: "next" }]);
 
   // Not done yet: delivered again.
-  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B })).body, { commands: [{ id: "c1", name: "next" }] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B })).body.commands, [{ id: "c1", name: "next" }]);
   await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { done: ["c1"] } });
 
   // A second poll ends the first with no commands.
   const firstPoll = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
   await new Promise((r) => setTimeout(r, 50));
   const secondPoll = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
-  assert.deepEqual((await firstPoll).body, { commands: [] });
+  assert.deepEqual((await firstPoll).body.commands, []);
   await new Promise((r) => setTimeout(r, 50));
   await clock.advance(30_000);
-  assert.deepEqual((await secondPoll).body, { commands: [] }, "the time is up");
+  assert.deepEqual((await secondPoll).body.commands, [], "the time is up");
 
   // A command older than 30 s is dropped.
   await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "pause" } });
   await clock.advance(31_000);
-  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [], hidden: { rev: 0, all: [], device: [] } });
 });
 
 test("frames: the album link is accepted, shown to the page, never logged; clients.json holds hashes only", async (t) => {
@@ -1342,6 +1342,58 @@ test("frames: hide a photo (Codex round 4 on #77): a restart, a choice then a hi
   album3.remove("legacy-abcdef");
   for (let i = 0; i < 2; i += 1) await call3("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } });
   assert.deepEqual((await call3("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => h.guid), ["legacy"]);
+});
+
+test("frames: hide a photo (Codex round 5 on #77, OMARCHY-IPAD on 2.3.0): an image id of any album photo; a chosen photo left out is taken back as the page takes it back; the iPad's unhide all clears its own entry; the lists ride on /commands and wake its wait", async (t) => {
+  // An image id of an album photo whose guid is no UUID is that photo.
+  {
+    const { call, pair, album } = await stack(t);
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    album.photos().push({ guid: "legacy-abcdef", taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+    const id = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id).find((/** @type {string} */ i) => i.startsWith("legacyabcdef-"));
+    assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: id, scope: "device" } })).body.photo, "legacy-abcdef");
+    const after = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id);
+    assert.equal(after.some((/** @type {string} */ i) => i.startsWith("legacyabcdef-")), false, "left out");
+  }
+  // A photo chosen to come next, handed out, then left out before the frame moved: the next list is the one a
+  // cancel in the page gives, without that photo.
+  const run = async (/** @type {"hide"|"cancel"} */ how) => {
+    const { call, pair } = await stack(t, { photos: 4 });
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order: "random" } } });
+    const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+    const first = await ids();
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${first[2]}-abcdef` } });
+    const before = await ids();
+    const chosen = before[3];
+    await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: chosen } });
+    assert.equal((await ids())[0], chosen);
+    if (how === "hide") await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: `${chosen}-abcdef`, scope: "device" } });
+    else await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+    return { list: await ids(), chosen, next: (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "inkplate6").next };
+  };
+  const hidden = await run("hide");
+  const cancelled = await run("cancel");
+  assert.deepEqual(hidden.list, cancelled.list.filter((/** @type {string} */ id) => id !== hidden.chosen));
+  assert.equal(hidden.next ?? null, null, "no choice shown any more");
+  // The iPad: unhide with scope all clears every frame's entry and its own; another frame's own stays.
+  const { call, pair } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const B = "22222222-BBBB-4000-8000-000000000002";
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "all" } });
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: B, scope: "all" } });
+  const left = (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => [h.scope, h.frame]);
+  assert.deepEqual(left, [["frame", "inkplate6"]], "the iPad's own entry went with every frame's; the inkplate's stays");
+  // The lists ride on /commands, and a change wakes a waiting poll at once (the clock is manual: only a wake ends it).
+  const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "all" } });
+  const woke = await waiting;
+  assert.deepEqual([woke.status, woke.body.commands, woke.body.hidden.all], [200, [], [B]]);
+  assert.equal((await call("GET", "/api/v2/clients/inkplate6/commands?wait=0", { token: TOKEN_A })).body.hidden, undefined, "an inkplate gets no lists (its playlist leaves the photos out)");
 });
 
 test("frames: settings and pairing survive a restart", async (t) => {

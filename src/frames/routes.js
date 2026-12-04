@@ -124,7 +124,8 @@ export function registerFrameRoutes(server, frames) {
       ctx.req.on("close", onClose);
       try {
         const commands = await clients.waitForCommands(ctx.params.name, wait * 1000, gone.signal);
-        return server.answer({ commands });
+        // The iPad's left-out lists ride along (2.3.0): a change wakes the wait, so they arrive at once.
+        return server.answer({ commands, ...(clients.clients.has(ctx.params.name) ? frames.hiddenAnswer(ctx.params.name) : {}) });
       } finally {
         ctx.req.off("close", onClose);
       }

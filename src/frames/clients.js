@@ -528,23 +528,42 @@ export class FrameClients {
     if (list.has(guid)) return false;
     list.set(guid, this.deps.clock.now());
     if (scope === "device") this.hidden.frames.set(name, list);
+    this.#hiddenChanged();
+    return true;
+  }
+
+  /** The left-out lists changed: a new rev, saved, and every waiting command poll answers now, so a frame that
+   *  takes the lists from its answers (the iPad) has them at once (PIXD-139, contract 2.3.0). */
+  #hiddenChanged() {
     this.hidden.rev += 1;
     this.#dirty();
-    return true;
+    for (const [name, entry] of [...this.polls]) {
+      this.polls.delete(name);
+      entry.wake.abort();
+      entry.resolve(this.clients.has(name) ? this.#deliverable(this.get(name)) : []);
+    }
   }
 
   /**
    * Show a photo again, in one scope; idempotent.
    *
    * @param {string} name @param {string} guid @param {"all"|"device"} scope
+   * @param {boolean} [own] with "all": also this frame's own entry
    * @returns {boolean} the lists changed
    */
-  unhide(name, guid, scope) {
-    const list = scope === "all" ? this.hidden.all : this.hidden.frames.get(name);
-    if (!list?.delete(guid)) return false;
-    if (scope === "device" && list.size === 0) this.hidden.frames.delete(name);
-    this.hidden.rev += 1;
-    this.#dirty();
+  unhide(name, guid, scope, own = false) {
+    let changed = scope === "all" && this.hidden.all.delete(guid);
+    // A frame that shows a photo again on every frame shows it again on itself too: its own entry goes as well
+    // (`own`; OMARCHY-IPAD on 2.3.0). Another frame's own choice stays; the page shows each entry again by itself.
+    if (scope === "device" || own) {
+      const list = this.hidden.frames.get(name);
+      if (list?.delete(guid)) {
+        changed = true;
+        if (list.size === 0) this.hidden.frames.delete(name);
+      }
+    }
+    if (!changed) return false;
+    this.#hiddenChanged();
     return true;
   }
 
