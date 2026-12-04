@@ -21,6 +21,7 @@ import test from "node:test";
 const { captionHtml, chipsHtml, factsHtml, hiddenHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
 const { bandHtml, formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+const settingsSource = await (await import("node:fs/promises")).readFile(new URL("../../web/frames/settings.js", import.meta.url), "utf8");
 
 const NOW = new Date("2026-12-02T21:50:00+01:00").getTime();
 const MIN = 60_000;
@@ -261,4 +262,23 @@ test("frame settings in the approved design (PIXD-140): a few choices as one seg
   assert.match(bandHtml({ start: "21:00:00", end: "07:00" }, { start: "21:00", end: "07:00" }), /left:37\.50%;width:41\.67%/, "seconds from a time input are fine");
   assert.match(bandHtml({ start: "06:00", end: "12:00" }, { start: "06:00", end: "12:00" }), /<i style="left:75\.00%;width:25\.00%"><\/i><b style="left:75\.00%"><\/b><b style="left:100\.00%"><\/b>/, "a night ending at noon ends at the band's end");
   assert.deepEqual([...bandHtml(null, { start: "23:00", end: "07:00" }).matchAll(/>(\d\d:\d\d)</g)].map((m) => m[1]), ["12:00", "18:00", "00:00", "06:00", "12:00"]);
+});
+
+test("frame settings (PIXD-142): \"Photos from\" says what the chosen value shows, as the iPad does; This month and On this day are every year", () => {
+  const frame = {
+    name: "ipad-mini", type: "ipad", capabilities: ["commands"], settingsBy: "frame",
+    schema: {
+      range: { kind: "enum", values: ["all", "d30", "d90", "m12", "m24", "ytd", "lastyear", "thismonth", "onthisday", "years"], default: "all" },
+      range_years: { kind: "set", values: [2024, 2025], default: [] },
+    },
+    settings: { range: "thismonth", range_years: [] },
+  };
+  const html = formHtml(frame, "fx1", "Europe/Vienna");
+  const month = new Date().toLocaleString("en-GB", { month: "long" });
+  assert.match(html, new RegExp(`data-key="range"[\\s\\S]*?<span class="fs-hint">This month in every year: now every ${month}\\.</span>`));
+  assert.match(html, /data-key="range_years"[\s\S]*?<span class="fs-hint">For “Chosen years”: tick one or more\.<\/span>/);
+  const onthisday = formHtml({ ...frame, settings: { range: "onthisday" } }, "fx1", "Europe/Vienna");
+  assert.match(onthisday, /Around today(?:'|&#39;|&#x27;)s date in every year, a week either side\./);
+  // The hint follows the choice: syncRow rewrites it from the row's value.
+  assert.match(settingsSource, /const valueHint = fieldOf\(key\)\.valueHint;[\s\S]*?hintEl\.textContent = valueHint\(readRow\(row\), new Date\(\)\);/);
 });
