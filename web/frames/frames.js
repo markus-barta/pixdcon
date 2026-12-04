@@ -1163,7 +1163,7 @@ function onInput(event) {
   if (!card) return;
   const row = target.closest(".fs-row");
   if (row instanceof HTMLElement) syncRow(row);
-  // What is typed is a draft: it goes when the field is left or Enter is pressed (onChange, submit) or the page
+  // What is typed is a draft: it goes when the field is left or Enter is pressed (onFocusOut, onKeydown) or the page
   // changes (place), never while typing, not even with another row's save (PIXD-146).
   if (typedField(target)) {
     card.saver.draft(row instanceof HTMLElement ? (row.dataset.key ?? "") : "");
@@ -1183,19 +1183,12 @@ function typedField(target) {
 const TYPED = new Set(["text", "number", "time", "search", "url", "email", "tel"]);
 
 /**
- * A typed field was left, or Enter committed it: its value goes now (PIXD-146). A time field is the exception while it
- * has focus: Chromium fires change for each segment typed (23:30 → 21:30 passes 02:30), so it goes when it is left
- * (onFocusOut) or with Enter (Codex round 3 on #83).
+ * What is typed goes at exactly three moments (PIXD-146): the field is left (here), Enter is pressed in it (onKeydown),
+ * or the page changes (place). Browsers' change and submit events decide nothing: Chromium fires change for each
+ * segment of a time field, and a form with several fields and no submit button is never submitted by Enter (Codex
+ * rounds 3–4 on #83).
  * @param {Event} event
  */
-function onChange(event) {
-  const target = event.target;
-  if (!typedField(target) || !(target instanceof HTMLElement)) return;
-  if (target instanceof HTMLInputElement && target.type === "time" && document.activeElement === target) return;
-  commitField(target);
-}
-
-/** @param {Event} event focus left a field: what was typed in it goes now (a time field's change may have come earlier) */
 function onFocusOut(event) {
   const target = event.target;
   if (!typedField(target) || !(target instanceof HTMLElement)) return;
@@ -1213,7 +1206,13 @@ function commitField(target) {
 
 /** @param {Event} event */
 function onKeydown(event) {
-  if (/** @type {KeyboardEvent} */ (event).key === "Escape" && closeOpen()) event.preventDefault();
+  const key = /** @type {KeyboardEvent} */ (event).key;
+  if (key === "Escape" && closeOpen()) event.preventDefault();
+  // Enter in a typed field of a settings form: what was typed goes now.
+  else if (key === "Enter" && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
+    event.preventDefault();
+    commitField(event.target);
+  }
 }
 
 /** @param {Event} event a picture of the page arrived (load) or could not be had (error) */
@@ -1307,7 +1306,6 @@ function mount(target) {
   root.addEventListener("click", onClick);
   root.addEventListener("submit", onSubmit);
   root.addEventListener("input", onInput);
-  root.addEventListener("change", onChange);
   root.addEventListener("focusout", onFocusOut);
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);

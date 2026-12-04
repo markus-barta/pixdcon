@@ -115,11 +115,11 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   // The page changing commits what was being typed (the field may be gone without a change event).
   assert.match(functionSource(source, "place"), /for \(const card of cards\.values\(\)\) void card\.saver\.commitDrafts\(\);/);
   assert.match(source, /const TYPED = new Set\(\["text", "number", "time", "search", "url", "email", "tel"\]\);/);
-  assert.match(source, /root\.addEventListener\("change", onChange\);/);
-  // A typed field commits its draft when it is left (focusout) or its change comes; a time field not while focused
-  // (Chromium fires change per segment; Codex round 3 on #83).
-  assert.match(functionSource(source, "onChange"), /if \(target instanceof HTMLInputElement && target\.type === "time" && document\.activeElement === target\) return;\s*commitField\(target\);/);
+  // A typed field commits its draft at three moments only: left (focusout), Enter in it, the page changing; no change
+  // or submit event decides (Chromium's per-segment change of a time field; no implicit submit; Codex rounds 3–4 on #83).
+  assert.doesNotMatch(source, /addEventListener\("change"/);
   assert.match(functionSource(source, "onFocusOut"), /commitField\(target\);/);
+  assert.match(functionSource(source, "onKeydown"), /else if \(key === "Enter" && typedField\(event\.target\) && event\.target instanceof HTMLElement && event\.target\.closest\("form\.fs"\)\) \{\s*event\.preventDefault\(\);\s*commitField\(event\.target\);/);
   assert.match(functionSource(source, "commitField"), /card\.saver\.commit\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : ""\);/);
   assert.match(source, /root\.addEventListener\("focusout", onFocusOut\);/);
   // Enter: the focused typed field is handed over before the queue is flushed (a browser may submit before change).
