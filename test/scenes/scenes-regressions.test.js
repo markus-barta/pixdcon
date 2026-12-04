@@ -401,3 +401,108 @@ test("health reads the boiler temperature Node-RED publishes as a numeric string
   assert.equal(handled[0], 52.37);
 });
 
+
+// --- PIXD-153: the call in Kinderzimmer groß (home/kg/ruf/markus) -------------------------------------
+const { rasterizeAwtrixApp } = await import("../../src/drivers/awtrix-raster.js");
+const CALL = "home/kg/ruf/markus";
+const DAY = "2026-12-04T10:00:00.000Z"; // 11:00 in Vienna
+const NIGHT = "2026-12-04T22:00:00.000Z"; // 23:00 in Vienna
+
+/** The right edge (x27–31) of what the scene drew, as "R" (red), "G" (green), "." (dark) or "o" (other) per pixel. */
+async function rightEdge(scene) {
+  let app;
+  const delay = await scene.render({ setBrightness: async () => {}, drawCustom: async (payload) => { app = payload; } });
+  const { frame, unsupported } = rasterizeAwtrixApp(app);
+  assert.deepEqual(unsupported, []);
+  const rows = [];
+  for (let y = 0; y < 8; y++) {
+    let row = "";
+    for (let x = 27; x < 32; x++) {
+      const [r, g, b] = frame.rgb.subarray((y * 32 + x) * 3, (y * 32 + x) * 3 + 3);
+      row += r === 0 && g === 0 && b === 0 ? "." : r > 0 && g === 0 && b === 0 ? "R" : g > 0 && r === 0 && b === 0 ? "G" : "o";
+    }
+    rows.push(row);
+  }
+  return { rows, delay, app };
+}
+const callMsg = (state, since) => JSON.stringify({ state, since, by: "taster" });
+
+test("PIXD-153: without a call topic the scene subscribes to none and draws the battery, as before", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t);
+  assert.equal(ctx.handlers.has(CALL), false);
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const { rows, delay } = await rightEdge(scene);
+  assert.equal(delay, 1000);
+  assert.ok(rows.some((row) => /R/.test(row.slice(2))), "the battery's red is drawn at x29–31");
+  assert.ok(rows.every((row) => row.slice(0, 2) === ".."), "x27–28 stay dark");
+});
+
+test("PIXD-153: 'gerufen' by day: a red '!' at x30–31 instead of the battery, blinking 500 ms on, 500 ms off", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  ctx.handlers.get(CALL)(callMsg("gerufen", DAY));
+  const on = await rightEdge(scene);
+  assert.equal(on.delay, 500, "the blink needs both halves of each second");
+  assert.deepEqual(on.rows, ["...RR", "...RR", "...RR", "...RR", "...RR", ".....", "...RR", "...RR"]);
+  t.mock.restoreAll();
+  freezeTime(t, "2026-12-04T10:00:00.500Z");
+  const off = await rightEdge(scene);
+  assert.deepEqual(off.rows, Array(8).fill("....."), "the other half: dark, and no battery");
+  assert.equal(off.delay, 500);
+});
+
+test("PIXD-153: 'gerufen' at night: the '!' dimmed and steady, no blink (a child sleeps there)", async (t) => {
+  freezeTime(t, NIGHT);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  ctx.handlers.get(CALL)(callMsg("gerufen", NIGHT));
+  const first = await rightEdge(scene);
+  assert.equal(first.delay, 1000, "no blink: one frame a second");
+  assert.deepEqual(first.rows, ["...RR", "...RR", "...RR", "...RR", "...RR", ".....", "...RR", "...RR"]);
+  assert.ok(JSON.stringify(first.app).includes("[60,0,0]"), "dimmed");
+  t.mock.restoreAll();
+  freezeTime(t, "2026-12-04T22:00:00.500Z");
+  assert.deepEqual((await rightEdge(scene)).rows, first.rows, "steady");
+});
+
+test("PIXD-153: 'unterwegs' shows a green check over x27–31 until its 'since' is 90 s old, then the battery again", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  ctx.handlers.get(CALL)(callMsg("unterwegs", "2026-12-04T09:59:00.000Z")); // 60 s ago
+  const check = await rightEdge(scene);
+  assert.equal(check.delay, 1000);
+  assert.deepEqual(check.rows, [".....", "....G", "....G", "...G.", "G.G..", ".G...", ".....", "....."]);
+  ctx.handlers.get(CALL)(callMsg("unterwegs", "2026-12-04T09:58:30.000Z")); // 90 s ago: Node-RED missed its idle
+  const after = await rightEdge(scene);
+  assert.ok(!after.rows.join("").includes("G"), "no check after 90 s");
+  assert.ok(after.rows.some((row) => /R/.test(row.slice(2))), "the battery again");
+});
+
+test("PIXD-153: 'idle', an empty, malformed or unknown payload and a payload without a time show the battery", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  for (const payload of [callMsg("idle", DAY), "", "not json", JSON.stringify({ state: "kaputt", since: DAY }), JSON.stringify({ state: "gerufen" }), "null"]) {
+    ctx.handlers.get(CALL)(callMsg("gerufen", DAY));
+    ctx.handlers.get(CALL)(payload);
+    assert.deepEqual((await rightEdge(scene)).rows, battery, `payload ${JSON.stringify(payload)}`);
+  }
+});
+
+test("PIXD-153: a changed call topic forgets the old call and ignores the old topic; cleared, the battery returns", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  ctx.handlers.get(CALL)(callMsg("gerufen", DAY));
+  ctx.update({ call_topic: "home/other/ruf" });
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "the old call is forgotten");
+  ctx.handlers.get(CALL)(callMsg("gerufen", DAY));
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "the old topic is ignored");
+  ctx.handlers.get("home/other/ruf")(callMsg("gerufen", DAY));
+  assert.notDeepEqual((await rightEdge(scene)).rows, battery, "the new topic counts");
+  ctx.update({ call_topic: "" });
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "cleared: off");
+});
