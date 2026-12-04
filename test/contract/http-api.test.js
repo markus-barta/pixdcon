@@ -862,6 +862,26 @@ test("settings drafts over HTTP: preview needs session and draft; Save with draf
     },
   ]);
 });
+test("a display's room (Display Admin, PIXD-138): PATCH stores it in config.json, the view carries it, a non-text or long one is refused", async (t) => {
+  const stack = await startStack(t, { config(config) { for (const device of config.devices) device.enabled = false; } });
+  const name = stack.app.modules.state.views()[0].name;
+  const api = async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body = undefined) => {
+    const response = await fetch(`${stack.base}${path}`, { method, headers: body === undefined ? {} : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: /** @type {any} */ (await response.json()) };
+  };
+  assert.equal((await api("GET", `/api/v2/devices/${name}`)).body.room, "", "none set: empty");
+  const set = await api("PATCH", `/api/v2/devices/${name}`, { room: "  Badezimmer " });
+  assert.equal(set.status, 200);
+  assert.equal(set.body.room, "Badezimmer");
+  const raw = /** @type {any} */ (JSON.parse((await api("GET", "/api/v2/config/raw")).body.text));
+  assert.equal(raw.devices.find((/** @type {any} */ d) => d.name === name).room, "Badezimmer", "saved in config.json");
+  for (const room of [3, "x".repeat(41)]) {
+    const bad = await api("PATCH", `/api/v2/devices/${name}`, { room });
+    assert.deepEqual([bad.status, bad.body.field], [400, "room"]);
+  }
+  assert.equal((await api("PATCH", `/api/v2/devices/${name}`, { room: "" })).body.room, "", "cleared");
+});
+
 test("adopt route: 409 not_overlay_only for a device of config.json; for a blob-only device the answer has origin config", async (t) => {
   const api = await recordedApi(t);
   let blob = false;

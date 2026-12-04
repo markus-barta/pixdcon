@@ -255,6 +255,7 @@ export function buildEffectiveConfig(
       savedScene: base?.scene ?? null,
       output: decide({ name, output: base?.output ?? null }),
       displayName: device.displayName,
+      room: device.room,
       comment: device.comment,
       preview: device.preview,
       minFrameMs: device.minFrameMs,

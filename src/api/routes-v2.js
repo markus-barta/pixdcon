@@ -84,7 +84,7 @@ export const V2_ROUTES = Object.freeze([
     path: "/api/v2/devices/:name",
     summary:
       "Device settings the UI may edit. Name, type, address and removal stay in the raw config (decision Markus)",
-    body: "{displayName?, comment?, preview?: {showGrid?, pollMs?}}",
+    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}}",
     ok: "DeviceView with the applied values",
     errors: "400 invalid_field, 404 unknown_device, 409 config_invalid",
     rows: "B-079, S-1",

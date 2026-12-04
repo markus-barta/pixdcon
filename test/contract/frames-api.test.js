@@ -1143,7 +1143,25 @@ test("frames: the album link is accepted, shown to the page, never logged; clien
 test("frames: settings and pairing survive a restart", async (t) => {
   const { call, pair, frames, dir, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);
+  // A frame that has not said it takes set yet refuses the settings, and the name and room stay as they were (Codex round 2 on #75).
+  const early = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Early", room: "Office", settings: { interval: 60 } } });
+  assert.equal(early.status >= 400, true);
+  const untouched = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "ipad-wz");
+  assert.deepEqual([untouched.displayName, untouched.room], ["", ""]);
   await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Wohnzimmer" } });
+  // The room (Display Admin, PIXD-138): trimmed, shown in the view, "" for none; a non-text or a long one is refused.
+  const roomed = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { room: "  Wohnzimmer  " } });
+  assert.deepEqual([roomed.status, roomed.body.room, roomed.body.displayName], [200, "Wohnzimmer", "Wohnzimmer"]);
+  for (const room of [7, "x".repeat(41)]) {
+    const bad = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { room } });
+    assert.deepEqual([bad.status, bad.body.code], [400, "invalid_request"]);
+  }
+  assert.equal((await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "ipad-wz").room, "Wohnzimmer");
+  // A refused patch changes nothing of it (Codex round 1 on #75): not the room, not the name.
+  const mixed = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Other", room: "Office", settings: { no_such_setting: true } } });
+  assert.equal(mixed.status, 400);
+  const after = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "ipad-wz");
+  assert.deepEqual([after.room, after.displayName], ["Wohnzimmer", "Wohnzimmer"]);
   await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { settings: { interval: 120 }, capabilities: { commands: ["next", "set"], settings: { interval: [60, 120] } } } });
   await pair("inkplate6", "inkplate", TOKEN_A);
   await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { interval_min: 30 } } });
@@ -1153,7 +1171,9 @@ test("frames: settings and pairing survive a restart", async (t) => {
   t.after(() => again.stop());
   const client = again.clients.authenticate("ipad-wz", TOKEN_B);
   assert.equal(client.displayName, "Wohnzimmer");
+  assert.equal(client.room, "Wohnzimmer", "the room survives a restart");
   assert.equal(client.settings.interval, 120, "the frame's reported settings");
+  assert.equal(again.clients.authenticate("inkplate6", TOKEN_A).room, "", "no room set: empty");
   const ink = again.clients.authenticate("inkplate6", TOKEN_A);
   assert.equal(ink.settings.interval_min, 30);
   assert.equal(ink.rev, 2);

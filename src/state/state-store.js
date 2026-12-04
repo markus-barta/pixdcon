@@ -253,6 +253,7 @@ export class StateStore extends EventEmitter {
       incarnation: state.incarnation,
       rev: state.rev,
       displayName: device.displayName,
+      room: device.room ?? "",
       comment: device.comment,
       type: device.type,
       origin: device.origin,

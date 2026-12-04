@@ -95,6 +95,7 @@
  * @property {string} ip host or host:port of the display (v1 key name kept)
  * @property {string|null} scene "Your choice": scene key, "builtin:<mode>" or null. A legacy `scenes` array is read as its first element (A-046).
  * @property {string} displayName
+ * @property {string} room the room the display is in, as the household names it ("" for none); shown only (Display Admin, PIXD-138)
  * @property {string} comment
  * @property {{showGrid: boolean, pollMs: number}} preview pollMs 1000 to 10000, default 2000 (Ulanzi screen read-back)
  * @property {Record<string, Record<string, unknown>>} sceneSettings saved settings: scene key → setting key → value
@@ -236,6 +237,7 @@
  * @property {string|null} savedScene the saved choice: `scene` of the device in config.json as it is saved now (a legacy `scenes` array read as its first element); null when none is saved and for a device that exists only in the blob. Never an overlay value. A change of it appears in the diff of the runtime config's "changed" event like any other key.
  * @property {OutputDecision} output from config.json, the environment and v1's list only
  * @property {string} displayName
+ * @property {string} [room] "" or absent for none
  * @property {string} comment
  * @property {{showGrid: boolean, pollMs: number}} preview
  * @property {number} minFrameMs
@@ -441,6 +443,7 @@
  * @property {number} incarnation `DeviceState.incarnation`: tells the views of a device that was removed and added again from those of the device before it, also for a client that missed the removal
  * @property {number} rev
  * @property {string} displayName
+ * @property {string} room "" for none
  * @property {string} comment
  * @property {DeviceType} type
  * @property {"config"|"blob"} origin "blob": the device exists only in the MQTT config overlay; changes are applied but not saved until it is adopted

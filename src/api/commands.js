@@ -106,11 +106,16 @@ export function devicePatch(patch, legacy = false) {
     patch,
     legacy
       ? ["displayName", "comment", "preview", "ip", "scene", "enabled"]
-      : ["displayName", "comment", "preview"],
+      : ["displayName", "room", "comment", "preview"],
   );
-  for (const key of ["displayName", "comment", "ip"])
+  for (const key of ["displayName", "room", "comment", "ip"])
     if (key in patch && typeof patch[key] !== "string")
       invalid(key, `${key} must be a string`);
+  // The room the display is in (Display Admin, PIXD-138): a short name, "" for none.
+  if ("room" in patch) {
+    patch.room = String(patch.room).trim();
+    if (String(patch.room).length > 40) invalid("room", "room is a text of at most 40 characters");
+  }
   if ("enabled" in patch && typeof patch.enabled !== "boolean")
     invalid("enabled", "enabled must be boolean");
   if (
