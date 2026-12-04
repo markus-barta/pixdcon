@@ -459,7 +459,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:558",
+      "site": "web/js/pages/displays.js:563",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -467,7 +467,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:559",
+      "site": "web/js/pages/displays.js:564",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -475,7 +475,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:560",
+      "site": "web/js/pages/displays.js:565",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -484,7 +484,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:561",
+      "site": "web/js/pages/displays.js:566",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -493,7 +493,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:562",
+      "site": "web/js/pages/displays.js:567",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",

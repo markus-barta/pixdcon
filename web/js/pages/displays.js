@@ -328,6 +328,11 @@ function paintPixel(view, state) {
     const busy = op(deviceSlot(field, view)).busy;
     if (input && input.disabled !== busy) input.disabled = busy;
   }
+  // The same for brightness, as on the Devices row: slider and choice are held while a level is being set.
+  for (const control of panel.querySelectorAll('[data-field="brightness"], [data-act="bri-auto"], [data-act="bri-fixed"]')) {
+    const input = /** @type {HTMLInputElement} */ (control);
+    if (input.disabled !== bri.busy) input.disabled = bri.busy;
+  }
   if (head) drawPreview(head, previewState(state, view));
   for (const [key, text, tone] of rowMarks) {
     const slotEl = /** @type {HTMLElement|null} */ (pane.querySelector(`[data-mark="${key}"]`));

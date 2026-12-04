@@ -3035,7 +3035,7 @@ const R4_PAGES = {
       ["admin d1 note", ["opening", "epoch", "life", "revision"], r4Value(root.querySelector('[data-field="comment"]'))],
       ["admin d1 fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
       ["admin d1 save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
-      ["admin d1 brightness", ["epoch", "life", "token"], `${r4Value(root.querySelector('[data-field="brightness"]'))} | ${r4Text(root.querySelector('[data-mark="brightness"]'))}`],
+      ["admin d1 brightness", ["epoch", "life", "token"], `${r4Value(root.querySelector('[data-field="brightness"]'))}${root.querySelector('[data-field="brightness"]')?.disabled ? " [disabled]" : ""} | ${["bri-auto", "bri-fixed"].map((act) => `${root.querySelector(`[data-act="${act}"]`)?.checked ? "*" : ""}${root.querySelector(`[data-act="${act}"]`)?.disabled ? "x" : "o"}`).join("")} | ${r4Text(root.querySelector('[data-mark="brightness"]'))}`],
       ["focus", ["opening", "revision"], r4Focus(root)],
     ],
     // A person types in a field that takes changes: the one whose own save runs takes none until pixdcon answered.
@@ -3259,7 +3259,8 @@ const R4_KINDS = [
   // brightness and the entry's room, in the slots the Devices and config pages use.
   { name: "displays scene", site: "web/js/pages/displays.js (chooseScene)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
   { name: "displays mode", site: "web/js/pages/displays.js (setMode)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-acts [data-act="mode"][data-mode="pause"]')) },
-  { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change") },
+  // The slider is held while its level is being set, as on the Devices row (Codex round 3 on #76).
+  { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change"), invariant: r4RangeHeld },
   { name: "displays patch", site: "web/js/pages/displays.js (patchDevice)", page: "displays settings", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="room"]'), "Bad", "change") },
   {
     name: "devices add device", site: "web/js/pages/devices.js:375", page: "devices", world: { devices: [] }, request: ["POST", "/api/v2/devices"],
@@ -9307,14 +9308,15 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // and Cancel lead back to the display" witnesses both, and that the
   // unscoped view and Settings stay where they are.
   // Old: 5eadadd0dfc38f9ffb18e3bdf7c09b5e673ac2affacc32a52f19ea3f3fca272e
-  // PIXD-138 Display Admin: -> 460 writers; extractor and owner tags
+  // PIXD-138 Display Admin: -> 461 writers; extractor and owner tags
   // unchanged. All are synchronous (render, a person's input, mount and
   // unmount), none in a continuation:
   //  - pages/displays.js: the sidebar (paintList: listSig, its innerHTML,
   //    thumbnails' img.src/hidden, thumbs .set/.clear; drawPreview's
   //    slot.frame/key), the pane of a pixel display (paintPixel: paneSig,
   //    pane.innerHTML and head once per life of a display; input.disabled
-  //    of a field whose own save runs; rowMarks, the lines its
+  //    of a field whose own save runs, and of the brightness slider and
+  //    choice while a level is set (r4RangeHeld); rowMarks, the lines its
   //    Settings rows read from the name, room, note and brightness slots), a frame's
   //    chips' ages (paintFrame), the three panes' `hidden` (render), the
   //    slider's label (onInput), and mount/update/unmount (root, route,
@@ -9327,7 +9329,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   //  - router.js mount: `current` in the branch that hands another display
   //    or tab to the page's update() instead of a new mount.
   // Old: 00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72
-  assert.equal(digest, "a49558eafca6cb261e88e594774d42af3fdb520de0a31930c2b39b6e230a9d1e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "4456b7c7419159451d46d5fd4a236ec7ec75038423649c5121731e59cacdfc6e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
