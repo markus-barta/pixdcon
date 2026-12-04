@@ -244,5 +244,8 @@ test("frame settings in the approved design (PIXD-140): a few choices as one seg
   assert.equal((bandHtml({ start: "06:00", end: "13:00" }, { start: "06:00", end: "13:00" }).match(/<i /g) ?? []).length, 2, "06:00 to 13:00 crosses noon: two pieces");
   assert.match(bandHtml(null, { start: "23:00", end: "07:00" }), /^<span class="fs-band" data-off aria-hidden="true">[\s\S]*left:45\.83%/, "off: dim, where the night would be");
   assert.equal((bandHtml({ start: "", end: "07:00" }, { start: "", end: "07:00" }).match(/<[ib] /g) ?? []).length, 0, "a time being typed: no band yet");
+  for (const bad of ["25:00", "23:99", "23:00junk", "7"]) assert.equal((bandHtml({ start: bad, end: "07:00" }, { start: bad, end: "07:00" }).match(/<[ib] /g) ?? []).length, 0, `${bad}: no band`);
+  assert.match(bandHtml({ start: "21:00:00", end: "07:00" }, { start: "21:00", end: "07:00" }), /left:37\.50%;width:41\.67%/, "seconds from a time input are fine");
+  assert.match(bandHtml({ start: "06:00", end: "12:00" }, { start: "06:00", end: "12:00" }), /<i style="left:75\.00%;width:25\.00%"><\/i><b style="left:75\.00%"><\/b><b style="left:100\.00%"><\/b>/, "a night ending at noon ends at the band's end");
   assert.deepEqual([...bandHtml(null, { start: "23:00", end: "07:00" }).matchAll(/>(\d\d:\d\d)</g)].map((m) => m[1]), ["12:00", "18:00", "00:00", "06:00", "12:00"]);
 });

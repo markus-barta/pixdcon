@@ -242,12 +242,16 @@ function control(id, key, spec, value, field, frame) {
  */
 export function bandHtml(window, fallback) {
   const at = (/** @type {string} */ hhmm) => {
-    const match = /^(\d{1,2}):(\d{2})/.exec(String(hhmm ?? ""));
+    // HH:MM (a time input may add seconds); anything else draws no band (Codex P3 on #78).
+    const match = /^([01]?\d|2[0-3]):([0-5]\d)(?::[0-5]\d(?:\.\d+)?)?$/.exec(String(hhmm ?? ""));
     if (!match) return null;
     return (((Number(match[1]) * 60 + Number(match[2]) - 720) % 1440) + 1440) % 1440 / 1440;
   };
   const times = window ?? fallback;
-  const [s, e] = [at(times.start), at(times.end)];
+  const s = at(times.start);
+  // A night that ends at noon ends at the band's end, not its start (Codex P3 on #78).
+  const e0 = at(times.end);
+  const e = e0 === 0 && s !== null && s > 0 ? 1 : e0;
   /** @type {Array<[number, number]>} */
   const parts = s === null || e === null ? [] : s <= e ? [[s, e]] : [[s, 1], [0, e]];
   const lit = parts.map(([a, b]) => `<i style="left:${(a * 100).toFixed(2)}%;width:${((b - a) * 100).toFixed(2)}%"></i>`).join("");
