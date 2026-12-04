@@ -338,7 +338,7 @@ export function registerFrameRoutes(server, frames) {
     },
     {
       summary: "Show a left-out photo again, in the scope it was left out in (PIXD-139)",
-      body: '{photo: <photoGuid>, scope: "all"|<frame name>}',
+      body: '{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}',
       errors: "400 invalid_request, 404 unknown_client",
     },
   );

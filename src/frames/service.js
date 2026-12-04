@@ -238,8 +238,10 @@ export class FramesService {
       all.find((photo) => photo.guid === shown)?.guid ??
       null;
     // The photo on the frame is left out now: the list goes on from where it stands, after the nearest photo
-    // before it in the frame's order that is not left out (not from the start of the round).
-    const shownGuid = reported && left(reported) ? this.#before(name, reported, all, left) : reported;
+    // before it in the frame's order that is not left out (not from the start of the round). The photo shown
+    // stays what it is for everything else (its round, a choice, what is left out of the list).
+    const shownGuid = reported;
+    const anchor = reported && left(reported) ? this.#before(name, reported, all, left) : undefined;
     // One whole round of the album (contract 2.0.2): the frame keeps every
     // picture on its card and downloads only the ids it does not have yet.
     const count = Math.min(MAX_PLAYLIST, photos.length);
@@ -264,6 +266,7 @@ export class FramesService {
       order: client.settings.order === "random" ? "random" : "date",
       state: base,
       lastShown: shownGuid,
+      anchor,
       count,
       elapsed,
       startAt: chosen,
@@ -649,8 +652,32 @@ export class FramesService {
    */
   photoGuidOf(id) {
     if (typeof id !== "string") return null;
-    const key = photoKeyOf(id);
+    const key = this.#keyOf(id);
     return key === null ? null : this.#guidOfKey(key);
+  }
+
+  /**
+   * A photo's key, the album first: an album photo of that guid (any case),
+   * then an image id of an album photo, then what the id says by itself
+   * (photoKeyOf). So a photoGuid with a dash and six hex digits at its end
+   * is not taken for an image id.
+   * @param {unknown} id @returns {string|null}
+   */
+  #keyOf(id) {
+    if (typeof id !== "string") return null;
+    const photos = this.deps.album.photos();
+    const upper = id.toUpperCase();
+    const named = photos.find((photo) => photo.guid.toUpperCase() === upper);
+    if (named) return keyOfGuid(named.guid);
+    const image = /^([A-Za-z0-9_]{1,64})-[0-9a-f]{6}$/.exec(id);
+    const drawn = image ? photos.find((photo) => keyOfGuid(photo.guid) === image[1].toUpperCase()) : undefined;
+    if (drawn) return keyOfGuid(drawn.guid);
+    return photoKeyOf(id);
+  }
+
+  /** @param {Array<{guid: string, taken: string}>} all @returns {string[]} the album by date, as the playlist orders it */
+  #byDate(all) {
+    return [...all].sort((a, b) => a.taken.localeCompare(b.taken) || (a.guid < b.guid ? -1 : a.guid > b.guid ? 1 : 0)).map((photo) => photo.guid);
   }
 
   /** @param {string} key a photo's key (photoKeyOf) @returns {string} the album's photoGuid for it, else the dashed form of 32 hex digits, else the key */
@@ -674,10 +701,14 @@ export class FramesService {
    */
   #before(name, guid, all, left) {
     const client = this.clients.get(name);
-    const round =
-      client.settings.order === "random" && (client.playlist.rounds?.[0] ?? []).includes(guid)
-        ? client.playlist.rounds[0]
-        : [...all].sort((a, b) => a.taken.localeCompare(b.taken) || (a.guid < b.guid ? -1 : a.guid > b.guid ? 1 : 0)).map((photo) => photo.guid);
+    // Shuffled: the round the photo was handed out in (its list says which), else any stored round that holds it.
+    const rounds = client.playlist.rounds ?? [];
+    const handedIn = client.playlist.handed.find((item) => item.guid === guid)?.round;
+    const stored =
+      client.settings.order === "random"
+        ? (handedIn !== undefined && rounds[handedIn]?.includes(guid) ? rounds[handedIn] : rounds.find((r) => r.includes(guid)))
+        : undefined;
+    const round = stored ?? this.#byDate(all);
     const at = round.indexOf(guid);
     for (let i = at - 1; i >= 0; i -= 1) if (!left(round[i]) && all.some((photo) => photo.guid === round[i])) return round[i];
     return null;
@@ -697,7 +728,7 @@ export class FramesService {
     const scope = b?.scope;
     if (scope !== "all" && scope !== "device")
       throw new HttpError(400, "invalid_request", 'scope is "device" or "all"');
-    const key = photoKeyOf(b?.photo);
+    const key = this.#keyOf(b?.photo);
     if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid or an image id");
     if (show) this.clients.unhide(name, key, scope);
     else this.clients.hide(name, key, scope);
@@ -715,7 +746,7 @@ export class FramesService {
    */
   showAgain(body) {
     const b = /** @type {any} */ (body);
-    const key = photoKeyOf(b?.photo);
+    const key = this.#keyOf(b?.photo);
     if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid");
     if (b?.scope === "all") this.clients.unhide("", key, "all");
     else if (b?.scope === "frame" && typeof b?.frame === "string") {
@@ -841,10 +872,10 @@ export class FramesService {
    * first).
    * @param {string} name @returns {string[]} guids
    */
-  #orderOf(name) {
+  #orderOf(name, all = false) {
     const client = this.clients.get(name);
     // What the frame leaves out is not offered (Previous, Next): its sync would not hand it out.
-    const left = this.#leftOut(name);
+    const left = all ? () => false : this.#leftOut(name);
     const byDate = [...this.#numbering().keys()].filter((guid) => !left(guid));
     if (client.settings.order !== "random") return byDate;
     const inAlbum = new Set(byDate);
@@ -905,11 +936,18 @@ export class FramesService {
     } else if (body.step === 1 || body.step === -1) {
       const order = this.#orderOf(name);
       if (!order.length) throw new HttpError(503, "not_ready", "The album has no photos yet");
-      // From the choice the page shows (a choice that is up already is not shown), else from the photo shown now.
+      // From the choice the page shows (a choice that is up already is not shown), else from the photo shown now,
+      // also when that one is left out (its place in the whole order); the step skips what the frame leaves out.
       const visible = this.nextOf(name)?.guid ?? null;
+      const full = this.#orderOf(name, true);
       const from = visible && order.includes(visible) ? visible : now;
-      const at = from ? order.indexOf(from) : -1;
-      guid = order[(((at < 0 ? (body.step === 1 ? -1 : 0) : at) + body.step) % order.length + order.length) % order.length];
+      const at = from ? full.indexOf(from) : -1;
+      const left = this.#leftOut(name);
+      guid = null;
+      for (let k = 1; k <= full.length && guid === null; k += 1) {
+        const candidate = full[(((at < 0 ? (body.step === 1 ? -1 : 0) : at) + body.step * k) % full.length + full.length) % full.length];
+        if (!left(candidate)) guid = candidate;
+      }
     } else throw new HttpError(400, "invalid_choice", "Send step 1 or -1, or photo: a photo's guid (null: the frame's own order)");
     this.clients.chooseNext(name, guid === now ? null : guid);
     return this.nextOf(name);

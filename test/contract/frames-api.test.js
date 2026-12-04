@@ -1238,6 +1238,33 @@ test("frames: hide a photo (Codex round 1 on #77): one key for every spelling; a
   void album;
 });
 
+test("frames: hide a photo (Codex round 2 on #77): the photo shown stays the photo shown for a choice; Previous and Next step from its place; a photoGuid ending like an image id is a photoGuid", async (t) => {
+  const { call, pair, album } = await stack(t, { photos: 2 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  // By date: D0 (2010), D1 (2010), B (2021), A (2023), C (2024).
+  const [D0, , B, A, C] = ["00000000-DDDD-4000-8000-000000000000", "00000001-DDDD-4000-8000-000000000000", "22222222-BBBB-4000-8000-000000000002", "11111111-AAAA-4000-8000-000000000001", "33333333-CCCC-4000-8000-000000000003"];
+  const compactOf = (/** @type {string} */ g) => g.replaceAll("-", "");
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${compactOf(A)}-abcdef` } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: A, scope: "device" } });
+  // Next and Previous step from A's place, past what is left out: C after it, B before it.
+  assert.equal((await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: 1 } })).body.next?.guid, C);
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+  assert.equal((await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: -1 } })).body.next?.guid, B);
+  // B, the photo before A, chosen: it is the list's first (A, the photo shown, is not B).
+  const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  assert.equal((await ids())[0], compactOf(B));
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+  // C chosen: B stays in the list.
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: C } });
+  const listed = await ids();
+  assert.equal(listed[0], compactOf(C));
+  assert.ok(listed.includes(compactOf(B)) && listed.includes(compactOf(D0)), "every photo not left out is in the round");
+  // A photoGuid that ends like an image id ("legacy-abcdef") is that photo, not "LEGACY".
+  album.photos().push({ guid: "legacy-abcdef", taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+  assert.deepEqual((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } })).body.photo, "legacy-abcdef");
+  assert.equal((await ids()).includes("legacyabcdef"), false, "and it is left out");
+});
+
 test("frames: settings and pairing survive a restart", async (t) => {
   const { call, pair, frames, dir, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);

@@ -293,6 +293,8 @@ export function seededShuffle(items, seed) {
  * @property {"date"|"random"} order
  * @property {PlaylistState} state   what the frame got last time (rounds may be empty)
  * @property {string|null} lastShown guid of the photo the frame reported last
+ * @property {string|null} [anchor] where the list goes on from when that photo is not in the photos any more (left out
+ *   of this frame, PIXD-139): the nearest photo before it in the frame's order that is; absent: lastShown itself
  * @property {number} count          how many pictures to hand out
  * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
  * @property {string|null} [startAt] a photo chosen to come next: the list starts with it and leaves the
@@ -400,7 +402,8 @@ export function buildPlaylist(input) {
   // the new round's end too, so it does not come back right away and a frame
   // that reports it again is not mistaken for one in the next round.
   const seen = new Set(input.lastShown && byGuid.has(input.lastShown) ? [input.lastShown] : []);
-  let index = input.lastShown ? round.indexOf(input.lastShown) + 1 : 0;
+  const anchor = input.anchor !== undefined ? input.anchor : input.lastShown;
+  let index = anchor ? round.indexOf(anchor) + 1 : 0;
   while (items.length < count) {
     if (index >= round.length) {
       // The next round: the stored one when there is one (a retried sync
