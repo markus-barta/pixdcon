@@ -58,6 +58,7 @@
  * A retained JSON {"state":"idle"|"gerufen"|"unterwegs","since":ISO,"by":…} (Node-RED, OPS-855):
  *   gerufen   → red "!" instead of the battery, blinking 1×/s; at night dimmed and steady (a child sleeps)
  *   unterwegs → green check instead of the battery, until `since` is 90 s old (Node-RED sets idle at 60 s)
+ *   a `since` more than 5 s ahead (Node-RED shares hsb1's clock) or before 2000: no call, the battery
  *   idle, missing, malformed → the battery as always
  */
 
@@ -121,7 +122,8 @@ function parseSince(value) {
   if (!m) return null;
   const [year, month, day, hour, minute, second, offH, offM] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? "0", m[7] ?? "0", m[8] ?? "0"].map(Number);
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  if (month < 1 || month > 12 || day < 1 || day > days || hour > 23 || minute > 59 || second > 59 || offH > 23 || offM > 59) return null;
+  // Before 2000 is no time of a call (the contract, P-OPS round 3).
+  if (year < 2000 || month < 1 || month > 12 || day < 1 || day > days || hour > 23 || minute > 59 || second > 59 || offH > 23 || offM > 59) return null;
   const at = Date.parse(value);
   return Number.isFinite(at) ? at : null;
 }
@@ -662,9 +664,11 @@ export default {
   _callShown(now) {
     const call = this._call;
     if (!call) return null;
+    // Node-RED and pixdcon share hsb1's clock: a `since` more than 5 s ahead is no valid call, for either state (the
+    // contract, P-OPS round 3). An old "gerufen" stays until Node-RED changes it.
+    if (call.since - now > CALL_SKEW_MS) return null;
     if (call.state === "gerufen") return "gerufen";
-    if (call.state === "unterwegs" && now - call.since < CALL_UNTERWEGS_MS && now - call.since >= -CALL_SKEW_MS)
-      return "unterwegs";
+    if (call.state === "unterwegs" && now - call.since < CALL_UNTERWEGS_MS) return "unterwegs";
     return null;
   },
 

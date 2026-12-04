@@ -583,3 +583,18 @@ test("PIXD-153 gate: teardown drops the subscriptions and what the call topic sa
   assert.equal(scene._callLast.size, 0);
   assert.equal(ctx.settingsUnsubscribed(), true);
 });
+
+test("PIXD-153 gate round 3: a 'since' more than 5 s ahead shows the battery for 'gerufen' and 'unterwegs' alike; up to 5 s ahead counts; an old 'gerufen' stays; before 2000 is no time", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  const shows = async (state, since) => { ctx.handlers.get(CALL)(callMsg(state, since)); return (await rightEdge(scene)).rows; };
+  for (const state of ["gerufen", "unterwegs"]) {
+    assert.deepEqual(await shows(state, "2026-12-04T10:00:05.001Z"), battery, `${state}: 5.001 s ahead`);
+    assert.notDeepEqual(await shows(state, "2026-12-04T10:00:05.000Z"), battery, `${state}: 5 s ahead still counts`);
+  }
+  assert.notDeepEqual(await shows("gerufen", "2026-12-04T09:00:00Z"), battery, "an hour-old gerufen stays");
+  assert.deepEqual(await shows("gerufen", "1999-12-31T23:59:59Z"), battery, "before 2000");
+  assert.notDeepEqual(await shows("gerufen", "2000-01-01T00:00:00Z"), battery, "2000 counts");
+});
