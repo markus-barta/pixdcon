@@ -214,15 +214,15 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       const body = await ctx.body();
-      clients.update(ctx.params.name, { displayName: body.displayName, settings: /** @type {any} */ (body.settings) });
+      clients.update(ctx.params.name, { displayName: body.displayName, room: body.room, settings: /** @type {any} */ (body.settings) });
       // New render settings make new pictures: render them now, before the
       // frame's next sync asks for them (its download pass is short).
       frames.prewarm(ctx.params.name);
       return server.answer(clients.view(ctx.params.name));
     },
     {
-      summary: "Change a frame's name or settings: stored for an inkplate (settings_rev rises), sent as one set command to a frame that owns its settings (iPad)",
-      body: "{displayName?, settings?: {key: value}}",
+      summary: "Change a frame's name, room or settings: stored for an inkplate (settings_rev rises), sent as one set command to a frame that owns its settings (iPad)",
+      body: "{displayName?, room?, settings?: {key: value}}",
       errors: "400 invalid_setting",
     },
   );

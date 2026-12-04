@@ -272,6 +272,7 @@ export function validateDevice(raw) {
     scene: scene?.trim() || null,
     displayName:
       typeof raw.displayName === "string" ? raw.displayName.trim() : "",
+    room: typeof raw.room === "string" ? raw.room.trim() : "",
     comment: typeof raw.comment === "string" ? raw.comment.trim() : "",
     preview: {
       showGrid: Boolean(preview.showGrid),
@@ -433,6 +434,7 @@ const DEVICE_KEYS = [
   "scene",
   "scenes",
   "displayName",
+  "room",
   "comment",
   "preview",
   "sceneSettings",
@@ -467,6 +469,7 @@ const CHANGE_IMPACT = new Map(
     ["firmware", "restart"],
     ["sceneSettings", "apply"],
     ["displayName", "view"],
+    ["room", "view"],
     ["comment", "view"],
     ["origin", "view"],
     ["blobKeys", "view"],
@@ -485,7 +488,7 @@ const CHANGE_IMPACT = new Map(
  * through `Factories.changeImpact` (main.js), not by importing this file.
  *  - "restart": the driver or the loop must be rebuilt (type, address, output, enabled, held, minFrameMs, powerCyclePlugin, maxPowerCycles, cleanupLegacyApps). `held` goes with `enabled`: a device whose address rests on an overlay that is not confirmed is listed and not started
  *  - "apply":   pushed into the running loop (sceneSettings; the scene itself arrives through the state store's "desired" event)
- *  - "view":    shown only, nothing running changes by the key itself (displayName, comment, preview.showGrid, origin, blobKeys, addressSource, enabledSource, and savedScene: the state store turns a new saved choice into a "desired" event when it changes what shows)
+ *  - "view":    shown only, nothing running changes by the key itself (displayName, room, comment, preview.showGrid, origin, blobKeys, addressSource, enabledSource, and savedScene: the state store turns a new saved choice into a "desired" event when it changes what shows)
  *  - "preview": the preview poller is re-armed (preview.pollMs)
  * An unknown key answers "restart": the safe side.
  *

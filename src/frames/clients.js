@@ -57,6 +57,7 @@ const SAVE_MS = 200;
  * @typedef {object} ClientRecord
  * @property {ClientTypeName} type
  * @property {string} displayName
+ * @property {string} room the room the frame is in ("" for none; Display Admin, PIXD-138)
  * @property {string} tokenSha256
  * @property {number} pairedAt
  * @property {Record<string, unknown>} settings
@@ -191,6 +192,7 @@ export class FrameClients {
     return {
       type,
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
+      room: typeof raw.room === "string" ? raw.room : "",
       tokenSha256: typeof raw.tokenSha256 === "string" ? raw.tokenSha256 : "",
       pairedAt: Number(raw.pairedAt) || 0,
       settings,
@@ -437,6 +439,7 @@ export class FrameClients {
       this.clients.set(name, {
         type: request.type,
         displayName: "",
+        room: "",
         tokenSha256: request.tokenSha256,
         pairedAt: this.deps.clock.now(),
         // A frame that owns its settings has none here until it reports them.
@@ -506,7 +509,7 @@ export class FrameClients {
    *    `set` command, and what the frame reports afterwards is the truth
    *
    * @param {string} name
-   * @param {{displayName?: unknown, settings?: Record<string, unknown>}} patch
+   * @param {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} patch
    */
   update(name, patch) {
     const client = this.get(name);
@@ -514,6 +517,11 @@ export class FrameClients {
       if (typeof patch.displayName !== "string" || patch.displayName.length > 60)
         throw new HttpError(400, "invalid_request", "displayName is a text of at most 60 characters");
       client.displayName = patch.displayName.trim();
+    }
+    if (patch.room !== undefined) {
+      if (typeof patch.room !== "string" || patch.room.trim().length > 40)
+        throw new HttpError(400, "invalid_request", "room is a text of at most 40 characters");
+      client.room = patch.room.trim();
     }
     if (patch.settings !== undefined) {
       if (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings))
@@ -793,6 +801,7 @@ export class FrameClients {
       type: client.type,
       typeLabel: type.label,
       displayName: client.displayName,
+      room: client.room,
       capabilities: type.capabilities,
       commands: type.capabilities.includes("commands") ? this.commandsOf(client) : [],
       schema: this.schemaOf(client),

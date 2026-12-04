@@ -17,7 +17,7 @@
  *   ------------------------------------------------  -----------------------------------------
  *   scene, mode, brightness override                  loop.apply(), no restart
  *   saved scene settings                              settings service notifies the scene, no restart (A-102)
- *   displayName, comment, preview.showGrid            nothing running changes
+ *   displayName, room, comment, preview.showGrid      nothing running changes
  *   preview.pollMs                                    preview feed re-armed
  *   address, type, output, enabled, minFrameMs,       this device's runtime is stopped and built again;
  *   power-cycle options, cleanupLegacyApps            its last preview frame stays, marked by age (B-052).
