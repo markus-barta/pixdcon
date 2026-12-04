@@ -51,7 +51,14 @@
  * x14–15 skylight W14 2×2 (rows 6–7)
  * x24–26 Nuki bar (row 7)
  * x28    separator (empty)
- * x29–31 battery icon (rows 1–6, nub at row 0 or 7)
+ * x29–31 battery icon (rows 1–6, nub at row 0 or 7); while a call is shown (PIXD-153) the call's
+ *        mark instead: a red "!" (x30–31) or a green check (x27–31)
+ *
+ * ── Call (PIXD-153, setting call_topic; empty = off) ─────────────────────────
+ * A retained JSON {"state":"idle"|"gerufen"|"unterwegs","since":ISO,"by":…} (Node-RED, OPS-855):
+ *   gerufen   → red "!" instead of the battery, blinking 1×/s; at night dimmed and steady (a child sleeps)
+ *   unterwegs → green check instead of the battery, until `since` is 90 s old (Node-RED sets idle at 60 s)
+ *   idle, missing, malformed → the battery as always
  */
 
 // ---------------------------------------------------------------------------
@@ -96,6 +103,28 @@ const DEFAULT_SETTINGS = {
 };
 
 // ---------------------------------------------------------------------------
+
+// --- The call (PIXD-153) ----------------------------------------------------------------
+const CALL_UNTERWEGS_MS = 90_000;
+const CALL_SKEW_MS = 5_000;
+const CALL_STATES = new Set(["idle", "gerufen", "unterwegs"]);
+
+/**
+ * A call topic's payload: {state, since} or null when it is empty, not JSON, of an unknown state or without a time.
+ * @param {unknown} msg
+ * @returns {{state: string, since: number}|null}
+ */
+function parseCall(msg) {
+  try {
+    const data = JSON.parse(String(msg ?? ""));
+    if (!data || typeof data !== "object" || !CALL_STATES.has(data.state)) return null;
+    const since = Date.parse(String(data.since ?? ""));
+    if (!Number.isFinite(since)) return null;
+    return { state: data.state, since };
+  } catch {
+    return null;
+  }
+}
 
 export default {
   name: "clock_with_homestats",
@@ -173,6 +202,14 @@ export default {
       group: "Locale",
       default: "de-AT",
     },
+    call_topic: {
+      type: "string",
+      label: "Call topic (MQTT)",
+      group: "Call",
+      description:
+        "A retained topic with {state: idle | gerufen | unterwegs, since}: a call shows instead of the battery. Empty: off.",
+      default: "",
+    },
   },
 
   // ---------------------------------------------------------------------------
@@ -189,13 +226,22 @@ export default {
     };
 
     this._settings = this._mapSettings(context.settings.all(), context.logger);
+    // The call (PIXD-153): what the call topic last said; a topic is subscribed once, the first time it is set.
+    this._call = null;
+    this._callTopics = new Set();
+    this._listenCall(context);
     this._unsubscribeSettings = context.settings.subscribe((values) => {
       const prevPoll = this._settings?.sonnenPollMs;
+      const prevCall = this._settings?.callTopic;
       this._settings = this._mapSettings(values, context.logger);
       this._lastBriSet = 0;
       if (prevPoll && prevPoll !== this._settings.sonnenPollMs) {
         this._stopSonnenPoll();
         this._startSonnenPoll(context.logger);
+      }
+      if (prevCall !== this._settings.callTopic) {
+        this._call = null;
+        this._listenCall(context);
       }
     });
 
@@ -363,11 +409,12 @@ export default {
         { dr: [14, 6, 2, 2, w14Color] }, // skylight W14: -2px (was 16)
         { dl: [tx, 7, tx + 2, 7, terraceColor] },
         { dl: [4, 7, 6, 7, terraceColor] },
-        ...this._batteryDraw(isDay),
+        ...this._rightDraw(isDay, now.getTime()),
       ],
     });
 
-    return 1000;
+    // A blinking "!" needs its two halves of each second (the frame floor is 500 ms).
+    return this._callShown(now.getTime()) === "gerufen" && isDay ? 500 : 1000;
   },
 
   // ---------------------------------------------------------------------------
@@ -565,6 +612,49 @@ export default {
     }
   },
 
+  /** Subscribe to the call topic of the settings, once per topic; messages of a topic no longer set are ignored. */
+  _listenCall(context) {
+    const topic = this._settings.callTopic;
+    if (!topic || this._callTopics.has(topic)) return;
+    this._callTopics.add(topic);
+    context.mqtt.subscribe(topic, (msg) => {
+      if (topic !== this._settings.callTopic) return;
+      this._call = parseCall(msg);
+    });
+  },
+
+  /**
+   * What the right edge shows now: "gerufen", "unterwegs" (until its `since` is 90 s old: Node-RED sets idle
+   * after 60 s, this is the guard if it does not) or null (the battery).
+   * @param {number} now
+   */
+  _callShown(now) {
+    const call = this._call;
+    if (!call) return null;
+    if (call.state === "gerufen") return "gerufen";
+    if (call.state === "unterwegs" && now - call.since < CALL_UNTERWEGS_MS && now - call.since >= -CALL_SKEW_MS)
+      return "unterwegs";
+    return null;
+  },
+
+  /** The right edge: the call's mark while a call is shown, otherwise the battery. */
+  _rightDraw(isDay, now) {
+    const shown = this._callShown(now);
+    if (shown === "gerufen") {
+      // Red "!", 2 px wide at x30–31: bar rows 0–4, dot rows 6–7. By day it blinks (500 ms on, 500 ms off); at
+      // night it stays, dimmed, so it does not flicker in a room where a child sleeps.
+      if (isDay && Math.floor(now / 500) % 2 === 1) return [];
+      const red = isDay ? [255, 0, 0] : [60, 0, 0];
+      return [{ df: [30, 0, 2, 5, red] }, { df: [30, 6, 2, 2, red] }];
+    }
+    if (shown === "unterwegs") {
+      // Green check over x27–31: the short stroke down to (28,5), the long one up to (31,1).
+      const green = isDay ? [0, 255, 0] : [0, 60, 0];
+      return [[27, 4], [28, 5], [29, 4], [30, 3], [31, 2], [31, 1]].map(([x, y]) => ({ dp: [x, y, green] }));
+    }
+    return this._batteryDraw(isDay);
+  },
+
   _mapSettings(values, logger = console) {
     const localeSetting = (key) => {
       const fallback = this.settingsSchema[key].default;
@@ -599,6 +689,7 @@ export default {
       sonnenPollMs: values.sonnen_poll_ms ?? DEFAULT_SETTINGS.sonnenPollMs,
       timezone: localeSetting("timezone"),
       locale: localeSetting("locale"),
+      callTopic: typeof values.call_topic === "string" ? values.call_topic.trim() : "",
     };
   },
 };

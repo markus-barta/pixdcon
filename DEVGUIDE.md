@@ -155,7 +155,7 @@ pixdcon/
 │   │   │                  #   Nuki charging cables, DT/TE row, media with Sync Box link (PIXD-69)
 │   │   └── health.js      # 4-tab network/device health dashboard (legacy/low priority)
 │   └── ulanzi/
-│       ├── clock_with_homestats.js  # Clock + Nuki/doors/battery/skylights (production)
+│       ├── clock_with_homestats.js  # Clock + Nuki/doors/battery/skylights (production); setting call_topic (PIXD-153): a call (gerufen/unterwegs) instead of the battery
 │       ├── clock_with_homestats2.js # Badezimmer version (PIXD-132): HH:MM with a fading colon, boiler temperature
 │       │                            #   (red + triangle up while heating), compact door states, battery filling from its nub;
 │       │                            #   one draw command per frame, one frame per frame_ms (default 1 s)
@@ -543,7 +543,7 @@ and the live config is the truth (`GET /api/config/file` on hsb1).
 
 - `ulanzi-56` (Badezimmer, 192.168.1.56) → `clock_with_homestats2`
 - `ulanzi-57` (Kinderzimmer, 192.168.1.57) → `clock_with_homestats`
-- `ulanzi-62` (Kinderzimmer Groß, 192.168.1.62) → `clock_with_homestats`
+- `ulanzi-62` (Kinderzimmer Groß, 192.168.1.62) → `clock_with_homestats`, with `call_topic` `home/kg/ruf/markus` (PIXD-153: the call to Markus, from Node-RED, OPS-855)
 - `pixoo-159` → `home3`
 - `pixoo-189` (Wohnzimmer) → `funkeykid` or the built-in clock, switched by the Home Assistant remote toggle (an MQTT overlay)
 
