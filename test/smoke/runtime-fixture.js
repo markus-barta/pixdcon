@@ -31,7 +31,8 @@ export function deferred() {
 /**
  * Wait, by the wall clock, until `predicate` holds. A wait, not a timing assertion: the ceiling only bounds a failing
  * run, so it is generous (a loaded CI runner took more than 1 s for a first frame, PIXD-150). A test that promises a
- * bound passes it as `ms`.
+ * bound passes it as `ms`; that is a polling timeout, not a strict proof of the elapsed time (a late wake-up can
+ * still find the predicate true).
  * @param {() => unknown} predicate @param {string} [message] @param {number} [ms]
  */
 export async function until(predicate, message = "condition", ms = 5000) {
