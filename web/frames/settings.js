@@ -162,7 +162,8 @@ function control(id, key, spec, value, field, frame) {
           `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(v))}"${v === value ? " checked" : ""}><span>${glyphs ? orientGlyph(Number(v)) : ""}${esc(valueText(key, v))}</span></label>`,
       )
       .join("");
-    return { own: false, html: `<div class="ch${glyphs ? " glyphs" : ""}" role="radiogroup" aria-labelledby="${id}-l">${options}</div>` };
+    // One choice of a few: a segmented control (the approved frame-settings design, PIXD-138).
+    return { own: false, html: `<div class="ch fs-seg${glyphs ? " glyphs" : ""}" role="radiogroup" aria-labelledby="${id}-l">${options}</div>` };
   }
   if (spec.kind === "range") {
     const step = spec.step ?? (spec.to - spec.from) / 20;
@@ -192,9 +193,13 @@ function control(id, key, spec, value, field, frame) {
           `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}-p" value="${v === "custom" && i === presets.length ? "custom" : esc(JSON.stringify(v))}"${(i === presets.length ? !isPreset : v === value) ? " checked" : ""}><span>${i === presets.length ? "Custom" : esc(valueText(key, v))}</span></label>`,
       )
       .join("");
+    // The frame's presets as dots on a line, the picked one large; Custom at its end opens the number (the approved
+    // frame-settings design, PIXD-138). The arrow keys step from dot to dot (a radio group).
     return {
       own: false,
-      html: `<div class="ch" role="radiogroup" aria-labelledby="${id}-l">${options}</div>${number(isPreset, ` aria-label="${esc(`${labelOf(key)}, custom, ${range}`)}"`)}`,
+      // Many dots (more than 6): only the first, the last and the picked one carry their label on the line; the
+      // others show it on hover and focus, and every dot keeps its name for a screen reader.
+      html: `<div class="ch line${presets.length + 1 > 6 ? " dense" : ""}" role="radiogroup" aria-labelledby="${id}-l" style="--n:${presets.length + 1}">${options}</div>${number(isPreset, ` aria-label="${esc(`${labelOf(key)}, custom, ${range}`)}"`)}`,
     };
   }
   if (spec.kind === "set") {
@@ -218,11 +223,37 @@ function control(id, key, spec, value, field, frame) {
     const off = on ? "" : " disabled";
     return {
       own: false,
-      html: `<span class="fs-window"><label class="sw"><input class="vh" type="checkbox" role="switch" id="${id}" data-part="on" aria-labelledby="${id}-l"${on ? " checked" : ""}><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true">${on ? "On" : "Off"}</span></label>
+      html: `${bandHtml(on ? window : null, fallback)}<span class="fs-window"><label class="sw"><input class="vh" type="checkbox" role="switch" id="${id}" data-part="on" aria-labelledby="${id}-l"${on ? " checked" : ""}><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true">${on ? "On" : "Off"}</span></label>
         <span class="fs-times"><input class="input num fs-time" id="${id}-s" type="time" required data-part="start" aria-label="${esc(`${labelOf(key)} from`)}" value="${esc(window?.start ?? fallback.start)}"${off}><span class="t3">to</span><input class="input num fs-time" id="${id}-e" type="time" required data-part="end" aria-label="${esc(`${labelOf(key)} until`)}" value="${esc(window?.end ?? fallback.end)}"${off}></span></span>`,
     };
   }
   return { own: false, html: "" };
+}
+
+/**
+ * A night's hours on a day's band, noon to noon (the approved frame-settings
+ * design, PIXD-138): the window lit, its ends as dots; off, the band is dim
+ * and shows where the night would be. Drawn from the times; the times are the
+ * control.
+ *
+ * @param {{start: string, end: string}|null} window null: off
+ * @param {{start: string, end: string}} fallback the times shown while off
+ * @returns {string} HTML
+ */
+export function bandHtml(window, fallback) {
+  const at = (/** @type {string} */ hhmm) => {
+    const match = /^(\d{1,2}):(\d{2})/.exec(String(hhmm ?? ""));
+    if (!match) return null;
+    return (((Number(match[1]) * 60 + Number(match[2]) - 720) % 1440) + 1440) % 1440 / 1440;
+  };
+  const times = window ?? fallback;
+  const [s, e] = [at(times.start), at(times.end)];
+  /** @type {Array<[number, number]>} */
+  const parts = s === null || e === null ? [] : s <= e ? [[s, e]] : [[s, 1], [0, e]];
+  const lit = parts.map(([a, b]) => `<i style="left:${(a * 100).toFixed(2)}%;width:${((b - a) * 100).toFixed(2)}%"></i>`).join("");
+  const ends = s === null || e === null ? "" : `<b style="left:${(s * 100).toFixed(2)}%"></b><b style="left:${(e * 100).toFixed(2)}%"></b>`;
+  const ticks = ["12:00", "18:00", "00:00", "06:00", "12:00"].map((t, i) => `<span style="left:${i * 25}%">${t}</span>`).join("");
+  return `<span class="fs-band"${window ? "" : " data-off"} aria-hidden="true"><span class="fs-band-t">${lit}${ends}</span>${ticks}</span>`;
 }
 
 /**
@@ -374,6 +405,11 @@ export function syncRow(row) {
     for (const time of row.querySelectorAll("input[type=time]")) /** @type {HTMLInputElement} */ (time).disabled = !on.checked;
     const text = row.querySelector(".sw-l");
     if (text) text.textContent = on.checked ? "On" : "Off";
+    // The band follows the times as they are typed.
+    const band = row.querySelector(".fs-band");
+    const start = /** @type {HTMLInputElement|null} */ (row.querySelector('[data-part="start"]'))?.value ?? "";
+    const end = /** @type {HTMLInputElement|null} */ (row.querySelector('[data-part="end"]'))?.value ?? "";
+    if (band) band.outerHTML = bandHtml(on.checked ? { start, end } : null, { start, end });
   }
 }
 
