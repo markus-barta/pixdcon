@@ -178,5 +178,6 @@
 .adm-add-h[data-tone="bad"]{color:var(--bad)}
 
 /* What every page says first (PIXD-151): pixdcon unreachable, the first load failed, MQTT offline */
-.adm-side [data-cond]{margin:2px 0 10px;font-size:12.5px;line-height:1.4;display:flex;gap:6px;align-items:flex-start;color:var(--text-2)}
-.adm-side [data-cond].warn{color:var(--warn)}.adm-side [data-cond].bad{color:var(--bad)}
+/* Above both columns, so a phone sees it on the list and in a display's pane alike (Codex P2 on #88) */
+.adm > [data-cond]{grid-column:1 / -1;margin:0;font-size:12.5px;line-height:1.4;text-wrap:pretty;display:flex;gap:6px;align-items:flex-start;color:var(--text-2)}
+.adm > [data-cond].warn{color:var(--warn)}.adm > [data-cond].bad{color:var(--bad)}.adm > [data-cond][hidden]{display:none}

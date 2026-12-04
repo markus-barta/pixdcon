@@ -775,10 +775,10 @@ export const page = {
     listSig = "";
     paneSig = "";
     root.innerHTML = `<div class="adm">
+      <p class="sub" data-cond role="status" hidden></p>
       <div class="adm-pairing" data-wall-pairing></div>
       <aside class="adm-side" aria-labelledby="adm-h">
         <div class="adm-side-h"><h1 id="adm-h" tabindex="-1">Displays</h1><span class="adm-count num"></span></div>
-        <p class="sub" data-cond role="status" hidden></p>
         <nav class="adm-list" aria-label="Displays by room"></nav>
         <details class="adm-add">
           <summary class="btn adm-add-b">${icon("plus")}Add a display</summary>

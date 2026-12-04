@@ -1899,6 +1899,91 @@ test("r3 gate Q6 (one busy owner across pages): a switch started on the Device p
   }
 });
 
+test("r3 gate Q6 (mode, one busy owner across pages): a Pause started in the Display Admin shows busy on the control page, whose mode buttons take no click meanwhile (PIXD-151: first a Devices row's real Pause)", async () => {
+  const calls = heldFetch();
+  const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
+  let root = pageRoot();
+  displaysPage.mount(root, { name: "d1" });
+  let on = "displays";
+  try {
+    assert.equal(click(root.querySelector('.adm-pixel [data-act="mode"][data-mode="pause"]')), true);
+    await settle();
+    const put = pending(calls, "PUT", "/devices/d1/mode");
+    assert.equal(root.querySelector('.adm-pixel [data-act="mode"][data-mode="stop"]').disabled, true, "the admin takes no other mode click meanwhile");
+    displaysPage.unmount();
+    root = pageRoot();
+    devicePage.mount(root, { name: "d1" });
+    on = "device";
+    assert.match(r4Text(root.querySelector(".mode-hint")), /^\S.*…$/, "the control page shows the admin's Pause busy (the slot's own label)");
+    assert.ok(root.querySelectorAll('[data-act="mode"]').length > 0);
+    assert.ok(root.querySelectorAll('[data-act="mode"]').every((/** @type {any} */ b) => b.disabled), "and takes no mode click meanwhile");
+    click(root.querySelector('[data-act="mode"][data-mode="stop"]'));
+    await settle();
+    assert.equal(calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/mode")).length, 1, "only one mode request leaves");
+    const paused = view("d1", { epoch, rev: 3 }); paused.desired.mode.value = "pause";
+    put.answer(200, paused, `${epoch}-13`);
+    await settle();
+    assert.doesNotMatch(r4Text(root.querySelector(".mode-hint")), /…$/, "the answer ends it");
+    assert.equal(root.querySelector('[data-act="mode"][data-mode="stop"]').disabled, false, "and the buttons take clicks again");
+  } finally {
+    if (on === "device") devicePage.unmount();
+    else displaysPage.unmount();
+    await drain(calls);
+  }
+});
+
+test("PIXD-114 B2 (model): a built-in mode's preview is no frame but 'Drawn by the display itself' (the frame pixdcon still holds is of the scene before); stopped, the frame is pixdcon's blank; a real scene waits for its first frame (PIXD-151: the Devices row's half retired)", async () => {
+  const model = await import("../../web/js/view/model.js");
+  const builtin = view("d1", { scene: "builtin:clock" });
+  const frame = /** @type {any} */ ({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3), receivedAt: at("18:00:00") });
+  const { store } = loadedStore([builtin]);
+  const state = { ...store.getState(), previews: new Map([["d1", frame]]) };
+  assert.deepEqual(model.previewState(state, builtin), { frame: null, veil: false, reason: "Drawn by the display itself", spinner: false, builtin: true }, "the frame pixdcon still holds is of the scene before");
+  builtin.desired.mode.value = "stop";
+  assert.equal(model.previewState(state, builtin).frame, frame, "stopped, the display is blank: the frame is pixdcon's blank");
+  builtin.desired.mode.value = "play";
+  assert.equal(model.previewState({ ...state, previews: new Map() }, view("d1", { health: "starting" })).reason, "Waiting for the first frame");
+});
+
+test("PIXD-114 overlays where they act (control page): a display's page lists that display's records with Clear, the Overlays operation, once while busy; another display's record is not there; a display without a record has no such part (PIXD-151: the Devices row's half retired)", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e, source: "overlay" }), view("d2", { epoch: e }), view("d3", { epoch: e })], {
+    overlays: [record("o1", "device-scene", { device: "d1", value: "weather" }), record("o2", "mode", { device: "d2", value: "pause" })],
+  });
+  let root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    const part = root.querySelector('[data-part="overlays"]');
+    assert.equal(part.hidden, false, "the display has a record: its part shows");
+    assert.equal(root.querySelectorAll("h1").length, 1, "the part has a section heading; the page keeps its one title");
+    assert.ok(part.querySelector('[data-act="clear"][data-id="o1"]'), "its record, with Clear");
+    assert.equal(part.querySelector('[data-id="o2"]'), null, "another display's record is on that display's page");
+    assert.equal(click(part.querySelector('[data-act="clear"][data-id="o1"]')), true);
+    await settle();
+    assert.equal(calls.filter((c) => c.method === "DELETE" && c.url.endsWith("/api/v2/overlays/o1")).length, 1, "Clear is the Overlays view's operation");
+    assert.match(part.querySelector('[data-act="clear"][data-id="o1"]').textContent, /Clearing…/);
+    // The same slot: a second click sends nothing.
+    click(part.querySelector('[data-act="clear"][data-id="o1"]'));
+    await settle();
+    assert.equal(calls.filter((c) => c.method === "DELETE" && c.url.includes("/api/v2/overlays/")).length, 1);
+  } finally {
+    devicePage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+  root = pageRoot();
+  devicePage.mount(root, { name: "d3" });
+  try {
+    assert.equal(root.querySelector('[data-part="overlays"]').hidden, true, "no record: no part");
+    assert.equal(root.querySelector('[data-part="overlays"] [data-act]'), null);
+    assert.equal(root.querySelector(".dev-edit").getAttribute("href"), "#/devices/d3/edit", "the display's entry in config.json is one step away");
+  } finally {
+    devicePage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+});
+
 test("r3 gate 4.1 (finding 1, raw retry): a load asked again keeps the editor revision it started from; what was typed meanwhile stays", async () => {
   const boot = bootPages((e) => [view("d1", { epoch: e })]);
   const calls = heldFetch();
@@ -9242,10 +9327,10 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // add's done (form reset, open the new display) is admitted only while
   // the opening and the revision it started in hold (ops.js owns/effects).
   // Old: 32dd13ea283f787035e0213fe22ad83d3a0b3f60dfde8432dc0526666e7dde9c
-  // PIXD-151 the Devices page retired: 477 -> 423 writers. pages/devices.js
-  // and its writers are gone (its rows' slots, lines, undo and slider
-  // marks); pages/displays.js mount and unmount add none (the removed
-  // listeners and the page-condition line are calls, not writes).
+  // PIXD-151 the Devices page retired: 477 -> 423 writers, 54 fewer: 43 of
+  // pages/devices.js (its rows' slots, lines, undo and slider marks) and 11
+  // of the seven model.js helpers only it used. pages/displays.js adds none
+  // (the removed listeners and the page-condition line are calls).
   assert.equal(digest, "ba8368df2abc6fa83b980b2cf1ad083e8773e79d42ded2173530413d4fa2bf64", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
@@ -12990,9 +13075,10 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * PIXD-145: 44 -> 46, the Add a display form reads the shared add-device slot
  * (its button and its line); "admin Add a display button and outcome"
  * observes them.
- * PIXD-151: 46 -> 39, the Devices page retired: its rows' reads of the scene,
- * mode, brightness, restore and add-device slots are gone with it (the
- * admin and the control page read the same slots and keep their pieces).
+ * PIXD-151: 46 -> 39, the Devices page retired: seven sources went with it,
+ * its rows' reads of five slots (scene, mode, brightness, restore,
+ * add-device) and two of its undo state (the admin and the control page
+ * read the same slots and keep their pieces).
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
   assert.ok(sites.length >= 39, `B3 callback observation: ${sites.length} sources; 38 sources fails`);
