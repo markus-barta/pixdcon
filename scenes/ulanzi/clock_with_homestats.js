@@ -58,6 +58,7 @@
  * A retained JSON {"state":"idle"|"gerufen"|"unterwegs","since":ISO,"by":…} (Node-RED, OPS-855):
  *   gerufen   → red "!" instead of the battery, blinking 1×/s; at night dimmed and steady (a child sleeps)
  *   unterwegs → green check instead of the battery, until `since` is 90 s old (Node-RED sets idle at 60 s)
+ *   a `since` more than 5 s ahead (Node-RED shares hsb1's clock) or before 2000: no call, the battery
  *   idle, missing, malformed → the battery as always
  */
 
@@ -109,18 +110,36 @@ const CALL_UNTERWEGS_MS = 90_000;
 const CALL_SKEW_MS = 5_000;
 const CALL_STATES = new Set(["idle", "gerufen", "unterwegs"]);
 
+// ISO-8601 with an explicit offset, as Node-RED sends it ("2026-12-04T22:40:00+01:00"); seconds and up to three
+// fraction digits optional. Date.parse alone also takes numbers, offsetless (local) times, 24:00 and 30 February
+// (gate on PIXD-153): those are no time here.
+const CALL_SINCE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+/** @param {unknown} value @returns {number|null} the instant, or null unless it is an exact ISO-8601 time with an offset */
+function parseSince(value) {
+  if (typeof value !== "string") return null;
+  const m = CALL_SINCE.exec(value);
+  if (!m) return null;
+  const [year, month, day, hour, minute, second, offH, offM] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? "0", m[7] ?? "0", m[8] ?? "0"].map(Number);
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  // Before 2000 is no time of a call (the contract, P-OPS round 3).
+  if (year < 2000 || month < 1 || month > 12 || day < 1 || day > days || hour > 23 || minute > 59 || second > 59 || offH > 23 || offM > 59) return null;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : null;
+}
+
 /**
- * A call topic's payload: {state, since} or null when it is empty, not JSON, of an unknown state or without a time.
+ * A call topic's payload: {state, since} or null when it is empty, not a JSON object, of an unknown state or without
+ * an exact time. Other fields (by, id) are allowed and not read.
  * @param {unknown} msg
  * @returns {{state: string, since: number}|null}
  */
 function parseCall(msg) {
   try {
     const data = JSON.parse(String(msg ?? ""));
-    if (!data || typeof data !== "object" || !CALL_STATES.has(data.state)) return null;
-    const since = Date.parse(String(data.since ?? ""));
-    if (!Number.isFinite(since)) return null;
-    return { state: data.state, since };
+    if (!data || typeof data !== "object" || Array.isArray(data) || !CALL_STATES.has(data.state)) return null;
+    const since = parseSince(data.since);
+    return since === null ? null : { state: data.state, since };
   } catch {
     return null;
   }
@@ -226,9 +245,12 @@ export default {
     };
 
     this._settings = this._mapSettings(context.settings.all(), context.logger);
-    // The call (PIXD-153): what the call topic last said; a topic is subscribed once, the first time it is set.
+    // The call (PIXD-153): what the call topic last said. A topic is subscribed once, the first time it is set; its
+    // subscription stays (the scene context has no per-topic unsubscribe) and keeps its last message, so a topic set
+    // again shows its retained call at once (gate on PIXD-153).
     this._call = null;
     this._callTopics = new Set();
+    this._callLast = new Map();
     this._listenCall(context);
     this._unsubscribeSettings = context.settings.subscribe((values) => {
       const prevPoll = this._settings?.sonnenPollMs;
@@ -338,6 +360,9 @@ export default {
   async destroy(context) {
     this._unsubscribeSettings?.();
     context.mqtt.unsubscribeAll();
+    this._call = null;
+    this._callTopics?.clear();
+    this._callLast?.clear();
     this._stopSonnenPoll();
   },
 
@@ -612,14 +637,22 @@ export default {
     }
   },
 
-  /** Subscribe to the call topic of the settings, once per topic; messages of a topic no longer set are ignored. */
+  /**
+   * Follow the call topic of the settings: subscribe once per topic, or, for a topic heard before, take its last
+   * message at once. A topic no longer set only keeps its last message; what shows is the set topic's.
+   */
   _listenCall(context) {
     const topic = this._settings.callTopic;
-    if (!topic || this._callTopics.has(topic)) return;
+    if (!topic) return;
+    if (this._callTopics.has(topic)) {
+      this._call = this._callLast.get(topic) ?? null;
+      return;
+    }
     this._callTopics.add(topic);
     context.mqtt.subscribe(topic, (msg) => {
-      if (topic !== this._settings.callTopic) return;
-      this._call = parseCall(msg);
+      const call = parseCall(msg);
+      this._callLast.set(topic, call);
+      if (topic === this._settings.callTopic) this._call = call;
     });
   },
 
@@ -631,9 +664,11 @@ export default {
   _callShown(now) {
     const call = this._call;
     if (!call) return null;
+    // Node-RED and pixdcon share hsb1's clock: a `since` more than 5 s ahead is no valid call, for either state (the
+    // contract, P-OPS round 3). An old "gerufen" stays until Node-RED changes it.
+    if (call.since - now > CALL_SKEW_MS) return null;
     if (call.state === "gerufen") return "gerufen";
-    if (call.state === "unterwegs" && now - call.since < CALL_UNTERWEGS_MS && now - call.since >= -CALL_SKEW_MS)
-      return "unterwegs";
+    if (call.state === "unterwegs" && now - call.since < CALL_UNTERWEGS_MS) return "unterwegs";
     return null;
   },
 

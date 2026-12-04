@@ -506,3 +506,95 @@ test("PIXD-153: a changed call topic forgets the old call and ignores the old to
   ctx.update({ call_topic: "" });
   assert.deepEqual((await rightEdge(scene)).rows, battery, "cleared: off");
 });
+
+test("PIXD-153 gate: a topic set again shows its retained call at once (A → '' → A and A → B → A); the other topic's messages only wait", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  const bang = ["...RR", "...RR", "...RR", "...RR", "...RR", ".....", "...RR", "...RR"];
+  ctx.handlers.get(CALL)(callMsg("gerufen", DAY)); // retained: the broker sends it once, on subscribe
+  assert.deepEqual((await rightEdge(scene)).rows, bang);
+  ctx.update({ call_topic: "" });
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "off");
+  ctx.update({ call_topic: CALL });
+  assert.deepEqual((await rightEdge(scene)).rows, bang, "A again: its retained call shows without a new message");
+  const B = "home/other/ruf";
+  ctx.update({ call_topic: B });
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "B: nothing heard yet");
+  ctx.handlers.get(CALL)(callMsg("idle", DAY)); // A changes while B is set: kept, not shown
+  assert.deepEqual((await rightEdge(scene)).rows, battery);
+  ctx.update({ call_topic: CALL });
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "back on A: A's latest message (idle) counts");
+});
+
+test("PIXD-153 gate: 'since' must be an ISO-8601 time with an offset and a real date; numbers, arrays, offsetless times, 24:00 and 30 February show the battery", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  for (const since of [0, 1796420400000, [DAY], "2026-12-04T11:00:00", "2026-12-04T24:00:00Z", "2026-02-30T10:00:00+01:00", "2026-12-04T11:00:00+0100", "04.12.2026 11:00", null, ""]) {
+    ctx.handlers.get(CALL)(JSON.stringify({ state: "gerufen", since, by: "taster", id: "17" }));
+    assert.deepEqual((await rightEdge(scene)).rows, battery, `since ${JSON.stringify(since)}`);
+  }
+});
+
+test("PIXD-153 gate: an extra id field is fine; a nonzero offset is read as such; primitive and array payloads show the battery", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  // 10:59:30 at +01:00 is 09:59:30Z: 30 s before DAY, so the check shows.
+  ctx.handlers.get(CALL)(JSON.stringify({ state: "unterwegs", since: "2026-12-04T10:59:30+01:00", by: "omw2kg", id: "1796420370" }));
+  assert.ok((await rightEdge(scene)).rows.join("").includes("G"), "the check, with an id and a +01:00 time");
+  // 10:58:00 at +01:00 is 09:58:00Z: 120 s before DAY, past the 90 s guard.
+  ctx.handlers.get(CALL)(JSON.stringify({ state: "unterwegs", since: "2026-12-04T10:58:00+01:00", id: "1" }));
+  assert.deepEqual((await rightEdge(scene)).rows, battery, "the offset counts: 120 s old");
+  for (const payload of ["5", "true", '"gerufen"', JSON.stringify([{ state: "gerufen", since: DAY }])]) {
+    ctx.handlers.get(CALL)(callMsg("gerufen", DAY));
+    ctx.handlers.get(CALL)(payload);
+    assert.deepEqual((await rightEdge(scene)).rows, battery, `payload ${payload}`);
+  }
+});
+
+test("PIXD-153 gate: 'unterwegs' ends by time alone (no new message): the check at 89 s, the battery at 90 s", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  ctx.handlers.get(CALL)(callMsg("unterwegs", DAY));
+  assert.ok((await rightEdge(scene)).rows.join("").includes("G"));
+  t.mock.restoreAll(); freezeTime(t, "2026-12-04T10:01:29.000Z");
+  assert.ok((await rightEdge(scene)).rows.join("").includes("G"), "89 s: still the check");
+  t.mock.restoreAll(); freezeTime(t, "2026-12-04T10:01:30.000Z");
+  assert.ok(!(await rightEdge(scene)).rows.join("").includes("G"), "90 s: the battery, without a new message");
+});
+
+test("PIXD-153 gate: teardown drops the subscriptions and what the call topic said", async (t) => {
+  freezeTime(t, DAY);
+  const scene = Object.create(clock);
+  t.mock.method(scene, "_startSonnenPoll", () => {});
+  const ctx = context({ call_topic: CALL });
+  await scene.init(ctx);
+  ctx.handlers.get(CALL)(callMsg("gerufen", DAY));
+  assert.equal(scene._callShown(Date.parse(DAY)), "gerufen");
+  await scene.destroy(ctx);
+  assert.equal(ctx.handlers.size, 0, "no subscription left");
+  assert.equal(scene._callShown(Date.parse(DAY)), null, "no call left");
+  assert.equal(scene._callLast.size, 0);
+  assert.equal(ctx.settingsUnsubscribed(), true);
+});
+
+test("PIXD-153 gate round 3: a 'since' more than 5 s ahead shows the battery for 'gerufen' and 'unterwegs' alike; up to 5 s ahead counts; an old 'gerufen' stays; before 2000 is no time", async (t) => {
+  freezeTime(t, DAY);
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  scene._state.batteryPct = 50; scene._state.batteryState = "standby";
+  const battery = (await rightEdge(scene)).rows;
+  const shows = async (state, since) => { ctx.handlers.get(CALL)(callMsg(state, since)); return (await rightEdge(scene)).rows; };
+  for (const state of ["gerufen", "unterwegs"]) {
+    assert.deepEqual(await shows(state, "2026-12-04T10:00:05.001Z"), battery, `${state}: 5.001 s ahead`);
+    assert.notDeepEqual(await shows(state, "2026-12-04T10:00:05.000Z"), battery, `${state}: 5 s ahead still counts`);
+  }
+  assert.notDeepEqual(await shows("gerufen", "2026-12-04T09:00:00Z"), battery, "an hour-old gerufen stays");
+  assert.deepEqual(await shows("gerufen", "1999-12-31T23:59:59Z"), battery, "before 2000");
+  assert.notDeepEqual(await shows("gerufen", "2000-01-01T00:00:00Z"), battery, "2000 counts");
+});
