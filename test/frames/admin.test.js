@@ -117,6 +117,11 @@ test("Photos (PIXD-148): the album and the left-out photos are a page of their o
   assert.match(index, /<a href="#\/displays" data-nav="displays">Displays<\/a\s*><a href="#\/photos" data-nav="photos">Photos<\/a/);
 });
 
+test("admin frames (Codex on #84): the frames part marks the admin's chosen card itself, after it draws its cards, so Photos → Displays shows the right frame's controls at once", () => {
+  const render = frames.slice(frames.indexOf("function render() {"), frames.indexOf("\n}\n", frames.indexOf("function render() {")));
+  assert.match(render, /paintCards\(now\);\s*tickText\(now\);[\s\S]*?const chosen = root\.closest\("\[data-admin-frame\]"\)\?\.getAttribute\("data-admin-frame"\) \?\? null;[\s\S]*?"data-admin-on", el\.getAttribute\("data-frame"\) === chosen \? "" : null\)/);
+});
+
 test("admin page: the router opens #/displays, and another display or tab updates the page in place", () => {
   assert.match(router, /if \(first === "displays"\) return \{ route: "displays"/);
   assert.match(router, /if \(current\.route === route && mounted\?\.update\) \{/);

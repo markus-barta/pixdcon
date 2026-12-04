@@ -857,6 +857,12 @@ function render() {
   paintAlbum(album, now);
   paintCards(now);
   tickText(now);
+  // In the Display Admin the selected frame's card is the one on show: the slot names it. Marked here too, after the
+  // cards are drawn, since the admin may have chosen it before the part was seated in its slot (Photos → Displays;
+  // Codex on #84).
+  const chosen = root.closest("[data-admin-frame]")?.getAttribute("data-admin-frame") ?? null;
+  if (chosen !== null)
+    for (const el of root.querySelectorAll(".fx-card")) setAttr(/** @type {HTMLElement} */ (el), "data-admin-on", el.getAttribute("data-frame") === chosen ? "" : null);
 }
 
 /** @param {number} now the texts that move with the clock */
