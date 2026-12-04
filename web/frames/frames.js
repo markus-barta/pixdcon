@@ -141,7 +141,7 @@ const ui = {
   /** The album's card shows its facts, its link and the newest photos large. */
   albumOpen: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
-  /** Left-out photos whose Show again runs: "<guid>|<scope>" (PIXD-139). @type {Set<string>} */
+  /** Left-out photos whose Show again runs: "<guid>|<frame, or "" for every frame>" (PIXD-139). @type {Set<string>} */
   showing: new Set(),
   /** What the screen reader heard last of the sync. */
   live: { phase: "", decile: -1, syncing: false },
@@ -849,7 +849,8 @@ function render() {
   }
   // Nothing of the frames is set up: one quiet line. The album's card comes when it is asked for, or with the first frame.
   const unused = (data.clients ?? []).length === 0 && (data.pairing ?? []).length === 0 && !album.set && !album.syncing;
-  q(".fx-album").hidden = unused && !ui.albumOpen;
+  // In the Display Admin's House pane the album is the subject, also before anything is set up (PIXD-139).
+  q(".fx-album").hidden = unused && !ui.albumOpen && !root.closest("[data-admin-house]");
   q(".fx-empty-album").hidden = !unused || ui.albumOpen;
   paintMsg();
   paintPairing();
@@ -986,13 +987,13 @@ const answers = createPairingAnswers({
  */
 async function showAgain(button) {
   const guid = button.dataset.guid ?? "";
-  const scope = button.dataset.scope ?? "";
-  const key = `${guid}|${scope}`;
-  if (!guid || !scope || ui.showing.has(key)) return;
+  const frame = button.dataset.frame ?? "";
+  const key = `${guid}|${frame}`;
+  if (!guid || ui.showing.has(key)) return;
   ui.showing.add(key);
   render();
   try {
-    await call("POST", "/api/v2/frames/hidden/show", { photo: guid, scope });
+    await call("POST", "/api/v2/frames/hidden/show", frame ? { photo: guid, scope: "frame", frame } : { photo: guid, scope: "all" });
     albumSay("Shown again: the photo comes back into the frames' order with their next list.", "ok");
   } catch (error) {
     albumSay(`Not shown again: ${reason(error)}`, "bad");

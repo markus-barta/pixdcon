@@ -410,9 +410,9 @@ export function orientGlyph(angle) {
  * "Only <frame>"), and Show again. A photo left out of several frames is a
  * line per scope, each shown again on its own.
  *
- * @param {Array<{guid: string, scope: string, at: number, taken: string|null}>} hidden GET /api/v2/frames `hidden`
+ * @param {Array<{guid: string, scope: "all"|"frame", frame: string|null, at: number, taken: string|null}>} hidden GET /api/v2/frames `hidden`
  * @param {any[]} clients the frames, for their names on this page
- * @param {Set<string>} [busy] "<guid>|<scope>" of lines whose Show again runs
+ * @param {Set<string>} [busy] "<guid>|<frame or "">" of lines whose Show again runs
  * @returns {string} HTML
  */
 export function hiddenHtml(hidden, clients, busy = new Set()) {
@@ -423,13 +423,14 @@ export function hiddenHtml(hidden, clients, busy = new Set()) {
   };
   return hidden
     .map((row) => {
-      const where = row.scope === "all" ? "All frames" : `Only ${title(row.scope)}`;
+      const frame = row.scope === "all" ? "" : String(row.frame ?? "");
+      const where = row.scope === "all" ? "All frames" : `Only ${title(frame)}`;
       const when = row.taken ? `Taken ${taken(row.taken)}` : "No longer in the album";
-      const running = busy.has(`${row.guid}|${row.scope}`);
+      const running = busy.has(`${row.guid}|${frame}`);
       return `<li class="fh-row">
         <img class="fh-img" alt="" loading="lazy" decoding="async" src="/api/v2/frames/photos/${esc(row.guid)}.jpg?r=1">
         <span class="fh-t"><span class="fh-when">${esc(when)}</span><span class="fh-where">${esc(where)}</span></span>
-        <button class="btn fh-show" type="button" data-act="show-again" data-guid="${esc(row.guid)}" data-scope="${esc(row.scope)}"${running ? ' aria-disabled="true"' : ""}>${running ? `${icon("spinner")}Showing…` : "Show again"}</button>
+        <button class="btn fh-show" type="button" data-act="show-again" data-guid="${esc(row.guid)}" data-frame="${esc(frame)}"${running ? ' aria-disabled="true"' : ""}>${running ? `${icon("spinner")}Showing…` : "Show again"}</button>
       </li>`;
     })
     .join("");

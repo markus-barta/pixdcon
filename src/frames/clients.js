@@ -133,8 +133,8 @@ function reviveHidden(raw, names) {
   return { rev: Number.isInteger(raw?.rev) && raw.rev >= 0 ? raw.rev : 0, all: entries(raw?.all), frames };
 }
 
-/** A photoGuid as pixdcon keeps it (iCloud's, dashed). */
-const GUID_KEY = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
+/** A photo's key in the left-out lists: its photoGuid without dashes, in capitals (service.js photoKeyOf). */
+const GUID_KEY = /^[A-Z0-9_]{1,64}$/;
 
 export class FrameClients {
   /**
@@ -163,8 +163,9 @@ export class FrameClients {
     /** load() conformed a frame's settings to the schema (a setting was added). */
     this.revived = false;
     /**
-     * Photos left out (PIXD-138/139, "hide photo"): for every frame (all) and
-     * per frame, by photoGuid, with when it was hidden. A frame's playlist
+     * Photos left out (PIXD-139, "hide photo"): for every frame (all) and per
+     * frame, by the photo's key (its photoGuid without dashes, in capitals:
+     * one key whatever spelling a frame sends), with when it was hidden. A frame's playlist
      * leaves out all ∪ its own; rev rises with each change (the iPad takes
      * the lists when it changes).
      * @type {{rev: number, all: Map<string, number>, frames: Map<string, Map<string, number>>}}
@@ -518,7 +519,7 @@ export class FrameClients {
    * Idempotent: a photo already left out in that scope keeps its time.
    *
    * @param {string} name the frame that asks, or whose list it is
-   * @param {string} guid the photo, as pixdcon names it
+   * @param {string} guid the photo's key (service.js photoKeyOf)
    * @param {"all"|"device"} scope
    * @returns {boolean} the lists changed
    */
@@ -557,11 +558,12 @@ export class FrameClients {
     return { rev: this.hidden.rev, all: [...this.hidden.all.keys()].sort(), device: [...(this.hidden.frames.get(name)?.keys() ?? [])].sort() };
   }
 
-  /** @returns {Array<{guid: string, scope: string, at: number}>} every left-out photo with its scope ("all" or a frame's name), newest first */
+  /** @returns {Array<{key: string, scope: "all"|"frame", frame: string|null, at: number}>} every left-out photo with where it is left out (every frame, or one frame by its name), newest first */
   hiddenEntries() {
-    const rows = [...this.hidden.all].map(([guid, at]) => ({ guid, scope: "all", at }));
-    for (const [name, list] of this.hidden.frames) for (const [guid, at] of list) rows.push({ guid, scope: name, at });
-    return rows.sort((a, b) => b.at - a.at || a.guid.localeCompare(b.guid) || a.scope.localeCompare(b.scope));
+    /** @type {Array<{key: string, scope: "all"|"frame", frame: string|null, at: number}>} */
+    const rows = [...this.hidden.all].map(([key, at]) => ({ key, scope: /** @type {const} */ ("all"), frame: null, at }));
+    for (const [name, list] of this.hidden.frames) for (const [key, at] of list) rows.push({ key, scope: "frame", frame: name, at });
+    return rows.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key) || String(a.frame).localeCompare(String(b.frame)));
   }
 
   /** Remove a frame; its token stops working at once. @param {string} name */

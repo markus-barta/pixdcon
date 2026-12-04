@@ -1169,13 +1169,13 @@ test("frames: hide a photo (PIXD-139, contract 2.3.0): of one frame or of every 
 
   // A photo no longer in the album is taken (a frame's queue drains); a malformed body is refused; another frame's token is not this one's.
   assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "99999999-EEEE-4000-8000-000000000009", scope: "device" } })).status, 200);
-  for (const body of [{ photo: A }, { photo: A, scope: "everything" }, { photo: "not-a-photo", scope: "all" }, { scope: "all" }])
+  for (const body of [{ photo: A }, { photo: A, scope: "everything" }, { photo: "not a photo!", scope: "all" }, { scope: "all" }])
     assert.deepEqual([(await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body })).body.code], ["invalid_request"], JSON.stringify(body));
   assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_B, body: { photo: C, scope: "all" } })).status, 401);
 
   // The page lists them, newest first, with the scope and the date the photo was taken.
   const listed = (await call("GET", "/api/v2/frames")).body.hidden;
-  assert.deepEqual(listed.map((/** @type {any} */ h) => [h.guid, h.scope, h.taken]).sort(), [[A, "inkplate6", "2023-07-01"], [B, "all", "2021-02-14"], ["99999999-EEEE-4000-8000-000000000009", "inkplate6", null]].sort());
+  assert.deepEqual(listed.map((/** @type {any} */ h) => [h.guid, h.scope, h.frame, h.taken]).sort(), [[A, "frame", "inkplate6", "2023-07-01"], [B, "all", null, "2021-02-14"], ["99999999-EEEE-4000-8000-000000000009", "frame", "inkplate6", null]].sort());
 
   // Everything left out of a frame: an empty list. No album at all: no list, the frame keeps its pictures.
   await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: C, scope: "device" } });
@@ -1190,10 +1190,11 @@ test("frames: hide a photo (PIXD-139, contract 2.3.0): of one frame or of every 
 
   // Shown again: by the frame (its own scope), by the page (in the scope it was left out in); 404 for a frame that is not paired.
   assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: C, scope: "device" } })).status, 200);
-  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "inkplate6" } })).status, 200);
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "inkplate6" } })).status, 200);
   assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } })).status, 200);
-  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "no-such-frame" } })).status], [404]);
-  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "x", scope: "all" } })).body.code], ["invalid_request"]);
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "no-such-frame" } })).status], [404]);
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "inkplate6" } })).body.code], ["invalid_request"], "a frame is named in frame, never in scope");
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "no photo id", scope: "all" } })).body.code], ["invalid_request"]);
   const back = await playlist();
   for (const guid of [A, B, C]) assert.ok(back.includes(compactOf(guid)), `${guid} is back`);
   assert.equal((await ipadRev()).all.length, 0);
@@ -1204,10 +1205,37 @@ test("frames: hide a photo (PIXD-139, contract 2.3.0): of one frame or of every 
   const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(3), render: fakeRender(), zone: "Europe/Vienna" });
   await again.start();
   t.after(() => again.stop());
-  assert.ok(again.clients.hiddenFor("inkplate6").has(C), "every frame's list after a restart");
-  assert.ok(again.clients.hiddenFor("inkplate6").has("99999999-EEEE-4000-8000-000000000009"), "and the frame's own");
+  // Kept by key: the photoGuid without dashes, in capitals.
+  assert.ok(again.clients.hiddenFor("inkplate6").has(compactOf(C)), "every frame's list after a restart");
+  assert.ok(again.clients.hiddenFor("inkplate6").has("99999999EEEE40008000000000000009"), "and the frame's own");
   assert.equal((await call("DELETE", "/api/v2/frames/clients/inkplate6")).status, 200);
   assert.deepEqual(frames.clients.hiddenEntries().map((h) => h.scope), ["all"], "the removed frame's own list is gone, every frame's stays");
+});
+
+test("frames: hide a photo (Codex round 1 on #77): one key for every spelling; any id the frames take; the frame keeps its place; Previous and Next skip what it leaves out", async (t) => {
+  const { call, pair, album } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const B = "22222222-BBBB-4000-8000-000000000002";
+  const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  // By date the album is B (2021), A (2023), C (2024). The frame shows A: its list goes on with C, B, A (one round).
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: "11111111AAAA40008000000000000001-abcdef" } });
+  assert.deepEqual(await ids(), ["33333333CCCC40008000000000000003", "22222222BBBB40008000000000000002", "11111111AAAA40008000000000000001"]);
+  // A, the photo on the frame, is left out (lower case, without dashes): the list goes on after B, the photo
+  // before A that is not left out, so C comes next, not the round's start.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "11111111aaaa40008000000000000001", scope: "device" } })).body.photo, "11111111-AAAA-4000-8000-000000000001");
+  assert.deepEqual(await ids(), ["33333333CCCC40008000000000000003", "22222222BBBB40008000000000000002"]);
+  // The same photo in another spelling is the same entry: shown again in upper case with dashes, it is gone from the list.
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "11111111-AAAA-4000-8000-000000000001", scope: "frame", frame: "inkplate6" } })).status, 200);
+  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 0);
+  // An id that is no UUID but one the frames' paths take is taken (a 400 would read as an acknowledged hide).
+  assert.deepEqual((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "legacyPhoto-abc123", scope: "device" } })).body, { ok: true, photo: "LEGACYPHOTO", scope: "device" });
+  // Next skips a photo the frame leaves out, and a photo it leaves out cannot be chosen.
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "33333333-CCCC-4000-8000-000000000003", scope: "device" } });
+  const next = await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: 1 } });
+  assert.equal(next.body.next?.guid, B, "after A comes B (C is left out)");
+  const refused = await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: "33333333-CCCC-4000-8000-000000000003" } });
+  assert.deepEqual([refused.status, refused.body.code], [409, "left_out"]);
+  void album;
 });
 
 test("frames: settings and pairing survive a restart", async (t) => {
