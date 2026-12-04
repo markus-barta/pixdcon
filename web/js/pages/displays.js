@@ -31,7 +31,7 @@ import { createPixelPreview } from "../components/pixel-preview.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
 import { dot, icon, setAttr, setHtml, setStatusLine } from "../dom.js";
 import { ago, clock, esc, failureMessage } from "../format.js";
-import { deviceSlot, op, start } from "../ops.js";
+import { deviceSlot, forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { getSession } from "../session.js";
 import { deviceStatus, pageCondition, previewState, sceneName, showingNow, sizeOf, waitingSettingsLine } from "../view/model.js";
@@ -588,6 +588,9 @@ function returnToChoice(name) {
 let openings = 0;
 let addRevision = 0;
 
+/** The device slots the admin shows an outcome of (ops.js deviceSlot keys). */
+const ADMIN_SLOT = /^(scene|mode|brightness|restore|displayName|room|comment):/;
+
 /** A display name config.json takes (config-schema.js NAME). */
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
@@ -771,6 +774,9 @@ export const page = {
   mount(target, params) {
     root = target;
     openings += 1;
+    // A fresh opening says nothing of the last one (as the control page; PIXD-152): the idle outcomes of the slots
+    // this page shows go. An operation that runs keeps its slot and says its outcome when it comes.
+    forgetIdle((key) => ADMIN_SLOT.test(key) || key === "add-device");
     route = { name: params.name ?? "", tab: tabOf(params.tab) };
     listSig = "";
     paneSig = "";
