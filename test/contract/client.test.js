@@ -7478,6 +7478,27 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   } finally { root.remove(); nav.remove(); Reflect.deleteProperty(global, "__r6Routes"); }
 }));
 
+test("PIXD-114 B2 (component): a built-in mode's preview is the icon tile: the clock, its reason as tooltip and accessible label, the canvas hidden; a real scene's empty box has neither (PIXD-151: the Devices row's half retired)", async () => r6Browser(async () => {
+  const pixel = await r5Module("components/pixel-preview.js");
+  const host = pageRoot();
+  try {
+    const preview = pixel.createPixelPreview(host, { scale: 4, grid: false, size: { width: 32, height: 8 }, label: "own frame" });
+    preview.draw(null, { veil: false, reason: "Drawn by the display itself", spinner: false, icon: "clock" });
+    const tile = host.querySelector(".pv-built");
+    assert.ok(tile, "the built-in mode's own tile");
+    assert.equal(tile.hidden, false);
+    assert.equal(tile.getAttribute("title"), "Drawn by the display itself");
+    assert.equal(tile.getAttribute("aria-label"), "Drawn by the display itself");
+    assert.ok(tile.querySelector('use[href="#i-clock"]'), "with the clock");
+    assert.equal(host.querySelector("canvas").hidden, true);
+    assert.doesNotMatch(r4Text(tile), /Waiting/);
+    preview.draw(null, { veil: false, reason: "Waiting for the first frame", spinner: false });
+    assert.equal(host.querySelector(".pv-built"), null, "a real scene's box is no tile");
+    assert.equal(host.querySelector(".pv-empty").getAttribute("title"), null);
+    assert.equal(r4Text(host.querySelector(".pv-empty")), "Waiting for the first frame");
+  } finally { host.remove(); }
+}));
+
 test("r4 harness: guard probe r6: pixel frame validity, canvas pixels, grid, veil, cache and fit resize", async (t) => r6Browser(async () => {
   const pixel = await r5Module("components/pixel-preview.js");
   const images = /** @type {any[]} */ ([]);
@@ -14316,6 +14337,10 @@ async function r5B4RestoreLayout(module) {
     assert.match(r4Text(failure), /^Not cleared: /, "B4 Restore: the error is said whole");
     assert.ok(row.children.indexOf(button) < row.children.indexOf(failure), "B4 Restore: error appears after the Restore button");
     assert.equal(button.disabled, false, "B4 Restore: retry remains available");
+    // … and it retries (r3 gate Q3, B-175).
+    r4Click(button);
+    await settle();
+    assert.equal(calls.filter((/** @type {any} */ c) => c.method === "DELETE" && c.url.endsWith("/scene-overlay")).length, 2, "B4 Restore: and it tries again");
   } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
 }
 test("r4 harness: B4 Tick Restore error follows its button", async () => r5B4RestoreLayout(await r5Module("pages/displays.js")));
@@ -16187,3 +16212,74 @@ test("PIXD-145: Add a display opens the new display once added; one typed into m
     r4Close(ctx);
   }
 }));
+
+test("PIXD-114 fix 2 (real server): a scene chosen in the Display Admin carries real W1/W4's stamp of the choice; a second client choosing the same scene again gets a newer stamp, and W1/W4 keeps it (PIXD-151: first the Devices row's switch)", async (t) => {
+  const ctx = await intRealClient(t);
+  const page = (await r5Module("pages/displays.js")).page;
+  const root = pageRoot();
+  page.mount(root, { name: "ulanzi-t" });
+  t.after(() => { page.unmount(); root.remove(); });
+  const sent = () => ctx.calls.filter((/** @type {any} */ call) => call.method === "PUT" && call.path === `${ctx.d}/scene`);
+  const measured = () => ctx.app.modules.state.view("ulanzi-t");
+  const choice = root.querySelector('.adm-choice[data-scene="test-pattern"]');
+  assert.ok(choice, "the admin offers Test pattern");
+  assert.equal(click(choice), true);
+  await intWaitFor(() => sent().length === 1 && sent()[0].status !== 0);
+  await settle();
+  const mine = measured().desired.choice.chosenAt;
+  assert.equal(typeof mine, "string", "real W1/W4 stamps the choice");
+  assert.equal(sent()[0].answer.device.desired.choice.chosenAt, mine, "and the answer carries that stamp");
+  // A second client (another tab) chooses Test pattern again, a second later: a newer choice of the same scene.
+  await ctx.clock.advance(1000);
+  const other = await intHttpFetch(`${ctx.base}${ctx.d}/scene`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ scene: "test-pattern" }) });
+  assert.equal(other.status, 200);
+  const theirs = measured().desired.choice.chosenAt;
+  assert.ok(Date.parse(String(theirs)) > Date.parse(String(mine)), "real W1/W4 stamps the newer choice");
+  assert.deepEqual([measured().desired.scene.scene, measured().desired.choice.chosenAt], ["test-pattern", theirs], "real W1/W4 keeps the second client's choice");
+  assert.equal(sent().length, 1, "the admin sent nothing more");
+});
+
+test("A8 (navigation CSS): on a phone the bar's entries share its width equally and the brand gives them its room (PIXD-151: kept from the Devices rows' layout test)", () => {
+  const rules = pixd111CssRules(r4ReadFile(new URL("../../web/app.css", import.meta.url), "utf8"));
+  const decls = (/** @type {string} */ selector, at = "") => new Map(rules.filter((rule) => rule.selectors.includes(selector) && rule.at === at).flatMap((rule) => rule.decls));
+  assert.equal(decls(".nav a", "@media (max-width:760px)").get("flex"), "1", "A8: equal tabs on a phone");
+  assert.equal(decls(".brand", "@media (max-width:760px)").get("display"), "none");
+  assert.equal(rules.some((rule) => rule.selectors.some((s) => /\.ver\b/.test(s))), false, "B6: no build stamp in the bar");
+});
+
+test("PIXD-114 (gate PR #56, 2), on the Display Admin: what happens in the photo frames' part is theirs: a submit, a slider, a select or a button there starts nothing of the admin; the admin's own Add form still adds (PIXD-151: first the Devices page)", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  displaysPage.mount(root, { name: "d1" });
+  try {
+    const slot = root.querySelector("[data-wall-frames]");
+    // The frames module builds real forms and controls in the slot; these stand for them.
+    slot.innerHTML = `<form class="fs"><input type="range" data-field="brightness" value="40"><input type="text" name="name" value="x"><select><option value="weather">Weather</option></select><button type="button" data-act="mode" data-mode="stop">Stop</button><button type="button" data-act="scene" data-scene="weather">Weather</button></form>`;
+    const form = slot.querySelector("form");
+    const [range, text, select] = [form.querySelector('input[type="range"]'), form.querySelector('input[type="text"]'), form.querySelector("select")];
+    form.dispatchEvent(new FakeEvent("submit"));
+    typeInto(range, "40", "input");
+    typeInto(range, "40", "change");
+    typeInto(text, "y", "input");
+    typeInto(select, "weather", "change");
+    for (const button of form.querySelectorAll("button")) click(button);
+    await settle();
+    // The pane's own options form loads its scene's settings (PIXD-141); nothing else may leave.
+    const others = () => calls.filter((c) => !(c.method === "GET" && c.url.endsWith("/devices/d1/settings/clock")));
+    assert.deepEqual(others().map((c) => `${c.method} ${c.url}`), [], "no Add a display, no brightness, no scene, no mode");
+    assert.doesNotMatch(r4Text(root.querySelector(".adm-pixel")), /Not |Adding|Changing|Switching|Stopping/);
+    // The admin's own form still adds a display.
+    const own = root.querySelector("form.adm-addf");
+    typeInto(own.querySelector('[name="name"]'), "d9");
+    typeInto(own.querySelector('[name="ip"]'), "192.168.1.9");
+    own.dispatchEvent(new FakeEvent("submit"));
+    await settle();
+    assert.deepEqual(others().map((c) => `${c.method} ${c.url}`), ["POST /api/v2/devices"]);
+    assert.deepEqual(others()[0].body, { name: "d9", type: "ulanzi", ip: "192.168.1.9" });
+  } finally {
+    displaysPage.unmount();
+    root.remove();
+    await drain(calls);
+  }
+});

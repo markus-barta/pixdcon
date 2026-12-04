@@ -14,7 +14,7 @@
  * with a faint pixel grid and one wash of light; Bricolage Grotesque for
  * titles and names, Instrument Sans for the interface, JetBrains Mono for
  * values (web/fonts, OFL, served by pixdcon itself); cards with a hairline
- * and a radius; LED previews in a black bezel. Motion: rows rise once when
+ * and a radius; LED previews in a black bezel. Motion: cards rise once when
  * the page opens, a card lifts under the pointer, a frame's settings unfold.
  *
  * Colour carries state only: green online, amber stale or warning, red
@@ -102,9 +102,6 @@ h4{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .link:hover{text-decoration:underline}
 .link.ovr{color:var(--ovr)}
 .link:disabled{color:var(--text-3);cursor:not-allowed;text-decoration:none}
-.link.rw{display:inline-grid;justify-items:start}
-.link.rw>span{grid-area:1/1;display:inline-flex;align-items:center;gap:4px}
-.link.rw>span[aria-hidden="true"]{visibility:hidden}
 .ibtn{width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);cursor:pointer;padding:0}
 .ibtn:hover{color:var(--text);background:var(--tint)}
 
@@ -149,7 +146,6 @@ input[type=range]:disabled{opacity:.5}
 .src.ovr{color:var(--ovr);font-weight:500}
 .src.warn{color:var(--warn)}
 .src.bad{color:var(--bad)}
-.src2{display:flex;align-items:center;gap:8px;font-size:12px;line-height:18px;color:var(--text-3);min-height:18px;white-space:nowrap}
 
 /* definition list */
 .facts{display:flex;flex-wrap:wrap;column-gap:40px;row-gap:8px;margin:0;padding:12px 0 0;border-top:1px solid var(--line)}
@@ -184,145 +180,9 @@ input[type=range]:disabled{opacity:.5}
   .nav a{padding:0 2px;gap:4px}
 }
 
-/* ---- Devices (pixd-devices-*): the remote control (PIXD-114, package 1) ----
-   Rows of 120 px in every state (B7): 20 px above, 19 px below and the hairline
-   leave 80 px, the box of the tallest preview. Every cell is one control of
-   32 px with one reserved line of 18 px under it (A1), so nothing moves when a
-   status, a busy label or a failure appears: the lines clip, the tooltip says
-   all. Pixoo previews are 80 px, Ulanzi 176 × 44 (128 × 32 when narrower).
-   The table's own width picks its grid, not the window's (a scrollbar or the
-   page padding cannot push a column past the edge). A row is a card: its
-   grid has the table's width less the card's padding and hairline, 42 px.
-   The wide grid needs 1222 px (176 + 190 + 260 + 132 + 300 + 44 and five gaps
-   of 24), so 1264 px of table; the compact one 976 px (128 + 150 + 200 + 132
-   + 240 + 36 and five of 18), so 1018 px; narrower than 1020 px, one block
-   per display. */
-.p-devices {
-  .dt{container-type:inline-size}
-  .dt-head,.dt-row{display:grid;grid-template-columns:176px minmax(190px,1fr) minmax(260px,1.25fr) 132px 300px 44px;column-gap:24px}
-  .dt-head{font-size:12px;line-height:18px;color:var(--text-3);padding:0 21px 8px}
-  /* A display is a card: 120 px with its hairline, 19 px above and below the 80 px of the tallest preview. */
-  .dt-row{height:120px;padding:19px 20px;margin-bottom:10px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow);align-items:start;transition:border-color .15s ease,box-shadow .2s ease;animation:rise .45s cubic-bezier(.2,.7,.2,1) backwards}
-  .dt-row:hover{border-color:var(--line-strong);box-shadow:var(--card-lift)}
-  .dt-row:nth-child(2){animation-delay:.04s}.dt-row:nth-child(3){animation-delay:.08s}.dt-row:nth-child(4){animation-delay:.12s}.dt-row:nth-child(5){animation-delay:.16s}.dt-row:nth-child(n+6){animation-delay:.2s}
-  .c-pv{align-self:center;display:flex;align-items:center;height:80px;min-width:0}
-  .c-dev,.c-show,.c-mode,.c-bri{min-width:0}
-  /* A control and its line are 56 px of the row's 80: 12 px above them centre the pair. */
-  .c-show,.c-mode,.c-bri,.c-open{padding-top:12px}
-  .c-dev{padding-top:15px}
-  .name{display:block;font:600 16px/22px var(--display);letter-spacing:-.01em;color:var(--text);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  a.name:hover{text-decoration:underline}
-  .pvlink{display:block;line-height:0;border-radius:2px;cursor:zoom-in}
-  .c-pv[data-type="pixoo"] .pv{width:80px;height:80px}
-  .c-pv[data-type="ulanzi"] .pv{width:176px;height:44px}
-  .c-pv .pv-empty{font-size:11px;line-height:14px}
-  /* The reserved line under each control. */
-  .row-line{display:flex;align-items:center;gap:6px;height:18px;margin-top:6px;font-size:12px;line-height:18px;color:var(--text-2);white-space:nowrap;overflow:hidden}
-  /* The ordinary state of a control (Your choice, Playing, Auto) is said quietly, so what differs stands out. */
-  .row-line.idle{color:var(--text-3)}
-  .row-line.ovr{color:var(--ovr);font-weight:500}
-  .row-line.warn{color:var(--warn)}
-  .row-line .ell{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
-  .row-line .sep,.row-line .x,.row-line .link,.row-line .dot{flex:none}
-  .row-line .sep{color:var(--text-3);font-weight:400}
-  .row-line .x{display:inline-flex;align-items:center;gap:4px}
-  .row-line .x.ovr{color:var(--ovr);font-weight:500}
-  .row-line .link{height:18px;padding:0}
-  /* A failure follows the action that stays for a retry (Tick, B4); it
-     clips before the action does, and the line's tooltip says it whole. */
-  .row-line .fail{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0;color:var(--bad);font-weight:500}
-  .st-line{gap:8px;font-size:12.5px}
-  .st-line b{font-weight:500;color:var(--text)}
-  .st-line.warn b{color:var(--warn)}
-  .st-line.bad b{color:var(--bad)}
-  .dev-note{margin-top:0}
-  .dev-note:empty{display:none}
-  .seg.icons{width:132px}
-  .seg.icons button{padding:0}
-  .bri{display:grid;grid-template-columns:56px minmax(0,1fr) 56px;gap:10px;align-items:center;height:32px}
-  .bri .auto{height:32px;border:1px solid var(--ctl-line);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);font-weight:500;font-size:13px;cursor:pointer;padding:0;transition:background-color .12s ease,border-color .12s ease}
-  .bri .auto:hover{background:var(--tint);color:var(--text)}
-  .bri .auto[aria-pressed="true"]{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
-  .bri .auto:disabled{color:var(--text-3);cursor:not-allowed;background:transparent}
-  .bri .auto[aria-pressed="true"]:disabled{background:var(--accent);color:var(--accent-text);opacity:.6}
-  .bri .val{padding:0 8px;white-space:nowrap}
-  .c-open{display:flex;align-items:center;justify-content:flex-end;height:44px}
-  @container (width < 1274px){
-    .dt-head,.dt-row{grid-template-columns:128px minmax(150px,1fr) minmax(200px,1.2fr) 132px 240px 36px;column-gap:18px}
-    .c-pv[data-type="ulanzi"] .pv{width:128px;height:32px}
-  }
-  /* Narrower than the table: one block per display (A8), the preview, name
-     and Open on top, the select under them, then mode and brightness. */
-  @container (width < 1020px){
-    .dt-head{display:none}
-    .dt-row{height:auto;padding:14px 12px;grid-template-columns:132px minmax(0,1fr) 44px;grid-template-areas:"pv dev open" "show show show" "mode bri bri";column-gap:12px;row-gap:12px}
-    .c-pv{grid-area:pv;height:auto}
-    .c-show,.c-mode,.c-bri,.c-open{padding-top:0}
-    .c-dev{grid-area:dev;padding-top:0;align-self:center}
-    .name{white-space:normal;overflow-wrap:anywhere}
-    .c-show{grid-area:show}
-    .c-mode{grid-area:mode}
-    .c-bri{grid-area:bri}
-    .c-open{grid-area:open;height:44px;padding-top:0;align-self:center}
-    .c-open .ibtn{width:44px;height:44px;border-color:transparent}
-    .c-pv[data-type="ulanzi"] .pv{width:132px;height:33px}
-  }
-  @media (max-width:760px){
-    .head{align-items:center}
-    .head .right .btn span{display:none}
-    .bri{grid-template-columns:52px minmax(0,1fr) 58px;gap:8px;height:44px}
-    .bri .auto,.bri .val{height:44px}
-    .bri .val{font-size:12px;padding:0 6px}
-  }
-  /* A phone (PIXD-114 A6, A8): beside the mode buttons the slider would keep
-     a few pixels of track (18 px at 320 px). Brightness gets a line of its
-     own, the row's width, with its reserved line under it: Auto, the slider
-     and the level, the slider 170 px or more (288 - 48 - 54 - 2 × 8 at
-     320 px). Wider, beside the mode buttons it keeps 179 px or more. */
-  @media (max-width:480px){
-    .dt-row{grid-template-areas:"pv dev open" "show show show" "mode mode mode" "bri bri bri"}
-    .bri{grid-template-columns:48px minmax(0,1fr) 54px}
-  }
-  .loading-row{height:120px;padding:0 20px;display:flex;align-items:center;border:1px solid var(--line);border-radius:var(--r);background:var(--surface) linear-gradient(100deg,transparent 30%,var(--grain) 50%,transparent 70%) no-repeat 100% 0 / 300% 100%;animation:shimmer 1.6s linear infinite;color:var(--text-2)}.loading-row span{display:flex;align-items:center;gap:8px}
-  .dt.frozen .dt-row{opacity:.55}.dt.frozen .pv{filter:grayscale(1)}
-  .addf{display:grid;grid-template-columns:minmax(160px,220px) minmax(200px,240px) minmax(150px,200px) max-content;justify-content:start;gap:12px;align-items:end}
-  .addf label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-2);font-weight:500}
-  .addf .btn{align-self:end;justify-self:start}
-  @media (max-width:760px){.addf{grid-template-columns:1fr}}
-  .empty{padding:28px 28px 24px;border:1px dashed var(--line-strong);border-radius:var(--r)}.empty h2{margin-bottom:6px}.empty p{margin:0 0 20px;color:var(--text-2);max-width:620px}
-}
-
-/* A phone: the cards go nearly edge to edge, so the slider keeps its 160 px
-   (the page's 12 px and the card's 13 px a side; 8 px of page at 480 px and
-   below, where brightness has a line of its own). */
-@media (max-width:760px){main.p-devices{padding-inline:12px}}
-@media (max-width:480px){main.p-devices{padding-inline:8px}}
-/* On a phone the mode's line stands beside its three buttons, which leave it the room, instead of under them: the line keeps its place and its height, and a display's card is a line shorter. */
-@media (max-width:480px){
-  .p-devices .c-mode{display:flex;align-items:center;gap:14px}
-  .p-devices .c-mode > [data-line]{margin-top:0;flex:1 1 0;min-width:0}
-}
-/* A narrow table (a phone: 464 px of table is a window of 480 px) gives the
-   name 28 px of the preview, so most names keep to one line; the narrowest
-   (344 px, a window of 360 px) a smaller preview again, so a name of one
-   long word is not broken in it. The table's own width decides, as for its
-   other grids. */
-@container (width < 465px){
-  .p-devices .dt-body > .dt-row{grid-template-columns:112px minmax(0,1fr) 40px}
-  .p-devices .c-pv[data-type="ulanzi"] .pv{width:112px;height:28px}
-  .p-devices .c-open .ibtn{width:40px}
-}
-@container (width < 345px){
-  .p-devices .dt-body > .dt-row{grid-template-columns:88px minmax(0,1fr) 40px;column-gap:10px}
-  .p-devices .c-pv[data-type="ulanzi"] .pv{width:88px;height:22px}
-  .p-devices .c-pv[data-type="pixoo"] .pv{width:72px;height:72px}
-  .p-devices .name{font-size:15px}
-}
-
-/* Rows and cards rise once when they are put on the page; the row that stands for them while they load shimmers. */
+/* Cards rise once when they are put on the page; what stands for them while they load shimmers (the photo frames' part). */
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
-@media (prefers-reduced-motion: reduce){.p-devices .dt-row,.p-devices .loading-row{animation:none;transition:none}}
 
 /* ---- Device (pixd-device-*) ---- */
 /* The scene settings form (components/settings-form.js): on a Device page and under a pixel display's Shows
@@ -625,7 +485,7 @@ canvas.pv {
   display: none;
 }
 /* A built-in mode draws without pixdcon (PIXD-114 B2): its own dark tile
-   with the clock, in a Devices row and enlarged. */
+   with the clock, in the Display Admin and enlarged. */
 .pv-built {
   color: #77808a;
 }
@@ -867,4 +727,4 @@ h1[tabindex="-1"]:focus {
   .p-raw .edbar .state{flex-basis:100%}
 }
 
-/* The photo frames of the Devices page (PIXD-136, web/frames) have their rules in /frames/frames.css. */
+/* The photo frames' part (PIXD-136, web/frames; in the Display Admin and on Photos) has its rules in /frames/frames.css. */
