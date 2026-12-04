@@ -20,7 +20,7 @@ import test from "node:test";
 /** @type {any} */
 const { captionHtml, chipsHtml, factsHtml, hiddenHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
-const { formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+const { bandHtml, formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
 const NOW = new Date("2026-12-02T21:50:00+01:00").getTime();
 const MIN = 60_000;
@@ -231,4 +231,34 @@ test("frames parts: the left-out photos (PIXD-139): newest first as given, the d
   assert.match(html, /data-act="show-again" data-guid="11111111-AAAA-4000-8000-000000000001" data-frame="">/);
   assert.match(html, /data-frame="inkplate6" aria-disabled="true"/, "a Show again that runs takes no click");
   assert.equal(hiddenHtml([], []), "", "nothing left out: no list");
+});
+
+test("frame settings in the approved design (PIXD-140): a few choices as one segmented control, presets as dots on a line (labels thinned past 6), the night on a noon-to-noon band", () => {
+  const frame = {
+    name: "ipad-mini", type: "ipad", capabilities: ["commands"], settingsBy: "frame",
+    schema: {
+      night_wake: { kind: "int", min: 1, max: 240, presets: [5, 10, 30, "morning"], default: 5 },
+      interval: { kind: "int", min: 5, max: 86400, presets: [5, 10, 20, 30, 60, 120, 300, 900], default: 60 },
+      night: { kind: "window", nullable: true, presets: [{ start: "21:00", end: "06:00" }], step_minutes: 15, default: null },
+      motion: { kind: "enum", values: ["off", "weak"], default: "off" },
+    },
+    settings: { night_wake: 10, interval: 120, night: { start: "21:00", end: "07:00" }, motion: "weak" },
+  };
+  const html = formHtml(frame, "fx1", "Europe/Vienna");
+  const row = (/** @type {string} */ key) => html.slice(html.indexOf(`data-key="${key}"`), html.indexOf("</div>\n  </div>", html.indexOf(`data-key="${key}"`)));
+  assert.match(row("motion"), /<div class="ch fs-seg" role="radiogroup"/, "an enum: one segmented control");
+  assert.match(row("night_wake"), /<div class="ch line" role="radiogroup" aria-labelledby="[^"]+" style="--n:5">/, "4 presets and Custom: 5 dots, every label");
+  assert.match(row("interval"), /<div class="ch line dense" role="radiogroup"[^>]*style="--n:9">/, "8 presets and Custom: thinned labels");
+  assert.doesNotMatch(html, /class="ch seg/, "not the app's .seg (fixed height, clipped)");
+  // The band: 21:00 to 07:00 from noon is 37.5 % to 79.17 %, in one piece; its ends as dots; ticks every 6 h.
+  assert.match(row("night"), /<span class="fs-band" aria-hidden="true"><span class="fs-band-t"><i style="left:37\.50%;width:41\.67%"><\/i><b style="left:37\.50%"><\/b><b style="left:79\.17%"><\/b><\/span>/);
+  // A night that crosses noon (an afternoon nap 13:00 to 11:00 the next day) is drawn in two parts; off, dim.
+  assert.equal((bandHtml({ start: "13:00", end: "11:00" }, { start: "13:00", end: "11:00" }).match(/<i /g) ?? []).length, 1, "13:00 to 11:00 is one piece from noon");
+  assert.equal((bandHtml({ start: "06:00", end: "13:00" }, { start: "06:00", end: "13:00" }).match(/<i /g) ?? []).length, 2, "06:00 to 13:00 crosses noon: two pieces");
+  assert.match(bandHtml(null, { start: "23:00", end: "07:00" }), /^<span class="fs-band" data-off aria-hidden="true">[\s\S]*left:45\.83%/, "off: dim, where the night would be");
+  assert.equal((bandHtml({ start: "", end: "07:00" }, { start: "", end: "07:00" }).match(/<[ib] /g) ?? []).length, 0, "a time being typed: no band yet");
+  for (const bad of ["25:00", "23:99", "23:00junk", "7"]) assert.equal((bandHtml({ start: bad, end: "07:00" }, { start: bad, end: "07:00" }).match(/<[ib] /g) ?? []).length, 0, `${bad}: no band`);
+  assert.match(bandHtml({ start: "21:00:00", end: "07:00" }, { start: "21:00", end: "07:00" }), /left:37\.50%;width:41\.67%/, "seconds from a time input are fine");
+  assert.match(bandHtml({ start: "06:00", end: "12:00" }, { start: "06:00", end: "12:00" }), /<i style="left:75\.00%;width:25\.00%"><\/i><b style="left:75\.00%"><\/b><b style="left:100\.00%"><\/b>/, "a night ending at noon ends at the band's end");
+  assert.deepEqual([...bandHtml(null, { start: "23:00", end: "07:00" }).matchAll(/>(\d\d:\d\d)</g)].map((m) => m[1]), ["12:00", "18:00", "00:00", "06:00", "12:00"]);
 });
