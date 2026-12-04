@@ -20,8 +20,7 @@ import test from "node:test";
 /** @type {any} */
 const { captionHtml, chipsHtml, factsHtml, hiddenHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
-const { bandHtml, formHtml, labelOf, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
-const settingsSource = await (await import("node:fs/promises")).readFile(new URL("../../web/frames/settings.js", import.meta.url), "utf8");
+const { bandHtml, formHtml, labelOf, syncRow, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
 const NOW = new Date("2026-12-02T21:50:00+01:00").getTime();
 const MIN = 60_000;
@@ -279,6 +278,33 @@ test("frame settings (PIXD-142): \"Photos from\" says what the chosen value show
   assert.match(html, /data-key="range_years"[\s\S]*?<span class="fs-hint">For “Chosen years”: tick one or more\.<\/span>/);
   const onthisday = formHtml({ ...frame, settings: { range: "onthisday" } }, "fx1", "Europe/Vienna");
   assert.match(onthisday, /Around today(?:'|&#39;|&#x27;)s date in every year, a week either side\./);
-  // The hint follows the choice: syncRow rewrites it from the row's value.
-  assert.match(settingsSource, /const valueHint = fieldOf\(key\)\.valueHint;[\s\S]*?hintEl\.textContent = valueHint\(readRow\(row\), new Date\(\)\);/);
+  // The hint follows the choice: syncRow rewrites it from the row's value (Codex P3 on #80: run it, on fake rows).
+  /** @type {any} */ (globalThis).HTMLSelectElement ??= class {};
+  const Select = /** @type {any} */ (globalThis).HTMLSelectElement;
+  /** @param {string} key @param {{radio?: string, select?: string}} pick @param {boolean} [withHint] */
+  const fakeRow = (key, pick, withHint = true) => {
+    const hint = { textContent: "old" };
+    const select = pick.select === undefined ? null : Object.assign(new Select(), { value: JSON.stringify(pick.select) });
+    return {
+      hint,
+      dataset: { kind: "enum", key },
+      querySelector: (/** @type {string} */ selector) =>
+        selector === ".fs-hint" ? (withHint ? hint : null)
+        : selector === "select" ? select
+        : selector === "input[type=radio]:checked" && pick.radio !== undefined ? { value: JSON.stringify(pick.radio) }
+        : null,
+      querySelectorAll: () => [],
+      closest: () => null,
+    };
+  };
+  const radio = fakeRow("range", { radio: "onthisday" });
+  syncRow(/** @type {any} */ (radio));
+  assert.equal(radio.hint.textContent, "Around today's date in every year, a week either side.");
+  const dropdown = fakeRow("range", { select: "d90" });
+  syncRow(/** @type {any} */ (dropdown));
+  assert.equal(dropdown.hint.textContent, "Photos taken in the last 90 days.");
+  const other = fakeRow("motion", { radio: "weak" });
+  syncRow(/** @type {any} */ (other));
+  assert.equal(other.hint.textContent, "old", "a row without value hints keeps its hint");
+  assert.doesNotThrow(() => syncRow(/** @type {any} */ (fakeRow("range", { radio: "all" }, false))), "a row without a hint line is fine");
 });
