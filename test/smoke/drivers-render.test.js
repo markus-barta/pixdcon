@@ -15,7 +15,7 @@ import { deferred, flush, healthConfig, logger, loopRig, nextFrameReport, owedOn
 
 test("both fakes receive frames of their scenes within 2 s of the start", async (t) => {
   const r = await rig(t);
-  await until(() => r.previews.get("p") && r.health.get("u")?.state === "online");
+  await until(() => r.previews.get("p") && r.health.get("u")?.state === "online", "frames of both scenes", 2000);
   assert.equal(r.pixoo.state().lastFrame?.[0], 3);
   assert.deepEqual(r.awtrix.state().apps["pixdcon_u"], { text: "3", color: "#00FF00" });
   assert.equal(r.previews.get("p")?.rgb[0], 3);
