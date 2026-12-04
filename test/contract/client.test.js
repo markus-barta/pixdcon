@@ -16397,3 +16397,19 @@ test("PIXD-114 real switch refused, on the Display Admin: a scene that left conf
   assert.equal(measured().desired.scene.scene, "clock", "real W1/W4 still shows Clock");
   assert.equal(root.querySelector('.adm-choice[data-scene="clock"]').disabled, false, "the choices stay for a retry");
 });
+
+test("PIXD-152: opening the Display Admin keeps a running Add a display (its real key, busy) and forgets an idle one", async () => {
+  const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
+  const root = pageRoot();
+  try {
+    r4SetOp("add-device", { token: 901, busy: true, label: "Adding…", value: null, failure: null, note: null });
+    displaysPage.mount(root, {});
+    assert.equal(r4State().ops.get("add-device")?.busy, true, "a running add keeps its slot");
+    displaysPage.unmount();
+    r4SetOp("add-device", { token: 902, busy: false, label: "", value: null, failure: "own failure", note: null });
+    displaysPage.mount(root, {});
+    assert.equal(r4State().ops.has("add-device"), false, "an idle add's outcome goes with the opening");
+  } finally {
+    displaysPage.unmount(); root.remove(); r4SetOp("add-device", null); await r4AnswerAll({ calls });
+  }
+});
