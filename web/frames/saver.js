@@ -186,6 +186,15 @@ export function createSaver(deps) {
       note = null;
       deps.paint();
     },
+    /**
+     * The field was left (or its change came): its draft, if it has one, is committed and goes now. A row without a
+     * draft is left as it is: focus passing through says nothing new (a failed row waits for Retry or an edit).
+     * @param {string} key
+     */
+    commit(key) {
+      if (!drafts.has(key)) return;
+      this.edited(key, false);
+    },
     /** The page changes (or Enter): every draft is committed and sent now. */
     commitDrafts() {
       if (drafts.size === 0) return Promise.resolve();

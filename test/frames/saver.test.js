@@ -343,3 +343,19 @@ test("saver (PIXD-146, Codex round 2 on #83): a draft committed by the page chan
   await r.pass(0);
   assert.deepEqual(r.patches[1]?.body, { displayName: "Second" }, "the newer value goes, the old failure gone");
 });
+
+test("saver (PIXD-146, Codex round 3 on #83): commit sends a row's draft and nothing else; focus passing a failed row does not resend it", async () => {
+  const r = rig({ [NAME]: "a", "@room": "" });
+  r.edit("@room", "Bad");
+  await r.pass(0);
+  r.patches[0].fail("no answer");
+  await r.pass(0);
+  r.saver.commit("@room");
+  await r.pass(SETTLE_MS);
+  assert.equal(r.patches.length, 1, "no draft: focus leaving the failed row sends nothing");
+  r.form[NAME] = "b";
+  r.saver.draft(NAME);
+  r.saver.commit(NAME);
+  await r.pass(0);
+  assert.deepEqual(r.patches[1]?.body, { displayName: "b" });
+});

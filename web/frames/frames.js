@@ -1182,15 +1182,33 @@ function typedField(target) {
 /** Input types whose value is typed. */
 const TYPED = new Set(["text", "number", "time", "search", "url", "email", "tel"]);
 
-/** @param {Event} event a typed field was left, or Enter committed it: its value goes now (PIXD-146) */
+/**
+ * A typed field was left, or Enter committed it: its value goes now (PIXD-146). A time field is the exception while it
+ * has focus: Chromium fires change for each segment typed (23:30 → 21:30 passes 02:30), so it goes when it is left
+ * (onFocusOut) or with Enter (Codex round 3 on #83).
+ * @param {Event} event
+ */
 function onChange(event) {
   const target = event.target;
   if (!typedField(target) || !(target instanceof HTMLElement)) return;
+  if (target instanceof HTMLInputElement && target.type === "time" && document.activeElement === target) return;
+  commitField(target);
+}
+
+/** @param {Event} event focus left a field: what was typed in it goes now (a time field's change may have come earlier) */
+function onFocusOut(event) {
+  const target = event.target;
+  if (!typedField(target) || !(target instanceof HTMLElement)) return;
+  commitField(target);
+}
+
+/** @param {HTMLElement} target a typed field of a settings form: its row's draft is committed and sent */
+function commitField(target) {
   const form = target.closest("form.fs");
   const card = form instanceof HTMLElement ? cards.get(form.dataset.name ?? "") : undefined;
   if (!card) return;
   const row = target.closest(".fs-row");
-  card.saver.edited(row instanceof HTMLElement ? (row.dataset.key ?? "") : "", false);
+  card.saver.commit(row instanceof HTMLElement ? (row.dataset.key ?? "") : "");
 }
 
 /** @param {Event} event */
@@ -1290,6 +1308,7 @@ function mount(target) {
   root.addEventListener("submit", onSubmit);
   root.addEventListener("input", onInput);
   root.addEventListener("change", onChange);
+  root.addEventListener("focusout", onFocusOut);
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);
   root.addEventListener("error", onPicture, true);
