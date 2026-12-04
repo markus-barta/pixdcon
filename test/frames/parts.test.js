@@ -143,6 +143,8 @@ test("frames settings: the night's choices: a list of minutes and 'morning' read
   assert.deepEqual([5, 10, 30, "morning"].map((v) => valueText("night_wake", v)), ["5 min", "10 min", "30 min", "Until morning"]);
   assert.deepEqual(["off", "21-6", "23-8"].map((v) => valueText("night", v)), ["Off", "21:00 – 06:00", "23:00 – 08:00"]);
   assert.deepEqual(["dim", "dark"].map((v) => valueText("night_style", v)), ["Dim", "Dark (screen off)"]);
+  // The marks' look: the iPad's "fade" (release 17, "Verlauf" on the frame) next to the Inkplate's looks.
+  assert.deepEqual(["fade", "soft", "raster"].map((v) => valueText("overlay_style", v)), ["Dark fade", "Soft outline", "Raster"]);
   const frame = ipad({}, {
     schema: { night: { kind: "enum", values: ["off", "21-6", "22-7", "23-7", "23-8"] }, night_style: { kind: "enum", values: ["dim", "dark"] }, night_wake: { kind: "enum", values: [5, 10, 30, "morning"] }, night_weekend: { kind: "enum", values: [false, true] }, some_flag: { kind: "enum", values: [true, false] } },
     settings: { night: "22-7", night_style: "dark", night_wake: "morning", night_weekend: true, some_flag: false },
