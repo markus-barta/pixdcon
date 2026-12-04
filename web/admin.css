@@ -176,3 +176,7 @@
 .adm-pairing{grid-column:1 / -1}
 .adm-add-h{font-size:12px;color:var(--text-3)}
 .adm-add-h[data-tone="bad"]{color:var(--bad)}
+
+/* What every page says first (PIXD-151): pixdcon unreachable, the first load failed, MQTT offline */
+.adm-side [data-cond]{margin:2px 0 10px;font-size:12.5px;line-height:1.4;display:flex;gap:6px;align-items:flex-start;color:var(--text-2)}
+.adm-side [data-cond].warn{color:var(--warn)}.adm-side [data-cond].bad{color:var(--bad)}

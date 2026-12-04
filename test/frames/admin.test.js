@@ -142,7 +142,10 @@ test("admin page (PIXD-141): a pixel display's Shows carries its content's optio
   assert.match(page, /function closeOpts\(\) \{\s*if \(!opts\) return;[\s\S]*?const closing = opts;\s*opts = null;\s*void closing\.form\.end\(\);\s*closing\.form\.destroy\(\);/);
   assert.match(page, /if \(route\.tab !== "shows" \|\| \(opts && opts\.sig !== sig\)\) closeOpts\(\);/);
   assert.match(page, /if \(entry\?\.kind !== "pixel"\) closeOpts\(\);/);
-  assert.match(page, /unmount\(\) \{\s*openings \+= 1;\s*unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
+  assert.match(page, /unmount\(\) \{\s*openings \+= 1;[\s\S]*?unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
+  // PIXD-151: the router mounts the next page into the same root, so the admin's own listeners leave with it.
+  for (const type of ["click", "change", "input", "keydown", "submit"])
+    assert.match(page, new RegExp(`root\\?\\.removeEventListener\\("${type}", on[A-Z][a-z]+\\);`), `${type} is removed on unmount`);
   assert.doesNotMatch(page, /The options of a scene \(colours, times, sensors\) are on/, "no pointer to the control page for them any more");
   // The override: Return to your choice clears the scene overlay in the control page's restore slot.
   assert.match(page, /const key = deviceSlot\("restore", view\);[\s\S]*?request\("DELETE", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene-overlay`/);

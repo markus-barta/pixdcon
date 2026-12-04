@@ -29,12 +29,12 @@
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
-import { dot, icon, setAttr, setHtml } from "../dom.js";
+import { dot, icon, setAttr, setHtml, setStatusLine } from "../dom.js";
 import { ago, clock, esc, failureMessage } from "../format.js";
 import { deviceSlot, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { getSession } from "../session.js";
-import { deviceStatus, previewState, sceneName, showingNow, sizeOf, waitingSettingsLine } from "../view/model.js";
+import { deviceStatus, pageCondition, previewState, sceneName, showingNow, sizeOf, waitingSettingsLine } from "../view/model.js";
 import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoices, tabOf } from "../view/displays-model.js";
 import { framesData } from "../../frames/shared.js";
 import { chipsHtml, presence } from "../../frames/parts.js";
@@ -489,6 +489,13 @@ function render() {
 
 function draw() {
   if (!root) return;
+  // What every page says first (pixdcon unreachable, the first load failed, MQTT offline): Displays is the landing page
+  // since the Devices page retired, so it says it too (PIXD-151).
+  const condition = pageCondition(getState());
+  // setStatusLine owns the line's class (sub, sub bad…): the slot is found by its data attribute.
+  const condSlot = /** @type {HTMLElement} */ (root.querySelector("[data-cond]"));
+  setStatusLine(condSlot, condition);
+  setAttr(condSlot, "hidden", condition ? null : "");
   paintAdd();
   const list = entries();
   paintList(list);
@@ -771,6 +778,7 @@ export const page = {
       <div class="adm-pairing" data-wall-pairing></div>
       <aside class="adm-side" aria-labelledby="adm-h">
         <div class="adm-side-h"><h1 id="adm-h" tabindex="-1">Displays</h1><span class="adm-count num"></span></div>
+        <p class="sub" data-cond role="status" hidden></p>
         <nav class="adm-list" aria-label="Displays by room"></nav>
         <details class="adm-add">
           <summary class="btn adm-add-b">${icon("plus")}Add a display</summary>
@@ -815,6 +823,13 @@ export const page = {
   },
   unmount() {
     openings += 1;
+    // The router mounts the next page into the same root: this page's listeners leave with it (PIXD-151, the
+    // openings probe).
+    root?.removeEventListener("click", onClick);
+    root?.removeEventListener("change", onChange);
+    root?.removeEventListener("input", onInput);
+    root?.removeEventListener("keydown", onKeydown);
+    root?.removeEventListener("submit", onSubmit);
     unsubscribe?.();
     unsubscribe = null;
     closeOpts();
