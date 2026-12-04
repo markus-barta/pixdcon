@@ -123,7 +123,9 @@ test("admin page: the router opens #/displays, and another display or tab update
 
 test("admin page (PIXD-141): a pixel display's Shows carries its content's options (the control page's form) and says when an automation overrides the choice", () => {
   // The options: the control page's settings form, in its own host under the choices (the tab panel is redrawn).
-  assert.match(page, /import \{ createSettingsForm \} from "\.\.\/components\/settings-form\.js";/);
+  assert.match(page, /import \{ createSettingsForm, failedEnds, retryEnd \} from "\.\.\/components\/settings-form\.js";/);
+  // A preview whose end failed is said in the pane, with Retry (Codex P2 on #79).
+  assert.match(page, /else if \(act === "end-retry"\) retryEnd\(view, String\(target\.getAttribute\("data-scene"\) \?\? ""\), getSession\(\)\);/);
   assert.match(page, /<section class="adm-opts settings-host" aria-label="Options of what it shows" hidden><\/section>/);
   assert.match(page, /createSettingsForm\(host, \{ device: view\.name, session: getSession \}\)/);
   assert.match(page, /opts\.form\.setScene\(scene \|\| null,/);
