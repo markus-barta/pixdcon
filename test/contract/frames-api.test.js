@@ -1143,6 +1143,11 @@ test("frames: the album link is accepted, shown to the page, never logged; clien
 test("frames: settings and pairing survive a restart", async (t) => {
   const { call, pair, frames, dir, clock } = await stack(t);
   await pair("ipad-wz", "ipad", TOKEN_B);
+  // A frame that has not said it takes set yet refuses the settings, and the name and room stay as they were (Codex round 2 on #75).
+  const early = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Early", room: "Office", settings: { interval: 60 } } });
+  assert.equal(early.status >= 400, true);
+  const untouched = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "ipad-wz");
+  assert.deepEqual([untouched.displayName, untouched.room], ["", ""]);
   await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Wohnzimmer" } });
   // The room (Display Admin, PIXD-138): trimmed, shown in the view, "" for none; a non-text or a long one is refused.
   const roomed = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { room: "  Wohnzimmer  " } });

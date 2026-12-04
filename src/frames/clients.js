@@ -521,22 +521,22 @@ export class FrameClients {
     if (patch.settings !== undefined && (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings)))
       throw new HttpError(400, "invalid_request", "settings is an object of key → value");
     const taken = patch.settings !== undefined ? this.#checkSettings(client, patch.settings) : null;
+    const byFrame = CLIENT_TYPES[client.type].settingsBy === "frame";
+    // A frame that owns its settings gets them as one set command. It is queued first: a frame that
+    // cannot take one yet refuses it here, before the name or the room changed.
+    if (taken && byFrame) {
+      const changed = Object.fromEntries(
+        Object.entries(taken).filter(([key, value]) => JSON.stringify(client.settings[key]) !== JSON.stringify(value)),
+      );
+      if (Object.keys(changed).length) this.enqueue(name, "set", changed);
+    }
     if (typeof patch.displayName === "string") client.displayName = patch.displayName.trim();
     if (typeof patch.room === "string") client.room = patch.room.trim();
-    if (taken) {
-      if (CLIENT_TYPES[client.type].settingsBy === "frame") {
-        const changed = Object.fromEntries(
-          Object.entries(taken).filter(([key, value]) => JSON.stringify(client.settings[key]) !== JSON.stringify(value)),
-        );
-        if (Object.keys(changed).length) this.enqueue(name, "set", changed);
-      } else {
-        const changed = Object.keys(taken).filter(
-          (key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]),
-        );
-        if (changed.length) {
-          client.rev += 1;
-          for (const key of changed) client.settings[key] = taken[key];
-        }
+    if (taken && !byFrame) {
+      const changed = Object.keys(taken).filter((key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]));
+      if (changed.length) {
+        client.rev += 1;
+        for (const key of changed) client.settings[key] = taken[key];
       }
     }
     this.#dirty();
