@@ -1152,6 +1152,11 @@ test("frames: settings and pairing survive a restart", async (t) => {
     assert.deepEqual([bad.status, bad.body.code], [400, "invalid_request"]);
   }
   assert.equal((await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "ipad-wz").room, "Wohnzimmer");
+  // A refused patch changes nothing of it (Codex round 1 on #75): not the room, not the name.
+  const mixed = await call("PATCH", "/api/v2/frames/clients/ipad-wz", { body: { displayName: "Other", room: "Office", settings: { no_such_setting: true } } });
+  assert.equal(mixed.status, 400);
+  const after = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "ipad-wz");
+  assert.deepEqual([after.room, after.displayName], ["Wohnzimmer", "Wohnzimmer"]);
   await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { settings: { interval: 120 }, capabilities: { commands: ["next", "set"], settings: { interval: [60, 120] } } } });
   await pair("inkplate6", "inkplate", TOKEN_A);
   await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { interval_min: 30 } } });

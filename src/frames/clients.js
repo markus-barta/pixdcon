@@ -513,20 +513,17 @@ export class FrameClients {
    */
   update(name, patch) {
     const client = this.get(name);
-    if (patch.displayName !== undefined) {
-      if (typeof patch.displayName !== "string" || patch.displayName.length > 60)
-        throw new HttpError(400, "invalid_request", "displayName is a text of at most 60 characters");
-      client.displayName = patch.displayName.trim();
-    }
-    if (patch.room !== undefined) {
-      if (typeof patch.room !== "string" || patch.room.trim().length > 40)
-        throw new HttpError(400, "invalid_request", "room is a text of at most 40 characters");
-      client.room = patch.room.trim();
-    }
-    if (patch.settings !== undefined) {
-      if (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings))
-        throw new HttpError(400, "invalid_request", "settings is an object of key → value");
-      const taken = this.#checkSettings(client, patch.settings);
+    // Everything is checked before anything changes: a refused patch leaves the frame as it was.
+    if (patch.displayName !== undefined && (typeof patch.displayName !== "string" || patch.displayName.length > 60))
+      throw new HttpError(400, "invalid_request", "displayName is a text of at most 60 characters");
+    if (patch.room !== undefined && (typeof patch.room !== "string" || patch.room.trim().length > 40))
+      throw new HttpError(400, "invalid_request", "room is a text of at most 40 characters");
+    if (patch.settings !== undefined && (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings)))
+      throw new HttpError(400, "invalid_request", "settings is an object of key → value");
+    const taken = patch.settings !== undefined ? this.#checkSettings(client, patch.settings) : null;
+    if (typeof patch.displayName === "string") client.displayName = patch.displayName.trim();
+    if (typeof patch.room === "string") client.room = patch.room.trim();
+    if (taken) {
       if (CLIENT_TYPES[client.type].settingsBy === "frame") {
         const changed = Object.fromEntries(
           Object.entries(taken).filter(([key, value]) => JSON.stringify(client.settings[key]) !== JSON.stringify(value)),
