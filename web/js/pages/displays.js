@@ -37,6 +37,8 @@ import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoice
 import { framesData } from "../../frames/shared.js";
 import { chipsHtml, presence } from "../../frames/parts.js";
 
+/** The House row's id: the album and the photos left out of the frames (PIXD-139). "_" is in no display's name. */
+const HOUSE = "_house";
 /** Wide enough for the sidebar beside the pane. */
 const WIDE = "(min-width: 900px)";
 /** @returns {boolean} the sidebar and the pane side by side (a page without matchMedia counts as wide) */
@@ -117,7 +119,11 @@ function paintList(list) {
     listSig = sig;
     for (const thumb of thumbs.values()) thumb.preview.destroy();
     thumbs.clear();
-    host.innerHTML = groups
+    host.innerHTML = `<a class="adm-row adm-house" href="${displayHash(HOUSE)}" data-id="${HOUSE}">
+        <span class="adm-thumb adm-house-i" aria-hidden="true">${icon("photo", "")}</span>
+        <span class="adm-row-t"><span class="adm-row-n">House</span><span class="adm-row-s">Album and left-out photos</span></span>
+        <span class="adm-row-r"><span class="adm-row-b num adm-house-n"></span></span>
+      </a>` + groups
       .map(
         (group, gi) => `<section class="adm-group" aria-labelledby="adm-g${gi}">
         <h2 class="adm-room" id="adm-g${gi}">${esc(group.room || NO_ROOM)}</h2>
@@ -146,6 +152,12 @@ function paintList(list) {
   setAttr(/** @type {HTMLElement} */ (root?.querySelector(".adm-count")), "data-n", String(list.length));
   setHtml(/** @type {HTMLElement} */ (root?.querySelector(".adm-count")), String(list.length));
   const rows = rowsOf(host);
+  const house = rows.get(HOUSE);
+  if (house) {
+    setAttr(house, "aria-current", chosen === HOUSE ? "page" : null);
+    const left = (framesData()?.hidden ?? []).length;
+    setHtml(/** @type {HTMLElement} */ (house.querySelector(".adm-house-n")), left ? `${left} left out` : "");
+  }
   for (const e of list) {
     const row = rows.get(e.id);
     if (!row) continue;
@@ -345,9 +357,23 @@ function paintPixel(view, state) {
 
 // --- the pane of a frame ----------------------------------------------------------------
 
+/** The House pane: the frames part's album card (the link, the sync, the newest photos, the left-out photos). */
+function paintHouse() {
+  const slot = /** @type {HTMLElement} */ (root?.querySelector(".adm-fslot"));
+  setAttr(slot, "data-admin-house", "");
+  setAttr(slot, "data-admin-frame", null);
+  setAttr(slot, "data-admin-tab", null);
+  setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-ftabs")), "");
+  setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-name")), "House");
+  setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-hw")), "The photo album the frames show, and the photos left out of them");
+  setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-chips")), "");
+  for (const card of slot.querySelectorAll(".fx-card")) setAttr(/** @type {HTMLElement} */ (card), "data-admin-on", null);
+}
+
 /** @param {string} name */
 function paintFrame(name) {
   const slot = /** @type {HTMLElement} */ (root?.querySelector(".adm-fslot"));
+  setAttr(slot, "data-admin-house", null);
   setAttr(slot, "data-admin-tab", route.tab);
   setAttr(slot, "data-admin-frame", name);
   const tabs = /** @type {HTMLElement} */ (slot.querySelector(".adm-ftabs"));
@@ -381,6 +407,14 @@ function render() {
   const pixel = /** @type {HTMLElement} */ (root.querySelector(".adm-pixel"));
   const fslot = /** @type {HTMLElement} */ (root.querySelector(".adm-fslot"));
   const none = /** @type {HTMLElement} */ (root.querySelector(".adm-none"));
+  if (id === HOUSE) {
+    pixel.hidden = true;
+    fslot.hidden = false;
+    none.hidden = true;
+    paneSig = "";
+    paintHouse();
+    return;
+  }
   pixel.hidden = entry?.kind !== "pixel";
   fslot.hidden = entry?.kind !== "frame";
   none.hidden = Boolean(entry);

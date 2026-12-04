@@ -69,6 +69,7 @@ import {
   captionHtml,
   nextCaptionHtml,
   chipsHtml,
+  hiddenHtml,
   deviceEmptyHtml,
   factsHtml,
   pairingHtml,
@@ -140,6 +141,8 @@ const ui = {
   /** The album's card shows its facts, its link and the newest photos large. */
   albumOpen: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
+  /** Left-out photos whose Show again runs: "<guid>|<frame, or "" for every frame>" (PIXD-139). @type {Set<string>} */
+  showing: new Set(),
   /** What the screen reader heard last of the sync. */
   live: { phase: "", decile: -1, syncing: false },
   /** The speed the page works out when the answer has none. */
@@ -260,7 +263,8 @@ function paintAlbum(album, now) {
   const section = q(".fx-album");
   setAttr(section, "data-state", state);
   // Closed, the album is one line like a frame; it opens by itself for what needs room: no album yet, the link's form, a question.
-  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm;
+  // The Display Admin's House pane (PIXD-139) shows the album opened: it is the pane's whole subject.
+  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm || Boolean(root?.closest("[data-admin-house]"));
   setAttr(section, "data-open", open ? "" : null);
   const toggle = q(".fa-toggle");
   toggle.hidden = !album.set;
@@ -363,6 +367,11 @@ function paintAlbum(album, now) {
   q(".fa-intro").hidden = album.set;
   q(".fa-acts").hidden = !album.set || ui.albumConfirm;
   q(".fa-confirm").hidden = !album.set || !ui.albumConfirm;
+  // The photos left out of the frames, each with Show again (PIXD-139).
+  const hidden = Array.isArray(data?.hidden) ? data.hidden : [];
+  q(".fa-hidden").hidden = hidden.length === 0;
+  setHtml(q(".fa-hidden-n"), hidden.length ? String(hidden.length) : "");
+  setHtml(q(".fa-hidden-list"), hiddenHtml(hidden, data?.clients ?? [], ui.showing));
   const sync = q('[data-act="album-sync"]');
   setAttr(sync, "aria-disabled", album.syncing || ui.albumBusy ? "true" : null);
   setHtml(sync, album.syncing ? `${icon("spinner")}Syncing…` : `${icon("reload")}Sync now`);
@@ -840,7 +849,8 @@ function render() {
   }
   // Nothing of the frames is set up: one quiet line. The album's card comes when it is asked for, or with the first frame.
   const unused = (data.clients ?? []).length === 0 && (data.pairing ?? []).length === 0 && !album.set && !album.syncing;
-  q(".fx-album").hidden = unused && !ui.albumOpen;
+  // In the Display Admin's House pane the album is the subject, also before anything is set up (PIXD-139).
+  q(".fx-album").hidden = unused && !ui.albumOpen && !root.closest("[data-admin-house]");
   q(".fx-empty-album").hidden = !unused || ui.albumOpen;
   paintMsg();
   paintPairing();
@@ -969,6 +979,30 @@ const answers = createPairingAnswers({
   after: refresh,
 });
 
+/**
+ * Show a left-out photo again, in the scope it was left out in. While it
+ * runs its button says so and takes no click; the outcome is the album's line.
+ *
+ * @param {HTMLElement} button
+ */
+async function showAgain(button) {
+  const guid = button.dataset.guid ?? "";
+  const frame = button.dataset.frame ?? "";
+  const key = `${guid}|${frame}`;
+  if (!guid || ui.showing.has(key)) return;
+  ui.showing.add(key);
+  render();
+  try {
+    await call("POST", "/api/v2/frames/hidden/show", frame ? { photo: guid, scope: "frame", frame } : { photo: guid, scope: "all" });
+    albumSay("Shown again: the photo comes back into the frames' order with their next list.", "ok");
+  } catch (error) {
+    albumSay(`Not shown again: ${reason(error)}`, "bad");
+  } finally {
+    ui.showing.delete(key);
+    await refresh();
+  }
+}
+
 async function syncAlbum() {
   ui.albumBusy = "sync";
   ui.albumNote = null;
@@ -1065,6 +1099,7 @@ async function onClick(event) {
   else if (act === "cmd") await sendCommand(button, name);
   else if (act === "pick") await pickNext(button, name);
   else if (act === "album-sync") await syncAlbum();
+  else if (act === "show-again") await showAgain(button);
   else if (act === "album-clear-yes") await setAlbum(null);
   else if (act === "album-toggle") {
     ui.albumOpen = button.getAttribute("aria-expanded") !== "true";
@@ -1190,6 +1225,11 @@ function mount(target) {
           <button class="btn" type="button" data-act="album-edit">${icon("link")}Change link</button>
           <button class="btn" type="button" data-act="album-clear">${icon("trash")}Remove link</button>
         </div>
+        <div class="fa-hidden" hidden>
+          <h4 class="fa-hidden-h">Left out of the frames <span class="fa-hidden-n num"></span></h4>
+          <p class="fa-hidden-p">Hidden on a frame, on that frame only or on all of them. Shown again, a photo comes back into the frames' order with their next list.</p>
+          <ul class="fa-hidden-list" aria-label="Photos left out of the frames"></ul>
+        </div>
         <div class="fa-confirm fx-confirm" role="group" aria-label="Remove the album link" hidden>
           <span>Remove the album link? The frames keep the pictures they have.</span>
           <span class="fx-confirm-b"><button class="btn" type="button" data-act="confirm-no">Cancel</button><button class="btn danger" type="button" data-act="album-clear-yes">${icon("trash")}Remove link</button></span>
@@ -1234,7 +1274,13 @@ function mount(target) {
  */
 function place() {
   const slot = document.querySelector("[data-wall-frames]");
-  if (!root || !pairing || !slot || root.parentElement === slot) return;
+  if (!root || !pairing || !slot) return;
+  // Already in its slot: the Display Admin may have switched it between House and a frame (attributes on the slot,
+  // PIXD-139): painted for that now, not at the next answer.
+  if (root.parentElement === slot) {
+    render();
+    return;
+  }
   // The requests go into their own slot above the displays. A Devices page without that slot (an older copy of it, still open across an update) keeps them at the head of the part: never lost, and never heard twice.
   seatPairing(pairing, root, document.querySelector("[data-wall-pairing]"), onClick);
   slot.append(root);

@@ -124,7 +124,8 @@ export function registerFrameRoutes(server, frames) {
       ctx.req.on("close", onClose);
       try {
         const commands = await clients.waitForCommands(ctx.params.name, wait * 1000, gone.signal);
-        return server.answer({ commands });
+        // The iPad's left-out lists ride along (2.3.0): a change wakes the wait, so they arrive at once.
+        return server.answer({ commands, ...(clients.clients.has(ctx.params.name) ? frames.hiddenAnswer(ctx.params.name) : {}) });
       } finally {
         ctx.req.off("close", onClose);
       }
@@ -155,8 +156,8 @@ export function registerFrameRoutes(server, frames) {
   // --- the page's side -------------------------------------------------------
 
   server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
-    summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests",
-    ok: "{album: {set, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients, pairing}",
+    summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests, left-out photos",
+    ok: "{album: {set, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients, pairing, hidden: [{guid, scope, at, taken}]}",
   });
 
   server.route(
@@ -304,5 +305,42 @@ export function registerFrameRoutes(server, frames) {
       return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", "private, max-age=86400");
     },
     { summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page", ok: "image/jpeg" },
+  );
+
+  // --- left-out photos (PIXD-139, contract 2.3.0): the frame's routes, then the page's ---
+
+  for (const [path, show] of /** @type {const} */ ([["hide", false], ["unhide", true]]))
+    server.route(
+      "POST",
+      `/api/v2/clients/:name/${path}`,
+      async (ctx) => {
+        auth(ctx);
+        const answer = frames.hideAt(ctx.params.name, await ctx.body(), show);
+        await clients.save();
+        return server.answer(answer);
+      },
+      {
+        summary: show
+          ? "The frame shows a left-out photo again, in the scope it names (contract 2.3.0)"
+          : "The frame leaves a photo out: of itself (device) or of every frame (all); its playlist leaves it out from the next sync on (contract 2.3.0)",
+        body: '{photo: <photoGuid or image id>, scope: "device"|"all"}',
+        ok: '{ok: true, photo: <photoGuid>, scope}; idempotent, also for a photo no longer in the album',
+        errors: "400 invalid_request, 401 unauthorized",
+      },
+    );
+
+  server.route(
+    "POST",
+    "/api/v2/frames/hidden/show",
+    async (ctx) => {
+      const answer = frames.showAgain(await ctx.body());
+      await clients.save();
+      return server.answer(answer);
+    },
+    {
+      summary: "Show a left-out photo again, in the scope it was left out in (PIXD-139)",
+      body: '{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}',
+      errors: "400 invalid_request, 404 unknown_client",
+    },
   );
 }

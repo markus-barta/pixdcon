@@ -293,6 +293,9 @@ export function seededShuffle(items, seed) {
  * @property {"date"|"random"} order
  * @property {PlaylistState} state   what the frame got last time (rounds may be empty)
  * @property {string|null} lastShown guid of the photo the frame reported last
+ * @property {Set<string>} [leftOut] photos the list leaves out (hidden on this frame or on all, PIXD-139). They keep
+ *   their place in the order and the rounds; the list only skips them, so where the frame stands and what comes
+ *   next are the same as without them (also when the photo shown now is one of them)
  * @property {number} count          how many pictures to hand out
  * @property {number} [elapsed]      picture changes the frame made since the last list was handed out (interval, night)
  * @property {string|null} [startAt] a photo chosen to come next: the list starts with it and leaves the
@@ -358,7 +361,8 @@ export function buildPlaylist(input) {
   /** @type {string[]} */
   let round =
     input.order === "date" || which < 0 ? fresh(seed) : current(known[which], seed);
-  const count = Math.max(0, Math.min(input.count, sorted.length));
+  const out = input.leftOut ?? new Set();
+  const count = Math.max(0, Math.min(input.count, sorted.filter((photo) => !out.has(photo.guid)).length));
   const rounds = [round];
   const seeds = [seed];
   /** @type {Array<{guid: string, taken: string}>} */
@@ -379,7 +383,7 @@ export function buildPlaylist(input) {
   if (start) {
     const from = round.indexOf(start);
     const rotated = [...round.slice(from), ...round.slice(0, from)];
-    const listed = rotated.filter((guid) => guid !== input.lastShown).slice(0, count);
+    const listed = rotated.filter((guid) => guid !== input.lastShown && !out.has(guid)).slice(0, count);
     const inList = new Set(listed);
     return {
       items: listed.map((guid) => {
@@ -432,13 +436,15 @@ export function buildPlaylist(input) {
     if (seen.has(guid)) {
       // Only when the list covers the whole album: the photo shown now
       // closes it, so a small album still comes round completely.
-      if (guid === input.lastShown && !handed.some((item) => item.guid === guid)) {
+      if (guid === input.lastShown && !out.has(guid) && !handed.some((item) => item.guid === guid)) {
         const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
         items.push({ guid: photo.guid, taken: photo.taken });
         handed.push({ guid, round: rounds.length - 1 });
       }
       break;
     }
+    // Left out: skipped, its place kept (it is not "seen", so the round goes on past it).
+    if (out.has(guid)) continue;
     seen.add(guid);
     const photo = /** @type {{guid: string, taken: string}} */ (byGuid.get(guid));
     items.push({ guid: photo.guid, taken: photo.taken });

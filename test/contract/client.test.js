@@ -9329,7 +9329,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   //  - router.js mount: `current` in the branch that hands another display
   //    or tab to the page's update() instead of a new mount.
   // Old: 00b60b6404a3f6ab092a4cc1d301391bf5aae712b2f264016f1964f9c23cda72
-  assert.equal(digest, "4456b7c7419159451d46d5fd4a236ec7ec75038423649c5121731e59cacdfc6e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 4456b7c7419159451d46d5fd4a236ec7ec75038423649c5121731e59cacdfc6e
+  // PIXD-139 House row: 461 -> 465 writers; extractor and owner tags
+  // unchanged. displays.js render: the House branch writes the three panes'
+  // `hidden` and paneSig, synchronously, as the frame branch does; its pane is
+  // the frames part's album card (web/frames, outside this inventory).
+  assert.equal(digest, "dfc2e05899deebc04248c4f014325de06cb14e61b619ae322206da769e941828", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

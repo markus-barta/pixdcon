@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { HttpServer } from "../../src/api/http-server.js";
 import { manualClock } from "../../src/core/clock.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
+import { FrameClients } from "../../src/frames/clients.js";
 import { FramesService } from "../../src/frames/service.js";
 import { requireNetGuard } from "../helpers/harness.js";
 
@@ -41,8 +42,9 @@ function fakeAlbum(extra = 0) {
     { guid: "33333333-CCCC-4000-8000-000000000003", taken: "2024-05-17" },
     ...more,
   ].map((p) => ({ ...p, width: 4032, height: 3024, file: `/nowhere/${p.guid}.jpg`, bytes: 1 }));
+  // An album with photos has its link set, as pixdcon's has (an album without a link is empty); a test removes it with setSource(null).
   /** @type {string|null} */
-  let source = null;
+  let source = "https://www.icloud.com/sharedalbum/#fake";
   return {
     /** take a photo out of the album (a test's deletion) @param {string} guid */
     remove(guid) {
@@ -1077,7 +1079,7 @@ test("frames: iPad settings (contract 2.0) — the frame reports them, the page 
   assert.deepEqual([settled.settings.interval, settled.settings.brightness], [300, 0.7]);
   assert.deepEqual(settled.ignored, ["brightness"]);
   assert.equal(settled.lastSet.status, "done");
-  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [], hidden: { rev: 0, all: [], device: [] } });
   // sync is optional for the iPad and carries no settings either.
   const sync = (await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body;
   assert.deepEqual([sync.api, "settings" in sync, "images" in sync], [1, false, false]);
@@ -1095,31 +1097,31 @@ test("frames: commands reach a waiting iPad at once, are delivered until done, e
   assert.deepEqual([invalid.status, invalid.body.code], [400, "invalid_command"]);
 
   const empty = await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B });
-  assert.deepEqual(empty.body, { commands: [] });
+  assert.deepEqual(empty.body, { commands: [], hidden: { rev: 0, all: [], device: [] } }, "the left-out lists ride along (2.3.0)");
 
   const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
   await new Promise((r) => setTimeout(r, 50));
   const sent = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "next" } });
   assert.equal(sent.status, 201);
-  assert.deepEqual((await waiting).body, { commands: [{ id: "c1", name: "next" }] });
+  assert.deepEqual((await waiting).body.commands, [{ id: "c1", name: "next" }]);
 
   // Not done yet: delivered again.
-  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B })).body, { commands: [{ id: "c1", name: "next" }] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B })).body.commands, [{ id: "c1", name: "next" }]);
   await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { done: ["c1"] } });
 
   // A second poll ends the first with no commands.
   const firstPoll = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
   await new Promise((r) => setTimeout(r, 50));
   const secondPoll = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
-  assert.deepEqual((await firstPoll).body, { commands: [] });
+  assert.deepEqual((await firstPoll).body.commands, []);
   await new Promise((r) => setTimeout(r, 50));
   await clock.advance(30_000);
-  assert.deepEqual((await secondPoll).body, { commands: [] }, "the time is up");
+  assert.deepEqual((await secondPoll).body.commands, [], "the time is up");
 
   // A command older than 30 s is dropped.
   await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "pause" } });
   await clock.advance(31_000);
-  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [], hidden: { rev: 0, all: [], device: [] } });
 });
 
 test("frames: the album link is accepted, shown to the page, never logged; clients.json holds hashes only", async (t) => {
@@ -1138,6 +1140,260 @@ test("frames: the album link is accepted, shown to the page, never logged; clien
   const stored = await readFile(join(dir, "clients.json"), "utf8");
   assert.equal(stored.includes(TOKEN_A), false);
   assert.match(stored, /"tokenSha256": "[0-9a-f]{64}"/);
+});
+
+test("frames: hide a photo (PIXD-139, contract 2.3.0): of one frame or of every frame, by photoGuid or image id; the playlists leave it out, the iPad gets the lists, the page shows it again", async (t) => {
+  const { call, pair, frames, dir, clock, album } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
+  const playlist = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  const compactOf = (/** @type {string} */ g) => g.replaceAll("-", "");
+  const first = await playlist();
+  assert.ok(first.includes(compactOf(A)) && first.includes(compactOf(B)));
+  const ipadRev = async () => (await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { playing: true } })).body.hidden;
+  assert.deepEqual(await ipadRev(), { rev: 0, all: [], device: [] }, "the iPad gets the lists in its answers");
+
+  // The inkplate leaves A out of itself, by its image id: 200, idempotent, its playlist leaves it out from the next sync on.
+  const imageId = `${compactOf(A)}-abc123`;
+  const hid = await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: imageId, scope: "device" } });
+  assert.deepEqual([hid.status, hid.body], [200, { ok: true, photo: A, scope: "device" }]);
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: imageId, scope: "device" } })).status, 200, "a repeat is fine");
+  assert.equal((await playlist()).includes(compactOf(A)), false);
+  assert.deepEqual(await ipadRev(), { rev: 1, all: [], device: [] }, "the inkplate's own list is not the iPad's");
+
+  // The iPad leaves B out of every frame, by its photoGuid: gone from the inkplate's playlist too, in the iPad's lists.
+  assert.equal((await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B.toLowerCase(), scope: "all" } })).body.photo, B, "the album's spelling");
+  assert.equal((await playlist()).includes(compactOf(B)), false);
+  assert.deepEqual(await ipadRev(), { rev: 2, all: [B], device: [] });
+  assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/sync", { token: TOKEN_B })).body.hidden, { rev: 2, all: [B], device: [] }, "and in its sync");
+
+  // A photo no longer in the album is taken (a frame's queue drains); a malformed body is refused; another frame's token is not this one's.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "99999999-EEEE-4000-8000-000000000009", scope: "device" } })).status, 200);
+  for (const body of [{ photo: A }, { photo: A, scope: "everything" }, { photo: "not a photo!", scope: "all" }, { scope: "all" }])
+    assert.deepEqual([(await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body })).body.code], ["invalid_request"], JSON.stringify(body));
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_B, body: { photo: C, scope: "all" } })).status, 401);
+
+  // The page lists them, newest first, with the scope and the date the photo was taken.
+  const listed = (await call("GET", "/api/v2/frames")).body.hidden;
+  assert.deepEqual(listed.map((/** @type {any} */ h) => [h.guid, h.scope, h.frame, h.taken]).sort(), [[A, "frame", "inkplate6", "2023-07-01"], [B, "all", null, "2021-02-14"], ["99999999-EEEE-4000-8000-000000000009", "frame", "inkplate6", null]].sort());
+
+  // Everything left out of a frame: an empty list. No album at all: no list, the frame keeps its pictures.
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: C, scope: "device" } });
+  for (const extra of album.photos().filter((p) => p.guid.includes("DDDD")).map((p) => p.guid))
+    await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: extra, scope: "device" } });
+  assert.deepEqual((await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images, []);
+  album.setSource(null);
+  const bare = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body;
+  assert.equal("images" in bare, false);
+  assert.ok(bare.settings && typeof bare.settings_rev === "number", "settings without images: no playlist from the server");
+  album.setSource("https://www.icloud.com/sharedalbum/#fake");
+
+  // Shown again: by the frame (its own scope), by the page (in the scope it was left out in); 404 for a frame that is not paired.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: C, scope: "device" } })).status, 200);
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "inkplate6" } })).status, 200);
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } })).status, 200);
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "no-such-frame" } })).status], [404]);
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "inkplate6" } })).body.code], ["invalid_request"], "a frame is named in frame, never in scope");
+  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "no photo id", scope: "all" } })).body.code], ["invalid_request"]);
+  const back = await playlist();
+  for (const guid of [A, B, C]) assert.ok(back.includes(compactOf(guid)), `${guid} is back`);
+  assert.equal((await ipadRev()).all.length, 0);
+
+  // The lists survive a restart; a removed frame's own list goes with it.
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: C, scope: "all" } });
+  await frames.clients.save();
+  const again = new FramesService({ dir, clock, logger: quiet, album: fakeAlbum(3), render: fakeRender(), zone: "Europe/Vienna" });
+  await again.start();
+  t.after(() => again.stop());
+  // Kept by key: the photoGuid without dashes, in capitals.
+  assert.ok(again.clients.hiddenFor("inkplate6").has(compactOf(C)), "every frame's list after a restart");
+  assert.ok(again.clients.hiddenFor("inkplate6").has("99999999EEEE40008000000000000009"), "and the frame's own");
+  assert.equal((await call("DELETE", "/api/v2/frames/clients/inkplate6")).status, 200);
+  assert.deepEqual(frames.clients.hiddenEntries().map((h) => h.scope), ["all"], "the removed frame's own list is gone, every frame's stays");
+});
+
+test("frames: hide a photo (Codex round 1 on #77): one key for every spelling; any id the frames take; the frame keeps its place; Previous and Next skip what it leaves out", async (t) => {
+  const { call, pair, album } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const B = "22222222-BBBB-4000-8000-000000000002";
+  const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  // By date the album is B (2021), A (2023), C (2024). The frame shows A: its list goes on with C, B, A (one round).
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: "11111111AAAA40008000000000000001-abcdef" } });
+  assert.deepEqual(await ids(), ["33333333CCCC40008000000000000003", "22222222BBBB40008000000000000002", "11111111AAAA40008000000000000001"]);
+  // A, the photo on the frame, is left out (lower case, without dashes): the list goes on after B, the photo
+  // before A that is not left out, so C comes next, not the round's start.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "11111111aaaa40008000000000000001", scope: "device" } })).body.photo, "11111111-AAAA-4000-8000-000000000001");
+  assert.deepEqual(await ids(), ["33333333CCCC40008000000000000003", "22222222BBBB40008000000000000002"]);
+  // The same photo in another spelling is the same entry: shown again in upper case with dashes, it is gone from the list.
+  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "11111111-AAAA-4000-8000-000000000001", scope: "frame", frame: "inkplate6" } })).status, 200);
+  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 0);
+  // An id that is no UUID but one the frames' paths take is taken (a 400 would read as an acknowledged hide).
+  // (Only a UUID's image id is read as one; any other name is the photo's own name, round 4.)
+  assert.deepEqual((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "legacyPhoto-abc123", scope: "device" } })).body, { ok: true, photo: "LEGACYPHOTOABC123", scope: "device" });
+  // Next skips a photo the frame leaves out, and a photo it leaves out cannot be chosen.
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "33333333-CCCC-4000-8000-000000000003", scope: "device" } });
+  const next = await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: 1 } });
+  assert.equal(next.body.next?.guid, B, "after A comes B (C is left out)");
+  const refused = await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: "33333333-CCCC-4000-8000-000000000003" } });
+  assert.deepEqual([refused.status, refused.body.code], [409, "left_out"]);
+  void album;
+});
+
+test("frames: hide a photo (Codex round 2 on #77): the photo shown stays the photo shown for a choice; Previous and Next step from its place; a photoGuid ending like an image id is a photoGuid", async (t) => {
+  const { call, pair, album } = await stack(t, { photos: 2 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  // By date: D0 (2010), D1 (2010), B (2021), A (2023), C (2024).
+  const [D0, , B, A, C] = ["00000000-DDDD-4000-8000-000000000000", "00000001-DDDD-4000-8000-000000000000", "22222222-BBBB-4000-8000-000000000002", "11111111-AAAA-4000-8000-000000000001", "33333333-CCCC-4000-8000-000000000003"];
+  const compactOf = (/** @type {string} */ g) => g.replaceAll("-", "");
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${compactOf(A)}-abcdef` } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: A, scope: "device" } });
+  // Next and Previous step from A's place, past what is left out: C after it, B before it.
+  assert.equal((await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: 1 } })).body.next?.guid, C);
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+  assert.equal((await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: -1 } })).body.next?.guid, B);
+  // B, the photo before A, chosen: it is the list's first (A, the photo shown, is not B).
+  const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  assert.equal((await ids())[0], compactOf(B));
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+  // C chosen: B stays in the list.
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: C } });
+  const listed = await ids();
+  assert.equal(listed[0], compactOf(C));
+  assert.ok(listed.includes(compactOf(B)) && listed.includes(compactOf(D0)), "every photo not left out is in the round");
+  // A photoGuid that ends like an image id ("legacy-abcdef") is that photo, not "LEGACY".
+  album.photos().push({ guid: "legacy-abcdef", taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+  assert.deepEqual((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } })).body.photo, "legacy-abcdef");
+  assert.equal((await ids()).includes("legacyabcdef"), false, "and it is left out");
+});
+
+test("frames: hide a photo (Codex round 3 on #77): the photo the frame stands on left out, its list goes on as before without it, in both orders and on a retry; a left-out name stays one after its photo left the album", async (t) => {
+  for (const order of ["date", "random"]) {
+    const { call, pair, album } = await stack(t, { photos: 4 });
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order } } });
+    const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+    const first = await ids();
+    // The frame stands on the list's third photo and syncs (a list of its own from there), then that photo is left out.
+    const on = first[2];
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${on}-abcdef` } });
+    const before = await ids();
+    await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: on, scope: "device" } });
+    const after = await ids();
+    assert.deepEqual(after, before.filter((/** @type {string} */ id) => id !== on), `${order}: the same list without it`);
+    assert.deepEqual(await ids(), after, `${order}: a retry hands the same list`);
+    void album;
+  }
+  // A left-out photoGuid that left the album is shown again under the same name.
+  const { call, pair, album } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  album.photos().push({ guid: "legacy-abcdef", taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } });
+  album.remove("legacy-abcdef");
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } })).body.photo, "LEGACYABCDEF");
+  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 0, "shown again: nothing left out");
+});
+
+test("frames: hide a photo (Codex round 4 on #77): a restart, a choice then a hide by date, the place itself left out, and a name that ends like an image id", async (t) => {
+  const { call, pair, frames, dir, clock } = await stack(t, { photos: 4 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  const hide = (/** @type {string} */ photo) => call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo, scope: "device" } });
+  // Shuffled: the frame stands on X; X left out; then another photo (P) left out before it moves: each time the
+  // list is the one it had, without what is left out (left-out photos keep their place in the round).
+  await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order: "random" } } });
+  const first = await ids();
+  const X = first[3];
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${X}-abcdef` } });
+  const atX = await ids();
+  await hide(X);
+  const withoutX = await ids();
+  assert.deepEqual(withoutX, atX.filter((/** @type {string} */ id) => id !== X));
+  const P = withoutX[1];
+  await hide(P);
+  assert.deepEqual(await ids(), withoutX.filter((/** @type {string} */ id) => id !== P), "a second photo left out: the same list without it");
+  // A restart reads the same playlist state back, so the sync after it hands the same list (the builder needs nothing else).
+  await ids();
+  await frames.clients.save();
+  const again = new FrameClients({ dir, clock, logger: quiet });
+  await again.load();
+  const strip = (/** @type {any} */ playlist) => JSON.parse(JSON.stringify({ ...playlist, handedAt: undefined }));
+  assert.deepEqual(strip(again.get("inkplate6").playlist), strip(frames.clients.get("inkplate6").playlist), "the playlist survives a restart");
+
+  // By date, after a choice: the frame shows the chosen photo, then it is left out: the list goes on by date after it.
+  const { call: call2, pair: pair2 } = await stack(t, { photos: 4 });
+  await pair2("inkplate6", "inkplate", TOKEN_A);
+  const ids2 = async () => (await call2("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  // By date: D0 D1 D2 D3 (2010), B (2021), A (2023), C (2024). Show D1, choose B, show B, leave B out: A, C come next.
+  await call2("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: "00000001DDDD40008000000000000000-abcdef" } });
+  await ids2();
+  await call2("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: "22222222-BBBB-4000-8000-000000000002" } });
+  assert.equal((await ids2())[0], "22222222BBBB40008000000000000002");
+  await call2("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: "22222222BBBB40008000000000000002-abcdef" } });
+  await call2("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "22222222-BBBB-4000-8000-000000000002", scope: "device" } });
+  assert.deepEqual((await ids2()).slice(0, 2), ["11111111AAAA40008000000000000001", "33333333CCCC40008000000000000003"]);
+
+  // A name that ends like an image id is its own photo: left out and shown again (also twice, after it left the album)
+  // without touching the photo whose name is its beginning.
+  const { call: call3, pair: pair3, album: album3 } = await stack(t);
+  await pair3("inkplate6", "inkplate", TOKEN_A);
+  for (const guid of ["legacy", "legacy-abcdef"]) album3.photos().push({ guid, taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+  for (const photo of ["legacy", "legacy-abcdef"]) await call3("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo, scope: "device" } });
+  album3.remove("legacy-abcdef");
+  for (let i = 0; i < 2; i += 1) await call3("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: "legacy-abcdef", scope: "device" } });
+  assert.deepEqual((await call3("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => h.guid), ["legacy"]);
+});
+
+test("frames: hide a photo (Codex round 5 on #77, OMARCHY-IPAD on 2.3.0): an image id of any album photo; a chosen photo left out is taken back as the page takes it back; the iPad's unhide all clears its own entry; the lists ride on /commands and wake its wait", async (t) => {
+  // An image id of an album photo whose guid is no UUID is that photo.
+  {
+    const { call, pair, album } = await stack(t);
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    album.photos().push({ guid: "legacy-abcdef", taken: "2022-01-01", width: 10, height: 10, file: "/nowhere/l.jpg", bytes: 1 });
+    const id = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id).find((/** @type {string} */ i) => i.startsWith("legacyabcdef-"));
+    assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: id, scope: "device" } })).body.photo, "legacy-abcdef");
+    const after = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id);
+    assert.equal(after.some((/** @type {string} */ i) => i.startsWith("legacyabcdef-")), false, "left out");
+  }
+  // A photo chosen to come next, handed out, then left out before the frame moved: the next list is the one a
+  // cancel in the page gives, without that photo.
+  const run = async (/** @type {"hide"|"cancel"} */ how) => {
+    const { call, pair } = await stack(t, { photos: 4 });
+    await pair("inkplate6", "inkplate", TOKEN_A);
+    await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { settings: { order: "random" } } });
+    const ids = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+    const first = await ids();
+    await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: `${first[2]}-abcdef` } });
+    const before = await ids();
+    const chosen = before[3];
+    await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: chosen } });
+    assert.equal((await ids())[0], chosen);
+    if (how === "hide") await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: `${chosen}-abcdef`, scope: "device" } });
+    else await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: null } });
+    return { list: await ids(), chosen, next: (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "inkplate6").next };
+  };
+  const hidden = await run("hide");
+  const cancelled = await run("cancel");
+  assert.deepEqual(hidden.list, cancelled.list.filter((/** @type {string} */ id) => id !== hidden.chosen));
+  assert.equal(hidden.next ?? null, null, "no choice shown any more");
+  // The iPad: unhide with scope all clears every frame's entry and its own; another frame's own stays.
+  const { call, pair } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const B = "22222222-BBBB-4000-8000-000000000002";
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "all" } });
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: B, scope: "all" } });
+  const left = (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => [h.scope, h.frame]);
+  assert.deepEqual(left, [["frame", "inkplate6"]], "the iPad's own entry went with every frame's; the inkplate's stays");
+  // The lists ride on /commands, and a change wakes a waiting poll at once (the clock is manual: only a wake ends it).
+  const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "all" } });
+  const woke = await waiting;
+  assert.deepEqual([woke.status, woke.body.commands, woke.body.hidden.all], [200, [], [B]]);
+  assert.equal((await call("GET", "/api/v2/clients/inkplate6/commands?wait=0", { token: TOKEN_A })).body.hidden, undefined, "an inkplate gets no lists (its playlist leaves the photos out)");
 });
 
 test("frames: settings and pairing survive a restart", async (t) => {

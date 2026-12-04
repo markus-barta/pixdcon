@@ -509,3 +509,34 @@ test("framePosition: long offline stretches never stop short of now", () => {
   assert.deepEqual(lost, { steps: 0, nextAt: null });
   assert.ok(Date.now() - started < 50, "answered at once");
 });
+
+test("buildPlaylist leftOut (PIXD-139): left-out photos keep their place; a whole round is the list without them, from wherever the frame stands, also on a left-out photo and after a choice", () => {
+  let checked = 0;
+  for (let n = 2; n <= 9; n += 1) {
+    const all = Array.from({ length: n }, (_, i) => ({ guid: `g${i}`, taken: `20${10 + (i % 4)}-0${1 + (i % 7)}-01` }));
+    for (const order of /** @type {const} */ (["date", "random"])) {
+      for (let seedNo = 0; seedNo < 6; seedNo += 1) {
+        // A state as a frame has it: two syncs in, the second from a photo of the first list.
+        const empty = { seed: `s${seedNo}`, rounds: [], handed: [] };
+        const one = buildPlaylist({ photos: all, order, state: empty, lastShown: null, count: n });
+        const state = buildPlaylist({ photos: all, order, state: one.state, lastShown: one.items[seedNo % n]?.guid ?? null, count: n, elapsed: 1 }).state;
+        for (let mask = 1; mask < 1 << n; mask += 1 + seedNo) {
+          const leftOut = new Set(all.filter((_, i) => mask & (1 << i)).map((p) => p.guid));
+          if (leftOut.size === n) continue;
+          for (const lastShown of [null, ...all.map((p) => p.guid)]) {
+            for (const startAt of [null, all[(mask + seedNo) % n].guid]) {
+              const input = { photos: all, order, state, lastShown, count: n, elapsed: 1, startAt };
+              const whole = buildPlaylist(input);
+              if (startAt && leftOut.has(startAt)) continue; // a left-out photo is never chosen (service: 409)
+              const skipped = buildPlaylist({ ...input, leftOut });
+              assert.deepEqual(skipped.items, whole.items.filter((item) => !leftOut.has(item.guid)), JSON.stringify({ n, order, seedNo, mask, lastShown, startAt }));
+              assert.ok(skipped.items.length > 0, "a photo not left out is always in the list");
+              checked += 1;
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 5000, `checked ${checked} cases`);
+});

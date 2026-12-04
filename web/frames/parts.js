@@ -403,3 +403,35 @@ export function remainingText(ms) {
 export function orientGlyph(angle) {
   return `<svg class="og" viewBox="0 0 20 20" aria-hidden="true"><g transform="rotate(${Number(angle) || 0} 10 10)"><rect x="2.5" y="4.5" width="15" height="11" rx="1.5"/><path d="M7.5 12.8h5"/></g></svg>`;
 }
+
+/**
+ * The photos left out of the frames (PIXD-139): newest first, each with its
+ * picture, the day it was taken, where it is left out ("All frames", or
+ * "Only <frame>"), and Show again. A photo left out of several frames is a
+ * line per scope, each shown again on its own.
+ *
+ * @param {Array<{guid: string, scope: "all"|"frame", frame: string|null, at: number, taken: string|null}>} hidden GET /api/v2/frames `hidden`
+ * @param {any[]} clients the frames, for their names on this page
+ * @param {Set<string>} [busy] "<guid>|<frame or "">" of lines whose Show again runs
+ * @returns {string} HTML
+ */
+export function hiddenHtml(hidden, clients, busy = new Set()) {
+  if (!hidden.length) return "";
+  const title = (/** @type {string} */ name) => {
+    const frame = clients.find((c) => c.name === name);
+    return frame?.displayName || name;
+  };
+  return hidden
+    .map((row) => {
+      const frame = row.scope === "all" ? "" : String(row.frame ?? "");
+      const where = row.scope === "all" ? "All frames" : `Only ${title(frame)}`;
+      const when = row.taken ? `Taken ${taken(row.taken)}` : "No longer in the album";
+      const running = busy.has(`${row.guid}|${frame}`);
+      return `<li class="fh-row">
+        <img class="fh-img" alt="" loading="lazy" decoding="async" src="/api/v2/frames/photos/${esc(row.guid)}.jpg?r=1">
+        <span class="fh-t"><span class="fh-when">${esc(when)}</span><span class="fh-where">${esc(where)}</span></span>
+        <button class="btn fh-show" type="button" data-act="show-again" data-guid="${esc(row.guid)}" data-frame="${esc(frame)}"${running ? ' aria-disabled="true"' : ""}>${running ? `${icon("spinner")}Showing…` : "Show again"}</button>
+      </li>`;
+    })
+    .join("");
+}
