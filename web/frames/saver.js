@@ -30,14 +30,15 @@ export const SAVED_MS = 4000;
  * @typedef {object} SaverDeps
  * @property {() => Record<string, unknown>} read the form's values by row key, in the shape PATCH takes
  * @property {(key: string) => string} problem why a row's value cannot be sent as it stands, "" when it can
- * @property {(body: {displayName?: unknown, settings?: Record<string, unknown>}) => Promise<unknown>} patch send it to pixdcon; rejects when it did not go through
+ * @property {(body: {displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}) => Promise<unknown>} patch send it to pixdcon; rejects when it did not go through
  * @property {() => Promise<unknown>} after what follows every save, good or bad (the page asks for a fresh overview)
  * @property {() => void} paint what the form shows changed: marks, busy, what waits
  * @property {() => boolean} alive false once the frame's card is gone: nothing is sent for it any more
  * @property {string} nameKey the row key of the frame's name, which PATCH takes as `displayName`
+ * @property {string} [roomKey] the row key of the frame's room, which PATCH takes as `room` (Display Admin, PIXD-138)
  * @property {(key: string) => string} savedText what a row says when its change went through
  * @property {(error: unknown) => string} failedText what a row says when it did not
- * @property {(body: {displayName?: unknown, settings?: Record<string, unknown>}) => void} [saved] a PATCH went through
+ * @property {(body: {displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}) => void} [saved] a PATCH went through
  * @property {() => number} [now]
  * @property {(fn: () => void, ms: number) => unknown} [setTimer]
  * @property {(timer: any) => void} [clearTimer]
@@ -68,12 +69,13 @@ export function createSaver(deps) {
   /** A failure that belongs to no row ("Send again"). @type {string|null} */
   let note = null;
 
-  /** @param {Record<string, unknown>} sent @returns {{displayName?: unknown, settings?: Record<string, unknown>}} what PATCH takes */
+  /** @param {Record<string, unknown>} sent @returns {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} what PATCH takes */
   function bodyOf(sent) {
-    /** @type {{displayName?: unknown, settings?: Record<string, unknown>}} */
+    /** @type {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} */
     const body = {};
     if (Object.hasOwn(sent, deps.nameKey)) body.displayName = sent[deps.nameKey];
-    const settings = Object.fromEntries(Object.entries(sent).filter(([key]) => key !== deps.nameKey));
+    if (deps.roomKey && Object.hasOwn(sent, deps.roomKey)) body.room = sent[deps.roomKey];
+    const settings = Object.fromEntries(Object.entries(sent).filter(([key]) => key !== deps.nameKey && key !== deps.roomKey));
     if (Object.keys(settings).length) body.settings = settings;
     return body;
   }
@@ -107,7 +109,7 @@ export function createSaver(deps) {
    * edit whose settle time ran out meanwhile found the queue busy and waits
    * for exactly this, whoever started the save.
    *
-   * @param {{displayName?: unknown, settings?: Record<string, unknown>}} body
+   * @param {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} body
    * @param {Record<string, unknown>} sent the form's values that go with it, by row key
    */
   async function save(body, sent) {
@@ -180,7 +182,7 @@ export function createSaver(deps) {
      * Send a body that is not the form's ("Send again" of a set the frame
      * never got). Not while a save runs.
      *
-     * @param {{displayName?: unknown, settings?: Record<string, unknown>}} body
+     * @param {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} body
      */
     resend(body) {
       return busy ? Promise.resolve() : save(body, {});

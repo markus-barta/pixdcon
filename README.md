@@ -20,6 +20,7 @@ Development, CI and the image use Node 24. The image is published as `ghcr.io/ma
 - Drives multiple pixel displays (Ulanzi/AWTRIX and Pixoo64) simultaneously
 - Runs configurable scene loops per device
 - Web UI on port 8080: live preview, scene management, per-device/per-scene settings
+- Display Admin (`#/displays`, PIXD-138): every display (pixel displays and photo frames) in one page, a sidebar grouped by room and a pane per display with Shows (what it shows, with fit marks), Settings and Advanced
 - MQTT integration: health, state, config publishing; scene overlay control
 - Hot-reload: config and scene file changes apply without restart
 - Per-device scene settings with schema-driven UI (brightness, show seconds, etc.)
@@ -118,6 +119,8 @@ docker run -d --name pixdcon2 \
 ```
 
 Scene paths are relative to the config file. Locally: `./scenes/` → `./scenes/`. In Docker: `./scenes/` → `/data/scenes/`.
+
+A device may name its `room` (a short text, `""` for none; set from the Display Admin, saved here). The admin groups the displays by it; nothing running changes with it. Photo frames keep their room on the frame's record (`PATCH /api/v2/frames/clients/<name> {room}`).
 
 ### Optional per-device flags
 

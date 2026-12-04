@@ -1,0 +1,97 @@
+/**
+ * The Display Admin (PIXD-138): its model (every display as one kind of
+ * thing, grouped by room, fit marks), the frames' Room row and groups that
+ * its tabs show, and how the page is wired (which requests and slots it
+ * uses, which slot it leaves the frames part). The page runs in a browser;
+ * what needs no DOM is run here, the wiring is read from the source.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+
+/** @type {any} */
+const model = await import(new URL("../../web/js/view/displays-model.js", import.meta.url).href);
+/** @type {any} */
+const { formHtml, ROOM_KEY } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+
+const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
+const router = await readFile(new URL("../../web/js/router.js", import.meta.url), "utf8");
+const frames = await readFile(new URL("../../web/frames/frames.js", import.meta.url), "utf8");
+
+const pixoo = { name: "pixoo-159", type: "pixoo", displayName: "Pixoo Wohnzimmer (U)", room: "Wohnzimmer", size: { width: 64, height: 64 }, desired: { scene: { scene: "home3" } } };
+const ulanzi = { name: "ulanzi-56", type: "ulanzi", displayName: "Ulanzi Badezimmer", room: " Badezimmer ", desired: { scene: { scene: "clock_with_homestats2" } } };
+const ipad = { name: "ipad-mini", displayName: "", room: "", capabilities: ["commands"], state: { battery: { pct: 61.6, charging: true } } };
+const ink = { name: "inkplate6", displayName: "inkplate6", room: "Ärztezimmer", capabilities: ["images"], state: { battery: { pct: 99 } } };
+const name = (/** @type {any} */ key) => `scene:${key}`;
+
+test("admin model: a pixel display and a frame are one kind of entry, with hardware, room, content and battery", () => {
+  assert.deepEqual(model.pixelEntry(pixoo, name), { kind: "pixel", name: "pixoo-159", title: "Pixoo Wohnzimmer (U)", room: "Wohnzimmer", badge: "Pixoo64", hardware: "Divoom Pixoo64 · 64×64 RGB LED", content: "scene:home3", look: "pixoo", battery: null, charging: false });
+  const u = model.pixelEntry(ulanzi, name);
+  assert.deepEqual([u.room, u.badge, u.hardware, u.look], ["Badezimmer", "TC001", "Ulanzi TC001 · 32×8 RGB LED", "ulanzi"]);
+  const i = model.frameEntry(ipad);
+  assert.deepEqual([i.title, i.badge, i.look, i.battery, i.charging, i.content, i.room], ["ipad-mini", "iPad", "pad", 62, true, "Photos", ""]);
+  const p = model.frameEntry(ink);
+  assert.deepEqual([p.badge, p.look, p.battery, p.charging], ["Inkplate", "paper", 99, false]);
+  assert.equal(model.frameEntry({ name: "x", capabilities: [] }).battery, null, "no battery reported: none shown");
+});
+
+test("admin model: the sidebar groups by room, rooms by name as German reads them, displays by title, the ones without a room last", () => {
+  const entries = [model.frameEntry(ipad), model.pixelEntry(pixoo, name), model.pixelEntry(ulanzi, name), model.frameEntry(ink), { ...model.pixelEntry({ ...pixoo, name: "pixoo-189", displayName: "Pixoo Wohnzimmer (O)" }, name) }];
+  const groups = model.byRoom(entries);
+  assert.deepEqual(groups.map((/** @type {any} */ g) => g.room), ["Ärztezimmer", "Badezimmer", "Wohnzimmer", ""]);
+  assert.deepEqual(groups[2].entries.map((/** @type {any} */ e) => e.name), ["pixoo-189", "pixoo-159"], "(O) before (U)");
+  assert.equal(model.NO_ROOM, "No room");
+});
+
+test("admin model: fit is marked, never blocked: made for this size, any size, made for another size, the display's own", () => {
+  assert.deepEqual(model.fitOf({ key: "home3", deviceType: "pixoo" }, "home3", pixoo), { level: 3, text: "Made for 64×64" });
+  assert.deepEqual(model.fitOf({ key: "clock", deviceType: "ulanzi" }, "clock", pixoo), { level: 1, text: "Made for 32×8; hard to read at 64×64" });
+  assert.deepEqual(model.fitOf({ key: "any" }, "any", ulanzi), { level: 2, text: "Draws at any size" });
+  assert.deepEqual(model.fitOf(null, "builtin:clock", pixoo), { level: 3, text: "The display's own" });
+  assert.deepEqual(model.fitOf(null, "gone", ulanzi), { level: 1, text: "Not registered" });
+  assert.deepEqual(model.fitOf(null, "", ulanzi), { level: 0, text: "" });
+});
+
+test("admin model: tabs and addresses: Shows by default, a display's tab in its address", () => {
+  assert.deepEqual(["settings", "advanced", "shows", undefined, "oops"].map(model.tabOf), ["settings", "advanced", "shows", "shows", "shows"]);
+  assert.equal(model.displayHash("ipad-mini"), "#/displays/ipad-mini");
+  assert.equal(model.displayHash("pixoo 1", "advanced"), "#/displays/pixoo%201/advanced");
+  assert.equal(model.displayHash("pixoo-159", "shows"), "#/displays/pixoo-159");
+});
+
+test("admin: a frame's form has a Room row beside its name, and every group says which it is (the tabs show groups)", () => {
+  const html = formHtml({ name: "ipad-mini", displayName: "", room: "Wohnzimmer", schema: { interval: { kind: "enum", values: [60, 120] }, night: { kind: "window", nullable: true }, fit: { kind: "enum", values: ["fit", "fill"] } }, settings: { interval: 60, night: null, fit: "fill" } }, "t");
+  assert.equal(ROOM_KEY, "@room");
+  assert.match(html, /data-key="@room" data-kind="text"[\s\S]*?Room[\s\S]*?id="t-room"[^>]*maxlength="40"[^>]*value="Wohnzimmer"/);
+  const groups = [...html.matchAll(/<fieldset class="fs-g" data-group="([a-z]+)"><legend>([^<]+)</g)].map(([, g, l]) => `${g}:${l}`);
+  assert.deepEqual(groups, ["show:Slideshow", "night:Night", "picture:Picture", "frame:Frame"]);
+});
+
+test("admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life", () => {
+  for (const [what, pattern] of [
+    ["scene", /deviceSlot\("scene", view\)[\s\S]*?request\("PUT", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene`/],
+    ["mode", /deviceSlot\("mode", view\)[\s\S]*?\/mode`/],
+    ["brightness", /deviceSlot\("brightness", view\)[\s\S]*?\/brightness`/],
+    ["name, room, note", /deviceSlot\("patch", view\)[\s\S]*?request\("PATCH", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}`/],
+  ])
+    assert.match(page, /** @type {RegExp} */ (pattern), /** @type {string} */ (what));
+  assert.equal((page.match(/\bstart\(/g) ?? []).length, 4, "every action is a start() of ops.js: ignored while its slot is busy");
+  assert.equal((page.match(/applyAnswer\(/g) ?? []).length, 4, "every answer goes through the store's fence");
+});
+
+test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames", () => {
+  const listeners = [...page.matchAll(/root\.addEventListener\("([a-z]+)"/g)].map(([, kind]) => kind);
+  assert.deepEqual(listeners, ["click", "change", "input", "keydown"]);
+  assert.equal((page.match(/\bsubscribe\(/g) ?? []).length, 1);
+  assert.match(page, /class="adm-fslot" data-wall-frames data-admin-frames/);
+  assert.doesNotMatch(page, /\/api\/v2\/frames"|call\(/, "the frames' answer comes from frames/shared.js");
+  assert.match(frames, /setFrames\(answer\)/);
+  assert.match(frames, /card\.open \|\| card\.el\.closest\("\[data-admin-frames\]"\)/);
+});
+
+test("admin page: the router opens #/displays, and another display or tab updates the page in place", () => {
+  assert.match(router, /if \(first === "displays"\) return \{ route: "displays"/);
+  assert.match(router, /if \(current\.route === route && mounted\?\.update\) \{/);
+  assert.match(page, /update\(params\) \{/);
+});

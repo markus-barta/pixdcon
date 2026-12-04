@@ -1,0 +1,554 @@
+/* global document, HTMLElement, HTMLInputElement */
+/**
+ * Page: Display Admin (PIXD-138, first version). Every display of the house
+ * as one kind of thing: a sidebar grouped by room, and a pane for the
+ * selected display with three tabs, Shows, Settings and Advanced. The design
+ * Markus approved on 2026-12-03 (Fable round 3, artifact RAJhkySxAQDYK6on37cyFo).
+ *
+ *   #/displays                  the first display (on a phone: the list)
+ *   #/displays/<name>           a display, Shows
+ *   #/displays/<name>/<tab>     settings or advanced
+ *
+ * Pixel displays are drawn here from the device store, and act through the
+ * requests and operation slots the Devices and Device pages use (ops.js):
+ * a scene switch here and there share one slot. Photo frames are the frames
+ * part itself (web/frames/frames.js): this page leaves it the slot
+ * [data-wall-frames], marks the selected frame's card, and its stylesheet
+ * lays that card out as the pane (its device, its commands, its settings by
+ * group per tab). So a frame saves, sends and says how it went exactly as
+ * on the Devices page. The list of frames comes from the same answer
+ * (frames/shared.js); this page asks for nothing about them.
+ *
+ * Not in this version (later phases of PIXD-138): photos on a pixel display,
+ * scenes on a frame, LED nights, Identify, removing a pixel display. The
+ * full control page of a pixel display stays one link away.
+ *
+ * Owner: UI worker.
+ */
+
+import { request } from "../api.js";
+import { createPixelPreview } from "../components/pixel-preview.js";
+import { dot, icon, setAttr, setHtml } from "../dom.js";
+import { ago, clock, esc } from "../format.js";
+import { deviceSlot, op, start } from "../ops.js";
+import { applyAnswer, getState, subscribe } from "../store.js";
+import { deviceStatus, previewState, sceneChoices, sceneMeta, sceneName, sizeOf } from "../view/model.js";
+import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, tabOf } from "../view/displays-model.js";
+import { framesData } from "../../frames/shared.js";
+import { chipsHtml, presence } from "../../frames/parts.js";
+
+/** Wide enough for the sidebar beside the pane. */
+const WIDE = "(min-width: 900px)";
+/** @returns {boolean} the sidebar and the pane side by side (a page without matchMedia counts as wide) */
+const wide = () => globalThis.matchMedia?.(WIDE)?.matches ?? true;
+/** @param {ParentNode} host @returns {Map<string, HTMLElement>} the sidebar's rows by display name */
+const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row) => [row.getAttribute("data-name") ?? "", /** @type {HTMLElement} */ (row)]));
+const TABS = /** @type {const} */ ([
+  ["shows", "Shows"],
+  ["settings", "Settings"],
+  ["advanced", "Advanced"],
+]);
+
+/** @type {HTMLElement|null} */
+let root = null;
+/** @type {(() => void)|null} */
+let unsubscribe = null;
+/** @type {{name: string, tab: "shows"|"settings"|"advanced"}} */
+let route = { name: "", tab: "shows" };
+/** What the sidebar was built from: its rows are built anew only when it changes. */
+let listSig = "";
+/** What the pixel pane was built from. */
+let paneSig = "";
+/** Thumbnails of the pixel displays in the sidebar, by name. @type {Map<string, {preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}>} */
+const thumbs = new Map();
+/** The preview in the pane's header. @type {{name: string, preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}|null} */
+let head = null;
+
+/** @returns {import("../view/displays-model.js").DisplayEntry[]} */
+function entries() {
+  const state = getState();
+  const pixels = [...state.devices.values()].map((view) => pixelEntry(view, (key, type) => sceneName(state, key, type)));
+  const frames = (framesData()?.clients ?? []).map((/** @type {any} */ frame) => frameEntry(frame));
+  return [...pixels, ...frames];
+}
+
+/** @param {import("../view/displays-model.js").DisplayEntry[]} list @returns {string} the name to show, "" for the list alone */
+function selected(list) {
+  if (route.name && list.some((e) => e.name === route.name)) return route.name;
+  if (route.name) return route.name;
+  return wide() ? (byRoom(list)[0]?.entries[0]?.name ?? "") : "";
+}
+
+/** @param {any} frame @param {number} now @returns {{dot: string, label: string}} */
+function frameState(frame, now) {
+  const seen = presence(frame, now);
+  const held = frame.state?.held;
+  const label = frame.state?.screen === "off" ? "Night" : held === "battery" ? "Waiting for charging" : seen.label;
+  return { dot: seen.tone === "ok" ? "ok" : seen.tone === "bad" ? "bad" : seen.tone === "warn" ? "warn" : "idle", label };
+}
+
+/** @param {import("../view/displays-model.js").DisplayEntry} entry @param {number} now @returns {{dot: string, label: string}} */
+function stateOf(entry, now) {
+  if (entry.kind === "frame") {
+    const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === entry.name);
+    return frame ? frameState(frame, now) : { dot: "idle", label: "Unknown" };
+  }
+  const state = getState();
+  const view = state.devices.get(entry.name);
+  const status = view ? deviceStatus(view, state) : null;
+  return { dot: status?.dot ?? "idle", label: status?.label ?? "Unknown" };
+}
+
+/** @param {any} frame @returns {string} the address of a frame's picture, "" without one */
+function frameThumb(frame) {
+  if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images"))
+    return `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(`${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`)}`;
+  const id = frame.state?.photo?.id;
+  return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) ? `/api/v2/frames/photos/${encodeURIComponent(id)}.jpg?r=1` : "";
+}
+
+// --- the sidebar ---------------------------------------------------------------
+
+/** @param {import("../view/displays-model.js").DisplayEntry[]} list */
+function paintList(list) {
+  const host = /** @type {HTMLElement} */ (root?.querySelector(".adm-list"));
+  const groups = byRoom(list);
+  const sig = JSON.stringify(groups.map((g) => [g.room, g.entries.map((e) => [e.name, e.kind, e.look, e.title, e.badge])]));
+  if (sig !== listSig) {
+    listSig = sig;
+    for (const thumb of thumbs.values()) thumb.preview.destroy();
+    thumbs.clear();
+    host.innerHTML = groups
+      .map(
+        (group, gi) => `<section class="adm-group" aria-labelledby="adm-g${gi}">
+        <h2 class="adm-room" id="adm-g${gi}">${esc(group.room || NO_ROOM)}</h2>
+        <ul class="adm-rows">${group.entries
+          .map(
+            (e) => `<li><a class="adm-row" href="${displayHash(e.name)}" data-name="${esc(e.name)}">
+              <span class="adm-thumb" data-look="${e.look}">${e.kind === "frame" ? `<img alt="" decoding="async" hidden>` : ""}</span>
+              <span class="adm-row-t"><span class="adm-row-n">${esc(e.title)}</span><span class="adm-row-s"><span class="adm-badge">${esc(e.badge)}</span><span class="adm-row-c"></span></span></span>
+              <span class="adm-row-r"><span class="adm-row-d"></span><span class="adm-row-b num"></span></span>
+            </a></li>`,
+          )
+          .join("")}</ul>
+      </section>`,
+      )
+      .join("");
+    const built = rowsOf(host);
+    for (const e of list)
+      if (e.kind === "pixel") {
+        const slot = /** @type {HTMLElement|null} */ (built.get(e.name)?.querySelector(".adm-thumb") ?? null);
+        if (slot) thumbs.set(e.name, { preview: createPixelPreview(slot, { scale: 1, grid: false, box: "css", size: e.look === "pixoo" ? { width: 64, height: 64 } : { width: 32, height: 8 } }), frame: undefined, key: "" });
+      }
+  }
+  const state = getState();
+  const now = state.now ?? Date.now();
+  const name = selected(list);
+  setAttr(/** @type {HTMLElement} */ (root?.querySelector(".adm-count")), "data-n", String(list.length));
+  setHtml(/** @type {HTMLElement} */ (root?.querySelector(".adm-count")), String(list.length));
+  const rows = rowsOf(host);
+  for (const e of list) {
+    const row = rows.get(e.name);
+    if (!row) continue;
+    setAttr(row, "aria-current", e.name === name ? "page" : null);
+    const s = stateOf(e, now);
+    setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-c")), esc(e.content));
+    setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), `${dot(s.dot)}<span class="vh">${esc(s.label)}</span>`);
+    setAttr(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), "title", s.label);
+    setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-b")), e.battery === null ? "" : `${e.charging ? icon("bolt") : ""}${e.battery} %`);
+    if (e.kind === "pixel") {
+      const thumb = thumbs.get(e.name);
+      const view = state.devices.get(e.name);
+      if (thumb && view) drawPreview(thumb, previewState(state, view));
+    } else {
+      const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === e.name);
+      const img = /** @type {HTMLImageElement|null} */ (row.querySelector(".adm-thumb img"));
+      const src = frame ? frameThumb(frame) : "";
+      if (img && img.getAttribute("src") !== (src || null)) {
+        if (src) img.src = src;
+        else img.removeAttribute("src");
+      }
+      if (img) img.hidden = !src;
+    }
+  }
+}
+
+/** @param {{preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}} slot @param {any} ps previewState */
+function drawPreview(slot, ps) {
+  const key = `${ps.veil}|${ps.reason}|${ps.spinner}|${ps.builtin}`;
+  if (slot.frame === ps.frame && slot.key === key) return;
+  slot.frame = ps.frame;
+  slot.key = key;
+  slot.preview.draw(ps.frame, { veil: ps.veil, reason: ps.reason, spinner: ps.spinner, icon: ps.builtin ? "clock" : null });
+}
+
+// --- the pane of a pixel display ----------------------------------------------------
+
+/** @param {string} id @param {string} label @param {string} hint @param {string} control @param {string} key @returns {string} one settings row, the frames' look */
+function rowHtml(id, label, hint, control, key) {
+  return `<div class="fs-row adm-srow" data-key="${esc(key)}">
+    <div class="fs-k"><label class="fs-label" for="${id}">${esc(label)}</label>${hint ? `<span class="fs-hint">${esc(hint)}</span>` : ""}</div>
+    <div class="fs-c">${control}<span class="fs-mark adm-mark" role="status" data-mark="${esc(key)}"></span></div>
+  </div>`;
+}
+
+/** @param {any} view @param {any} state @returns {string} the Shows tab: the one thing it shows, chosen from a list with fit marks */
+function showsHtml(view, state) {
+  const choices = sceneChoices(state, view);
+  const slot = op(deviceSlot("scene", view));
+  const showing = choices.value;
+  const items = choices.groups.flatMap((group) => group.options.map((o) => ({ ...o, group: group.label })));
+  return `<ul class="adm-choices" aria-label="What ${esc(view.displayName || view.name)} shows">${items
+    .map((o) => {
+      const meta = o.value && !o.value.startsWith("builtin:") ? sceneMeta(state, o.value) : null;
+      const fit = fitOf(meta ?? null, o.value, view);
+      const now = o.value === showing;
+      const busy = slot.busy && slot.value === o.value;
+      const about = meta?.description || (o.group === "Built-in modes" ? "Drawn by the display itself, without pixdcon." : o.value === "" ? "Nothing: the display stays as it is." : "");
+      return `<li><button class="adm-choice" type="button" data-act="scene" data-scene="${esc(o.value)}" aria-pressed="${now}"${slot.busy ? " disabled" : ""}>
+        <span class="adm-choice-t"><b>${esc(o.label)}</b>${now ? `<span class="adm-now">Showing now</span>` : ""}${busy ? `<span class="adm-now">Switching…</span>` : ""}</span>
+        ${about ? `<span class="adm-choice-d">${esc(about)}</span>` : ""}
+        ${fit.text ? `<span class="adm-fit" data-level="${fit.level}">${esc(fit.text)}<span class="adm-bars" aria-hidden="true"><i></i><i></i><i></i></span></span>` : ""}
+      </button></li>`;
+    })
+    .join("")}</ul>
+    ${slot.failure ? `<p class="adm-fail" role="alert">${icon("alert")}${esc(slot.failure)}</p>` : ""}
+    <p class="adm-more">The options of a scene (colours, times, sensors) are on <a href="#/devices/${encodeURIComponent(view.name)}">the control page</a>.</p>`;
+}
+
+/** @param {any} view @param {any} state @returns {string} the Settings tab */
+function settingsHtml(view, state) {
+  const id = "adm-p";
+  const rooms = [...new Set([...state.devices.values()].map((v) => v.room).concat((framesData()?.clients ?? []).map((/** @type {any} */ f) => f.room)).filter(Boolean))].sort();
+  const override = view.desired?.brightness?.override;
+  const fixed = typeof override === "number";
+  return `<div class="p-frames adm-pform"><div class="fs adm-form">
+    <fieldset class="fs-g"><legend>Name and room</legend>
+      ${rowHtml(`${id}-name`, "Name", "What the household calls it.", `<input class="input" id="${id}-name" data-field="displayName" type="text" maxlength="60" autocomplete="off" placeholder="${esc(view.name)}" value="${esc(view.displayName ?? "")}">`, "displayName")}
+      ${rowHtml(`${id}-room`, "Room", "The sidebar groups the displays by it.", `<input class="input" id="${id}-room" data-field="room" type="text" maxlength="40" autocomplete="off" list="${id}-rooms" placeholder="${NO_ROOM}" value="${esc(view.room ?? "")}"><datalist id="${id}-rooms">${rooms.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`, "room")}
+      ${rowHtml(`${id}-note`, "Note", "Shown only here.", `<input class="input" id="${id}-note" data-field="comment" type="text" maxlength="200" autocomplete="off" value="${esc(view.comment ?? "")}">`, "comment")}
+    </fieldset>
+    <fieldset class="fs-g"><legend>Picture</legend>
+      <div class="fs-row adm-srow" data-key="brightness">
+        <div class="fs-k"><span class="fs-label" id="${id}-bri-l">Brightness</span><span class="fs-hint">${fixed ? "Fixed at the level below." : "The scene decides, by day and night."}</span></div>
+        <div class="fs-c"><div class="ch" role="radiogroup" aria-labelledby="${id}-bri-l">
+          <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-auto" value="auto" data-act="bri-auto"${fixed ? "" : " checked"}><span>Scene decides</span></label>
+          <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-fixed" value="fixed" data-act="bri-fixed"${fixed ? " checked" : ""}><span>Fixed</span></label>
+        </div>
+        <div class="adm-range"${fixed ? "" : " hidden"}><input class="range" id="${id}-bri" type="range" min="1" max="100" step="1" value="${fixed ? override : 60}" aria-labelledby="${id}-bri-l" data-field="brightness"><output class="num" for="${id}-bri">${fixed ? override : 60} %</output></div>
+        <span class="fs-mark adm-mark" role="status" data-mark="brightness"></span></div>
+      </div>
+    </fieldset>
+  </div></div>`;
+}
+
+/** @param {any} view @param {any} state @returns {string} the Advanced tab */
+function advancedHtml(view, state) {
+  const now = state.now ?? Date.now();
+  const health = view.health ?? {};
+  const at = (/** @type {string|null|undefined} */ iso) => (iso ? `${clock(Date.parse(iso))} · ${ago(Date.parse(iso), now)}` : "never");
+  const facts = [
+    ["Name in pixdcon", view.name],
+    ["Hardware", view.type === "pixoo" ? "Divoom Pixoo64 · 64×64" : "Ulanzi TC001 (AWTRIX) · 32×8"],
+    ["Address", view.desired?.address?.value ?? "unknown"],
+    ["Connection", "pixdcon pushes every frame"],
+    ["Driving", view.desired?.output === "shadow" ? `Shadow: ${view.desired?.outputProblem ?? "not driving"}` : "Yes"],
+    ["State", `${health.state ?? "unknown"} since ${at(health.since)}`],
+    ["Last frame", at(health.lastFrameAt)],
+    ["Last contact", at(health.lastContactAt)],
+    ["Errors in a row", String(health.consecutiveErrors ?? 0)],
+    ["Last error", health.lastError ? `${health.lastError.message} (${at(health.lastError.at)})` : "none"],
+    ["Saved in", view.origin === "blob" ? "the MQTT config overlay only" : "config.json"],
+  ];
+  return `<dl class="facts adm-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
+    <ul class="adm-links">
+      <li><a class="btn" href="#/devices/${encodeURIComponent(view.name)}">${icon("grid")}Control page</a></li>
+      <li><a class="btn" href="#/devices/${encodeURIComponent(view.name)}/edit">${icon("file")}Edit in config.json</a></li>
+      <li><a class="btn" href="#/devices/${encodeURIComponent(view.name)}/recovery">${icon("alert")}Recovery steps</a></li>
+    </ul>`;
+}
+
+/** @param {"shows"|"settings"|"advanced"} tab @param {string} name @returns {string} the tab bar */
+function tabsHtml(tab, name) {
+  return `<div class="adm-tabs" role="tablist" aria-label="Sections">${TABS.map(
+    ([key, label]) => `<a class="adm-tab" role="tab" href="${displayHash(name, key)}" aria-selected="${key === tab}" data-tab="${key}"${key === tab ? "" : ' tabindex="-1"'}>${label}</a>`,
+  ).join("")}</div>`;
+}
+
+/** @param {any} view @param {any} state */
+function paintPixel(view, state) {
+  const pane = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
+  const entry = pixelEntry(view, (key, type) => sceneName(state, key, type));
+  const status = deviceStatus(view, state);
+  // What a settings row's last change did is its slot's (ops.js): busy, or the failure it kept.
+  // Name, room and note share the config page's slot (patch); its value names the field it saves.
+  const patching = op(deviceSlot("patch", view));
+  const bri = op(deviceSlot("brightness", view));
+  const rowMarks = ["displayName", "room", "comment"].map((field) => {
+    const mine = patching.value && typeof patching.value === "object" && Object.hasOwn(patching.value, field);
+    return [field, mine && patching.busy ? "Saving…" : mine && patching.failure ? `Not saved: ${patching.failure}` : "", mine && patching.failure ? "bad" : ""];
+  });
+  rowMarks.push(["brightness", bri.busy ? bri.label : bri.failure ? `Not set: ${bri.failure}` : "", bri.failure ? "bad" : ""]);
+  // The pane's frame is built once per display: its preview keeps drawing while the rest follows the store.
+  if (paneSig !== view.name || !pane.querySelector(".adm-head")) {
+    paneSig = view.name;
+    pane.innerHTML = `<header class="adm-head"><div class="adm-pv" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div>`;
+    if (head) head.preview.destroy();
+    const host = /** @type {HTMLElement} */ (pane.querySelector(".adm-pv"));
+    head = { name: view.name, preview: createPixelPreview(host, { scale: view.type === "pixoo" ? 4 : 8, grid: false, box: "css", size: sizeOf(view), label: `What ${entry.title} shows` }), frame: undefined, key: "" };
+  }
+  const mode = view.desired?.mode?.value ?? "play";
+  const modeBusy = op(deviceSlot("mode", view)).busy;
+  setHtml(
+    /** @type {HTMLElement} */ (pane.querySelector(".adm-ht")),
+    `<h2 class="adm-name">${esc(entry.title)}</h2>
+      <p class="adm-hw">${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}</p>
+      <p class="adm-st">${dot(status.dot)}<span>${esc(status.label)} · shows ${esc(entry.content)}</span></p>
+      <div class="adm-acts" role="group" aria-label="Playback">
+        <button class="btn ib" type="button" data-act="mode" data-mode="${mode === "play" ? "pause" : "play"}" aria-label="${mode === "play" ? "Pause" : "Play"}" title="${mode === "play" ? "Pause" : "Play"}"${modeBusy ? " disabled" : ""}>${icon(mode === "play" ? "pause" : "play", "")}</button>
+        <button class="btn ib" type="button" data-act="mode" data-mode="stop" aria-label="Stop" title="Stop: the display goes blank"${modeBusy || mode === "stop" ? " disabled" : ""}>${icon("stop", "")}</button>
+        <a class="btn" href="#/devices/${encodeURIComponent(view.name)}">Control page</a>
+      </div>`,
+  );
+  setHtml(/** @type {HTMLElement} */ (pane.querySelector(".adm-tabw")), tabsHtml(route.tab, view.name));
+  // Not while a person types in it: what they typed stays until they leave the field (change).
+  const active = /** @type {HTMLElement|null} */ (document.activeElement);
+  const panel = /** @type {HTMLElement} */ (pane.querySelector(".adm-tabp"));
+  if (!(active instanceof HTMLInputElement && panel.contains(active) && active.type === "text"))
+    setHtml(panel, route.tab === "shows" ? showsHtml(view, state) : route.tab === "settings" ? settingsHtml(view, state) : advancedHtml(view, state));
+  if (head) drawPreview(head, previewState(state, view));
+  for (const [key, text, tone] of rowMarks) {
+    const slotEl = /** @type {HTMLElement|null} */ (pane.querySelector(`[data-mark="${key}"]`));
+    if (slotEl) {
+      setHtml(slotEl, esc(text));
+      setAttr(slotEl, "data-tone", tone || null);
+    }
+  }
+}
+
+// --- the pane of a frame ----------------------------------------------------------------
+
+/** @param {string} name */
+function paintFrame(name) {
+  const slot = /** @type {HTMLElement} */ (root?.querySelector(".adm-fslot"));
+  setAttr(slot, "data-admin-tab", route.tab);
+  setAttr(slot, "data-admin-frame", name);
+  const tabs = /** @type {HTMLElement} */ (slot.querySelector(".adm-ftabs"));
+  setHtml(tabs, tabsHtml(route.tab, name));
+  const answer = framesData();
+  const frame = (answer?.clients ?? []).find((/** @type {any} */ f) => f.name === name);
+  const entry = frame ? frameEntry(frame) : null;
+  setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-name")), esc(entry?.title ?? name));
+  setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-hw")), entry ? `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}` : "");
+  const now = getState().now ?? Date.now();
+  const chips = /** @type {HTMLElement} */ (slot.querySelector(".adm-chips"));
+  setHtml(chips, frame ? chipsHtml(frame, answer?.render?.frames?.[name], now) : "");
+  // The ages in the chips ("seen 12 s ago"): the frames part fills its own; these are this page's copy.
+  for (const span of chips.querySelectorAll("[data-ago]")) {
+    const text = ago(Number(span.getAttribute("data-ago")), now);
+    if (span.textContent !== text) span.textContent = text;
+  }
+  for (const card of slot.querySelectorAll(".fx-card")) setAttr(/** @type {HTMLElement} */ (card), "data-admin-on", card.getAttribute("data-frame") === name ? "" : null);
+}
+
+// --- painting ----------------------------------------------------------------------------
+
+function render() {
+  if (!root) return;
+  const list = entries();
+  paintList(list);
+  const name = selected(list);
+  const entry = list.find((e) => e.name === name) ?? null;
+  const state = getState();
+  setAttr(/** @type {HTMLElement} */ (root.querySelector(".adm")), "data-view", name ? "pane" : "list");
+  const pixel = /** @type {HTMLElement} */ (root.querySelector(".adm-pixel"));
+  const fslot = /** @type {HTMLElement} */ (root.querySelector(".adm-fslot"));
+  const none = /** @type {HTMLElement} */ (root.querySelector(".adm-none"));
+  pixel.hidden = entry?.kind !== "pixel";
+  fslot.hidden = entry?.kind !== "frame";
+  none.hidden = Boolean(entry);
+  if (!entry) {
+    paneSig = "";
+    setHtml(none, !state.loaded || framesData() === null ? "Loading the displays…" : name ? `There is no display “${esc(name)}”.` : "Choose a display.");
+    return;
+  }
+  if (entry.kind === "pixel") {
+    const view = state.devices.get(entry.name);
+    if (view) paintPixel(view, state);
+  } else {
+    paneSig = "";
+    paintFrame(entry.name);
+  }
+}
+
+// --- what the user does --------------------------------------------------------------------
+
+/**
+ * One change of a pixel display's entry in config.json (name, room, note):
+ * PATCH, in the config page's slot of the device's life (patch).
+ *
+ * @param {string} name @param {"displayName"|"room"|"comment"} field @param {string} value
+ */
+function patchDevice(name, field, value) {
+  const view = getState().devices.get(name);
+  if (!view || (view[field] ?? "") === value) return;
+  const key = deviceSlot("patch", view);
+  start(
+    key,
+    async () =>
+      applyAnswer(
+        await request("PATCH", `/api/v2/devices/${encodeURIComponent(name)}`, { resource: `device:${name}`, key, body: { [field]: value } }),
+      ),
+    { device: name, label: "Saving…", value: { [field]: value } },
+  );
+  render();
+}
+
+/** @param {string} name @param {string} scene "" for none */
+function chooseScene(name, scene) {
+  const state = getState();
+  const view = state.devices.get(name);
+  if (!view || (view.desired?.scene?.scene ?? "") === scene) return;
+  const key = deviceSlot("scene", view);
+  start(
+    key,
+    async () =>
+      applyAnswer(
+        await request("PUT", `/api/v2/devices/${encodeURIComponent(name)}/scene`, { resource: `device:${name}`, key, body: { scene: scene === "" ? null : scene } }),
+      ),
+    { device: name, label: `Switching to ${sceneName(state, scene, view.type)}…`, value: scene },
+  );
+  render();
+}
+
+/** @param {string} name @param {string} mode */
+function setMode(name, mode) {
+  const view = getState().devices.get(name);
+  if (!view) return;
+  const key = deviceSlot("mode", view);
+  start(
+    key,
+    async () => applyAnswer(await request("PUT", `/api/v2/devices/${encodeURIComponent(name)}/mode`, { resource: `device:${name}`, key, body: { mode } })),
+    { device: name, label: "Changing…", value: mode },
+  );
+  render();
+}
+
+/** @param {string} name @param {number|null} override */
+function setBrightness(name, override) {
+  const view = getState().devices.get(name);
+  if (!view) return;
+  const key = deviceSlot("brightness", view);
+  start(
+    key,
+    async () =>
+      applyAnswer(
+        await request("PUT", `/api/v2/devices/${encodeURIComponent(name)}/brightness`, { resource: `device:${name}`, key, body: { override } }),
+      ),
+    { device: name, label: override === null ? "Back to the scene…" : `Setting ${override} %…`, value: override },
+  );
+  render();
+}
+
+/** @param {Event} event */
+function onClick(event) {
+  const target = /** @type {HTMLElement|null} */ (event.target instanceof HTMLElement ? event.target.closest("[data-act]") : null);
+  if (!target || !root?.querySelector(".adm-pixel")?.contains(target)) return;
+  const name = route.name || selected(entries());
+  const act = target.getAttribute("data-act");
+  if (act === "scene") chooseScene(name, target.getAttribute("data-scene") ?? "");
+  else if (act === "mode") setMode(name, target.getAttribute("data-mode") ?? "play");
+  else if (act === "bri-auto") setBrightness(name, null);
+  else if (act === "bri-fixed") {
+    const range = /** @type {HTMLInputElement|null} */ (root.querySelector('[data-field="brightness"]'));
+    setBrightness(name, Math.round(Number(range?.value ?? 60)));
+  }
+}
+
+/** @param {Event} event a committed value: a text field left or Enter, the slider let go */
+function onChange(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || !root?.querySelector(".adm-pixel")?.contains(input)) return;
+  const name = route.name || selected(entries());
+  const field = input.getAttribute("data-field");
+  if (field === "displayName" || field === "room" || field === "comment") patchDevice(name, field, input.value.trim());
+  else if (field === "brightness") setBrightness(name, Math.round(Number(input.value)));
+}
+
+/** @param {Event} event the slider's level while it moves: only its label */
+function onInput(event) {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.getAttribute("data-field") !== "brightness") return;
+  const out = input.parentElement?.querySelector("output");
+  if (out) out.textContent = `${input.value} %`;
+}
+
+/** @param {KeyboardEvent} event the arrows walk the sidebar and the tabs */
+function onKeydown(event) {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (!target || !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  const tab = target.closest(".adm-tab");
+  const row = target.closest(".adm-row");
+  if (tab && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    const all = /** @type {HTMLElement[]} */ ([...(tab.parentElement?.querySelectorAll(".adm-tab") ?? [])]);
+    const next = all[(all.indexOf(/** @type {HTMLElement} */ (tab)) + (event.key === "ArrowRight" ? 1 : all.length - 1)) % all.length];
+    event.preventDefault();
+    next?.click();
+    next?.focus();
+  } else if (row && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    const all = /** @type {HTMLElement[]} */ ([...(root?.querySelectorAll(".adm-row") ?? [])]);
+    const next = all[all.indexOf(/** @type {HTMLElement} */ (row)) + (event.key === "ArrowDown" ? 1 : -1)];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  }
+}
+
+export const page = {
+  /** @param {HTMLElement} target @param {Record<string, string>} params */
+  mount(target, params) {
+    root = target;
+    route = { name: params.name ?? "", tab: tabOf(params.tab) };
+    listSig = "";
+    paneSig = "";
+    root.innerHTML = `<div class="adm">
+      <aside class="adm-side" aria-labelledby="adm-h">
+        <div class="adm-side-h"><h1 id="adm-h" tabindex="-1">Displays</h1><span class="adm-count num"></span></div>
+        <nav class="adm-list" aria-label="Displays by room"></nav>
+      </aside>
+      <section class="adm-pane" aria-label="The selected display">
+        <a class="adm-back" href="#/displays">${icon("prev")}All displays</a>
+        <div class="adm-none" role="status"></div>
+        <div class="adm-pixel" hidden></div>
+        <div class="adm-fslot" data-wall-frames data-admin-frames hidden>
+          <header class="adm-head adm-fhead"><div class="adm-ht"><h2 class="adm-name"></h2><p class="adm-hw"></p><div class="p-frames adm-chips" role="group" aria-label="Status"></div></div></header>
+          <div class="adm-ftabs"></div>
+        </div>
+      </section>
+    </div>`;
+    root.addEventListener("click", onClick);
+    root.addEventListener("change", onChange);
+    root.addEventListener("input", onInput);
+    root.addEventListener("keydown", onKeydown);
+    unsubscribe = subscribe((state) => state, () => render());
+    render();
+  },
+  /** The same page for another display or tab: no new page, the pane follows (router.js). @param {Record<string, string>} params */
+  update(params) {
+    route = { name: params.name ?? "", tab: tabOf(params.tab) };
+    paneSig = "";
+    render();
+    const pane = /** @type {HTMLElement|null} */ (root?.querySelector(".adm-pane"));
+    if (pane && !wide()) pane.scrollIntoView?.({ block: "start" });
+  },
+  unmount() {
+    unsubscribe?.();
+    unsubscribe = null;
+    for (const thumb of thumbs.values()) thumb.preview.destroy();
+    thumbs.clear();
+    head?.preview.destroy();
+    head = null;
+    root = null;
+  },
+};
