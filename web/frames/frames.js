@@ -1206,10 +1206,13 @@ function commitField(target) {
 
 /** @param {Event} event */
 function onKeydown(event) {
-  const key = /** @type {KeyboardEvent} */ (event).key;
+  const keyboard = /** @type {KeyboardEvent} */ (event);
+  const key = keyboard.key;
+  // Enter that confirms an input method's composition (Japanese, Chinese…) is part of typing (Codex round 5 on #83).
+  const composing = keyboard.isComposing || keyboard.keyCode === 229;
   if (key === "Escape" && closeOpen()) event.preventDefault();
   // Enter in a typed field of a settings form: what was typed goes now.
-  else if (key === "Enter" && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
+  else if (key === "Enter" && !composing && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
     event.preventDefault();
     commitField(event.target);
   }

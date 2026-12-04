@@ -119,7 +119,8 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   // or submit event decides (Chromium's per-segment change of a time field; no implicit submit; Codex rounds 3–4 on #83).
   assert.doesNotMatch(source, /addEventListener\("change"/);
   assert.match(functionSource(source, "onFocusOut"), /commitField\(target\);/);
-  assert.match(functionSource(source, "onKeydown"), /else if \(key === "Enter" && typedField\(event\.target\) && event\.target instanceof HTMLElement && event\.target\.closest\("form\.fs"\)\) \{\s*event\.preventDefault\(\);\s*commitField\(event\.target\);/);
+  assert.match(functionSource(source, "onKeydown"), /const composing = keyboard\.isComposing \|\| keyboard\.keyCode === 229;/);
+  assert.match(functionSource(source, "onKeydown"), /else if \(key === "Enter" && !composing && typedField\(event\.target\) && event\.target instanceof HTMLElement && event\.target\.closest\("form\.fs"\)\) \{\s*event\.preventDefault\(\);\s*commitField\(event\.target\);/);
   assert.match(functionSource(source, "commitField"), /card\.saver\.commit\(row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : ""\);/);
   assert.match(source, /root\.addEventListener\("focusout", onFocusOut\);/);
   // Enter: the focused typed field is handed over before the queue is flushed (a browser may submit before change).
