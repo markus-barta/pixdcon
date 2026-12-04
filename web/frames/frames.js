@@ -33,8 +33,10 @@
  *    bubble). A picture that cannot be loaded gives way to a drawn state.
  *
  * Settings save on change: there is no Save, Revert or "Send to the frame".
- * A choice (button, select, switch) goes at once; typing and sliding settle
- * for 600 ms first. Only the keys that changed are sent, one PATCH at a time
+ * A choice (button, select, switch) goes at once; sliding settles for 600 ms
+ * first; what is typed (a name, a room, a number, a time) goes when the
+ * field is left or Enter is pressed, never while typing (PIXD-146: the field
+ * drawn anew under the cursor moved it). Only the keys that changed are sent, one PATCH at a time
  * per frame; what is edited meanwhile goes with the next. That queue is
  * saver.js, one per card, with tests of its own; this module gives it the
  * form, the PATCH and what to repaint. Each row says how its own change went
@@ -792,10 +794,12 @@ function updateCard(card, frame, now) {
   setAttr(card.el, "data-open", card.open || card.el.closest("[data-admin-frames]") ? "" : null);
   setAttr(toggle, "aria-expanded", String(card.open));
   setAttr(toggle, "aria-label", `Settings of ${title}`);
-  // The form: never while a change of it is not through, and not while the frame has yet to answer what was sent.
+  // The form: never while a change of it is not through, not while the frame has yet to answer what was sent, and
+  // not while a person types in one of its fields (that value goes when the field is left; PIXD-146).
   const waits = card.hold && frame.lastSet?.status === "pending";
+  const typing = typedField(document.activeElement) && Boolean(card.form?.contains(/** @type {Node} */ (document.activeElement)));
   if (!card.form) buildForm(card);
-  else if (sigOf(frame) !== card.sig && card.saver.pending().length === 0 && !card.saver.settling && !card.saver.busy && !waits) {
+  else if (sigOf(frame) !== card.sig && card.saver.pending().length === 0 && !card.saver.settling && !card.saver.busy && !waits && !typing) {
     card.hold = false;
     buildForm(card);
   }
@@ -1139,9 +1143,14 @@ async function onSubmit(event) {
     if (url && !ui.albumBusy) await setAlbum(url);
     return;
   }
-  // Enter in a settings form: what was typed goes now, not after its settle time.
+  // Enter in a settings form: what was typed goes now (a browser may submit before it fires change).
   const card = cards.get(form.dataset.name ?? "");
   if (!card || form !== card.form) return;
+  const active = document.activeElement;
+  if (typedField(active) && active instanceof HTMLElement && form.contains(active)) {
+    const row = active.closest(".fs-row");
+    card.saver.edited(row instanceof HTMLElement ? (row.dataset.key ?? "") : "", false);
+  }
   await card.saver.flushNow();
 }
 
@@ -1154,9 +1163,30 @@ function onInput(event) {
   if (!card) return;
   const row = target.closest(".fs-row");
   if (row instanceof HTMLElement) syncRow(row);
-  // A choice goes at once; what is typed or slid waits until it rests (saver.js).
-  const typed = target instanceof HTMLInputElement && target.type !== "radio" && target.type !== "checkbox";
-  card.saver.edited(row instanceof HTMLElement ? (row.dataset.key ?? "") : "", typed);
+  // What is typed goes when the field is left or Enter is pressed (onChange), not while typing (PIXD-146).
+  if (typedField(target)) return;
+  // A choice goes at once; what is slid waits until it rests (saver.js).
+  const slid = target instanceof HTMLInputElement && target.type === "range";
+  card.saver.edited(row instanceof HTMLElement ? (row.dataset.key ?? "") : "", slid);
+}
+
+/** @param {EventTarget|null} target @returns {boolean} a field a person types into (its value goes on change) */
+function typedField(target) {
+  // The settings form has no textarea; typed values are inputs.
+  return target instanceof HTMLInputElement && TYPED.has(target.type);
+}
+/** Input types whose value is typed. */
+const TYPED = new Set(["text", "number", "time", "search", "url", "email", "tel"]);
+
+/** @param {Event} event a typed field was left, or Enter committed it: its value goes now (PIXD-146) */
+function onChange(event) {
+  const target = event.target;
+  if (!typedField(target) || !(target instanceof HTMLElement)) return;
+  const form = target.closest("form.fs");
+  const card = form instanceof HTMLElement ? cards.get(form.dataset.name ?? "") : undefined;
+  if (!card) return;
+  const row = target.closest(".fs-row");
+  card.saver.edited(row instanceof HTMLElement ? (row.dataset.key ?? "") : "", false);
 }
 
 /** @param {Event} event */
@@ -1255,6 +1285,7 @@ function mount(target) {
   root.addEventListener("click", onClick);
   root.addEventListener("submit", onSubmit);
   root.addEventListener("input", onInput);
+  root.addEventListener("change", onChange);
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);
   root.addEventListener("error", onPicture, true);
