@@ -52,7 +52,7 @@
  * x24–26 Nuki bar (row 7)
  * x28    separator (empty)
  * x29–31 battery icon (rows 1–6, nub at row 0 or 7); while a call is shown (PIXD-153) the call's
- *        mark instead: a red "!" (x30–31) or a green check (x27–31)
+ *        mark instead: a red "!" (x30–31) or a green check (x28–31; x27 stays dark, the gap to the day clock)
  *
  * ── Call (PIXD-153, setting call_topic; empty = off) ─────────────────────────
  * A retained JSON {"state":"idle"|"gerufen"|"unterwegs","since":ISO,"by":…} (Node-RED, OPS-855):
@@ -683,9 +683,10 @@ export default {
       return [{ df: [30, 0, 2, 5, red] }, { df: [30, 6, 2, 2, red] }];
     }
     if (shown === "unterwegs") {
-      // Green check over x27–31: the short stroke down to (28,5), the long one up to (31,1).
+      // Green check over x28–31, a clean 45° line (Markus's pick B of 2026-12-04): down from (28,4) to (29,5), up to
+      // (31,3). x27 stays dark: by day the clock with seconds ends at x26, so the check keeps a pixel's gap to it.
       const green = isDay ? [0, 255, 0] : [0, 60, 0];
-      return [[27, 4], [28, 5], [29, 4], [30, 3], [31, 2], [31, 1]].map(([x, y]) => ({ dp: [x, y, green] }));
+      return [[28, 4], [29, 5], [30, 4], [31, 3]].map(([x, y]) => ({ dp: [x, y, green] }));
     }
     return this._batteryDraw(isDay);
   },
