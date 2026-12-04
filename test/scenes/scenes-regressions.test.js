@@ -472,7 +472,7 @@ test("PIXD-153: 'unterwegs' shows a green check over x27–31 until its 'since' 
   ctx.handlers.get(CALL)(callMsg("unterwegs", "2026-12-04T09:59:00.000Z")); // 60 s ago
   const check = await rightEdge(scene);
   assert.equal(check.delay, 1000);
-  assert.deepEqual(check.rows, [".....", "....G", "....G", "...G.", "G.G..", ".G...", ".....", "....."]);
+  assert.deepEqual(check.rows, [".....", ".....", ".....", "....G", ".G.G.", "..G..", ".....", "....."], "pick B: x28–31, clean 45°");
   ctx.handlers.get(CALL)(callMsg("unterwegs", "2026-12-04T09:58:30.000Z")); // 90 s ago: Node-RED missed its idle
   const after = await rightEdge(scene);
   assert.ok(!after.rows.join("").includes("G"), "no check after 90 s");
@@ -597,4 +597,21 @@ test("PIXD-153 gate round 3: a 'since' more than 5 s ahead shows the battery for
   assert.notDeepEqual(await shows("gerufen", "2026-12-04T09:00:00Z"), battery, "an hour-old gerufen stays");
   assert.deepEqual(await shows("gerufen", "1999-12-31T23:59:59Z"), battery, "before 2000");
   assert.notDeepEqual(await shows("gerufen", "2000-01-01T00:00:00Z"), battery, "2000 counts");
+});
+
+test("PIXD-153 pick B: the check is exactly (28,4) (29,5) (30,4) (31,3), and by day x27 stays dark between it and the clock with seconds", async (t) => {
+  freezeTime(t, "2026-12-04T13:37:52.000Z"); // 14:37:52 in Vienna: the widest day clock ends at x26
+  const { scene, ctx } = await clockScene(t, { call_topic: CALL });
+  ctx.handlers.get(CALL)(callMsg("unterwegs", "2026-12-04T13:37:40.000Z"));
+  let app;
+  await scene.render({ setBrightness: async () => {}, drawCustom: async (payload) => { app = payload; } });
+  const { frame } = rasterizeAwtrixApp(app);
+  const lit = (x, y) => frame.rgb.subarray((y * 32 + x) * 3, (y * 32 + x) * 3 + 3).some((v) => v > 0);
+  const green = [];
+  for (let y = 0; y < 8; y++) for (let x = 27; x < 32; x++) if (lit(x, y)) green.push([x, y]);
+  assert.deepEqual(green, [[31, 3], [28, 4], [30, 4], [29, 5]], "exactly the check's four pixels at x27–31");
+  for (let y = 0; y < 8; y++) assert.equal(lit(27, y), false, `x27 row ${y} is the gap`);
+  let clockEnd = -1;
+  for (let y = 0; y < 6; y++) for (let x = 0; x < 27; x++) if (lit(x, y)) clockEnd = Math.max(clockEnd, x);
+  assert.equal(clockEnd, 26, "the clock with seconds ends at x26");
 });
