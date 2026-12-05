@@ -426,15 +426,15 @@ export class StateStore extends EventEmitter {
       // added: the hold can begin while the file is read.
       const address = state.runtime.address;
       const admit = () => {
-        const live = skeletonRead(() => this.deps.overlays.structural(), null);
-        const liveAddress = live
-          ? (live.deviceIps[name] ??
-            live.blobDevices.find((entry) => entry.name === name)?.ip)
-          : undefined;
+        // The runtime's own merge on the overlays as they are now: the same
+        // entry, address and hold the effective config gets after its delay.
+        const live = this.deps.runtime.peek(name);
         if (
           this.deps.runtime.device(name)?.held ||
-          live?.deviceHeld.includes(name) ||
-          (typeof liveAddress === "string" && liveAddress !== address)
+          !live ||
+          live.origin !== "blob" ||
+          live.held ||
+          live.address !== address
         )
           throw new HttpError(
             409,

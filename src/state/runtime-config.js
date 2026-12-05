@@ -592,7 +592,14 @@ export class RuntimeConfig extends EventEmitter {
     };
   }
 
-  rebuild() {
+  /**
+   * The effective config the overlays give as they are now: the same merge
+   * as rebuild(), which runs after a short delay; nothing is assigned, no
+   * event is sent.
+   *
+   * @returns {ReturnType<typeof buildEffectiveConfig>}
+   */
+  compute() {
     const {
       config,
       overlays,
@@ -620,7 +627,7 @@ export class RuntimeConfig extends EventEmitter {
         deviceHeld: [],
       };
     }
-    const { effective, rejected } = buildEffectiveConfig(
+    return buildEffectiveConfig(
       config.get(),
       structural,
       (device) =>
@@ -636,6 +643,22 @@ export class RuntimeConfig extends EventEmitter {
       config.file().loadedAt ?? new Date(clock.now()).toISOString(),
       { entries: this.blobEntries.values(), waiting },
     );
+  }
+
+  /**
+   * A device's effective entry with the overlays as they are now (PIXD-108):
+   * for a check that must not act on the debounced effective config.
+   * Nothing changes.
+   *
+   * @param {string} name
+   * @returns {EffectiveDevice|undefined}
+   */
+  peek(name) {
+    return this.compute().effective.devices.find((device) => device.name === name);
+  }
+
+  rebuild() {
+    const { effective, rejected } = this.compute();
     for (const rejection of rejected)
       this.deps.logger.warn(
         `[Config] Rejected ${rejection.overlay} for ${rejection.name}: ${rejection.problem}`,

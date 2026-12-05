@@ -1274,6 +1274,62 @@ test("PIXD-108 LOW-1 (gate r1): a hold that begins while config.json is read ref
   assert.equal(world.config.get().devices.some((device) => device.name === "extra"), false, "nothing written");
 });
 
+test("PIXD-108 LOW-1 (gate r2): adopt takes the identity exactly as the runtime resolves it: the last of two entries, a trimmed address, a name like toString; and refuses one the blob dropped meanwhile or whose address changes", async (t) => {
+  /** @param {any} world @param {string} name */
+  const adopt = (world, name) => world.api(`/api/v2/devices/${name}/adopt`, { method: "POST", body: {} });
+  /** @param {any} world @param {string} name */
+  const saved = (world, name) => world.config.get().devices.find((/** @type {any} */ device) => device.name === name);
+  {
+    // Two entries of one name: the runtime takes the last.
+    const world = await serviceWorld(t);
+    await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.7" }, { name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+    await world.flush();
+    assert.equal(world.runtime.device("extra")?.address, "127.0.0.8");
+    assert.equal((await adopt(world, "extra")).status, 200);
+    assert.equal(saved(world, "extra")?.ip, "127.0.0.8");
+  }
+  {
+    // A padded address runs trimmed.
+    const world = await serviceWorld(t);
+    await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: " 127.0.0.8 " }] }));
+    await world.flush();
+    assert.equal((await adopt(world, "extra")).status, 200);
+    assert.equal(saved(world, "extra")?.ip, "127.0.0.8");
+  }
+  {
+    // A name that objects inherit: its address changes; the runtime has not followed yet.
+    const world = await serviceWorld(t);
+    await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "toString", type: "pixoo", ip: "127.0.0.7" }] }));
+    await world.flush();
+    await world.broker.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "toString", type: "pixoo", ip: "127.0.0.8" }] }), { retain: true });
+    await until(() => world.overlays.structural().blobDevices.some((/** @type {any} */ entry) => entry.ip === "127.0.0.8"));
+    const answer = await adopt(world, "toString");
+    assert.equal(answer.status, 409, "the address it would write is not the one the blob names now");
+    assert.equal(saved(world, "toString"), undefined);
+  }
+  {
+    // The blob drops the device while config.json is read.
+    const world = await serviceWorld(t);
+    await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+    await world.flush();
+    const store = /** @type {any} */ (world.config);
+    const read = store.read.bind(store);
+    const paused = Promise.withResolvers();
+    const reading = Promise.withResolvers();
+    const mock = t.mock.method(store, "read", async (/** @type {any[]} */ ...args) => { reading.resolve(undefined); await paused.promise; return read(...args); });
+    const adopting = adopt(world, "extra");
+    await reading.promise;
+    await world.broker.inject(world.topics.overlayBlob, JSON.stringify({ devices: [] }), { retain: true });
+    await until(() => world.overlays.structural().blobDevices.length === 0);
+    paused.resolve(undefined);
+    const answer = await adopting;
+    mock.mock.restore();
+    assert.equal(answer.status, 409);
+    await world.flush();
+    assert.equal(saved(world, "extra"), undefined, "nothing written");
+  }
+});
+
 test("PIXD-108 LOW-2: a held, disabled blob entry that names no type logs no 'Rejected blob' warning", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: D, ip: "127.0.0.9", enabled: false }] }));
