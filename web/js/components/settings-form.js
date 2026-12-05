@@ -518,16 +518,30 @@ export function createSettingsForm(host, options) {
             // of this session at or after an edit's draft carries that edit,
             // whatever W1 made of its value (clamped to the range, trimmed).
             // Never compare values. previewResult keeps the edit identity guard.
-            if (answer.body?.applied === false && Object.keys(answer.body?.rejected ?? {}).length === 0) {
-              const held = answer.body?.state?.preview;
+            // An atomic refusal (PIXD-112) changes no preview: an edit it
+            // does not concern keeps the verdict of the preview W1 holds.
+            // A state newer than this answer's came while it was on its way
+            // (another page's preview, its Revert): it says what the display
+            // holds now, and gives the verdict (PIXD-112).
+            const own = answer.body?.state;
+            // Under the same definition only: an answer of an earlier one
+            // says nothing of the form of the new one.
+            const newer = of === scope && current && own && current.epoch === own.epoch &&
+              Number(current.rev) > Number(own.rev) &&
+              JSON.stringify(current.schema) === JSON.stringify(own.schema) ? current : null;
+            if (newer || answer.body?.applied === false) {
+              const refused = answer.body?.applied === false ? answer.body?.rejected ?? {} : {};
+              const state = newer ?? own;
+              const held = state?.preview;
               for (const [key, draft] of plan.sent) {
-                const layer = answer.body?.state?.values?.[key];
-                const previewing = layer && Object.hasOwn(layer, "preview") &&
+                const layer = state?.values?.[key];
+                const previewing = !Object.hasOwn(refused, key) &&
+                  layer && Object.hasOwn(layer, "preview") &&
                   held?.session === plan.body.session && held.draft >= draft;
                 of.book.previewResult(new Map([[key, draft]]), Boolean(previewing));
               }
             } else
-              of.book.previewResult(plan.sent, answer.body?.applied !== false);
+              of.book.previewResult(plan.sent, true);
           });
           effect(owner, feedback, () => { of.previewFailure = null; });
           drop(endKey(of));
@@ -1090,6 +1104,14 @@ export function createSettingsForm(host, options) {
         const previousDefinition = current?.schema ? JSON.stringify(current.schema) : null;
         current = settingsState;
         phase = "ready";
+        // W1 holds one preview per device and scene (PIXD-112): when it is
+        // another page's, this page's edits are not on the display any more.
+        // An edit whose preview is still on its way keeps its verdict open;
+        // that preview's answer gives it.
+        const stamp = current.preview;
+        if (stamp && stamp.session !== session())
+          for (const edit of scope.book.edits.values())
+            if (edit.previewApplied === true) edit.previewApplied = false;
         scope.book.reconcile(current.schema ?? {});
         if (previousDefinition !== null && previousDefinition !== JSON.stringify(current.schema) && scope.book.edits.size > 0) {
           scope.book.revalidate();
