@@ -916,10 +916,17 @@ export function createSettingsForm(host, options) {
       : 0;
     const firstError = book.errors()[0];
     const changes = book.changes();
-    const serverPreview =
+    const held =
       current?.preview && current.preview.session === session()
-        ? Object.values(current.values ?? {}).filter((layer) => layer && "preview" in layer).length
-        : 0;
+        ? Object.values(current.values ?? {}).filter((layer) => layer && "preview" in layer)
+        : [];
+    // Revert is offered while this page holds any preview layer.
+    const serverPreview = held.length;
+    // A preview layer that holds what is saved changes nothing on the
+    // display (PIXD-110 LOW-2): the status line does not count it.
+    const previewChanges = held.filter(
+      (layer) => JSON.stringify(layer.preview) !== JSON.stringify("saved" in layer ? layer.saved : layer.default),
+    ).length;
     if (overlays > 0 && phase === "ready") {
       const disabled = frozen || context.mqttConnected === false || context.shadow;
       const reason = context.shadow
@@ -978,8 +985,8 @@ export function createSettingsForm(host, options) {
     else if (action.note && changes === 0) line = { text: action.note, cls: "" };
     else if (changes === 0 && edits.size > 0)
       line = { text: "Removed setting edits kept below · not previewed or saved", cls: "warn" };
-    else if (changes > 0 || serverPreview > 0) {
-      const n = Math.max(changes, serverPreview);
+    else if (changes > 0 || previewChanges > 0) {
+      const n = Math.max(changes, previewChanges);
       line = {
         text: `Previewing ${n} ${n === 1 ? "change" : "changes"} · not saved; leaving this page reverts them`,
         cls: "chg",

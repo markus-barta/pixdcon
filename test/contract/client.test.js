@@ -15326,7 +15326,8 @@ async function r3RealSaveRun(t, kind, change, end, mode, modules, variant = {}) 
       if (!(previewing ? /^previewing/ : /^not previewed/).test(marker)) absolute.push(`real W1 state for ${key}: ${JSON.stringify(layer)} under the preview stamp ${JSON.stringify(stamp)}, first sent in draft ${first?.body.draft ?? "none"}: row marker "${marker}" disagrees with the held preview`);
     }
     if (end === "success" && (!held || held.status === 200) && !errors) {
-      const count = Math.max(pendingEdits, Object.values(current.values).filter((layer) => Object.hasOwn(layer, "preview")).length);
+      // PIXD-110 LOW-2: a kept preview at the saved value is not a change.
+      const count = Math.max(pendingEdits, Object.values(current.values).filter((/** @type {any} */ layer) => Object.hasOwn(layer, "preview") && JSON.stringify(layer.preview) !== JSON.stringify(Object.hasOwn(layer, "saved") ? layer.saved : layer.default)).length);
       const expected = held && pendingEdits === 0 ? "Saved to config.json" : count
         ? `Previewing ${count} ${count === 1 ? "change" : "changes"} · not saved; leaving this page reverts them`
         : "No unsaved changes";
@@ -15589,7 +15590,7 @@ test("PIXD-112 (gate r1): real story: a preview answer that comes after a newer 
 
 test("PIXD-111 self-test: a wrong pending status in a real story without a Save is caught", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const device = await r4DeviceWithForm([["const n = Math.max(changes, serverPreview);", "const n = Math.max(changes, serverPreview) + 1;"]]);
+  const device = await r4DeviceWithForm([["const n = Math.max(changes, previewChanges);", "const n = Math.max(changes, previewChanges) + 1;"]]);
   const result = await r3RealSaveRun(t, r4KindOf("settings save"), null, "success", "without", { ...await r8MeasurementModules(), device });
   assert.ok(result.absolute.some((found) => found.startsWith('successful Save status: expected "Previewing 1 change · not saved; leaving this page reverts them" from real W1 state and retained edits, got "Previewing 2 changes')), `LOW-8: caught: ${JSON.stringify(result.absolute)}`);
 });
@@ -15835,7 +15836,8 @@ async function intDuplicateAfterSave(t, failed, module) {
     assert.match(root.querySelector(`[data-row="${key}"] .mk`).textContent, /^previewing/, "PIXD-104: marker agrees with W1's effective preview");
     assert.equal(statusText(root), failed
       ? "Not saved: Repair config.json before saving."
-      : "Previewing 2 changes · not saved; leaving this page reverts them", "PIXD-104: Save status agrees with W1 and the retained edit");
+      // One retained edit; W1's kept preview of the saved value is not a change (PIXD-110 LOW-2).
+      : "Previewing 1 change · not saved; leaving this page reverts them", "PIXD-104: Save status agrees with W1 and the retained edit");
   } finally {
     release?.();
     globalThis.fetch = fetchBeforeHold;
