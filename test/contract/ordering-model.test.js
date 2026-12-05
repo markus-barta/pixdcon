@@ -1038,6 +1038,24 @@ function walk(seed, seen, long = false) {
       const granular = w.state().suppressions.get(device)?.granular;
       const lasted = granular?.generation === plan.generation;
       if (!lasted) count("pixd91:choice_ended_by_what_came_after_its_plan");
+      // 12. PIXD-95 item 1 (code gate r5): the replay of an explicit write
+      // admitted before the plan never ends it; it is older than the choice.
+      const held = sceneInputs(w.state(), device).granular;
+      const admitted = held ? explicitAt.get(held.scene) : undefined;
+      const planAt = plans.get(`${device}#${plan.generation}`)?.at;
+      if (
+        !lasted &&
+        driving &&
+        entry.output === "drive" &&
+        held?.origin === "replay" &&
+        admitted !== undefined &&
+        planAt !== undefined &&
+        admitted < planAt &&
+        times.get(held.scene)?.length === 1
+      )
+        fail(
+          `the replay of explicit write ${held.scene} (admitted at ${admitted}) ended the choice on ${device} planned at ${planAt}`,
+        );
       if (connected && driving && lasted) {
         const sent = w
           .since(mark, "publish-clear")

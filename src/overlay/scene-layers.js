@@ -1221,11 +1221,11 @@ function granularMessage(state, message, effects) {
     topic.value = payload;
     topic.delivered = state.connection;
     topic.origin = "replay";
-    if (
-      topic.outstanding.length === 0 &&
-      !(suppression && isSuperseded({ value: payload, origin: "replay" }, suppression))
-    )
-      heard();
+    // A replay is not counted as heard (PIXD-91): its age is unknown, so a
+    // choice whose config.json write runs judges it by value instead, when
+    // it is saved (takeable) and when it takes effect (choice,
+    // storedWhileAway). A replay of a write older than the choice, an
+    // explicit one of its connection included (X4), stays hidden.
     // Older than an own clear that is on its way, like everything that
     // arrives before its echo: taken as what the store holds, and as
     // nothing else. No suppression is judged by it.
@@ -2059,7 +2059,7 @@ function choice(state, plan, effects) {
     const reason =
       why[layer] ??
       (why.drove && suppression.output === "shadow" ? "drove" : null) ??
-      (plan.connection !== state.connection &&
+      ((layer === "granular" || plan.connection !== state.connection) &&
       storedWhileAway(state, device, layer, suppression)
         ? "stored"
         : null);
@@ -2080,7 +2080,7 @@ function choice(state, plan, effects) {
  * @param {LayersState} state
  * @param {string} device
  * @param {SceneLayer} layer
- * @param {ActiveSuppression} suppression
+ * @param {SceneSuppression} suppression
  * @returns {boolean}
  */
 function storedWhileAway(state, device, layer, suppression) {
@@ -2149,9 +2149,14 @@ function untaken(state, plan) {
  */
 export function takeable(state, plan) {
   const why = untaken(state, plan);
+  // A replay of this connection that the plan's granular suppression does
+  // not hide was stored while pixdcon was away: newer than the choice.
+  const stored =
+    plan.granular !== null &&
+    storedWhileAway(state, plan.device, "granular", plan.granular);
   return {
     ...plan,
-    granular: why.granular ? null : plan.granular,
+    granular: why.granular || stored ? null : plan.granular,
     blob: why.blob ? null : plan.blob,
   };
 }

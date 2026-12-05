@@ -2056,6 +2056,35 @@ test("PIXD-95 item 1 X4 (code gate r4): an explicit write of an ended connection
   assert.equal(w.shows("D"), "B (overlay)", "a newer command than C");
 });
 
+test("PIXD-95 item 1 X4 (code gate r5): the replay of an explicit write older than a choice whose config.json write runs does not end that choice, whether the file is written before or after the replay", () => {
+  for (const order of ["saved-before", "saved-after"]) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    w.connect(1);
+    w.granular("D", "A", { retain: true, connection: 1 });
+    w.settle(1);
+    const write = w.explicit("D", "B", 1);
+    assert.ok(write);
+    w.published(write, "unknown");
+    const later = w.chooseLater("D", "C");
+    assert.deepEqual(later.plan.granular?.alsoStale, ["B"], order);
+    if (order === "saved-before") later.save();
+    w.disconnect(1); // B reached the store
+    w.connect(2);
+    w.granular("D", "B", { retain: true, connection: 2 });
+    if (order === "saved-after") later.save();
+    assert.deepEqual(w.saved.get("D/granular")?.alsoStale, ["B"], order);
+    const mark = w.effects.length;
+    later.apply();
+    assert.equal(
+      w.state().suppressions.get("D")?.granular?.generation,
+      later.plan.generation,
+      order,
+    );
+    assert.equal(w.since(mark, "publish-clear").length, 1, `${order}: B is cleared`);
+    assert.equal(w.shows("D"), "C (config)", order);
+  }
+});
+
 test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);
