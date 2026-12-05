@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import dgram from "node:dgram";
 import dns from "node:dns";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -675,6 +675,18 @@ test("PIXDCON2_FORCE_SHADOW=1: no fake receives a request although config.json s
   assert.equal(stack.broker.retained()[stack.app.topics.health], undefined);
 });
 
+/**
+ * Whole files only (PIXD-137) for a file the watcher sees: a plain writeFile
+ * truncates first, and with a 1 ms debounce the reload can import the empty
+ * file, then reload again. The temporary name does not end in .js, so the
+ * watcher ignores it.
+ * @param {string} file @param {string} text
+ */
+async function writeWhole(file, text) {
+  await writeFile(`${file}.tmp`, text);
+  await rename(`${file}.tmp`, file);
+}
+
 test("a scene file that changes is reloaded for the displays running it; a broken edit keeps the last good version", async (t) => {
   const r = await sceneRig(t, 'let count=0; export default { async render(surface) { await surface.paint(3 + ++count); } };');
   const first = nextPreview(r.previews, "p");
@@ -694,14 +706,14 @@ test("a scene file that changes is reloaded for the displays running it; a broke
     } });
   t.after(() => { watcher.stop(); lane.close(); });
   watcher.start();
-  await writeFile(r.file, 'let count=0; export default { name: "updated", async render(surface) { await surface.paint(20 + ++count); } };');
+  await writeWhole(r.file, 'let count=0; export default { name: "updated", async render(surface) { await surface.paint(20 + ++count); } };');
   await changed.promise;
   const updated = nextPreview(r.previews, "p"); await r.clock.advance(500); await updated; await flush();
   assert.equal(r.pixoo.state().lastFrame?.[0], 21);
   const good = r.scheduler.loop("p")?.instance;
   assert.ok(good);
   changed = deferred();
-  await writeFile(r.file, 'throw new Error("broken edit");');
+  await writeWhole(r.file, 'throw new Error("broken edit");');
   await changed.promise;
   const kept = nextPreview(r.previews, "p"); await r.clock.advance(500); await kept; await flush();
   assert.equal(r.scheduler.loop("p")?.instance, good);

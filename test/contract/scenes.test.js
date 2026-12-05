@@ -1676,19 +1676,13 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
   const dir = await mkdtemp(join(OUT_DIR, "watch-contract-"));
   const file = join(dir, "scene.js");
   await writeFile(file, "// baseline");
-  // Whole files only (temporary file, then rename): a plain writeFile
-  // truncates first, and on a slow runner the debounced read could land
-  // between truncate and write and see "" (PIXD-137). The order of hint,
-  // debounce and lane is what this test is about, not that gap.
-  let n = 0;
   /** @param {string} text */
-  const put = async (text) => {
-    const temp = join(OUT_DIR, `watch-put-${process.pid}-${n++}`);
-    await writeFile(temp, text);
-    await rename(temp, file);
-  };
+  const put = (text) => writeWhole(file, text);
+  const clock = watcherClock(t);
   /** @type {string[]} */
   const seen = [];
+  /** @type {number[]} for each reload, the watcher time from the start of its timer to the reload */
+  const delays = [];
   let finishFirst = () => {};
   const first = new Promise((resolve) => {
     finishFirst = () => resolve(undefined);
@@ -1699,6 +1693,7 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
     debounceMs: 25,
     retryMs: 10,
     async onChange(path) {
+      delays.push(clock.now() - timerAt());
       seen.push((await readFile(path, "utf8")).replace(/^\/\/ /, ""));
       if (seen.length === 1) await first;
     },
@@ -1707,31 +1702,78 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
     watcher.stop();
     finishFirst();
   });
+  const timerAt = timerStarts(watcher, file, clock);
   watcher.start();
   watcher.start();
   await put("// first hint");
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.deepEqual(seen, [], "no read on the native hint");
+  await clock.until(() => watcher.debounce.has(file), "the edit schedules a reload");
+  assert.deepEqual(delays, [], "no read on the hint: the reload waits for its debounce");
+  // An edit inside the debounce is read by the same reload, which starts one
+  // debounce after its timer did.
   await put("// last content before debounce");
-  await waitFor(() => seen.length === 1);
+  await clock.until(() => delays.length === 1, "the reload starts");
+  assert.deepEqual(delays, [25]);
+  await settles(() => seen.length === 1);
   assert.deepEqual(seen, ["last content before debounce"]);
+  // The watcher takes the new stamp when it hands the reload to the lane.
   await put("// changed during the first reload");
-  await new Promise((resolve) => setTimeout(resolve, 75));
-  assert.equal(seen.length, 1, "the pending reload waits");
+  await clock.until(
+    () => watcher.stamps.get(file) === watcher.stamp(file),
+    "the second reload is handed to the lane",
+  );
+  assert.equal(delays.length, 1, "the second reload waits in the lane");
   finishFirst();
-  await waitFor(() => seen.length === 2);
+  await settles(() => seen.length === 2);
   assert.equal(seen[1], "changed during the first reload");
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await clock.pass(200);
   assert.equal(
-    seen.length,
+    delays.length,
     2,
     "poll and native watch do not report an edit twice",
   );
-  await writeFile(file, "// cancelled on stop");
+  // A reload still waiting for its debounce when stop() runs never runs.
+  await put("// cancelled on stop");
+  await clock.until(() => watcher.debounce.has(file), "the edit schedules a reload");
+  assert.notEqual(watcher.stamps.get(file), watcher.stamp(file), "a reload is due");
   watcher.stop();
   watcher.stop();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(seen.length, 2);
+  await clock.pass(100);
+  assert.equal(delays.length, 2);
+});
+
+test("scenes watcher debounce: an edit inside the debounce is read by the same reload, which starts 500 ms after its timer by default (B-017)", async (t) => {
+  await mkdir(OUT_DIR, { recursive: true });
+  const dir = await mkdtemp(join(OUT_DIR, "watch-debounce-"));
+  const file = join(dir, "scene.js");
+  await writeFile(file, "// baseline");
+  const clock = watcherClock(t);
+  /** @type {string[]} */
+  const seen = [];
+  /** @type {number[]} */
+  const delays = [];
+  const watcher = new ScenesWatcher({
+    dirs: () => [dir],
+    logger: silentLogger,
+    retryMs: 10,
+    async onChange(path) {
+      delays.push(clock.now() - timerAt());
+      seen.push(await readFile(path, "utf8"));
+    },
+  });
+  t.after(() => watcher.stop());
+  const timerAt = timerStarts(watcher, file, clock);
+  watcher.start();
+  await writeWhole(file, "// editor save, part 1");
+  await clock.until(() => watcher.debounce.has(file), "the edit schedules a reload");
+  await clock.pass(400);
+  assert.deepEqual(delays, [], "no reload inside the debounce");
+  await writeWhole(file, "// editor save, part 2");
+  await clock.until(() => delays.length === 1, "the reload starts");
+  assert.deepEqual(delays, [500]);
+  await settles(() => seen.length === 1);
+  await clock.pass(600);
+  assert.equal(delays.length, 1, "one reload");
+  assert.deepEqual(seen, ["// editor save, part 2"], "of the last content");
 });
 
 test("scenes watcher recovery: missing/replaced directories and resource pictures, without repeated reloads", async (t) => {
@@ -1755,7 +1797,7 @@ test("scenes watcher recovery: missing/replaced directories and resource picture
   watcher.start();
   await mkdir(dir);
   const file = join(dir, "later.js");
-  await writeFile(file, "// appeared after start");
+  await writeWhole(file, "// appeared after start");
   await waitFor(() => seen.includes(file));
   // Populate off-mount first, then swap without yielding to a poll/debounce
   // while the mount path is absent or its replacement is still empty.
@@ -1768,7 +1810,7 @@ test("scenes watcher recovery: missing/replaced directories and resource picture
   await mkdir(assets);
   dirs = [dir, assets];
   const image = join(assets, "picture.png");
-  await writeFile(image, "fixture pixels");
+  await writeWhole(image, "fixture pixels");
   await waitFor(() => seen.includes(image));
   await new Promise((resolve) => setTimeout(resolve, 70));
   assert.equal(seen.length, 3);
@@ -1807,9 +1849,95 @@ test("scenes watcher poll failure: a throwing directory supplier is logged on th
   assert.match(warnings[0], /fixture dirs unavailable; retrying/);
   assert.equal(watcher.watchers.size, 1, "the last known watch survives");
   fail = false;
-  await writeFile(file, "// after recovery");
+  await writeWhole(file, "// after recovery");
   await waitFor(() => seen.includes("// after recovery"));
 });
+
+let wholeWrites = 0;
+/**
+ * Whole files only (PIXD-137) for anything a ScenesWatcher sees: a plain
+ * writeFile truncates first, and on a slow runner the debounced read can land
+ * between truncate and write, see "" or count one edit as two. Written under
+ * OUT_DIR (same file system, not watched), then renamed into place.
+ * @param {string} file @param {string} text
+ */
+async function writeWhole(file, text) {
+  const temp = join(OUT_DIR, `whole-${process.pid}-${wholeWrites++}`);
+  await writeFile(temp, text);
+  await rename(temp, file);
+}
+
+/**
+ * Puts a ScenesWatcher's debounce and poll timers on a clock the test moves
+ * (PIXD-137): a reload runs only when the test moves time on, and reads the
+ * file as it is then, however late, merged or early the file system's own
+ * events come (Linux reports each write, macOS merges events and can report
+ * one from before the watch started). Between two steps of 1 ms the file
+ * system gets a real turn of the event loop.
+ * @param {import("node:test").TestContext} t
+ */
+function watcherClock(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let now = 0;
+  const turn = () => new Promise((resolve) => setImmediate(resolve));
+  const step = () => {
+    now++;
+    t.mock.timers.tick(1);
+  };
+  return {
+    now: () => now,
+    /**
+     * Move time on until `done` holds. The bound is real time, not watcher
+     * time: a late native hint restarts a timer, so watcher time runs as far
+     * as the watcher needs (PIXD-137 gate r2).
+     * @param {() => boolean} done @param {string} what
+     */
+    async until(done, what) {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        await turn();
+        if (done()) return;
+        assert.ok(Date.now() < deadline, `${what} (watcher time ${now} ms)`);
+        step();
+      }
+    },
+    /** @param {number} ms */
+    async pass(ms) {
+      for (let i = 0; i < ms; i++) {
+        await turn();
+        step();
+      }
+      await turn();
+    },
+  };
+}
+
+/**
+ * The watcher time at which the reload timer of `file` last started; a
+ * schedule that leaves a running timer alone (a poll while one waits) does not
+ * count.
+ * @param {ScenesWatcher} watcher @param {string} file @param {{now: () => number}} clock
+ * @returns {() => number}
+ */
+function timerStarts(watcher, file, clock) {
+  let at = -1;
+  const schedule = watcher.schedule.bind(watcher);
+  watcher.schedule = (path, reset) => {
+    const before = watcher.debounce.get(path);
+    schedule(path, reset);
+    if (path === file && watcher.debounce.get(path) !== before) at = clock.now();
+  };
+  return () => at;
+}
+
+/** Wait in real time for the file system (a read) until `done` holds. @param {() => boolean} done */
+async function settles(done) {
+  const deadline = Date.now() + 5000;
+  while (!done()) {
+    assert.ok(Date.now() < deadline, "the file system answered within 5 s");
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
 
 /** @param {() => boolean} predicate */
 async function waitFor(predicate) {
