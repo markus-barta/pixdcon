@@ -639,6 +639,26 @@ test("R4-5 sibling: an own write that was not sent falls back to what the store 
   });
 });
 
+test("PIXD-93 (R5-2, mutant M26): a message that arrives after an own write was acknowledged and before its echo is older than that write: the store holds the write, so a later own write that certainly fails falls back to it, also after a reconnect", () => {
+  const key = "mode:D";
+  const w = mirrorWorld();
+  w.connect(1);
+  w.message(key, "mode", "stop", { retain: false, connection: 1 });
+  // Own play; the broker acknowledges it.
+  const play = w.write(key, "mode", "play");
+  w.published(key, play.write, "confirmed");
+  // An older stop is delivered before the play echo: the broker processed it
+  // before play, so the store holds play.
+  w.message(key, "mode", "stop", { retain: false, connection: 1 });
+  assert.equal(w.view(key)?.value, "play");
+  w.disconnect(1);
+  w.connect(2);
+  // Own pause certainly fails: back to what the store holds.
+  const pause = w.write(key, "mode", "pause");
+  w.published(key, pause.write, "failed");
+  assert.equal(w.view(key)?.value, "play", "the store holds play, not the older stop");
+});
+
 test("R4-5: the mirror takes a message of a connection it has not been told about as the start of that connection, drops what a gone connection hands over, and holds nothing for a topic that only ever got a clear", () => {
   const w = mirrorWorld();
   w.connect(1);
