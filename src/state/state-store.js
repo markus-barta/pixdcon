@@ -419,14 +419,30 @@ export class StateStore extends EventEmitter {
       const state = this.require(name);
       if (state.runtime.origin !== "blob")
         throw new HttpError(409, "not_overlay_only", "Device is already saved");
-      // Its address comes from a blob this connection has not delivered
-      // again (PIXD-108 LOW-1): not a value to write into config.json.
-      if (this.deps.runtime.device(name)?.held)
-        throw new HttpError(
-          409,
-          "device_held",
-          "The MQTT config overlay that names this display's address has not been delivered again since the reconnect; add it once it is",
-        );
+      // Its address must be confirmed (PIXD-108 LOW-1): not one that rests
+      // on an overlay this connection has not delivered again. Asked of the
+      // overlays as they are (the runtime config follows them with a short
+      // delay), here and again inside the write, right before the entry is
+      // added: the hold can begin while the file is read.
+      const address = state.runtime.address;
+      const admit = () => {
+        const live = skeletonRead(() => this.deps.overlays.structural(), null);
+        const liveAddress = live
+          ? (live.deviceIps[name] ??
+            live.blobDevices.find((entry) => entry.name === name)?.ip)
+          : undefined;
+        if (
+          this.deps.runtime.device(name)?.held ||
+          live?.deviceHeld.includes(name) ||
+          (typeof liveAddress === "string" && liveAddress !== address)
+        )
+          throw new HttpError(
+            409,
+            "device_held",
+            "This display's address rests on the MQTT config overlay, which has not been delivered again since the reconnect, or is changing; add it once it is confirmed",
+          );
+      };
+      admit();
       const choice = this.choices.get(name);
       const supersedes = skeletonRead(
         () => this.deps.overlays.suppressions(name),
@@ -441,13 +457,14 @@ export class StateStore extends EventEmitter {
         savedSuppressions[layer] = { generation, at, value, alsoStale, output };
       }
       await this.deps.config.adoptDevice(
-        { name, type: state.type, ip: state.runtime.address },
+        { name, type: state.type, ip: address },
         choice
           ? {
               scene: choice.scene,
               supersedes: savedSuppressions,
             }
           : undefined,
+        admit,
       );
       this.stillCurrent(name, state.incarnation);
       if (choice)

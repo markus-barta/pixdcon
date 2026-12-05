@@ -1229,6 +1229,51 @@ test("PIXD-108 LOW-1: a blob-only display that is held after a reconnect cannot 
   assert.equal(world.config.get().devices.find((device) => device.name === "extra")?.ip, "127.0.0.8");
 });
 
+test("PIXD-108 LOW-1 (gate r1): adopt is refused right after the reconnect, before the runtime config followed the overlays", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  // The overlays know the blob waits; the runtime config has not followed yet.
+  assert.equal(world.overlays.structural().deviceHeld.includes("extra"), true);
+  const answer = await world.api("/api/v2/devices/extra/adopt", { method: "POST", body: {} });
+  assert.equal(answer.status, 409);
+  assert.equal(answer.body.error?.code ?? answer.body.code, "device_held");
+  assert.equal(world.config.get().devices.some((device) => device.name === "extra"), false);
+});
+
+test("PIXD-108 LOW-1 (gate r1): a hold that begins while config.json is read refuses the adopt inside the write", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+  const store = /** @type {any} */ (world.config);
+  const read = store.read.bind(store);
+  const paused = Promise.withResolvers();
+  const reading = Promise.withResolvers();
+  t.mock.method(store, "read", async (/** @type {any[]} */ ...args) => {
+    reading.resolve(undefined);
+    await paused.promise;
+    return read(...args);
+  });
+  const adopting = world.api("/api/v2/devices/extra/adopt", { method: "POST", body: {} });
+  await reading.promise;
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.reconnect(); // the blob waits for its replay now
+  paused.resolve(undefined);
+  const answer = await adopting;
+  assert.equal(answer.status, 409);
+  assert.equal(answer.body.error?.code ?? answer.body.code, "device_held");
+  store.read.mock.restore();
+  await world.flush();
+  assert.equal(world.config.get().devices.some((device) => device.name === "extra"), false, "nothing written");
+});
+
 test("PIXD-108 LOW-2: a held, disabled blob entry that names no type logs no 'Rejected blob' warning", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: D, ip: "127.0.0.9", enabled: false }] }));
