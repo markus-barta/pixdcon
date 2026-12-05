@@ -112,7 +112,7 @@ export class SupersededLoadError extends SceneError {
  * @property {number} generation
  * @property {SceneInstance|null} current
  * @property {Promise<SceneInstance>|null} pending
- * @property {Set<SceneInstance>} holders handed-out instances not yet released; one loop per (scene, device), acquire before release
+ * @property {Map<SceneInstance, number>} holders handed-out instances not yet released, with how many acquires hold each (PIXD-90: a loop cut loose by its stop deadline and the loop built again may both hold the current instance; the first release must not destroy it under the other). Acquire before release
  * @property {number} acquiring admitted acquire calls; failed/cancelled first callers cannot strand a replacement
  */
 
@@ -166,7 +166,7 @@ export class SceneRuntime {
         generation: 0,
         current: null,
         pending: null,
-        holders: new Set(),
+        holders: new Map(),
         acquiring: 0,
       };
       this.entries.set(key, entry);
@@ -191,7 +191,7 @@ export class SceneRuntime {
           throw new SupersededLoadError(instance.ref);
         }
         if (entry.current !== instance) continue;
-        entry.holders.add(instance);
+        entry.holders.set(instance, (entry.holders.get(instance) ?? 0) + 1);
         return instance;
       }
     } finally {
@@ -238,6 +238,12 @@ export class SceneRuntime {
   async release(instance, options) {
     const key = JSON.stringify([instance.scene, instance.device]);
     const entry = this.entries.get(key);
+    // Another acquire still holds this instance: one hold ends, nothing else.
+    const holds = entry?.holders.get(instance) ?? 0;
+    if (entry && holds > 1) {
+      entry.holders.set(instance, holds - 1);
+      return;
+    }
     const wasHeld = entry?.holders.delete(instance) ?? false;
     let replacement = null;
     if (entry && (wasHeld || entry.current === instance)) {

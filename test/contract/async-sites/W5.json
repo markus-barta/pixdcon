@@ -11,7 +11,7 @@
       "was": "SceneRuntime.acquire"
     },
     {
-      "site": "src/scenes/scene-runtime.js:308",
+      "site": "src/scenes/scene-runtime.js:314",
       "id": "work:this.load#2",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -20,7 +20,7 @@
       "was": "SceneRuntime.invalidate"
     },
     {
-      "site": "src/scenes/scene-runtime.js:354",
+      "site": "src/scenes/scene-runtime.js:360",
       "id": "import:import#1",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -112,7 +112,7 @@
       "test": "test/contract/scenes.test.js: scene release deadline:"
     },
     {
-      "site": "src/scenes/scene-runtime.js:308",
+      "site": "src/scenes/scene-runtime.js:314",
       "id": "then:this.load().catch#1",
       "input": "replacement load rejection",
       "metadata": "entry generation captured when invalidate scheduled it",
@@ -120,7 +120,7 @@
       "test": "test/contract/scenes.test.js: scene reload warnings:"
     },
     {
-      "site": "src/scenes/scene-runtime.js:426",
+      "site": "src/scenes/scene-runtime.js:432",
       "id": "then:promise.then#1",
       "input": "load success or rejection",
       "metadata": "entry, pending promise and map key",
