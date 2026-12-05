@@ -224,6 +224,7 @@ const MUST_SEE = [
   "explicit:failed",
   "explicit:timeout",
   "explicit:replaced_a_choice",
+  "explicit:same_scene_again",
   "decision:own_write_on_its_way",
 ];
 
@@ -283,8 +284,12 @@ function walk(seed, seen, long = false) {
    * @type {Map<string, number>}
    */
   let lane = new Map();
-  /** The publish time of every explicit scene (fresh names, so one each). @type {Map<string, number>} */
+  /** The first admission time of every explicit scene. @type {Map<string, number>} */
   const explicitAt = new Map();
+  /** Per device: the scene of its last explicit write. @type {Map<string, string>} */
+  const lastExplicit = new Map();
+  /** Explicit scenes written more than once. @type {Set<string>} */
+  const repeated = new Set();
   /** Acknowledgements on their way to pixdcon. @type {Array<{write: number, devices: string[]}>} */
   let acks = [];
   /** Messages of a connection that has ended, still to be handed over. @type {Array<{topic: string, payload: string, retain: boolean, connection: number}>} */
@@ -398,8 +403,11 @@ function walk(seed, seen, long = false) {
    * @param {{topic: string, payload: string, explicit?: boolean}} publish
    */
   const land = (publish) => {
-    if (publish.explicit && publish.payload !== "")
-      times.set(publish.payload, [++now]);
+    if (publish.explicit && publish.payload !== "") {
+      // Written more than once: which write a delivery is cannot be told.
+      if (repeated.has(publish.payload)) times.get(publish.payload)?.push(++now);
+      else times.set(publish.payload, [++now]);
+    }
     storeApply(publish.topic, publish.payload, !publish.explicit);
   };
 
@@ -823,8 +831,24 @@ function walk(seed, seen, long = false) {
         // The API refuses a device in shadow (409 shadow_output).
         if (w.state().outputs.get(device) !== "drive") return;
       }
-      const payload = device === null || chance(0.3) ? "" : fresh("e");
-      if (payload !== "") explicitAt.set(payload, now);
+      // Now and then the same scene again (code gate r2): two writes of one
+      // payload must never settle each other.
+      const previous = device === null ? undefined : lastExplicit.get(device);
+      /** @type {string} */
+      let payload = "";
+      if (device !== null && !chance(0.3)) {
+        if (previous !== undefined && chance(0.25)) {
+          payload = previous;
+          again(payload);
+          repeated.add(payload);
+          count("explicit:same_scene_again");
+        } else payload = fresh("e");
+        lastExplicit.set(device, payload);
+      }
+      // A command from its first admission on: the earliest one orders it
+      // against choices, so no own write is blamed for a later copy.
+      if (payload !== "" && !explicitAt.has(payload))
+        explicitAt.set(payload, now);
       const retiring =
         device !== null &&
         w.state().suppressions.get(device)?.granular?.confirmed === false;

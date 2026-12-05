@@ -1980,6 +1980,40 @@ test("PIXD-156: a choice planned before a reconnect judges, when it takes effect
 // anything back.
 // ---------------------------------------------------------------------------
 
+/**
+ * The scenes of a device's explicit writes that may still reach the store
+ * (scene-layers.js X4).
+ *
+ * @param {{state: () => import("../../src/overlay/scene-layers.js").LayersState}} w
+ * @param {string} device
+ */
+const scenesOf = (w, device) =>
+  (w.state().explicitScenes.get(device) ?? []).map(({ scene }) => scene);
+
+test("PIXD-95 item 1 X4 (code gate r2): two explicit writes of the same scene are settled each by its own number: the late echo of the first never settles the second, so a choice made while the second is unknown still records it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  const first = w.explicit("D", "B", 1);
+  assert.ok(first);
+  w.published(first, "confirmed");
+  const second = w.explicit("D", "B", 1);
+  assert.ok(second);
+  w.granular("D", "B", { retain: false, connection: 1 }); // the first's echo
+  assert.deepEqual(scenesOf(w, "D"), ["B"], "the second may still land");
+  w.granular("D", "A", { retain: false, connection: 1 }); // before the second's echo
+  w.published(second, "unknown");
+  w.disconnect(1);
+  w.connect(2);
+  w.granular("D", "A", { retain: true, connection: 2 });
+  const { plan } = w.choose("D", "C");
+  assert.deepEqual(plan.granular?.alsoStale, ["B"]);
+  w.restart();
+  w.connect(1);
+  w.granular("D", "B", { retain: true, connection: 1 }); // the second landed
+  assert.equal(w.shows("D"), "C (config)");
+});
+
 test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);
@@ -2105,7 +2139,7 @@ test("PIXD-95 item 1 X4: an explicit scene whose outcome stayed unknown may stil
   w.connect(2);
   w.granular("D", "A", { retain: true, connection: 2 }); // B has not landed yet
   w.settle(2);
-  assert.deepEqual(w.state().explicitScenes.get("D"), ["B"]);
+  assert.deepEqual(scenesOf(w, "D"), ["B"]);
   const mark = w.effects.length;
   const { plan } = w.choose("D", "C");
   assert.equal(plan.granular?.value, "A");
@@ -2135,7 +2169,7 @@ test("PIXD-95 item 1 X4: an explicit scene whose outcome stayed unknown may stil
   const a = n.explicit("D", "X", 2);
   const f = n.explicit("D", "Y", 2);
   assert.ok(a && f);
-  assert.deepEqual(n.state().explicitScenes.get("D"), ["X", "Y"]);
+  assert.deepEqual(scenesOf(n, "D"), ["X", "Y"]);
   n.published(a, "confirmed");
   n.published(f, "failed");
   assert.equal(n.state().explicitScenes.has("D"), false);

@@ -1133,6 +1133,78 @@ test("explicit writes (PIXD-95 item 1, code gate r1): two writes in flight at on
     assert.notEqual(world.state.view(D).desired.scene.scene, "C");
 });
 
+test("explicit writes (PIXD-95 item 1, code gate r2): a retirement that arrives while an earlier one is written is finished too before the send", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(
+    world.topics.overlayBlob,
+    JSON.stringify({ devices: [{ name: D, scene: "B" }] }),
+  );
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.state.chooseScene(D, "C"); // both layers wait for their replay
+  world.broker.holdRetained();
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  await gateway.settle();
+  await world.flush();
+  const saved = async () =>
+    JSON.parse(await readFile(world.configPath, "utf8")).devices[0].supersedes;
+  assert.ok((await saved())?.blob && (await saved())?.granular);
+  // The blob's retirement fails once: it is held.
+  const update = world.config.updateDevice.bind(world.config);
+  let step = 0;
+  t.mock.method(
+    world.config,
+    "updateDevice",
+    /** @type {typeof world.config.updateDevice} */ (
+      async (name, mutate) => {
+        step += 1;
+        if (step === 1) throw new Error("disk full");
+        if (step === 2) {
+          // While the held one is written, a live overlay ends the
+          // granular suppression: its retirement queues behind.
+          await world.broker.inject(world.topics.overlayDeviceScene(D), "A", {
+            retain: true,
+          });
+          await until(() => world.overlays.suppressions(D).granular === null);
+        }
+        return update(name, mutate);
+      }
+    ),
+  );
+  await world.broker.inject(
+    world.topics.overlayBlob,
+    JSON.stringify({ devices: [] }),
+    { retain: true },
+  );
+  await until(() => step === 1);
+  await world.flush();
+  const original = gateway.publish.bind(gateway);
+  /** @type {unknown[]} */
+  const atSend = [];
+  t.mock.method(
+    gateway,
+    "publish",
+    /** @type {typeof gateway.publish} */ (
+      async (topic, payload, options) => {
+        if (topic === world.topics.overlayDeviceScene(D) && payload === "X")
+          atSend.push((await saved())?.granular ?? null);
+        return original(topic, payload, options);
+      }
+    ),
+  );
+  const answer = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  assert.ok(step >= 3, "the queued retirement was written too");
+  assert.deepEqual(atSend, [null], "nothing of the choice left in config.json");
+});
+
 test("explicit writes (PIXD-95 item 1, code gate r1): a device replaced while its write prepares gets nothing of it (409 device_replaced, nothing sent)", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(world.topics.overlayDeviceScene(D), "B");

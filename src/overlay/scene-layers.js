@@ -322,7 +322,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {Set<string>} ownScenesFull devices for which own rewrites carried more names than are kept, or a name too long to keep: for them every stored value counts as pixdcon's own doing
  * @property {{granular: Map<string, number>, blob: Map<string, number>}} heard per device and layer: outside deliveries that the suppressions in place did not hide (a live command, an outside clear, a replay they do not supersede, a blob that names no scene for the device). Own writes, and what the broker processed before an own write on its way (B4), do not count. PIXD-91: a choice takes no layer in which such a delivery arrived while its config.json write ran
  * @property {Map<string, number>} driveStarts device → how often its output turned to drive in this run (PIXD-91: a choice planned in shadow is dropped when the device drove before it took effect)
- * @property {Map<string, string[]>} explicitScenes device → the scenes of explicit writes on its granular topic that may still reach the store: not echoed, not acknowledged, not certainly failed, and not delivered by a later connection; oldest first, at most EXPLICIT_SCENES (X4)
+ * @property {Map<string, Array<{write: number, scene: string}>>} explicitScenes device → the explicit writes of a scene on its granular topic that may still reach the store, by write number: not echoed, not acknowledged, not certainly failed, and not delivered by a later connection; oldest first, at most EXPLICIT_SCENES (X4). Each write is settled by its own number, so two writes of the same scene never settle each other
  * @property {Set<string>} explicitFull devices for which more such scenes were on their way than are kept: for a later choice every stored value counts as stale. Never taken back in a process
  */
 
@@ -859,7 +859,9 @@ export function planChoice(state, device, choice) {
   // X4: explicit writes made before this choice that may still reach the
   // store are older than it; delivered later, they are stale.
   const lateExplicit = [
-    ...new Set(state.explicitScenes.get(device) ?? []),
+    ...new Set(
+      (state.explicitScenes.get(device) ?? []).map(({ scene }) => scene),
+    ),
   ].filter((scene) => scene !== granularValue);
   return {
     device,
@@ -1256,7 +1258,7 @@ function granularMessage(state, message, effects) {
       // X3: not an outside command. The guard of the choice it replaced
       // ends (X2); a suppression in place after that is a newer choice's:
       // it hides the value, and its clear follows the write.
-      forgetExplicit(state, device, payload, 1);
+      settleExplicit(state, device, head.write);
       endGuard(state, device, head.write);
       return apply("own_echo");
     }
@@ -1687,7 +1689,7 @@ function published(state, result, effects) {
       if (own.explicit) {
         // X3: the store holds the explicit write. It may no longer arrive
         // late: it has arrived (X4).
-        forgetExplicit(state, device, own.payload ?? "", 1);
+        settleExplicit(state, device, own.write);
         endGuard(state, device, own.write);
         if (!later) {
           topic.value = own.payload || null;
@@ -1707,7 +1709,7 @@ function published(state, result, effects) {
       // X2: certainly not sent. Nothing else is taken back: the caller is
       // told, and the suppression it retired stays retired.
       topic.outstanding.splice(index, 1);
-      forgetExplicit(state, device, own.payload ?? "", 1);
+      settleExplicit(state, device, own.write);
       endGuard(state, device, own.write, true);
     } else if (result.outcome === "failed") {
       topic.outstanding.splice(index, 1);
@@ -1849,7 +1851,10 @@ function explicit(state, input, effects) {
     payload: input.payload,
   });
   if (input.payload !== "" && !state.explicitFull.has(device)) {
-    const scenes = [...(state.explicitScenes.get(device) ?? []), input.payload];
+    const scenes = [
+      ...(state.explicitScenes.get(device) ?? []),
+      { write, scene: input.payload },
+    ];
     if (scenes.length > EXPLICIT_SCENES) {
       // More than is kept: none is forgotten, every stored value of the
       // device counts as stale for a later choice, the conservative side
@@ -1883,24 +1888,33 @@ function endGuard(state, device, write, exact = false) {
 }
 
 /**
- * X4: an explicit scene can no longer land late. `count` occurrences go
- * (its own echo, acknowledgement or failure: one); without a count every
- * one goes (a later connection delivered that value: it is in the store).
+ * X4: an explicit write is settled (its echo, acknowledgement or certain
+ * failure): it can no longer reach the store later. By its number only.
+ *
+ * @param {LayersState} state
+ * @param {string} device
+ * @param {number} write
+ */
+function settleExplicit(state, device, write) {
+  const writes = state.explicitScenes.get(device);
+  if (!writes) return;
+  const kept = writes.filter((known) => known.write !== write);
+  if (kept.length > 0) state.explicitScenes.set(device, kept);
+  else state.explicitScenes.delete(device);
+}
+
+/**
+ * X4: a connection with no write of this process on its way delivered
+ * this scene: it is in the store. Every explicit write of it is settled.
  *
  * @param {LayersState} state
  * @param {string} device
  * @param {string} scene
- * @param {number} [count]
  */
-function forgetExplicit(state, device, scene, count = Infinity) {
-  const scenes = state.explicitScenes.get(device);
-  if (!scenes || scene === "") return;
-  let left = count;
-  const kept = scenes.filter((known) => {
-    if (known !== scene || left <= 0) return true;
-    left -= 1;
-    return false;
-  });
+function forgetExplicit(state, device, scene) {
+  const writes = state.explicitScenes.get(device);
+  if (!writes || scene === "") return;
+  const kept = writes.filter((known) => known.scene !== scene);
   if (kept.length > 0) state.explicitScenes.set(device, kept);
   else state.explicitScenes.delete(device);
 }

@@ -309,23 +309,26 @@ export class StateStore extends EventEmitter {
       // queued behind this command, is finished first: a suppression that is
       // gone from memory must not come back from config.json after a
       // restart and clear this write.
-      if (saved)
-        for (const [key, event] of [
-          ...this.heldRetires,
-          ...this.queuedRetires,
-        ]) {
-          if (event.device !== name) continue;
-          if (!this.deps.config.file().valid)
-            throw new HttpError(
-              409,
-              "config_invalid",
-              "Repair config.json first: a scene choice this overlay replaced is still in it",
-            );
-          await this.removeSaved(name, event.layer, event.generation);
-          this.heldRetires.delete(key);
-          if (this.queuedRetires.delete(key)) this.removedRetires.add(key);
-          this.stillCurrent(name, incarnation);
-        }
+      // Until none is left: one may arrive while another is written. The
+      // last check and the admission below run without an await between.
+      for (;;) {
+        if (!saved) break;
+        const next = [...this.heldRetires, ...this.queuedRetires].find(
+          ([, event]) => event.device === name,
+        );
+        if (!next) break;
+        const [key, event] = next;
+        if (!this.deps.config.file().valid)
+          throw new HttpError(
+            409,
+            "config_invalid",
+            "Repair config.json first: a scene choice this overlay replaced is still in it",
+          );
+        await this.removeSaved(name, event.layer, event.generation);
+        this.heldRetires.delete(key);
+        if (this.queuedRetires.delete(key)) this.removedRetires.add(key);
+        this.stillCurrent(name, incarnation);
+      }
       const pending = skeletonRead(
         () => this.deps.overlays.suppressions(name).granular,
         null,
