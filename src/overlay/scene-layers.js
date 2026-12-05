@@ -1671,6 +1671,11 @@ function wantedBlob(state) {
  * @returns {Decision}
  */
 function published(state, result, effects) {
+  // X4: certainly not sent, also when its connection is gone already (a
+  // write withdrawn after the disconnect): it can never land.
+  if (result.outcome === "failed")
+    for (const device of [...state.explicitScenes.keys()])
+      settleExplicit(state, device, result.write);
   for (const [device, topic] of state.granular) {
     const index = topic.outstanding.findIndex(
       (write) => write.write === result.write,
@@ -1684,8 +1689,11 @@ function published(state, result, effects) {
       const later = topic.outstanding
         .slice(index + 1)
         .some((write) => write.acked);
-      for (const write of topic.outstanding.slice(0, index + 1))
+      for (const write of topic.outstanding.slice(0, index + 1)) {
         write.acked = true;
+        // X4: in the store, so none of them can land later.
+        if (write.explicit) settleExplicit(state, device, write.write);
+      }
       if (own.explicit) {
         // X3: the store holds the explicit write. It may no longer arrive
         // late: it has arrived (X4).

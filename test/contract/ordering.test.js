@@ -2014,6 +2014,27 @@ test("PIXD-95 item 1 X4 (code gate r2): two explicit writes of the same scene ar
   assert.equal(w.shows("D"), "C (config)");
 });
 
+test("PIXD-95 item 1 X4 (code gate r3): an acknowledgement settles every explicit write before it, and a write withdrawn after its connection ended is settled too: neither is kept as one that may still land", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  const timedOut = w.explicit("D", "B", 1);
+  const later = w.explicit("D", "X", 1);
+  assert.ok(timedOut && later);
+  w.published(timedOut, "unknown");
+  w.published(later, "confirmed"); // one connection, one order: B is in too
+  assert.deepEqual(scenesOf(w, "D"), []);
+
+  const n = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  n.connect(1);
+  n.settle(1);
+  const write = n.explicit("D", "B", 1);
+  assert.ok(write);
+  n.disconnect(1); // before the send
+  n.published(write, "failed"); // withdrawn: nothing was sent
+  assert.deepEqual(scenesOf(n, "D"), []);
+});
+
 test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);
