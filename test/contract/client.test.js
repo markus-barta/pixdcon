@@ -2267,7 +2267,9 @@ const { getState: r4State, setOp: r4SetOp } = await import(new URL("../../web/js
 // The stand-in DOM, completed for the pages the earlier tests did not reach
 // (Config's edit row, Create copy, Add device, the recovery dialog):
 // Node.contains, isConnected, form.reset(), a FormData that reads a form,
-// and document listeners.
+// and document listeners. One more primitive joins later, beside the B4
+// histories that brought it: Node.insertBefore with native semantics, for
+// Config's synchronous renderer; its own self-test pins it (PIXD-101 L2).
 Object.assign(fakeDocument, { addEventListener() {}, removeEventListener() {} });
 Object.defineProperty(FakeNode.prototype, "contains", {
   value(/** @type {any} */ node) {
@@ -14194,7 +14196,37 @@ Object.assign(FakeNode.prototype, {
   },
 });
 
-R4_STEPS["leave without editing"] = ["opening"];
+test("r4 harness self-test: the stand-in insertBefore behaves like the DOM's (PIXD-101 L2)", () => {
+  // Added by Object.assign above, so the class's type does not list it.
+  const parent = /** @type {any} */ (new FakeNode()), other = new FakeNode();
+  const [a, b, c, d] = [new FakeNode(), new FakeNode(), new FakeNode(), new FakeNode()];
+  // Empty stand-in nodes are structurally equal: compare them by identity.
+  const order = (/** @type {any} */ node) => node.childNodes.map((/** @type {any} */ child) => "abcd"[[a, b, c, d].indexOf(child)] ?? "?").join("");
+  for (const node of [a, b]) parent.append(node);
+  other.append(c);
+  assert.equal(parent.insertBefore(c, a), c, "returns the inserted node");
+  assert.deepEqual([order(parent), order(other)], ["cab", ""], "a node of another parent moves, before the reference");
+  assert.equal(c.parentNode, parent);
+  parent.insertBefore(b, c);
+  assert.equal(order(parent), "bca", "a child moves within its parent");
+  parent.insertBefore(b, null);
+  assert.equal(order(parent), "cab", "a null reference appends");
+  parent.insertBefore(a, a);
+  assert.equal(order(parent), "cab", "a node before itself stays");
+  // A detached node's remove() changes nothing, so this revision step is the
+  // insertion's own.
+  const before = fakeDomRevision;
+  parent.insertBefore(d, a);
+  assert.deepEqual([order(parent), d.parentNode === parent, fakeDomRevision > before], ["cdab", true, true], "a detached node goes in before the reference and invalidates cached queries");
+  assert.throws(() => parent.insertBefore(a, new FakeNode()), /insertBefore reference is a child/, "a reference outside the parent fails, as the DOM's NotFoundError does");
+  assert.equal(order(parent), "cdab", "a failed insertion moves nothing");
+});
+
+// PIXD-101 L1: "leave without editing" has been in R4_STEPS (["opening"])
+// since r8, so r8RunStoryAudit tries it before reopen and leave by design.
+// B4 only made the step stricter (every answer arrives, no edit, no input),
+// which keeps its witness a change of opening alone; the B4 line that set
+// the same R4_STEPS entry again was redundant and is gone.
 R4_STEP["leave without editing"] = async (ctx) => {
   const edits = [...ctx.edits];
   const revision = ctx.revision;
@@ -14273,6 +14305,34 @@ test("r4 harness self-test: B4 every leave-without-editing control rejects a vis
       assert.deepEqual(await r5B4LeaveCase(t, kind, end, undefined, true), [], `${name}/${end}: central opening ownership rejects even a faulty callback`);
       assert.ok((await r5B4LeaveCase(t, kind, end, mutant, true)).some((found) => /retired opening/.test(found)), `${name}/${end}: the stale visible writer must fail`);
     }
+});
+
+/** PIXD-101 L3: which central guard holds a retired opening's callbacks,
+ * one guard switched off at a time; the control above switches off both.
+ *  - Raw load and Health log keep their slot across openings, so the
+ *    opening projection is their only central guard: with it off, the
+ *    retired opening's callback reaches the page; with the slot check off,
+ *    it still holds. Their callbacks' own !root checks stay a page-level
+ *    second line, which this injected writer runs before.
+ *  - Settings load holds by either: Settings retires the old read on
+ *    destroy (slot token), and the opening projections hold it without
+ *    the slot check. Its declared done projection has no done callback in
+ *    the product; it guards the injected one here and any later real one.
+ */
+test("r4 harness self-test: B4 the opening projection of each leave kind is pinned on its own (PIXD-101 L3)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const openingOff = await r5Module("ops.js", [["if (read() !== owner.values[name]) return false;", 'if (name !== "opening" && read() !== owner.values[name]) return false;']]);
+  const slotOff = await r5Module("ops.js", [["if (owner.slot && op(owner.slot.key).token !== owner.slot.token) return false;", "if (false) return false;"]]);
+  const retired = async (/** @type {string} */ name, /** @type {R4End} */ end, /** @type {any} */ ops) =>
+    (await r5B4LeaveCase(t, r4KindOf(name), end, ops, true)).filter((found) => /retired opening/.test(found));
+  for (const end of R4_ENDS) {
+    for (const name of ["raw load", "health log"]) {
+      assert.deepEqual(await retired(name, end, slotOff), [], `${name}/${end}: the opening projection alone holds`);
+      assert.notDeepEqual(await retired(name, end, openingOff), [], `${name}/${end}: without the opening projection the retired callback reaches the page`);
+    }
+    assert.deepEqual(await retired("settings load", end, slotOff), [], `settings load/${end}: the opening projections alone hold`);
+    assert.deepEqual(await retired("settings load", end, openingOff), [], `settings load/${end}: the retired slot alone holds`);
+  }
 });
 
 /** Exact K1: only n is cleared; m has the same device/kind, another key.
