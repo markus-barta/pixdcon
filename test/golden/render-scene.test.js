@@ -381,3 +381,10 @@ test("PIXD-131: a result line far above what a pipe takes at once reaches the re
   assert.ok(stdout.endsWith("\n"), `the line ends: ${stdout.length} bytes read`);
   assert.equal(JSON.parse(stdout).brightness.length, size);
 });
+
+test("PIXD-131 (gate LOW): render-scene writes every line through writeAll, never with a single writeSync", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../../tools/render-scene.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /\bwriteSync\s*\(/, "a single writeSync can cut a line on a pipe");
+  assert.match(source, /writeAll\(\s*1,\s*`\$\{JSON\.stringify\(\{ name: scenario\.name/, "the result line goes through writeAll");
+});
