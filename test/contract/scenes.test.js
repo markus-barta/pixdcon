@@ -1126,6 +1126,9 @@ test("PIXD-90 W1: an interleaving walk (a flip that keeps the old loop until a l
   const operations = ["acquire", "acquire", "acquire-gated", "flip-hold", "rebuild", "stop", "stop", "release", "invalidate", "remove", "disable"];
   /** @param {string} key @param {Instance} instance @param {string} output */
   const adopt = async (key, instance, output) => {
+    // A handed-out instance is of the device's output now: an acquire whose
+    // mode the policy left meanwhile must be superseded, not served (gate r1).
+    assert.equal(devices.get(instance.device)?.output, output, `a stale instance was handed out: ${key} ${output}`);
     const old = loops.get(key);
     loops.set(key, { instance, output });
     outputOf.set(instance, output);
@@ -1164,15 +1167,19 @@ test("PIXD-90 W1: an interleaving walk (a flip that keeps the old loop until a l
     /** @type {Map<Instance, number>} */
     const counted = new Map();
     const expected = new Set(holds.keys());
-    for (const [, entry] of runtime.entries) {
+    for (const [key, entry] of runtime.entries) {
       for (const [instance, count] of entry.holders) counted.set(instance, count);
+      // Settled: an entry lives only while a modeled loop holds it, and only
+      // then may it keep an unheld replacement (gate r1).
+      assert.ok([...holds.keys()].some((instance) => JSON.stringify([instance.scene, instance.device]) === key), `entry ${key} without a modeled holder: ${evidence}`);
       if (entry.current) expected.add(entry.current);
     }
-    // Holds held by an entry that a refreshOutput already replaced stay counted on that instance's own entry.
-    for (const [instance, count] of holds) {
-      if (!counted.has(instance)) continue;
-      assert.equal(counted.get(instance), count, `the runtime counts the model's holds of ${instance.ref.token}: ${evidence}`);
-    }
+    // Exactly the model's holds: none missing, none extra, the same counts.
+    assert.deepEqual(
+      new Map([...counted].map(([instance, count]) => [instance.ref.token, count])),
+      new Map([...holds].map(([instance, count]) => [instance.ref.token, count])),
+      `the runtime counts exactly the model's holds: ${evidence}`,
+    );
     assert.deepEqual(runtime.instances, expected, `installed = held ∪ each entry's current: ${evidence}`);
     assert.equal(control.live.size, runtime.instances.size, `timers match instances: ${evidence}`);
     assert.equal(contexts.subscriptions.size, runtime.instances.size, `MQTT owners match instances: ${evidence}`);
@@ -1226,7 +1233,13 @@ test("PIXD-90 W1: an interleaving walk (a flip that keeps the old loop until a l
         await waitFor(() => control.started > before || peer.runtime.pending.size === 0);
         control.gate = null;
         if (control.started > before) inflight = { key, output, gate, result, steps: 0 };
-        else { gate.resolve(undefined); const outcome = /** @type {any} */ (await result); if (outcome.instance) await adopt(key, outcome.instance, output); }
+        else {
+          gate.resolve(undefined);
+          const outcome = /** @type {any} */ (await result);
+          // No init started: an instance was at hand, or the acquire failed at once (gate r1).
+          if (outcome.instance) await adopt(key, outcome.instance, output);
+          else assert.fail(`an acquire failed before any init: ${String(outcome.error)} ${evidence}`);
+        }
       } else if (operation === "rebuild" && !inflight) {
         // The scheduler's rebuild: the output flips, the old loop keeps its
         // instance until its stop, and the rebuilt loop's acquire is in flight.
@@ -1241,7 +1254,13 @@ test("PIXD-90 W1: an interleaving walk (a flip that keeps the old loop until a l
         await waitFor(() => control.started > before || peer.runtime.pending.size === 0);
         control.gate = null;
         if (control.started > before) inflight = { key, output, gate, result, steps: 0 };
-        else { gate.resolve(undefined); const outcome = /** @type {any} */ (await result); if (outcome.instance) await adopt(key, outcome.instance, output); }
+        else {
+          gate.resolve(undefined);
+          const outcome = /** @type {any} */ (await result);
+          // No init started: an instance was at hand, or the acquire failed at once (gate r1).
+          if (outcome.instance) await adopt(key, outcome.instance, output);
+          else assert.fail(`an acquire failed before any init: ${String(outcome.error)} ${evidence}`);
+        }
       } else if (operation === "rebuild") {
         // One in flight already: only the flip.
         policy.output = policy.output === "drive" ? "shadow" : "drive";

@@ -156,9 +156,9 @@ export class RenderLoop {
   /**
    * Stop after the frame in flight, release the scene instance.
    *
-   * Release order (PIXD-90, W2): the held instance is released before stop()
-   * resolves, also when the deadline cut a hung render loose (then with no
-   * budget left). After stop() resolved the loop task releases nothing it
+   * Release order (PIXD-90, W2): release is called for the held instance
+   * before stop() resolves, also when the deadline cut a hung render loose
+   * (then with no budget left; its teardown may finish later). After stop() resolved the loop task releases nothing it
    * held before; only an instance that its own acquire, still on its way at
    * the stop, hands out later is released at once. That release ends this
    * loop's hold alone: SceneRuntime counts holds, so a loop built again that
