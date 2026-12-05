@@ -1095,11 +1095,11 @@ export function createSettingsForm(host, options) {
         current = settingsState;
         phase = "ready";
         // W1 holds one preview per device and scene (PIXD-112): when it is
-        // another page's, or none, this page's edits are not on the display
-        // any more. An edit whose preview is still on its way keeps its
-        // verdict open; that preview's answer gives it.
+        // another page's, this page's edits are not on the display any more.
+        // An edit whose preview is still on its way keeps its verdict open;
+        // that preview's answer gives it.
         const stamp = current.preview;
-        if (!stamp || stamp.session !== session())
+        if (stamp && stamp.session !== session())
           for (const edit of scope.book.edits.values())
             if (edit.previewApplied === true) edit.previewApplied = false;
         scope.book.reconcile(current.schema ?? {});

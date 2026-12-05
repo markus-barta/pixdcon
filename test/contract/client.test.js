@@ -9466,7 +9466,14 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // pages/devices.js (its rows' slots, lines, undo and slider marks) and 11
   // of the seven model.js helpers only it used. pages/displays.js adds none
   // (the removed listeners and the page-condition line are calls).
-  assert.equal(digest, "ba8368df2abc6fa83b980b2cf1ad083e8773e79d42ded2173530413d4fa2bf64", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: ba8368df2abc6fa83b980b2cf1ad083e8773e79d42ded2173530413d4fa2bf64
+  // PIXD-112 preview markers: 423 -> 424 writers; extractor and owner tags
+  // unchanged. components/settings-form.js update: where a settings state
+  // lands, an edit of the scope's book whose previewApplied was true is set
+  // false when the state names another page's preview, synchronously; the
+  // real-server story "PIXD-112: real story: when another page's preview
+  // reaches the page …" and its self-test run it.
+  assert.equal(digest, "c71da51f3435c6d17d09e60c3f40ba8ab615d6095f415f5636b4c94b52c2534b", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -15488,7 +15495,7 @@ test("PIXD-112 self-test: each real story catches the form without its fix", asy
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const refusal = await r4DeviceWithForm([["const previewing = !Object.hasOwn(refused, key) &&", "const previewing = Object.keys(refused).length === 0 &&"]]);
   await assert.rejects(pixd112Story(t, pixd112Refusal, { device: refusal }), /PIXD-112 MEDIUM-1/);
-  const otherPage = await r4DeviceWithForm([["if (!stamp || stamp.session !== session())", "if (false)"]]);
+  const otherPage = await r4DeviceWithForm([["if (stamp && stamp.session !== session())", "if (false)"]]);
   await assert.rejects(pixd112Story(t, pixd112OtherPage, { device: otherPage }), /PIXD-112 MEDIUM-2/);
 });
 
