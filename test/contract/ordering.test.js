@@ -1875,6 +1875,23 @@ test("PIXD-91 gate r3: a layer that heard a newer command before the file was wr
   }
 });
 
+test("PIXD-91 gate r4: a slow choice made in shadow, put into effect after the device started to drive, installs no blob guard either (S3 f): with an own rewrite on its way, a newer blob for the device shows", () => {
+  const w = world({ outputs: { D: "shadow", E: "drive" }, choices: { D: "home3", E: "x" } });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D" }, { name: "E", scene: "S" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  const mark = w.effects.length;
+  w.choose("E", "e1"); // strips S: an own rewrite is on its way
+  assert.equal(w.since(mark, "publish-blob").length, 1);
+  const later = w.chooseLater("D", "C"); // in shadow; the blob names no scene for D
+  assert.equal(later.plan.blob, null);
+  w.add("D", "drive");
+  later.apply();
+  assert.equal(w.state().suppressions.get("D")?.blob, undefined, "no guard");
+  w.blob({ devices: [{ name: "D", scene: "Z" }, { name: "E", scene: "S" }] }, { retain: false, connection: 1 });
+  assert.equal(w.shows("D"), "Z (blob)");
+});
+
 test("PIXD-91 gate r1: what the new connection delivered before the plan took effect is judged as it would have been with the choice in effect: a replay of another value, granular or in the blob, shows and is never cleared or stripped", () => {
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });

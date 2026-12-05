@@ -1586,7 +1586,10 @@ function choice(state, plan, effects) {
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     const suppression = suppressionOf(state, device, layer);
     if (!suppression || suppression.generation !== plan.generation) continue;
-    const reason = why[layer];
+    // The blob guard above is not in the plan; S3 f ends it all the same.
+    const reason =
+      why[layer] ??
+      (why.drove && suppression.output === "shadow" ? "drove" : null);
     if (reason === "drove")
       retire(state, effects, device, layer, "dropped", "command");
     else if (reason === "heard")
@@ -1601,7 +1604,7 @@ function choice(state, plan, effects) {
  *
  * @param {LayersState} state
  * @param {ChoicePlan} plan
- * @returns {Record<SceneLayer, "drove"|"heard"|null>}
+ * @returns {Record<SceneLayer, "drove"|"heard"|null> & {drove: boolean}} drove: the device drives now or drove since the plan was made
  */
 function untaken(state, plan) {
   const { device } = plan;
@@ -1613,8 +1616,8 @@ function untaken(state, plan) {
     granular: (state.heard.granular.get(device) ?? 0) !== plan.heardGranular,
     blob: (state.heard.blob.get(device) ?? 0) !== plan.heardBlob,
   };
-  /** @type {Record<SceneLayer, "drove"|"heard"|null>} */
-  const why = { granular: null, blob: null };
+  /** @type {Record<SceneLayer, "drove"|"heard"|null> & {drove: boolean}} */
+  const why = { granular: null, blob: null, drove };
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     if (drove && plan[layer]?.output === "shadow") why[layer] = "drove";
     else if (heard[layer]) why[layer] = "heard";
@@ -1625,9 +1628,10 @@ function untaken(state, plan) {
 /**
  * PIXD-91: the plan as config.json should hold it when the choice is written:
  * without the layers it can no longer take (untaken). The state store calls
- * it when the file is written, so a layer that heard something during the
- * save never reaches the disk, and no crash before its retire can bring it
- * back.
+ * it inside its write, so a layer that heard something before the file is
+ * written never reaches it, and no crash before its retire can bring it
+ * back. (What arrives while the file itself is written is retired after the
+ * write; a crash in between is the general limit of two writes.)
  *
  * @param {LayersState} state
  * @param {ChoicePlan} plan

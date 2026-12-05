@@ -343,7 +343,7 @@ export class StateStore extends EventEmitter {
     if (persisted)
       await this.deps.config.updateDevice(name, (raw) => {
         // What the plan can still take when the file is written (PIXD-91):
-        // a layer that heard something during the save never reaches it.
+        // a layer that heard something before this write never reaches it.
         const kept = skeletonRead(
           () => this.deps.overlays.takeable(plan),
           plan,

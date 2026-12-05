@@ -110,7 +110,9 @@
  *      a plan made in shadow takes no layer once the device drove (S3 f).
  *      The write itself holds only the layers the plan can still take when
  *      the file is written (takeable), so a crash before the choice takes
- *      effect cannot bring back a layer that heard something meanwhile.
+ *      effect cannot bring back a layer that heard something before the
+ *      write. (What arrives while the file is being written is retired
+ *      after it; a crash in between is the general limit of two writes.)
  *  S2  Effect. While a suppression exists, the layer's value for the device
  *      is not in effect and is listed as "replaced by your choice". A
  *      replay is hidden by it when it carries `value`, a value in

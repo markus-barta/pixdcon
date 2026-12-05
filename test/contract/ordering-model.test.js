@@ -1743,13 +1743,16 @@ function fleetWalk(seed, seen) {
   const pendingChoices = new Map();
   /** How often a device was handed to a v2, by "<client>/<device>". @type {Map<string, number>} */
   const given = new Map();
-  /** @param {{name: string}} client */
+  /**
+   * The process of a client dies: its choices that wait for their write die
+   * with it, and so do the retires queued behind them (its world's restart
+   * discards them; nothing is drained into config.json).
+   *
+   * @param {{name: string}} client
+   */
   const dropPending = (client) => {
     for (const [key, entry] of pendingChoices)
-      if (entry.client.name === client.name) {
-        entry.later.drop();
-        pendingChoices.delete(key);
-      }
+      if (entry.client.name === client.name) pendingChoices.delete(key);
   };
 
   const actions = {
