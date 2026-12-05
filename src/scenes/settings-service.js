@@ -475,18 +475,35 @@ export class SettingsService extends EventEmitter {
   /**
    * End a preview: Revert, page left, or connection lost.
    *
+   * With `draft` (a Revert of one device and scene, PIXD-95): the page's
+   * draft when it ended the preview. A held preview of a newer draft stays,
+   * so a Revert that arrives late cannot end a preview the page made after
+   * it; and the draft counts as seen, so a late preview request of that
+   * draft or older cannot start it again.
+   *
    * @param {string} session
-   * @param {{device?: string, scene?: string}} [scope] default: everything the session previews
+   * @param {{device?: string, scene?: string, draft?: number}} [scope] default: everything the session previews
    * @returns {SettingsState[]} states that changed
    */
   endPreview(session, scope) {
+    if (scope?.draft !== undefined && scope.device && scope.scene) {
+      checkDraft(session, scope.draft);
+      const seen = JSON.stringify([
+        session,
+        scope.device,
+        scope.scene,
+        this.deps.runtime.incarnationOf(scope.device),
+      ]);
+      this.drafts.set(seen, Math.max(scope.draft, this.drafts.get(seen) ?? -1));
+    }
     const changed = [];
     for (const [key, preview] of this.previews) {
       const [device, scene] = /** @type {[string, string]} */ (JSON.parse(key));
       if (
         preview.session !== session ||
         (scope?.device && scope.device !== device) ||
-        (scope?.scene && scope.scene !== scene)
+        (scope?.scene && scope.scene !== scene) ||
+        (scope?.draft !== undefined && preview.draft > scope.draft)
       )
         continue;
       this.previews.delete(key);

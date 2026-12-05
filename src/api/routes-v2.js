@@ -190,9 +190,9 @@ export const V2_ROUTES = Object.freeze([
     method: "DELETE",
     path: "/api/v2/devices/:name/settings/:scene/preview",
     summary:
-      "Revert: end the page's preview for this scene. Query: session=<page id>",
+      "Revert: end the page's preview for this scene. Query: session=<page id>, draft=<the page's draft when it reverted> (optional: a held preview of a newer draft stays, and a preview request of that draft or older changes nothing afterwards)",
     ok: "SettingsState",
-    errors: "404",
+    errors: "404, 400 invalid_draft for a draft that is not a non-negative integer",
   },
   {
     method: "POST",
@@ -481,10 +481,12 @@ export function registerV2Routes(server, deps) {
     },
     "DELETE /api/v2/devices/:name/settings/:scene/preview": (ctx) => {
       const session = text(ctx.query.get("session"), "session");
+      const draft = ctx.query.get("draft");
       deps.settings.state(ctx.params.name, ctx.params.scene);
       deps.settings.endPreview(session, {
         device: ctx.params.name,
         scene: ctx.params.scene,
+        ...(draft === null ? {} : { draft: Number(draft) }),
       });
       return server.answer(deps.settings.state(ctx.params.name, ctx.params.scene));
     },

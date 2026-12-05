@@ -1624,7 +1624,8 @@ test("r2 finding 6, settings form: the preview of a scene ends when the display 
     left = true;
     await settle();
     const ends = calls.filter((c) => c.method === "DELETE" && c.url.includes("/preview"));
-    assert.deepEqual(ends.map((c) => c.url), ["/api/v2/devices/d1/settings/clock/preview?session=s1"]);
+    // The end carries the form's draft (PIXD-95): a newer preview of the page stays.
+    assert.deepEqual(ends.map((c) => c.url), ["/api/v2/devices/d1/settings/clock/preview?session=s1&draft=1"]);
   } finally {
     if (!left) devicePage.unmount();
     await drain(calls);
@@ -8359,7 +8360,11 @@ test("r4 harness: guard probe r6: current form outcomes report failure, recovery
     assert.match(reports.at(-1), /500/);
     r4Click(root.querySelector('[data-act="revert"]')); await settle();
     const reverting = pending(calls, "DELETE", "/settings/clock/preview");
-    assert.match(reverting.url, /\?session=s1$/, "Revert ends the captured session's preview");
+    assert.match(reverting.url, /\?session=s1&draft=\d+$/, "Revert ends the captured session's preview");
+    assert.ok(
+      Number(new URL(reverting.url, "http://x").searchParams.get("draft")) >= r5Previews(calls).at(-1).body.draft,
+      "Revert names a draft at least as new as every preview it ends (PIXD-95)",
+    );
     reverting.ok(); await settle();
     assert.equal(reports.at(-1), null, "the current Revert clears its page's preview failure");
     session(""); const sent = calls.length; const ended = form.end(); await settle();

@@ -490,6 +490,34 @@ test("preview rule 1: a settings preview reaches the running scene and publishes
     undefined,
   );
 });
+test("PIXD-95 preview fence: a Revert names its draft; arriving late it leaves a newer preview of the page alone, and a late preview of its draft or older starts nothing again; a Revert without a draft ends the preview as before", async (t) => {
+  const world = await serviceWorld(t);
+  /** @param {number} draft @param {number} n */
+  const preview = (draft, n) =>
+    world.settings.preview(D, "A", { session: "page", draft, values: { n } });
+  assert.equal(preview(2, 7).applied, true);
+  // The Revert of draft 2 is held up; the page previews draft 3 meanwhile.
+  assert.equal(preview(3, 8).applied, true);
+  world.settings.endPreview("page", { device: D, scene: "A", draft: 2 });
+  assert.equal(world.settings.state(D, "A").values.n.effective, 8, "draft 3 stays");
+  // A Revert of draft 3 ends it; a late preview of draft 3 starts nothing.
+  world.settings.endPreview("page", { device: D, scene: "A", draft: 3 });
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  assert.equal(preview(3, 9).applied, false);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  // A newer edit previews again; a Revert without a draft ends it.
+  assert.equal(preview(4, 9).applied, true);
+  world.settings.endPreview("page", { device: D, scene: "A" });
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  // Over HTTP: the draft is checked.
+  const bad = await world.api(`/api/v2/devices/${D}/settings/A/preview?session=page&draft=x`, { method: "DELETE", body: {} });
+  assert.equal(bad.status, 400);
+  assert.equal(preview(5, 6).applied, true);
+  const late = await world.api(`/api/v2/devices/${D}/settings/A/preview?session=page&draft=4`, { method: "DELETE", body: {} });
+  assert.equal(late.status, 200);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 6, "draft 5 stays");
+});
+
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {
   const world = await serviceWorld(t);
   world.settings.preview(D, "A", {

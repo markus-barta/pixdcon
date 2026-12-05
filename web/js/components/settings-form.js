@@ -427,7 +427,8 @@ export function createSettingsForm(host, options) {
       try {
         await follow(endKey(of), async () =>
           applyAnswer(
-            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}`, {
+            // The form's draft (PIXD-95): a newer preview of this page stays.
+            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}&draft=${of.book.draft()}`, {
               resource: resource(of),
             }),
           ),
@@ -606,6 +607,8 @@ export function createSettingsForm(host, options) {
     const key = actionKey(mine);
     if (slotBusy(key)) return;
     const id = session();
+    // Every preview this form sent carries a draft up to this one (PIXD-95).
+    const draft = mine.book.draft();
     mine.book.clear();
     mine.previewDraft = 0;
     start(
@@ -614,7 +617,7 @@ export function createSettingsForm(host, options) {
         enqueue(laneOf(mine), async () => {
           if (!current()) return;
           applyAnswer(
-            await request("DELETE", `${base(mine)}/preview${id ? `?session=${encodeURIComponent(id)}` : ""}`, {
+            await request("DELETE", `${base(mine)}/preview${id ? `?session=${encodeURIComponent(id)}&draft=${draft}` : ""}`, {
               resource: resource(mine),
               key,
             }),
