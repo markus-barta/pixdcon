@@ -316,6 +316,7 @@ import { createMirror, reduceMirror, topicView } from "./topic-fence.js";
  * @property {string} device
  * @property {number} generation
  * @property {IsoTime} at
+ * @property {number} connection the MQTT connection the plan was made on, -1 when disconnected or without MQTT (PIXD-91)
  * @property {SceneSuppression|null} granular null only when MQTT is not configured: there is no overlay layer then
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device and no own rewrite on its way carries one, or MQTT is not configured
  */
@@ -791,6 +792,7 @@ export class OverlayService extends EventEmitter {
         device,
         generation: (this.layers.generations.get(device) ?? 0) + 1,
         at,
+        connection: -1,
         granular: null,
         blob: null,
       };

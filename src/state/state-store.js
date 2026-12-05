@@ -321,7 +321,7 @@ export class StateStore extends EventEmitter {
     const at = new Date(this.deps.clock.now()).toISOString();
     const plan = skeletonRead(
       () => this.deps.overlays.planSupersede(name, at),
-      { device: name, generation: 1, at, granular: null, blob: null },
+      { device: name, generation: 1, at, connection: -1, granular: null, blob: null },
     );
     const notSavedReason =
       state.runtime.origin === "blob"
@@ -347,8 +347,9 @@ export class StateStore extends EventEmitter {
       notSavedReason,
       overridden: false,
     });
-    // PIXD-91: the frozen plan crosses the saved-write await. Keep the
-    // prescribed plan/apply interface; the coordinator owns its repair.
+    // The plan crosses the saved-write await: a reconnect or an output change
+    // in between is settled when it takes effect (scene-layers.js choice,
+    // PIXD-91).
     skeletonRead(() => this.deps.overlays.applySupersede(plan), {
       superseded: [],
       clearPending: false,

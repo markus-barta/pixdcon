@@ -235,6 +235,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {string} device
  * @property {number} generation
  * @property {IsoTime} at
+ * @property {number} connection the connection the plan was made on; -1 when disconnected (PIXD-91: its own clear is owed on that connection only)
  * @property {SceneSuppression|null} granular
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device
  */
@@ -731,6 +732,7 @@ export function planChoice(state, device, choice) {
     device,
     generation,
     at: choice.at,
+    connection: current,
     granular: {
       generation,
       at: choice.at,
@@ -1466,6 +1468,16 @@ function choice(state, plan, effects) {
     if (suppressionOf(state, device, layer))
       retire(state, effects, device, layer, "replaced", "command");
   state.generations.set(device, plan.generation);
+  // PIXD-91: the plan was made before the awaited config.json write, and the
+  // connection may have changed since. The choice's own clear is owed on the
+  // connection it was planned on only. On a later one, what the broker holds
+  // may have been stored after the choice; nothing is cleared there before
+  // that connection delivers a value the choice hides (publishOwed then
+  // clears it on that evidence).
+  const owedOn =
+    state.connected && plan.connection === state.connection
+      ? state.connection
+      : 0;
   /** @type {{granular?: ActiveSuppression, blob?: ActiveSuppression}} */
   const entry = {};
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
@@ -1475,8 +1487,7 @@ function choice(state, plan, effects) {
       ...suppression,
       alsoStale: [...suppression.alsoStale],
       confirmed: false,
-      // The choice's own clear: owed on the connection the choice is made on.
-      owedOn: layer === "granular" && state.connected ? state.connection : 0,
+      owedOn: layer === "granular" ? owedOn : 0,
     };
   }
   if (!entry.blob && state.blob.outstanding.length > 0) {
@@ -1497,6 +1508,14 @@ function choice(state, plan, effects) {
     };
   }
   if (entry.granular || entry.blob) state.suppressions.set(device, entry);
+  // PIXD-91, S3 f: a plan made while the device was in shadow that takes
+  // effect after the device started to drive deletes nothing, as when the
+  // device starts to drive after the choice. Its suppressions go at once,
+  // the saved copy with them, and the stored overlay shows.
+  if (state.outputs.get(device) === "drive")
+    for (const layer of /** @type {const} */ (["granular", "blob"]))
+      if (suppressionOf(state, device, layer)?.output === "shadow")
+        retire(state, effects, device, layer, "dropped", "command");
 }
 
 /**

@@ -225,6 +225,32 @@ export function world(options) {
       return { plan, ...feed({ type: "choice", plan }) };
     },
     /**
+     * A UI choice whose config.json write is slow (PIXD-91): planned now;
+     * saved with its suppressions and put into effect when `apply` runs, as
+     * StateStore.chooseSceneNow does after its awaited write.
+     *
+     * @param {string} device
+     * @param {string|null} scene
+     */
+    chooseLater(device, scene) {
+      const plan = planChoice(state, device, {
+        at: T0,
+        output: state.outputs.get(device) ?? "shadow",
+      });
+      return {
+        plan,
+        apply() {
+          choices.set(device, scene);
+          for (const layer of /** @type {const} */ (["granular", "blob"])) {
+            const suppression = plan[layer];
+            if (suppression) saved.set(`${device}/${layer}`, suppression);
+            else saved.delete(`${device}/${layer}`);
+          }
+          return feed({ type: "choice", plan });
+        },
+      };
+    },
+    /**
      * The device leaves the effective config: its entry is deleted from
      * config.json, and with it the saved choice and the saved suppressions.
      * The file changes first; the overlay service is told then.

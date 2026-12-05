@@ -208,6 +208,12 @@ const MUST_SEE = [
   // The fourth cross-read: a record that only the new connection's late
   // replay confirms again, with the value it had (R4-1).
   "r4:record_confirmed_again_by_a_late_replay",
+  // PIXD-91 (R5-1): a choice whose config.json write is slow takes effect
+  // after a reconnect, or after the device started to drive.
+  "pixd91:choice_takes_effect_on_its_own_connection",
+  "pixd91:choice_takes_effect_on_a_later_connection",
+  "pixd91:choice_planned_in_shadow_takes_effect_driving",
+  "pixd91:choice_dropped_with_its_device",
 ];
 
 /** What the long walks must have met on top of that (R4-2). */
@@ -276,6 +282,14 @@ function walk(seed, seen, long = false) {
   let shownAt = new Map();
   /** Per device: the highest choice generation of this run of the process. @type {Map<string, number>} */
   let generations = new Map();
+  /**
+   * Per device: a choice whose config.json write is still running (PIXD-91).
+   * The state store plans it, awaits the write, then puts it into effect;
+   * its command lane runs one choice of a device at a time.
+   *
+   * @type {Map<string, {later: ReturnType<ReturnType<typeof world>["chooseLater"]>, stamps: Map<string, number>, planned: number, output: "drive"|"shadow", removed: boolean}>}
+   */
+  const pending = new Map();
 
   /** @param {string} message */
   const fail = (message) => {
@@ -638,7 +652,7 @@ function walk(seed, seen, long = false) {
     },
     choice() {
       const device = DEVICES[pick(3)];
-      if (!present.has(device)) return;
+      if (!present.has(device) || pending.has(device)) return;
       const scene = `c${++names}`;
       // What the user sees stored in each layer at this moment is what the
       // choice replaces.
@@ -681,6 +695,97 @@ function walk(seed, seen, long = false) {
           w.state().suppressions.get(device)?.granular?.owedOn ===
           w.state().connection;
         if (!sent && !owed)
+          fail(
+            `the choice on ${device} (generation ${plan.generation}) neither sent its own clear nor owes it`,
+          );
+      }
+      carryOut(mark, "choice");
+      check();
+    },
+    choiceLater() {
+      const device = DEVICES[pick(3)];
+      if (!present.has(device) || pending.has(device)) return;
+      const scene = `c${++names}`;
+      // What the user sees now is what the choice replaces, whenever it
+      // takes effect.
+      const inputs = sceneInputs(w.state(), device);
+      /** @type {Map<string, number>} */
+      const stamps = new Map();
+      for (const layer of /** @type {const} */ (["granular", "blob"])) {
+        const held = inputs[layer];
+        const published = held ? times.get(held.scene) : undefined;
+        if (published) stamps.set(layer, Math.min(...published));
+      }
+      trace.push(`choice planned, its write waits: ${device} = ${scene}`);
+      pending.set(device, {
+        later: w.chooseLater(device, scene),
+        stamps,
+        planned: connected ? connection : -1,
+        output: w.state().outputs.get(device) ?? "shadow",
+        removed: false,
+      });
+    },
+    /** @param {string} [wanted] */
+    applyLater(wanted) {
+      const waiting = [...pending.keys()];
+      if (waiting.length === 0) return;
+      const device = wanted ?? waiting[pick(waiting.length)];
+      const entry = pending.get(device);
+      if (!entry) return;
+      pending.delete(device);
+      if (entry.removed) {
+        // StateStore.stillCurrent: the device left while the write ran.
+        count("pixd91:choice_dropped_with_its_device");
+        trace.push(`choice on ${device}: its write is done, the device left meanwhile`);
+        return;
+      }
+      const driving = w.state().outputs.get(device) === "drive";
+      const shadowPlan = entry.output === "shadow" && driving;
+      if (shadowPlan) count("pixd91:choice_planned_in_shadow_takes_effect_driving");
+      if (connected)
+        count(
+          entry.planned === connection
+            ? "pixd91:choice_takes_effect_on_its_own_connection"
+            : "pixd91:choice_takes_effect_on_a_later_connection",
+        );
+      for (const layer of /** @type {const} */ (["granular", "blob"])) {
+        const key = `${device}/${layer}`;
+        // S3 f: a choice made in shadow replaces nothing once the device drives.
+        const stamp = shadowPlan ? undefined : entry.stamps.get(layer);
+        if (stamp !== undefined)
+          replacedAt.set(key, Math.max(stamp, replacedAt.get(key) ?? 0));
+        excused.delete(key);
+      }
+      trace.push(
+        `choice takes effect: ${device} (planned on connection ${entry.planned}, now ${connected ? connection : "none"})`,
+      );
+      const mark = w.effects.length;
+      const { decision } = entry.later.apply();
+      const plan = entry.later.plan;
+      if (decision.action !== "apply")
+        fail(`the choice was not applied: ${decision.reason}`);
+      const before = generations.get(device) ?? 0;
+      if (!(plan.generation > before))
+        fail(
+          `the choice on ${device} has generation ${plan.generation}; ${before} was used before in this run of the process`,
+        );
+      generations.set(device, plan.generation);
+      if (connected && driving) {
+        const sent = w
+          .since(mark, "publish-clear")
+          .some(
+            (effect) =>
+              effect.device === device && effect.generation === plan.generation,
+          );
+        const owed =
+          w.state().suppressions.get(device)?.granular?.owedOn ===
+          w.state().connection;
+        // PIXD-91: a clear is owed on the connection the choice was planned on only.
+        if (entry.planned !== connection && owed)
+          fail(
+            `the choice on ${device} (generation ${plan.generation}), planned on connection ${entry.planned}, owes its clear on connection ${connection}`,
+          );
+        if (entry.planned === connection && entry.output === "drive" && !sent && !owed)
           fail(
             `the choice on ${device} (generation ${plan.generation}) neither sent its own clear nor owes it`,
           );
@@ -773,6 +878,7 @@ function walk(seed, seen, long = false) {
       generations = new Map(); // and so is invariant 7
       ownRun = []; // a new process knows no rewrite of the one before
       cameBackEarly.clear();
+      pending.clear(); // the process died during the write; it never took effect
       w.restart();
       check();
     },
@@ -805,6 +911,8 @@ function walk(seed, seen, long = false) {
       trace.push(`remove: ${device}`);
       present.delete(device);
       cameBackEarly.delete(device);
+      const waiting = pending.get(device);
+      if (waiting) waiting.removed = true;
       for (const layer of ["granular", "blob"]) {
         replacedAt.delete(`${device}/${layer}`);
         excused.delete(`${device}/${layer}`);
@@ -848,6 +956,8 @@ function walk(seed, seen, long = false) {
     ["acknowledge", 10],
     ["publishFails", 1],
     ["choice", 10],
+    ["choiceLater", 3],
+    ["applyLater", 4],
     ["settle", 4],
     ["tick", 5],
     ["disconnect", 3],
@@ -875,6 +985,7 @@ function walk(seed, seen, long = false) {
 
   // --- the end of the walk: let everything in flight arrive ----------------
   trace.push("— quiesce —");
+  for (const device of [...pending.keys()]) actions.applyLater(device);
   while (present.size < DEVICES.length) actions.readd();
   if (w.state().outputs.get("D1") !== "drive") fail("D1 is not driven");
   if (!connected) actions.connect();

@@ -1736,6 +1736,74 @@ test("N3 siblings: an overlay that is still stored wins again the moment it is d
 });
 
 // ---------------------------------------------------------------------------
+// PIXD-91 (R5-1): a choice plan crosses the awaited config.json write. What
+// happened in between (a reconnect, the device starting to drive) is decided
+// when the plan takes effect, not by the plan.
+// ---------------------------------------------------------------------------
+
+test("PIXD-91: a choice planned on one connection and put into effect on the next mints no clear there; a value an outside client stored meanwhile shows and is never deleted", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  assert.equal(w.shows("D"), "A (overlay)");
+  const later = w.chooseLater("D", "C"); // the config.json write waits
+  w.disconnect(1);
+  w.connect(2); // an outside client stored Z meanwhile; the replay is late
+  const mark = w.effects.length;
+  later.apply();
+  assert.deepEqual(
+    w.since(mark, "publish-clear"),
+    [],
+    "nothing is cleared on connection 2 before it delivers anything",
+  );
+  w.granular("D", "Z", { retain: true, connection: 2 });
+  w.settle(2);
+  assert.deepEqual(w.since(mark, "publish-clear"), [], "Z is never deleted");
+  assert.equal(w.shows("D"), "Z (overlay)");
+});
+
+test("PIXD-91: a choice planned on one connection and put into effect on the next still supersedes the value it was made against when the new connection delivers it again", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  const later = w.chooseLater("D", "C");
+  w.disconnect(1);
+  w.connect(2);
+  const mark = w.effects.length;
+  later.apply();
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+  w.granular("D", "A", { retain: true, connection: 2 });
+  assert.equal(w.shows("D"), "C (config)");
+  assert.deepEqual(
+    w.since(mark, "publish-clear").map((effect) => effect.device),
+    ["D"],
+    "the replayed A is cleared, on connection 2, after it was delivered there",
+  );
+});
+
+test("PIXD-91: a choice planned while the device was in shadow and put into effect after it started to drive deletes nothing (S3 f): the stored overlay shows, and the saved copy does not bring the suppression back after a restart", () => {
+  const w = world({ outputs: { D: "shadow" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  const later = w.chooseLater("D", "C"); // planned in shadow
+  w.add("D", "drive"); // the device starts to drive while the write waits
+  const mark = w.effects.length;
+  later.apply();
+  assert.equal(w.shows("D"), "A (overlay)");
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+  assert.equal(w.saved.has("D/granular"), false, "the saved copy is gone");
+  w.restart();
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  assert.equal(w.shows("D"), "A (overlay)");
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+});
+
+// ---------------------------------------------------------------------------
 // Cross-read round 4: R4-1, R4-2, R4-3 on the scene layers. Each test is the
 // sequence the review ran against the round-4 commit, and the sequences next
 // to it.
