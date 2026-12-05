@@ -93,6 +93,47 @@ test("overlay rule 5: a UI choice with an unconfirmed clear survives a restart o
       world.broker.retained()[world.topics.overlayDeviceScene(D)] === undefined,
   );
 });
+test("PIXD-95 item 5: a suppression retired while config.json is invalid leaves the file once it is valid again, so a restart cannot bring it back", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const pending = delayOverlayWrites(t, world);
+  await world.state.chooseScene(D, "C");
+  const valid = await readFile(world.configPath, "utf8");
+  assert.ok(JSON.parse(valid).devices[0].supersedes.granular);
+  await until(() => pending.length === 1);
+  // The file breaks; then the broker confirms the choice's clear.
+  await writeFile(world.configPath, "{broken");
+  await world.flush();
+  assert.equal(world.config.file().valid, false);
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  pending[0].finish({
+    ok: true,
+    outcome: "confirmed",
+    connection: gateway.status().connection,
+    error: null,
+  });
+  await world.flush();
+  assert.equal(
+    await readFile(world.configPath, "utf8"),
+    "{broken",
+    "the broken file is left alone",
+  );
+  // Repaired, with the suppression still in it: the retirement is done now.
+  await writeFile(world.configPath, valid);
+  await world.flush();
+  assert.equal(world.config.file().valid, true);
+  /** @type {any} */
+  let after = null;
+  for (let round = 0; round < 10; round++) {
+    await world.flush();
+    after = JSON.parse(await readFile(world.configPath, "utf8"));
+    if (after.devices[0].supersedes?.granular === undefined) break;
+  }
+  assert.equal(after.devices[0].supersedes?.granular, undefined);
+  assert.equal(after.devices[0].scene, "C");
+});
+
 test("overlay rule 6: a blob overlay scene for the device is superseded the same way, other blob fields stay", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(

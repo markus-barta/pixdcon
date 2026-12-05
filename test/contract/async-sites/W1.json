@@ -643,7 +643,7 @@
       "was": "RuntimeConfig.start"
     },
     {
-      "site": "src/state/state-store.js:135",
+      "site": "src/state/state-store.js:143",
       "id": "listener:this.deps.overlays.on(\"suppression\")#1",
       "input": "authoritative reducer retirement, possibly before state.start",
       "metadata": "device, layer, exact choice generation; ended lifecycle",
@@ -651,7 +651,7 @@
       "test": "test/contract/overlay-rules.test.js: startup retirements:"
     },
     {
-      "site": "src/state/state-store.js:159",
+      "site": "src/state/state-store.js:167",
       "id": "work:this.sync#1",
       "input": "synchronous device reconciliation",
       "metadata": "effective revision already accepted by runtimeChanged",
@@ -660,7 +660,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:170",
+      "site": "src/state/state-store.js:182",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -669,7 +669,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:171",
+      "site": "src/state/state-store.js:183",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -677,7 +677,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:172",
+      "site": "src/state/state-store.js:184",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -685,7 +685,15 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:216",
+      "site": "src/state/state-store.js:185",
+      "id": "listener:this.deps.config.on(\"file\")#1",
+      "input": "config.json file state (valid or not) after a read or write",
+      "metadata": "the file state's valid flag; held retirements by device, layer and generation",
+      "fence": "active and valid before replaying; each retirement runs in its device's command lane and removes only its own generation (PIXD-95 item 5)",
+      "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
+    },
+    {
+      "site": "src/state/state-store.js:232",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",

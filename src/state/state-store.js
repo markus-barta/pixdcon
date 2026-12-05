@@ -130,6 +130,14 @@ export class StateStore extends EventEmitter {
     this.ended = false;
     /** @type {SuppressionEvent[]} Authoritative retirements can precede state.start. */
     this.earlySuppressions = [];
+    /**
+     * Retirements that came while config.json was invalid (PIXD-95 item 5),
+     * by "<device>/<layer>/<generation>": done in the device's lane once the
+     * file is valid again, so a stale saved suppression does not outlive them.
+     *
+     * @type {Map<string, SuppressionEvent>}
+     */
+    this.heldRetires = new Map();
     /** @param {SuppressionEvent} event */
     const suppression = (event) => this.retireSuppression(event);
     this.deps.overlays.on("suppression", suppression);
@@ -167,13 +175,19 @@ export class StateStore extends EventEmitter {
       if (!this.active) return;
       for (const name of this.states.keys()) this.compute(name);
     };
+    /** @param {{valid: boolean}} file */
+    const fileChanged = (file) => {
+      if (this.active && file.valid) this.replayRetires();
+    };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
     this.deps.scenes.on("changed", registryChanged);
+    this.deps.config.on("file", fileChanged);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtimeChanged),
       () => this.deps.overlays.off("changed", overlayChanged),
       () => this.deps.scenes.off("changed", registryChanged),
+      () => this.deps.config.off("file", fileChanged),
     );
     runtimeChanged({ effective: this.deps.runtime.get() });
     for (const event of this.earlySuppressions.splice(0))
@@ -184,6 +198,7 @@ export class StateStore extends EventEmitter {
     this.active = false;
     this.ended = true;
     this.earlySuppressions.length = 0;
+    this.heldRetires.clear();
     this.tokens.clear();
     for (const lane of this.queues.values()) lane.close();
     for (const off of this.unwire.splice(0)) off();
@@ -199,11 +214,12 @@ export class StateStore extends EventEmitter {
     const { device, layer, generation } = event;
     if (!this.states.has(device)) return;
     void this.command(device, async () => {
-      if (
-        !this.deps.config.file().valid ||
-        this.require(device).runtime.origin !== "config"
-      )
+      if (this.require(device).runtime.origin !== "config") return;
+      if (!this.deps.config.file().valid) {
+        // Kept, and done once the file is valid again (PIXD-95 item 5).
+        this.heldRetires.set(`${device}/${layer}/${generation}`, event);
         return;
+      }
       await this.deps.config.updateDevice(device, (raw) => {
         const saved =
           /** @type {import("../types.js").DeviceConfig["supersedes"]} */ (
@@ -216,6 +232,13 @@ export class StateStore extends EventEmitter {
     }).catch((error) =>
       this.deps.logger.error("[State] Cannot retire saved suppression", error),
     );
+  }
+
+  /** The retirements that waited for a valid config.json (PIXD-95 item 5), each in its device's lane. */
+  replayRetires() {
+    const events = [...this.heldRetires.values()];
+    this.heldRetires.clear();
+    for (const event of events) this.retireSuppression(event);
   }
 
   /** @returns {DeviceState[]} config order, then blob-only devices */
