@@ -15674,19 +15674,25 @@ test("PIXD-110 LOW-3 (gate r1): a settings load that gets no answer in time keep
 
 test("PIXD-155: real story: when pixdcon no longer holds this page's preview (the grace end of a page without a live connection, or another page's Save), the edit is no longer marked previewing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  for (const how of ["grace", "save"]) {
+  // grace: pixdcon's grace end for a page without a live connection; unscoped: a Save without a session (a v1 or
+  // outside client) ends every preview; browser: page B previews and saves its own draft.
+  for (const how of ["grace", "unscoped", "browser"]) {
     await pixd112Story(t, async (/** @type {any} */ story) => {
-      const { root, until, refresh, otherSaves, serverAdvance } = story;
+      const { root, until, refresh, other, otherSaves, serverAdvance } = story;
       const calls = /** @type {any[]} */ (story.calls);
       r4Type(field(root, "m"), "2");
       await until("m previewed", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === true));
       assert.equal(pixd112Marker(root, "m"), "previewing · was 1", how);
       if (how === "grace") await serverAdvance(6000);
-      else assert.equal(await otherSaves({ set: { n: 3 }, reset: [] }), 200, "page B saved");
+      else if (how === "unscoped") assert.equal(await otherSaves({ set: { n: 3 }, reset: [] }), 200, "an unscoped Save");
+      else {
+        assert.equal((await other({ session: "page-b", draft: 1, values: { n: 3 } })).applied, true);
+        assert.equal(await otherSaves({ set: { n: 3 }, reset: [], session: "page-b", draft: 1 }), 200, "page B saved its draft");
+      }
+      const before = calls.length;
       await refresh();
-      const held = calls.length;
       assert.equal(pixd112Marker(root, "m"), "not previewed · showing 1", `PIXD-155 ${how}: pixdcon no longer holds the preview`);
-      assert.equal(calls.length, held);
+      assert.deepEqual(calls.slice(before).map((call) => call.method), ["GET"], `${how}: only the refresh; no preview is sent again`);
     });
   }
 });
