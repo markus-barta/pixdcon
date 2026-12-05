@@ -8098,6 +8098,16 @@ test("r4 harness: guard probe r6: render fallbacks and authority boundaries have
   // does not emit the former globally-held blob with no own IP entry.
   assert.match(model.deviceCondition(state, own).text, /On hold/);
   own.desired.held = false; assert.equal(model.heldBy(own, state.overlays), null, "the current view's explicit held=false is authoritative");
+  // Not vacuous (PIXD-108 LOW-4): with records that would hold d1, the
+  // explicit held=false still wins.
+  const holding = [
+    { ...record("ip-d1", "device-ip", { device: "d1", value: "127.0.0.9" }), restricts: "held" },
+    { ...record("blob", "blob", { value: { devices: [{ name: "d1", ip: "127.0.0.9" }] } }), confirmed: false, valid: true, raw: JSON.stringify({ devices: [{ name: "d1", ip: "127.0.0.9" }] }) },
+  ];
+  for (const one of holding) {
+    own.desired.held = true; assert.notEqual(model.heldBy(own, [one]), null, `${one.kind} holds d1`);
+    own.desired.held = false; assert.equal(model.heldBy(own, [one]), null, `explicit held=false wins over the ${one.kind} record`);
+  }
   delete own.desired.held; own.desired.address.source = "blob";
   state.overlays = []; assert.equal(model.heldBy(own, state.overlays), null);
   own.desired.enabled = true; own.desired.scene.source = "blob"; state.controller.mqttNamespace = null;
