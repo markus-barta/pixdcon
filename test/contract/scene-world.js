@@ -21,6 +21,7 @@ import {
   blobView,
   createLayers,
   planChoice,
+  takeable,
   reduce,
   sceneInputs,
 } from "../../src/overlay/scene-layers.js";
@@ -79,6 +80,20 @@ export function world(options) {
   });
   /** @type {Array<import("../../src/overlay/scene-layers.js").LayersEffect & {on: string}>} */
   const effects = [];
+  /**
+   * Devices with a staged choice whose write still runs (PIXD-91), and the
+   * retires that came meanwhile. The state store queues a retire on the
+   * device's lane, behind the choice: it runs after the write, and dies with
+   * the process.
+   *
+   * @type {Map<string, Array<{device: string, layer: string, generation: number}>>}
+   */
+  const staging = new Map();
+  /** The state store removes exactly the generation the retire names. @param {{device: string, layer: string, generation: number}} effect */
+  const removeSaved = (effect) => {
+    const key = `${effect.device}/${effect.layer}`;
+    if (saved.get(key)?.generation === effect.generation) saved.delete(key);
+  };
 
   /** What the display of a device shows, by the scene precedence over the whole state. @param {string} device */
   const shows = (device) => {
@@ -127,10 +142,10 @@ export function world(options) {
     state = result.state;
     for (const effect of result.effects) {
       effects.push({ ...effect, on: input.type });
-      // The state store removes exactly the generation the effect names.
       if (effect.type === "retire") {
-        const key = `${effect.device}/${effect.layer}`;
-        if (saved.get(key)?.generation === effect.generation) saved.delete(key);
+        const queued = staging.get(effect.device);
+        if (queued) queued.push(effect);
+        else removeSaved(effect);
       }
     }
     // The consumer computes again for exactly what was named.
@@ -225,6 +240,57 @@ export function world(options) {
       return { plan, ...feed({ type: "choice", plan }) };
     },
     /**
+     * A UI choice whose config.json write is slow (PIXD-91), as
+     * StateStore.chooseSceneNow runs it on the device's lane: planned now
+     * (nothing changes in the layers); `save` is the awaited write
+     * completing; `apply` puts the plan into effect, and the lane goes on;
+     * `drop` ends the command without it (the write failed, or the device
+     * left). Retires that came meanwhile were queued behind the command:
+     * they run when it ends, and die with the process.
+     *
+     * @param {string} device
+     * @param {string|null} scene
+     */
+    chooseLater(device, scene) {
+      const plan = planChoice(state, device, {
+        at: T0,
+        output: state.outputs.get(device) ?? "shadow",
+      });
+      staging.set(device, []);
+      let written = false;
+      /** The command ends: the retires queued behind it run. */
+      const drain = () => {
+        const queued = staging.get(device) ?? [];
+        staging.delete(device);
+        queued.forEach(removeSaved);
+      };
+      const later = {
+        plan,
+        save() {
+          if (written) return;
+          written = true;
+          choices.set(device, scene);
+          // What the plan can still take when the file is written.
+          const kept = takeable(state, plan);
+          for (const layer of /** @type {const} */ (["granular", "blob"])) {
+            const suppression = kept[layer];
+            if (suppression) saved.set(`${device}/${layer}`, suppression);
+            else saved.delete(`${device}/${layer}`);
+          }
+          // The changed config.json is read again: the device is computed anew.
+          compute(device);
+        },
+        apply() {
+          later.save();
+          const result = feed({ type: "choice", plan });
+          drain();
+          return result;
+        },
+        drop: drain,
+      };
+      return later;
+    },
+    /**
      * The device leaves the effective config: its entry is deleted from
      * config.json, and with it the saved choice and the saved suppressions.
      * The file changes first; the overlay service is told then.
@@ -254,6 +320,7 @@ export function world(options) {
     /** A new process: nothing but config.json survives. The effective config, and so who is driven, is what it was. */
     restart() {
       runs += 1;
+      staging.clear(); // the queued retires die with the process
       const outputs = [...state.outputs];
       state = createLayers({
         secret: `${name} ${runs}`,

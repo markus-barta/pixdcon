@@ -208,6 +208,14 @@ const MUST_SEE = [
   // The fourth cross-read: a record that only the new connection's late
   // replay confirms again, with the value it had (R4-1).
   "r4:record_confirmed_again_by_a_late_replay",
+  // PIXD-91 (R5-1): a choice whose config.json write is slow takes effect
+  // after a reconnect, or after the device started to drive.
+  "pixd91:choice_takes_effect_on_its_own_connection",
+  "pixd91:choice_takes_effect_on_a_later_connection",
+  "pixd91:choice_planned_in_shadow_takes_effect_driving",
+  "pixd91:choice_dropped_with_its_device",
+  "pixd91:choice_saved_then_the_process_died",
+  "pixd91:choice_ended_by_what_came_after_its_plan",
 ];
 
 /** What the long walks must have met on top of that (R4-2). */
@@ -276,6 +284,73 @@ function walk(seed, seen, long = false) {
   let shownAt = new Map();
   /** Per device: the highest choice generation of this run of the process. @type {Map<string, number>} */
   let generations = new Map();
+  /**
+   * Per device: a choice whose config.json write is still running (PIXD-91).
+   * The state store plans it, awaits the write, then puts it into effect;
+   * its command lane runs one choice of a device at a time.
+   *
+   * @type {Map<string, {later: ReturnType<ReturnType<typeof world>["chooseLater"]>, stamps: Map<string, number>, planned: number, output: "drive"|"shadow", removed: boolean, saved: boolean}>}
+   */
+  const pending = new Map();
+  /**
+   * Every choice by "<device>#<generation>": the publish clock when it was
+   * planned, and the values its plan was made against (null: whatever is
+   * stored). Independent of the reducer: what a clear or a rewrite of that
+   * generation may remove (PIXD-91 gate r1).
+   *
+   * @type {Map<string, {at: number, connection: number, granular: string|null, blob: string|null}>}
+   */
+  let plans = new Map();
+  /**
+   * How the mirror got each scene name, from the model's own broker: by the
+   * last outside delivery of it that was taken (PIXD-91 gate r2). replay:
+   * stored while pixdcon was away, its age unknown. b4: an own write of its
+   * topic was on its way, so the broker processed it before that write.
+   *
+   * @type {Map<string, {replay: boolean, b4: boolean}>}
+   */
+  const provenance = new Map();
+  /** @param {import("../../src/overlay/scene-layers.js").ChoicePlan} plan */
+  const notePlan = (plan) =>
+    plans.set(`${plan.device}#${plan.generation}`, {
+      at: now,
+      connection: connected ? connection : -1,
+      granular: plan.granular?.value ?? null,
+      blob: plan.blob?.value ?? null,
+    });
+  /**
+   * An own clear or rewrite of a choice's generation removes what pixdcon
+   * holds for the device: never a value published after the choice was
+   * planned. The one limit: a plan made against whatever is stored (value
+   * null) cannot tell a late replay from an old one.
+   *
+   * @param {string} device @param {number} generation @param {"granular"|"blob"} layer
+   */
+  const removesOnlyWhatTheChoiceReplaced = (device, generation, layer) => {
+    const plan = plans.get(`${device}#${generation}`);
+    if (!plan) return fail(`an own write of ${device} generation ${generation}, which no choice made`);
+    const held = sceneInputs(w.state(), device)[layer];
+    // A clear with nothing delivered on this connection to hide is the
+    // choice's own clear: owed on the connection it was planned on only. On a
+    // later one it would be blind (PIXD-91).
+    if (layer === "granular" && !held?.confirmed && plan.connection !== connection)
+      fail(
+        `a blind clear for ${device} (generation ${generation}, planned on connection ${plan.connection}) on connection ${connection}`,
+      );
+    if (!held || !held.confirmed) return;
+    const stamps = times.get(held.scene);
+    if (!stamps || Math.min(...stamps) <= plan.at) return;
+    const how = provenance.get(held.scene);
+    // A plan made against whatever is stored cannot tell a late replay from
+    // an old one: a value that came as a replay counts as stored before it.
+    if (plan[layer] === null && how?.replay) return;
+    // B4: the broker processed it before an own write that was on its way:
+    // older than that write, and hidden for the devices a choice supersedes.
+    if (how?.b4) return;
+    fail(
+      `the choice on ${device} (generation ${generation}, planned at ${plan.at}) removes ${held.scene} from the ${layer} layer, published at ${Math.min(...stamps)}: a newer command`,
+    );
+  };
 
   /** @param {string} message */
   const fail = (message) => {
@@ -317,6 +392,14 @@ function walk(seed, seen, long = false) {
       if (effect.type !== "publish-clear" && effect.type !== "publish-blob")
         continue;
       count(`publish:${effect.evidence}`);
+      // S1 (PIXD-91): a choice publishes nothing before its write is done.
+      const carried =
+        effect.type === "publish-clear"
+          ? [{ device: effect.device, generation: effect.generation }]
+          : effect.generations;
+      for (const { device, generation } of carried)
+        if (pending.get(device)?.later.plan.generation === generation)
+          fail(`${effect.type} for ${device} generation ${generation}, whose write is still running`);
       if (!connected) fail(`published while not connected: ${effect.type}`);
       if (["connect", "disconnect", "settled", "removed"].includes(cause))
         fail(`a ${cause} published something`);
@@ -331,6 +414,7 @@ function walk(seed, seen, long = false) {
       if (effect.type === "publish-clear") {
         if (w.state().outputs.get(effect.device) !== "drive")
           fail(`a clear for ${effect.device}, which is not driven`);
+        removesOnlyWhatTheChoiceReplaced(effect.device, effect.generation, "granular");
         uplink.push({
           topic: effect.device,
           payload: "",
@@ -338,9 +422,11 @@ function walk(seed, seen, long = false) {
           devices: [effect.device],
         });
       } else {
-        for (const { device } of effect.generations)
+        for (const { device, generation } of effect.generations) {
           if (w.state().outputs.get(device) !== "drive")
             fail(`a blob rewrite strips ${device}, which is not driven`);
+          removesOnlyWhatTheChoiceReplaced(device, generation, "blob");
+        }
         uplink.push({
           topic: "blob",
           payload: effect.payload,
@@ -555,14 +641,15 @@ function walk(seed, seen, long = false) {
       if (candidates.length === 0) return;
       const { item, index } = candidates[pick(candidates.length)];
       downlink.splice(index, 1);
+      // Is an own write on its way on this topic (not yet at the broker, or
+      // its echo not yet delivered)? Then the broker processed this message
+      // before it.
+      const ownOnItsWay =
+        uplink.some((publish) => publish.topic === item.topic) ||
+        downlink.some((other) => other.own && other.topic === item.topic);
       if (!item.retain && !item.own) {
-        // Is an own write on its way on this topic (not yet at the broker,
-        // or its echo not yet delivered)? Then the broker processed this
-        // message before it, and its publish time stands. Otherwise nothing
-        // orders it against a choice: it counts as published now.
-        const ownOnItsWay =
-          uplink.some((publish) => publish.topic === item.topic) ||
-          downlink.some((other) => other.own && other.topic === item.topic);
+        // Its publish time stands then. Otherwise nothing orders it against
+        // a choice: it counts as published now.
         if (!ownOnItsWay) {
           const carried =
             item.topic === "blob"
@@ -596,15 +683,35 @@ function walk(seed, seen, long = false) {
         if (held === item.payload && deliveredOn < connection)
           count("r4:record_confirmed_again_by_a_late_replay");
       }
-      if (item.topic === "blob")
-        feed({ type: "blob", payload: item.payload, ...meta });
-      else
-        feed({
-          type: "granular",
-          device: item.topic,
-          payload: item.payload,
-          ...meta,
-        });
+      // How the mirror gets what this outside delivery names (PIXD-91): set
+      // before the step, which may emit a clear for it at once; undone when
+      // the reducer does not take the delivery.
+      const outside =
+        !item.own && !(item.topic === "blob" && ownRun.includes(item.payload));
+      const names = !outside
+        ? []
+        : item.topic === "blob"
+          ? [...blobScenes(parseOrNull(item.payload)).values()]
+          : item.payload === ""
+            ? []
+            : [item.payload];
+      /** @type {Array<[string, {replay: boolean, b4: boolean}|undefined]>} */
+      const before = names.map((scene) => [scene, provenance.get(scene)]);
+      for (const scene of names)
+        provenance.set(scene, { replay: item.retain, b4: ownOnItsWay });
+      const { decision } =
+        item.topic === "blob"
+          ? feed({ type: "blob", payload: item.payload, ...meta })
+          : feed({
+              type: "granular",
+              device: item.topic,
+              payload: item.payload,
+              ...meta,
+            });
+      if (decision.action === "drop")
+        for (const [scene, how] of before)
+          if (how) provenance.set(scene, how);
+          else provenance.delete(scene);
     },
     brokerProcess() {
       const publish = uplink.shift();
@@ -638,7 +745,7 @@ function walk(seed, seen, long = false) {
     },
     choice() {
       const device = DEVICES[pick(3)];
-      if (!present.has(device)) return;
+      if (!present.has(device) || pending.has(device)) return;
       const scene = `c${++names}`;
       // What the user sees stored in each layer at this moment is what the
       // choice replaces.
@@ -661,6 +768,7 @@ function walk(seed, seen, long = false) {
       trace.push(`choice: ${device} = ${scene}`);
       const mark = w.effects.length;
       const { plan, decision } = w.choose(device, scene);
+      notePlan(plan);
       if (decision.action !== "apply")
         fail(`the choice was not applied: ${decision.reason}`);
       // 7. A generation is used once per device in one run of the process.
@@ -681,6 +789,127 @@ function walk(seed, seen, long = false) {
           w.state().suppressions.get(device)?.granular?.owedOn ===
           w.state().connection;
         if (!sent && !owed)
+          fail(
+            `the choice on ${device} (generation ${plan.generation}) neither sent its own clear nor owes it`,
+          );
+      }
+      carryOut(mark, "choice");
+      check();
+    },
+    choiceLater() {
+      const device = DEVICES[pick(3)];
+      if (!present.has(device) || pending.has(device)) return;
+      const scene = `c${++names}`;
+      // What the user sees now is what the choice replaces, whenever it
+      // takes effect.
+      const inputs = sceneInputs(w.state(), device);
+      /** @type {Map<string, number>} */
+      const stamps = new Map();
+      for (const layer of /** @type {const} */ (["granular", "blob"])) {
+        const held = inputs[layer];
+        const published = held ? times.get(held.scene) : undefined;
+        if (published) stamps.set(layer, Math.min(...published));
+      }
+      trace.push(`choice planned, its write waits: ${device} = ${scene}`);
+      const later = w.chooseLater(device, scene);
+      notePlan(later.plan);
+      pending.set(device, {
+        later,
+        stamps,
+        planned: connected ? connection : -1,
+        output: w.state().outputs.get(device) ?? "shadow",
+        removed: false,
+        saved: false,
+      });
+    },
+    saveLater() {
+      // The config.json write of a waiting choice completes; it takes effect later.
+      const waiting = [...pending].filter(([, entry]) => !entry.saved && !entry.removed);
+      if (waiting.length === 0) return;
+      const [device, entry] = waiting[pick(waiting.length)];
+      trace.push(`choice on ${device}: its write is done, it takes effect later`);
+      entry.saved = true;
+      entry.later.save();
+    },
+    /** @param {string} [wanted] */
+    applyLater(wanted) {
+      const waiting = [...pending.keys()];
+      if (waiting.length === 0) return;
+      const device = wanted ?? waiting[pick(waiting.length)];
+      const entry = pending.get(device);
+      if (!entry) return;
+      pending.delete(device);
+      const plan = entry.later.plan;
+      if (entry.removed) {
+        // StateStore.stillCurrent: the device left while the write ran.
+        count("pixd91:choice_dropped_with_its_device");
+        trace.push(`choice on ${device}: its write is done, the device left meanwhile`);
+        entry.later.drop();
+        check();
+        return;
+      }
+      const driving = w.state().outputs.get(device) === "drive";
+      if (entry.output === "shadow" && driving)
+        count("pixd91:choice_planned_in_shadow_takes_effect_driving");
+      if (connected)
+        count(
+          entry.planned === connection
+            ? "pixd91:choice_takes_effect_on_its_own_connection"
+            : "pixd91:choice_takes_effect_on_a_later_connection",
+        );
+      trace.push(
+        `choice takes effect: ${device} (planned on connection ${entry.planned}, now ${connected ? connection : "none"})`,
+      );
+      const mark = w.effects.length;
+      const { decision } = entry.later.apply();
+      if (decision.action !== "apply")
+        fail(`the choice was not applied: ${decision.reason}`);
+      // 7. A generation is used once per device in one run of the process.
+      const before = generations.get(device) ?? 0;
+      if (!(plan.generation > before))
+        fail(
+          `the choice on ${device} has generation ${plan.generation}; ${before} was used before in this run of the process`,
+        );
+      generations.set(device, plan.generation);
+      // What the choice replaced: what the user saw when it was planned, in
+      // each layer where its suppression lasted through the write (what
+      // arrived meanwhile may have ended it, by the usual rules).
+      for (const layer of /** @type {const} */ (["granular", "blob"])) {
+        const key = `${device}/${layer}`;
+        const lasted =
+          w.state().suppressions.get(device)?.[layer]?.generation === plan.generation;
+        const stamp = entry.stamps.get(layer);
+        if (lasted && stamp !== undefined)
+          replacedAt.set(key, Math.max(stamp, replacedAt.get(key) ?? 0));
+        // It replaced the choice before it and did not take the layer itself
+        // (S3 f, or something arrived meanwhile): nothing replaces what is
+        // stored there any more (as rule 18 in output()).
+        else if (!lasted) replacedAt.delete(key);
+        excused.delete(key);
+      }
+      const granular = w.state().suppressions.get(device)?.granular;
+      const lasted = granular?.generation === plan.generation;
+      if (!lasted) count("pixd91:choice_ended_by_what_came_after_its_plan");
+      if (connected && driving && lasted) {
+        const sent = w
+          .since(mark, "publish-clear")
+          .some(
+            (effect) =>
+              effect.device === device && effect.generation === plan.generation,
+          );
+        const owed = granular.owedOn === w.state().connection;
+        // A clear is owed on the connection the choice was planned on only.
+        if (entry.planned !== connection && owed)
+          fail(
+            `the choice on ${device} (generation ${plan.generation}), planned on connection ${entry.planned}, owes its clear on connection ${connection}`,
+          );
+        if (
+          entry.planned === connection &&
+          entry.output === "drive" &&
+          granular.output === "drive" &&
+          !sent &&
+          !owed
+        )
           fail(
             `the choice on ${device} (generation ${plan.generation}) neither sent its own clear nor owes it`,
           );
@@ -773,7 +1002,21 @@ function walk(seed, seen, long = false) {
       generations = new Map(); // and so is invariant 7
       ownRun = []; // a new process knows no rewrite of the one before
       cameBackEarly.clear();
+      // The process died during or after the write of a waiting choice: it
+      // never took effect in this run. A write that completed left the
+      // choice and its suppressions in config.json; the next run takes them.
+      if ([...pending.values()].some((entry) => entry.saved))
+        count("pixd91:choice_saved_then_the_process_died");
+      pending.clear();
       w.restart();
+      // What a new run can still publish for: the suppressions it took from config.json.
+      const kept = new Map();
+      for (const { device, suppression } of savedSuppressions(w.state())) {
+        const key = `${device}#${suppression.generation}`;
+        const plan = plans.get(key);
+        if (plan) kept.set(key, plan);
+      }
+      plans = kept;
       check();
     },
     output() {
@@ -805,6 +1048,8 @@ function walk(seed, seen, long = false) {
       trace.push(`remove: ${device}`);
       present.delete(device);
       cameBackEarly.delete(device);
+      const waiting = pending.get(device);
+      if (waiting) waiting.removed = true;
       for (const layer of ["granular", "blob"]) {
         replacedAt.delete(`${device}/${layer}`);
         excused.delete(`${device}/${layer}`);
@@ -848,6 +1093,9 @@ function walk(seed, seen, long = false) {
     ["acknowledge", 10],
     ["publishFails", 1],
     ["choice", 10],
+    ["choiceLater", 3],
+    ["saveLater", 2],
+    ["applyLater", 4],
     ["settle", 4],
     ["tick", 5],
     ["disconnect", 3],
@@ -875,6 +1123,7 @@ function walk(seed, seen, long = false) {
 
   // --- the end of the walk: let everything in flight arrive ----------------
   trace.push("— quiesce —");
+  for (const device of [...pending.keys()]) actions.applyLater(device);
   while (present.size < DEVICES.length) actions.readd();
   if (w.state().outputs.get("D1") !== "drive") fail("D1 is not driven");
   if (!connected) actions.connect();
@@ -1038,6 +1287,9 @@ const V1_BASE = "home/hsb1/pixdcon";
 const QUIET = { info() {}, warn() {}, error() {}, debug() {} };
 
 const FLEET_MUST_SEE = [
+  "fleet:reader_choice_takes_effect_after_its_write",
+  "fleet:slow_choice_made_in_shadow_then_driven",
+  "fleet:writer_choice_takes_effect_after_its_write",
   "fleet:v1_is_the_writer",
   "fleet:v2_is_the_writer",
   "fleet:second_v2_drives_too",
@@ -1481,6 +1733,27 @@ function fleetWalk(seed, seen) {
 
   const anyClient = () => clients[pick(clients.length)];
   const anyV2 = () => v2s[pick(2)];
+  /**
+   * Choices of a v2 whose config.json write still runs (PIXD-91), by
+   * "<client>/<device>": planned, put into effect later; gone when that
+   * client restarts. One per device and client (its command lane).
+   *
+   * @type {Map<string, {client: typeof I, device: string, later: ReturnType<ReturnType<typeof world>["chooseLater"]>, named: boolean, drove: boolean, given: number}>}
+   */
+  const pendingChoices = new Map();
+  /** How often a device was handed to a v2, by "<client>/<device>". @type {Map<string, number>} */
+  const given = new Map();
+  /**
+   * The process of a client dies: its choices that wait for their write die
+   * with it, and so do the retires queued behind them (its world's restart
+   * discards them; nothing is drained into config.json).
+   *
+   * @param {{name: string}} client
+   */
+  const dropPending = (client) => {
+    for (const [key, entry] of pendingChoices)
+      if (entry.client.name === client.name) pendingChoices.delete(key);
+  };
 
   const actions = {
     outsideGranular() {
@@ -1633,6 +1906,8 @@ function fleetWalk(seed, seen) {
         return;
       }
       const device = DEVICES[pick(3)];
+      // One choice of a device at a time per controller (its command lane).
+      if (pendingChoices.has(`${client.name}/${device}`)) return;
       trace.push(`choice at ${client.name}: ${device} = ${scene}`);
       const named = sceneInputs(client.w.state(), device).blob !== null;
       const mark = client.w.effects.length;
@@ -1651,6 +1926,67 @@ function fleetWalk(seed, seen) {
           );
         client.held.add(device);
         if (!named)
+          count("reader:choice_while_the_blob_names_no_scene_for_the_device");
+      }
+      carry(client, mark, "choice");
+      check(client);
+    },
+    choiceLater() {
+      const client = anyV2();
+      const device = DEVICES[pick(3)];
+      const key = `${client.name}/${device}`;
+      if (pendingChoices.has(key)) return;
+      const scene = fresh("c");
+      trace.push(`choice at ${client.name}, its write waits: ${device} = ${scene}`);
+      pendingChoices.set(key, {
+        client,
+        device,
+        later: client.w.chooseLater(device, scene),
+        named: sceneInputs(client.w.state(), device).blob !== null,
+        drove: driver.get(device) === client.name,
+        given: given.get(key) ?? 0,
+      });
+    },
+    applyLater() {
+      const keys = [...pendingChoices.keys()];
+      if (keys.length === 0) return;
+      const key = keys[pick(keys.length)];
+      const entry = pendingChoices.get(key);
+      if (!entry) return;
+      pendingChoices.delete(key);
+      const { client, device, later } = entry;
+      trace.push(`choice at ${client.name} takes effect: ${device}`);
+      const mark = client.w.effects.length;
+      const { decision } = later.apply();
+      if (decision.action !== "apply")
+        fail(`the choice was not applied: ${decision.reason}`);
+      count(
+        client.writer
+          ? "fleet:writer_choice_takes_effect_after_its_write"
+          : "fleet:reader_choice_takes_effect_after_its_write",
+      );
+      if (client.writer) chosenAt.get(client.name)?.delete(device);
+      else chosenAt.get(client.name)?.set(device, ++now);
+      carried.delete(device);
+      // S3 f: made while the controller did not drive the device, which it
+      // drives now or was handed since: the choice takes no layer.
+      const shadowThenDrove =
+        !entry.drove &&
+        (driver.get(device) === client.name ||
+          (given.get(key) ?? 0) !== entry.given);
+      if (shadowThenDrove) count("fleet:slow_choice_made_in_shadow_then_driven");
+      if (!client.writer && !shadowThenDrove) {
+        // W1: nothing another controller writes is a command for a reader,
+        // so its choice always takes the blob layer, also after a slow write.
+        if (
+          client.w.state().suppressions.get(device)?.blob?.generation !==
+          later.plan.generation
+        )
+          fail(
+            `${client.name} is not the writer, and its choice for ${device}, written slowly, does not hold against the blob`,
+          );
+        client.held.add(device);
+        if (!entry.named)
           count("reader:choice_while_the_blob_names_no_scene_for_the_device");
       }
       carry(client, mark, "choice");
@@ -1760,6 +2096,7 @@ function fleetWalk(seed, seen) {
       client.connection = 0;
       if (!client.writer && client.held.size > 0)
         count("reader:restart_while_a_choice_holds");
+      dropPending(client);
       client.w.restart();
       check(client);
     },
@@ -1795,6 +2132,7 @@ function fleetWalk(seed, seen) {
         if (chance(0.5)) driver.set(device, "I");
       }
       // I stops, too. Its clears on their way reach the store or do not.
+      dropPending(I);
       for (const publish of I.connected
         ? I.uplink.slice(0, pick(I.uplink.length + 1))
         : [])
@@ -1849,6 +2187,7 @@ function fleetWalk(seed, seen) {
       driver.set(device, next);
       const taking = v2s.find((c) => c.name === next);
       if (taking) {
+        given.set(`${next}/${device}`, (given.get(`${next}/${device}`) ?? 0) + 1);
         count("fleet:handover_to_v2");
         feedTo(taking, { type: "output", device, output: "drive" });
       } else if (next === "v1") count("fleet:handover_to_v1");
@@ -1864,6 +2203,8 @@ function fleetWalk(seed, seen) {
       ["brokerProcess", 18],
       ["acknowledge", 8],
       ["choice", 14],
+      ["choiceLater", 3],
+      ["applyLater", 4],
       ["settle", 3],
       ["tick", 6],
       ["disconnect", 3],
@@ -1887,6 +2228,7 @@ function fleetWalk(seed, seen) {
 
     // --- the end of the walk: everything in flight arrives -----------------
     trace.push("— quiesce —");
+    while (pendingChoices.size > 0) actions.applyLater();
     actions.handover("D1", "I");
     for (const client of clients) actions.connect(client);
     for (let round = 0; ; round++) {

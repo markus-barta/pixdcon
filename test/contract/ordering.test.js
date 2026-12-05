@@ -1736,6 +1736,218 @@ test("N3 siblings: an overlay that is still stored wins again the moment it is d
 });
 
 // ---------------------------------------------------------------------------
+// PIXD-91 (R5-1): a choice plan crosses the awaited config.json write. What
+// happened in between (a reconnect, the device starting to drive) is decided
+// when the plan takes effect, not by the plan.
+// ---------------------------------------------------------------------------
+
+test("PIXD-91: a choice planned on one connection and put into effect on the next mints no clear there; a value an outside client stored meanwhile shows and is never deleted", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  assert.equal(w.shows("D"), "A (overlay)");
+  const later = w.chooseLater("D", "C"); // the config.json write waits
+  w.disconnect(1);
+  w.connect(2); // an outside client stored Z meanwhile; the replay is late
+  const mark = w.effects.length;
+  later.apply();
+  assert.deepEqual(
+    w.since(mark, "publish-clear"),
+    [],
+    "nothing is cleared on connection 2 before it delivers anything",
+  );
+  w.granular("D", "Z", { retain: true, connection: 2 });
+  w.settle(2);
+  assert.deepEqual(w.since(mark, "publish-clear"), [], "Z is never deleted");
+  assert.equal(w.shows("D"), "Z (overlay)");
+});
+
+test("PIXD-91: a choice planned on one connection and put into effect on the next still supersedes the value it was made against when the new connection delivers it again", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  const later = w.chooseLater("D", "C");
+  w.disconnect(1);
+  w.connect(2);
+  const mark = w.effects.length;
+  later.apply();
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+  w.granular("D", "A", { retain: true, connection: 2 });
+  assert.equal(w.shows("D"), "C (config)");
+  assert.deepEqual(
+    w.since(mark, "publish-clear").map((effect) => effect.device),
+    ["D"],
+    "the replayed A is cleared, on connection 2, after it was delivered there",
+  );
+});
+
+test("PIXD-91: a choice planned while the device was in shadow and put into effect after it started to drive deletes nothing (S3 f): the stored overlay shows, and the saved copy does not bring the suppression back after a restart", () => {
+  const w = world({ outputs: { D: "shadow" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  const later = w.chooseLater("D", "C"); // planned in shadow
+  w.add("D", "drive"); // the device starts to drive while the write waits
+  const mark = w.effects.length;
+  later.apply();
+  assert.equal(w.shows("D"), "A (overlay)");
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+  assert.equal(w.saved.has("D/granular"), false, "the saved copy is gone");
+  w.restart();
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  assert.equal(w.shows("D"), "A (overlay)");
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+});
+
+test("PIXD-91 S1: while a choice's config.json write runs nothing changes, nothing shows differently and nothing is published; once it takes effect it hides what it replaced and clears it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.blob({ devices: [{ name: "D", scene: "B" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  const mark = w.effects.length;
+  const later = w.chooseLater("D", "C");
+  w.feed({ type: "tick" });
+  assert.equal(w.shows("D"), "A (overlay)", "no other scene shows while the write runs");
+  assert.deepEqual(w.since(mark, "publish-clear", "publish-blob"), []);
+  later.apply();
+  assert.equal(w.shows("D"), "C (config)");
+  assert.deepEqual(
+    w.since(mark, "publish-clear", "publish-blob").map((effect) => effect.type).sort(),
+    ["publish-blob", "publish-clear"],
+  );
+});
+
+test("PIXD-91 gate r2: a choice whose write fails changes nothing; the choice before it keeps hiding what it replaced, and its saved copy stays", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  w.choose("D", "B");
+  assert.equal(w.shows("D"), "B (config)");
+  const before = w.saved.get("D/granular");
+  const later = w.chooseLater("D", "C");
+  later.drop(); // the write failed
+  assert.equal(w.shows("D"), "B (config)");
+  assert.equal(w.saved.get("D/granular"), before);
+  assert.equal(w.state().suppressions.get("D")?.granular?.generation, before?.generation);
+});
+
+test("PIXD-91 gate r3 (W1): on an instance that is not the blob's writer, another controller's rewrite during the save is no command; the choice takes the blob layer and the old scene stays hidden", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" }, blobWriter: false });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  w.choose("D", "B");
+  assert.equal(w.shows("D"), "B (config)");
+  const later = w.chooseLater("D", "C");
+  w.blob({ devices: [{ name: "D", scene: "A" }], note: "rewrite" }, { retain: false, connection: 1 });
+  later.apply();
+  assert.equal(w.shows("D"), "C (config)");
+  assert.equal(w.state().suppressions.get("D")?.blob?.generation, later.plan.generation);
+  assert.equal(w.saved.get("D/blob")?.generation, later.plan.generation);
+});
+
+test("PIXD-91 gate r3: a layer that heard a newer command before the file was written is not in the file; a crash before the choice took effect cannot bring it back to clear that command", () => {
+  for (const layer of /** @type {const} */ (["granular", "blob"])) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    /** @param {string} scene @param {{retain: boolean, connection: number}} meta */
+    const deliver = (scene, meta) =>
+      layer === "granular"
+        ? w.granular("D", scene, meta)
+        : w.blob({ devices: [{ name: "D", scene }] }, meta);
+    const later = w.chooseLater("D", "C"); // planned before anything is known: whatever is stored
+    w.connect(1);
+    deliver("Z", { retain: false, connection: 1 }); // a newer command, during the save
+    later.save();
+    assert.equal(w.saved.has(`D/${layer}`), false, `${layer}: not written`);
+    w.restart(); // the process dies before the choice takes effect
+    w.connect(1);
+    const mark = w.effects.length;
+    deliver("Z", { retain: true, connection: 1 });
+    w.settle(1);
+    assert.deepEqual(w.since(mark, "publish-clear", "publish-blob"), [], layer);
+    assert.equal(w.shows("D"), `Z (${layer === "granular" ? "overlay" : "blob"})`, layer);
+  }
+});
+
+test("PIXD-91 gate r4: a slow choice made in shadow, put into effect after the device started to drive, installs no blob guard either (S3 f): with an own rewrite on its way, a newer blob for the device shows", () => {
+  const w = world({ outputs: { D: "shadow", E: "drive" }, choices: { D: "home3", E: "x" } });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D" }, { name: "E", scene: "S" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  const mark = w.effects.length;
+  w.choose("E", "e1"); // strips S: an own rewrite is on its way
+  assert.equal(w.since(mark, "publish-blob").length, 1);
+  const later = w.chooseLater("D", "C"); // in shadow; the blob names no scene for D
+  assert.equal(later.plan.blob, null);
+  w.add("D", "drive");
+  later.apply();
+  assert.equal(w.state().suppressions.get("D")?.blob, undefined, "no guard");
+  w.blob({ devices: [{ name: "D", scene: "Z" }, { name: "E", scene: "S" }] }, { retain: false, connection: 1 });
+  assert.equal(w.shows("D"), "Z (blob)");
+});
+
+test("PIXD-91 gate r1: what the new connection delivered before the plan took effect is judged as it would have been with the choice in effect: a replay of another value, granular or in the blob, shows and is never cleared or stripped", () => {
+  for (const layer of /** @type {const} */ (["granular", "blob"])) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    /** @param {string} scene @param {{retain: boolean, connection: number}} meta */
+    const deliver = (scene, meta) =>
+      layer === "granular"
+        ? w.granular("D", scene, meta)
+        : w.blob({ devices: [{ name: "D", scene }] }, meta);
+    w.connect(1);
+    deliver("A", { retain: true, connection: 1 });
+    w.settle(1);
+    const later = w.chooseLater("D", "C");
+    w.disconnect(1);
+    w.connect(2);
+    deliver("Z", { retain: true, connection: 2 }); // stored while pixdcon was away
+    w.settle(2);
+    const mark = w.effects.length;
+    later.apply();
+    assert.deepEqual(
+      w.since(mark, "publish-clear", "publish-blob"),
+      [],
+      `${layer}: Z is neither cleared nor stripped`,
+    );
+    assert.equal(w.shows("D"), `Z (${layer === "granular" ? "overlay" : "blob"})`, layer);
+    assert.equal(w.saved.has(`D/${layer}`), false, `${layer}: the saved copy is gone`);
+  }
+});
+
+test("PIXD-91 gate r1: a live value delivered on the same connection while the choice's write waits is a new command; it shows, and the choice does not clear it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  const later = w.chooseLater("D", "C");
+  w.granular("D", "Z", { retain: false, connection: 1 });
+  const mark = w.effects.length;
+  later.apply();
+  assert.deepEqual(w.since(mark, "publish-clear"), []);
+  assert.equal(w.shows("D"), "Z (overlay)");
+});
+
+test("PIXD-91 gate r1: a choice planned in shadow is dropped when the device drove at any time before it took effect, also when it is in shadow again by then (shadow, drive, shadow): the stored overlay shows and the saved copy goes", () => {
+  const w = world({ outputs: { D: "shadow" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  const later = w.chooseLater("D", "C");
+  w.add("D", "drive");
+  w.add("D", "shadow");
+  later.apply();
+  assert.equal(w.shows("D"), "A (overlay)");
+  assert.equal(w.saved.has("D/granular"), false);
+  assert.equal(w.state().suppressions.has("D"), false);
+});
+
+// ---------------------------------------------------------------------------
 // Cross-read round 4: R4-1, R4-2, R4-3 on the scene layers. Each test is the
 // sequence the review ran against the round-4 commit, and the sequences next
 // to it.

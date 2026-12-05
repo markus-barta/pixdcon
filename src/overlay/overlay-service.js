@@ -101,7 +101,18 @@
  *                  alsoStale = what own rewrites that are still on their way
  *                  carry for the device (B2).
  *      The state store writes them into config.json in the same atomic write
- *      as the choice (planSupersede, then applySupersede).
+ *      as the choice (planSupersede, then applySupersede). The plan crosses
+ *      that awaited write (PIXD-91); what happened in between is not judged
+ *      after the fact, the choice stays on the safe side when it takes
+ *      effect: its own clear is owed on the connection it was planned on
+ *      only; a layer in which an outside delivery arrived meanwhile that the
+ *      suppressions in place did not hide is not taken (it may be newer);
+ *      a plan made in shadow takes no layer once the device drove (S3 f).
+ *      The write itself holds only the layers the plan can still take when
+ *      the file is written (takeable), so a crash before the choice takes
+ *      effect cannot bring back a layer that heard something before the
+ *      write. (What arrives while the file is being written is retired
+ *      after it; a crash in between is the general limit of two writes.)
  *  S2  Effect. While a suppression exists, the layer's value for the device
  *      is not in effect and is listed as "replaced by your choice". A
  *      replay is hidden by it when it carries `value`, a value in
@@ -278,6 +289,7 @@ import {
   createLayers,
   layersView,
   planChoice,
+  takeable,
   reduce,
   sceneInputs,
 } from "./scene-layers.js";
@@ -316,6 +328,10 @@ import { createMirror, reduceMirror, topicView } from "./topic-fence.js";
  * @property {string} device
  * @property {number} generation
  * @property {IsoTime} at
+ * @property {number} connection the MQTT connection the plan was made on, -1 when disconnected or without MQTT (PIXD-91)
+ * @property {number} heardGranular outside deliveries on the device's granular topic so far (PIXD-91)
+ * @property {number} heardBlob outside deliveries on the blob topic so far (PIXD-91)
+ * @property {number} driveStarts how often the device had started to drive in this run (PIXD-91)
  * @property {SceneSuppression|null} granular null only when MQTT is not configured: there is no overlay layer then
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device and no own rewrite on its way carries one, or MQTT is not configured
  */
@@ -791,6 +807,10 @@ export class OverlayService extends EventEmitter {
         device,
         generation: (this.layers.generations.get(device) ?? 0) + 1,
         at,
+        connection: -1,
+        heardGranular: 0,
+        heardBlob: 0,
+        driveStarts: 0,
         granular: null,
         blob: null,
       };
@@ -800,6 +820,19 @@ export class OverlayService extends EventEmitter {
         output: this.deps.outputOf(device),
       }),
     );
+  }
+
+  /**
+   * The plan as config.json should hold it at the moment of the write
+   * (scene-layers.js takeable, PIXD-91): the state store calls it inside its
+   * write of the choice.
+   *
+   * @param {SupersedePlan} plan
+   * @returns {SupersedePlan}
+   */
+  takeable(plan) {
+    if (!this.deps.mqtt) return plan;
+    return freeze(takeable(this.layers, plan));
   }
 
   /**
