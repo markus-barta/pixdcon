@@ -215,20 +215,26 @@ export class StateStore extends EventEmitter {
     if (!this.states.has(device)) return;
     void this.command(device, async () => {
       if (this.require(device).runtime.origin !== "config") return;
-      if (!this.deps.config.file().valid) {
-        // Kept, and done once the file is valid again (PIXD-95 item 5).
+      // Kept, and done once the file is valid again (PIXD-95 item 5): also
+      // when the file turns out invalid only at the write's own read.
+      const hold = () =>
         this.heldRetires.set(`${device}/${layer}/${generation}`, event);
-        return;
+      if (!this.deps.config.file().valid) return hold();
+      try {
+        await this.deps.config.updateDevice(device, (raw) => {
+          const saved =
+            /** @type {import("../types.js").DeviceConfig["supersedes"]} */ (
+              raw.supersedes
+            );
+          if (saved?.[layer]?.generation !== generation) return;
+          delete saved[layer];
+          if (Object.keys(saved).length === 0) delete raw.supersedes;
+        });
+      } catch (error) {
+        if (error instanceof HttpError && error.code === "config_invalid")
+          return hold();
+        throw error;
       }
-      await this.deps.config.updateDevice(device, (raw) => {
-        const saved =
-          /** @type {import("../types.js").DeviceConfig["supersedes"]} */ (
-            raw.supersedes
-          );
-        if (saved?.[layer]?.generation !== generation) return;
-        delete saved[layer];
-        if (Object.keys(saved).length === 0) delete raw.supersedes;
-      });
     }).catch((error) =>
       this.deps.logger.error("[State] Cannot retire saved suppression", error),
     );
