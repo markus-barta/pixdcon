@@ -15385,6 +15385,113 @@ for (const name of ["settings save", "settings reset save"])
     assert.equal(result.status, "Previewing 1 change · not saved; leaving this page reverts them");
     assert.deepEqual(result.absolute, [], "PIXD-111: status, marker and next Save agree with real W1 without a Save");
   });
+/**
+ * PIXD-112: a real-server story of the device page's settings form. Real W1
+ * behind the page's fetch; `act` drives the page and the other page, then
+ * the story reads row m's marker and the status line.
+ *
+ * @param {any} t
+ * @param {(story: {root: any, calls: any[], other: (body: any) => Promise<any>, refresh: () => Promise<void>, until: (what: string, done: () => boolean) => Promise<void>}) => Promise<void>} act
+ * @param {Record<string, any>} [modules] another device page (a mutant)
+ */
+async function pixd112Story(t, act, modules = {}) {
+  const { resolve } = await import("node:path");
+  const { writeFile } = await import("node:fs/promises");
+  const schema = { ...R4_SCHEMA, j: { type: "json", label: "J", group: "General", description: "", default: {}, placeholder: "" } };
+  const path = "/api/v2/devices/d1/settings/clock";
+  const stack = await intStartStack(t, { clock: intClock(),
+    config(config) { config.devices = [{ name: "d1", type: "ulanzi", ip: "127.0.0.1:19", enabled: false, scene: "clock", sceneSettings: {} }]; config.scenes = {}; },
+    async prepare({ config, dataDir }) {
+      const file = resolve(dataDir, "clock.mjs");
+      await writeFile(file, `export default {deviceType:"ulanzi",settingsSchema:${JSON.stringify(schema)},render(){return 1000;}};`);
+      config.scenes.clock = { path: file };
+    },
+  });
+  /** @type {any[]} */ const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (!url.startsWith("/")) return intHttpFetch(input, init);
+    /** @type {any} */ const call = { method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(String(init.body)) : undefined, answered: false };
+    calls.push(call);
+    const response = await intHttpFetch(`${stack.base}${url}`, init);
+    const text = await response.text();
+    call.status = response.status; call.answer = text ? JSON.parse(text) : null; call.answered = true;
+    return new Response(text, { status: response.status, headers: response.headers });
+  };
+  const page = modules.device ?? devicePage;
+  const root = pageRoot();
+  try {
+    for (const key of [...r4State().ops.keys()]) r4SetOp(key, null);
+    applyDefaultAnswer(await request("GET", "/api/v2/bootstrap", { resource: "bootstrap" }));
+    const store = await import("../../web/js/store.js");
+    store.setLive({ state: "live", lastEventAt: Date.now(), lostSince: null, retryEveryMs: 5000 });
+    page.mount(root, { name: "d1" });
+    await intWaitFor(() => field(root, "m"), "the settings form");
+    const until = async (/** @type {string} */ what, /** @type {() => boolean} */ done) => {
+      await intWaitFor(() => calls.every((call) => call.answered) && done(), what);
+      await settle();
+    };
+    await act({
+      root, calls, until,
+      // Another page of pixdcon previews (its own session and drafts).
+      other: async (body) => {
+        const response = await intHttpFetch(`${stack.base}${path}/preview`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        return response.json();
+      },
+      // The settings state pixdcon holds now reaches the page.
+      refresh: async () => { applyDefaultAnswer(await request("GET", path, { resource: "settings:d1/clock" })); await settle(); },
+    });
+  } finally {
+    page.unmount();
+    globalThis.fetch = original;
+  }
+}
+/** @param {any} root @param {string} key */
+const pixd112Marker = (root, key) => String(root.querySelector(`.set-body [data-row="${key}"] .mk`)?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+/** MEDIUM-1: preview m = 2, then a JSON value real W1 refuses atomically; m is untouched. */
+const pixd112Refusal = async (/** @type {any} */ story) => {
+  const { root, until } = story;
+  const calls = /** @type {any[]} */ (story.calls);
+  r4Type(field(root, "m"), "2");
+  await until("m previewed", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === true));
+  r4Type(field(root, "j"), '"not-json"');
+  await until("the atomic refusal", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === false && call.answer?.rejected?.j));
+  const refusal = calls.find((call) => call.method === "PUT" && call.answer?.rejected?.j);
+  assert.equal(refusal.answer.state.values.m.preview, 2, "real W1 still holds m's preview");
+  assert.equal(pixd112Marker(root, "m"), "previewing · was 1", "PIXD-112 MEDIUM-1: m is on the display");
+};
+/** MEDIUM-2: page A previews m = 2; page B previews m = 3; A gets the newer state. */
+const pixd112OtherPage = async (/** @type {any} */ story) => {
+  const { root, until, other, refresh } = story;
+  const calls = /** @type {any[]} */ (story.calls);
+  r4Type(field(root, "m"), "2");
+  await until("m previewed", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === true));
+  assert.equal(pixd112Marker(root, "m"), "previewing · was 1");
+  const answer = await other({ session: "page-b", draft: 1, values: { m: 3 } });
+  assert.equal(answer.applied, true, "real W1 took page B's preview");
+  await refresh();
+  assert.equal(pixd112Marker(root, "m"), "not previewed · showing 3", "PIXD-112 MEDIUM-2: page B's preview is on the display, not A's edit");
+  assert.equal(statusText(root), "Changes not previewed · not saved; pixdcon kept its previous settings");
+};
+test("PIXD-112: real story: an atomic refusal of another field leaves an edit that pixdcon still previews marked previewing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await pixd112Story(t, pixd112Refusal);
+});
+test("PIXD-112: real story: when another page's preview reaches the page, its own edit is no longer marked previewing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await pixd112Story(t, pixd112OtherPage);
+});
+
+test("PIXD-112 self-test: each real story catches the form without its fix", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const refusal = await r4DeviceWithForm([["const previewing = !Object.hasOwn(refused, key) &&", "const previewing = Object.keys(refused).length === 0 &&"]]);
+  await assert.rejects(pixd112Story(t, pixd112Refusal, { device: refusal }), /PIXD-112 MEDIUM-1/);
+  const otherPage = await r4DeviceWithForm([["if (!stamp || stamp.session !== session())", "if (false)"]]);
+  await assert.rejects(pixd112Story(t, pixd112OtherPage, { device: otherPage }), /PIXD-112 MEDIUM-2/);
+});
+
 test("PIXD-111 self-test: a wrong pending status in a real story without a Save is caught", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const device = await r4DeviceWithForm([["const n = Math.max(changes, serverPreview);", "const n = Math.max(changes, serverPreview) + 1;"]]);
