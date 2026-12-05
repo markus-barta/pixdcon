@@ -1345,3 +1345,23 @@ test("PIXD-90 (gate r1): a release at stop gets what is left of the stop budget,
   await flush();
   assert.equal(cut.length, 1, "the hung render's return releases nothing more");
 });
+
+test("PIXD-90 (gate r2): a superseded acquire ends the loop also when the target changed while it was on its way", async (t) => {
+  const { SupersededLoadError } = await import("../../src/scenes/scene-runtime.js");
+  const r = loopRig(t);
+  await flush();
+  const old = r.loop.instance;
+  assert.ok(old);
+  const pending = deferred();
+  let acquires = 0;
+  r.loop.deps.scenes.acquire = async () => { acquires++; return pending.promise; };
+  r.replace();
+  for (let i = 0; i < 5 && acquires === 0; i++) { await r.clock.advance(1000); await flush(); }
+  assert.equal(acquires, 1, "a reload acquire is on its way");
+  r.loop.apply({ mode: "stop" }); // the target changes meanwhile
+  pending.reject(new SupersededLoadError(old.ref));
+  for (let i = 0; i < 30; i++) { await r.clock.advance(1000); await flush(); }
+  assert.equal(r.loop.status().alive, false, "the loop ended");
+  assert.equal(acquires, 1);
+  assert.equal(r.calls.filter((call) => call.op === "release").length, 1, "its instance is released");
+});

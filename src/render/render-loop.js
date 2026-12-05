@@ -437,8 +437,8 @@ export class RenderLoop {
           if (await this.sleep(this.probeInterval())) await this.probe();
         } catch (error) {
           if (!this.running) break;
-          if (version !== this.version || this.retry) continue;
-          // The device's output is no longer this loop's (PIXD-90, W3 item 2;
+          // First, before the target's version (PIXD-90, gate r2): the
+          // device's output is no longer this loop's (W3 item 2;
           // SupersededLoadError): the scheduler stops this runtime and builds
           // it again for the new mode. Its stop boundary, not a render
           // failure: no error counts, nothing is reported, the loop ends (an
@@ -448,6 +448,7 @@ export class RenderLoop {
             this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: output changed; this loop ends for the rebuild`);
             break;
           }
+          if (version !== this.version || this.retry) continue;
           const classified = error instanceof DeviceError || error instanceof SceneError ? error : new SceneError(error instanceof Error ? error.message : String(error), { cause: error, phase: "render" });
           this.deps.health.renderFailed(this.deps.device.name, classified);
           this.errors += 1;
