@@ -412,13 +412,21 @@ export class StateStore extends EventEmitter {
    *
    * @param {string} name
    * @returns {Promise<DeviceView>}
-   * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 not_overlay_only (the device is in config.json already), 409 config_invalid
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 not_overlay_only (the device is in config.json already), 409 device_held (its address rests on a blob not delivered again since the reconnect), 409 config_invalid
    */
   async adoptDevice(name) {
     return this.command(name, async () => {
       const state = this.require(name);
       if (state.runtime.origin !== "blob")
         throw new HttpError(409, "not_overlay_only", "Device is already saved");
+      // Its address comes from a blob this connection has not delivered
+      // again (PIXD-108 LOW-1): not a value to write into config.json.
+      if (this.deps.runtime.device(name)?.held)
+        throw new HttpError(
+          409,
+          "device_held",
+          "The MQTT config overlay that names this display's address has not been delivered again since the reconnect; add it once it is",
+        );
       const choice = this.choices.get(name);
       const supersedes = skeletonRead(
         () => this.deps.overlays.suppressions(name),

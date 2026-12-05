@@ -1210,6 +1210,37 @@ test("PIXD-95 item 2 (gate r2): an unusable entry beside it does not cost a held
   assert.equal(world.runtime.incarnationOf("extra"), life);
 });
 
+test("PIXD-108 LOW-1: a blob-only display that is held after a reconnect cannot be added to config.json with its unconfirmed address (409 device_held); once the replay confirms it, it can", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  const refused = await world.api("/api/v2/devices/extra/adopt", { method: "POST", body: {} });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error?.code ?? refused.body.code, "device_held");
+  assert.equal(world.config.get().devices.some((device) => device.name === "extra"), false, "nothing written");
+  release();
+  await until(() => world.overlays.get("blob")?.confirmed === true);
+  await world.flush();
+  const adopted = await world.api("/api/v2/devices/extra/adopt", { method: "POST", body: {} });
+  assert.equal(adopted.status, 200);
+  assert.equal(world.config.get().devices.find((device) => device.name === "extra")?.ip, "127.0.0.8");
+});
+
+test("PIXD-108 LOW-2: a held, disabled blob entry that names no type logs no 'Rejected blob' warning", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: D, ip: "127.0.0.9", enabled: false }] }));
+  const release = world.broker.holdRetained();
+  t.after(release);
+  const before = world.logLines.length;
+  await world.reconnect();
+  await world.flush();
+  assert.equal(world.runtime.device(D)?.held, true);
+  assert.deepEqual(world.logLines.slice(before).filter((line) => /Rejected blob/.test(line)), []);
+});
+
 test("gate r3 C1: a disabled blob-only device stays listed and held while retained replay waits", async (t) => {
   const world = await serviceWorld(t);
   const name = "blob-disabled";

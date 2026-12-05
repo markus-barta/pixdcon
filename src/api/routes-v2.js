@@ -106,7 +106,7 @@ export const V2_ROUTES = Object.freeze([
       "'Add to config.json' for a device that exists only in the MQTT config overlay: write its name, type and address, plus the scene chosen for it here, and nothing else of the overlay",
     body: "{}",
     ok: "DeviceView with origin 'config'",
-    errors: "404 unknown_device, 409 not_overlay_only, 409 config_invalid",
+    errors: "404 unknown_device, 409 not_overlay_only, 409 device_held (its address rests on the overlay not delivered again since the reconnect), 409 config_invalid",
     rows: "A-151",
   },
   {
