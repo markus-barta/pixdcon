@@ -412,7 +412,9 @@ export class RenderLoop {
             if (!this.surface) this.surface = await this.deps.createSurface(this.deps.device, this);
             if (!this.running || version !== this.version) continue;
             if (!this.instance || this.reload || !this.deps.scenes.isCurrent(this.instance)) {
-              const next = await this.deps.scenes.acquire(/** @type {string} */ (target.scene), this.deps.device.name);
+              // This loop's own output (PIXD-90, W3 item 3): a loop never takes
+              // an instance of the other mode.
+              const next = await this.deps.scenes.acquire(/** @type {string} */ (target.scene), this.deps.device.name, { output: this.deps.device.output });
               if (!this.running || version !== this.version) { if (next !== this.instance) await this.deps.scenes.release(next); continue; }
               const old = this.instance; this.instance = next; this.reload = false;
               if (old && old !== next) await this.deps.scenes.release(old);
@@ -433,6 +435,14 @@ export class RenderLoop {
         } catch (error) {
           if (!this.running) break;
           if (version !== this.version || this.retry) continue;
+          // The device's output is no longer this loop's (PIXD-90, W3 item 2;
+          // SupersededLoadError): the scheduler stops this runtime and builds
+          // it again for the new mode. Its stop boundary, not a render
+          // failure: no error counts, nothing is reported; wait for the stop.
+          if (error && typeof error === "object" && /** @type {{superseded?: unknown}} */ (error).superseded === true) {
+            await this.sleep(this.probeInterval());
+            continue;
+          }
           const classified = error instanceof DeviceError || error instanceof SceneError ? error : new SceneError(error instanceof Error ? error.message : String(error), { cause: error, phase: "render" });
           this.deps.health.renderFailed(this.deps.device.name, classified);
           this.errors += 1;

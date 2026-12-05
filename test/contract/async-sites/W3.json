@@ -110,7 +110,7 @@
       "test": "test/smoke/drivers-render.test.js: slow exhausted probes preserve the cycle budget"
     },
     {
-      "site": "src/render/render-loop.js:415",
+      "site": "src/render/render-loop.js:417",
       "id": "work:this.deps.scenes.acquire#1",
       "input": "scene instance acquired asynchronously",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",

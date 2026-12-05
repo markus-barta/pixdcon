@@ -1297,3 +1297,25 @@ test("held effective display: scheduler retires its runtime without requests to 
   assert.equal(overlay.state().requests.length, replayCount);
   assert.ok(r.pixoo.state().requests.length > before);
 });
+
+test("PIXD-90 (W3 items 2 and 3): the loop asks for its own output, and a superseded acquire is its stop boundary: no error counts and no failure is reported", async (t) => {
+  const { SupersededLoadError } = await import("../../src/scenes/scene-runtime.js");
+  const r = loopRig(t);
+  await flush();
+  assert.equal(r.renders(), 1);
+  const old = r.loop.instance;
+  assert.ok(old);
+  /** @type {any[]} */ const asked = [];
+  r.loop.deps.scenes.acquire = async (/** @type {string} */ _scene, /** @type {string} */ _device, /** @type {any} */ options) => {
+    asked.push(options);
+    throw new SupersededLoadError(old.ref);
+  };
+  r.replace(); // the instance is not current: the next frame boundary acquires
+  for (let i = 0; i < 5; i++) { await r.clock.advance(1000); await flush(); }
+  assert.ok(asked.length >= 1, "the loop acquired again");
+  assert.deepEqual(asked[0], { output: "drive" }, "with this loop's own output");
+  assert.equal(r.loop.errors, 0, "no error counts");
+  assert.equal(r.health.get("p")?.lastError, null, "no failure is reported");
+  assert.notEqual(r.loop.status().phase, "retrying");
+  assert.ok(asked.length <= 2, `idles until it is stopped: ${asked.length} acquires in 5 s`);
+});
