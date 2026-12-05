@@ -366,3 +366,25 @@ export default {
   assert.deepEqual(third, first, "same inputs, same frame, wherever it runs");
   assert.equal(first[3], 255, "the helper counted from 1 in its own process");
 });
+
+test("PIXD-131: a result line far above what a pipe takes at once reaches the reader whole, and the process still exits 0", async () => {
+  const module = new URL("../../tools/write-all.js", import.meta.url).href;
+  const size = 1_000_000;
+  // A scene that logs opens process.stdout, and libuv then sets the pipe
+  // non-blocking: a single writeSync writes what fits and returns.
+  const script = `void process.stdout; import { writeAll } from ${JSON.stringify(module)}; writeAll(1, JSON.stringify({ brightness: "x".repeat(${size}) }) + "\\n");`;
+  const stdout = await new Promise((done, fail) =>
+    execFile(process.execPath, ["--input-type=module", "-e", script], { maxBuffer: 4 * size, encoding: "utf8" }, (error, out) =>
+      error ? fail(error) : done(out),
+    ),
+  );
+  assert.ok(stdout.endsWith("\n"), `the line ends: ${stdout.length} bytes read`);
+  assert.equal(JSON.parse(stdout).brightness.length, size);
+});
+
+test("PIXD-131 (gate LOW): render-scene writes every line through writeAll, never with a single writeSync", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../../tools/render-scene.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /\bwriteSync\s*\(/, "a single writeSync can cut a line on a pipe");
+  assert.match(source, /writeAll\(\s*1,\s*`\$\{JSON\.stringify\(\{ name: scenario\.name/, "the result line goes through writeAll");
+});

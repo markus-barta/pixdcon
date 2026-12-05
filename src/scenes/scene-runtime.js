@@ -246,7 +246,10 @@ export class SceneRuntime {
         entry.current = null;
         entry.pending = null;
       }
-      if (entry.holders.size === 0) {
+      // Not while another loop's acquire is in flight (PIXD-90 N2): the
+      // entry is its load. Should every such caller fail, acquire's own
+      // cleanup retires the entry.
+      if (entry.holders.size === 0 && entry.acquiring === 0) {
         entry.generation++;
         this.entries.delete(key);
         replacement = entry.current;
