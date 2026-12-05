@@ -811,6 +811,12 @@ function walk(seed, seen, long = false) {
       // others on the wire is untouched.
       const publish = uplink.pop();
       if (!publish) return;
+      // An explicit clear of the blob never fails certainly (fixed, valid
+      // topic and payload; scene-layers.js X5): it stays on the wire.
+      if (publish.explicit && publish.topic === "blob") {
+        uplink.push(publish);
+        return;
+      }
       trace.push(`fail: write ${publish.write} was not sent`);
       feed({ type: "published", write: publish.write, outcome: "failed" });
       if (publish.explicit) {

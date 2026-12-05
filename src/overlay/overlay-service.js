@@ -1109,13 +1109,12 @@ export class OverlayService extends EventEmitter {
       qos: 1,
     });
     if (this.active) {
-      // offline: before the send (no connection) it was certainly not sent;
-      // after it, the end of the connection has settled the write already.
+      // offline: the end of the connection settles the write (the reducer
+      // drops what was on its way with it). error: certainly not sent.
       const outcome =
         result.outcome === "confirmed"
           ? "confirmed"
-          : result.outcome === "error" ||
-              (result.outcome === "offline" && result.connection === 0)
+          : result.outcome === "error"
             ? "failed"
             : result.outcome === "offline"
               ? null

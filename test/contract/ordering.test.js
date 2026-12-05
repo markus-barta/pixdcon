@@ -2116,7 +2116,7 @@ test("PIXD-95 item 1 (code gate r6): a replay stored while away takes the granul
   }
 });
 
-test("PIXD-95 item 1 X5 (code gate r7): a replay delivered while an explicit clear of the blob is on its way is judged as a replay when the clear certainly fails", () => {
+test("PIXD-95 item 1 X5 (code gate r8): an explicit clear of the blob whose outcome stays unknown is settled by the next connection's replay; a replay delivered before it is older than the clear and never the blob", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);
   w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
@@ -2127,11 +2127,27 @@ test("PIXD-95 item 1 X5 (code gate r7): a replay delivered while an explicit cle
   assert.ok(write);
   w.blob({ devices: [{ name: "D", scene: "G" }] }, { retain: true, connection: 2 });
   assert.equal(blobView(w.state()), null, "older than the clear");
-  w.published(write, "failed");
-  assert.equal(blobView(w.state())?.origin, "replay");
+  w.published(write, "unknown");
+  w.disconnect(2); // the clear never reached the broker
+  w.connect(3);
+  w.blob({ devices: [{ name: "D", scene: "G" }] }, { retain: true, connection: 3 });
   assert.equal(blobView(w.state())?.confirmed, true);
   assert.equal(w.shows("D"), "G (blob)");
   assert.deepEqual(w.stale(["D"]), []);
+  // A certain failure is never reported for it; should one come, the clear
+  // stays committed and the store counts as unknown.
+  const f = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  f.connect(1);
+  f.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  f.settle(1);
+  const sent = f.explicit(null, "", 1);
+  assert.ok(sent);
+  const mark = f.effects.length;
+  f.published(sent, "failed");
+  assert.equal(blobView(f.state()), null);
+  assert.equal(f.state().blob.store, null);
+  f.feed({ type: "tick" });
+  assert.deepEqual(f.since(mark, "publish-blob"), [], "nothing is published blind");
 });
 
 test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
@@ -2327,29 +2343,21 @@ test("PIXD-95 item 1 X5: an explicit clear of the blob is committed at its admis
   assert.deepEqual(w.stale(["D", "X"]), []);
 });
 
-test("PIXD-95 item 1 X5: deliveries before the clear's echo never become the blob; a clear that certainly failed puts the content back, and the last delivery meanwhile is judged as it would have been", () => {
-  for (const meanwhile of [null, "outside"]) {
+test("PIXD-95 item 1 X5: deliveries before the clear's echo never become the blob, before or after its acknowledgement", () => {
+  {
     const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
     w.connect(1);
     w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
     w.settle(1);
-    const before = blobView(w.state());
     const write = w.explicit(null, "", 1);
     assert.ok(write);
-    if (meanwhile)
-      w.blob({ devices: [{ name: "D", scene: "Z" }] }, { retain: false, connection: 1 });
-    assert.equal(blobView(w.state()), null, `${meanwhile}: older than the clear`);
-    w.published(write, "failed");
-    if (meanwhile) {
-      assert.deepEqual(documentOf(blobView(w.state())?.text ?? "null"), {
-        devices: [{ name: "D", scene: "Z" }],
-      });
-      assert.equal(w.shows("D"), "Z (blob)");
-    } else {
-      assert.deepEqual(blobView(w.state()), before);
-      assert.equal(w.shows("D"), "A (blob)");
-    }
-    assert.deepEqual(w.stale(["D"]), [], String(meanwhile));
+    w.blob({ devices: [{ name: "D", scene: "Z" }] }, { retain: false, connection: 1 });
+    assert.equal(blobView(w.state()), null, "older than the clear");
+    assert.equal(w.shows("D"), "home3 (config)");
+    w.published(write, "confirmed");
+    w.blob("", { retain: false, connection: 1 }); // its echo
+    assert.equal(blobView(w.state()), null);
+    assert.deepEqual(w.stale(["D"]), []);
   }
   // Landed: deliveries before its echo change nothing.
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
@@ -2367,8 +2375,8 @@ test("PIXD-95 item 1 X5: deliveries before the clear's echo never become the blo
   assert.equal(w.shows("D"), "home3 (config)");
 });
 
-test("PIXD-95 item 1 X5: a choice planned before an explicit clear of the blob: put into effect before the landing it strips nothing and ends with it; after the landing it takes no blob layer; after a certain failure it strips the scene as planned", () => {
-  for (const order of ["before-landing", "after-landing", "failed"]) {
+test("PIXD-95 item 1 X5: a choice planned before an explicit clear of the blob: put into effect before the landing it strips nothing and ends with it; after the landing it takes no blob layer; when the clear never arrives, the next replay is stripped", () => {
+  for (const order of ["before-landing", "after-landing", "never"]) {
     const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
     w.connect(1);
     w.blob(
@@ -2396,9 +2404,15 @@ test("PIXD-95 item 1 X5: a choice planned before an explicit clear of the blob: 
       assert.equal(w.state().suppressions.get("D")?.blob, undefined, order);
       assert.equal(w.saved.has("D/blob"), false, order);
     } else {
-      w.published(write, "failed");
+      w.published(write, "unknown");
       later.apply();
       assert.ok(w.state().suppressions.get("D")?.blob, order);
+      w.disconnect(1); // the clear never reached the broker
+      w.connect(2);
+      w.blob(
+        { devices: [{ name: "D", scene: "A" }], scenes: {} },
+        { retain: true, connection: 2 },
+      );
       const [rewrite] = w.since(mark, "publish-blob");
       assert.ok(rewrite, `${order}: the scene is stripped`);
       assert.deepEqual(documentOf(rewrite.payload), { devices: [{ name: "D" }], scenes: {} });

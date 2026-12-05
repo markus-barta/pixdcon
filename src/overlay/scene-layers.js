@@ -186,9 +186,11 @@
  *     for every device (PIXD-91), once. Until it lands, a choice is planned
  *     against what the store may still hold (the content before the clear,
  *     or what was delivered since), and saved with it: it protects also
- *     when the clear never arrives. A certain failure puts the content
- *     back, and the last delivery meanwhile is then judged as it would have
- *     been without the clear. One clear of the blob at a time.
+ *     when the clear never arrives. A certain failure is never reported for
+ *     it (fixed, valid topic and payload; admitted and sent without an await
+ *     between; "offline" comes with the end of the connection): an unknown
+ *     outcome is settled by the next connection's replay, as for every
+ *     write. One clear of the blob at a time.
  *
  * WHAT MQTT CANNOT ORDER. A live message that arrives while no own write is
  * on its way on its topic may have been published just before a UI choice
@@ -305,7 +307,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {string} payload
  * @property {Array<{device: string, generation: number}>} generations
  * @property {boolean} landed
- * @property {{restore: {text: string|null, origin: "replay"|"live"|null, delivered: number}, seen: {payload: string, retain: boolean}|null}} [explicit] an explicit clear (X5). restore: the blob as it should be before it; seen: the last delivery before its acknowledgement, a replay or live, judged as such if the clear certainly fails
+ * @property {{restore: {text: string|null, origin: "replay"|"live"|null, delivered: number}, seen: {payload: string, retain: boolean}|null}} [explicit] an explicit clear (X5). restore: the blob as it should be before it; seen: the last delivery before its acknowledgement. Until it lands, a choice is planned against seen, else restore
  */
 
 /**
@@ -1469,9 +1471,8 @@ function blobMessage(state, message, effects) {
 
   if (message.retain) {
     if (blob.live === state.connection) return drop("replay_after_live"); // M2
-    // Code gate r7: what an explicit clear that has not landed may still be
-    // undone by is kept with its kind, a replay included: should the clear
-    // certainly fail, it is judged as it came.
+    // What the store holds before an explicit clear lands: a choice made
+    // meanwhile is planned against it (X5).
     const head = blob.outstanding[0];
     if (head?.explicit && !head.landed && payload !== "") {
       blob.store = payload;
@@ -1773,7 +1774,7 @@ function published(state, result, effects) {
         explicitBlobLanded(state, effects, write, "ack");
     } else if (result.outcome === "failed") {
       blob.outstanding.splice(index, 1);
-      explicitBlobFailed(state, effects, own.explicit);
+      explicitBlobFailed(state);
     }
     return apply();
   }
@@ -1979,30 +1980,19 @@ function explicitBlobLanded(state, effects, write, evidence) {
 }
 
 /**
- * X5: an explicit clear of the blob was certainly not sent. The blob as it
- * should be is what it was before; what was delivered meanwhile is judged
- * now, as it would have been without the clear.
+ * X5: a certain failure of an explicit clear of the blob. The service never
+ * reports one: its topic and payload are fixed and valid (the gateway
+ * answers "error" for nothing else), it is admitted and sent without an
+ * await between, and "offline" comes with the end of the connection, which
+ * settles it. Should one arrive all the same, nothing is taken back: the
+ * clear stays committed, and what the store holds is unknown until the
+ * next delivery on the topic says it.
  *
  * @param {LayersState} state
- * @param {LayersEffect[]} effects
- * @param {NonNullable<BlobWrite["explicit"]>} clear
  */
-function explicitBlobFailed(state, effects, clear) {
-  const blob = state.blob;
-  const { restore } = clear;
-  setBase(state, restore.text, restore.origin ?? "live");
-  blob.delivered = restore.delivered;
-  if (clear.seen !== null)
-    blobMessage(
-      state,
-      {
-        type: "blob",
-        payload: clear.seen.payload,
-        retain: clear.seen.retain,
-        connection: state.connection,
-      },
-      effects,
-    );
+function explicitBlobFailed(state) {
+  state.blob.store = null;
+  state.blob.storeOwn = false;
 }
 
 /**
