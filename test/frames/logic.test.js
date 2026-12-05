@@ -366,6 +366,117 @@ test("set: refused for a frame that does not offer it, without args, or with a v
   assert.equal(frames.clients.enqueue("ipad-wz", "set", { interval: 10 }).args?.interval, 10);
 });
 
+test("command log (PIXD-154): one info line when a command is queued, done (with the time it took and a set's ignored keys), expired or pushed out; setting keys, never values", async (t) => {
+  const { frames, clock } = await service(t);
+  /** @type {string[]} */
+  const lines = [];
+  /** @type {string[]} */
+  const all = [];
+  frames.clients.deps = { ...frames.clients.deps, logger: { ...quiet, info: (/** @type {string} */ m) => { lines.push(m); all.push(m); } } };
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}l`, { type: "ipad", code: "151515" });
+  frames.clients.acceptPairing("ipad-wz", "151515");
+  frames.clients.report("ipad-wz", {
+    settings: { interval: 20, brightness: 0.5 },
+    capabilities: { commands: ["next", "pause", "set"], settings: { interval: [10, 20, 60], brightness: [0.2, 0.5, 1] } },
+  });
+  lines.length = 0;
+  const set = frames.clients.enqueue("ipad-wz", "set", { interval: 60, brightness: 0.2 });
+  const next = frames.clients.enqueue("ipad-wz", "next");
+  assert.deepEqual(lines, [
+    `[Frames] ipad-wz command ${set.id} set (interval, brightness) queued`,
+    `[Frames] ipad-wz command ${next.id} next queued`,
+  ]);
+  // Done 1.2 s later; the same report says the frame could not take brightness.
+  lines.length = 0;
+  await clock.advance(1200);
+  frames.clients.report("ipad-wz", { done: [set.id, next.id], ignored: ["brightness"] });
+  assert.deepEqual(lines, [
+    `[Frames] ipad-wz command ${set.id} set (interval, brightness) done after 1.2 s; ignored: brightness`,
+    `[Frames] ipad-wz command ${next.id} next done after 1.2 s`,
+  ]);
+  // A repeated done (the frame lists it until its answer) logs nothing more;
+  // a done without `ignored` says nothing about the set's keys.
+  lines.length = 0;
+  frames.clients.report("ipad-wz", { done: [set.id, next.id] });
+  const quick = frames.clients.enqueue("ipad-wz", "set", { interval: 10 });
+  frames.clients.report("ipad-wz", { done: [quick.id] });
+  const none = frames.clients.enqueue("ipad-wz", "set", { interval: 20 });
+  frames.clients.report("ipad-wz", { done: [none.id], ignored: [] });
+  assert.deepEqual(lines, [
+    `[Frames] ipad-wz command ${quick.id} set (interval) queued`,
+    `[Frames] ipad-wz command ${quick.id} set (interval) done after 0.0 s`,
+    `[Frames] ipad-wz command ${none.id} set (interval) queued`,
+    `[Frames] ipad-wz command ${none.id} set (interval) done after 0.0 s; ignored: none`,
+  ]);
+  // Not done within 30 s: one expiry line, also when the page looks first.
+  lines.length = 0;
+  const late = frames.clients.enqueue("ipad-wz", "pause");
+  await clock.advance(31_000);
+  frames.clients.view("ipad-wz");
+  assert.deepEqual(await frames.clients.waitForCommands("ipad-wz", 0), []);
+  assert.deepEqual(lines, [
+    `[Frames] ipad-wz command ${late.id} pause queued`,
+    `[Frames] ipad-wz command ${late.id} pause expired: not done within 30 s`,
+  ]);
+  // A full queue pushes out its oldest command, and says so.
+  lines.length = 0;
+  const queued = Array.from({ length: 17 }, () => frames.clients.enqueue("ipad-wz", "next"));
+  assert.equal(lines.length, 18);
+  assert.equal(lines.at(-1), `[Frames] ipad-wz command ${queued[0].id} next dropped: queue full (16)`);
+  // No setting value appears in any line (values sent: 60, 0.2, 10, 20).
+  assert.equal(all.filter((line) => / command /.test(line)).some((line) => /\b(60|0\.2|10|20)\b(?! s)/.test(line.replace(/ c\d+ /, " "))), false);
+});
+
+test("command log (PIXD-154 gate r1): a frame's own words are logged only when plain; ignored keys only for the last set and only its own keys; an expiry is not found again after a restart", async (t) => {
+  const { frames, clock, dir, list } = await service(t);
+  /** @type {string[]} */
+  const lines = [];
+  const logger = { ...quiet, info: (/** @type {string} */ m) => lines.push(m) };
+  frames.clients.deps = { ...frames.clients.deps, logger };
+  frames.clients.requestPairing("ipad-wz", `${TOKEN}g`, { type: "ipad", code: "161616" });
+  frames.clients.acceptPairing("ipad-wz", "161616");
+  // A frame names its own commands (setting keys are pixdcon's schema's):
+  // one with a line break is not logged as it is.
+  frames.clients.report("ipad-wz", {
+    capabilities: { commands: ["next", "set", "next\n[Frames] forged"], settings: { interval: [10, 60], brightness: [0.2, 1] } },
+  });
+  lines.length = 0;
+  const odd = frames.clients.enqueue("ipad-wz", "next\n[Frames] forged");
+  assert.deepEqual(lines, [`[Frames] ipad-wz command ${odd.id} ? queued`]);
+  // Two sets in one report: `ignored` speaks for the last one only, and only
+  // of its own keys; anything else the frame says there is not logged.
+  lines.length = 0;
+  const first = frames.clients.enqueue("ipad-wz", "set", { interval: 60 });
+  const last = frames.clients.enqueue("ipad-wz", "set", { brightness: 0.2 });
+  frames.clients.report("ipad-wz", { done: [odd.id, first.id, last.id], ignored: ["brightness", "interval", "secret=1", "x\ny"] });
+  assert.deepEqual(lines.slice(2), [
+    `[Frames] ipad-wz command ${odd.id} ? done after 0.0 s`,
+    `[Frames] ipad-wz command ${first.id} set (interval) done after 0.0 s`,
+    `[Frames] ipad-wz command ${last.id} set (brightness) done after 0.0 s; ignored: brightness`,
+  ]);
+  assert.equal(lines.some((line) => /secret|\n|forged/.test(line)), false);
+  // A command that lapses is logged once, and its removal is written: a
+  // restart does not find it, nor log its expiry, again.
+  lines.length = 0;
+  const lapsed = frames.clients.enqueue("ipad-wz", "next");
+  await clock.advance(31_000);
+  frames.clients.view("ipad-wz");
+  await frames.stop();
+  const again = new FramesService({
+    dir, clock, logger, zone: "Europe/Vienna",
+    album: { photos: () => list, photo: () => undefined, setSource() {}, hasSource: () => true, syncNow: async () => ({ ok: true, photos: 0, added: 0, removed: 0 }), start() {}, stop() {}, status: () => ({}) },
+    render: { renderEink: async () => Buffer.alloc(0), renderWedge: async () => Buffer.alloc(0), focus: async () => ({ box: null, faces: 0 }), thumbnail: async () => Buffer.alloc(0) },
+  });
+  await again.start();
+  again.clients.view("ipad-wz");
+  assert.deepEqual(await again.clients.waitForCommands("ipad-wz", 0), []);
+  await again.stop();
+  assert.deepEqual(lines, [
+    `[Frames] ipad-wz command ${lapsed.id} next queued`,
+    `[Frames] ipad-wz command ${lapsed.id} next expired: not done within 30 s`,
+  ]);
+});
+
 test("set: never before the frame reported it takes set; a set nobody fetches shows as expired on the page; a pending set survives a restart", async (t) => {
   const { frames, clock, dir, list } = await service(t);
   frames.clients.requestPairing("ipad-wz", `${TOKEN}v`, { type: "ipad", code: "121212" });
@@ -390,6 +501,8 @@ test("set: never before the frame reported it takes set; a set nobody fetches sh
   // Nobody fetches it: the page sees it expire without any poll.
   await clock.advance(30_000);
   assert.equal(again.clients.view("ipad-wz").lastSet?.status, "expired");
+  // The lapse is written (PIXD-154): stop before the folder goes.
+  await again.stop();
 });
 
 test("acknowledged commands: a duplicate done waits for the running write; a failed write stays pending and fails the report", async (t) => {
