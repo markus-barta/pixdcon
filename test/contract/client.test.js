@@ -1832,6 +1832,50 @@ test("PIXD-95 (gate r1): after the end of a scene's preview failed, the scene's 
   }
 });
 
+test("PIXD-95 (gate r2): the end of a scene's preview names the page's draft of the moment the form left, not of when its turn came; a preview typed after the scene opened again stays", async () => {
+  const calls = heldFetch();
+  const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch }), `${epoch}-11`);
+    await settle();
+    typeInto(field(root, "n"), "5");
+    await settle();
+    const first = pending(calls, "PUT", "/settings/clock/preview"); // its answer is held
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 12 });
+    await settle();
+    pending(calls, "GET", "/settings/weather").answer(200, sceneSettings("d1", "weather", { epoch }), `${epoch}-13`);
+    await settle();
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 3, scene: "clock" }), resource: "device:d1", generation: 0, epoch, seq: 14 });
+    await settle();
+    pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch, rev: 3 }), `${epoch}-15`);
+    await settle();
+    typeInto(field(root, "n"), "6"); // typed before the end's turn came
+    await settle();
+    first.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 4, effective: { n: 5 }, preview: { session: "s1", draft: first.body.draft } }), rejected: {}, applied: true }, `${epoch}-16`);
+    await settle();
+    const end = calls.find((c) => c.method === "DELETE" && c.url.includes("/settings/clock/preview"));
+    assert.ok(end, "the end of the first form's preview is sent");
+    const draft = Number(new URL(end.url, "http://x").searchParams.get("draft"));
+    assert.ok(draft >= first.body.draft, `the end covers the first preview (draft ${draft}, preview ${first.body.draft})`);
+    const later = calls.filter((c) => c.method === "PUT" && c.url.includes("/settings/clock/preview")).at(-1);
+    if (later && later !== first)
+      assert.ok(draft < later.body.draft, `the preview typed after the scene opened again stays (end ${draft}, preview ${later.body.draft})`);
+    else {
+      // The new preview waits in the lane behind the end: its draft is the edit's.
+      end.answer(200, sceneSettings("d1", "clock", { epoch, rev: 5 }), `${epoch}-17`);
+      await settle();
+      const next = calls.filter((c) => c.method === "PUT" && c.url.includes("/settings/clock/preview")).at(-1);
+      assert.ok(next && next !== first, "the new edit is previewed");
+      assert.ok(draft < next.body.draft, `the preview typed after the scene opened again stays (end ${draft}, preview ${next.body.draft})`);
+    }
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
 test("r3 gate Q4 (Revert): Revert ends the preview in the scene's lane; an edit typed meanwhile is previewed after the end, so the end cannot remove it", async () => {
   const calls = heldFetch();
   const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);

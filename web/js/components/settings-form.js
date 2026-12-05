@@ -267,14 +267,16 @@ export function retryEnd(view, scene, session) {
   if (!session) return;
   const device = view.name;
   const key = endSlot(device, scene, view);
+  // The page's draft when Retry was asked for, not when its turn comes: a
+  // preview typed meanwhile stays (PIXD-95).
+  const draft = pageDraftNow();
   start(
     key,
     (current) =>
       enqueue(`${device}/${scene}`, async () => {
         if (!current()) return;
         applyAnswer(
-          // The page's draft now (PIXD-95): a preview it sends later stays.
-          await request("DELETE", `${previewPath(device, scene)}?session=${encodeURIComponent(session)}&draft=${pageDraftNow()}`, {
+          await request("DELETE", `${previewPath(device, scene)}?session=${encodeURIComponent(session)}&draft=${draft}`, {
             resource: `settings:${device}/${scene}`,
           }),
         );
@@ -422,15 +424,18 @@ export function createSettingsForm(host, options) {
     const id = session();
     if (!id || !of.scene || of.scene.startsWith("builtin:")) return Promise.resolve();
     const held = of === scope && current?.preview?.session === id;
+    // The page's draft when the form leaves, not when its end's turn comes:
+    // a preview typed meanwhile (the scene opened again) stays (PIXD-95).
+    const draft = pageDraftNow();
     return enqueue(laneOf(of), async () => {
       if (!owned(of.owner, ["epoch"])) return;
       if (!of.previewed && !held && !op(endKey(of)).failure) return;
       try {
         await follow(endKey(of), async () =>
           applyAnswer(
-            // The page's draft (PIXD-95): it covers every preview this page
-            // sent, also one an earlier form left; a newer one stays.
-            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}&draft=${pageDraftNow()}`, {
+            // It covers every preview this page sent before, also one an
+            // earlier form left; a newer one stays (PIXD-95).
+            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}&draft=${draft}`, {
               resource: resource(of),
             }),
           ),

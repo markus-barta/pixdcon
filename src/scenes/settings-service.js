@@ -506,8 +506,10 @@ export class SettingsService extends EventEmitter {
   endPreview(session, scope) {
     if (scope?.draft !== undefined && !scope.device && !scope.scene) {
       checkDraft(session, scope.draft);
-      this.ended.delete(session);
-      this.ended.set(session, Math.max(scope.draft, this.ended.get(session) ?? -1));
+      // An older end that arrives late never lowers the fence.
+      const before = this.ended.get(session) ?? -1;
+      this.ended.delete(session); // the newest end goes last
+      this.ended.set(session, Math.max(scope.draft, before));
       for (const old of this.ended.keys()) {
         if (this.ended.size <= ENDED_KEPT) break;
         this.ended.delete(old);

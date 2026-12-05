@@ -547,6 +547,21 @@ test("PIXD-95 preview fence (gate r1): a Revert that arrives before its preview 
   assert.equal(bad.status, 400);
 });
 
+test("PIXD-95 preview fence (gate r2): an older end of a page that arrives after a newer one never lowers the fence", async (t) => {
+  const world = await serviceWorld(t);
+  world.settings.sessionConnection("p2", true);
+  world.settings.endPreview("p2", { draft: 8 });
+  world.settings.endPreview("p2", { draft: 4 }); // a beacon of an earlier visit, late
+  assert.equal(
+    world.settings.preview(D, "A", { session: "p2", draft: 8, values: { n: 7 } }).applied,
+    false,
+  );
+  assert.equal(
+    world.settings.preview(D, "A", { session: "p2", draft: 9, values: { n: 7 } }).applied,
+    true,
+  );
+});
+
 test("PIXD-95 preview fence (gate r1): a preview of a page without a live connection ends after the grace time, also one that came late; with the connection open it stays", async (t) => {
   const world = await serviceWorld(t);
   assert.equal(

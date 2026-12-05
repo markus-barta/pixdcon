@@ -608,7 +608,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/scenes/settings-service.js:559",
+      "site": "src/scenes/settings-service.js:561",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -617,7 +617,7 @@
       "was": "SettingsService.sessionConnection"
     },
     {
-      "site": "src/scenes/settings-service.js:560",
+      "site": "src/scenes/settings-service.js:562",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -625,7 +625,7 @@
       "test": "test/contract/overlay-rules.test.js: preview rule 2:"
     },
     {
-      "site": "src/scenes/settings-service.js:710",
+      "site": "src/scenes/settings-service.js:712",
       "id": "then:entry.lane.run().catch#1",
       "input": "scene-instance subscriber fails or its lane was closed",
       "metadata": "InstanceRef and subscriber lane",
