@@ -2116,6 +2116,24 @@ test("PIXD-95 item 1 (code gate r6): a replay stored while away takes the granul
   }
 });
 
+test("PIXD-95 item 1 X5 (code gate r7): a replay delivered while an explicit clear of the blob is on its way is judged as a replay when the clear certainly fails", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  w.disconnect(1);
+  w.connect(2);
+  const write = w.explicit(null, "", 2); // before the replay arrives
+  assert.ok(write);
+  w.blob({ devices: [{ name: "D", scene: "G" }] }, { retain: true, connection: 2 });
+  assert.equal(blobView(w.state()), null, "older than the clear");
+  w.published(write, "failed");
+  assert.equal(blobView(w.state())?.origin, "replay");
+  assert.equal(blobView(w.state())?.confirmed, true);
+  assert.equal(w.shows("D"), "G (blob)");
+  assert.deepEqual(w.stale(["D"]), []);
+});
+
 test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);

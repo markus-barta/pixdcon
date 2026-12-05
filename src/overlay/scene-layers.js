@@ -305,7 +305,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {string} payload
  * @property {Array<{device: string, generation: number}>} generations
  * @property {boolean} landed
- * @property {{restore: {text: string|null, origin: "replay"|"live"|null, delivered: number}, seen: string|null}} [explicit] an explicit clear (X5). restore: the blob as it should be before it; seen: the last live delivery before its acknowledgement, judged if the clear certainly fails
+ * @property {{restore: {text: string|null, origin: "replay"|"live"|null, delivered: number}, seen: {payload: string, retain: boolean}|null}} [explicit] an explicit clear (X5). restore: the blob as it should be before it; seen: the last delivery before its acknowledgement, a replay or live, judged as such if the clear certainly fails
  */
 
 /**
@@ -831,7 +831,7 @@ export function planChoice(state, device, choice) {
   )?.explicit;
   const against = clearing
     ? clearing.seen !== null
-      ? { text: clearing.seen, delivered: current }
+      ? { text: clearing.seen.payload, delivered: current }
       : clearing.restore
     : { text: blob.base, delivered: blob.delivered };
   const againstParsed = parseBlob(against.text);
@@ -1469,6 +1469,15 @@ function blobMessage(state, message, effects) {
 
   if (message.retain) {
     if (blob.live === state.connection) return drop("replay_after_live"); // M2
+    // Code gate r7: what an explicit clear that has not landed may still be
+    // undone by is kept with its kind, a replay included: should the clear
+    // certainly fail, it is judged as it came.
+    const head = blob.outstanding[0];
+    if (head?.explicit && !head.landed && payload !== "") {
+      blob.store = payload;
+      blob.storeOwn = ownWriteOf(state, payload) > 0;
+      head.explicit.seen = { payload, retain: true };
+    }
     if (blob.outstanding.length > 0) return drop("before_own_write");
     if (payload === "") return drop("empty_replay");
     const own = ownWriteOf(state, payload) > 0;
@@ -1513,7 +1522,7 @@ function blobMessage(state, message, effects) {
     if (!head.landed) {
       blob.store = payload;
       blob.storeOwn = ownWriteOf(state, payload) > 0;
-      head.explicit.seen = payload;
+      head.explicit.seen = { payload, retain: false };
     }
     return drop("before_own_write");
   }
@@ -1988,8 +1997,8 @@ function explicitBlobFailed(state, effects, clear) {
       state,
       {
         type: "blob",
-        payload: clear.seen,
-        retain: false,
+        payload: clear.seen.payload,
+        retain: clear.seen.retain,
         connection: state.connection,
       },
       effects,
