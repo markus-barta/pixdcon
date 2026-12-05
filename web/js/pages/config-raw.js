@@ -34,7 +34,7 @@
 import { ApiError, request } from "../api.js";
 import { capture, clearNote, dropOwn as drop, effect, failureText, follow, forgetIdle, observeResource, op, start } from "../ops.js";
 import { icon, setHtml, setStatusLine } from "../dom.js";
-import { clock, esc } from "../format.js";
+import { clock, esc, failureMessage } from "../format.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { pageCondition } from "../view/model.js";
 
@@ -210,7 +210,7 @@ function load(base = { opened, revision }, tries = 0) {
         if (decision.reason === "not_newer" && tries < 3) load(base, tries + 1);
         else again = base;
       },
-      describe: (error) => `config.json could not be loaded: ${failureText(error)}`,
+      describe: (error) => failureMessage(failureText(error), "config.json could not be loaded"),
       failed: () => {
         if (base.opened !== opened || !root) return;
         loading = false;

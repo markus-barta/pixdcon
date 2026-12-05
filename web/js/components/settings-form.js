@@ -548,6 +548,15 @@ export function createSettingsForm(host, options) {
         },
         failed: (error) => {
           of.previewFailure = failureText(error);
+          // No answer in time (PIXD-110 LOW-5): what this request carried may
+          // be on the display or not; an earlier "not previewed" no longer holds.
+          if (/did not answer within|hat innerhalb von \d+ s nicht geantwortet/.test(of.previewFailure))
+            effect(owner, ["epoch", "scene", "schema"], () => {
+              for (const [key, draft] of plan.sent) {
+                const edit = of.book.edits.get(key);
+                if (edit?.draft === draft) delete edit.previewApplied;
+              }
+            });
         },
       });
     } catch {
@@ -855,7 +864,7 @@ export function createSettingsForm(host, options) {
       rows = new Map();
       setHtml(
         body,
-        `<div class="below" style="color:var(--bad)">${icon("alert")}Settings could not be loaded: ${esc(loadError)} <button class="btn" type="button" data-act="retry">${icon("reload")}Retry</button></div>`,
+        `<div class="below" style="color:var(--bad)">${icon("alert")}${esc(failureMessage(loadError, "Settings could not be loaded"))} <button class="btn" type="button" data-act="retry">${icon("reload")}Retry</button></div>`,
       );
     } else if (current) {
       const keys = Object.keys(current.schema ?? {});

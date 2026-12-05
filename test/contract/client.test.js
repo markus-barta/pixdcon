@@ -15565,6 +15565,47 @@ const pixd112LateAnswer = async (/** @type {any} */ story) => {
   assert.equal(pixd112Marker(root, "m"), "not previewed · showing 1", "PIXD-112 gate r1: a late answer does not claim what a newer state took back");
   assert.equal(statusText(root), "Changes not previewed · not saved; pixdcon kept its previous settings");
 };
+test("PIXD-110 LOW-5 (gate r1): a request that times out makes every edit it carried uncertain, also one another page's preview had marked not previewed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await pixd112Story(t, async (/** @type {any} */ story) => {
+    const { root, until, other, hold, refresh } = story;
+    const calls = /** @type {any[]} */ (story.calls);
+    r4Type(field(root, "n"), "2");
+    await until("n previewed", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === true));
+    assert.equal((await other({ session: "page-b", draft: 1, values: { n: 9 } })).applied, true);
+    await refresh();
+    assert.equal(pixd112Marker(root, "n"), "not previewed · showing 9");
+    const late = hold();
+    r4Type(field(root, "m"), "3");
+    await until("A's preview of n and m processed", () => calls.some((call) => call.method === "PUT" && call.processed && call.body?.values?.m === 3));
+    t.mock.timers.tick(15_000);
+    await settle();
+    assert.match(pixd112Marker(root, "n"), /^not confirmed · was /, "n was carried by the request that timed out");
+    assert.match(pixd112Marker(root, "m"), /^not confirmed · was /);
+    late.release();
+    await until("the late answer", () => calls.every((call) => call.answered));
+  });
+});
+
+test("PIXD-110 LOW-3 (gate r1): a settings load that gets no answer in time keeps its load label", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    pending(calls, "GET", "/settings/clock"); // no answer
+    t.mock.timers.tick(120_000);
+    await settle();
+    const text = String(root.querySelector(".set-body .below")?.textContent ?? "").replace(/\s+/g, " ").trim();
+    assert.match(text, /^Settings could not be loaded: pixdcon did not answer within 15 s\./, text);
+    assert.doesNotMatch(text, /[Nn]ot confirmed/);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
 test("PIXD-112: real story: an atomic refusal of another field leaves an edit that pixdcon still previews marked previewing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await pixd112Story(t, pixd112Refusal);
