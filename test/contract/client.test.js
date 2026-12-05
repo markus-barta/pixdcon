@@ -9075,6 +9075,8 @@ function r6xPersistentWrites(files) {
       if (computed && operation) add(m.index, src.slice(m.index, cursor).trim().replace(/\s+/g, " "), operation[1]);
     }
     for (const m of code.matchAll(/\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.(set|delete|add|clear|push|splice)\s*\(/g)) add(m.index, m[1], `.${m[2]}`);
+    // An own-property definition is a write of its target too (PIXD-108 LOW-3).
+    for (const m of code.matchAll(/\b(?:Object|Reflect)\.defineProperty\s*\(\s*([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g)) add(m.index, m[1], "defineProperty");
   }
   return out;
 }
@@ -9485,7 +9487,16 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // false when the state names another page's preview, synchronously; the
   // real-server story "PIXD-112: real story: when another page's preview
   // reaches the page …" and its self-test run it.
-  assert.equal(digest, "c71da51f3435c6d17d09e60c3f40ba8ab615d6095f415f5636b4c94b52c2534b", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: c71da51f3435c6d17d09e60c3f40ba8ab615d6095f415f5636b4c94b52c2534b
+  // PIXD-108 LOW-3: 424 -> 427 writers; the extractor now sees
+  // Object/Reflect.defineProperty (kind "defineProperty"), owner tags
+  // unchanged. view/drafts.js previewPlan `values` and saveBody `set`: the A2
+  // own-property definitions of local builders, synchronous, witnessed by
+  // "gate r3 A2: own __proto__ setting is previewed, submitted and saved by
+  // real W1/W4"; pages/config-raw.js load `base`: the load's owner token,
+  // defined once and synchronously on the load's own start record (the
+  // config raw R4 kinds and the raw editor's load stories run it).
+  assert.equal(digest, "2bdbf9a5060063f0cdd11fd6c1ea0f68e1d4475ba2bf19a0d7ddb4ad8b40a6a4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
