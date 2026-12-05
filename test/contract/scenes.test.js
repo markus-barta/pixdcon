@@ -1768,11 +1768,12 @@ test("scenes watcher debounce: an edit inside the debounce is read by the same r
   await clock.pass(400);
   assert.deepEqual(delays, [], "no reload inside the debounce");
   await writeWhole(file, "// editor save, part 2");
-  await clock.until(() => delays.length === 1, "the reload starts", 1000);
+  await clock.until(() => delays.length === 1, "the reload starts");
   assert.deepEqual(delays, [500]);
   await settles(() => seen.length === 1);
   await clock.pass(600);
-  assert.deepEqual(seen, ["// editor save, part 2"], "one reload, of the last content");
+  assert.equal(delays.length, 1, "one reload");
+  assert.deepEqual(seen, ["// editor save, part 2"], "of the last content");
 });
 
 test("scenes watcher recovery: missing/replaced directories and resource pictures, without repeated reloads", async (t) => {
@@ -1886,15 +1887,17 @@ function watcherClock(t) {
   return {
     now: () => now,
     /**
-     * Move time on until `done` holds, at most `limitMs`.
-     * @param {() => boolean} done @param {string} what @param {number} [limitMs]
+     * Move time on until `done` holds. The bound is real time, not watcher
+     * time: a late native hint restarts a timer, so watcher time runs as far
+     * as the watcher needs (PIXD-137 gate r2).
+     * @param {() => boolean} done @param {string} what
      */
-    async until(done, what, limitMs = 2000) {
-      const end = now + limitMs;
+    async until(done, what) {
+      const deadline = Date.now() + 10_000;
       for (;;) {
         await turn();
         if (done()) return;
-        assert.ok(now < end, `${what} within ${limitMs} ms`);
+        assert.ok(Date.now() < deadline, `${what} (watcher time ${now} ms)`);
         step();
       }
     },
