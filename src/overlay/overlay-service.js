@@ -707,7 +707,15 @@ export class OverlayService extends EventEmitter {
             name: entry.name,
             // Identity for a disabled blob-only device, never permission to
             // use its unconfirmed address: deviceHeld also keeps it stopped.
-            ...(allowed.held ? { type: entry.type, ip: entry.ip } : {}),
+            // Only what the entry has (PIXD-108 LOW-2): a type it does not
+            // name would override config.json's and be refused ("Rejected
+            // blob").
+            ...(allowed.held
+              ? {
+                  ...(typeof entry.type === "string" ? { type: entry.type } : {}),
+                  ip: entry.ip,
+                }
+              : {}),
             enabled: false,
           });
       }
