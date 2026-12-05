@@ -1128,7 +1128,7 @@ export function createSettingsForm(host, options) {
         // An edit whose preview is still on its way keeps its verdict open;
         // that preview's answer gives it.
         const stamp = current.preview;
-        if (stamp && stamp.session !== session())
+        if (!stamp || stamp.session !== session())
           for (const edit of scope.book.edits.values())
             if (edit.previewApplied === true) edit.previewApplied = false;
         scope.book.reconcile(current.schema ?? {});
