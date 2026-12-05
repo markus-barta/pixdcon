@@ -1614,7 +1614,8 @@ test("r2 finding 6, settings form: the preview of a scene ends when the display 
     await settle();
     typeInto(field(root, "n"), "5");
     await settle();
-    pending(calls, "PUT", "/settings/clock/preview").answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 1 } }), rejected: {}, applied: true }, `${epoch}-12`);
+    const previewed = pending(calls, "PUT", "/settings/clock/preview");
+    previewed.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 1 } }), rejected: {}, applied: true }, `${epoch}-12`);
     await settle();
     applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 13 });
     await settle();
@@ -1624,8 +1625,9 @@ test("r2 finding 6, settings form: the preview of a scene ends when the display 
     left = true;
     await settle();
     const ends = calls.filter((c) => c.method === "DELETE" && c.url.includes("/preview"));
-    // The end carries the form's draft (PIXD-95): a newer preview of the page stays.
-    assert.deepEqual(ends.map((c) => c.url), ["/api/v2/devices/d1/settings/clock/preview?session=s1&draft=1"]);
+    // The end carries the form's draft (PIXD-95): the one it previewed; a
+    // newer preview of the page stays. Draft numbers are page-wide.
+    assert.deepEqual(ends.map((c) => c.url), [`/api/v2/devices/d1/settings/clock/preview?session=s1&draft=${previewed.body.draft}`]);
   } finally {
     if (!left) devicePage.unmount();
     await drain(calls);
