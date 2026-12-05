@@ -1876,6 +1876,53 @@ test("PIXD-95 (gate r2): the end of a scene's preview names the page's draft of 
   }
 });
 
+test("PIXD-108 LOW-5: Discard of a removed edit, once the display switched scene or the page was left, does nothing: the old button is gone with its form and sends no preview", async () => {
+  for (const how of ["switch", "leave"]) {
+    const calls = heldFetch();
+    const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
+    const root = pageRoot();
+    devicePage.mount(root, { name: "d1" });
+    let mounted = true;
+    try {
+      const two = { n: { type: "int", label: "N", group: "General", description: "", default: 1, placeholder: "" }, m: { type: "int", label: "M", group: "General", description: "", default: 1, placeholder: "" } };
+      const oneLeft = { m: two.m };
+      pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch, schema: two }), `${epoch}-11`);
+      await settle();
+      typeInto(field(root, "n"), "5");
+      await settle();
+      const sent = pending(calls, "PUT", "/settings/clock/preview");
+      sent.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, schema: two, effective: { n: 5 }, preview: { session: "s1", draft: sent.body.draft } }), rejected: {}, applied: true }, `${epoch}-12`);
+      await settle();
+      // The scene's definition loses n: the edit stays, removed, with Discard.
+      applyDefaultAnswer({ body: sceneSettings("d1", "clock", { epoch, rev: 3, schema: oneLeft }), resource: "settings:d1/clock", generation: 0, epoch, seq: 13 });
+      await settle();
+      for (const call of calls.filter((c) => !c.answered && c.method === "PUT" && c.url.includes("/settings/clock/preview")))
+        call.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 4, schema: oneLeft }), rejected: {}, applied: true }, `${epoch}-14`);
+      await settle();
+      const discard = root.querySelector('[data-removed="n"] [data-act="discard"]');
+      assert.ok(discard, `${how}: Discard is offered for the removed edit`);
+      if (how === "switch") {
+        applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 15 });
+        await settle();
+        for (const call of calls.filter((c) => !c.answered)) call.answer(200, call.method === "GET" ? sceneSettings("d1", "weather", { epoch }) : sceneSettings("d1", "clock", { epoch, rev: 5, schema: oneLeft }), `${epoch}-16`);
+        await settle();
+      } else {
+        devicePage.unmount();
+        mounted = false;
+        await settle();
+      }
+      const before = calls.length;
+      assert.equal(click(discard), true);
+      await settle();
+      assert.deepEqual(calls.slice(before).map((c) => `${c.method} ${c.url}`), [], `${how}: the old Discard sends nothing`);
+      if (how === "switch") assert.equal(root.querySelector('[data-removed="n"]'), null, "the form of the scene shown now has no removed edit");
+    } finally {
+      if (mounted) devicePage.unmount();
+      await drain(calls);
+    }
+  }
+});
+
 test("r3 gate Q4 (Revert): Revert ends the preview in the scene's lane; an edit typed meanwhile is previewed after the end, so the end cannot remove it", async () => {
   const calls = heldFetch();
   const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
@@ -16297,7 +16344,10 @@ test("gate r3 A7: real refusals retain their action label; timeout subjects surv
       const text = failureMessage(`${label}: pixdcon did not answer within 15 s.`, label);
       const claim = lang === "de" ? subject ? "nicht bestätigt" : "Nicht bestätigt" : subject ? "not confirmed" : "Not confirmed";
       const reason = lang === "de" ? "pixdcon hat innerhalb von 15 s nicht geantwortet." : "pixdcon did not answer within 15 s.";
-      assert.equal(text, `${subject ? `${subject} ` : ""}${claim}: ${reason}`);
+      // German: the claim and the reason are pinned, not the subject, which
+      // stays English until the subjects are translated (PIXD-110 LOW-4).
+      if (lang === "de") assert.ok(text.endsWith(`${claim}: ${reason}`), text);
+      else assert.equal(text, `${subject ? `${subject} ` : ""}${claim}: ${reason}`);
       assert.equal(failureMessage(text), text, "PIXD-105: formatting a stored failure again preserves its subject");
       assert.doesNotMatch(text, /Not changed|Nicht geändert/);
     }
