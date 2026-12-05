@@ -920,6 +920,29 @@ test("scene acquire output guard: exported superseded error marks stale callers 
   assert.equal(control.started, 2);
 });
 
+test("PIXD-90 (W3 item 1): two loops that hold the same instance (one cut loose by its stop deadline, one built again) each release their own hold; the first release does not destroy it under the other", async (t) => {
+  const { runtime, control, contexts } = await virtualRuntimePeer(t);
+  const gate = Promise.withResolvers();
+  control.gate = gate;
+  // The old loop's acquire hangs in the init; the rebuilt loop acquires the same.
+  const late = runtime.acquire("scene", "first", { output: "drive" });
+  await waitFor(() => control.started === 1);
+  const rebuilt = runtime.acquire("scene", "first", { output: "drive" });
+  gate.resolve(undefined);
+  const [old, fresh] = await Promise.all([late, rebuilt]);
+  assert.equal(old, fresh, "one instance, two holds");
+  // The old loop, stopped meanwhile, releases what its late acquire got.
+  await runtime.release(old);
+  assert.equal(runtime.instances.size, 1, "still held by the rebuilt loop");
+  assert.equal(runtime.isCurrent(fresh), true);
+  assert.equal(control.live.size, 1);
+  assert.deepEqual([...contexts.subscriptions.keys()], [fresh.ref.token]);
+  await runtime.release(fresh);
+  assert.equal(runtime.instances.size, 0);
+  assert.equal(runtime.entries.size, 0);
+  assert.equal(control.live.size, 0);
+});
+
 test("PIXD-90 N2: the last holder's release does not cancel another loop's first acquire in flight: a shadow init held across release(drive) hands out its instance", async (t) => {
   const { runtime, control, devices } = await virtualRuntimePeer(t);
   const policy = devices.get("first");
@@ -1234,7 +1257,9 @@ test("scene ownership model: seeded lifecycle walks preserve owners, state paths
         const old = held.get(key);
         const instance = await peer.runtime.acquire(scene, device);
         held.set(key, instance);
-        if (old && old !== instance) await peer.runtime.release(old);
+        // Every acquire holds once and is released once (PIXD-90), also
+        // one that handed back the instance held already.
+        if (old) await peer.runtime.release(old);
       } else if (operation === "release") {
         const instance = held.get(key);
         if (instance) {

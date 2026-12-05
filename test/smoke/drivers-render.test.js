@@ -1298,7 +1298,7 @@ test("held effective display: scheduler retires its runtime without requests to 
   assert.ok(r.pixoo.state().requests.length > before);
 });
 
-test("PIXD-90 (W3 items 2 and 3): the loop asks for its own output, and a superseded acquire is its stop boundary: no error counts and no failure is reported", async (t) => {
+test("PIXD-90 (W3 items 2 and 3): the loop asks for its own output, and a superseded acquire is its stop boundary: the loop ends, no error counts and no failure is reported", async (t) => {
   const { SupersededLoadError } = await import("../../src/scenes/scene-runtime.js");
   const r = loopRig(t);
   await flush();
@@ -1311,11 +1311,37 @@ test("PIXD-90 (W3 items 2 and 3): the loop asks for its own output, and a supers
     throw new SupersededLoadError(old.ref);
   };
   r.replace(); // the instance is not current: the next frame boundary acquires
-  for (let i = 0; i < 5; i++) { await r.clock.advance(1000); await flush(); }
-  assert.ok(asked.length >= 1, "the loop acquired again");
-  assert.deepEqual(asked[0], { output: "drive" }, "with this loop's own output");
+  for (let i = 0; i < 30; i++) { await r.clock.advance(1000); await flush(); }
+  assert.deepEqual(asked, [{ output: "drive" }], "once, with this loop's own output; no retry");
+  assert.equal(r.loop.status().alive, false, "the loop ended: the scheduler builds it again, or its watchdog restarts it");
   assert.equal(r.loop.errors, 0, "no error counts");
   assert.equal(r.health.get("p")?.lastError, null, "no failure is reported");
-  assert.notEqual(r.loop.status().phase, "retrying");
-  assert.ok(asked.length <= 2, `idles until it is stopped: ${asked.length} acquires in 5 s`);
+  assert.equal(r.calls.filter((call) => call.op === "release").length, 1, "the held instance is released");
+});
+
+test("PIXD-90 (gate r1): a release at stop gets what is left of the stop budget, and none when the deadline cut a hung render loose", async (t) => {
+  /** @type {any[]} */ const budgets = [];
+  const clean = loopRig(t);
+  await flush();
+  const release = clean.loop.deps.scenes.release;
+  clean.loop.deps.scenes.release = async (/** @type {any} */ instance, /** @type {any} */ options) => { budgets.push(options); return release(instance); };
+  const stopping = clean.loop.stop({ deadlineMs: 4000 });
+  await flush();
+  assert.deepEqual(await stopping, { clean: true });
+  assert.equal(budgets.length, 1);
+  assert.ok(budgets[0] && budgets[0].deadlineMs > 0 && budgets[0].deadlineMs <= 4000, `the rest of the budget: ${JSON.stringify(budgets[0])}`);
+
+  const hung = deferred();
+  const stuck = loopRig(t, { render: () => hung.promise });
+  await flush();
+  /** @type {any[]} */ const cut = [];
+  const stuckRelease = stuck.loop.deps.scenes.release;
+  stuck.loop.deps.scenes.release = async (/** @type {any} */ instance, /** @type {any} */ options) => { cut.push(options); return stuckRelease(instance); };
+  const stopped = stuck.loop.stop({ deadlineMs: 100 });
+  await stuck.clock.advance(101);
+  assert.deepEqual(await stopped, { clean: false });
+  assert.deepEqual(cut, [{ deadlineMs: 0 }], "the deadline spent the budget");
+  hung.resolve(null);
+  await flush();
+  assert.equal(cut.length, 1, "the hung render's return releases nothing more");
 });
