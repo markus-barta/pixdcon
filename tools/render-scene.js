@@ -55,7 +55,7 @@
 // First: from here on only loopback is reachable, also for child processes.
 import "../dev/net-guard.js";
 import { spawn } from "node:child_process";
-import { writeSync } from "node:fs";
+import { writeAll } from "./write-all.js";
 import { readFile, readdir, mkdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, parse, resolve } from "node:path";
@@ -88,7 +88,7 @@ async function renderOne(sceneFile, file, outDir) {
   process.on("exit", (code) => {
     if (finished || code !== 0) return;
     process.exitCode = 1;
-    writeSync(
+    writeAll(
       2,
       `render-scene: ${file}: ended before a frame was written. The scene waits for a timer or an answer that never comes: the clock is frozen at the scenario's "now" and moves only by "elapsedMs".\n`,
     );
@@ -121,8 +121,10 @@ async function renderOne(sceneFile, file, outDir) {
       `${JSON.stringify(payload, null, 2)}\n`,
     );
   }
-  // Synchronous: the line is out before this process ends, whatever reads it.
-  writeSync(
+  // Synchronous and whole: the line is out before this process ends,
+  // whatever reads it, also when it is larger than a pipe takes at once
+  // (PIXD-131).
+  writeAll(
     1,
     `${JSON.stringify({ name: scenario.name, width: frame.width, height: frame.height, brightness, files: written })}\n`,
   );
@@ -200,7 +202,7 @@ async function main() {
     try {
       await renderOne(values.scene, values.scenario, values.out);
     } catch (error) {
-      writeSync(
+      writeAll(
         2,
         `render-scene: ${error instanceof Error ? error.message : String(error)}\n`,
       );
