@@ -325,6 +325,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {{granular: Map<string, number>, blob: Map<string, number>}} heard per device and layer: outside deliveries that the suppressions in place did not hide (a live command, an outside clear, a replay they do not supersede, a blob that names no scene for the device). Own writes, and what the broker processed before an own write on its way (B4), do not count. PIXD-91: a choice takes no layer in which such a delivery arrived while its config.json write ran
  * @property {Map<string, number>} driveStarts device → how often its output turned to drive in this run (PIXD-91: a choice planned in shadow is dropped when the device drove before it took effect)
  * @property {Map<string, Array<{write: number, scene: string}>>} explicitScenes device → the explicit writes of a scene on its granular topic that may still reach the store, by write number: not echoed, not acknowledged, not certainly failed, and not delivered with no write on its way; on the current connection only; oldest first, at most EXPLICIT_SCENES (X4). Each write is settled by its own number, so two writes of the same scene never settle each other
+ * @property {Map<string, {count: number, log: Array<{seq: number, value: string}>}>} replays per device: the granular replays delivered with no own write on their topic on its way, numbered, the last REPLAY_LOG of them (PIXD-95 item 1, code gate r6). A choice whose config.json write runs judges those after its plan by value, across connections
  * @property {Set<string>} explicitFull devices for which more such scenes were on their way than are kept: for a choice made on this connection every stored value counts as stale. Ends with the connection
  */
 
@@ -336,6 +337,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {number} connection the connection the plan was made on; -1 when disconnected (PIXD-91: its own clear is owed on that connection only)
  * @property {number} heardGranular LayersState.heard.granular of the device when the plan was made (PIXD-91)
  * @property {number} heardBlob LayersState.heard.blob of the device when the plan was made (PIXD-91)
+ * @property {number} replaysGranular LayersState.replays count of the device when the plan was made (code gate r6)
  * @property {number} driveStarts LayersState.driveStarts of the device when the plan was made (PIXD-91)
  * @property {SceneSuppression|null} granular
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device
@@ -422,6 +424,7 @@ export function createLayers(options = {}) {
     driveStarts: new Map(),
     explicitScenes: new Map(),
     explicitFull: new Set(),
+    replays: new Map(),
   };
   for (const { device, layer, suppression } of options.saved ?? []) {
     const entry = state.suppressions.get(device) ?? {};
@@ -872,6 +875,7 @@ export function planChoice(state, device, choice) {
     connection: current,
     heardGranular: state.heard.granular.get(device) ?? 0,
     heardBlob: state.heard.blob.get(device) ?? 0,
+    replaysGranular: state.replays.get(device)?.count ?? 0,
     driveStarts: state.driveStarts.get(device) ?? 0,
     granular: {
       generation,
@@ -1223,9 +1227,18 @@ function granularMessage(state, message, effects) {
     topic.origin = "replay";
     // A replay is not counted as heard (PIXD-91): its age is unknown, so a
     // choice whose config.json write runs judges it by value instead, when
-    // it is saved (takeable) and when it takes effect (choice,
-    // storedWhileAway). A replay of a write older than the choice, an
+    // it is saved (takeable) and when it takes effect (choice), on whatever
+    // connection that is. A replay of a write older than the choice, an
     // explicit one of its connection included (X4), stays hidden.
+    if (topic.outstanding.length === 0) {
+      const replays = state.replays.get(device) ?? { count: 0, log: [] };
+      replays.count += 1;
+      replays.log = [
+        ...replays.log,
+        { seq: replays.count, value: payload },
+      ].slice(-REPLAY_LOG);
+      state.replays.set(device, replays);
+    }
     // Older than an own clear that is on its way, like everything that
     // arrives before its echo: taken as what the store holds, and as
     // nothing else. No suppression is judged by it.
@@ -2046,11 +2059,11 @@ function choice(state, plan, effects) {
   //  - a layer in which an outside message arrived meanwhile: it may be newer
   //    than the choice, so it stays in effect and is never cleared or
   //    stripped by it.
-  //  - PIXD-156: a plan made on an earlier connection, or while
-  //    disconnected, did not see what this connection replayed. A replay
-  //    that an older choice's suppression hid was not heard; it is judged
-  //    now as it would have been with this choice in effect: a value the
-  //    choice does not hide was stored while pixdcon was away (S3 b).
+  //  - PIXD-156, code gate r6: a replay since the plan, on any connection,
+  //    hidden by an older choice or by none, is judged by value as it
+  //    would have been with this choice in effect: one the choice does not
+  //    hide was stored while pixdcon was away (S3 b; granular: the replay
+  //    log, untaken; blob: what the current connection replayed).
   const why = untaken(state, plan);
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     const suppression = suppressionOf(state, device, layer);
@@ -2059,7 +2072,8 @@ function choice(state, plan, effects) {
     const reason =
       why[layer] ??
       (why.drove && suppression.output === "shadow" ? "drove" : null) ??
-      ((layer === "granular" || plan.connection !== state.connection) &&
+      (layer === "blob" &&
+      plan.connection !== state.connection &&
       storedWhileAway(state, device, layer, suppression)
         ? "stored"
         : null);
@@ -2114,7 +2128,7 @@ function storedWhileAway(state, device, layer, suppression) {
  *
  * @param {LayersState} state
  * @param {ChoicePlan} plan
- * @returns {Record<SceneLayer, "drove"|"heard"|null> & {drove: boolean}} drove: the device drives now or drove since the plan was made
+ * @returns {Record<SceneLayer, "drove"|"heard"|"stored"|null> & {drove: boolean}} drove: the device drives now or drove since the plan was made. stored: granular, a replay since the plan that its suppression does not hide (code gate r6)
  */
 function untaken(state, plan) {
   const { device } = plan;
@@ -2126,13 +2140,40 @@ function untaken(state, plan) {
     granular: (state.heard.granular.get(device) ?? 0) !== plan.heardGranular,
     blob: (state.heard.blob.get(device) ?? 0) !== plan.heardBlob,
   };
-  /** @type {Record<SceneLayer, "drove"|"heard"|null> & {drove: boolean}} */
+  /** @type {Record<SceneLayer, "drove"|"heard"|"stored"|null> & {drove: boolean}} */
   const why = { granular: null, blob: null, drove };
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     if (drove && plan[layer]?.output === "shadow") why[layer] = "drove";
     else if (heard[layer]) why[layer] = "heard";
+    else if (layer === "granular" && plan.granular && replayedSince(state, plan))
+      why.granular = "stored";
   }
   return why;
+}
+
+/** How many granular replays per device are kept for the plans that wait (code gate r6). */
+export const REPLAY_LOG = 16;
+
+/**
+ * Code gate r6: was a granular replay delivered since the plan was made
+ * that its suppression does not hide? Then it was stored while pixdcon was
+ * away, after the choice: newer. Also when more replays came than are kept
+ * (the conservative side).
+ *
+ * @param {LayersState} state
+ * @param {ChoicePlan} plan
+ * @returns {boolean}
+ */
+function replayedSince(state, plan) {
+  const replays = state.replays.get(plan.device);
+  const suppression = plan.granular;
+  if (!replays || !suppression || replays.count === plan.replaysGranular)
+    return false;
+  const since = replays.log.filter((entry) => entry.seq > plan.replaysGranular);
+  if (since.length < replays.count - plan.replaysGranular) return true;
+  return since.some(
+    ({ value }) => !isSuperseded({ value, origin: "replay" }, suppression),
+  );
 }
 
 /**
@@ -2149,14 +2190,9 @@ function untaken(state, plan) {
  */
 export function takeable(state, plan) {
   const why = untaken(state, plan);
-  // A replay of this connection that the plan's granular suppression does
-  // not hide was stored while pixdcon was away: newer than the choice.
-  const stored =
-    plan.granular !== null &&
-    storedWhileAway(state, plan.device, "granular", plan.granular);
   return {
     ...plan,
-    granular: why.granular || stored ? null : plan.granular,
+    granular: why.granular ? null : plan.granular,
     blob: why.blob ? null : plan.blob,
   };
 }

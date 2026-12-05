@@ -2085,6 +2085,37 @@ test("PIXD-95 item 1 X4 (code gate r5): the replay of an explicit write older th
   }
 });
 
+test("PIXD-95 item 1 (code gate r6): a replay stored while away takes the granular layer from a choice whose write runs, also when the connection that delivered it ended before the choice takes effect; a later replay of the value it replaced changes nothing", () => {
+  for (const order of ["saved-before", "saved-after"]) {
+    for (const again of [false, true]) {
+      const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+      w.connect(1);
+      w.granular("D", "A", { retain: true, connection: 1 });
+      w.settle(1);
+      const later = w.chooseLater("D", "C"); // against A
+      w.disconnect(1);
+      w.connect(2);
+      w.granular("D", "G", { retain: true, connection: 2 }); // stored while away
+      if (order === "saved-before") later.save();
+      w.disconnect(2);
+      if (again) {
+        // Somebody stores A after G; connection 3 replays it.
+        w.connect(3);
+        w.granular("D", "A", { retain: true, connection: 3 });
+      }
+      if (order === "saved-after") later.save();
+      const label = `${order}${again ? ", A again" : ""}`;
+      if (order === "saved-after")
+        assert.equal(w.saved.has("D/granular"), false, `${label}: not saved`);
+      const mark = w.effects.length;
+      later.apply();
+      assert.equal(w.state().suppressions.get("D")?.granular, undefined, label);
+      assert.deepEqual(w.since(mark, "publish-clear"), [], `${label}: nothing cleared`);
+      assert.equal(w.saved.has("D/granular"), false, `${label}: not left saved`);
+    }
+  }
+});
+
 test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);

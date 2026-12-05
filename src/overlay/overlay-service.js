@@ -331,6 +331,7 @@ import { createMirror, reduceMirror, topicView } from "./topic-fence.js";
  * @property {number} connection the MQTT connection the plan was made on, -1 when disconnected or without MQTT (PIXD-91)
  * @property {number} heardGranular outside deliveries on the device's granular topic so far (PIXD-91)
  * @property {number} heardBlob outside deliveries on the blob topic so far (PIXD-91)
+ * @property {number} replaysGranular granular replays of the device so far (scene-layers.js replays, code gate r6)
  * @property {number} driveStarts how often the device had started to drive in this run (PIXD-91)
  * @property {SceneSuppression|null} granular null only when MQTT is not configured: there is no overlay layer then
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device and no own rewrite on its way carries one, or MQTT is not configured
@@ -856,6 +857,7 @@ export class OverlayService extends EventEmitter {
         connection: -1,
         heardGranular: 0,
         heardBlob: 0,
+        replaysGranular: 0,
         driveStarts: 0,
         granular: null,
         blob: null,

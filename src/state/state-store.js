@@ -484,6 +484,7 @@ export class StateStore extends EventEmitter {
         connection: -1,
         heardGranular: 0,
         heardBlob: 0,
+        replaysGranular: 0,
         driveStarts: 0,
         granular: null,
         blob: null,
