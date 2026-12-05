@@ -920,6 +920,51 @@ test("scene acquire output guard: exported superseded error marks stale callers 
   assert.equal(control.started, 2);
 });
 
+test("PIXD-90 N2: the last holder's release does not cancel another loop's first acquire in flight: a shadow init held across release(drive) hands out its instance", async (t) => {
+  const { runtime, control, devices } = await virtualRuntimePeer(t);
+  const policy = devices.get("first");
+  assert.ok(policy);
+  const drive = await runtime.acquire("scene", "first", { output: "drive" });
+  policy.output = "shadow";
+  const gate = Promise.withResolvers();
+  control.gate = gate;
+  // The rebuilt loop acquires shadow; its init waits.
+  const acquiring = runtime.acquire("scene", "first", { output: "shadow" });
+  await waitFor(() => control.started === 2);
+  // The old loop releases drive while that acquire is in flight.
+  await runtime.release(drive);
+  assert.equal(runtime.entries.size, 1, "the entry stays: an acquire is in flight");
+  gate.resolve(undefined);
+  const shadow = await acquiring;
+  assert.equal(runtime.isCurrent(shadow), true);
+  assert.equal(runtime.instances.size, 1);
+  assert.equal(control.live.size, 1);
+  await runtime.release(shadow);
+  assert.equal(runtime.entries.size, 0);
+  assert.equal(runtime.instances.size, 0);
+  assert.equal(control.live.size, 0);
+});
+
+test("PIXD-90 N2: when that in-flight acquire fails after all, acquire's own cleanup retires the entry", async (t) => {
+  const { runtime, control, devices } = await virtualRuntimePeer(t);
+  const policy = devices.get("first");
+  assert.ok(policy);
+  const drive = await runtime.acquire("scene", "first", { output: "drive" });
+  policy.output = "shadow";
+  const gate = Promise.withResolvers();
+  control.gate = gate;
+  const acquiring = assert.rejects(runtime.acquire("scene", "first", { output: "shadow" }), /superseded/);
+  await waitFor(() => control.started === 2);
+  await runtime.release(drive);
+  policy.output = "drive"; // the policy moved on again during the init
+  gate.resolve(undefined);
+  await acquiring;
+  await waitFor(() => runtime.pending.size === 0);
+  assert.equal(runtime.entries.size, 0);
+  assert.equal(runtime.instances.size, 0);
+  assert.equal(control.live.size, 0);
+});
+
 test("scene init policy fence: output change during init rejects without another acquire or invalidate", async (t) => {
   const { runtime, control, contexts, devices } = await virtualRuntimePeer(t);
   const gate = Promise.withResolvers();
