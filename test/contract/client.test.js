@@ -1614,7 +1614,8 @@ test("r2 finding 6, settings form: the preview of a scene ends when the display 
     await settle();
     typeInto(field(root, "n"), "5");
     await settle();
-    pending(calls, "PUT", "/settings/clock/preview").answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 1 } }), rejected: {}, applied: true }, `${epoch}-12`);
+    const previewed = pending(calls, "PUT", "/settings/clock/preview");
+    previewed.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 1 } }), rejected: {}, applied: true }, `${epoch}-12`);
     await settle();
     applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 13 });
     await settle();
@@ -1624,7 +1625,9 @@ test("r2 finding 6, settings form: the preview of a scene ends when the display 
     left = true;
     await settle();
     const ends = calls.filter((c) => c.method === "DELETE" && c.url.includes("/preview"));
-    assert.deepEqual(ends.map((c) => c.url), ["/api/v2/devices/d1/settings/clock/preview?session=s1"]);
+    // The end carries the form's draft (PIXD-95): the one it previewed; a
+    // newer preview of the page stays. Draft numbers are page-wide.
+    assert.deepEqual(ends.map((c) => c.url), [`/api/v2/devices/d1/settings/clock/preview?session=s1&draft=${previewed.body.draft}`]);
   } finally {
     if (!left) devicePage.unmount();
     await drain(calls);
@@ -1764,7 +1767,8 @@ test("r3 gate 2.2 (finding 6, failed cleanup): an end of a preview that fails is
     await settle();
     typeInto(field(root, "n"), "5");
     await settle();
-    pending(calls, "PUT", "/settings/clock/preview").answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 1 } }), rejected: {}, applied: true }, `${epoch}-12`);
+    const sent = pending(calls, "PUT", "/settings/clock/preview");
+    sent.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 1 } }), rejected: {}, applied: true }, `${epoch}-12`);
     await settle();
     applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 13 });
     await settle();
@@ -1778,9 +1782,94 @@ test("r3 gate 2.2 (finding 6, failed cleanup): an end of a preview that fails is
     await settle();
     const again = calls.filter((c) => c.method === "DELETE" && c.url.includes("/settings/clock/preview"));
     assert.equal(again.length, 2, "Retry sends the end again");
+    // PIXD-95: Retry names the page's draft: at least the preview it ends,
+    // so a preview the page sends after it stays.
+    const draftOf = (/** @type {any} */ c) => Number(new URL(c.url, "http://x").searchParams.get("draft"));
+    assert.ok(draftOf(again[1]) >= sent.body.draft, `Retry names draft ${draftOf(again[1])}, the preview was ${sent.body.draft}`);
     again[1].answer(200, sceneSettings("d1", "clock", { epoch, rev: 3 }), `${epoch}-15`);
     await settle();
     assert.doesNotMatch(titleLine(root).textContent, /not ended/, "an end that worked takes the line away");
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("PIXD-95 (gate r1): after the end of a scene's preview failed, the scene's form opened again, with no edit of its own, ends that preview when the display leaves the scene again: the end names the page's draft, which covers the earlier form's preview", async () => {
+  const calls = heldFetch();
+  const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch }), `${epoch}-11`);
+    await settle();
+    typeInto(field(root, "n"), "5");
+    await settle();
+    const sent = pending(calls, "PUT", "/settings/clock/preview");
+    sent.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, effective: { n: 5 }, preview: { session: "s1", draft: sent.body.draft } }), rejected: {}, applied: true }, `${epoch}-12`);
+    await settle();
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 13 });
+    await settle();
+    pending(calls, "GET", "/settings/weather").answer(200, sceneSettings("d1", "weather", { epoch }), `${epoch}-14`);
+    pending(calls, "DELETE", "/settings/clock/preview").answer(500, {});
+    await settle();
+    // Back on Clock: a new form with no edit of its own; the page's preview
+    // of Clock is still held.
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 3, scene: "clock" }), resource: "device:d1", generation: 0, epoch, seq: 15 });
+    await settle();
+    pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch, rev: 3, effective: { n: 5 }, preview: { session: "s1", draft: sent.body.draft } }), `${epoch}-16`);
+    await settle();
+    // The display leaves Clock again: the reopened form ends the held preview.
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 4, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 17 });
+    await settle();
+    const ends = calls.filter((c) => c.method === "DELETE" && c.url.includes("/settings/clock/preview"));
+    assert.equal(ends.length, 2, "the reopened form sends an end of its own");
+    const draft = Number(new URL(ends[1].url, "http://x").searchParams.get("draft"));
+    assert.ok(draft >= sent.body.draft, `the end names draft ${draft}; the earlier form's preview was ${sent.body.draft}`);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("PIXD-95 (gate r2): the end of a scene's preview names the page's draft of the moment the form left, not of when its turn came; a preview typed after the scene opened again stays", async () => {
+  const calls = heldFetch();
+  const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch }), `${epoch}-11`);
+    await settle();
+    typeInto(field(root, "n"), "5");
+    await settle();
+    const first = pending(calls, "PUT", "/settings/clock/preview"); // its answer is held
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 2, scene: "weather" }), resource: "device:d1", generation: 0, epoch, seq: 12 });
+    await settle();
+    pending(calls, "GET", "/settings/weather").answer(200, sceneSettings("d1", "weather", { epoch }), `${epoch}-13`);
+    await settle();
+    applyDefaultAnswer({ body: view("d1", { epoch, rev: 3, scene: "clock" }), resource: "device:d1", generation: 0, epoch, seq: 14 });
+    await settle();
+    pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch, rev: 3 }), `${epoch}-15`);
+    await settle();
+    typeInto(field(root, "n"), "6"); // typed before the end's turn came
+    await settle();
+    first.answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 4, effective: { n: 5 }, preview: { session: "s1", draft: first.body.draft } }), rejected: {}, applied: true }, `${epoch}-16`);
+    await settle();
+    const end = calls.find((c) => c.method === "DELETE" && c.url.includes("/settings/clock/preview"));
+    assert.ok(end, "the end of the first form's preview is sent");
+    const draft = Number(new URL(end.url, "http://x").searchParams.get("draft"));
+    assert.ok(draft >= first.body.draft, `the end covers the first preview (draft ${draft}, preview ${first.body.draft})`);
+    const later = calls.filter((c) => c.method === "PUT" && c.url.includes("/settings/clock/preview")).at(-1);
+    if (later && later !== first)
+      assert.ok(draft < later.body.draft, `the preview typed after the scene opened again stays (end ${draft}, preview ${later.body.draft})`);
+    else {
+      // The new preview waits in the lane behind the end: its draft is the edit's.
+      end.answer(200, sceneSettings("d1", "clock", { epoch, rev: 5 }), `${epoch}-17`);
+      await settle();
+      const next = calls.filter((c) => c.method === "PUT" && c.url.includes("/settings/clock/preview")).at(-1);
+      assert.ok(next && next !== first, "the new edit is previewed");
+      assert.ok(draft < next.body.draft, `the preview typed after the scene opened again stays (end ${draft}, preview ${next.body.draft})`);
+    }
   } finally {
     devicePage.unmount();
     await drain(calls);
@@ -8359,7 +8448,11 @@ test("r4 harness: guard probe r6: current form outcomes report failure, recovery
     assert.match(reports.at(-1), /500/);
     r4Click(root.querySelector('[data-act="revert"]')); await settle();
     const reverting = pending(calls, "DELETE", "/settings/clock/preview");
-    assert.match(reverting.url, /\?session=s1$/, "Revert ends the captured session's preview");
+    assert.match(reverting.url, /\?session=s1&draft=\d+$/, "Revert ends the captured session's preview");
+    assert.ok(
+      Number(new URL(reverting.url, "http://x").searchParams.get("draft")) >= r5Previews(calls).at(-1).body.draft,
+      "Revert names a draft at least as new as every preview it ends (PIXD-95)",
+    );
     reverting.ok(); await settle();
     assert.equal(reports.at(-1), null, "the current Revert clears its page's preview failure");
     session(""); const sent = calls.length; const ended = form.end(); await settle();

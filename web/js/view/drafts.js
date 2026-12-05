@@ -43,6 +43,15 @@
 /** The page's edit counter: the last draft number handed out, by any form. */
 let pageDraft = 0;
 
+/**
+ * The page's edit counter now: at least the draft of every preview any form
+ * of this page has sent. An end of a preview names it (PIXD-95), so a late
+ * end cannot end a preview the page sends after it.
+ *
+ * @returns {number}
+ */
+export const pageDraftNow = () => pageDraft;
+
 export function createDraftBook() {
   /** The newest draft number of this book's edits; 0 before the first. */
   let draft = 0;

@@ -67,7 +67,7 @@ import { esc, failureMessage, grouped } from "../format.js";
 import { icon, setAttr, setClass, setHtml } from "../dom.js";
 import { busy as slotBusy, capture, clearNote, derive, drop, effect, failureText, follow, op, owned, start } from "../ops.js";
 import { applyAnswer, getState } from "../store.js";
-import { createDraftBook } from "../view/drafts.js";
+import { createDraftBook, pageDraftNow } from "../view/drafts.js";
 
 let ids = 0;
 
@@ -267,13 +267,16 @@ export function retryEnd(view, scene, session) {
   if (!session) return;
   const device = view.name;
   const key = endSlot(device, scene, view);
+  // The page's draft when Retry was asked for, not when its turn comes: a
+  // preview typed meanwhile stays (PIXD-95).
+  const draft = pageDraftNow();
   start(
     key,
     (current) =>
       enqueue(`${device}/${scene}`, async () => {
         if (!current()) return;
         applyAnswer(
-          await request("DELETE", `${previewPath(device, scene)}?session=${encodeURIComponent(session)}`, {
+          await request("DELETE", `${previewPath(device, scene)}?session=${encodeURIComponent(session)}&draft=${draft}`, {
             resource: `settings:${device}/${scene}`,
           }),
         );
@@ -421,13 +424,18 @@ export function createSettingsForm(host, options) {
     const id = session();
     if (!id || !of.scene || of.scene.startsWith("builtin:")) return Promise.resolve();
     const held = of === scope && current?.preview?.session === id;
+    // The page's draft when the form leaves, not when its end's turn comes:
+    // a preview typed meanwhile (the scene opened again) stays (PIXD-95).
+    const draft = pageDraftNow();
     return enqueue(laneOf(of), async () => {
       if (!owned(of.owner, ["epoch"])) return;
       if (!of.previewed && !held && !op(endKey(of)).failure) return;
       try {
         await follow(endKey(of), async () =>
           applyAnswer(
-            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}`, {
+            // It covers every preview this page sent before, also one an
+            // earlier form left; a newer one stays (PIXD-95).
+            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}&draft=${draft}`, {
               resource: resource(of),
             }),
           ),
@@ -606,6 +614,9 @@ export function createSettingsForm(host, options) {
     const key = actionKey(mine);
     if (slotBusy(key)) return;
     const id = session();
+    // Every preview this page sent, also one an earlier form left, carries a
+    // draft up to this one (PIXD-95).
+    const draft = pageDraftNow();
     mine.book.clear();
     mine.previewDraft = 0;
     start(
@@ -614,7 +625,7 @@ export function createSettingsForm(host, options) {
         enqueue(laneOf(mine), async () => {
           if (!current()) return;
           applyAnswer(
-            await request("DELETE", `${base(mine)}/preview${id ? `?session=${encodeURIComponent(id)}` : ""}`, {
+            await request("DELETE", `${base(mine)}/preview${id ? `?session=${encodeURIComponent(id)}&draft=${draft}` : ""}`, {
               resource: resource(mine),
               key,
             }),

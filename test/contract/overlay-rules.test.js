@@ -584,6 +584,94 @@ test("preview rule 1: a settings preview reaches the running scene and publishes
     undefined,
   );
 });
+test("PIXD-95 preview fence: a Revert names its draft; arriving late it leaves a newer preview of the page alone, and a late preview of its draft or older starts nothing again; a Revert without a draft ends the preview as before", async (t) => {
+  const world = await serviceWorld(t);
+  /** @param {number} draft @param {number} n */
+  const preview = (draft, n) =>
+    world.settings.preview(D, "A", { session: "page", draft, values: { n } });
+  assert.equal(preview(2, 7).applied, true);
+  // The Revert of draft 2 is held up; the page previews draft 3 meanwhile.
+  assert.equal(preview(3, 8).applied, true);
+  world.settings.endPreview("page", { device: D, scene: "A", draft: 2 });
+  assert.equal(world.settings.state(D, "A").values.n.effective, 8, "draft 3 stays");
+  // A Revert of draft 3 ends it; a late preview of draft 3 starts nothing.
+  world.settings.endPreview("page", { device: D, scene: "A", draft: 3 });
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  assert.equal(preview(3, 9).applied, false);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  // A newer edit previews again; a Revert without a draft ends it.
+  assert.equal(preview(4, 9).applied, true);
+  world.settings.endPreview("page", { device: D, scene: "A" });
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  // Over HTTP: the draft is checked.
+  const bad = await world.api(`/api/v2/devices/${D}/settings/A/preview?session=page&draft=x`, { method: "DELETE", body: {} });
+  assert.equal(bad.status, 400);
+  assert.equal(preview(5, 6).applied, true);
+  const late = await world.api(`/api/v2/devices/${D}/settings/A/preview?session=page&draft=4`, { method: "DELETE", body: {} });
+  assert.equal(late.status, 200);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 6, "draft 5 stays");
+});
+
+test("PIXD-95 preview fence (gate r1): a Revert that arrives before its preview records the draft, so the late preview starts nothing; an empty draft is refused; a page that left names its draft, so its late previews start nothing, while a page that came back previews on with newer drafts", async (t) => {
+  const world = await serviceWorld(t);
+  world.settings.sessionConnection("page", true);
+  /** @param {number} draft @param {number} n @param {string} [session] */
+  const preview = (draft, n, session = "page") =>
+    world.settings.preview(D, "A", { session, draft, values: { n } });
+  // The Revert of draft 5 overtakes the preview of draft 5.
+  world.settings.endPreview("page", { device: D, scene: "A", draft: 5 });
+  assert.equal(preview(5, 7).applied, false, "the late preview of the reverted draft");
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  assert.equal(preview(6, 7).applied, true);
+  for (const bad of ["", "%20", "-1", "1.5"]) {
+    const answer = await world.api(`/api/v2/devices/${D}/settings/A/preview?session=page&draft=${bad}`, { method: "DELETE", body: {} });
+    assert.equal(answer.status, 400, `draft=${bad}`);
+  }
+  assert.equal(world.settings.state(D, "A").values.n.effective, 7, "nothing ended by a refused Revert");
+  // The page leaves with draft 8; its preview of draft 8 was still on its way.
+  const ended = await world.api(`/api/v2/preview-sessions/page/end`, { method: "POST", body: { draft: 8 } });
+  assert.equal(ended.status, 200);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  assert.equal(preview(8, 9).applied, false, "a late preview of the page that left");
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1);
+  // The page came back (back/forward cache): its new edits preview on.
+  assert.equal(preview(9, 9).applied, true);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 9);
+  const bad = await world.api(`/api/v2/preview-sessions/page/end`, { method: "POST", body: { draft: "x" } });
+  assert.equal(bad.status, 400);
+});
+
+test("PIXD-95 preview fence (gate r2): an older end of a page that arrives after a newer one never lowers the fence", async (t) => {
+  const world = await serviceWorld(t);
+  world.settings.sessionConnection("p2", true);
+  world.settings.endPreview("p2", { draft: 8 });
+  world.settings.endPreview("p2", { draft: 4 }); // a beacon of an earlier visit, late
+  assert.equal(
+    world.settings.preview(D, "A", { session: "p2", draft: 8, values: { n: 7 } }).applied,
+    false,
+  );
+  assert.equal(
+    world.settings.preview(D, "A", { session: "p2", draft: 9, values: { n: 7 } }).applied,
+    true,
+  );
+});
+
+test("PIXD-95 preview fence (gate r1): a preview of a page without a live connection ends after the grace time, also one that came late; with the connection open it stays", async (t) => {
+  const world = await serviceWorld(t);
+  assert.equal(
+    world.settings.preview(D, "A", { session: "gone", draft: 1, values: { n: 7 } }).applied,
+    true,
+  );
+  await world.clock.advance(4000);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 7, "within the grace time");
+  await world.clock.advance(2000);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 1, "ended after it");
+  world.settings.sessionConnection("open", true);
+  world.settings.preview(D, "A", { session: "open", draft: 1, values: { n: 8 } });
+  await world.clock.advance(10_000);
+  assert.equal(world.settings.state(D, "A").values.n.effective, 8, "a page with its connection open");
+});
+
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {
   const world = await serviceWorld(t);
   world.settings.preview(D, "A", {

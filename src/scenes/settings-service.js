@@ -110,6 +110,16 @@ export class SettingsService extends EventEmitter {
     this.contexts = new Map();
     /** @type {Map<string, AbortController>} */
     this.grace = new Map();
+    /**
+     * Pages that ended (PIXD-95): session → the page's draft when it left. A
+     * preview of that session with that draft or older changes nothing.
+     * The newest ENDED_KEPT are kept.
+     *
+     * @type {Map<string, number>}
+     */
+    this.ended = new Map();
+    /** Sessions whose live connection is open (PIXD-95). @type {Set<string>} */
+    this.live = new Set();
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -149,6 +159,8 @@ export class SettingsService extends EventEmitter {
     this.active = false;
     for (const off of this.unwire.splice(0)) off();
     for (const timer of this.grace.values()) timer.abort();
+    this.ended.clear();
+    this.live.clear();
     for (const entry of this.contexts.values()) entry.lane.close();
     for (const lane of this.saveLanes.values()) lane.close();
     this.grace.clear();
@@ -452,7 +464,9 @@ export class SettingsService extends EventEmitter {
       scene,
       this.deps.runtime.incarnationOf(device),
     ]);
+    const ended = this.ended.get(preview.session);
     if (
+      (ended !== undefined && preview.draft <= ended) ||
       decideStamp(
         { source: preview.session, position: this.drafts.get(key) ?? -1 },
         { source: preview.session, position: preview.draft },
@@ -469,24 +483,56 @@ export class SettingsService extends EventEmitter {
       draft: preview.draft,
       values: checked.values,
     });
+    // A page without a live connection: its previews end after the grace
+    // time unless one opens, also for a request that came late (PIXD-95).
+    if (!this.live.has(preview.session) && !this.grace.has(preview.session))
+      this.sessionConnection(preview.session, false);
     return { state: this.state(device, scene), rejected: {}, applied: true };
   }
 
   /**
    * End a preview: Revert, page left, or connection lost.
    *
+   * With `draft` (a Revert of one device and scene, PIXD-95): the page's
+   * draft when it ended the preview. A held preview of a newer draft stays,
+   * so a Revert that arrives late cannot end a preview the page made after
+   * it; and the draft counts as seen, so a late preview request of that
+   * draft or older cannot start it again.
+   *
    * @param {string} session
-   * @param {{device?: string, scene?: string}} [scope] default: everything the session previews
+   * @param {{device?: string, scene?: string, draft?: number}} [scope] default: everything the session previews. `draft` without device and scene: the page left with that draft; its later preview requests of that draft or older change nothing
    * @returns {SettingsState[]} states that changed
    */
   endPreview(session, scope) {
+    if (scope?.draft !== undefined && !scope.device && !scope.scene) {
+      checkDraft(session, scope.draft);
+      // An older end that arrives late never lowers the fence.
+      const before = this.ended.get(session) ?? -1;
+      this.ended.delete(session); // the newest end goes last
+      this.ended.set(session, Math.max(scope.draft, before));
+      for (const old of this.ended.keys()) {
+        if (this.ended.size <= ENDED_KEPT) break;
+        this.ended.delete(old);
+      }
+    }
+    if (scope?.draft !== undefined && scope.device && scope.scene) {
+      checkDraft(session, scope.draft);
+      const seen = JSON.stringify([
+        session,
+        scope.device,
+        scope.scene,
+        this.deps.runtime.incarnationOf(scope.device),
+      ]);
+      this.drafts.set(seen, Math.max(scope.draft, this.drafts.get(seen) ?? -1));
+    }
     const changed = [];
     for (const [key, preview] of this.previews) {
       const [device, scene] = /** @type {[string, string]} */ (JSON.parse(key));
       if (
         preview.session !== session ||
         (scope?.device && scope.device !== device) ||
-        (scope?.scene && scope.scene !== scene)
+        (scope?.scene && scope.scene !== scene) ||
+        (scope?.draft !== undefined && preview.draft > scope.draft)
       )
         continue;
       this.previews.delete(key);
@@ -506,6 +552,8 @@ export class SettingsService extends EventEmitter {
   sessionConnection(session, connected) {
     this.grace.get(session)?.abort();
     this.grace.delete(session);
+    if (connected) this.live.add(session);
+    else this.live.delete(session);
     if (connected || !this.active) return;
     const mine = new AbortController();
     this.grace.set(session, mine);
@@ -678,6 +726,9 @@ function effectiveValues(state) {
     Object.entries(state.values).map(([key, field]) => [key, field.effective]),
   );
 }
+/** How many ended pages are remembered (PIXD-95). */
+const ENDED_KEPT = 256;
+
 /** @param {unknown} session @param {unknown} draft */
 function checkDraft(session, draft) {
   if (
