@@ -196,12 +196,14 @@ export class ConfigStore extends EventEmitter {
    *
    * @param {{name: string, type: import("../types.js").DeviceType, ip: string}} identity as the device runs
    * @param {{scene?: string|null, supersedes?: DeviceConfig["supersedes"]}} [choice]
+   * @param {() => void} [admit] runs inside the write, after the file was read and right before the entry is added; it throws to refuse (PIXD-108: a display whose address became unconfirmed meanwhile)
    * @returns {Promise<{config: Config, diff: ConfigDiff}>}
-   * @throws {import("../core/errors.js").HttpError} 400 invalid field, 409 duplicate name or config_invalid
+   * @throws {import("../core/errors.js").HttpError} 400 invalid field, 409 duplicate name or config_invalid, or what `admit` throws
    */
-  async adoptDevice(identity, choice) {
+  async adoptDevice(identity, choice, admit) {
     const device = validateDevice(identity);
     return this.update((raw) => {
+      admit?.();
       const devices = /** @type {Record<string, unknown>[]} */ (raw.devices);
       if (devices.some((item) => item.name === device.name))
         throw new HttpError(
