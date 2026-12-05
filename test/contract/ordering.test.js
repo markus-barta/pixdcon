@@ -1803,7 +1803,7 @@ test("PIXD-91: a choice planned while the device was in shadow and put into effe
   assert.deepEqual(w.since(mark, "publish-clear"), []);
 });
 
-test("PIXD-91 S1: a staged choice hides at once and publishes nothing, neither the clear nor a blob rewrite, until its config.json write is done", () => {
+test("PIXD-91 S1: while a choice's config.json write runs nothing changes, nothing shows differently and nothing is published; once it takes effect it hides what it replaced and clears it", () => {
   const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
   w.connect(1);
   w.granular("D", "A", { retain: true, connection: 1 });
@@ -1812,13 +1812,29 @@ test("PIXD-91 S1: a staged choice hides at once and publishes nothing, neither t
   const mark = w.effects.length;
   const later = w.chooseLater("D", "C");
   w.feed({ type: "tick" });
-  assert.equal(w.shows("D"), "home3 (config)", "A and B are hidden at once");
+  assert.equal(w.shows("D"), "A (overlay)", "no other scene shows while the write runs");
   assert.deepEqual(w.since(mark, "publish-clear", "publish-blob"), []);
   later.apply();
+  assert.equal(w.shows("D"), "C (config)");
   assert.deepEqual(
     w.since(mark, "publish-clear", "publish-blob").map((effect) => effect.type).sort(),
     ["publish-blob", "publish-clear"],
   );
+});
+
+test("PIXD-91 gate r2: a choice whose write fails changes nothing; the choice before it keeps hiding what it replaced, and its saved copy stays", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  w.choose("D", "B");
+  assert.equal(w.shows("D"), "B (config)");
+  const before = w.saved.get("D/granular");
+  const later = w.chooseLater("D", "C");
+  later.drop(); // the write failed
+  assert.equal(w.shows("D"), "B (config)");
+  assert.equal(w.saved.get("D/granular"), before);
+  assert.equal(w.state().suppressions.get("D")?.granular?.generation, before?.generation);
 });
 
 test("PIXD-91 gate r1: what the new connection delivered before the plan took effect is judged as it would have been with the choice in effect: a replay of another value, granular or in the blob, shows and is never cleared or stripped", () => {

@@ -101,11 +101,13 @@
  *                  alsoStale = what own rewrites that are still on their way
  *                  carry for the device (B2).
  *      The state store writes them into config.json in the same atomic write
- *      as the choice (planSupersede, then applySupersede). They are staged in
- *      the layers when the plan is made (PIXD-91): they hide at once, and
- *      everything that arrives while the write runs judges them by S3, but
- *      nothing of them is published until applySupersede (the write is done);
- *      abandonSupersede drops them when the write fails or the device left.
+ *      as the choice (planSupersede, then applySupersede). The plan crosses
+ *      that awaited write (PIXD-91); what happened in between is not judged
+ *      after the fact, the choice stays on the safe side when it takes
+ *      effect: its own clear is owed on the connection it was planned on
+ *      only; a layer in which an outside delivery arrived meanwhile that the
+ *      suppressions in place did not hide is not taken (it may be newer);
+ *      a plan made in shadow takes no layer once the device drove (S3 f).
  *  S2  Effect. While a suppression exists, the layer's value for the device
  *      is not in effect and is listed as "replaced by your choice". A
  *      replay is hidden by it when it carries `value`, a value in
@@ -320,6 +322,10 @@ import { createMirror, reduceMirror, topicView } from "./topic-fence.js";
  * @property {string} device
  * @property {number} generation
  * @property {IsoTime} at
+ * @property {number} connection the MQTT connection the plan was made on, -1 when disconnected or without MQTT (PIXD-91)
+ * @property {number} heardGranular outside deliveries on the device's granular topic so far (PIXD-91)
+ * @property {number} heardBlob outside deliveries on the blob topic so far (PIXD-91)
+ * @property {number} driveStarts how often the device had started to drive in this run (PIXD-91)
  * @property {SceneSuppression|null} granular null only when MQTT is not configured: there is no overlay layer then
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device and no own rewrite on its way carries one, or MQTT is not configured
  */
@@ -781,42 +787,40 @@ export class OverlayService extends EventEmitter {
 
   /**
    * First half of a UI choice (rule S1): which suppressions it creates
-   * (scene-layers.js planChoice), so the state store can save the plan
-   * together with the choice before anything is published. The plan is
-   * staged in the layers at once (PIXD-91): its suppressions hide now, and
-   * whatever arrives while the write runs (a reconnect, a replay, a new
-   * command, an output change) judges them by the usual rules. Nothing is
-   * published until applySupersede; abandonSupersede drops it.
+   * (scene-layers.js planChoice). Reads the mirror and changes nothing, so
+   * the state store can save the plan together with the choice before
+   * anything is published.
    *
    * @param {string} device
    * @param {IsoTime} at time of the choice
    * @returns {SupersedePlan}
    */
   planSupersede(device, at) {
-    const plan = this.deps.mqtt
-      ? freeze(
-          planChoice(this.layers, device, {
-            at,
-            output: this.deps.outputOf(device),
-          }),
-        )
-      : {
-          device,
-          generation: (this.layers.generations.get(device) ?? 0) + 1,
-          at,
-          granular: null,
-          blob: null,
-        };
-    this.feed({ type: "choice-staged", plan });
-    return plan;
+    if (!this.deps.mqtt)
+      return {
+        device,
+        generation: (this.layers.generations.get(device) ?? 0) + 1,
+        at,
+        connection: -1,
+        heardGranular: 0,
+        heardBlob: 0,
+        driveStarts: 0,
+        granular: null,
+        blob: null,
+      };
+    return freeze(
+      planChoice(this.layers, device, {
+        at,
+        output: this.deps.outputOf(device),
+      }),
+    );
   }
 
   /**
-   * Second half, once the choice is saved: what is left of the staged plan
-   * may publish. For a driven device the granular clear and, when needed,
-   * the blob rewrite are sent with the plan's generation. Suppressions of an
-   * older generation in the same layer ended as "replaced" when it was
-   * staged.
+   * Second half: put the plan into effect. The records are marked superseded
+   * now; for a driven device the granular clear and, when needed, the blob
+   * rewrite are sent with the plan's generation. Suppressions of an older
+   * generation in the same layer end as "replaced".
    *
    * @param {SupersedePlan} plan
    * @returns {{superseded: string[], clearPending: boolean}} ids of the records it replaced
@@ -829,27 +833,9 @@ export class OverlayService extends EventEmitter {
           (record.kind === "blob" && this.layers.blob.scenes.has(plan.device)),
       )
       .map((record) => record.id);
-    this.feed({
-      type: "choice-saved",
-      device: plan.device,
-      generation: plan.generation,
-    });
+    this.feed({ type: "choice", plan });
     const writing = layersView(this.layers, plan.device).writing;
     return { superseded, clearPending: writing.granular || writing.blob };
-  }
-
-  /**
-   * The choice's write failed, or the device left while it ran: the staged
-   * plan goes, and nothing of it was published (PIXD-91).
-   *
-   * @param {SupersedePlan} plan
-   */
-  abandonSupersede(plan) {
-    this.feed({
-      type: "choice-abandoned",
-      device: plan.device,
-      generation: plan.generation,
-    });
   }
 
   /**

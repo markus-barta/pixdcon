@@ -298,17 +298,23 @@ function walk(seed, seen, long = false) {
    * stored). Independent of the reducer: what a clear or a rewrite of that
    * generation may remove (PIXD-91 gate r1).
    *
-   * @type {Map<string, {at: number, granular: string|null, blob: string|null}>}
+   * @type {Map<string, {at: number, connection: number, granular: string|null, blob: string|null}>}
    */
   let plans = new Map();
-  /** Scene names delivered while an own write of their topic was on its way (B4, decision before_own_write). @type {Set<string>} */
-  const beforeOwnWrite = new Set();
-  /** Scene names delivered in a replay at least once. @type {Set<string>} */
-  const byReplay = new Set();
+  /**
+   * How the mirror got each scene name, from the model's own broker: by the
+   * last outside delivery of it that was taken (PIXD-91 gate r2). replay:
+   * stored while pixdcon was away, its age unknown. b4: an own write of its
+   * topic was on its way, so the broker processed it before that write.
+   *
+   * @type {Map<string, {replay: boolean, b4: boolean}>}
+   */
+  const provenance = new Map();
   /** @param {import("../../src/overlay/scene-layers.js").ChoicePlan} plan */
   const notePlan = (plan) =>
     plans.set(`${plan.device}#${plan.generation}`, {
       at: now,
+      connection: connected ? connection : -1,
       granular: plan.granular?.value ?? null,
       blob: plan.blob?.value ?? null,
     });
@@ -324,17 +330,23 @@ function walk(seed, seen, long = false) {
     const plan = plans.get(`${device}#${generation}`);
     if (!plan) return fail(`an own write of ${device} generation ${generation}, which no choice made`);
     const held = sceneInputs(w.state(), device)[layer];
+    // A clear with nothing delivered on this connection to hide is the
+    // choice's own clear: owed on the connection it was planned on only. On a
+    // later one it would be blind (PIXD-91).
+    if (layer === "granular" && !held?.confirmed && plan.connection !== connection)
+      fail(
+        `a blind clear for ${device} (generation ${generation}, planned on connection ${plan.connection}) on connection ${connection}`,
+      );
     if (!held || !held.confirmed) return;
     const stamps = times.get(held.scene);
     if (!stamps || Math.min(...stamps) <= plan.at) return;
+    const how = provenance.get(held.scene);
     // A plan made against whatever is stored cannot tell a late replay from
-    // an old one: what came as a replay counts as stored before it.
-    if (plan[layer] === null && byReplay.has(held.scene)) return;
-    // B4: delivered while an own write of its topic was on its way, so the
-    // broker processed it before that write: older than it, and hidden for
-    // the devices a choice supersedes (scene-layers.js blobMessage, the
-    // granular before_own_write). Not a newer command, by that rule.
-    if (beforeOwnWrite.has(held.scene)) return;
+    // an old one: a value that came as a replay counts as stored before it.
+    if (plan[layer] === null && how?.replay) return;
+    // B4: the broker processed it before an own write that was on its way:
+    // older than that write, and hidden for the devices a choice supersedes.
+    if (how?.b4) return;
     fail(
       `the choice on ${device} (generation ${generation}, planned at ${plan.at}) removes ${held.scene} from the ${layer} layer, published at ${Math.min(...stamps)}: a newer command`,
     );
@@ -442,20 +454,6 @@ function walk(seed, seen, long = false) {
     const mark = w.effects.length;
     const result = w.feed(input);
     count(`decision:${result.decision.reason}`);
-    // What came as a replay: stored while pixdcon was away, its age unknown.
-    if (input.type === "granular" && input.retain && input.payload !== "")
-      byReplay.add(input.payload);
-    if (input.type === "blob" && input.retain)
-      for (const scene of blobScenes(parseOrNull(input.payload)).values())
-        byReplay.add(scene);
-    // B4: the broker processed it before an own write that was on its way.
-    if (result.decision.reason === "before_own_write") {
-      if (input.type === "granular" && input.payload !== "")
-        beforeOwnWrite.add(input.payload);
-      if (input.type === "blob")
-        for (const scene of blobScenes(parseOrNull(input.payload)).values())
-          beforeOwnWrite.add(scene);
-    }
     carryOut(mark, input.type);
     check();
     return result;
@@ -643,14 +641,15 @@ function walk(seed, seen, long = false) {
       if (candidates.length === 0) return;
       const { item, index } = candidates[pick(candidates.length)];
       downlink.splice(index, 1);
+      // Is an own write on its way on this topic (not yet at the broker, or
+      // its echo not yet delivered)? Then the broker processed this message
+      // before it.
+      const ownOnItsWay =
+        uplink.some((publish) => publish.topic === item.topic) ||
+        downlink.some((other) => other.own && other.topic === item.topic);
       if (!item.retain && !item.own) {
-        // Is an own write on its way on this topic (not yet at the broker,
-        // or its echo not yet delivered)? Then the broker processed this
-        // message before it, and its publish time stands. Otherwise nothing
-        // orders it against a choice: it counts as published now.
-        const ownOnItsWay =
-          uplink.some((publish) => publish.topic === item.topic) ||
-          downlink.some((other) => other.own && other.topic === item.topic);
+        // Its publish time stands then. Otherwise nothing orders it against
+        // a choice: it counts as published now.
         if (!ownOnItsWay) {
           const carried =
             item.topic === "blob"
@@ -684,15 +683,35 @@ function walk(seed, seen, long = false) {
         if (held === item.payload && deliveredOn < connection)
           count("r4:record_confirmed_again_by_a_late_replay");
       }
-      if (item.topic === "blob")
-        feed({ type: "blob", payload: item.payload, ...meta });
-      else
-        feed({
-          type: "granular",
-          device: item.topic,
-          payload: item.payload,
-          ...meta,
-        });
+      // How the mirror gets what this outside delivery names (PIXD-91): set
+      // before the step, which may emit a clear for it at once; undone when
+      // the reducer does not take the delivery.
+      const outside =
+        !item.own && !(item.topic === "blob" && ownBlobs.has(item.payload));
+      const names = !outside
+        ? []
+        : item.topic === "blob"
+          ? [...blobScenes(parseOrNull(item.payload)).values()]
+          : item.payload === ""
+            ? []
+            : [item.payload];
+      /** @type {Array<[string, {replay: boolean, b4: boolean}|undefined]>} */
+      const before = names.map((scene) => [scene, provenance.get(scene)]);
+      for (const scene of names)
+        provenance.set(scene, { replay: item.retain, b4: ownOnItsWay });
+      const { decision } =
+        item.topic === "blob"
+          ? feed({ type: "blob", payload: item.payload, ...meta })
+          : feed({
+              type: "granular",
+              device: item.topic,
+              payload: item.payload,
+              ...meta,
+            });
+      if (decision.action === "drop")
+        for (const [scene, how] of before)
+          if (how) provenance.set(scene, how);
+          else provenance.delete(scene);
     },
     brokerProcess() {
       const publish = uplink.shift();
@@ -792,20 +811,8 @@ function walk(seed, seen, long = false) {
         if (published) stamps.set(layer, Math.min(...published));
       }
       trace.push(`choice planned, its write waits: ${device} = ${scene}`);
-      const mark = w.effects.length;
       const later = w.chooseLater(device, scene);
-      if (later.decision.action !== "apply")
-        fail(`the choice was not staged: ${later.decision.reason}`);
       notePlan(later.plan);
-      // 7. A generation is used once per device in one run of the process.
-      const before = generations.get(device) ?? 0;
-      if (!(later.plan.generation > before))
-        fail(
-          `the choice on ${device} has generation ${later.plan.generation}; ${before} was used before in this run of the process`,
-        );
-      generations.set(device, later.plan.generation);
-      carryOut(mark, "choice");
-      check();
       pending.set(device, {
         later,
         stamps,
@@ -837,10 +844,7 @@ function walk(seed, seen, long = false) {
         // StateStore.stillCurrent: the device left while the write ran.
         count("pixd91:choice_dropped_with_its_device");
         trace.push(`choice on ${device}: its write is done, the device left meanwhile`);
-        const mark = w.effects.length;
-        const { decision } = entry.later.abandon();
-        count(`decision:${decision.reason}`);
-        carryOut(mark, "choice");
+        entry.later.drop();
         check();
         return;
       }
@@ -860,6 +864,13 @@ function walk(seed, seen, long = false) {
       const { decision } = entry.later.apply();
       if (decision.action !== "apply")
         fail(`the choice was not applied: ${decision.reason}`);
+      // 7. A generation is used once per device in one run of the process.
+      const before = generations.get(device) ?? 0;
+      if (!(plan.generation > before))
+        fail(
+          `the choice on ${device} has generation ${plan.generation}; ${before} was used before in this run of the process`,
+        );
+      generations.set(device, plan.generation);
       // What the choice replaced: what the user saw when it was planned, in
       // each layer where its suppression lasted through the write (what
       // arrived meanwhile may have ended it, by the usual rules).
@@ -870,6 +881,10 @@ function walk(seed, seen, long = false) {
         const stamp = entry.stamps.get(layer);
         if (lasted && stamp !== undefined)
           replacedAt.set(key, Math.max(stamp, replacedAt.get(key) ?? 0));
+        // It replaced the choice before it and did not take the layer itself
+        // (S3 f, or something arrived meanwhile): nothing replaces what is
+        // stored there any more (as rule 18 in output()).
+        else if (!lasted) replacedAt.delete(key);
         excused.delete(key);
       }
       const granular = w.state().suppressions.get(device)?.granular;

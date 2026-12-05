@@ -185,10 +185,9 @@ import { isSuperseded } from "../state/precedence.js";
 /**
  * A suppression as it lives in memory.
  *
- * @typedef {SceneSuppression & {confirmed: boolean, owedOn: number, held: boolean}} ActiveSuppression
+ * @typedef {SceneSuppression & {confirmed: boolean, owedOn: number}} ActiveSuppression
  * confirmed: the broker acknowledged the clear or rewrite of this generation. It is out of config.json and only waits for the own echo or the end of the connection.
- * owedOn: connection on which the choice's own clear is still owed (the connection the choice was made on); 0 = none. The end of a connection ends it.
- * held: the choice is staged, its config.json write still runs (PIXD-91). It hides already, and every message and output change judges it as any other suppression; it publishes nothing until "choice-saved".
+ * owedOn: connection on which the choice's own clear is still owed (the connection the choice was made on); 0 = none
  */
 
 /**
@@ -229,6 +228,8 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {Map<string, OutputMode>} outputs device → resolved output; a device that is not listed is in shadow
  * @property {Map<string, string[]>} ownScenes device → the scene names own rewrites of this process have carried for it, in the order they first did; at most OWN_SCENES. Never taken back in a process
  * @property {Set<string>} ownScenesFull devices for which own rewrites carried more names than are kept, or a name too long to keep: for them every stored value counts as pixdcon's own doing
+ * @property {{granular: Map<string, number>, blob: Map<string, number>}} heard per device and layer: outside deliveries that the suppressions in place did not hide (a live command, an outside clear, a replay they do not supersede, a blob that names no scene for the device). Own writes, and what the broker processed before an own write on its way (B4), do not count. PIXD-91: a choice takes no layer in which such a delivery arrived while its config.json write ran
+ * @property {Map<string, number>} driveStarts device → how often its output turned to drive in this run (PIXD-91: a choice planned in shadow is dropped when the device drove before it took effect)
  */
 
 /**
@@ -236,6 +237,10 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {string} device
  * @property {number} generation
  * @property {IsoTime} at
+ * @property {number} connection the connection the plan was made on; -1 when disconnected (PIXD-91: its own clear is owed on that connection only)
+ * @property {number} heardGranular LayersState.heard.granular of the device when the plan was made (PIXD-91)
+ * @property {number} heardBlob LayersState.heard.blob of the device when the plan was made (PIXD-91)
+ * @property {number} driveStarts LayersState.driveStarts of the device when the plan was made (PIXD-91)
  * @property {SceneSuppression|null} granular
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device
  */
@@ -249,9 +254,6 @@ import { isSuperseded } from "../state/precedence.js";
  *   | {type: "blob", payload: string, retain: boolean, connection: number}
  *   | {type: "published", write: number, outcome: "confirmed"|"failed"|"unknown"}
  *   | {type: "choice", plan: ChoicePlan}
- *   | {type: "choice-staged", plan: ChoicePlan}
- *   | {type: "choice-saved", device: string, generation: number}
- *   | {type: "choice-abandoned", device: string, generation: number}
  *   | {type: "output", device: string, output: OutputMode}
  *   | {type: "removed", device: string}} LayersInput
  * published: outcome of an own publish. failed = it was certainly not sent; unknown = no acknowledgement in time on a connection that is still up.
@@ -318,6 +320,8 @@ export function createLayers(options = {}) {
     outputs: new Map(),
     ownScenes: new Map(),
     ownScenesFull: new Set(),
+    heard: { granular: new Map(), blob: new Map() },
+    driveStarts: new Map(),
   };
   for (const { device, layer, suppression } of options.saved ?? []) {
     const entry = state.suppressions.get(device) ?? {};
@@ -326,7 +330,6 @@ export function createLayers(options = {}) {
       alsoStale: [...(suppression.alsoStale ?? [])],
       confirmed: false,
       owedOn: 0,
-      held: false,
     };
     state.suppressions.set(device, entry);
     state.generations.set(
@@ -703,9 +706,8 @@ export function savedSuppressions(state) {
 
 /**
  * First half of a UI choice (S1): which suppressions it creates. Reads the
- * state and changes nothing; the overlay service stages the plan with a
- * "choice-staged" input, so the state store can save it together with the
- * choice before anything is published ("choice-saved" then lets it publish).
+ * state and changes nothing, so the state store can save the plan together
+ * with the choice before anything is published.
  *
  * @param {LayersState} state
  * @param {string} device
@@ -737,6 +739,10 @@ export function planChoice(state, device, choice) {
     device,
     generation,
     at: choice.at,
+    connection: current,
+    heardGranular: state.heard.granular.get(device) ?? 0,
+    heardBlob: state.heard.blob.get(device) ?? 0,
+    driveStarts: state.driveStarts.get(device) ?? 0,
     granular: {
       generation,
       at: choice.at,
@@ -858,42 +864,8 @@ function step(state, input, effects) {
         input.plan.generation <= (state.generations.get(input.plan.device) ?? 0)
       )
         return drop("not_newer");
-      choice(state, input.plan, effects, false);
+      choice(state, input.plan, effects);
       publishOwed(state, effects, "command");
-      return apply();
-
-    case "choice-staged":
-      // PIXD-91: a choice whose config.json write still runs takes effect in
-      // the layers now, so every message delivered during the write, every
-      // reconnect and every output change judges it by the same rules as any
-      // other choice (S3). Only its publishes wait for the write.
-      if (
-        input.plan.generation <= (state.generations.get(input.plan.device) ?? 0)
-      )
-        return drop("not_newer");
-      choice(state, input.plan, effects, true);
-      return apply();
-
-    case "choice-saved": {
-      // The write is done: what is left of the staged choice may publish.
-      const entry = state.suppressions.get(input.device);
-      for (const layer of /** @type {const} */ (["granular", "blob"])) {
-        const suppression = entry?.[layer];
-        if (suppression?.held && suppression.generation === input.generation)
-          suppression.held = false;
-      }
-      publishOwed(state, effects, "command");
-      return apply();
-    }
-
-    case "choice-abandoned":
-      // The write failed, or the device left while it ran: the staged choice
-      // goes, and nothing of it was published.
-      for (const layer of /** @type {const} */ (["granular", "blob"])) {
-        const suppression = suppressionOf(state, input.device, layer);
-        if (suppression?.held && suppression.generation === input.generation)
-          retire(state, effects, input.device, layer, "dropped", "command");
-      }
       return apply();
 
     case "output": {
@@ -901,6 +873,10 @@ function step(state, input, effects) {
         return drop("unchanged");
       state.outputs.set(input.device, input.output);
       if (input.output === "drive") {
+        state.driveStarts.set(
+          input.device,
+          (state.driveStarts.get(input.device) ?? 0) + 1,
+        );
         // S3 f: a choice made in shadow never deletes anything on the broker,
         // not even later. Its suppressions go, the stored overlay shows.
         for (const layer of /** @type {const} */ (["granular", "blob"])) {
@@ -1080,12 +1056,21 @@ function granularMessage(state, message, effects) {
   }
   const suppression = suppressionOf(state, device, "granular");
 
+  /** An outside delivery on the device's topic (PIXD-91). */
+  const heard = () =>
+    state.heard.granular.set(device, (state.heard.granular.get(device) ?? 0) + 1);
+
   if (message.retain) {
     if (topic.live === state.connection) return drop("replay_after_live"); // M2
     if (payload === "") return drop("empty_replay");
     topic.value = payload;
     topic.delivered = state.connection;
     topic.origin = "replay";
+    if (
+      topic.outstanding.length === 0 &&
+      !(suppression && isSuperseded({ value: payload, origin: "replay" }, suppression))
+    )
+      heard();
     // Older than an own clear that is on its way, like everything that
     // arrives before its echo: taken as what the store holds, and as
     // nothing else. No suppression is judged by it.
@@ -1110,6 +1095,7 @@ function granularMessage(state, message, effects) {
   topic.live = state.connection;
   if (payload === "") {
     const own = topic.outstanding.shift();
+    if (!own) heard();
     topic.value = null;
     topic.delivered = state.connection;
     topic.origin = "live";
@@ -1141,6 +1127,7 @@ function granularMessage(state, message, effects) {
   topic.value = payload;
   topic.delivered = state.connection;
   topic.origin = "live";
+  heard();
   if (suppression)
     retire(state, effects, device, "granular", "outside_command", "message"); // S3 a
   return apply();
@@ -1162,7 +1149,6 @@ function strippable(state) {
   for (const [device, entry] of state.suppressions) {
     if (
       entry.blob &&
-      !entry.blob.held &&
       entry.blob.output === "drive" &&
       state.outputs.get(device) === "drive"
     )
@@ -1246,6 +1232,36 @@ function judgeBlobSuppressions(state, effects, origin, own) {
 }
 
 /**
+ * PIXD-91: an outside blob that the blob suppressions in place do not hide,
+ * counted per device (LayersState.heard): a live one for every device, a
+ * replay for every device whose scene in it is not superseded or that it
+ * names no scene for. Called before the suppressions are judged by it.
+ *
+ * @param {LayersState} state
+ * @param {"replay"|"live"} origin
+ */
+function heardBlob(state, origin) {
+  const blob = state.blob;
+  const devices = new Set([
+    ...state.outputs.keys(),
+    ...blob.scenes.keys(),
+    ...state.suppressions.keys(),
+  ]);
+  for (const device of devices) {
+    const scene = blob.scenes.get(device);
+    const active = suppressionOf(state, device, "blob");
+    if (
+      origin === "replay" &&
+      scene !== undefined &&
+      active &&
+      isSuperseded({ value: scene, origin: "replay" }, active)
+    )
+      continue;
+    state.heard.blob.set(device, (state.heard.blob.get(device) ?? 0) + 1);
+  }
+}
+
+/**
  * @param {LayersState} state
  * @param {Extract<LayersInput, {type: "blob"}>} message
  * @param {LayersEffect[]} effects
@@ -1280,6 +1296,7 @@ function blobMessage(state, message, effects) {
     // M5: an unusable blob is kept raw. It names no scene and ends no
     // suppression.
     if (!blob.valid) return hold("invalid_blob");
+    if (!own) heardBlob(state, "replay");
     judgeBlobSuppressions(state, effects, "replay", own);
     return apply();
   }
@@ -1354,7 +1371,10 @@ function blobMessage(state, message, effects) {
     // the broker processed this clear before it, so the rewrite puts a blob
     // back, with the scenes it carries. The suppressions stay to hide them,
     // and the blob is cleared again once the own echo shows it.
-    if (!older) judgeBlobSuppressions(state, effects, "live", false);
+    if (!older) {
+      heardBlob(state, "live");
+      judgeBlobSuppressions(state, effects, "live", false);
+    }
     return apply(older ? "before_own_write" : "current");
   }
 
@@ -1367,7 +1387,10 @@ function blobMessage(state, message, effects) {
   // Else B4: processed by the broker before an own rewrite that is still on
   // its way. Its content is the new base; the scenes of superseded devices
   // stay hidden, and the rewrite is built again from this content.
-  if (!older) judgeBlobSuppressions(state, effects, "live", false);
+  if (!older) {
+    heardBlob(state, "live");
+    judgeBlobSuppressions(state, effects, "live", false);
+  }
   return apply(older ? "before_own_write" : "current");
 }
 
@@ -1500,14 +1523,23 @@ function published(state, result, effects) {
  * @param {LayersState} state
  * @param {ChoicePlan} plan
  * @param {LayersEffect[]} effects
- * @param {boolean} held staged: its config.json write still runs, it publishes nothing yet (PIXD-91)
  */
-function choice(state, plan, effects, held) {
+function choice(state, plan, effects) {
   const { device } = plan;
   for (const layer of /** @type {const} */ (["granular", "blob"]))
     if (suppressionOf(state, device, layer))
       retire(state, effects, device, layer, "replaced", "command");
   state.generations.set(device, plan.generation);
+  // PIXD-91: the plan was made before the awaited config.json write, and the
+  // connection may have changed since. The choice's own clear is owed on the
+  // connection it was planned on only. On a later one, what the broker holds
+  // may have been stored after the choice; nothing is cleared there before
+  // that connection delivers a value the choice hides (publishOwed then
+  // clears it on that evidence).
+  const owedOn =
+    state.connected && plan.connection === state.connection
+      ? state.connection
+      : 0;
   /** @type {{granular?: ActiveSuppression, blob?: ActiveSuppression}} */
   const entry = {};
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
@@ -1517,9 +1549,7 @@ function choice(state, plan, effects, held) {
       ...suppression,
       alsoStale: [...suppression.alsoStale],
       confirmed: false,
-      // The choice's own clear: owed on the connection the choice is made on.
-      owedOn: layer === "granular" && state.connected ? state.connection : 0,
-      held,
+      owedOn: layer === "granular" ? owedOn : 0,
     };
   }
   if (!entry.blob && state.blob.outstanding.length > 0) {
@@ -1537,10 +1567,35 @@ function choice(state, plan, effects, held) {
       output: plan.granular?.output ?? state.outputs.get(device) ?? "shadow",
       confirmed: true,
       owedOn: 0,
-      held,
     };
   }
   if (entry.granular || entry.blob) state.suppressions.set(device, entry);
+  // PIXD-91: the plan was made before the awaited config.json write. What
+  // happened in between is not judged after the fact; the choice stays on
+  // the safe side, and its suppression in that layer goes at once, the saved
+  // copy with it (the retire):
+  //  - S3 f: a plan made in shadow deletes nothing once the device drove at
+  //    any time before it took effect, as when it starts to drive after the
+  //    choice. The stored overlay shows.
+  //  - a layer in which an outside message arrived meanwhile: it may be newer
+  //    than the choice, so it stays in effect and is never cleared or
+  //    stripped by it.
+  const drove =
+    state.outputs.get(device) === "drive" ||
+    (state.driveStarts.get(device) ?? 0) !== plan.driveStarts;
+  /** @type {Record<SceneLayer, boolean>} */
+  const heardMeanwhile = {
+    granular: (state.heard.granular.get(device) ?? 0) !== plan.heardGranular,
+    blob: (state.heard.blob.get(device) ?? 0) !== plan.heardBlob,
+  };
+  for (const layer of /** @type {const} */ (["granular", "blob"])) {
+    const suppression = suppressionOf(state, device, layer);
+    if (!suppression || suppression.generation !== plan.generation) continue;
+    if (drove && suppression.output === "shadow")
+      retire(state, effects, device, layer, "dropped", "command");
+    else if (heardMeanwhile[layer])
+      retire(state, effects, device, layer, "outside_command", "message");
+  }
 }
 
 /**
@@ -1580,7 +1635,7 @@ function publishOwed(state, effects, evidence) {
 
   for (const [device, entry] of state.suppressions) {
     const suppression = entry.granular;
-    if (!suppression || suppression.confirmed || suppression.held) continue;
+    if (!suppression || suppression.confirmed) continue;
     if (suppression.output !== "drive") continue;
     if (state.outputs.get(device) !== "drive") continue;
     const topic = state.granular.get(device) ?? newTopic();

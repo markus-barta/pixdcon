@@ -240,11 +240,12 @@ export function world(options) {
     },
     /**
      * A UI choice whose config.json write is slow (PIXD-91), as
-     * StateStore.chooseSceneNow runs it: planned and staged in the layers at
-     * once (it hides, and everything that arrives judges it, but it
-     * publishes nothing); `save` is the awaited write completing; `apply`
-     * lets it publish; `abandon` drops it (the write failed or the device
-     * left).
+     * StateStore.chooseSceneNow runs it on the device's lane: planned now
+     * (nothing changes in the layers); `save` is the awaited write
+     * completing; `apply` puts the plan into effect, and the lane goes on;
+     * `drop` ends the command without it (the write failed, or the device
+     * left). Retires that came meanwhile were queued behind the command:
+     * they run when it ends, and die with the process.
      *
      * @param {string} device
      * @param {string|null} scene
@@ -255,9 +256,8 @@ export function world(options) {
         output: state.outputs.get(device) ?? "shadow",
       });
       staging.set(device, []);
-      const result = feed({ type: "choice-staged", plan });
       let written = false;
-      /** The lane goes on: the retires queued behind the choice run now. */
+      /** The command ends: the retires queued behind it run. */
       const drain = () => {
         const queued = staging.get(device) ?? [];
         staging.delete(device);
@@ -265,8 +265,6 @@ export function world(options) {
       };
       const later = {
         plan,
-        decision: result.decision,
-        /** The write completes; then the retires queued behind it run. */
         save() {
           if (written) return;
           written = true;
@@ -276,27 +274,16 @@ export function world(options) {
             if (suppression) saved.set(`${device}/${layer}`, suppression);
             else saved.delete(`${device}/${layer}`);
           }
-          drain();
           // The changed config.json is read again: the device is computed anew.
           compute(device);
         },
-        /** The state store goes on after the write: the staged choice may publish. */
         apply() {
           later.save();
-          return feed({
-            type: "choice-saved",
-            device,
-            generation: plan.generation,
-          });
-        },
-        abandon() {
+          const result = feed({ type: "choice", plan });
           drain();
-          return feed({
-            type: "choice-abandoned",
-            device,
-            generation: plan.generation,
-          });
+          return result;
         },
+        drop: drain,
       };
       return later;
     },
