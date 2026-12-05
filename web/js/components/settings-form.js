@@ -67,7 +67,7 @@ import { esc, failureMessage, grouped } from "../format.js";
 import { icon, setAttr, setClass, setHtml } from "../dom.js";
 import { busy as slotBusy, capture, clearNote, derive, drop, effect, failureText, follow, op, owned, start } from "../ops.js";
 import { applyAnswer, getState } from "../store.js";
-import { createDraftBook } from "../view/drafts.js";
+import { createDraftBook, pageDraftNow } from "../view/drafts.js";
 
 let ids = 0;
 
@@ -273,7 +273,8 @@ export function retryEnd(view, scene, session) {
       enqueue(`${device}/${scene}`, async () => {
         if (!current()) return;
         applyAnswer(
-          await request("DELETE", `${previewPath(device, scene)}?session=${encodeURIComponent(session)}`, {
+          // The page's draft now (PIXD-95): a preview it sends later stays.
+          await request("DELETE", `${previewPath(device, scene)}?session=${encodeURIComponent(session)}&draft=${pageDraftNow()}`, {
             resource: `settings:${device}/${scene}`,
           }),
         );
@@ -427,8 +428,9 @@ export function createSettingsForm(host, options) {
       try {
         await follow(endKey(of), async () =>
           applyAnswer(
-            // The form's draft (PIXD-95): a newer preview of this page stays.
-            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}&draft=${of.book.draft()}`, {
+            // The page's draft (PIXD-95): it covers every preview this page
+            // sent, also one an earlier form left; a newer one stays.
+            await request("DELETE", `${base(of)}/preview?session=${encodeURIComponent(id)}&draft=${pageDraftNow()}`, {
               resource: resource(of),
             }),
           ),
@@ -607,8 +609,9 @@ export function createSettingsForm(host, options) {
     const key = actionKey(mine);
     if (slotBusy(key)) return;
     const id = session();
-    // Every preview this form sent carries a draft up to this one (PIXD-95).
-    const draft = mine.book.draft();
+    // Every preview this page sent, also one an earlier form left, carries a
+    // draft up to this one (PIXD-95).
+    const draft = pageDraftNow();
     mine.book.clear();
     mine.previewDraft = 0;
     start(

@@ -89,7 +89,7 @@
       "test": "test/contract/client.test.js: r3 sweep (Overlays, rule 5):"
     },
     {
-      "site": "web/js/components/settings-form.js:1031",
+      "site": "web/js/components/settings-form.js:1034",
       "id": "listener:host.addEventListener(\"input\")#1",
       "input": "a setting value typed",
       "metadata": "a command of the user (a click, a key, a form); every edit takes the next number of the page's draft counter (view/drafts.js), its identity",
@@ -98,7 +98,7 @@
       "was": "components/settings-form.createSettingsForm"
     },
     {
-      "site": "web/js/components/settings-form.js:1032",
+      "site": "web/js/components/settings-form.js:1035",
       "id": "listener:host.addEventListener(\"change\")#1",
       "input": "a checkbox, choice or colour changed",
       "metadata": "a command of the user (a click, a key, a form); every edit takes the next number of the page's draft counter",
@@ -107,7 +107,7 @@
       "was": "components/settings-form.createSettingsForm"
     },
     {
-      "site": "web/js/components/settings-form.js:1033",
+      "site": "web/js/components/settings-form.js:1036",
       "id": "listener:host.addEventListener(\"click\")#1",
       "input": "Save, Revert, Clear N overlays, Reset to default, Retry",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -170,7 +170,7 @@
       "was": "live.connectLive"
     },
     {
-      "site": "web/js/main.js:62",
+      "site": "web/js/main.js:63",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the top bar (overlay count, MQTT state and its dot, Restart needed)",
       "metadata": "none: the store calls it after a change it applied",
@@ -178,7 +178,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/main.js:97",
+      "site": "web/js/main.js:98",
       "id": "timer:setInterval#1",
       "input": "the 1 s clock of the page",
       "metadata": "none: a hint (rule 3.0)",
@@ -186,7 +186,7 @@
       "test": "test/contract/client.test.js: client timers:"
     },
     {
-      "site": "web/js/main.js:105",
+      "site": "web/js/main.js:106",
       "id": "subscribe:subscribe#2",
       "input": "the devices the store holds, to ask once per device life for its last frame",
       "metadata": "epoch, device name and incarnation",
@@ -194,7 +194,7 @@
       "test": "test/contract/client.test.js: client previews:"
     },
     {
-      "site": "web/js/main.js:137",
+      "site": "web/js/main.js:138",
       "id": "listener:window.addEventListener(\"pagehide\")#1",
       "input": "the page is left",
       "metadata": "the page's session id",

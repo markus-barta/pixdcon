@@ -198,9 +198,10 @@ export const V2_ROUTES = Object.freeze([
     method: "POST",
     path: "/api/v2/preview-sessions/:session/end",
     summary:
-      "End every preview of a page; meant for navigator.sendBeacon when the page is left",
-    body: "{}",
+      "End every preview of a page; meant for navigator.sendBeacon when the page is left. Body: {draft?} the page's draft when it left: a preview request of that session with that draft or older changes nothing afterwards",
+    body: "{draft?: number}",
     ok: "{ended: number}",
+    errors: "400 invalid_draft",
   },
   {
     method: "DELETE",
@@ -482,6 +483,12 @@ export function registerV2Routes(server, deps) {
     "DELETE /api/v2/devices/:name/settings/:scene/preview": (ctx) => {
       const session = text(ctx.query.get("session"), "session");
       const draft = ctx.query.get("draft");
+      if (draft !== null && !/^[0-9]+$/.test(draft))
+        throw new HttpError(
+          400,
+          "invalid_draft",
+          "Expected a non-negative draft number",
+        );
       deps.settings.state(ctx.params.name, ctx.params.scene);
       deps.settings.endPreview(session, {
         device: ctx.params.name,
@@ -491,8 +498,23 @@ export function registerV2Routes(server, deps) {
       return server.answer(deps.settings.state(ctx.params.name, ctx.params.scene));
     },
     "POST /api/v2/preview-sessions/:session/end": async (ctx) => {
-      keys(await ctx.body(), []);
-      return server.answer({ ended: deps.settings.endPreview(ctx.params.session).length });
+      const body = await ctx.body();
+      keys(body, ["draft"]);
+      if (
+        body.draft !== undefined &&
+        (!Number.isSafeInteger(body.draft) || Number(body.draft) < 0)
+      )
+        throw new HttpError(
+          400,
+          "invalid_draft",
+          "Expected a non-negative draft number",
+        );
+      return server.answer({
+        ended: deps.settings.endPreview(
+          ctx.params.session,
+          body.draft === undefined ? undefined : { draft: Number(body.draft) },
+        ).length,
+      });
     },
     "DELETE /api/v2/devices/:name/settings/:scene/overlays": async (ctx) => {
       requireDrive(deps, ctx.params.name);

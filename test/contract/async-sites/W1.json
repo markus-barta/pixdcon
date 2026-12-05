@@ -583,7 +583,7 @@
       "was": "OverlayService.publishSettings"
     },
     {
-      "site": "src/scenes/settings-service.js:138",
+      "site": "src/scenes/settings-service.js:148",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime change notice",
       "metadata": "epoch and effective revision",
@@ -592,7 +592,7 @@
       "was": "SettingsService.start"
     },
     {
-      "site": "src/scenes/settings-service.js:139",
+      "site": "src/scenes/settings-service.js:149",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "overlay change notice",
       "metadata": "current overlays; settings cache keyed by device incarnation and scene",
@@ -600,7 +600,7 @@
       "test": "test/contract/overlay-rules.test.js: save rule 3:"
     },
     {
-      "site": "src/scenes/settings-service.js:140",
+      "site": "src/scenes/settings-service.js:150",
       "id": "listener:this.deps.registry.on(\"changed\")#1",
       "input": "registry metadata/schema change notice",
       "metadata": "current registry and cached device incarnations",
@@ -608,7 +608,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/scenes/settings-service.js:530",
+      "site": "src/scenes/settings-service.js:559",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -617,7 +617,7 @@
       "was": "SettingsService.sessionConnection"
     },
     {
-      "site": "src/scenes/settings-service.js:531",
+      "site": "src/scenes/settings-service.js:560",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -625,7 +625,7 @@
       "test": "test/contract/overlay-rules.test.js: preview rule 2:"
     },
     {
-      "site": "src/scenes/settings-service.js:681",
+      "site": "src/scenes/settings-service.js:710",
       "id": "then:entry.lane.run().catch#1",
       "input": "scene-instance subscriber fails or its lane was closed",
       "metadata": "InstanceRef and subscriber lane",

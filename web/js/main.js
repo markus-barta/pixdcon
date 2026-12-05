@@ -28,6 +28,7 @@
 import { ApiError, request, requestFrame } from "./api.js";
 import { connectLive } from "./live.js";
 import { startRouter } from "./router.js";
+import { pageDraftNow } from "./view/drafts.js";
 import {
   applyAnswer,
   applyEvent,
@@ -135,7 +136,11 @@ async function loadFrame(device, incarnation, epoch) {
 // Leaving the page ends its settings previews (preview rule 2); the server
 // also ends them 5 s after the page's last stream closed.
 window.addEventListener("pagehide", () => {
-  const body = new Blob(["{}"], { type: "application/json" });
+  // The page's draft (PIXD-95): a preview request of this page that is still
+  // on its way cannot start a preview again after the end.
+  const body = new Blob([JSON.stringify({ draft: pageDraftNow() })], {
+    type: "application/json",
+  });
   navigator.sendBeacon?.(
     `/api/v2/preview-sessions/${encodeURIComponent(live.session)}/end`,
     body,
