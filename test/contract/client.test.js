@@ -2714,15 +2714,17 @@ function r4Answer(world, call) {
     const device = decodeURIComponent(m[1]);
     const scene = decodeURIComponent(m[2]);
     // The preview as pixdcon held it once it had processed the request: the values it took (a refused one is not among them), and what it refused.
+    // Every settings state names the preview pixdcon holds, as real W1's does (PIXD-112): a GET and a Save's answer too.
+    const held = { effective: call.layer?.values, preview: call.layer ? { session: "s1", draft: call.layer.draft } : null };
     if (m[3] === "/preview" && method === "PUT")
       return {
-        state: r4Settings(world, call, device, scene, { effective: call.layer?.values, preview: call.layer ? { session: "s1", draft: call.layer.draft } : null }),
+        state: r4Settings(world, call, device, scene, held),
         rejected: call.rejected,
         applied: call.applied,
       };
-    if (m[3] === "/overlays") return { state: r4Settings(world, call, device, scene), failed: [] };
-    if (!m[3] && method === "PUT") return { state: r4Settings(world, call, device, scene), rejected: {}, overlaysNotCleared: [] };
-    return r4Settings(world, call, device, scene);
+    if (m[3] === "/overlays") return { state: r4Settings(world, call, device, scene, held), failed: [] };
+    if (!m[3] && method === "PUT") return { state: r4Settings(world, call, device, scene, held), rejected: {}, overlaysNotCleared: [] };
+    return r4Settings(world, call, device, scene, held);
   }
   if (path === "/api/v2/config/raw")
     return method === "GET" ? { text: R4_RAW(call.epoch, call.configVersion), state: { ...CONFIG_STATE, rev: call.rev } } : { state: { ...CONFIG_STATE, rev: call.rev }, diff: {} };
@@ -15398,7 +15400,7 @@ for (const name of ["settings save", "settings reset save"])
  * the story reads row m's marker and the status line.
  *
  * @param {any} t
- * @param {(story: {root: any, calls: any[], other: (body: any) => Promise<any>, refresh: () => Promise<void>, until: (what: string, done: () => boolean) => Promise<void>}) => Promise<void>} act
+ * @param {(story: {root: any, calls: any[], other: (body: any) => Promise<any>, otherEnds: (draft: number) => Promise<void>, hold: () => {release: () => void}, refresh: () => Promise<void>, until: (what: string, done: () => boolean) => Promise<void>}) => Promise<void>} act
  * @param {Record<string, any>} [modules] another device page (a mutant)
  */
 async function pixd112Story(t, act, modules = {}) {
@@ -15415,15 +15417,21 @@ async function pixd112Story(t, act, modules = {}) {
     },
   });
   /** @type {any[]} */ const calls = [];
+  /** The next preview's answer is held once W1 processed it. @type {{release: () => void, gate: Promise<void>}|null} */
+  let holding = null;
   const original = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (!url.startsWith("/")) return intHttpFetch(input, init);
     /** @type {any} */ const call = { method: init?.method ?? "GET", url, body: init?.body ? JSON.parse(String(init.body)) : undefined, answered: false };
     calls.push(call);
+    const held = call.method === "PUT" && url.endsWith("/preview") ? holding : null;
+    if (held) holding = null;
     const response = await intHttpFetch(`${stack.base}${url}`, init);
     const text = await response.text();
-    call.status = response.status; call.answer = text ? JSON.parse(text) : null; call.answered = true;
+    call.status = response.status; call.answer = text ? JSON.parse(text) : null; call.processed = true;
+    if (held) await held.gate;
+    call.answered = true;
     return new Response(text, { status: response.status, headers: response.headers });
   };
   const page = modules.device ?? devicePage;
@@ -15436,7 +15444,7 @@ async function pixd112Story(t, act, modules = {}) {
     page.mount(root, { name: "d1" });
     await intWaitFor(() => field(root, "m"), "the settings form");
     const until = async (/** @type {string} */ what, /** @type {() => boolean} */ done) => {
-      await intWaitFor(() => calls.every((call) => call.answered) && done(), what);
+      await intWaitFor(() => calls.every((call) => call.answered || call.processed) && done(), what);
       await settle();
     };
     await act({
@@ -15445,6 +15453,18 @@ async function pixd112Story(t, act, modules = {}) {
       other: async (body) => {
         const response = await intHttpFetch(`${stack.base}${path}/preview`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
         return response.json();
+      },
+      // The other page reverts its preview.
+      otherEnds: async (draft) => {
+        const response = await intHttpFetch(`${stack.base}${path}/preview?session=page-b&draft=${draft}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" });
+        assert.equal(response.status, 200, "real W1 ended page B's preview");
+      },
+      // The page's next preview answer waits until released.
+      hold: () => {
+        /** @type {() => void} */ let release = () => {};
+        const gate = new Promise((resolve) => { release = () => resolve(undefined); });
+        holding = { release, gate };
+        return { release };
       },
       // The settings state pixdcon holds now reaches the page.
       refresh: async () => { applyDefaultAnswer(await request("GET", path, { resource: "settings:d1/clock" })); await settle(); },
@@ -15482,6 +15502,21 @@ const pixd112OtherPage = async (/** @type {any} */ story) => {
   assert.equal(pixd112Marker(root, "m"), "not previewed · showing 3", "PIXD-112 MEDIUM-2: page B's preview is on the display, not A's edit");
   assert.equal(statusText(root), "Changes not previewed · not saved; pixdcon kept its previous settings");
 };
+/** Gate r1: page A's preview of m = 2 is answered late; meanwhile page B previews m = 3 and reverts, and A gets that newer state. */
+const pixd112LateAnswer = async (/** @type {any} */ story) => {
+  const { root, until, other, otherEnds, hold, refresh } = story;
+  const calls = /** @type {any[]} */ (story.calls);
+  const late = hold();
+  r4Type(field(root, "m"), "2");
+  await until("A's preview processed, its answer held", () => calls.some((call) => call.method === "PUT" && call.processed));
+  assert.equal((await other({ session: "page-b", draft: 1, values: { m: 3 } })).applied, true);
+  await otherEnds(1);
+  await refresh();
+  late.release();
+  await until("A's late answer", () => calls.every((call) => call.answered));
+  assert.equal(pixd112Marker(root, "m"), "not previewed · showing 1", "PIXD-112 gate r1: a late answer does not claim what a newer state took back");
+  assert.equal(statusText(root), "Changes not previewed · not saved; pixdcon kept its previous settings");
+};
 test("PIXD-112: real story: an atomic refusal of another field leaves an edit that pixdcon still previews marked previewing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await pixd112Story(t, pixd112Refusal);
@@ -15497,6 +15532,12 @@ test("PIXD-112 self-test: each real story catches the form without its fix", asy
   await assert.rejects(pixd112Story(t, pixd112Refusal, { device: refusal }), /PIXD-112 MEDIUM-1/);
   const otherPage = await r4DeviceWithForm([["if (stamp && stamp.session !== session())", "if (false)"]]);
   await assert.rejects(pixd112Story(t, pixd112OtherPage, { device: otherPage }), /PIXD-112 MEDIUM-2/);
+  const late = await r4DeviceWithForm([["JSON.stringify(current.schema) === JSON.stringify(own.schema) ? current : null;", "JSON.stringify(current.schema) === JSON.stringify(own.schema) ? null : null;"]]);
+  await assert.rejects(pixd112Story(t, pixd112LateAnswer, { device: late }), /PIXD-112 gate r1/);
+});
+test("PIXD-112 (gate r1): real story: a preview answer that comes after a newer state took the preview back does not mark the edit previewing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await pixd112Story(t, pixd112LateAnswer);
 });
 
 test("PIXD-111 self-test: a wrong pending status in a real story without a Save is caught", async (t) => {

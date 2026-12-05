@@ -520,11 +520,21 @@ export function createSettingsForm(host, options) {
             // Never compare values. previewResult keeps the edit identity guard.
             // An atomic refusal (PIXD-112) changes no preview: an edit it
             // does not concern keeps the verdict of the preview W1 holds.
-            if (answer.body?.applied === false) {
-              const refused = answer.body?.rejected ?? {};
-              const held = answer.body?.state?.preview;
+            // A state newer than this answer's came while it was on its way
+            // (another page's preview, its Revert): it says what the display
+            // holds now, and gives the verdict (PIXD-112).
+            const own = answer.body?.state;
+            // Under the same definition only: an answer of an earlier one
+            // says nothing of the form of the new one.
+            const newer = of === scope && current && own && current.epoch === own.epoch &&
+              Number(current.rev) > Number(own.rev) &&
+              JSON.stringify(current.schema) === JSON.stringify(own.schema) ? current : null;
+            if (newer || answer.body?.applied === false) {
+              const refused = answer.body?.applied === false ? answer.body?.rejected ?? {} : {};
+              const state = newer ?? own;
+              const held = state?.preview;
               for (const [key, draft] of plan.sent) {
-                const layer = answer.body?.state?.values?.[key];
+                const layer = state?.values?.[key];
                 const previewing = !Object.hasOwn(refused, key) &&
                   layer && Object.hasOwn(layer, "preview") &&
                   held?.session === plan.body.session && held.draft >= draft;
