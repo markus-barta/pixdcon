@@ -190,6 +190,7 @@ export function overlayDevicePatch(entry, options = {}) {
  * @param {(device: {name: string, output: OutputMode|null}) => import("../types.js").OutputDecision} decide the output policy, already bound to the instance switches and the ownership feed. `output` is the one of the config.json entry, null for a device that exists only in the blob; never a value from an overlay
  * @param {import("../types.js").MqttConfig} mqtt
  * @param {import("../types.js").IsoTime} savedAt when `config` was loaded or written
+ * @param {{entries: Iterable<EffectiveDevice>, waiting: ReadonlySet<string>}|null} [keep] PIXD-95 item 2: `entries` the last entry of each name that came from the blob; `waiting` the names with an address that the blob, while it is not confirmed, still lists. Such a name keeps its last blob entry, held
  * @returns {{effective: Omit<EffectiveConfig, "rev">, rejected: Array<{overlay: "blob"|"ip"|"enabled"|"scene-path", name: string, problem: string}>}}
  */
 export function buildEffectiveConfig(
@@ -198,6 +199,7 @@ export function buildEffectiveConfig(
   decide,
   mqtt,
   savedAt,
+  keep = null,
 ) {
   /** @type {ReturnType<typeof buildEffectiveConfig>["rejected"]} */
   const rejected = [];
@@ -265,6 +267,31 @@ export function buildEffectiveConfig(
       firmware: device.firmware,
       sceneSettings: device.sceneSettings,
       blobKeys,
+    });
+  }
+  // PIXD-95 item 2, "listed and held" (the 3.0 table and section 4.3 outrank
+  // rule 25): a device that exists only in the blob, while the blob waits
+  // for its replay after a reconnect, keeps its last blob entry, off and
+  // held, so it keeps its life (incarnation) and what holds it back. It is
+  // not started on its unconfirmed address. The evidence is the waiting blob
+  // itself (an address overlay that holds the same name is not); the replay
+  // confirms it again or drops it, a blob that is delivered without it, or
+  // cleared, drops it.
+  const listed = new Set(devices.map((device) => device.name));
+  for (const last of keep?.entries ?? []) {
+    if (
+      listed.has(last.name) ||
+      saved.has(last.name) ||
+      !keep?.waiting.has(last.name) ||
+      !structural.deviceHeld.includes(last.name)
+    )
+      continue;
+    devices.push({
+      ...last,
+      enabled: false,
+      held: true,
+      enabledSource: "blob",
+      output: decide({ name: last.name, output: null }),
     });
   }
   /** @type {Record<string, EffectiveScene>} */
@@ -383,6 +410,40 @@ export function diffEffectiveConfig(previous, next) {
   };
 }
 
+/**
+ * PIXD-95 item 2: the names with an address that the blob lists while it is
+ * not confirmed (after a reconnect, before its replay), each entry on its
+ * own. Empty when the blob is confirmed, absent or not a JSON object.
+ *
+ * @param {import("../types.js").OverlayRecord|undefined} record
+ * @returns {Set<string>}
+ */
+function waitingBlobNames(record) {
+  // Entry by entry, as the merge takes them: an unusable entry beside it
+  // (the record then says invalid) does not cost a usable one its hold.
+  if (!record || record.confirmed) return new Set();
+  let value;
+  try {
+    value = JSON.parse(record.raw);
+  } catch {
+    return new Set();
+  }
+  /** @type {unknown[]} */
+  const devices =
+    value && typeof value === "object" && Array.isArray(value.devices)
+      ? value.devices
+      : [];
+  /** @type {Set<string>} */
+  const names = new Set();
+  for (const entry of devices) {
+    if (!entry || typeof entry !== "object") continue;
+    const { name, ip } = /** @type {{name?: unknown, ip?: unknown}} */ (entry);
+    if (typeof name === "string" && typeof ip === "string" && ip.trim() !== "")
+      names.add(name);
+  }
+  return names;
+}
+
 export class RuntimeConfig extends EventEmitter {
   /** @param {RuntimeConfigDeps} deps */
   constructor(deps) {
@@ -390,6 +451,13 @@ export class RuntimeConfig extends EventEmitter {
     this.deps = deps;
     /** @type {EffectiveConfig|null} */
     this.effective = null;
+    /**
+     * name → its last effective entry that came from the blob, while the name
+     * is listed (PIXD-95 item 2).
+     *
+     * @type {Map<string, EffectiveDevice>}
+     */
+    this.blobEntries = new Map();
     this.active = false;
     this.counter = 0;
     /** @type {Map<string, number>} */
@@ -536,8 +604,11 @@ export class RuntimeConfig extends EventEmitter {
     } = this.deps;
     /** @type {import("../types.js").StructuralOverlays} */
     let structural;
+    /** @type {Set<string>} */
+    let waiting = new Set();
     try {
       structural = overlays.structural();
+      waiting = waitingBlobNames(overlays.get("blob"));
     } catch (error) {
       if (!(error instanceof NotImplementedError)) throw error;
       structural = {
@@ -563,6 +634,7 @@ export class RuntimeConfig extends EventEmitter {
         }),
       mqtt,
       config.file().loadedAt ?? new Date(clock.now()).toISOString(),
+      { entries: this.blobEntries.values(), waiting },
     );
     for (const rejection of rejected)
       this.deps.logger.warn(
@@ -583,6 +655,13 @@ export class RuntimeConfig extends EventEmitter {
     for (const name of diff.devicesRemoved) this.lives.delete(name);
     for (const name of diff.devicesAdded) this.lives.set(name, ++this.counter);
     this.effective = freeze({ ...effective, rev });
+    // The last blob entry of every listed name, also while config.json
+    // lists the name for a while (PIXD-95 item 2).
+    const names = new Set(effective.devices.map((device) => device.name));
+    for (const device of effective.devices)
+      if (device.origin === "blob") this.blobEntries.set(device.name, device);
+    for (const name of this.blobEntries.keys())
+      if (!names.has(name)) this.blobEntries.delete(name);
     this.emit("changed", {
       effective: this.effective,
       previous: previous ?? freeze({ ...empty, rev: 0 }),

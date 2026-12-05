@@ -1080,7 +1080,7 @@ test("overlay rule 24 (R4-5): what holds back stays. An enabled overlay that say
   assert.equal(world.runtime.device(D2)?.held, false);
   release();
 });
-test("overlay rule 25 (R4-5): a blob that is not confirmed after a reconnect patches no device key, adds no device and no scene; an entry with enabled false keeps its display off and an entry with ip holds it; when the blob is delivered again everything it says is back", async (t) => {
+test("overlay rule 25 (R4-5, PIXD-95 item 2): a blob that is not confirmed after a reconnect patches no device key and adds no scene; an entry with enabled false keeps its display off and an entry with ip holds it; a device that exists only in the blob stays listed and held with its life, not started; when the blob is delivered again everything it says is back", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(
     world.topics.overlayBlob,
@@ -1095,20 +1095,121 @@ test("overlay rule 25 (R4-5): a blob that is not confirmed after a reconnect pat
   );
   assert.equal(world.runtime.device(D)?.minFrameMs, 25);
   assert.ok(world.runtime.device("extra"));
+  const life = world.runtime.incarnationOf("extra");
   const release = world.broker.holdRetained();
   await world.reconnect();
   assert.equal(world.runtime.device(D)?.minFrameMs, 50);
   assert.equal(world.runtime.device(D)?.held, true);
   assert.equal(world.runtime.device(D2)?.enabled, false);
-  assert.equal(world.runtime.device("extra"), undefined);
+  const held = world.runtime.device("extra");
+  assert.ok(held, "listed while the blob waits (PIXD-95 item 2)");
+  assert.equal(held.held, true);
+  assert.equal(held.enabled, false);
+  assert.equal(held.origin, "blob");
+  assert.equal(world.runtime.incarnationOf("extra"), life, "the same life");
+  assert.equal(world.state.view("extra")?.desired.held, true);
+  assert.equal(world.app.modules.scheduler.runtimes.has("extra"), false, "not started on its unconfirmed address");
   assert.notEqual(world.runtime.scenes().X.path, "blob.js");
   release();
   await until(() => world.overlays.get("blob")?.confirmed === true);
   await world.flush();
   assert.equal(world.runtime.device(D)?.minFrameMs, 25);
   assert.equal(world.runtime.device(D)?.held, false);
-  assert.ok(world.runtime.device("extra"));
+  assert.equal(world.runtime.device("extra")?.held, false);
+  assert.equal(world.runtime.device("extra")?.enabled, true);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
 });
+
+test("PIXD-95 item 2: a device that exists only in the blob, held after a reconnect, leaves when the replay no longer names it, and when the blob is cleared; it comes back with a new life", async (t) => {
+  const world = await serviceWorld(t);
+  const entry = { name: "extra", type: "pixoo", ip: "127.0.0.8" };
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [entry] }));
+  const life = world.runtime.incarnationOf("extra");
+  assert.ok(life);
+  const release = world.broker.holdRetained();
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  // The blob changed while pixdcon was away: the replay no longer names it.
+  await world.broker.inject(world.topics.overlayBlob, JSON.stringify({ devices: [] }), { retain: true });
+  release();
+  await until(() => world.overlays.get("blob")?.confirmed === true);
+  await world.flush();
+  assert.equal(world.runtime.device("extra"), undefined, "gone with the replay");
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [entry] }));
+  assert.ok((world.runtime.incarnationOf("extra") ?? 0) > life, "a new life");
+  // Held again, then the blob is cleared.
+  const again = world.broker.holdRetained();
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  await world.broker.inject(world.topics.overlayBlob, "", { retain: true });
+  again();
+  await world.flush();
+  await until(() => world.runtime.device("extra") === undefined);
+});
+test("PIXD-95 item 2 (gate r1): an address overlay that holds the same name keeps no blob-only device the blob no longer lists: a blob delivered without it, or cleared, drops it", async (t) => {
+  for (const next of [JSON.stringify({ devices: [] }), ""]) {
+    const world = await serviceWorld(t);
+    await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+    await world.inject(world.topics.overlayDeviceIp("extra"), "127.0.0.7");
+    const release = world.broker.holdRetained();
+    t.after(release);
+    await world.reconnect();
+    assert.equal(world.runtime.device("extra")?.held, true, `held (${JSON.stringify(next)})`);
+    // The blob changes while its replay and the address overlay's wait.
+    await world.broker.inject(world.topics.overlayBlob, next, { retain: true });
+    await world.flush();
+    await until(() => world.runtime.device("extra") === undefined);
+    release();
+  }
+});
+
+test("PIXD-95 item 2 (gate r1): config.json listing the name for a while does not cost the held blob-only device its life", async (t) => {
+  const world = await serviceWorld(t);
+  const entry = { name: "extra", type: "pixoo", ip: "127.0.0.8" };
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [entry] }));
+  const life = world.runtime.incarnationOf("extra");
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  const before = await readFile(world.configPath, "utf8");
+  const config = JSON.parse(before);
+  config.devices.push({ name: "extra", type: "pixoo", ip: "127.0.0.6" });
+  await writeFile(world.configPath, JSON.stringify(config, null, 2));
+  await world.flush();
+  await until(() => world.runtime.device("extra")?.origin === "config");
+  await writeFile(world.configPath, before);
+  await world.flush();
+  await until(() => world.runtime.device("extra")?.origin === "blob");
+  assert.equal(world.runtime.device("extra")?.held, true);
+  assert.equal(world.runtime.incarnationOf("extra"), life, "the same life");
+  release();
+  await until(() => world.overlays.get("blob")?.confirmed === true);
+  await world.flush();
+  assert.equal(world.runtime.device("extra")?.held, false);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
+});
+
+test("PIXD-95 item 2 (gate r2): an unusable entry beside it does not cost a held blob-only device its listing or its life", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [
+    { name: "extra", type: "pixoo", ip: "127.0.0.8" },
+    { name: "other", type: "no-such-type", ip: "127.0.0.7" },
+  ] }));
+  const life = world.runtime.incarnationOf("extra");
+  assert.ok(life);
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
+  release();
+  await until(() => world.overlays.get("blob")?.confirmed === true);
+  await world.flush();
+  assert.equal(world.runtime.device("extra")?.held, false);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
+});
+
 test("gate r3 C1: a disabled blob-only device stays listed and held while retained replay waits", async (t) => {
   const world = await serviceWorld(t);
   const name = "blob-disabled";
