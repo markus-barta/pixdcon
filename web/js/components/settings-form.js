@@ -889,8 +889,11 @@ export function createSettingsForm(host, options) {
             marker = `<span class="warn">not previewed · showing ${esc(markValue(field, layer.effective))}</span>`;
           else if (edit && scope.previewFailure) {
             // The last preview failed: this edit is not on the display (Tick Q1).
+            // A timeout says nothing either way: pixdcon may have taken it
+            // (PIXD-110 LOW-5, in line with A7's "not confirmed").
             changed = true;
-            marker = `<span class="warn">not previewed · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
+            const unknown = /did not answer within|hat innerhalb von \d+ s nicht geantwortet/.test(scope.previewFailure);
+            marker = `<span class="warn">${unknown ? "not confirmed" : "not previewed"} · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
           } else if (edit || "preview" in layer) {
             changed = true;
             marker = `<span class="chg">previewing · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
