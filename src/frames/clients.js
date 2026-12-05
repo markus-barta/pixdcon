@@ -23,6 +23,9 @@
  * Commands (types with the "commands" capability): ids "c<n>", rising per
  * client; delivered until the frame lists them in `done`; dropped after 30 s.
  * One long poll per client: a new one ends the waiting one with no commands.
+ * Each step logs one info line (PIXD-154): queued, done after <s> (a set's
+ * ignored keys with it), expired, or dropped from a full queue; a set's
+ * setting keys, never its values.
  *
  * Owner: frames worker.
  */
@@ -540,7 +543,7 @@ export class FrameClients {
     for (const [name, entry] of [...this.polls]) {
       this.polls.delete(name);
       entry.wake.abort();
-      entry.resolve(this.clients.has(name) ? this.#deliverable(this.get(name)) : []);
+      entry.resolve(this.clients.has(name) ? this.#deliverable(name, this.get(name)) : []);
     }
   }
 
@@ -754,6 +757,13 @@ export class FrameClients {
     if (Array.isArray(body.done)) {
       const done = new Set(body.done.filter((id) => typeof id === "string"));
       const before = client.commands.length;
+      for (const command of client.commands) {
+        if (!done.has(command.id)) continue;
+        // The keys this report says the frame could not take belong to its
+        // last set; a report without `ignored` says nothing about them.
+        const ignored = command.name === "set" && Array.isArray(body.ignored) ? `; ignored: ${client.ignored.join(", ") || "none"}` : "";
+        this.#logCommand(name, command, `done after ${((now - command.at) / 1000).toFixed(1)} s${ignored}`);
+      }
       client.commands = client.commands.filter((command) => !done.has(command.id));
       // Carried-out commands must not come back after a crash: written before
       // the answer that confirms them (the route calls saveIfNeeded).
@@ -830,7 +840,7 @@ export class FrameClients {
         throw new HttpError(400, "invalid_command", "set needs args: {setting: value, …}");
       checked = this.#checkSettings(client, /** @type {Record<string, unknown>} */ (args));
     }
-    this.#dropExpired(client);
+    this.#dropExpired(name, client);
     /** @type {{id: string, name: string, args?: Record<string, unknown>, at: number}} */
     const entry = { id: `c${client.nextCommand++}`, name: command, at: this.deps.clock.now() };
     if (checked) {
@@ -838,20 +848,40 @@ export class FrameClients {
       client.lastSet = { id: entry.id, args: checked, at: entry.at, status: "pending" };
     }
     client.commands.push(entry);
-    if (client.commands.length > MAX_COMMANDS) client.commands.shift();
+    this.#logCommand(name, entry, "queued");
+    if (client.commands.length > MAX_COMMANDS) {
+      const pushedOut = /** @type {typeof entry} */ (client.commands.shift());
+      this.#logCommand(name, pushedOut, `dropped: queue full (${MAX_COMMANDS})`);
+    }
     const poll = this.polls.get(name);
     if (poll) {
       this.polls.delete(name);
       poll.wake.abort();
-      poll.resolve(this.#deliverable(client));
+      poll.resolve(this.#deliverable(name, client));
     }
     this.#dirty();
     return entry;
   }
 
-  /** @param {ClientRecord} client */
-  #dropExpired(client) {
+  /**
+   * One info line per step of a command (PIXD-154): queued, done (with the
+   * time from queued to done), expired or dropped. Names the frame, the id,
+   * the command and a set's setting keys, never their values.
+   *
+   * @param {string} name
+   * @param {{id: string, name: string, args?: Record<string, unknown>}} command
+   * @param {string} step
+   */
+  #logCommand(name, command, step) {
+    const keys = command.args ? ` (${Object.keys(command.args).join(", ")})` : "";
+    this.deps.logger.info(`[Frames] ${name} command ${command.id} ${command.name}${keys} ${step}`);
+  }
+
+  /** @param {string} name @param {ClientRecord} client */
+  #dropExpired(name, client) {
     const now = this.deps.clock.now();
+    for (const command of client.commands)
+      if (now - command.at > COMMAND_TTL_MS) this.#logCommand(name, command, `expired: not done within ${COMMAND_TTL_MS / 1000} s`);
     client.commands = client.commands.filter((command) => now - command.at <= COMMAND_TTL_MS);
     if (
       client.lastSet?.status === "pending" &&
@@ -860,10 +890,10 @@ export class FrameClients {
       client.lastSet = { ...client.lastSet, status: "expired" };
   }
 
-  /** @param {ClientRecord} client */
-  #deliverable(client) {
-    this.#dropExpired(client);
-    return client.commands.map(({ id, name, args }) => (args ? { id, name, args } : { id, name }));
+  /** @param {string} name @param {ClientRecord} client */
+  #deliverable(name, client) {
+    this.#dropExpired(name, client);
+    return client.commands.map(({ id, name: command, args }) => (args ? { id, name: command, args } : { id, name: command }));
   }
 
   /**
@@ -876,7 +906,7 @@ export class FrameClients {
    */
   async waitForCommands(name, waitMs, signal) {
     const client = this.get(name);
-    const ready = this.#deliverable(client);
+    const ready = this.#deliverable(name, client);
     if (ready.length || waitMs <= 0 || this.stopped) return ready;
     const earlier = this.polls.get(name);
     if (earlier) {
@@ -894,7 +924,7 @@ export class FrameClients {
         signal?.removeEventListener("abort", onGone);
         if (this.polls.get(name) === entry) {
           this.polls.delete(name);
-          resolve(this.clients.has(name) ? this.#deliverable(this.get(name)) : []);
+          resolve(this.clients.has(name) ? this.#deliverable(name, this.get(name)) : []);
         }
       });
     });
@@ -910,7 +940,7 @@ export class FrameClients {
   /** @param {string} name @param {ClientRecord} [client] */
   view(name, client = this.get(name)) {
     // A set the frame never fetched lapses after 30 s, also while nobody polls.
-    this.#dropExpired(client);
+    this.#dropExpired(name, client);
     const type = CLIENT_TYPES[client.type];
     return {
       name,

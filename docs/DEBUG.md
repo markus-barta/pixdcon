@@ -125,6 +125,23 @@ mosquitto_pub -h 192.168.1.101 -u smarthome -P PASS \
 
 ---
 
+## Photo frame commands in the log
+
+Every command pixdcon queues for a photo frame (the iPad: `set`, `next`,
+`prev`, `pause`, `resume`) logs one info line per step: queued, done (with
+the time from queued to done and, for a `set`, the keys the frame could not
+take), expired (not done within 30 s) or dropped from a full queue. A `set`
+names its setting keys, never their values.
+
+```bash
+ssh hsb1 'docker logs pixdcon2-edge 2>&1 | grep "\[Frames\] ipad-mini command"'
+# … [Frames] ipad-mini command c19 set (interval) queued
+# … [Frames] ipad-mini command c19 set (interval) done after 0.8 s; ignored: none
+# … [Frames] ipad-mini command c20 next done after 0.4 s
+```
+
+---
+
 ## Debug Override Topics
 
 Global (not device/scene scoped — temporary testing only).  
