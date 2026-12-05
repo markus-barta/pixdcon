@@ -1067,6 +1067,111 @@ test("explicit writes (PIXD-95 item 1, gate r2): when the choice it retires cann
   assert.equal(world.state.view(D).desired.scene.scene, "X");
 });
 
+test("explicit writes (PIXD-95 item 1, code gate r1): two writes in flight at once, while the choice's removal keeps failing: none is sent while the choice is still in config.json, and a restart shows what was sent", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.state.chooseScene(D, "C"); // its clear waits for the replay
+  const release = world.broker.holdRetained();
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  await gateway.settle();
+  await world.flush();
+  const saved = async () =>
+    JSON.parse(await readFile(world.configPath, "utf8")).devices[0].supersedes
+      ?.granular;
+  const update = world.config.updateDevice.bind(world.config);
+  let failures = 2;
+  t.mock.method(
+    world.config,
+    "updateDevice",
+    /** @type {typeof world.config.updateDevice} */ (
+      async (name, mutate) => {
+        if (failures-- > 0) throw new Error("disk full");
+        return update(name, mutate);
+      }
+    ),
+  );
+  const original = gateway.publish.bind(gateway);
+  /** @type {unknown[]} */
+  const atSend = [];
+  t.mock.method(
+    gateway,
+    "publish",
+    /** @type {typeof gateway.publish} */ (
+      async (topic, payload, options) => {
+        if (topic === world.topics.overlayDeviceScene(D))
+          atSend.push((await saved()) ?? null);
+        return original(topic, payload, options);
+      }
+    ),
+  );
+  const answers = await Promise.all(
+    ["X", "A"].map((scene) =>
+      world.api("/api/overlay", {
+        method: "POST",
+        body: { deviceName: D, scene },
+      }),
+    ),
+  );
+  await world.flush();
+  assert.ok(
+    atSend.every((held) => held === null),
+    `nothing sent while the choice is saved (${JSON.stringify(atSend)})`,
+  );
+  assert.equal(await saved(), undefined, "the retirement is done in the end");
+  const sent = answers.filter((answer) => answer.status === 200).length;
+  assert.equal(atSend.length, sent);
+  release();
+  await world.flush();
+  await world.restart();
+  await world.flush();
+  if (sent > 0)
+    assert.notEqual(world.state.view(D).desired.scene.scene, "C");
+});
+
+test("explicit writes (PIXD-95 item 1, code gate r1): a device replaced while its write prepares gets nothing of it (409 device_replaced, nothing sent)", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.state.chooseScene(D, "C"); // its clear waits for the replay
+  world.broker.holdRetained();
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  await gateway.settle();
+  await world.flush();
+  const update = world.config.updateDevice.bind(world.config);
+  t.mock.method(
+    world.config,
+    "updateDevice",
+    /** @type {typeof world.config.updateDevice} */ (
+      async (name, mutate) => {
+        const result = await update(name, mutate);
+        // The device leaves and comes back under its name meanwhile: a new
+        // life (the state store's incarnation), as a raw config edit gives.
+        const states = /** @type {any} */ (world.state).states;
+        const state = states.get(D);
+        states.set(D, { ...state, incarnation: state.incarnation + 1 });
+        return result;
+      }
+    ),
+  );
+  const before = overlayPublications(world).length;
+  const answer = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(answer.status, 409, JSON.stringify(answer.body));
+  assert.equal(answer.body.code, "device_replaced");
+  assert.equal(overlayPublications(world).length, before, "nothing sent");
+});
+
 test("explicit writes (PIXD-95 item 1): a clear of a scene overlay that was certainly not sent answers 502, one cut off by the connection 503; the v1 route answers 503 for both", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(world.topics.overlayDeviceScene(D), "B");

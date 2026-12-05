@@ -147,6 +147,15 @@ export class StateStore extends EventEmitter {
      * @type {Set<string>}
      */
     this.removedRetires = new Set();
+    /**
+     * Retirements queued in their device's lane and not done yet, by
+     * "<device>/<layer>/<generation>" (PIXD-95 item 1): known the moment
+     * the overlay service reports them, so an explicit write queued ahead
+     * of one in the same lane finishes it first, or refuses.
+     *
+     * @type {Map<string, SuppressionEvent>}
+     */
+    this.queuedRetires = new Map();
     /** @param {SuppressionEvent} event */
     const suppression = (event) => this.retireSuppression(event);
     this.deps.overlays.on("suppression", suppression);
@@ -209,6 +218,7 @@ export class StateStore extends EventEmitter {
     this.earlySuppressions.length = 0;
     this.heldRetires.clear();
     this.removedRetires.clear();
+    this.queuedRetires.clear();
     this.tokens.clear();
     for (const lane of this.queues.values()) lane.close();
     for (const off of this.unwire.splice(0)) off();
@@ -223,14 +233,16 @@ export class StateStore extends EventEmitter {
     }
     const { device, layer, generation } = event;
     if (!this.states.has(device)) return;
+    const key = `${device}/${layer}/${generation}`;
+    // Known from now on (PIXD-95 item 1): an explicit write of the device
+    // that runs before this retirement does finishes it first, or refuses.
+    this.queuedRetires.set(key, event);
     void this.command(device, async () => {
-      if (this.removedRetires.delete(`${device}/${layer}/${generation}`))
-        return;
+      if (this.removedRetires.delete(key)) return;
       if (this.require(device).runtime.origin !== "config") return;
       // Kept, and done once the file is valid again (PIXD-95 item 5): also
       // when the file turns out invalid only at the write's own read.
-      const hold = () =>
-        this.heldRetires.set(`${device}/${layer}/${generation}`, event);
+      const hold = () => this.heldRetires.set(key, event);
       if (!this.deps.config.file().valid) return hold();
       try {
         await this.removeSaved(device, layer, generation);
@@ -242,9 +254,16 @@ export class StateStore extends EventEmitter {
         // finishes it first, or is refused (writeSceneOverlay).
         throw error;
       }
-    }).catch((error) =>
-      this.deps.logger.error("[State] Cannot retire saved suppression", error),
-    );
+    })
+      .catch((error) =>
+        this.deps.logger.error(
+          "[State] Cannot retire saved suppression",
+          error,
+        ),
+      )
+      .finally(() => {
+        if (this.queuedRetires.get(key) === event) this.queuedRetires.delete(key);
+      });
   }
 
   /**
@@ -284,12 +303,17 @@ export class StateStore extends EventEmitter {
    */
   async writeSceneOverlay(name, scene) {
     return this.command(name, async () => {
+      const { incarnation } = this.require(name);
       const saved = this.require(name).runtime.origin === "config";
-      // A retirement of this device that could not be written yet is
-      // finished first: a suppression that is gone from memory must not
-      // come back from config.json after a restart and clear this write.
+      // A retirement of this device that is not written yet, held or still
+      // queued behind this command, is finished first: a suppression that is
+      // gone from memory must not come back from config.json after a
+      // restart and clear this write.
       if (saved)
-        for (const [key, event] of [...this.heldRetires]) {
+        for (const [key, event] of [
+          ...this.heldRetires,
+          ...this.queuedRetires,
+        ]) {
           if (event.device !== name) continue;
           if (!this.deps.config.file().valid)
             throw new HttpError(
@@ -299,6 +323,8 @@ export class StateStore extends EventEmitter {
             );
           await this.removeSaved(name, event.layer, event.generation);
           this.heldRetires.delete(key);
+          if (this.queuedRetires.delete(key)) this.removedRetires.add(key);
+          this.stillCurrent(name, incarnation);
         }
       const pending = skeletonRead(
         () => this.deps.overlays.suppressions(name).granular,
@@ -316,14 +342,18 @@ export class StateStore extends EventEmitter {
           "Repair config.json first: the scene choice this overlay replaces cannot be removed from it",
         );
       const ticket = this.deps.overlays.admitExplicit(name, scene ?? "");
-      if (saved && ticket.retired !== null) {
-        try {
+      try {
+        if (saved && ticket.retired !== null) {
+          const key = `${name}/granular/${ticket.retired}`;
           await this.removeSaved(name, "granular", ticket.retired);
-          this.removedRetires.add(`${name}/granular/${ticket.retired}`);
-        } catch (error) {
-          this.deps.overlays.withdrawExplicit(ticket);
-          throw error;
+          if (this.queuedRetires.delete(key)) this.removedRetires.add(key);
         }
+        // The device may have been replaced while the file was written: the
+        // write is for the device it was admitted for (incarnation).
+        this.stillCurrent(name, incarnation);
+      } catch (error) {
+        this.deps.overlays.withdrawExplicit(ticket);
+        throw error;
       }
       return this.deps.overlays.sendExplicit(ticket);
     });
