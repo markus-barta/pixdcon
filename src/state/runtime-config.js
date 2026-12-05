@@ -190,6 +190,7 @@ export function overlayDevicePatch(entry, options = {}) {
  * @param {(device: {name: string, output: OutputMode|null}) => import("../types.js").OutputDecision} decide the output policy, already bound to the instance switches and the ownership feed. `output` is the one of the config.json entry, null for a device that exists only in the blob; never a value from an overlay
  * @param {import("../types.js").MqttConfig} mqtt
  * @param {import("../types.js").IsoTime} savedAt when `config` was loaded or written
+ * @param {EffectiveConfig|null} [previous] the effective config before: a blob-only device that the blob, not confirmed, names in `deviceHeld` keeps its last effective entry (PIXD-95 item 2)
  * @returns {{effective: Omit<EffectiveConfig, "rev">, rejected: Array<{overlay: "blob"|"ip"|"enabled"|"scene-path", name: string, problem: string}>}}
  */
 export function buildEffectiveConfig(
@@ -198,6 +199,7 @@ export function buildEffectiveConfig(
   decide,
   mqtt,
   savedAt,
+  previous = null,
 ) {
   /** @type {ReturnType<typeof buildEffectiveConfig>["rejected"]} */
   const rejected = [];
@@ -265,6 +267,29 @@ export function buildEffectiveConfig(
       firmware: device.firmware,
       sceneSettings: device.sceneSettings,
       blobKeys,
+    });
+  }
+  // PIXD-95 item 2, "listed and held" (the 3.0 table and section 4.3 outrank
+  // rule 25): a device that exists only in the blob, while the blob waits
+  // for its replay after a reconnect, keeps its last effective entry, off
+  // and held, so it keeps its life (incarnation) and what holds it back. It
+  // is not started on its unconfirmed address. The replay confirms it again
+  // or drops it; a cleared blob drops it.
+  const listed = new Set(devices.map((device) => device.name));
+  for (const last of previous?.devices ?? []) {
+    if (
+      last.origin !== "blob" ||
+      listed.has(last.name) ||
+      saved.has(last.name) ||
+      !structural.deviceHeld.includes(last.name)
+    )
+      continue;
+    devices.push({
+      ...last,
+      enabled: false,
+      held: true,
+      enabledSource: "blob",
+      output: decide({ name: last.name, output: null }),
     });
   }
   /** @type {Record<string, EffectiveScene>} */
@@ -563,6 +588,7 @@ export class RuntimeConfig extends EventEmitter {
         }),
       mqtt,
       config.file().loadedAt ?? new Date(clock.now()).toISOString(),
+      this.effective,
     );
     for (const rejection of rejected)
       this.deps.logger.warn(
