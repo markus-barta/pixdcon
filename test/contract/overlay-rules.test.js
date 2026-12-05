@@ -1146,6 +1146,50 @@ test("PIXD-95 item 2: a device that exists only in the blob, held after a reconn
   await world.flush();
   await until(() => world.runtime.device("extra") === undefined);
 });
+test("PIXD-95 item 2 (gate r1): an address overlay that holds the same name keeps no blob-only device the blob no longer lists: a blob delivered without it, or cleared, drops it", async (t) => {
+  for (const next of [JSON.stringify({ devices: [] }), ""]) {
+    const world = await serviceWorld(t);
+    await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [{ name: "extra", type: "pixoo", ip: "127.0.0.8" }] }));
+    await world.inject(world.topics.overlayDeviceIp("extra"), "127.0.0.7");
+    const release = world.broker.holdRetained();
+    t.after(release);
+    await world.reconnect();
+    assert.equal(world.runtime.device("extra")?.held, true, `held (${JSON.stringify(next)})`);
+    // The blob changes while its replay and the address overlay's wait.
+    await world.broker.inject(world.topics.overlayBlob, next, { retain: true });
+    await world.flush();
+    await until(() => world.runtime.device("extra") === undefined);
+    release();
+  }
+});
+
+test("PIXD-95 item 2 (gate r1): config.json listing the name for a while does not cost the held blob-only device its life", async (t) => {
+  const world = await serviceWorld(t);
+  const entry = { name: "extra", type: "pixoo", ip: "127.0.0.8" };
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [entry] }));
+  const life = world.runtime.incarnationOf("extra");
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  const before = await readFile(world.configPath, "utf8");
+  const config = JSON.parse(before);
+  config.devices.push({ name: "extra", type: "pixoo", ip: "127.0.0.6" });
+  await writeFile(world.configPath, JSON.stringify(config, null, 2));
+  await world.flush();
+  await until(() => world.runtime.device("extra")?.origin === "config");
+  await writeFile(world.configPath, before);
+  await world.flush();
+  await until(() => world.runtime.device("extra")?.origin === "blob");
+  assert.equal(world.runtime.device("extra")?.held, true);
+  assert.equal(world.runtime.incarnationOf("extra"), life, "the same life");
+  release();
+  await until(() => world.overlays.get("blob")?.confirmed === true);
+  await world.flush();
+  assert.equal(world.runtime.device("extra")?.held, false);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
+});
+
 test("gate r3 C1: a disabled blob-only device stays listed and held while retained replay waits", async (t) => {
   const world = await serviceWorld(t);
   const name = "blob-disabled";
