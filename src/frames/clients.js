@@ -49,6 +49,8 @@ const MAX_PENDING = 5;
 const PAIRING_TTL_MS = 15 * 60_000;
 export const COMMAND_TTL_MS = 30_000;
 const MAX_COMMANDS = 16;
+/** A frame's own word (a command name, a setting key) as a log line may carry it: anything else is "?". @param {string} word */
+const logWord = (word) => (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(word) ? word : "?");
 const STATE_SAVE_MS = 30_000;
 const SAVE_MS = 200;
 
@@ -295,6 +297,16 @@ export class FrameClients {
         this.deps.logger.warn(`[Frames] change listener failed: ${String(error)}`);
       }
     }
+    this.#saveSoon(kind);
+  }
+
+  /**
+   * Persist soon, without telling the listeners: for a change the page
+   * already reads in the views (a lapsed command, PIXD-154).
+   *
+   * @param {"state"|"change"} [kind]
+   */
+  #saveSoon(kind = "change") {
     if (this.stopped) return;
     const due = this.deps.clock.now() + (kind === "state" ? STATE_SAVE_MS : SAVE_MS);
     if (this.saveDue !== null && this.saveDue <= due) return;
@@ -760,8 +772,12 @@ export class FrameClients {
       for (const command of client.commands) {
         if (!done.has(command.id)) continue;
         // The keys this report says the frame could not take belong to its
-        // last set; a report without `ignored` says nothing about them.
-        const ignored = command.name === "set" && Array.isArray(body.ignored) ? `; ignored: ${client.ignored.join(", ") || "none"}` : "";
+        // last set only, and only those that set carried count; a report
+        // without `ignored` says nothing about them.
+        const args = command.args;
+        const ignored = args && command.id === client.lastSet?.id && Array.isArray(body.ignored)
+          ? `; ignored: ${client.ignored.filter((key) => Object.hasOwn(args, key)).map(logWord).join(", ") || "none"}`
+          : "";
         this.#logCommand(name, command, `done after ${((now - command.at) / 1000).toFixed(1)} s${ignored}`);
       }
       client.commands = client.commands.filter((command) => !done.has(command.id));
@@ -873,16 +889,20 @@ export class FrameClients {
    * @param {string} step
    */
   #logCommand(name, command, step) {
-    const keys = command.args ? ` (${Object.keys(command.args).join(", ")})` : "";
-    this.deps.logger.info(`[Frames] ${name} command ${command.id} ${command.name}${keys} ${step}`);
+    const keys = command.args ? ` (${Object.keys(command.args).map(logWord).join(", ")})` : "";
+    this.deps.logger.info(`[Frames] ${name} command ${command.id} ${logWord(command.name)}${keys} ${step}`);
   }
 
   /** @param {string} name @param {ClientRecord} client */
   #dropExpired(name, client) {
     const now = this.deps.clock.now();
+    const before = client.commands.length;
     for (const command of client.commands)
       if (now - command.at > COMMAND_TTL_MS) this.#logCommand(name, command, `expired: not done within ${COMMAND_TTL_MS / 1000} s`);
     client.commands = client.commands.filter((command) => now - command.at <= COMMAND_TTL_MS);
+    // Written soon, so a restart does not find the lapsed command again (and
+    // log its expiry twice).
+    if (client.commands.length !== before) this.#saveSoon();
     if (
       client.lastSet?.status === "pending" &&
       !client.commands.some((command) => command.id === client.lastSet?.id)
