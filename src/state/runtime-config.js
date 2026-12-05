@@ -412,14 +412,16 @@ export function diffEffectiveConfig(previous, next) {
 
 /**
  * PIXD-95 item 2: the names with an address that the blob lists while it is
- * not confirmed (after a reconnect, before its replay). Empty when the blob
- * is confirmed, absent or not a JSON object.
+ * not confirmed (after a reconnect, before its replay), each entry on its
+ * own. Empty when the blob is confirmed, absent or not a JSON object.
  *
  * @param {import("../types.js").OverlayRecord|undefined} record
  * @returns {Set<string>}
  */
 function waitingBlobNames(record) {
-  if (!record || record.confirmed || !record.valid) return new Set();
+  // Entry by entry, as the merge takes them: an unusable entry beside it
+  // (the record then says invalid) does not cost a usable one its hold.
+  if (!record || record.confirmed) return new Set();
   let value;
   try {
     value = JSON.parse(record.raw);

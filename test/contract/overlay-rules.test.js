@@ -1190,6 +1190,26 @@ test("PIXD-95 item 2 (gate r1): config.json listing the name for a while does no
   assert.equal(world.runtime.incarnationOf("extra"), life);
 });
 
+test("PIXD-95 item 2 (gate r2): an unusable entry beside it does not cost a held blob-only device its listing or its life", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayBlob, JSON.stringify({ devices: [
+    { name: "extra", type: "pixoo", ip: "127.0.0.8" },
+    { name: "other", type: "no-such-type", ip: "127.0.0.7" },
+  ] }));
+  const life = world.runtime.incarnationOf("extra");
+  assert.ok(life);
+  const release = world.broker.holdRetained();
+  t.after(release);
+  await world.reconnect();
+  assert.equal(world.runtime.device("extra")?.held, true);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
+  release();
+  await until(() => world.overlays.get("blob")?.confirmed === true);
+  await world.flush();
+  assert.equal(world.runtime.device("extra")?.held, false);
+  assert.equal(world.runtime.incarnationOf("extra"), life);
+});
+
 test("gate r3 C1: a disabled blob-only device stays listed and held while retained replay waits", async (t) => {
   const world = await serviceWorld(t);
   const name = "blob-disabled";
