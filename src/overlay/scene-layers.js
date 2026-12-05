@@ -185,9 +185,10 @@ import { isSuperseded } from "../state/precedence.js";
 /**
  * A suppression as it lives in memory.
  *
- * @typedef {SceneSuppression & {confirmed: boolean, owedOn: number}} ActiveSuppression
+ * @typedef {SceneSuppression & {confirmed: boolean, owedOn: number, held: boolean}} ActiveSuppression
  * confirmed: the broker acknowledged the clear or rewrite of this generation. It is out of config.json and only waits for the own echo or the end of the connection.
- * owedOn: connection on which the choice's own clear is still owed (the connection the choice was made on); 0 = none
+ * owedOn: connection on which the choice's own clear is still owed (the connection the choice was made on); 0 = none. The end of a connection ends it.
+ * held: the choice is staged, its config.json write still runs (PIXD-91). It hides already, and every message and output change judges it as any other suppression; it publishes nothing until "choice-saved".
  */
 
 /**
@@ -235,7 +236,6 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {string} device
  * @property {number} generation
  * @property {IsoTime} at
- * @property {number} connection the connection the plan was made on; -1 when disconnected (PIXD-91: its own clear is owed on that connection only)
  * @property {SceneSuppression|null} granular
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device
  */
@@ -249,6 +249,9 @@ import { isSuperseded } from "../state/precedence.js";
  *   | {type: "blob", payload: string, retain: boolean, connection: number}
  *   | {type: "published", write: number, outcome: "confirmed"|"failed"|"unknown"}
  *   | {type: "choice", plan: ChoicePlan}
+ *   | {type: "choice-staged", plan: ChoicePlan}
+ *   | {type: "choice-saved", device: string, generation: number}
+ *   | {type: "choice-abandoned", device: string, generation: number}
  *   | {type: "output", device: string, output: OutputMode}
  *   | {type: "removed", device: string}} LayersInput
  * published: outcome of an own publish. failed = it was certainly not sent; unknown = no acknowledgement in time on a connection that is still up.
@@ -323,6 +326,7 @@ export function createLayers(options = {}) {
       alsoStale: [...(suppression.alsoStale ?? [])],
       confirmed: false,
       owedOn: 0,
+      held: false,
     };
     state.suppressions.set(device, entry);
     state.generations.set(
@@ -699,8 +703,9 @@ export function savedSuppressions(state) {
 
 /**
  * First half of a UI choice (S1): which suppressions it creates. Reads the
- * state and changes nothing, so the state store can save the plan together
- * with the choice before anything is published.
+ * state and changes nothing; the overlay service stages the plan with a
+ * "choice-staged" input, so the state store can save it together with the
+ * choice before anything is published ("choice-saved" then lets it publish).
  *
  * @param {LayersState} state
  * @param {string} device
@@ -732,7 +737,6 @@ export function planChoice(state, device, choice) {
     device,
     generation,
     at: choice.at,
-    connection: current,
     granular: {
       generation,
       at: choice.at,
@@ -854,8 +858,42 @@ function step(state, input, effects) {
         input.plan.generation <= (state.generations.get(input.plan.device) ?? 0)
       )
         return drop("not_newer");
-      choice(state, input.plan, effects);
+      choice(state, input.plan, effects, false);
       publishOwed(state, effects, "command");
+      return apply();
+
+    case "choice-staged":
+      // PIXD-91: a choice whose config.json write still runs takes effect in
+      // the layers now, so every message delivered during the write, every
+      // reconnect and every output change judges it by the same rules as any
+      // other choice (S3). Only its publishes wait for the write.
+      if (
+        input.plan.generation <= (state.generations.get(input.plan.device) ?? 0)
+      )
+        return drop("not_newer");
+      choice(state, input.plan, effects, true);
+      return apply();
+
+    case "choice-saved": {
+      // The write is done: what is left of the staged choice may publish.
+      const entry = state.suppressions.get(input.device);
+      for (const layer of /** @type {const} */ (["granular", "blob"])) {
+        const suppression = entry?.[layer];
+        if (suppression?.held && suppression.generation === input.generation)
+          suppression.held = false;
+      }
+      publishOwed(state, effects, "command");
+      return apply();
+    }
+
+    case "choice-abandoned":
+      // The write failed, or the device left while it ran: the staged choice
+      // goes, and nothing of it was published.
+      for (const layer of /** @type {const} */ (["granular", "blob"])) {
+        const suppression = suppressionOf(state, input.device, layer);
+        if (suppression?.held && suppression.generation === input.generation)
+          retire(state, effects, input.device, layer, "dropped", "command");
+      }
       return apply();
 
     case "output": {
@@ -1124,6 +1162,7 @@ function strippable(state) {
   for (const [device, entry] of state.suppressions) {
     if (
       entry.blob &&
+      !entry.blob.held &&
       entry.blob.output === "drive" &&
       state.outputs.get(device) === "drive"
     )
@@ -1461,23 +1500,14 @@ function published(state, result, effects) {
  * @param {LayersState} state
  * @param {ChoicePlan} plan
  * @param {LayersEffect[]} effects
+ * @param {boolean} held staged: its config.json write still runs, it publishes nothing yet (PIXD-91)
  */
-function choice(state, plan, effects) {
+function choice(state, plan, effects, held) {
   const { device } = plan;
   for (const layer of /** @type {const} */ (["granular", "blob"]))
     if (suppressionOf(state, device, layer))
       retire(state, effects, device, layer, "replaced", "command");
   state.generations.set(device, plan.generation);
-  // PIXD-91: the plan was made before the awaited config.json write, and the
-  // connection may have changed since. The choice's own clear is owed on the
-  // connection it was planned on only. On a later one, what the broker holds
-  // may have been stored after the choice; nothing is cleared there before
-  // that connection delivers a value the choice hides (publishOwed then
-  // clears it on that evidence).
-  const owedOn =
-    state.connected && plan.connection === state.connection
-      ? state.connection
-      : 0;
   /** @type {{granular?: ActiveSuppression, blob?: ActiveSuppression}} */
   const entry = {};
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
@@ -1487,7 +1517,9 @@ function choice(state, plan, effects) {
       ...suppression,
       alsoStale: [...suppression.alsoStale],
       confirmed: false,
-      owedOn: layer === "granular" ? owedOn : 0,
+      // The choice's own clear: owed on the connection the choice is made on.
+      owedOn: layer === "granular" && state.connected ? state.connection : 0,
+      held,
     };
   }
   if (!entry.blob && state.blob.outstanding.length > 0) {
@@ -1505,17 +1537,10 @@ function choice(state, plan, effects) {
       output: plan.granular?.output ?? state.outputs.get(device) ?? "shadow",
       confirmed: true,
       owedOn: 0,
+      held,
     };
   }
   if (entry.granular || entry.blob) state.suppressions.set(device, entry);
-  // PIXD-91, S3 f: a plan made while the device was in shadow that takes
-  // effect after the device started to drive deletes nothing, as when the
-  // device starts to drive after the choice. Its suppressions go at once,
-  // the saved copy with them, and the stored overlay shows.
-  if (state.outputs.get(device) === "drive")
-    for (const layer of /** @type {const} */ (["granular", "blob"]))
-      if (suppressionOf(state, device, layer)?.output === "shadow")
-        retire(state, effects, device, layer, "dropped", "command");
 }
 
 /**
@@ -1555,7 +1580,7 @@ function publishOwed(state, effects, evidence) {
 
   for (const [device, entry] of state.suppressions) {
     const suppression = entry.granular;
-    if (!suppression || suppression.confirmed) continue;
+    if (!suppression || suppression.confirmed || suppression.held) continue;
     if (suppression.output !== "drive") continue;
     if (state.outputs.get(device) !== "drive") continue;
     const topic = state.granular.get(device) ?? newTopic();

@@ -79,6 +79,20 @@ export function world(options) {
   });
   /** @type {Array<import("../../src/overlay/scene-layers.js").LayersEffect & {on: string}>} */
   const effects = [];
+  /**
+   * Devices with a staged choice whose write still runs (PIXD-91), and the
+   * retires that came meanwhile. The state store queues a retire on the
+   * device's lane, behind the choice: it runs after the write, and dies with
+   * the process.
+   *
+   * @type {Map<string, Array<{device: string, layer: string, generation: number}>>}
+   */
+  const staging = new Map();
+  /** The state store removes exactly the generation the retire names. @param {{device: string, layer: string, generation: number}} effect */
+  const removeSaved = (effect) => {
+    const key = `${effect.device}/${effect.layer}`;
+    if (saved.get(key)?.generation === effect.generation) saved.delete(key);
+  };
 
   /** What the display of a device shows, by the scene precedence over the whole state. @param {string} device */
   const shows = (device) => {
@@ -127,10 +141,10 @@ export function world(options) {
     state = result.state;
     for (const effect of result.effects) {
       effects.push({ ...effect, on: input.type });
-      // The state store removes exactly the generation the effect names.
       if (effect.type === "retire") {
-        const key = `${effect.device}/${effect.layer}`;
-        if (saved.get(key)?.generation === effect.generation) saved.delete(key);
+        const queued = staging.get(effect.device);
+        if (queued) queued.push(effect);
+        else removeSaved(effect);
       }
     }
     // The consumer computes again for exactly what was named.
@@ -225,9 +239,12 @@ export function world(options) {
       return { plan, ...feed({ type: "choice", plan }) };
     },
     /**
-     * A UI choice whose config.json write is slow (PIXD-91): planned now;
-     * saved with its suppressions and put into effect when `apply` runs, as
-     * StateStore.chooseSceneNow does after its awaited write.
+     * A UI choice whose config.json write is slow (PIXD-91), as
+     * StateStore.chooseSceneNow runs it: planned and staged in the layers at
+     * once (it hides, and everything that arrives judges it, but it
+     * publishes nothing); `save` is the awaited write completing; `apply`
+     * lets it publish; `abandon` drops it (the write failed or the device
+     * left).
      *
      * @param {string} device
      * @param {string|null} scene
@@ -237,18 +254,51 @@ export function world(options) {
         at: T0,
         output: state.outputs.get(device) ?? "shadow",
       });
-      return {
+      staging.set(device, []);
+      const result = feed({ type: "choice-staged", plan });
+      let written = false;
+      /** The lane goes on: the retires queued behind the choice run now. */
+      const drain = () => {
+        const queued = staging.get(device) ?? [];
+        staging.delete(device);
+        queued.forEach(removeSaved);
+      };
+      const later = {
         plan,
-        apply() {
+        decision: result.decision,
+        /** The write completes; then the retires queued behind it run. */
+        save() {
+          if (written) return;
+          written = true;
           choices.set(device, scene);
           for (const layer of /** @type {const} */ (["granular", "blob"])) {
             const suppression = plan[layer];
             if (suppression) saved.set(`${device}/${layer}`, suppression);
             else saved.delete(`${device}/${layer}`);
           }
-          return feed({ type: "choice", plan });
+          drain();
+          // The changed config.json is read again: the device is computed anew.
+          compute(device);
+        },
+        /** The state store goes on after the write: the staged choice may publish. */
+        apply() {
+          later.save();
+          return feed({
+            type: "choice-saved",
+            device,
+            generation: plan.generation,
+          });
+        },
+        abandon() {
+          drain();
+          return feed({
+            type: "choice-abandoned",
+            device,
+            generation: plan.generation,
+          });
         },
       };
+      return later;
     },
     /**
      * The device leaves the effective config: its entry is deleted from
@@ -280,6 +330,7 @@ export function world(options) {
     /** A new process: nothing but config.json survives. The effective config, and so who is driven, is what it was. */
     restart() {
       runs += 1;
+      staging.clear(); // the queued retires die with the process
       const outputs = [...state.outputs];
       state = createLayers({
         secret: `${name} ${runs}`,

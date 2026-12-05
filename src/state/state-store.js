@@ -321,7 +321,7 @@ export class StateStore extends EventEmitter {
     const at = new Date(this.deps.clock.now()).toISOString();
     const plan = skeletonRead(
       () => this.deps.overlays.planSupersede(name, at),
-      { device: name, generation: 1, at, connection: -1, granular: null, blob: null },
+      { device: name, generation: 1, at, granular: null, blob: null },
     );
     const notSavedReason =
       state.runtime.origin === "blob"
@@ -330,16 +330,22 @@ export class StateStore extends EventEmitter {
           ? "config_invalid"
           : null;
     const persisted = notSavedReason === null;
-    if (persisted)
-      await this.deps.config.updateDevice(name, (raw) => {
-        raw.scene = scene;
-        delete raw.scenes;
-        raw.supersedes = {
-          ...(plan.granular ? { granular: plan.granular } : {}),
-          ...(plan.blob ? { blob: plan.blob } : {}),
-        };
-      });
-    this.stillCurrent(name, state.incarnation);
+    try {
+      if (persisted)
+        await this.deps.config.updateDevice(name, (raw) => {
+          raw.scene = scene;
+          delete raw.scenes;
+          raw.supersedes = {
+            ...(plan.granular ? { granular: plan.granular } : {}),
+            ...(plan.blob ? { blob: plan.blob } : {}),
+          };
+        });
+      this.stillCurrent(name, state.incarnation);
+    } catch (error) {
+      // The plan is staged in the layers (PIXD-91): it goes, unpublished.
+      skeletonRead(() => this.deps.overlays.abandonSupersede(plan), undefined);
+      throw error;
+    }
     this.choices.set(name, {
       scene,
       chosenAt: at,
@@ -347,9 +353,8 @@ export class StateStore extends EventEmitter {
       notSavedReason,
       overridden: false,
     });
-    // The plan crosses the saved-write await: a reconnect or an output change
-    // in between is settled when it takes effect (scene-layers.js choice,
-    // PIXD-91).
+    // The plan was staged when it was made, so what happened during the
+    // awaited write was judged as it arrived; now it may publish (PIXD-91).
     skeletonRead(() => this.deps.overlays.applySupersede(plan), {
       superseded: [],
       clearPending: false,
