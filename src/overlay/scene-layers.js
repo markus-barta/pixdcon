@@ -153,15 +153,17 @@
  *     the write, or takes the granular layer from one whose config.json
  *     write runs then (PIXD-91): the write's scene shows instead of that
  *     choice.
- * X4  GRANULAR: UNKNOWN OUTCOMES. The scenes of explicit writes whose echo
- *     was not seen, which were not acknowledged and did not certainly fail,
- *     are kept per device (`explicitScenes`), also across reconnects: the
- *     store may hold one without this process having seen it. A choice
- *     records them in its granular suppression's `alsoStale`, saved with
- *     it, so the replay of such a write, after a reconnect or a restart, is
- *     hidden and cleared, and never ends the choice. More of them than
- *     EXPLICIT_SCENES: a later choice takes every stored value as stale
- *     (`explicitFull`, never taken back in the process).
+ * X4  GRANULAR: UNKNOWN OUTCOMES. The explicit writes of a scene whose
+ *     echo was not seen, which were not acknowledged and did not certainly
+ *     fail, are kept per device (`explicitScenes`, by write number) until
+ *     the connection ends: the store may come to hold one without this
+ *     process having seen it. A choice made meanwhile records their scenes
+ *     in its granular suppression's `alsoStale`, saved with it, so the
+ *     replay of such a write, after a reconnect or a restart, is hidden and
+ *     cleared, and never ends the choice. More of them than EXPLICIT_SCENES:
+ *     a choice made meanwhile takes every stored value as stale
+ *     (`explicitFull`). After the connection, a later choice is planned
+ *     against what the next one replays.
  *     THE BROKER CONTRACT this rests on: pixdcon reconnects with the same
  *     client id (mqtt-gateway.js), so a conforming broker disconnects the
  *     earlier network connection before it accepts the new one (MQTT 3.1.1
@@ -322,8 +324,8 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {Set<string>} ownScenesFull devices for which own rewrites carried more names than are kept, or a name too long to keep: for them every stored value counts as pixdcon's own doing
  * @property {{granular: Map<string, number>, blob: Map<string, number>}} heard per device and layer: outside deliveries that the suppressions in place did not hide (a live command, an outside clear, a replay they do not supersede, a blob that names no scene for the device). Own writes, and what the broker processed before an own write on its way (B4), do not count. PIXD-91: a choice takes no layer in which such a delivery arrived while its config.json write ran
  * @property {Map<string, number>} driveStarts device → how often its output turned to drive in this run (PIXD-91: a choice planned in shadow is dropped when the device drove before it took effect)
- * @property {Map<string, Array<{write: number, scene: string}>>} explicitScenes device → the explicit writes of a scene on its granular topic that may still reach the store, by write number: not echoed, not acknowledged, not certainly failed, and not delivered by a later connection; oldest first, at most EXPLICIT_SCENES (X4). Each write is settled by its own number, so two writes of the same scene never settle each other
- * @property {Set<string>} explicitFull devices for which more such scenes were on their way than are kept: for a later choice every stored value counts as stale. Never taken back in a process
+ * @property {Map<string, Array<{write: number, scene: string}>>} explicitScenes device → the explicit writes of a scene on its granular topic that may still reach the store, by write number: not echoed, not acknowledged, not certainly failed, and not delivered with no write on its way; on the current connection only; oldest first, at most EXPLICIT_SCENES (X4). Each write is settled by its own number, so two writes of the same scene never settle each other
+ * @property {Set<string>} explicitFull devices for which more such scenes were on their way than are kept: for a choice made on this connection every stored value counts as stale. Ends with the connection
  */
 
 /**
@@ -1087,6 +1089,11 @@ function newConnection(state, connection) {
  */
 function endConnection(state) {
   state.connected = false;
+  // X4: what this connection sent is processed before a later one
+  // subscribes (the broker contract): an explicit write of it is in the
+  // replay, or never lands. Choices made meanwhile saved what they needed.
+  state.explicitScenes.clear();
+  state.explicitFull.clear();
   for (const topic of state.granular.values()) {
     topic.outstanding = [];
     topic.wait = false;
