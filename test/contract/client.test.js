@@ -2693,6 +2693,17 @@ const r4Now = (world) => ({
 
 /** A scene in one life of a device in the run pixdcon is in: what a preview it holds, and its memory of the page's drafts, belongs to. @param {any} world @param {string} device @param {string} scene */
 const r4Scope = (world, device, scene) => `${world.epoch}/${device}@${world.lives.get(device) ?? 1}/${scene}`;
+/**
+ * The preview the world holds for a device and scene, as a live settings
+ * state names it, the way real W1 does (PIXD-155): every SettingsState says
+ * which preview is held, also after a definition change.
+ *
+ * @param {any} world @param {string} device @param {string} scene
+ */
+const r4HeldPreview = (world, device, scene) => {
+  const layer = world.layers.get(r4Scope(world, device, scene));
+  return layer ? { effective: layer.values, preview: { session: "s1", draft: layer.draft } } : {};
+};
 
 /**
  * The brightness a device holds, in one run and one life: 30 in the first
@@ -3668,7 +3679,7 @@ async function r4FormReady(ctx) {
     const { world } = ctx;
     const entry = world.spec.devices[0];
     world.rev += 1;
-    r4Live(world, "settings", r4Settings(world, r4Now(world), entry.name, r4Showing(world)));
+    r4Live(world, "settings", r4Settings(world, r4Now(world), entry.name, r4Showing(world), r4HeldPreview(world, entry.name, r4Showing(world))));
     await settle();
   }
   assert.ok(field(ctx.root, "n"), "the form shows values to edit");
@@ -3765,7 +3776,7 @@ const R4_CHANGE = {
     const scene = entry.o.scene ?? "clock";
     world.schemas.set(scene, world.definitions[scene][1]);
     world.rev += 1;
-    r4Live(world, "settings", r4Settings(world, r4Now(world), name, scene));
+    r4Live(world, "settings", r4Settings(world, r4Now(world), name, scene, r4HeldPreview(world, name, scene)));
   },
   revisit(ctx) {
     // Cancel, and the same device's row opens again, in the same opening: a new visit of the editor.
@@ -7202,7 +7213,7 @@ test("r4 harness self-test: Save's acknowledgement suppressed when the scene def
   // n stays an unsaved edit, the next Save would send it again, and "Saved to config.json" is not said: none of these
   // pieces depends on the scene definition. They are compared because a commuted story is compared in every piece.
   const pieces = differences.filter((d) => /the story with the change after the end reads/.test(d));
-  for (const piece of [/row marker of n \[draft, membership, schema, scene\]: "previewing".*reads "saved/, /edits the next Save sends \[draft, membership, schema, scene\]: "n".*reads "none"/, /settings status line .*reads "Saved to config\.json"/])
+  for (const piece of [/row marker of n \[[^\]]*\]: "(?:previewing|not previewed)".*reads "saved/, /edits the next Save sends \[draft, membership, schema, scene\]: "n".*reads "none"/, /settings status line .*reads "Saved to config\.json"/])
     assert.ok(pieces.some((d) => piece.test(d)), `the harness reports ${piece}:\n${differences.join("\n")}`);
   // The same story with the real form passes: pixdcon wrote what was submitted, and the form says so.
   assert.deepEqual(await r4Case(t, kind, "schema", "success"), []);
@@ -7247,7 +7258,7 @@ test("r4 harness self-test: an outcome dropped because the person typed in anoth
   ]);
   const kind = r4KindOf("settings save");
   const differences = await r4Case(t, kind, "type", "success", { modules: { device } });
-  for (const piece of [/row marker of n \[draft, membership, schema, scene\]: "previewing".*the story with the change after the end reads "saved/, /settings status line .*the story with the change after the end reads "Saved to config\.json"/])
+  for (const piece of [/row marker of n \[[^\]]*\]: "(?:previewing|not previewed)".*the story with the change after the end reads "saved/, /settings status line .*the story with the change after the end reads "Saved to config\.json"/])
     assert.ok(differences.some((d) => piece.test(d)), `the harness reports ${piece}:\n${differences.join("\n")}`);
   // The rule's own comparison (the pieces of the typed form, against the story without the Save) does not see it.
   assert.ok(!differences.some((d) => /the story without the old operation/.test(d)), differences.join("\n"));
@@ -13830,7 +13841,7 @@ test("r4 harness self-test: B3 original page-local must-fail control: note2 M1",
   // n stays an unsaved edit, the next Save would send it again, and "Saved to config.json" is not said: none of these
   // pieces depends on the scene definition. They are compared because a commuted story is compared in every piece.
   const pieces = differences.filter((d) => /the story with the change after the end reads/.test(d));
-  for (const piece of [/row marker of n \[draft, membership, schema, scene\]: "previewing".*reads "saved/, /edits the next Save sends \[draft, membership, schema, scene\]: "n".*reads "none"/, /settings status line .*reads "Saved to config\.json"/])
+  for (const piece of [/row marker of n \[[^\]]*\]: "(?:previewing|not previewed)".*reads "saved/, /edits the next Save sends \[draft, membership, schema, scene\]: "n".*reads "none"/, /settings status line .*reads "Saved to config\.json"/])
     assert.ok(pieces.some((d) => piece.test(d)), `the harness reports ${piece}:\n${differences.join("\n")}`);
   // The same story with the real form passes: pixdcon wrote what was submitted, and the form says so.
   assert.deepEqual(await r4Case(t, kind, "schema", "success"), []);
@@ -14045,7 +14056,7 @@ test("r4 harness self-test: B3 original page-local no longer reachable: note2 M1
     ["done: (answer) => {\n          // What was saved", "done: (answer) => {\n          if (JSON.stringify(current?.schema) !== definition) return null;\n          // What was saved"],
   ]);
   const differences = await r4Case(t, r4KindOf("settings save"), "schema", "success", { modules: { device } });
-  assert.ok(!differences.some((d) => /the story with the change after the end reads/.test(d) && /row marker of n \[draft, membership, schema, scene\]: "previewing".*reads "saved/.test(d)),
+  assert.ok(!differences.some((d) => /the story with the change after the end reads/.test(d) && /row marker of n \[[^\]]*\]: "(?:previewing|not previewed)".*reads "saved/.test(d)),
     `no longer reachable: product revalidation prevents the historical previewing marker; its original detector returned:\n${differences.join("\n")}`);
 });
 
@@ -15495,7 +15506,7 @@ for (const name of ["settings save", "settings reset save"])
  * the story reads row m's marker and the status line.
  *
  * @param {any} t
- * @param {(story: {root: any, calls: any[], other: (body: any) => Promise<any>, otherEnds: (draft: number) => Promise<void>, hold: () => {release: () => void}, refresh: () => Promise<void>, until: (what: string, done: () => boolean) => Promise<void>}) => Promise<void>} act
+ * @param {(story: {root: any, calls: any[], other: (body: any) => Promise<any>, otherEnds: (draft: number) => Promise<void>, otherSaves: (body: any) => Promise<number>, serverAdvance: (ms: number) => Promise<void>, hold: () => {release: () => void}, refresh: () => Promise<void>, until: (what: string, done: () => boolean) => Promise<void>}) => Promise<void>} act
  * @param {Record<string, any>} [modules] another device page (a mutant)
  */
 async function pixd112Story(t, act, modules = {}) {
@@ -15503,7 +15514,8 @@ async function pixd112Story(t, act, modules = {}) {
   const { writeFile } = await import("node:fs/promises");
   const schema = { ...R4_SCHEMA, j: { type: "json", label: "J", group: "General", description: "", default: {}, placeholder: "" } };
   const path = "/api/v2/devices/d1/settings/clock";
-  const stack = await intStartStack(t, { clock: intClock(),
+  const serverClock = intClock();
+  const stack = await intStartStack(t, { clock: serverClock,
     config(config) { config.devices = [{ name: "d1", type: "ulanzi", ip: "127.0.0.1:19", enabled: false, scene: "clock", sceneSettings: {} }]; config.scenes = {}; },
     async prepare({ config, dataDir }) {
       const file = resolve(dataDir, "clock.mjs");
@@ -15554,6 +15566,13 @@ async function pixd112Story(t, act, modules = {}) {
         const response = await intHttpFetch(`${stack.base}${path}/preview?session=page-b&draft=${draft}`, { method: "DELETE", headers: { "content-type": "application/json" }, body: "{}" });
         assert.equal(response.status, 200, "real W1 ended page B's preview");
       },
+      // Another page saves (PIXD-155).
+      otherSaves: async (body) => {
+        const response = await intHttpFetch(`${stack.base}${path}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        return response.status;
+      },
+      // pixdcon's own time moves on (the grace end of a page without a live connection).
+      serverAdvance: async (ms) => { await serverClock.advance(ms); },
       // The page's next preview answer waits until released.
       hold: () => {
         /** @type {() => void} */ let release = () => {};
@@ -15653,6 +15672,31 @@ test("PIXD-110 LOW-3 (gate r1): a settings load that gets no answer in time keep
   }
 });
 
+test("PIXD-155: real story: when pixdcon no longer holds this page's preview (the grace end of a page without a live connection, or another page's Save), the edit is no longer marked previewing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // grace: pixdcon's grace end for a page without a live connection; unscoped: a Save without a session (a v1 or
+  // outside client) ends every preview; browser: page B previews and saves its own draft.
+  for (const how of ["grace", "unscoped", "browser"]) {
+    await pixd112Story(t, async (/** @type {any} */ story) => {
+      const { root, until, refresh, other, otherSaves, serverAdvance } = story;
+      const calls = /** @type {any[]} */ (story.calls);
+      r4Type(field(root, "m"), "2");
+      await until("m previewed", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === true));
+      assert.equal(pixd112Marker(root, "m"), "previewing · was 1", how);
+      if (how === "grace") await serverAdvance(6000);
+      else if (how === "unscoped") assert.equal(await otherSaves({ set: { n: 3 }, reset: [] }), 200, "an unscoped Save");
+      else {
+        assert.equal((await other({ session: "page-b", draft: 1, values: { n: 3 } })).applied, true);
+        assert.equal(await otherSaves({ set: { n: 3 }, reset: [], session: "page-b", draft: 1 }), 200, "page B saved its draft");
+      }
+      const before = calls.length;
+      await refresh();
+      assert.equal(pixd112Marker(root, "m"), "not previewed · showing 1", `PIXD-155 ${how}: pixdcon no longer holds the preview`);
+      assert.deepEqual(calls.slice(before).map((call) => call.method), ["GET"], `${how}: only the refresh; no preview is sent again`);
+    });
+  }
+});
+
 test("PIXD-112: real story: an atomic refusal of another field leaves an edit that pixdcon still previews marked previewing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await pixd112Story(t, pixd112Refusal);
@@ -15666,9 +15710,14 @@ test("PIXD-112 self-test: each real story catches the form without its fix", asy
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const refusal = await r4DeviceWithForm([["const previewing = !Object.hasOwn(refused, key) &&", "const previewing = Object.keys(refused).length === 0 &&"]]);
   await assert.rejects(pixd112Story(t, pixd112Refusal, { device: refusal }), /PIXD-112 MEDIUM-1/);
-  const otherPage = await r4DeviceWithForm([["if (stamp && stamp.session !== session())", "if (false)"]]);
+  const otherPage = await r4DeviceWithForm([["if (!stamp || stamp.session !== session())", "if (false)"]]);
   await assert.rejects(pixd112Story(t, pixd112OtherPage, { device: otherPage }), /PIXD-112 MEDIUM-2/);
-  const late = await r4DeviceWithForm([["JSON.stringify(current.schema) === JSON.stringify(own.schema) ? current : null;", "JSON.stringify(current.schema) === JSON.stringify(own.schema) ? null : null;"]]);
+  // The late answer is caught by two rules (PIXD-155): the newer state's verdict in the answer, and a state with no
+  // stamp landing afterwards. Without both the story fails.
+  const late = await r4DeviceWithForm([
+    ["JSON.stringify(current.schema) === JSON.stringify(own.schema) ? current : null;", "JSON.stringify(current.schema) === JSON.stringify(own.schema) ? null : null;"],
+    ["if (!stamp || stamp.session !== session())", "if (stamp && stamp.session !== session())"],
+  ]);
   await assert.rejects(pixd112Story(t, pixd112LateAnswer, { device: late }), /PIXD-112 gate r1/);
 });
 test("PIXD-112 (gate r1): real story: a preview answer that comes after a newer state took the preview back does not mark the edit previewing", async (t) => {
