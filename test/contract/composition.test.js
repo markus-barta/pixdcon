@@ -11,7 +11,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigStore } from "../../src/config/config-store.js";
 import {
@@ -156,7 +157,13 @@ test("last will: the health topic of the status base, retained, status offline i
 
 test("composition force-shadow: a shared status namespace registers no controller will; a separate namespace keeps its will", async (t) => {
   requireNetGuard();
-  const stack = await startStack(t, { mqtt: false });
+  // A config path only, no running app (PIXD-130): ConfigStore is mocked on
+  // its prototype below, so a running app would read the mock too, and its
+  // next overlay flush rebuilt the runtime config from a config without
+  // devices (TypeError in buildEffectiveConfig, main CI 2026-11-29).
+  const dataDir = await mkdtemp(join(tmpdir(), "pixdcon2-composition-"));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const configPath = join(dataDir, "config.json");
   const logger = createLogger({ sink: { out() {}, err() {} } });
   for (const forceShadow of [false, true]) {
     for (const statusBaseTopic of [DEFAULTS.mqtt.baseTopic, "shadow/status"]) {
@@ -185,7 +192,7 @@ test("composition force-shadow: a shared status namespace registers no controlle
       const gateway = t.mock.method(MqttGateway, "fromEnv", fromEnv);
       await createApp(
         {
-          PIXDCON_CONFIG_PATH: stack.configPath,
+          PIXDCON_CONFIG_PATH: configPath,
           PIXDCON2_FORCE_SHADOW: forceShadow ? "1" : "0",
         },
         { logger },
