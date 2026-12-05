@@ -180,7 +180,8 @@ export class RenderLoop {
       // A stuck render must not keep its subscriptions alive during shutdown.
       if (this.instance) {
         const instance = this.instance; this.instance = null;
-        void this.deps.scenes.release(instance).catch((error) => this.deps.logger.error("[RenderLoop] release", error));
+        // The stop budget is spent (PIXD-90): nothing more to drain.
+        void this.deps.scenes.release(instance, { deadlineMs: 0 }).catch((error) => this.deps.logger.error("[RenderLoop] release", error));
       }
     }
     return { clean: clean && !this.plugOnOwed };
@@ -412,10 +413,14 @@ export class RenderLoop {
             if (!this.surface) this.surface = await this.deps.createSurface(this.deps.device, this);
             if (!this.running || version !== this.version) continue;
             if (!this.instance || this.reload || !this.deps.scenes.isCurrent(this.instance)) {
-              const next = await this.deps.scenes.acquire(/** @type {string} */ (target.scene), this.deps.device.name);
-              if (!this.running || version !== this.version) { if (next !== this.instance) await this.deps.scenes.release(next); continue; }
+              // This loop's own output (PIXD-90, W3 item 3): a loop never takes
+              // an instance of the other mode.
+              const next = await this.deps.scenes.acquire(/** @type {string} */ (target.scene), this.deps.device.name, { output: this.deps.device.output });
+              // Every acquire holds once and is released once (PIXD-90): also
+              // one that handed back the instance this loop holds already.
+              if (!this.running || version !== this.version) { await this.deps.scenes.release(next, this.releaseBudget()); continue; }
               const old = this.instance; this.instance = next; this.reload = false;
-              if (old && old !== next) await this.deps.scenes.release(old);
+              if (old) await this.deps.scenes.release(old);
             }
             if (!this.running || version !== this.version) continue;
             const startedAt = this.deps.clock.now();
@@ -432,6 +437,17 @@ export class RenderLoop {
           if (await this.sleep(this.probeInterval())) await this.probe();
         } catch (error) {
           if (!this.running) break;
+          // First, before the target's version (PIXD-90, gate r2): the
+          // device's output is no longer this loop's (W3 item 2;
+          // SupersededLoadError): the scheduler stops this runtime and builds
+          // it again for the new mode. Its stop boundary, not a render
+          // failure: no error counts, nothing is reported, the loop ends (an
+          // owed plug ON is still restored below). Should no rebuild come, the
+          // watchdog restarts the dead loop in the device's mode.
+          if (error && typeof error === "object" && /** @type {{superseded?: unknown}} */ (error).superseded === true) {
+            this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: output changed; this loop ends for the rebuild`);
+            break;
+          }
           if (version !== this.version || this.retry) continue;
           const classified = error instanceof DeviceError || error instanceof SceneError ? error : new SceneError(error instanceof Error ? error.message : String(error), { cause: error, phase: "render" });
           this.deps.health.renderFailed(this.deps.device.name, classified);
@@ -465,7 +481,18 @@ export class RenderLoop {
       }
     } finally {
       if (this.plugOnOwed) await this.restorePlugOn();
-      if (this.instance) { const instance = this.instance; this.instance = null; await this.deps.scenes.release(instance); }
+      if (this.instance) { const instance = this.instance; this.instance = null; await this.deps.scenes.release(instance, this.releaseBudget()); }
     }
+  }
+
+  /**
+   * What is left of the stop budget for a release (PIXD-90): its frame drain
+   * ends with the stop deadline. Not stopping: the release's own default.
+   *
+   * @returns {import("../scenes/scene-runtime.js").SceneReleaseOptions|undefined}
+   */
+  releaseBudget() {
+    if (this.stopUntil === null) return undefined;
+    return { deadlineMs: Math.max(0, this.stopUntil - this.deps.clock.now()) };
   }
 }
