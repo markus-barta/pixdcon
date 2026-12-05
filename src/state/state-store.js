@@ -342,11 +342,17 @@ export class StateStore extends EventEmitter {
     const persisted = notSavedReason === null;
     if (persisted)
       await this.deps.config.updateDevice(name, (raw) => {
+        // What the plan can still take when the file is written (PIXD-91):
+        // a layer that heard something during the save never reaches it.
+        const kept = skeletonRead(
+          () => this.deps.overlays.takeable(plan),
+          plan,
+        );
         raw.scene = scene;
         delete raw.scenes;
         raw.supersedes = {
-          ...(plan.granular ? { granular: plan.granular } : {}),
-          ...(plan.blob ? { blob: plan.blob } : {}),
+          ...(kept.granular ? { granular: kept.granular } : {}),
+          ...(kept.blob ? { blob: kept.blob } : {}),
         };
       });
     this.stillCurrent(name, state.incarnation);

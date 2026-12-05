@@ -108,6 +108,9 @@
  *      only; a layer in which an outside delivery arrived meanwhile that the
  *      suppressions in place did not hide is not taken (it may be newer);
  *      a plan made in shadow takes no layer once the device drove (S3 f).
+ *      The write itself holds only the layers the plan can still take when
+ *      the file is written (takeable), so a crash before the choice takes
+ *      effect cannot bring back a layer that heard something meanwhile.
  *  S2  Effect. While a suppression exists, the layer's value for the device
  *      is not in effect and is listed as "replaced by your choice". A
  *      replay is hidden by it when it carries `value`, a value in
@@ -284,6 +287,7 @@ import {
   createLayers,
   layersView,
   planChoice,
+  takeable,
   reduce,
   sceneInputs,
 } from "./scene-layers.js";
@@ -814,6 +818,19 @@ export class OverlayService extends EventEmitter {
         output: this.deps.outputOf(device),
       }),
     );
+  }
+
+  /**
+   * The plan as config.json should hold it at the moment of the write
+   * (scene-layers.js takeable, PIXD-91): the state store calls it inside its
+   * write of the choice.
+   *
+   * @param {SupersedePlan} plan
+   * @returns {SupersedePlan}
+   */
+  takeable(plan) {
+    if (!this.deps.mqtt) return plan;
+    return freeze(takeable(this.layers, plan));
   }
 
   /**

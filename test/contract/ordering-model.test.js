@@ -687,7 +687,7 @@ function walk(seed, seen, long = false) {
       // before the step, which may emit a clear for it at once; undone when
       // the reducer does not take the delivery.
       const outside =
-        !item.own && !(item.topic === "blob" && ownBlobs.has(item.payload));
+        !item.own && !(item.topic === "blob" && ownRun.includes(item.payload));
       const names = !outside
         ? []
         : item.topic === "blob"
@@ -1287,6 +1287,9 @@ const V1_BASE = "home/hsb1/pixdcon";
 const QUIET = { info() {}, warn() {}, error() {}, debug() {} };
 
 const FLEET_MUST_SEE = [
+  "fleet:reader_choice_takes_effect_after_its_write",
+  "fleet:slow_choice_made_in_shadow_then_driven",
+  "fleet:writer_choice_takes_effect_after_its_write",
   "fleet:v1_is_the_writer",
   "fleet:v2_is_the_writer",
   "fleet:second_v2_drives_too",
@@ -1730,6 +1733,24 @@ function fleetWalk(seed, seen) {
 
   const anyClient = () => clients[pick(clients.length)];
   const anyV2 = () => v2s[pick(2)];
+  /**
+   * Choices of a v2 whose config.json write still runs (PIXD-91), by
+   * "<client>/<device>": planned, put into effect later; gone when that
+   * client restarts. One per device and client (its command lane).
+   *
+   * @type {Map<string, {client: typeof I, device: string, later: ReturnType<ReturnType<typeof world>["chooseLater"]>, named: boolean, drove: boolean, given: number}>}
+   */
+  const pendingChoices = new Map();
+  /** How often a device was handed to a v2, by "<client>/<device>". @type {Map<string, number>} */
+  const given = new Map();
+  /** @param {{name: string}} client */
+  const dropPending = (client) => {
+    for (const [key, entry] of pendingChoices)
+      if (entry.client.name === client.name) {
+        entry.later.drop();
+        pendingChoices.delete(key);
+      }
+  };
 
   const actions = {
     outsideGranular() {
@@ -1882,6 +1903,8 @@ function fleetWalk(seed, seen) {
         return;
       }
       const device = DEVICES[pick(3)];
+      // One choice of a device at a time per controller (its command lane).
+      if (pendingChoices.has(`${client.name}/${device}`)) return;
       trace.push(`choice at ${client.name}: ${device} = ${scene}`);
       const named = sceneInputs(client.w.state(), device).blob !== null;
       const mark = client.w.effects.length;
@@ -1900,6 +1923,67 @@ function fleetWalk(seed, seen) {
           );
         client.held.add(device);
         if (!named)
+          count("reader:choice_while_the_blob_names_no_scene_for_the_device");
+      }
+      carry(client, mark, "choice");
+      check(client);
+    },
+    choiceLater() {
+      const client = anyV2();
+      const device = DEVICES[pick(3)];
+      const key = `${client.name}/${device}`;
+      if (pendingChoices.has(key)) return;
+      const scene = fresh("c");
+      trace.push(`choice at ${client.name}, its write waits: ${device} = ${scene}`);
+      pendingChoices.set(key, {
+        client,
+        device,
+        later: client.w.chooseLater(device, scene),
+        named: sceneInputs(client.w.state(), device).blob !== null,
+        drove: driver.get(device) === client.name,
+        given: given.get(key) ?? 0,
+      });
+    },
+    applyLater() {
+      const keys = [...pendingChoices.keys()];
+      if (keys.length === 0) return;
+      const key = keys[pick(keys.length)];
+      const entry = pendingChoices.get(key);
+      if (!entry) return;
+      pendingChoices.delete(key);
+      const { client, device, later } = entry;
+      trace.push(`choice at ${client.name} takes effect: ${device}`);
+      const mark = client.w.effects.length;
+      const { decision } = later.apply();
+      if (decision.action !== "apply")
+        fail(`the choice was not applied: ${decision.reason}`);
+      count(
+        client.writer
+          ? "fleet:writer_choice_takes_effect_after_its_write"
+          : "fleet:reader_choice_takes_effect_after_its_write",
+      );
+      if (client.writer) chosenAt.get(client.name)?.delete(device);
+      else chosenAt.get(client.name)?.set(device, ++now);
+      carried.delete(device);
+      // S3 f: made while the controller did not drive the device, which it
+      // drives now or was handed since: the choice takes no layer.
+      const shadowThenDrove =
+        !entry.drove &&
+        (driver.get(device) === client.name ||
+          (given.get(key) ?? 0) !== entry.given);
+      if (shadowThenDrove) count("fleet:slow_choice_made_in_shadow_then_driven");
+      if (!client.writer && !shadowThenDrove) {
+        // W1: nothing another controller writes is a command for a reader,
+        // so its choice always takes the blob layer, also after a slow write.
+        if (
+          client.w.state().suppressions.get(device)?.blob?.generation !==
+          later.plan.generation
+        )
+          fail(
+            `${client.name} is not the writer, and its choice for ${device}, written slowly, does not hold against the blob`,
+          );
+        client.held.add(device);
+        if (!entry.named)
           count("reader:choice_while_the_blob_names_no_scene_for_the_device");
       }
       carry(client, mark, "choice");
@@ -2009,6 +2093,7 @@ function fleetWalk(seed, seen) {
       client.connection = 0;
       if (!client.writer && client.held.size > 0)
         count("reader:restart_while_a_choice_holds");
+      dropPending(client);
       client.w.restart();
       check(client);
     },
@@ -2044,6 +2129,7 @@ function fleetWalk(seed, seen) {
         if (chance(0.5)) driver.set(device, "I");
       }
       // I stops, too. Its clears on their way reach the store or do not.
+      dropPending(I);
       for (const publish of I.connected
         ? I.uplink.slice(0, pick(I.uplink.length + 1))
         : [])
@@ -2098,6 +2184,7 @@ function fleetWalk(seed, seen) {
       driver.set(device, next);
       const taking = v2s.find((c) => c.name === next);
       if (taking) {
+        given.set(`${next}/${device}`, (given.get(`${next}/${device}`) ?? 0) + 1);
         count("fleet:handover_to_v2");
         feedTo(taking, { type: "output", device, output: "drive" });
       } else if (next === "v1") count("fleet:handover_to_v1");
@@ -2113,6 +2200,8 @@ function fleetWalk(seed, seen) {
       ["brokerProcess", 18],
       ["acknowledge", 8],
       ["choice", 14],
+      ["choiceLater", 3],
+      ["applyLater", 4],
       ["settle", 3],
       ["tick", 6],
       ["disconnect", 3],
@@ -2136,6 +2225,7 @@ function fleetWalk(seed, seen) {
 
     // --- the end of the walk: everything in flight arrives -----------------
     trace.push("— quiesce —");
+    while (pendingChoices.size > 0) actions.applyLater();
     actions.handover("D1", "I");
     for (const client of clients) actions.connect(client);
     for (let round = 0; ; round++) {

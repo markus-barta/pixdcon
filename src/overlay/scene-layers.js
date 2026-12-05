@@ -1241,6 +1241,8 @@ function judgeBlobSuppressions(state, effects, origin, own) {
  * @param {"replay"|"live"} origin
  */
 function heardBlob(state, origin) {
+  // W1: another controller's blob is never a command here; nothing counts.
+  if (!state.blobWriter) return;
   const blob = state.blob;
   const devices = new Set([
     ...state.outputs.keys(),
@@ -1580,22 +1582,64 @@ function choice(state, plan, effects) {
   //  - a layer in which an outside message arrived meanwhile: it may be newer
   //    than the choice, so it stays in effect and is never cleared or
   //    stripped by it.
+  const why = untaken(state, plan);
+  for (const layer of /** @type {const} */ (["granular", "blob"])) {
+    const suppression = suppressionOf(state, device, layer);
+    if (!suppression || suppression.generation !== plan.generation) continue;
+    const reason = why[layer];
+    if (reason === "drove")
+      retire(state, effects, device, layer, "dropped", "command");
+    else if (reason === "heard")
+      retire(state, effects, device, layer, "outside_command", "message");
+  }
+}
+
+/**
+ * PIXD-91: the layers of a plan that it cannot take now, and why: "drove"
+ * (made in shadow, and the device drove since, S3 f) or "heard" (an outside
+ * delivery that the suppressions in place did not hide arrived since).
+ *
+ * @param {LayersState} state
+ * @param {ChoicePlan} plan
+ * @returns {Record<SceneLayer, "drove"|"heard"|null>}
+ */
+function untaken(state, plan) {
+  const { device } = plan;
   const drove =
     state.outputs.get(device) === "drive" ||
     (state.driveStarts.get(device) ?? 0) !== plan.driveStarts;
   /** @type {Record<SceneLayer, boolean>} */
-  const heardMeanwhile = {
+  const heard = {
     granular: (state.heard.granular.get(device) ?? 0) !== plan.heardGranular,
     blob: (state.heard.blob.get(device) ?? 0) !== plan.heardBlob,
   };
+  /** @type {Record<SceneLayer, "drove"|"heard"|null>} */
+  const why = { granular: null, blob: null };
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
-    const suppression = suppressionOf(state, device, layer);
-    if (!suppression || suppression.generation !== plan.generation) continue;
-    if (drove && suppression.output === "shadow")
-      retire(state, effects, device, layer, "dropped", "command");
-    else if (heardMeanwhile[layer])
-      retire(state, effects, device, layer, "outside_command", "message");
+    if (drove && plan[layer]?.output === "shadow") why[layer] = "drove";
+    else if (heard[layer]) why[layer] = "heard";
   }
+  return why;
+}
+
+/**
+ * PIXD-91: the plan as config.json should hold it when the choice is written:
+ * without the layers it can no longer take (untaken). The state store calls
+ * it when the file is written, so a layer that heard something during the
+ * save never reaches the disk, and no crash before its retire can bring it
+ * back.
+ *
+ * @param {LayersState} state
+ * @param {ChoicePlan} plan
+ * @returns {ChoicePlan}
+ */
+export function takeable(state, plan) {
+  const why = untaken(state, plan);
+  return {
+    ...plan,
+    granular: why.granular ? null : plan.granular,
+    blob: why.blob ? null : plan.blob,
+  };
 }
 
 /**

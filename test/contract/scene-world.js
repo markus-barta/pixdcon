@@ -21,6 +21,7 @@ import {
   blobView,
   createLayers,
   planChoice,
+  takeable,
   reduce,
   sceneInputs,
 } from "../../src/overlay/scene-layers.js";
@@ -269,8 +270,10 @@ export function world(options) {
           if (written) return;
           written = true;
           choices.set(device, scene);
+          // What the plan can still take when the file is written.
+          const kept = takeable(state, plan);
           for (const layer of /** @type {const} */ (["granular", "blob"])) {
-            const suppression = plan[layer];
+            const suppression = kept[layer];
             if (suppression) saved.set(`${device}/${layer}`, suppression);
             else saved.delete(`${device}/${layer}`);
           }

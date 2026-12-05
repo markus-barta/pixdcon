@@ -1837,6 +1837,44 @@ test("PIXD-91 gate r2: a choice whose write fails changes nothing; the choice be
   assert.equal(w.state().suppressions.get("D")?.granular?.generation, before?.generation);
 });
 
+test("PIXD-91 gate r3 (W1): on an instance that is not the blob's writer, another controller's rewrite during the save is no command; the choice takes the blob layer and the old scene stays hidden", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" }, blobWriter: false });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  w.choose("D", "B");
+  assert.equal(w.shows("D"), "B (config)");
+  const later = w.chooseLater("D", "C");
+  w.blob({ devices: [{ name: "D", scene: "A" }], note: "rewrite" }, { retain: false, connection: 1 });
+  later.apply();
+  assert.equal(w.shows("D"), "C (config)");
+  assert.equal(w.state().suppressions.get("D")?.blob?.generation, later.plan.generation);
+  assert.equal(w.saved.get("D/blob")?.generation, later.plan.generation);
+});
+
+test("PIXD-91 gate r3: a layer that heard a newer command before the file was written is not in the file; a crash before the choice took effect cannot bring it back to clear that command", () => {
+  for (const layer of /** @type {const} */ (["granular", "blob"])) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    /** @param {string} scene @param {{retain: boolean, connection: number}} meta */
+    const deliver = (scene, meta) =>
+      layer === "granular"
+        ? w.granular("D", scene, meta)
+        : w.blob({ devices: [{ name: "D", scene }] }, meta);
+    const later = w.chooseLater("D", "C"); // planned before anything is known: whatever is stored
+    w.connect(1);
+    deliver("Z", { retain: false, connection: 1 }); // a newer command, during the save
+    later.save();
+    assert.equal(w.saved.has(`D/${layer}`), false, `${layer}: not written`);
+    w.restart(); // the process dies before the choice takes effect
+    w.connect(1);
+    const mark = w.effects.length;
+    deliver("Z", { retain: true, connection: 1 });
+    w.settle(1);
+    assert.deepEqual(w.since(mark, "publish-clear", "publish-blob"), [], layer);
+    assert.equal(w.shows("D"), `Z (${layer === "granular" ? "overlay" : "blob"})`, layer);
+  }
+});
+
 test("PIXD-91 gate r1: what the new connection delivered before the plan took effect is judged as it would have been with the choice in effect: a replay of another value, granular or in the blob, shows and is never cleared or stripped", () => {
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
