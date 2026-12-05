@@ -118,6 +118,80 @@
  *     broker processes just before an own clear is taken for the echo; the
  *     store is empty either way.
  *
+ * EXPLICIT WRITES (PIXD-95 item 1). A scene topic written through the API: a
+ * granular scene or clear (v1 POST /api/overlay, v2 DELETE of a
+ * device-scene overlay), or the blob clear (v2 DELETE of the blob, by its
+ * writer only, W1). Such a write is ordered at its admission, the `explicit`
+ * input, and only a certain failure (it was not sent) takes anything back.
+ * Nothing about its outcome is inferred from payloads: a granular payload has
+ * no identity (it is a bare scene key that v1 and Home Assistant read).
+ * X1  ADMISSION. It is refused (dropped, the API answers 409) while an own
+ *     write of pixdcon on the topic is on its way or due (what a tick would
+ *     send, the repeat of a failed one included). Explicit writes may follow
+ *     explicit writes, and own clears of a newer choice may follow explicit
+ *     writes: a granular topic's outstanding list is own clears only, or
+ *     explicit writes and after them own clears of newer choices.
+ * X2  GRANULAR: THE NEWEST COMMAND. At its admission it retires the device's
+ *     granular suppression ("replaced", evidence "command"). The state store
+ *     runs it in the device's lane, as it runs choices, and removes that
+ *     suppression from config.json before the write is sent; a crash in
+ *     between leaves the choice retired, the general limit of two writes.
+ *     In memory the suppression stays as a guard (`guard`, counted as
+ *     confirmed: never saved, sends nothing): what arrives before the write
+ *     is in the store is older than both, and stays hidden, until the
+ *     write's acknowledgement, its echo, its failure or the end of the
+ *     connection. A failure takes nothing back: the caller is told.
+ * X3  GRANULAR: ITS ECHO. It is outstanding until its echo: the first live
+ *     delivery of its payload while it is the oldest outstanding write. What
+ *     arrives before that was processed before it (B4); once the broker has
+ *     acknowledged it, such a delivery no longer changes the value, which is
+ *     the acknowledged write's. The echo is not an outside command. Identical
+ *     payloads cannot be told apart, the stated limit: an outside message
+ *     with the same scene that the broker processed just before the write
+ *     is taken as its echo, and the real echo then counts as an outside
+ *     command (as O3 says for an empty blob). It ends a choice made after
+ *     the write, or takes the granular layer from one whose config.json
+ *     write runs then (PIXD-91): the write's scene shows instead of that
+ *     choice.
+ * X4  GRANULAR: UNKNOWN OUTCOMES. The explicit writes of a scene whose
+ *     echo was not seen, which were not acknowledged and did not certainly
+ *     fail, are kept per device (`explicitScenes`, by write number) until
+ *     the connection ends: the store may come to hold one without this
+ *     process having seen it. A choice made meanwhile records their scenes
+ *     in its granular suppression's `alsoStale`, saved with it, so the
+ *     replay of such a write, after a reconnect or a restart, is hidden and
+ *     cleared, and never ends the choice. More of them than EXPLICIT_SCENES:
+ *     a choice made meanwhile takes every stored value as stale
+ *     (`explicitFull`). After the connection, a later choice is planned
+ *     against what the next one replays.
+ *     THE BROKER CONTRACT this rests on: pixdcon reconnects with the same
+ *     client id (mqtt-gateway.js), so a conforming broker disconnects the
+ *     earlier network connection before it accepts the new one (MQTT 3.1.1
+ *     MQTT-3.1.4-2, MQTT 5 3.1.4): nothing of an earlier connection is
+ *     processed after a later one has subscribed, and what an earlier
+ *     connection stored is in the replay. Across a restart of the process
+ *     (a new client id) it rests on the broker reading the dead process's
+ *     socket before the new process subscribes, seconds later. A granular
+ *     write the broker processed later than that, own clear or explicit
+ *     write, would arrive as a live message and be taken as an outside
+ *     command (the blob's rewrites are known by their mark, B3, O2).
+ * X5  BLOB: COMMITTED AT ADMISSION. The blob as it should be is nothing from
+ *     that moment (`base` null), so no rewrite of pixdcon can carry the old
+ *     content back, not one built later and not the repair of an older own
+ *     rewrite a later connection delivers. While the clear is outstanding no
+ *     own blob write is sent. What is delivered before its echo is older: it
+ *     never becomes the base; before the acknowledgement it is what the
+ *     store holds. The landing (acknowledgement or echo, whichever is first)
+ *     ends every blob suppression ("nothing_to_strip") and counts as heard
+ *     for every device (PIXD-91), once. Until it lands, a choice is planned
+ *     against what the store may still hold (the content before the clear,
+ *     or what was delivered since), and saved with it: it protects also
+ *     when the clear never arrives. A certain failure is never reported for
+ *     it (fixed, valid topic and payload; admitted and sent without an await
+ *     between; "offline" comes with the end of the connection): an unknown
+ *     outcome is settled by the next connection's replay, as for every
+ *     write. One clear of the blob at a time.
+ *
  * WHAT MQTT CANNOT ORDER. A live message that arrives while no own write is
  * on its way on its topic may have been published just before a UI choice
  * or just after it. It is taken as a new command. See overlay-service.js.
@@ -161,9 +235,11 @@
  *                      rewrite of the same generation
  *   nothing_to_strip   blob: a delivered blob has no scene for the device,
  *                      and no rewrite of pixdcon is on its way (for its
- *                      writer only)
- *   replaced           a newer choice
- *   dropped            an authoritative output change from shadow to drive
+ *                      writer only); an explicit clear of the blob landed
+ *                      (X5)
+ *   replaced           a newer choice; granular: an explicit write of the
+ *                      device's topic (X2)
+ *   dropped           an authoritative output change from shadow to drive
  *                      after a choice made in shadow; the device left the
  *                      effective config
  *
@@ -185,9 +261,10 @@ import { isSuperseded } from "../state/precedence.js";
 /**
  * A suppression as it lives in memory.
  *
- * @typedef {SceneSuppression & {confirmed: boolean, owedOn: number}} ActiveSuppression
+ * @typedef {SceneSuppression & {confirmed: boolean, owedOn: number, guard?: number}} ActiveSuppression
  * confirmed: the broker acknowledged the clear or rewrite of this generation. It is out of config.json and only waits for the own echo or the end of the connection.
  * owedOn: connection on which the choice's own clear is still owed (the connection the choice was made on); 0 = none
+ * guard: granular: an explicit write (this write number) replaced the choice (X2). Out of config.json (confirmed), it hides what arrives before that write is acknowledged, echoed or failed, or the connection ends, and sends nothing
  */
 
 /**
@@ -196,8 +273,18 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {number} delivered connection on which `value` was last delivered or confirmed; 0 = nothing delivered in this process
  * @property {"replay"|"live"|null} origin
  * @property {number} live connection on which a live message was last delivered; 0 = none
- * @property {Array<{write: number, generation: number}>} outstanding own clears sent on the current connection whose echo has not arrived, oldest first
+ * @property {GranularWrite[]} outstanding own clears and explicit writes sent on the current connection whose echo has not arrived, oldest first (X1)
  * @property {boolean} wait the last attempt failed: the next one waits for the retry tick
+ */
+
+/**
+ * @typedef {object} GranularWrite
+ * @property {number} write
+ * @property {number} generation the choice whose clear it is; 0 for an explicit write
+ * @property {boolean} [explicit] written through the API (X2); its payload is `payload`. An own clear's payload is ""
+ * @property {string} [payload]
+ * @property {boolean} [acked] the broker acknowledged it (and so every write before it)
+ * @property {boolean} [owed] an own clear sent because it was owed on this connection (not only because a hidden value was delivered): a failure owes it again
  */
 
 /**
@@ -210,8 +297,17 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {number} delivered connection on which `base` was last delivered; 0 = never
  * @property {"replay"|"live"|null} origin
  * @property {number} live
- * @property {Array<{write: number, payload: string, generations: Array<{device: string, generation: number}>, landed: boolean}>} outstanding own rewrites sent on the current connection whose echo has not arrived, oldest first, at most BLOB_IN_FLIGHT. landed: the broker acknowledged it
+ * @property {BlobWrite[]} outstanding own rewrites, or explicit clears (X1, X5), sent on the current connection whose echo has not arrived, oldest first, at most BLOB_IN_FLIGHT. landed: the broker acknowledged it
  * @property {boolean} wait
+ */
+
+/**
+ * @typedef {object} BlobWrite
+ * @property {number} write
+ * @property {string} payload
+ * @property {Array<{device: string, generation: number}>} generations
+ * @property {boolean} landed
+ * @property {{restore: {text: string|null, origin: "replay"|"live"|null, delivered: number}, seen: {payload: string, retain: boolean}|null}} [explicit] an explicit clear (X5). restore: the blob as it should be before it; seen: the last delivery before its acknowledgement. Until it lands, a choice is planned against seen, else restore
  */
 
 /**
@@ -230,6 +326,9 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {Set<string>} ownScenesFull devices for which own rewrites carried more names than are kept, or a name too long to keep: for them every stored value counts as pixdcon's own doing
  * @property {{granular: Map<string, number>, blob: Map<string, number>}} heard per device and layer: outside deliveries that the suppressions in place did not hide (a live command, an outside clear, a replay they do not supersede, a blob that names no scene for the device). Own writes, and what the broker processed before an own write on its way (B4), do not count. PIXD-91: a choice takes no layer in which such a delivery arrived while its config.json write ran
  * @property {Map<string, number>} driveStarts device → how often its output turned to drive in this run (PIXD-91: a choice planned in shadow is dropped when the device drove before it took effect)
+ * @property {Map<string, Array<{write: number, scene: string}>>} explicitScenes device → the explicit writes of a scene on its granular topic that may still reach the store, by write number: not echoed, not acknowledged, not certainly failed, and not delivered with no write on its way; on the current connection only; oldest first, at most EXPLICIT_SCENES (X4). Each write is settled by its own number, so two writes of the same scene never settle each other
+ * @property {Map<string, {count: number, log: Array<{seq: number, value: string}>}>} replays per device: the granular replays delivered with no own write on their topic on its way, numbered, the last REPLAY_LOG of them (PIXD-95 item 1, code gate r6). A choice whose config.json write runs judges those after its plan by value, across connections
+ * @property {Set<string>} explicitFull devices for which more such scenes were on their way than are kept: for a choice made on this connection every stored value counts as stale. Ends with the connection
  */
 
 /**
@@ -240,6 +339,7 @@ import { isSuperseded } from "../state/precedence.js";
  * @property {number} connection the connection the plan was made on; -1 when disconnected (PIXD-91: its own clear is owed on that connection only)
  * @property {number} heardGranular LayersState.heard.granular of the device when the plan was made (PIXD-91)
  * @property {number} heardBlob LayersState.heard.blob of the device when the plan was made (PIXD-91)
+ * @property {number} replaysGranular LayersState.replays count of the device when the plan was made (code gate r6)
  * @property {number} driveStarts LayersState.driveStarts of the device when the plan was made (PIXD-91)
  * @property {SceneSuppression|null} granular
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device
@@ -254,9 +354,11 @@ import { isSuperseded } from "../state/precedence.js";
  *   | {type: "blob", payload: string, retain: boolean, connection: number}
  *   | {type: "published", write: number, outcome: "confirmed"|"failed"|"unknown"}
  *   | {type: "choice", plan: ChoicePlan}
+ *   | {type: "explicit", device: string|null, payload: string, connection: number}
  *   | {type: "output", device: string, output: OutputMode}
  *   | {type: "removed", device: string}} LayersInput
- * published: outcome of an own publish. failed = it was certainly not sent; unknown = no acknowledgement in time on a connection that is still up.
+ * published: outcome of an own publish, or of an explicit write. failed = it was certainly not sent; unknown = no acknowledgement in time on a connection that is still up.
+ * explicit: an API write of a scene topic is admitted (X1 to X5): device null = the blob, whose payload is "" (a clear). Its write number is `state.writes` after the step; the caller publishes it on `connection` and feeds its outcome as `published`. Dropped with reason "own_write_on_its_way" (X1), "superseded_source" (not connected on that connection) or "not_writer" (the blob, W1).
  * output: an authoritative change of a device's resolved output (config.json, the environment, v1's device list).
  */
 
@@ -322,6 +424,9 @@ export function createLayers(options = {}) {
     ownScenesFull: new Set(),
     heard: { granular: new Map(), blob: new Map() },
     driveStarts: new Map(),
+    explicitScenes: new Map(),
+    explicitFull: new Set(),
+    replays: new Map(),
   };
   for (const { device, layer, suppression } of options.saved ?? []) {
     const entry = state.suppressions.get(device) ?? {};
@@ -719,9 +824,26 @@ export function planChoice(state, device, choice) {
   const current = state.connected ? state.connection : -1;
   const topic = state.granular.get(device);
   const blob = state.blob;
-  const blobKnown = blob.delivered === current && blob.valid;
+  // X5: while an explicit clear of the blob has not landed, the store may
+  // still hold what was there before it (or what was delivered since). A
+  // choice made now holds against that content, saved with it, so it
+  // protects also when the clear never arrives; the landing ends it.
+  const clearing = blob.outstanding.find(
+    (write) => write.explicit && !write.landed,
+  )?.explicit;
+  const against = clearing
+    ? clearing.seen !== null
+      ? { text: clearing.seen.payload, delivered: current }
+      : clearing.restore
+    : { text: blob.base, delivered: blob.delivered };
+  const againstParsed = parseBlob(against.text);
+  const blobKnown =
+    against.delivered === current &&
+    (against.text === null || againstParsed !== null);
   /** @type {string|null} */
-  const blobValue = blobKnown ? (blob.scenes.get(device) ?? null) : null;
+  const blobValue = blobKnown
+    ? (blobScenes(againstParsed).get(device) ?? null)
+    : null;
   // Values a rewrite of pixdcon itself can put back into the store for this
   // device, or has put back already: every scene an own rewrite of this
   // process has carried for it, on its way now, echoed long ago, or of an
@@ -735,6 +857,19 @@ export function planChoice(state, device, choice) {
     : (state.ownScenes.get(device) ?? []).filter(
         (scene) => scene !== blobValue,
       );
+  // X4: more explicit writes that may still land than are kept: anything
+  // stored is stale for this choice.
+  const granularValue =
+    topic && topic.delivered === current && !state.explicitFull.has(device)
+      ? topic.value
+      : null;
+  // X4: explicit writes made before this choice that may still reach the
+  // store are older than it; delivered later, they are stale.
+  const lateExplicit = [
+    ...new Set(
+      (state.explicitScenes.get(device) ?? []).map(({ scene }) => scene),
+    ),
+  ].filter((scene) => scene !== granularValue);
   return {
     device,
     generation,
@@ -742,12 +877,13 @@ export function planChoice(state, device, choice) {
     connection: current,
     heardGranular: state.heard.granular.get(device) ?? 0,
     heardBlob: state.heard.blob.get(device) ?? 0,
+    replaysGranular: state.replays.get(device)?.count ?? 0,
     driveStarts: state.driveStarts.get(device) ?? 0,
     granular: {
       generation,
       at: choice.at,
-      value: topic && topic.delivered === current ? topic.value : null,
-      alsoStale: [],
+      value: granularValue,
+      alsoStale: granularValue === null ? [] : lateExplicit,
       output: choice.output,
     },
     blob: blobSuppression(),
@@ -868,6 +1004,12 @@ function step(state, input, effects) {
       publishOwed(state, effects, "command");
       return apply();
 
+    case "explicit": {
+      const decision = explicit(state, input, effects);
+      if (decision.action === "apply") publishOwed(state, effects, "command");
+      return decision;
+    }
+
     case "output": {
       if (state.outputs.get(input.device) === input.output)
         return drop("unchanged");
@@ -953,6 +1095,11 @@ function newConnection(state, connection) {
  */
 function endConnection(state) {
   state.connected = false;
+  // X4: what this connection sent is processed before a later one
+  // subscribes (the broker contract): an explicit write of it is in the
+  // replay, or never lands. Choices made meanwhile saved what they needed.
+  state.explicitScenes.clear();
+  state.explicitFull.clear();
   for (const topic of state.granular.values()) {
     topic.outstanding = [];
     topic.wait = false;
@@ -971,7 +1118,11 @@ function endConnection(state) {
       if (!suppression) continue;
       suppression.owedOn = 0;
       if (!suppression.confirmed) continue;
-      if (layer === "granular") {
+      if (layer === "granular" && suppression.guard !== undefined) {
+        // X2: the explicit write's outcome is settled by what the next
+        // connection delivers; the guard ends with this connection.
+        delete entry[layer];
+      } else if (layer === "granular") {
         // The broker confirmed the clear and its echo never came. Whatever
         // was delivered on the topic since was processed before the clear
         // and went with it: the store was empty after that write.
@@ -1060,17 +1211,36 @@ function granularMessage(state, message, effects) {
   const heard = () =>
     state.heard.granular.set(device, (state.heard.granular.get(device) ?? 0) + 1);
 
+  // X3: an explicit write the broker has acknowledged is what the store
+  // holds; what arrives before its echo was processed before it.
+  const acked = topic.outstanding.some(
+    (write) => write.explicit && write.acked,
+  );
+
   if (message.retain) {
     if (topic.live === state.connection) return drop("replay_after_live"); // M2
     if (payload === "") return drop("empty_replay");
+    if (acked) return drop("before_own_write");
+    // X4: delivered by a connection with no write of this process on its
+    // way: an explicit write of that scene has reached the store.
+    if (topic.outstanding.length === 0) forgetExplicit(state, device, payload);
     topic.value = payload;
     topic.delivered = state.connection;
     topic.origin = "replay";
-    if (
-      topic.outstanding.length === 0 &&
-      !(suppression && isSuperseded({ value: payload, origin: "replay" }, suppression))
-    )
-      heard();
+    // A replay is not counted as heard (PIXD-91): its age is unknown, so a
+    // choice whose config.json write runs judges it by value instead, when
+    // it is saved (takeable) and when it takes effect (choice), on whatever
+    // connection that is. A replay of a write older than the choice, an
+    // explicit one of its connection included (X4), stays hidden.
+    if (topic.outstanding.length === 0) {
+      const replays = state.replays.get(device) ?? { count: 0, log: [] };
+      replays.count += 1;
+      replays.log = [
+        ...replays.log,
+        { seq: replays.count, value: payload },
+      ].slice(-REPLAY_LOG);
+      state.replays.set(device, replays);
+    }
     // Older than an own clear that is on its way, like everything that
     // arrives before its echo: taken as what the store holds, and as
     // nothing else. No suppression is judged by it.
@@ -1093,35 +1263,61 @@ function granularMessage(state, message, effects) {
   }
 
   topic.live = state.connection;
-  if (payload === "") {
-    const own = topic.outstanding.shift();
-    if (!own) heard();
-    topic.value = null;
-    topic.delivered = state.connection;
-    topic.origin = "live";
-    if (own) {
-      // The echo of an own clear: the store is clean as of that write.
-      if (suppression && suppression.generation === own.generation) {
-        confirm(state, effects, device, "granular", own.generation);
-        retire(state, effects, device, "granular", "confirmed", "ack");
-      }
-    } else if (suppression) {
-      // Somebody else cleared the topic (S3 a).
-      retire(state, effects, device, "granular", "outside_command", "message");
+  const head = topic.outstanding[0];
+  if (head && (head.explicit ? head.payload : "") === payload) {
+    // The echo of the oldest write on its way: own writes come back in the
+    // order they were sent. An empty payload, or a scene, has no identity:
+    // the same payload processed just before it is taken for it (O3, X3).
+    topic.outstanding.shift();
+    // A later write the broker has acknowledged is in the store on top of
+    // this one: the value stays that write's.
+    if (!topic.outstanding.some((write) => write.acked)) {
+      topic.value = payload === "" ? null : payload;
+      topic.delivered = state.connection;
+      topic.origin = "live";
     }
-    return apply(own ? "own_echo" : "current");
+    if (head.explicit) {
+      // X3: not an outside command. The guard of the choice it replaced
+      // ends (X2); a suppression in place after that is a newer choice's:
+      // it hides the value, and its clear follows the write.
+      settleExplicit(state, device, head.write);
+      endGuard(state, device, head.write);
+      return apply("own_echo");
+    }
+    // The echo of an own clear: the store is clean as of that write.
+    if (suppression && suppression.generation === head.generation) {
+      confirm(state, effects, device, "granular", head.generation);
+      retire(state, effects, device, "granular", "confirmed", "ack");
+    }
+    return apply("own_echo");
   }
 
-  // Processed by the broker before an own clear that is still on its way:
-  // older than that write, and gone from the store once the write lands.
-  // It is what the store holds until then, so the mirror takes it, as a
-  // value the choice replaced: no suppression ends. Should the clear turn
-  // out not to have been sent, the value is still there to be cleared.
-  if (topic.outstanding.length > 0) {
-    topic.value = payload;
+  // Processed by the broker before a write that is still on its way: older
+  // than that write, and gone from the store once the write lands. Before
+  // an explicit write is acknowledged it is what the store holds until
+  // then, so the mirror takes it; before an own clear, as a value the
+  // choice replaced: no suppression ends. Should the write turn out not to
+  // have been sent, the value is still there. After an explicit write's
+  // acknowledgement the store holds that write: nothing changes (X3).
+  if (head) {
+    if (acked) return drop("before_own_write");
+    topic.value = payload === "" ? null : payload;
     topic.delivered = state.connection;
     topic.origin = "live";
     return apply("before_own_write");
+  }
+
+  // X4: nothing of this process is on its way: that scene is in the store.
+  forgetExplicit(state, device, payload);
+  if (payload === "") {
+    heard();
+    topic.value = null;
+    topic.delivered = state.connection;
+    topic.origin = "live";
+    // Somebody else cleared the topic (S3 a).
+    if (suppression)
+      retire(state, effects, device, "granular", "outside_command", "message");
+    return apply("current");
   }
 
   topic.value = payload;
@@ -1275,6 +1471,14 @@ function blobMessage(state, message, effects) {
 
   if (message.retain) {
     if (blob.live === state.connection) return drop("replay_after_live"); // M2
+    // What the store holds before an explicit clear lands: a choice made
+    // meanwhile is planned against it (X5).
+    const head = blob.outstanding[0];
+    if (head?.explicit && !head.landed && payload !== "") {
+      blob.store = payload;
+      blob.storeOwn = ownWriteOf(state, payload) > 0;
+      head.explicit.seen = { payload, retain: true };
+    }
     if (blob.outstanding.length > 0) return drop("before_own_write");
     if (payload === "") return drop("empty_replay");
     const own = ownWriteOf(state, payload) > 0;
@@ -1305,6 +1509,24 @@ function blobMessage(state, message, effects) {
 
   blob.live = state.connection;
   const head = blob.outstanding[0];
+  if (head?.explicit) {
+    // X5: an explicit clear is the only write on its way (one at a time,
+    // never beside an own rewrite). An empty payload is its echo (O3).
+    if (payload === "") {
+      blob.outstanding.shift();
+      explicitBlobLanded(state, effects, head, "message");
+      return apply("own_echo");
+    }
+    // Processed by the broker before the clear: older than it, and never
+    // the base. Before the acknowledgement it is what the store holds, and
+    // what is judged should the clear turn out not to have been sent.
+    if (!head.landed) {
+      blob.store = payload;
+      blob.storeOwn = ownWriteOf(state, payload) > 0;
+      head.explicit.seen = { payload, retain: false };
+    }
+    return drop("before_own_write");
+  }
   if (head && head.payload === payload) {
     // O1: own rewrites come back in the order they were sent, so only the
     // oldest one on its way can be echoed. This is its echo. It says what
@@ -1479,23 +1701,63 @@ function wantedBlob(state) {
  * @returns {Decision}
  */
 function published(state, result, effects) {
+  // X4: certainly not sent, also when its connection is gone already (a
+  // write withdrawn after the disconnect): it can never land.
+  if (result.outcome === "failed")
+    for (const device of [...state.explicitScenes.keys()])
+      settleExplicit(state, device, result.write);
   for (const [device, topic] of state.granular) {
     const index = topic.outstanding.findIndex(
       (write) => write.write === result.write,
     );
     if (index < 0) continue;
-    const { generation } = topic.outstanding[index];
+    const own = topic.outstanding[index];
+    const { generation } = own;
     if (result.outcome === "confirmed") {
+      // One connection, one order: the writes sent before it are in the
+      // store too, and one acknowledged after it is on top of it.
+      const later = topic.outstanding
+        .slice(index + 1)
+        .some((write) => write.acked);
+      for (const write of topic.outstanding.slice(0, index + 1)) {
+        write.acked = true;
+        // X4: in the store, so none of them can land later.
+        if (write.explicit) settleExplicit(state, device, write.write);
+      }
+      if (own.explicit) {
+        // X3: the store holds the explicit write. It may no longer arrive
+        // late: it has arrived (X4).
+        settleExplicit(state, device, own.write);
+        endGuard(state, device, own.write);
+        if (!later) {
+          topic.value = own.payload || null;
+          topic.delivered = state.connection;
+          topic.origin = "live";
+        }
+        return apply();
+      }
       // The store is clean as of this write. A replay that still arrives on
       // this connection is older and is dropped while the echo is awaited.
-      topic.value = null;
-      topic.delivered = state.connection;
+      if (!later) {
+        topic.value = null;
+        topic.delivered = state.connection;
+      }
       confirm(state, effects, device, "granular", generation);
+    } else if (result.outcome === "failed" && own.explicit) {
+      // X2: certainly not sent. Nothing else is taken back: the caller is
+      // told, and the suppression it retired stays retired.
+      topic.outstanding.splice(index, 1);
+      settleExplicit(state, device, own.write);
+      endGuard(state, device, own.write, true);
     } else if (result.outcome === "failed") {
       topic.outstanding.splice(index, 1);
       topic.wait = true;
+      // Repeated on the evidence it was sent on: owed on this connection, or
+      // a hidden value delivered on it (publishOwed checks that again). Never
+      // owed anew: a choice planned on another connection owes nothing here
+      // (PIXD-91), and a repeat without evidence would be a blind clear.
       const suppression = suppressionOf(state, device, "granular");
-      if (suppression && suppression.generation === generation)
+      if (suppression && suppression.generation === generation && own.owed)
         suppression.owedOn = state.connection;
     }
     return apply();
@@ -1505,6 +1767,17 @@ function published(state, result, effects) {
     (write) => write.write === result.write,
   );
   if (index < 0) return drop("unknown_write"); // of a connection that is gone
+  const own = blob.outstanding[index];
+  if (own.explicit) {
+    if (result.outcome === "confirmed") {
+      for (const write of blob.outstanding.slice(0, index + 1))
+        explicitBlobLanded(state, effects, write, "ack");
+    } else if (result.outcome === "failed") {
+      blob.outstanding.splice(index, 1);
+      explicitBlobFailed(state);
+    }
+    return apply();
+  }
   if (result.outcome === "confirmed") {
     // The write stays outstanding until its echo: what arrives before that
     // was processed before it. The rewrites sent before it have landed too
@@ -1517,6 +1790,209 @@ function published(state, result, effects) {
     blob.wait = true;
   }
   return apply();
+}
+
+/** How many scenes of explicit writes that may still land are kept per device (X4). */
+export const EXPLICIT_SCENES = 16;
+
+/**
+ * Is an own write of pixdcon on a scene topic on its way, or due (what the
+ * next tick would send, the repeat of a failed one included)? Explicit
+ * writes are not own writes here: they may follow each other (X1). Asked of
+ * a copy (`reduce`), so it cannot drift from what is really sent.
+ *
+ * @param {LayersState} state
+ * @param {string|null} device its granular topic; null: the blob
+ * @returns {boolean}
+ */
+export function ownWriteDue(state, device) {
+  const outstanding =
+    device === null
+      ? state.blob.outstanding
+      : (state.granular.get(device)?.outstanding ?? []);
+  if (outstanding.some((write) => !write.explicit)) return true;
+  const { effects } = reduce(state, { type: "tick" });
+  return effects.some((effect) =>
+    device === null
+      ? effect.type === "publish-blob"
+      : effect.type === "publish-clear" && effect.device === device,
+  );
+}
+
+/**
+ * X1 to X5: an explicit write is admitted, or refused.
+ *
+ * @param {LayersState} state
+ * @param {Extract<LayersInput, {type: "explicit"}>} input
+ * @param {LayersEffect[]} effects
+ * @returns {Decision}
+ */
+function explicit(state, input, effects) {
+  if (!state.connected || input.connection !== state.connection)
+    return drop("superseded_source");
+  const { device } = input;
+  if (device === null) {
+    if (!state.blobWriter) return drop("not_writer"); // W1
+    // One clear of the blob at a time: a certain failure puts back exactly
+    // the content before it (X5).
+    if (state.blob.outstanding.length > 0 || ownWriteDue(state, null))
+      return drop("own_write_on_its_way");
+    const blob = state.blob;
+    blob.outstanding.push({
+      write: ++state.writes,
+      payload: "",
+      generations: [],
+      landed: false,
+      explicit: {
+        restore: {
+          text: blob.base,
+          origin: blob.origin,
+          delivered: blob.delivered,
+        },
+        seen: null,
+      },
+    });
+    // X5: committed. The blob as it should be is nothing.
+    setBase(state, null, "live");
+    return apply();
+  }
+  if (ownWriteDue(state, device)) return drop("own_write_on_its_way");
+  let topic = state.granular.get(device);
+  if (!topic) {
+    topic = newTopic();
+    state.granular.set(device, topic);
+  }
+  const write = ++state.writes;
+  // X2: the newest command. Nothing of the choice it replaces is cleared
+  // after it: the suppression leaves config.json now (the retire), and in
+  // memory it only guards, sending nothing, against what arrives before the
+  // write is in the store (older than both), until its acknowledgement, its
+  // echo, its failure or the end of the connection.
+  const suppression = suppressionOf(state, device, "granular");
+  if (suppression && !suppression.confirmed) {
+    effects.push({
+      type: "retire",
+      device,
+      layer: "granular",
+      generation: suppression.generation,
+      ended: "replaced",
+      evidence: "command",
+    });
+    suppression.confirmed = true;
+    suppression.owedOn = 0;
+    suppression.guard = write;
+  }
+  topic.outstanding.push({
+    write,
+    generation: 0,
+    explicit: true,
+    payload: input.payload,
+  });
+  if (input.payload !== "" && !state.explicitFull.has(device)) {
+    const scenes = [
+      ...(state.explicitScenes.get(device) ?? []),
+      { write, scene: input.payload },
+    ];
+    if (scenes.length > EXPLICIT_SCENES) {
+      // More than is kept: none is forgotten, every stored value of the
+      // device counts as stale for a later choice, the conservative side
+      // (as ownScenesFull for the blob).
+      state.explicitFull.add(device);
+      state.explicitScenes.delete(device);
+    } else state.explicitScenes.set(device, scenes);
+  }
+  return apply();
+}
+
+/**
+ * X2: the guard of a replaced choice ends: the explicit write it waited for
+ * (or a later one, which follows it on the connection) is in the store, or
+ * certainly not sent. Out of config.json already: nothing to report.
+ *
+ * @param {LayersState} state
+ * @param {string} device
+ * @param {number} write
+ * @param {boolean} [exact] a failure settles that write only
+ */
+function endGuard(state, device, write, exact = false) {
+  const suppression = suppressionOf(state, device, "granular");
+  if (suppression?.guard === undefined) return;
+  if (exact ? suppression.guard !== write : suppression.guard > write) return;
+  const entry = /** @type {{granular?: ActiveSuppression, blob?: ActiveSuppression}} */ (
+    state.suppressions.get(device)
+  );
+  delete entry.granular;
+  if (!entry.blob) state.suppressions.delete(device);
+}
+
+/**
+ * X4: an explicit write is settled (its echo, acknowledgement or certain
+ * failure): it can no longer reach the store later. By its number only.
+ *
+ * @param {LayersState} state
+ * @param {string} device
+ * @param {number} write
+ */
+function settleExplicit(state, device, write) {
+  const writes = state.explicitScenes.get(device);
+  if (!writes) return;
+  const kept = writes.filter((known) => known.write !== write);
+  if (kept.length > 0) state.explicitScenes.set(device, kept);
+  else state.explicitScenes.delete(device);
+}
+
+/**
+ * X4: a connection with no write of this process on its way delivered
+ * this scene: it is in the store. Every explicit write of it is settled.
+ *
+ * @param {LayersState} state
+ * @param {string} device
+ * @param {string} scene
+ */
+function forgetExplicit(state, device, scene) {
+  const writes = state.explicitScenes.get(device);
+  if (!writes || scene === "") return;
+  const kept = writes.filter((known) => known.scene !== scene);
+  if (kept.length > 0) state.explicitScenes.set(device, kept);
+  else state.explicitScenes.delete(device);
+}
+
+/**
+ * X5: an explicit clear of the blob landed (its acknowledgement or its
+ * echo, whichever is first). The store is empty; every blob suppression has
+ * nothing left to strip, and every device heard an outside command.
+ *
+ * @param {LayersState} state
+ * @param {LayersEffect[]} effects
+ * @param {BlobWrite} write
+ * @param {EvidenceKind} evidence
+ */
+function explicitBlobLanded(state, effects, write, evidence) {
+  if (!write.explicit || write.landed) return;
+  write.landed = true;
+  state.blob.store = "";
+  state.blob.storeOwn = false;
+  heardBlob(state, "live");
+  if (!state.blobWriter) return; // W1
+  for (const [device, entry] of [...state.suppressions])
+    if (entry.blob)
+      retire(state, effects, device, "blob", "nothing_to_strip", evidence);
+}
+
+/**
+ * X5: a certain failure of an explicit clear of the blob. The service never
+ * reports one: its topic and payload are fixed and valid (the gateway
+ * answers "error" for nothing else), it is admitted and sent without an
+ * await between, and "offline" comes with the end of the connection, which
+ * settles it. Should one arrive all the same, nothing is taken back: the
+ * clear stays committed, and what the store holds is unknown until the
+ * next delivery on the topic says it.
+ *
+ * @param {LayersState} state
+ */
+function explicitBlobFailed(state) {
+  state.blob.store = null;
+  state.blob.storeOwn = false;
 }
 
 /**
@@ -1582,6 +2058,11 @@ function choice(state, plan, effects) {
   //  - a layer in which an outside message arrived meanwhile: it may be newer
   //    than the choice, so it stays in effect and is never cleared or
   //    stripped by it.
+  //  - PIXD-156, code gate r6: a replay since the plan, on any connection,
+  //    hidden by an older choice or by none, is judged by value as it
+  //    would have been with this choice in effect: one the choice does not
+  //    hide was stored while pixdcon was away (S3 b; granular: the replay
+  //    log, untaken; blob: what the current connection replayed).
   const why = untaken(state, plan);
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     const suppression = suppressionOf(state, device, layer);
@@ -1589,12 +2070,54 @@ function choice(state, plan, effects) {
     // The blob guard above is not in the plan; S3 f ends it all the same.
     const reason =
       why[layer] ??
-      (why.drove && suppression.output === "shadow" ? "drove" : null);
+      (why.drove && suppression.output === "shadow" ? "drove" : null) ??
+      (layer === "blob" &&
+      plan.connection !== state.connection &&
+      storedWhileAway(state, device, layer, suppression)
+        ? "stored"
+        : null);
     if (reason === "drove")
       retire(state, effects, device, layer, "dropped", "command");
     else if (reason === "heard")
       retire(state, effects, device, layer, "outside_command", "message");
+    else if (reason === "stored")
+      retire(state, effects, device, layer, "stored_while_away", "message");
   }
+}
+
+/**
+ * PIXD-156: did the current connection replay a value in this layer that
+ * the suppression does not hide? Not one of an own blob rewrite (O2), and
+ * for the blob only on its writer (W1).
+ *
+ * @param {LayersState} state
+ * @param {string} device
+ * @param {SceneLayer} layer
+ * @param {SceneSuppression} suppression
+ * @returns {boolean}
+ */
+function storedWhileAway(state, device, layer, suppression) {
+  if (!state.connected) return false;
+  /** @type {string|null} */
+  let value = null;
+  if (layer === "granular") {
+    const topic = state.granular.get(device);
+    if (topic?.delivered === state.connection && topic.origin === "replay")
+      value = topic.value;
+  } else {
+    const blob = state.blob;
+    if (
+      state.blobWriter &&
+      blob.valid &&
+      !blob.storeOwn &&
+      blob.delivered === state.connection &&
+      blob.origin === "replay"
+    )
+      value = blob.scenes.get(device) ?? null;
+  }
+  return (
+    value !== null && !isSuperseded({ value, origin: "replay" }, suppression)
+  );
 }
 
 /**
@@ -1604,7 +2127,7 @@ function choice(state, plan, effects) {
  *
  * @param {LayersState} state
  * @param {ChoicePlan} plan
- * @returns {Record<SceneLayer, "drove"|"heard"|null> & {drove: boolean}} drove: the device drives now or drove since the plan was made
+ * @returns {Record<SceneLayer, "drove"|"heard"|"stored"|null> & {drove: boolean}} drove: the device drives now or drove since the plan was made. stored: granular, a replay since the plan that its suppression does not hide (code gate r6)
  */
 function untaken(state, plan) {
   const { device } = plan;
@@ -1616,13 +2139,40 @@ function untaken(state, plan) {
     granular: (state.heard.granular.get(device) ?? 0) !== plan.heardGranular,
     blob: (state.heard.blob.get(device) ?? 0) !== plan.heardBlob,
   };
-  /** @type {Record<SceneLayer, "drove"|"heard"|null> & {drove: boolean}} */
+  /** @type {Record<SceneLayer, "drove"|"heard"|"stored"|null> & {drove: boolean}} */
   const why = { granular: null, blob: null, drove };
   for (const layer of /** @type {const} */ (["granular", "blob"])) {
     if (drove && plan[layer]?.output === "shadow") why[layer] = "drove";
     else if (heard[layer]) why[layer] = "heard";
+    else if (layer === "granular" && plan.granular && replayedSince(state, plan))
+      why.granular = "stored";
   }
   return why;
+}
+
+/** How many granular replays per device are kept for the plans that wait (code gate r6). */
+export const REPLAY_LOG = 16;
+
+/**
+ * Code gate r6: was a granular replay delivered since the plan was made
+ * that its suppression does not hide? Then it was stored while pixdcon was
+ * away, after the choice: newer. Also when more replays came than are kept
+ * (the conservative side).
+ *
+ * @param {LayersState} state
+ * @param {ChoicePlan} plan
+ * @returns {boolean}
+ */
+function replayedSince(state, plan) {
+  const replays = state.replays.get(plan.device);
+  const suppression = plan.granular;
+  if (!replays || !suppression || replays.count === plan.replaysGranular)
+    return false;
+  const since = replays.log.filter((entry) => entry.seq > plan.replaysGranular);
+  if (since.length < replays.count - plan.replaysGranular) return true;
+  return since.some(
+    ({ value }) => !isSuperseded({ value, origin: "replay" }, suppression),
+  );
 }
 
 /**
@@ -1699,7 +2249,11 @@ function publishOwed(state, effects, evidence) {
     const ownClearOwed = suppression.owedOn === state.connection;
     if (!hiddenValueDelivered && !ownClearOwed) continue;
     const write = ++state.writes;
-    topic.outstanding.push({ write, generation: suppression.generation });
+    topic.outstanding.push({
+      write,
+      generation: suppression.generation,
+      owed: ownClearOwed,
+    });
     suppression.owedOn = 0;
     state.granular.set(device, topic);
     effects.push({
@@ -1716,6 +2270,8 @@ function publishOwed(state, effects, evidence) {
   // W1: only one instance writes the blob. Every other one leaves it as it
   // is; its suppressions hide what they have to.
   if (!state.blobWriter) return;
+  // X5: while an explicit clear is on its way nothing else is written.
+  if (blob.outstanding.some((write) => write.explicit)) return;
   // Without the store's content as delivered on this connection there is no
   // evidence that anything has to be written.
   if (blob.wait || blob.store === null || !blob.valid) return;

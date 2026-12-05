@@ -182,7 +182,7 @@ export const V1_ROUTES = Object.freeze([
     body: "{deviceName, scene?} (omitted, empty or null clears)",
     ok: "{ok: true}",
     errors:
-      "400 without deviceName (fix), 404 unknown device (fix), 503 mqtt_offline or publish not confirmed (fix)",
+      "400 without deviceName (fix), 404 unknown device (fix), 503 mqtt_offline or publish not confirmed (fix), 409 own_write_on_its_way while pixdcon's own clear of the topic (a scene choice) is on its way or due, 409 config_invalid while the scene choice it replaces cannot be removed from config.json (PIXD-95)",
     rows: "A-147, C-074",
   },
   {
@@ -489,11 +489,12 @@ export function registerV1Routes(server, deps) {
       deps.state.view(name);
       if (body.scene != null && typeof body.scene !== "string")
         invalid("scene", "scene must be a string or null");
-      const result = await deps.overlays.publishSceneOverlay(
+      // In the device's lane, ordered against its choices (PIXD-95 item 1).
+      const result = await deps.state.writeSceneOverlay(
         name,
         /** @type {string|null} */ (body.scene || null),
       );
-      if (!result.confirmed)
+      if (result.outcome !== "confirmed")
         throw new HttpError(
           503,
           "mqtt_offline",

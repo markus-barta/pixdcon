@@ -216,6 +216,16 @@ const MUST_SEE = [
   "pixd91:choice_dropped_with_its_device",
   "pixd91:choice_saved_then_the_process_died",
   "pixd91:choice_ended_by_what_came_after_its_plan",
+  // PIXD-95 item 1: explicit writes through the API (scene-layers.js X1 to
+  // X5), in the device's lane, refused while an own write is on its way.
+  "explicit:scene",
+  "explicit:granular_clear",
+  "explicit:blob_clear",
+  "explicit:failed",
+  "explicit:timeout",
+  "explicit:replaced_a_choice",
+  "explicit:same_scene_again",
+  "decision:own_write_on_its_way",
 ];
 
 /** What the long walks must have met on top of that (R4-2). */
@@ -264,8 +274,22 @@ function walk(seed, seen, long = false) {
   const present = new Set(DEVICES);
   /** Messages on their way to pixdcon; own = the echo of an own write. @type {Array<{topic: string, payload: string, retain: boolean, own?: boolean, devices?: string[]}>} */
   let downlink = [];
-  /** Own publishes on their way to the broker, in order. devices: whom the write is for. @type {Array<{topic: string, payload: string, write: number, devices: string[]}>} */
+  /** Own publishes on their way to the broker, in order. devices: whom the write is for. carried: the choices whose write it is. explicit: an API write (PIXD-95 item 1). @type {Array<{topic: string, payload: string, write: number, devices: string[], carried?: Array<{device: string, generation: number}>, explicit?: boolean}>} */
   let uplink = [];
+  /**
+   * PIXD-95 item 1: per device, the explicit write whose publish has not
+   * answered yet. The state store runs it in the device's lane, so no choice
+   * of the device is planned meanwhile, and it waits for no choice.
+   *
+   * @type {Map<string, number>}
+   */
+  let lane = new Map();
+  /** The first admission time of every explicit scene. @type {Map<string, number>} */
+  const explicitAt = new Map();
+  /** Per device: the scene of its last explicit write. @type {Map<string, string>} */
+  const lastExplicit = new Map();
+  /** Explicit scenes written more than once. @type {Set<string>} */
+  const repeated = new Set();
   /** Acknowledgements on their way to pixdcon. @type {Array<{write: number, devices: string[]}>} */
   let acks = [];
   /** Messages of a connection that has ended, still to be handed over. @type {Array<{topic: string, payload: string, retain: boolean, connection: number}>} */
@@ -338,7 +362,11 @@ function walk(seed, seen, long = false) {
         `a blind clear for ${device} (generation ${generation}, planned on connection ${plan.connection}) on connection ${connection}`,
       );
     if (!held || !held.confirmed) return;
-    const stamps = times.get(held.scene);
+    // An explicit write is a command from its admission on (X2), whenever
+    // the broker gets to it.
+    const admitted = explicitAt.get(held.scene);
+    const stamps =
+      admitted === undefined ? times.get(held.scene) : [admitted];
     if (!stamps || Math.min(...stamps) <= plan.at) return;
     const how = provenance.get(held.scene);
     // A plan made against whatever is stored cannot tell a late replay from
@@ -367,6 +395,22 @@ function walk(seed, seen, long = false) {
     else store.granular.set(topic, payload);
   };
 
+  /**
+   * The broker stores an own or explicit write. An explicit scene takes its
+   * place in the broker's order then: what the broker processed before it
+   * is older (X3), whatever was published when.
+   *
+   * @param {{topic: string, payload: string, explicit?: boolean}} publish
+   */
+  const land = (publish) => {
+    if (publish.explicit && publish.payload !== "") {
+      // Written more than once: which write a delivery is cannot be told.
+      if (repeated.has(publish.payload)) times.get(publish.payload)?.push(++now);
+      else times.set(publish.payload, [++now]);
+    }
+    storeApply(publish.topic, publish.payload, !publish.explicit);
+  };
+
   /** Is an own write for this device on its way: to the broker, as an echo, or as an acknowledgement? @param {string} device */
   const inFlightFor = (device) =>
     uplink.some((publish) => publish.devices.includes(device)) ||
@@ -392,6 +436,9 @@ function walk(seed, seen, long = false) {
       if (effect.type !== "publish-clear" && effect.type !== "publish-blob")
         continue;
       count(`publish:${effect.evidence}`);
+      trace.push(
+        `  publishes ${effect.type === "publish-clear" ? `the clear of ${effect.device} generation ${effect.generation}` : "a blob rewrite"} as write ${effect.write} (${effect.evidence})`,
+      );
       // S1 (PIXD-91): a choice publishes nothing before its write is done.
       const carried =
         effect.type === "publish-clear"
@@ -420,6 +467,7 @@ function walk(seed, seen, long = false) {
           payload: "",
           write: effect.write,
           devices: [effect.device],
+          carried: [{ device: effect.device, generation: effect.generation }],
         });
       } else {
         for (const { device, generation } of effect.generations) {
@@ -492,9 +540,11 @@ function walk(seed, seen, long = false) {
         const latest = Math.max(...stamps);
         const key = `${device}/${layer}`;
         const replaced = replacedAt.get(key);
+        // 4 orders commands: an explicit write by its admission (X2).
+        const commanded = explicitAt.get(held.scene) ?? latest;
         if (
           replaced !== undefined &&
-          latest <= replaced &&
+          commanded <= replaced &&
           !excused.get(key)?.has(held.scene)
         )
           fail(
@@ -513,6 +563,11 @@ function walk(seed, seen, long = false) {
     }
   };
 
+  /** When a value was commanded: an explicit write at its admission (X2). @param {string} scene */
+  const commandTimes = (scene) => {
+    const admitted = explicitAt.get(scene);
+    return admitted === undefined ? times.get(scene) : [admitted];
+  };
   /** A fresh, unique scene name with its publish time. @param {string} prefix */
   const fresh = (prefix) => {
     const name = `${prefix}${++names}`;
@@ -717,9 +772,23 @@ function walk(seed, seen, long = false) {
       const publish = uplink.shift();
       if (!publish) return;
       trace.push(
-        `broker: processes own write ${publish.write} on ${publish.topic}`,
+        `broker: processes ${publish.explicit ? "explicit" : "own"} write ${publish.write} on ${publish.topic}`,
       );
-      storeApply(publish.topic, publish.payload, true);
+      // 11. PIXD-95 item 1: an own clear of a choice never erases an explicit
+      // write that was admitted after the choice was planned.
+      if (!publish.explicit && publish.topic !== "blob") {
+        const current = store.granular.get(publish.topic);
+        const admitted =
+          current === undefined ? undefined : explicitAt.get(current);
+        for (const { device, generation } of publish.carried ?? []) {
+          const plan = plans.get(`${device}#${generation}`);
+          if (admitted !== undefined && plan && admitted > plan.at)
+            fail(
+              `the own clear of ${device} generation ${generation} (planned at ${plan.at}) erases the explicit write ${current}, admitted at ${admitted}`,
+            );
+        }
+      }
+      land(publish);
       downlink.push({
         topic: publish.topic,
         payload: publish.payload,
@@ -734,25 +803,109 @@ function walk(seed, seen, long = false) {
       const [{ write }] = acks.splice(pick(acks.length), 1);
       trace.push(`ack: write ${write}`);
       feed({ type: "published", write, outcome: "confirmed" });
+      for (const [device, waiting] of lane)
+        if (waiting === write) lane.delete(device);
     },
     publishFails() {
       // Certainly not sent: the newest own publish, so the order of the
       // others on the wire is untouched.
       const publish = uplink.pop();
       if (!publish) return;
+      // An explicit clear of the blob never fails certainly (fixed, valid
+      // topic and payload; scene-layers.js X5): it stays on the wire.
+      if (publish.explicit && publish.topic === "blob") {
+        uplink.push(publish);
+        return;
+      }
       trace.push(`fail: write ${publish.write} was not sent`);
       feed({ type: "published", write: publish.write, outcome: "failed" });
+      if (publish.explicit) {
+        count("explicit:failed");
+        for (const [device, waiting] of lane)
+          if (waiting === publish.write) lane.delete(device);
+      }
+    },
+    explicit() {
+      // PIXD-95 item 1: an API write of a scene topic: a scene or a clear of
+      // a device's granular topic, in its lane, or a clear of the blob.
+      if (!connected) return;
+      const roll = pick(DEVICES.length + 1);
+      const device = roll === DEVICES.length ? null : DEVICES[roll];
+      if (device !== null) {
+        if (!present.has(device) || pending.has(device) || lane.has(device))
+          return;
+        // The API refuses a device in shadow (409 shadow_output).
+        if (w.state().outputs.get(device) !== "drive") return;
+      }
+      // Now and then the same scene again (code gate r2): two writes of one
+      // payload must never settle each other.
+      const previous = device === null ? undefined : lastExplicit.get(device);
+      /** @type {string} */
+      let payload = "";
+      if (device !== null && !chance(0.3)) {
+        if (previous !== undefined && chance(0.25)) {
+          payload = previous;
+          again(payload);
+          repeated.add(payload);
+          count("explicit:same_scene_again");
+        } else payload = fresh("e");
+        lastExplicit.set(device, payload);
+      }
+      // A command from its first admission on: the earliest one orders it
+      // against choices, so no own write is blamed for a later copy.
+      if (payload !== "" && !explicitAt.has(payload))
+        explicitAt.set(payload, now);
+      const retiring =
+        device !== null &&
+        w.state().suppressions.get(device)?.granular?.confirmed === false;
+      trace.push(`explicit: ${device ?? "blob"} = ${payload || "(clear)"}`);
+      const { decision } = feed({ type: "explicit", device, payload, connection });
+      if (decision.action !== "apply") return;
+      count(
+        device === null
+          ? "explicit:blob_clear"
+          : payload === ""
+            ? "explicit:granular_clear"
+            : "explicit:scene",
+      );
+      const write = w.state().writes;
+      if (device !== null) {
+        // The newest command: the choice it replaces no longer protects
+        // what it replaced (X2).
+        if (retiring) count("explicit:replaced_a_choice");
+        replacedAt.delete(`${device}/granular`);
+        lane.set(device, write);
+      }
+      uplink.push({
+        topic: device ?? "blob",
+        payload,
+        write,
+        devices: device === null ? [] : [device],
+        explicit: true,
+      });
+    },
+    explicitTimeout() {
+      // No acknowledgement in time on a connection that stays up: the lane
+      // goes on, the write's echo or the connection's end settles it.
+      const waiting = [...lane];
+      if (waiting.length === 0) return;
+      const [device, write] = waiting[pick(waiting.length)];
+      trace.push(`explicit write ${write} on ${device}: no acknowledgement in time`);
+      count("explicit:timeout");
+      lane.delete(device);
+      feed({ type: "published", write, outcome: "unknown" });
     },
     choice() {
       const device = DEVICES[pick(3)];
-      if (!present.has(device) || pending.has(device)) return;
+      if (!present.has(device) || pending.has(device) || lane.has(device))
+        return;
       const scene = `c${++names}`;
       // What the user sees stored in each layer at this moment is what the
       // choice replaces.
       const inputs = sceneInputs(w.state(), device);
       for (const layer of /** @type {const} */ (["granular", "blob"])) {
         const held = inputs[layer];
-        const stamps = held ? times.get(held.scene) : undefined;
+        const stamps = held ? commandTimes(held.scene) : undefined;
         if (stamps)
           replacedAt.set(
             `${device}/${layer}`,
@@ -798,7 +951,8 @@ function walk(seed, seen, long = false) {
     },
     choiceLater() {
       const device = DEVICES[pick(3)];
-      if (!present.has(device) || pending.has(device)) return;
+      if (!present.has(device) || pending.has(device) || lane.has(device))
+        return;
       const scene = `c${++names}`;
       // What the user sees now is what the choice replaces, whenever it
       // takes effect.
@@ -807,7 +961,7 @@ function walk(seed, seen, long = false) {
       const stamps = new Map();
       for (const layer of /** @type {const} */ (["granular", "blob"])) {
         const held = inputs[layer];
-        const published = held ? times.get(held.scene) : undefined;
+        const published = held ? commandTimes(held.scene) : undefined;
         if (published) stamps.set(layer, Math.min(...published));
       }
       trace.push(`choice planned, its write waits: ${device} = ${scene}`);
@@ -890,6 +1044,24 @@ function walk(seed, seen, long = false) {
       const granular = w.state().suppressions.get(device)?.granular;
       const lasted = granular?.generation === plan.generation;
       if (!lasted) count("pixd91:choice_ended_by_what_came_after_its_plan");
+      // 12. PIXD-95 item 1 (code gate r5): the replay of an explicit write
+      // admitted before the plan never ends it; it is older than the choice.
+      const held = sceneInputs(w.state(), device).granular;
+      const admitted = held ? explicitAt.get(held.scene) : undefined;
+      const planAt = plans.get(`${device}#${plan.generation}`)?.at;
+      if (
+        !lasted &&
+        driving &&
+        entry.output === "drive" &&
+        held?.origin === "replay" &&
+        admitted !== undefined &&
+        planAt !== undefined &&
+        admitted < planAt &&
+        times.get(held.scene)?.length === 1
+      )
+        fail(
+          `the replay of explicit write ${held.scene} (admitted at ${admitted}) ended the choice on ${device} planned at ${planAt}`,
+        );
       if (connected && driving && lasted) {
         const sent = w
           .since(mark, "publish-clear")
@@ -932,8 +1104,7 @@ function walk(seed, seen, long = false) {
       // the next connection subscribes. Their acknowledgements, and those
       // that were on their way, are lost. The rest of the publishes is lost.
       const reaching = pick(uplink.length + 1);
-      for (const publish of uplink.slice(0, reaching))
-        storeApply(publish.topic, publish.payload, true);
+      for (const publish of uplink.slice(0, reaching)) land(publish);
       if (reaching > 0 || acks.length > 0)
         count("adversary:ack_lost_with_connection");
       trace.push(
@@ -950,6 +1121,7 @@ function walk(seed, seen, long = false) {
       uplink = [];
       downlink = [];
       acks = [];
+      lane = new Map(); // the publishes on their way answer offline
       connected = false;
       feed({ type: "disconnect", connection });
     },
@@ -987,8 +1159,7 @@ function walk(seed, seen, long = false) {
     },
     restart() {
       const reaching = pick(uplink.length + 1);
-      for (const publish of uplink.slice(0, reaching))
-        storeApply(publish.topic, publish.payload, true);
+      for (const publish of uplink.slice(0, reaching)) land(publish);
       trace.push(
         `restart (${reaching} of ${uplink.length} own writes reached the store)`,
       );
@@ -996,6 +1167,7 @@ function walk(seed, seen, long = false) {
       downlink = [];
       acks = [];
       late = [];
+      lane = new Map();
       connected = false;
       connection = 0; // a new process counts its connections from 1
       shownAt = new Map(); // invariant 5 is about one run of the process
@@ -1092,6 +1264,10 @@ function walk(seed, seen, long = false) {
     ["brokerProcess", 16],
     ["acknowledge", 10],
     ["publishFails", 1],
+    // A long walk is about the blob's own rewrites piling up; the short
+    // walks write through the API (PIXD-95 item 1).
+    ["explicit", long ? 0 : 4],
+    ["explicitTimeout", long ? 0 : 1],
     ["choice", 10],
     ["choiceLater", 3],
     ["saveLater", 2],

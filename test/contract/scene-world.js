@@ -329,6 +329,28 @@ export function world(options) {
       });
       boot(outputs);
     },
+    /**
+     * An API write of a scene topic (PIXD-95 item 1, scene-layers.js X1 to
+     * X5), as the overlay service admits it. A suppression it retires leaves
+     * config.json before the send (the state store does that in the device's
+     * lane; here the retire effect removes it at once).
+     *
+     * @param {string|null} device null: the blob (a clear)
+     * @param {string} payload
+     * @param {number} connection
+     * @returns {number|null} its write number; null: refused
+     */
+    explicit(device, payload, connection) {
+      const result = feed({ type: "explicit", device, payload, connection });
+      return result.decision.action === "apply" ? state.writes : null;
+    },
+    /**
+     * The outcome of an own or explicit publish.
+     *
+     * @param {number} write
+     * @param {"confirmed"|"failed"|"unknown"} outcome
+     */
+    published: (write, outcome) => feed({ type: "published", write, outcome }),
     shows,
     /** What the consumer that is driven by effects shows for a device. @param {string} device */
     follows: (device) => followed(device).shows,

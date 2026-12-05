@@ -35,6 +35,7 @@ import {
   blobView,
   changedDevices,
   layersView,
+  ownWriteDue,
   ownWriteOf,
   planChoice,
   savedSuppressions,
@@ -1945,6 +1946,534 @@ test("PIXD-91 gate r1: a choice planned in shadow is dropped when the device dro
   assert.equal(w.shows("D"), "A (overlay)");
   assert.equal(w.saved.has("D/granular"), false);
   assert.equal(w.state().suppressions.has("D"), false);
+});
+
+test("PIXD-156: a choice planned before a reconnect judges, when it takes effect, what the new connection replayed while an older choice hid it: a value stored while pixdcon was away is not cleared by it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.disconnect(1);
+  w.choose("D", "C1"); // offline: anything stored is stale for it
+  w.connect(2);
+  w.granular("D", "A", { retain: true, connection: 2 });
+  w.settle(2);
+  const later = w.chooseLater("D", "C2"); // against A
+  w.disconnect(2);
+  w.connect(3);
+  w.granular("D", "G", { retain: true, connection: 3 }); // stored while away; C1 hides it
+  const mark = w.effects.length;
+  later.apply();
+  const generation = later.plan.generation;
+  assert.deepEqual(
+    w.since(mark, "publish-clear").filter((e) => e.generation === generation),
+    [],
+    "C2 does not clear G",
+  );
+  assert.deepEqual(
+    w.since(mark, "retire").filter((e) => e.generation === generation).map((e) => e.ended),
+    ["stored_while_away"],
+  );
+});
+
+// ---------------------------------------------------------------------------
+// PIXD-95 item 1: explicit writes (scene-layers.js X1 to X5). An API write of
+// a scene topic is ordered at its admission; only a certain failure takes
+// anything back.
+// ---------------------------------------------------------------------------
+
+/**
+ * The scenes of a device's explicit writes that may still reach the store
+ * (scene-layers.js X4).
+ *
+ * @param {{state: () => import("../../src/overlay/scene-layers.js").LayersState}} w
+ * @param {string} device
+ */
+const scenesOf = (w, device) =>
+  (w.state().explicitScenes.get(device) ?? []).map(({ scene }) => scene);
+
+test("PIXD-95 item 1 X4 (code gate r2): two explicit writes of the same scene are settled each by its own number: the late echo of the first never settles the second, so a choice made while the second is unknown still records it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  const first = w.explicit("D", "B", 1);
+  assert.ok(first);
+  w.published(first, "confirmed");
+  const second = w.explicit("D", "B", 1);
+  assert.ok(second);
+  w.granular("D", "B", { retain: false, connection: 1 }); // the first's echo
+  assert.deepEqual(scenesOf(w, "D"), ["B"], "the second may still land");
+  w.granular("D", "A", { retain: false, connection: 1 }); // before the second's echo
+  w.published(second, "unknown");
+  const { plan } = w.choose("D", "C"); // while the second is unknown
+  assert.equal(plan.granular?.value, "A");
+  assert.deepEqual(plan.granular?.alsoStale, ["B"]);
+  w.disconnect(1); // the second reached the store, C's clear did not
+  w.restart();
+  w.connect(1);
+  w.granular("D", "B", { retain: true, connection: 1 }); // the second landed
+  assert.equal(w.shows("D"), "C (config)");
+});
+
+test("PIXD-95 item 1 X4 (code gate r3): an acknowledgement settles every explicit write before it, and a write withdrawn after its connection ended is settled too: neither is kept as one that may still land", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  const timedOut = w.explicit("D", "B", 1);
+  const later = w.explicit("D", "X", 1);
+  assert.ok(timedOut && later);
+  w.published(timedOut, "unknown");
+  w.published(later, "confirmed"); // one connection, one order: B is in too
+  assert.deepEqual(scenesOf(w, "D"), []);
+
+  const n = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  n.connect(1);
+  n.settle(1);
+  const write = n.explicit("D", "B", 1);
+  assert.ok(write);
+  n.disconnect(1); // before the send
+  n.published(write, "failed"); // withdrawn: nothing was sent
+  assert.deepEqual(scenesOf(n, "D"), []);
+});
+
+test("PIXD-95 item 1 X4 (code gate r4): an explicit write of an ended connection is not kept: a choice of a later connection is planned against the replay, and an outside copy of the scene stored while pixdcon was away ends it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  const lost = w.explicit("D", "B", 1);
+  assert.ok(lost);
+  w.published(lost, "unknown");
+  w.disconnect(1);
+  w.connect(2);
+  w.settle(2);
+  const confirmed = w.explicit("D", "X", 2);
+  assert.ok(confirmed);
+  w.published(confirmed, "confirmed");
+  w.granular("D", "X", { retain: false, connection: 2 }); // its echo
+  const { plan } = w.choose("D", "C");
+  assert.deepEqual(plan.granular?.alsoStale, []);
+  w.disconnect(2); // C's clear is lost; somebody stores B meanwhile
+  w.connect(3);
+  w.granular("D", "B", { retain: true, connection: 3 });
+  assert.equal(w.shows("D"), "B (overlay)", "a newer command than C");
+});
+
+test("PIXD-95 item 1 X4 (code gate r5): the replay of an explicit write older than a choice whose config.json write runs does not end that choice, whether the file is written before or after the replay", () => {
+  for (const order of ["saved-before", "saved-after"]) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    w.connect(1);
+    w.granular("D", "A", { retain: true, connection: 1 });
+    w.settle(1);
+    const write = w.explicit("D", "B", 1);
+    assert.ok(write);
+    w.published(write, "unknown");
+    const later = w.chooseLater("D", "C");
+    assert.deepEqual(later.plan.granular?.alsoStale, ["B"], order);
+    if (order === "saved-before") later.save();
+    w.disconnect(1); // B reached the store
+    w.connect(2);
+    w.granular("D", "B", { retain: true, connection: 2 });
+    if (order === "saved-after") later.save();
+    assert.deepEqual(w.saved.get("D/granular")?.alsoStale, ["B"], order);
+    const mark = w.effects.length;
+    later.apply();
+    assert.equal(
+      w.state().suppressions.get("D")?.granular?.generation,
+      later.plan.generation,
+      order,
+    );
+    assert.equal(w.since(mark, "publish-clear").length, 1, `${order}: B is cleared`);
+    assert.equal(w.shows("D"), "C (config)", order);
+  }
+});
+
+test("PIXD-95 item 1 (code gate r6): a replay stored while away takes the granular layer from a choice whose write runs, also when the connection that delivered it ended before the choice takes effect; a later replay of the value it replaced changes nothing", () => {
+  for (const order of ["saved-before", "saved-after"]) {
+    for (const again of [false, true]) {
+      const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+      w.connect(1);
+      w.granular("D", "A", { retain: true, connection: 1 });
+      w.settle(1);
+      const later = w.chooseLater("D", "C"); // against A
+      w.disconnect(1);
+      w.connect(2);
+      w.granular("D", "G", { retain: true, connection: 2 }); // stored while away
+      if (order === "saved-before") later.save();
+      w.disconnect(2);
+      if (again) {
+        // Somebody stores A after G; connection 3 replays it.
+        w.connect(3);
+        w.granular("D", "A", { retain: true, connection: 3 });
+      }
+      if (order === "saved-after") later.save();
+      const label = `${order}${again ? ", A again" : ""}`;
+      if (order === "saved-after")
+        assert.equal(w.saved.has("D/granular"), false, `${label}: not saved`);
+      const mark = w.effects.length;
+      later.apply();
+      assert.equal(w.state().suppressions.get("D")?.granular, undefined, label);
+      assert.deepEqual(w.since(mark, "publish-clear"), [], `${label}: nothing cleared`);
+      assert.equal(w.saved.has("D/granular"), false, `${label}: not left saved`);
+    }
+  }
+});
+
+test("PIXD-95 item 1 X5 (code gate r8): an explicit clear of the blob whose outcome stays unknown is settled by the next connection's replay; a replay delivered before it is older than the clear and never the blob", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  w.disconnect(1);
+  w.connect(2);
+  const write = w.explicit(null, "", 2); // before the replay arrives
+  assert.ok(write);
+  w.blob({ devices: [{ name: "D", scene: "G" }] }, { retain: true, connection: 2 });
+  assert.equal(blobView(w.state()), null, "older than the clear");
+  w.published(write, "unknown");
+  w.disconnect(2); // the clear never reached the broker
+  w.connect(3);
+  w.blob({ devices: [{ name: "D", scene: "G" }] }, { retain: true, connection: 3 });
+  assert.equal(blobView(w.state())?.confirmed, true);
+  assert.equal(w.shows("D"), "G (blob)");
+  assert.deepEqual(w.stale(["D"]), []);
+  // A certain failure is never reported for it; should one come, the clear
+  // stays committed and the store counts as unknown.
+  const f = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  f.connect(1);
+  f.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  f.settle(1);
+  const sent = f.explicit(null, "", 1);
+  assert.ok(sent);
+  const mark = f.effects.length;
+  f.published(sent, "failed");
+  assert.equal(blobView(f.state()), null);
+  assert.equal(f.state().blob.store, null);
+  f.feed({ type: "tick" });
+  assert.deepEqual(f.since(mark, "publish-blob"), [], "nothing is published blind");
+});
+
+test("PIXD-95 item 1 X1: an explicit write waits while an own write on its topic is on its way or due; explicit writes may follow each other, and one clear of the blob at a time", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  const mark = w.effects.length;
+  w.choose("D", "C");
+  const [clear] = w.since(mark, "publish-clear");
+  assert.ok(clear);
+  assert.equal(ownWriteDue(w.state(), "D"), true, "its clear is on its way");
+  assert.equal(w.explicit("D", "B", 1), null);
+  w.published(clear.write, "failed");
+  assert.equal(ownWriteDue(w.state(), "D"), true, "the tick repeats it");
+  assert.equal(w.explicit("D", "B", 1), null);
+  w.feed({ type: "tick" });
+  w.granular("D", "", { retain: false, connection: 1 }); // its echo
+  assert.equal(ownWriteDue(w.state(), "D"), false);
+  assert.ok(w.explicit("D", "B", 1));
+  assert.ok(w.explicit("D", "X", 1), "an explicit write may follow one");
+  assert.equal(w.explicit("D", "Y", 2), null, "not on another connection");
+
+  const b = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  b.connect(1);
+  b.blob({ devices: [{ name: "D", scene: "B" }] }, { retain: true, connection: 1 });
+  b.settle(1);
+  const start = b.effects.length;
+  b.choose("D", "C");
+  const [rewrite] = b.since(start, "publish-blob");
+  assert.ok(rewrite);
+  assert.equal(b.explicit(null, "", 1), null, "a rewrite is on its way");
+  b.published(rewrite.write, "failed");
+  assert.equal(b.explicit(null, "", 1), null, "the tick sends it again");
+  b.feed({ type: "tick" });
+  const [again] = b.since(start, "publish-blob").slice(1);
+  b.blob(again.payload, { retain: false, connection: 1 });
+  assert.ok(b.explicit(null, "", 1));
+  assert.equal(b.explicit(null, "", 1), null, "one clear of the blob at a time");
+
+  const other = world({ outputs: { D: "drive" }, blobWriter: false });
+  other.connect(1);
+  assert.equal(other.explicit(null, "", 1), null, "W1: not the writer");
+});
+
+test("PIXD-95 item 1 X2: an explicit scene is the newest command: it retires the choice it replaces at once, also one that waits for its replay; a stale replay before its echo clears nothing, and nothing clears the scene after it", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  const later = w.chooseLater("D", "C");
+  w.disconnect(1);
+  w.connect(2);
+  later.apply(); // planned on connection 1: it waits for the replay of A
+  assert.ok(w.saved.has("D/granular"));
+  const mark = w.effects.length;
+  const write = w.explicit("D", "B", 2);
+  assert.ok(write);
+  assert.deepEqual(
+    w.since(mark, "retire").map((e) => [e.ended, e.evidence]),
+    [["replaced", "command"]],
+  );
+  assert.equal(w.saved.has("D/granular"), false, "out of config.json before the send");
+  w.granular("D", "A", { retain: true, connection: 2 }); // the stale replay
+  assert.equal(w.shows("D"), "C (config)", "older than both: still hidden");
+  assert.deepEqual(w.since(mark, ...PUBLISHING), [], "and not cleared");
+  w.published(write, "confirmed");
+  assert.equal(w.shows("D"), "B (overlay)");
+  w.granular("D", "B", { retain: false, connection: 2 }); // its echo
+  w.feed({ type: "tick" });
+  assert.deepEqual(w.since(mark, ...PUBLISHING), [], "nothing clears B");
+  assert.equal(w.shows("D"), "B (overlay)");
+  assert.deepEqual(w.stale(["D"]), []);
+});
+
+test("PIXD-95 item 1 X3: after its acknowledgement an older delivery before the echo changes nothing; the echo is no outside command, so a choice made after the write keeps its granular layer and clears the scene", () => {
+  for (const order of ["apply-after-echo", "apply-before-echo"]) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    w.connect(1);
+    w.settle(1);
+    const write = w.explicit("D", "B", 1);
+    assert.ok(write);
+    w.published(write, "confirmed");
+    w.granular("D", "X", { retain: false, connection: 1 }); // processed before B
+    assert.equal(w.shows("D"), "B (overlay)", order);
+    const later = w.chooseLater("D", "C");
+    assert.equal(later.plan.granular?.value, "B", order);
+    const mark = w.effects.length;
+    if (order === "apply-before-echo") later.apply();
+    w.granular("D", "B", { retain: false, connection: 1 }); // B's echo
+    if (order === "apply-after-echo") later.apply();
+    const [clear] = w.since(mark, "publish-clear");
+    assert.ok(clear, `${order}: the newer choice clears B`);
+    assert.equal(w.shows("D"), "C (config)", order);
+    w.granular("D", "", { retain: false, connection: 1 }); // the clear's echo
+    assert.equal(w.state().suppressions.get("D")?.granular, undefined, order);
+    assert.equal(w.shows("D"), "C (config)", order);
+    assert.deepEqual(w.stale(["D"]), [], order);
+  }
+});
+
+test("PIXD-95 item 1 X3, the stated limit: an outside message with the same scene that the broker processed just before the write is taken for its echo; the real echo then counts as an outside command. The scene shown is the same", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.settle(1);
+  const write = w.explicit("D", "B", 1);
+  assert.ok(write);
+  w.granular("D", "B", { retain: false, connection: 1 }); // somebody else's B
+  assert.equal(w.state().granular.get("D")?.outstanding.length, 0);
+  const heard = w.state().heard.granular.get("D") ?? 0;
+  w.published(write, "confirmed");
+  w.granular("D", "B", { retain: false, connection: 1 }); // the real echo
+  assert.equal(w.state().heard.granular.get("D"), heard + 1);
+  assert.equal(w.shows("D"), "B (overlay)");
+});
+
+test("PIXD-95 item 1 X4: an explicit scene whose outcome stayed unknown may still land; a choice made on its connection records it, so its replay after a reconnect or a restart is hidden and cleared and never ends the choice; the record ends with the connection", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  const write = w.explicit("D", "B", 1);
+  assert.ok(write);
+  w.published(write, "unknown");
+  assert.deepEqual(scenesOf(w, "D"), ["B"]);
+  const mark = w.effects.length;
+  const { plan } = w.choose("D", "C"); // while B is unknown
+  assert.equal(plan.granular?.value, "A");
+  assert.deepEqual(plan.granular?.alsoStale, ["B"]);
+  assert.deepEqual(w.saved.get("D/granular")?.alsoStale, ["B"], "saved with the choice");
+  const [clear] = w.since(mark, "publish-clear");
+  assert.ok(clear);
+  w.disconnect(1); // B reached the store; the clear did not
+  w.restart();
+  w.connect(1);
+  w.granular("D", "B", { retain: true, connection: 1 });
+  w.settle(1);
+  assert.equal(w.shows("D"), "C (config)", "B is older than the choice");
+  assert.ok(w.state().suppressions.get("D")?.granular, "and does not end it");
+  assert.equal(w.since(mark, "publish-clear").length, 2, "it is cleared");
+  assert.deepEqual(w.stale(["D"]), []);
+
+  // The connection ends: what it sent is in the next replay, or never
+  // lands (the broker contract). A later choice is planned against that.
+  const n = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  n.connect(1);
+  const sent = n.explicit("D", "B", 1);
+  assert.ok(sent);
+  n.disconnect(1);
+  assert.equal(n.state().explicitScenes.has("D"), false);
+  n.connect(2);
+  // Acknowledged, or certainly not sent: nothing waits either.
+  const a = n.explicit("D", "X", 2);
+  const f = n.explicit("D", "Y", 2);
+  assert.ok(a && f);
+  assert.deepEqual(scenesOf(n, "D"), ["X", "Y"]);
+  n.published(a, "confirmed");
+  n.published(f, "failed");
+  assert.equal(n.state().explicitScenes.has("D"), false);
+});
+
+test("PIXD-95 item 1 X5: an explicit clear of the blob is committed at its admission; after its acknowledgement and a disconnect, an older own rewrite that a later connection delivers is cleared again, never published back", () => {
+  const w = world({ outputs: { D: "drive", X: "drive" }, choices: { D: "home3", X: "home" } });
+  w.connect(1);
+  w.blob(
+    { devices: [{ name: "D", scene: "A" }, { name: "X", scene: "Q" }] },
+    { retain: true, connection: 1 },
+  );
+  w.settle(1);
+  const start = w.effects.length;
+  w.choose("X", "R");
+  const [rewrite] = w.since(start, "publish-blob");
+  assert.ok(rewrite);
+  w.blob(rewrite.payload, { retain: false, connection: 1 }); // its echo
+  const write = w.explicit(null, "", 1);
+  assert.ok(write);
+  assert.equal(blobView(w.state()), null, "the blob as it should be is nothing");
+  assert.equal(w.shows("D"), "home3 (config)");
+  assert.deepEqual(w.stale(["D", "X"]), []);
+  const mark = w.effects.length;
+  w.published(write, "confirmed");
+  w.disconnect(1);
+  w.connect(2);
+  w.blob(rewrite.payload, { retain: false, connection: 2 }); // a copy of the old rewrite
+  const published = w.since(mark, "publish-blob");
+  assert.deepEqual(
+    published.map((effect) => effect.payload),
+    [""],
+    "the store is cleared again",
+  );
+  assert.equal(blobView(w.state()), null);
+  assert.equal(w.shows("D"), "home3 (config)");
+  assert.deepEqual(w.stale(["D", "X"]), []);
+});
+
+test("PIXD-95 item 1 X5: deliveries before the clear's echo never become the blob, before or after its acknowledgement", () => {
+  {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    w.connect(1);
+    w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+    w.settle(1);
+    const write = w.explicit(null, "", 1);
+    assert.ok(write);
+    w.blob({ devices: [{ name: "D", scene: "Z" }] }, { retain: false, connection: 1 });
+    assert.equal(blobView(w.state()), null, "older than the clear");
+    assert.equal(w.shows("D"), "home3 (config)");
+    w.published(write, "confirmed");
+    w.blob("", { retain: false, connection: 1 }); // its echo
+    assert.equal(blobView(w.state()), null);
+    assert.deepEqual(w.stale(["D"]), []);
+  }
+  // Landed: deliveries before its echo change nothing.
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  w.settle(1);
+  const write = w.explicit(null, "", 1);
+  assert.ok(write);
+  w.published(write, "confirmed");
+  w.blob({ devices: [{ name: "D", scene: "Z" }] }, { retain: false, connection: 1 });
+  assert.equal(w.state().blob.store, "");
+  w.blob("", { retain: false, connection: 1 }); // its echo
+  assert.equal(w.state().blob.outstanding.length, 0);
+  assert.equal(blobView(w.state()), null);
+  assert.equal(w.shows("D"), "home3 (config)");
+});
+
+test("PIXD-95 item 1 X5: a choice planned before an explicit clear of the blob: put into effect before the landing it strips nothing and ends with it; after the landing it takes no blob layer; when the clear never arrives, the next replay is stripped", () => {
+  for (const order of ["before-landing", "after-landing", "never"]) {
+    const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+    w.connect(1);
+    w.blob(
+      { devices: [{ name: "D", scene: "A" }], scenes: {} },
+      { retain: true, connection: 1 },
+    );
+    w.settle(1);
+    const later = w.chooseLater("D", "C"); // its config.json write runs
+    const write = w.explicit(null, "", 1);
+    assert.ok(write);
+    const mark = w.effects.length;
+    if (order === "before-landing") {
+      later.apply();
+      assert.ok(w.state().suppressions.get("D")?.blob, order);
+      assert.deepEqual(w.since(mark, "publish-blob"), [], `${order}: nothing beside the clear`);
+      w.published(write, "confirmed");
+      assert.deepEqual(
+        w.since(mark, "retire").map((e) => e.ended),
+        ["nothing_to_strip"],
+        order,
+      );
+    } else if (order === "after-landing") {
+      w.published(write, "confirmed");
+      later.apply();
+      assert.equal(w.state().suppressions.get("D")?.blob, undefined, order);
+      assert.equal(w.saved.has("D/blob"), false, order);
+    } else {
+      w.published(write, "unknown");
+      later.apply();
+      assert.ok(w.state().suppressions.get("D")?.blob, order);
+      w.disconnect(1); // the clear never reached the broker
+      w.connect(2);
+      w.blob(
+        { devices: [{ name: "D", scene: "A" }], scenes: {} },
+        { retain: true, connection: 2 },
+      );
+      const [rewrite] = w.since(mark, "publish-blob");
+      assert.ok(rewrite, `${order}: the scene is stripped`);
+      assert.deepEqual(documentOf(rewrite.payload), { devices: [{ name: "D" }], scenes: {} });
+    }
+    assert.equal(w.shows("D"), "C (config)", order);
+    assert.deepEqual(w.stale(["D"]), [], order);
+  }
+});
+
+test("PIXD-95 item 1 X5 (gate r2): a choice made while an explicit clear of the blob has not landed holds against the content before it, saved; when the clear never arrives, the replay after a restart is stripped, not shown", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.blob(
+    { devices: [{ name: "D", scene: "A" }], scenes: {} },
+    { retain: true, connection: 1 },
+  );
+  w.settle(1);
+  const write = w.explicit(null, "", 1);
+  assert.ok(write);
+  w.published(write, "unknown");
+  const { plan } = w.choose("D", "C");
+  assert.equal(plan.blob?.value, "A");
+  assert.equal(w.saved.get("D/blob")?.value, "A", "saved with the choice");
+  w.restart(); // the clear never reached the broker
+  w.connect(1);
+  const mark = w.effects.length;
+  w.blob({ devices: [{ name: "D", scene: "A" }], scenes: {} }, { retain: true, connection: 1 });
+  w.settle(1);
+  assert.equal(w.shows("D"), "C (config)");
+  const [rewrite] = w.since(mark, "publish-blob");
+  assert.ok(rewrite, "A is stripped");
+  assert.deepEqual(documentOf(rewrite.payload), { devices: [{ name: "D" }], scenes: {} });
+  // Landed instead: the choice's blob layer ends with it.
+  const l = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  l.connect(1);
+  l.blob({ devices: [{ name: "D", scene: "A" }] }, { retain: true, connection: 1 });
+  l.settle(1);
+  const sent = l.explicit(null, "", 1);
+  assert.ok(sent);
+  l.choose("D", "C");
+  assert.ok(l.state().suppressions.get("D")?.blob);
+  l.blob("", { retain: false, connection: 1 }); // the clear's echo
+  assert.equal(l.state().suppressions.get("D")?.blob, undefined);
+  assert.equal(l.saved.has("D/blob"), false);
+});
+
+test("PIXD-95 item 1 X4 (gate r2): more explicit scenes that may still land than are kept: none is forgotten; a choice made on that connection takes every stored value as stale", () => {
+  const w = world({ outputs: { D: "drive" }, choices: { D: "home3" } });
+  w.connect(1);
+  w.granular("D", "A", { retain: true, connection: 1 });
+  w.settle(1);
+  for (let n = 0; n <= 16; n++) assert.ok(w.explicit("D", `S${n}`, 1));
+  assert.equal(w.state().explicitFull.has("D"), true);
+  const { plan } = w.choose("D", "C"); // on the same connection
+  assert.equal(plan.granular?.value, null, "anything stored is stale");
+  w.disconnect(1); // S0 reached the store; the clear did not
+  assert.equal(w.state().explicitFull.has("D"), false, "ends with the connection");
+  w.restart();
+  w.connect(1);
+  w.granular("D", "S0", { retain: true, connection: 1 }); // the first one landed
+  assert.equal(w.shows("D"), "C (config)");
 });
 
 // ---------------------------------------------------------------------------
