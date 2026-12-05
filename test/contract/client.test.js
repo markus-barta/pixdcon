@@ -14199,20 +14199,27 @@ Object.assign(FakeNode.prototype, {
 test("r4 harness self-test: the stand-in insertBefore behaves like the DOM's (PIXD-101 L2)", () => {
   // Added by Object.assign above, so the class's type does not list it.
   const parent = /** @type {any} */ (new FakeNode()), other = new FakeNode();
-  const [a, b, c] = [new FakeNode(), new FakeNode(), new FakeNode()];
+  const [a, b, c, d] = [new FakeNode(), new FakeNode(), new FakeNode(), new FakeNode()];
+  // Empty stand-in nodes are structurally equal: compare them by identity.
+  const order = (/** @type {any} */ node) => node.childNodes.map((/** @type {any} */ child) => "abcd"[[a, b, c, d].indexOf(child)] ?? "?").join("");
   for (const node of [a, b]) parent.append(node);
   other.append(c);
-  const before = fakeDomRevision;
   assert.equal(parent.insertBefore(c, a), c, "returns the inserted node");
-  assert.deepEqual([parent.childNodes, other.childNodes, c.parentNode], [[c, a, b], [], parent], "a node of another parent moves, before the reference");
-  assert.ok(fakeDomRevision > before, "a move invalidates cached queries");
+  assert.deepEqual([order(parent), order(other)], ["cab", ""], "a node of another parent moves, before the reference");
+  assert.equal(c.parentNode, parent);
   parent.insertBefore(b, c);
-  assert.deepEqual(parent.childNodes, [b, c, a], "a child moves within its parent");
+  assert.equal(order(parent), "bca", "a child moves within its parent");
   parent.insertBefore(b, null);
-  assert.deepEqual(parent.childNodes, [c, a, b], "a null reference appends");
+  assert.equal(order(parent), "cab", "a null reference appends");
   parent.insertBefore(a, a);
-  assert.deepEqual(parent.childNodes, [c, a, b], "a node before itself stays");
+  assert.equal(order(parent), "cab", "a node before itself stays");
+  // A detached node's remove() changes nothing, so this revision step is the
+  // insertion's own.
+  const before = fakeDomRevision;
+  parent.insertBefore(d, a);
+  assert.deepEqual([order(parent), d.parentNode === parent, fakeDomRevision > before], ["cdab", true, true], "a detached node goes in before the reference and invalidates cached queries");
   assert.throws(() => parent.insertBefore(a, new FakeNode()), /insertBefore reference is a child/, "a reference outside the parent fails, as the DOM's NotFoundError does");
+  assert.equal(order(parent), "cdab", "a failed insertion moves nothing");
 });
 
 // PIXD-101 L1: "leave without editing" has been in R4_STEPS (["opening"])
