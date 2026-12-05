@@ -16224,13 +16224,21 @@ test("gate r3 A7: real refusals retain their action label; timeout subjects surv
   for (const lang of ["en", "de"]) {
     document.documentElement.setAttribute("lang", lang);
     assert.match(failureMessage(refusal.message, "Not changed"), /^Not changed:/);
-    for (const [label, subject] of [["Not changed", ""], ["Not switched", "Switch"], ["Not saved", "Save"], ["Not restored", "Restore"], ["Not copied", "Copy"], ["Not cleared", "Clear"], ["Not retried", "Retry"], ["Not reverted", "Revert"], ["Not reloaded", "Reload"], ["Not previewed", "Preview"], ["Settings not previewed", "Settings preview"], ["Settings preview of Clock not ended", "Settings preview of Clock"], ["The log could not be loaded", "The log"], ["config.json could not be loaded", "config.json"]]) {
+    for (const [label, subject] of [["Not changed", ""], ["Not switched", "Switch"], ["Not saved", "Save"], ["Not restored", "Restore"], ["Not copied", "Copy"], ["Not cleared", "Clear"], ["Not retried", "Retry"], ["Not reverted", "Revert"], ["Not reloaded", "Reload"], ["Not previewed", "Preview"], ["Settings not previewed", "Settings preview"], ["Settings preview of Clock not ended", "Settings preview of Clock"]]) {
       const text = failureMessage(`${label}: pixdcon did not answer within 15 s.`, label);
       const claim = lang === "de" ? subject ? "nicht bestätigt" : "Nicht bestätigt" : subject ? "not confirmed" : "Not confirmed";
       const reason = lang === "de" ? "pixdcon hat innerhalb von 15 s nicht geantwortet." : "pixdcon did not answer within 15 s.";
       assert.equal(text, `${subject ? `${subject} ` : ""}${claim}: ${reason}`);
       assert.equal(failureMessage(text), text, "PIXD-105: formatting a stored failure again preserves its subject");
       assert.doesNotMatch(text, /Not changed|Nicht geändert/);
+    }
+    // A load keeps its label (PIXD-110 LOW-3): not a write, so not "not confirmed".
+    for (const label of ["The log could not be loaded", "config.json could not be loaded"]) {
+      const text = failureMessage(`${label}: pixdcon did not answer within 15 s.`, label);
+      const reason = lang === "de" ? "pixdcon hat innerhalb von 15 s nicht geantwortet." : "pixdcon did not answer within 15 s.";
+      assert.equal(text, `${label}: ${reason}`);
+      assert.equal(failureMessage(text), text, "formatting it again keeps it");
+      assert.doesNotMatch(text, /not confirmed|nicht bestätigt/);
     }
   }
 }));
