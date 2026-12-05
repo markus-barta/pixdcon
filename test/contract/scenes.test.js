@@ -11,7 +11,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { renameSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import {
   rename,
@@ -1676,19 +1676,11 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
   const dir = await mkdtemp(join(OUT_DIR, "watch-contract-"));
   const file = join(dir, "scene.js");
   await writeFile(file, "// baseline");
-  // Whole files only (temporary file, then rename): a plain writeFile
-  // truncates first, and on a slow runner the debounced read could land
-  // between truncate and write and see "" (PIXD-137). The order of hint,
-  // debounce and lane is what this test is about, not that gap.
-  let n = 0;
   /** @param {string} text */
-  const put = async (text) => {
-    const temp = join(OUT_DIR, `watch-put-${process.pid}-${n++}`);
-    await writeFile(temp, text);
-    await rename(temp, file);
-  };
+  const put = (text) => writeWhole(file, text);
   /** @type {string[]} */
   const seen = [];
+  let started = 0;
   let finishFirst = () => {};
   const first = new Promise((resolve) => {
     finishFirst = () => resolve(undefined);
@@ -1699,6 +1691,7 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
     debounceMs: 25,
     retryMs: 10,
     async onChange(path) {
+      started++;
       seen.push((await readFile(path, "utf8")).replace(/^\/\/ /, ""));
       if (seen.length === 1) await first;
     },
@@ -1707,17 +1700,42 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
     watcher.stop();
     finishFirst();
   });
+  // Each step waits for the watcher (a reload being scheduled), not for the
+  // clock: on a slow runner a write can take longer than the debounce, which
+  // would move the debounce past the step (PIXD-137).
+  /** @type {Array<() => void>} */
+  const onSchedule = [];
+  const schedule = watcher.schedule.bind(watcher);
+  watcher.schedule = (path, reset) => {
+    schedule(path, reset);
+    for (const step of onSchedule.splice(0)) step();
+  };
+  const scheduled = () =>
+    new Promise((resolve) => onSchedule.push(() => resolve(undefined)));
   watcher.start();
   watcher.start();
-  await put("// first hint");
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.deepEqual(seen, [], "no read on the native hint");
-  await put("// last content before debounce");
+  // Two edits back to back, without yielding, so the second lands inside the
+  // first one's debounce on any runner, whichever event comes first or late
+  // (macOS reports some from before the watch started, or merges them).
+  /** @type {{seen: string[], waiting: boolean}|null} */
+  let atHint = null;
+  onSchedule.push(() => {
+    atHint = { seen: [...seen], waiting: watcher.debounce.has(file) };
+  });
+  writeWholeSync(file, "// first hint");
+  writeWholeSync(file, "// last content before debounce");
   await waitFor(() => seen.length === 1);
+  assert.deepEqual(
+    atHint,
+    { seen: [], waiting: true },
+    "no read on the native hint: the reload waits for its debounce",
+  );
   assert.deepEqual(seen, ["last content before debounce"]);
+  const queued = scheduled();
   await put("// changed during the first reload");
-  await new Promise((resolve) => setTimeout(resolve, 75));
-  assert.equal(seen.length, 1, "the pending reload waits");
+  await queued;
+  await waitFor(() => !watcher.debounce.has(file));
+  assert.equal(started, 1, "the second reload waits in the lane");
   finishFirst();
   await waitFor(() => seen.length === 2);
   assert.equal(seen[1], "changed during the first reload");
@@ -1727,11 +1745,45 @@ test("scenes watcher order: a file event is a hint; the file is read after the d
     2,
     "poll and native watch do not report an edit twice",
   );
-  await writeFile(file, "// cancelled on stop");
+  // A reload still waiting for its debounce when stop() runs never runs:
+  // stop() is called the moment the edit's reload is scheduled.
+  const pending = scheduled();
+  const writing = put("// cancelled on stop");
+  await pending;
+  assert.equal(watcher.debounce.size, 1, "a reload waits for its debounce");
   watcher.stop();
   watcher.stop();
+  await writing;
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(seen.length, 2);
+});
+
+test("scenes watcher debounce: two edits in a row are one reload of the last one, with the default 500 ms per file (B-017)", async (t) => {
+  await mkdir(OUT_DIR, { recursive: true });
+  const dir = await mkdtemp(join(OUT_DIR, "watch-debounce-"));
+  const file = join(dir, "scene.js");
+  await writeFile(file, "// baseline");
+  /** @type {string[]} */
+  const seen = [];
+  const watcher = new ScenesWatcher({
+    dirs: () => [dir],
+    logger: silentLogger,
+    retryMs: 10,
+    async onChange(path) {
+      seen.push(await readFile(path, "utf8"));
+    },
+  });
+  t.after(() => watcher.stop());
+  watcher.start();
+  // The second edit comes 100 ms after the first: well inside the debounce,
+  // also on a slow runner, and late enough that a watcher reading on every
+  // hint would reload twice, also where events are merged (macOS) (PIXD-137).
+  await writeWhole(file, "// editor save, part 1");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await writeWhole(file, "// editor save, part 2");
+  await waitFor(() => seen.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(seen, ["// editor save, part 2"]);
 });
 
 test("scenes watcher recovery: missing/replaced directories and resource pictures, without repeated reloads", async (t) => {
@@ -1755,7 +1807,7 @@ test("scenes watcher recovery: missing/replaced directories and resource picture
   watcher.start();
   await mkdir(dir);
   const file = join(dir, "later.js");
-  await writeFile(file, "// appeared after start");
+  await writeWhole(file, "// appeared after start");
   await waitFor(() => seen.includes(file));
   // Populate off-mount first, then swap without yielding to a poll/debounce
   // while the mount path is absent or its replacement is still empty.
@@ -1768,7 +1820,7 @@ test("scenes watcher recovery: missing/replaced directories and resource picture
   await mkdir(assets);
   dirs = [dir, assets];
   const image = join(assets, "picture.png");
-  await writeFile(image, "fixture pixels");
+  await writeWhole(image, "fixture pixels");
   await waitFor(() => seen.includes(image));
   await new Promise((resolve) => setTimeout(resolve, 70));
   assert.equal(seen.length, 3);
@@ -1810,6 +1862,27 @@ test("scenes watcher poll failure: a throwing directory supplier is logged on th
   await writeFile(file, "// after recovery");
   await waitFor(() => seen.includes("// after recovery"));
 });
+
+let wholeWrites = 0;
+/**
+ * Whole files only (PIXD-137) for anything a ScenesWatcher sees: a plain
+ * writeFile truncates first, and on a slow runner the debounced read can land
+ * between truncate and write, see "" or count one edit as two. Written under
+ * OUT_DIR (same file system, not watched), then renamed into place.
+ * @param {string} file @param {string} text
+ */
+async function writeWhole(file, text) {
+  const temp = join(OUT_DIR, `whole-${process.pid}-${wholeWrites++}`);
+  await writeFile(temp, text);
+  await rename(temp, file);
+}
+
+/** writeWhole without yielding, so no watcher timer runs before it is done. @param {string} file @param {string} text */
+function writeWholeSync(file, text) {
+  const temp = join(OUT_DIR, `whole-${process.pid}-${wholeWrites++}`);
+  writeFileSync(temp, text);
+  renameSync(temp, file);
+}
 
 /** @param {() => boolean} predicate */
 async function waitFor(predicate) {
