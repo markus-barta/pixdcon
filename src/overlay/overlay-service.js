@@ -336,6 +336,44 @@ import { createMirror, reduceMirror, topicView } from "./topic-fence.js";
  * @property {SceneSuppression|null} blob null: a blob delivered on this connection has no scene for the device and no own rewrite on its way carries one, or MQTT is not configured
  */
 
+/**
+ * An admitted explicit write (scene-layers.js X1 to X5), until it is sent or
+ * withdrawn.
+ *
+ * @typedef {object} ExplicitTicket
+ * @property {string|null} device null: the blob
+ * @property {string} payload
+ * @property {string} topic
+ * @property {number} write
+ * @property {number} connection
+ * @property {number|null} retired generation of the granular suppression the admission retired (X2): the state store removes it from config.json before the send
+ */
+
+/**
+ * What an explicit write's caller is told (v2 DELETE): confirmed; or not
+ * known yet (no acknowledgement in time on a connection that stays up: its
+ * echo tells, so pending); or a failure: certainly not sent (502), or the
+ * connection went away before the broker confirmed (503).
+ *
+ * @param {import("../mqtt/mqtt-gateway.js").PublishResult} result
+ * @returns {ClearResult}
+ * @throws {HttpError} 503 mqtt_offline, 502 publish_failed
+ */
+export function explicitOutcome(result) {
+  if (result.outcome === "offline")
+    throw new HttpError(
+      503,
+      "mqtt_offline",
+      "MQTT went offline before the broker confirmed the write; check the overlay once it is back",
+    );
+  if (result.outcome === "error")
+    throw new HttpError(502, "publish_failed", "The write was not sent; try again");
+  return {
+    confirmed: result.outcome === "confirmed",
+    pending: result.outcome !== "confirmed",
+  };
+}
+
 export class OverlayService extends EventEmitter {
   /** @param {OverlayServiceDeps} deps */
   constructor(deps) {
@@ -870,7 +908,7 @@ export class OverlayService extends EventEmitter {
    *
    * @param {string} id
    * @returns {Promise<ClearResult>}
-   * @throws {import("../core/errors.js").HttpError} 404 unknown_overlay, 503 mqtt_offline, 409 shadow_output for a device that is not driven and for a scene path when this instance drives nothing, 409 blob_not_writer for the blob when this instance is not its writer (W1)
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_overlay, 503 mqtt_offline, 409 shadow_output for a device that is not driven and for a scene path when this instance drives nothing, 409 blob_not_writer for the blob when this instance is not its writer (W1), 409 own_write_on_its_way for a scene overlay or the blob while pixdcon's own write on it is on its way or due, 502 publish_failed when such a clear was certainly not sent (PIXD-95 item 1; a scene overlay of a device the state store knows is cleared through its lane, StateStore.writeSceneOverlay)
    */
   async clear(id) {
     if (id === "blob" && !this.deps.blobWriter)
@@ -883,13 +921,12 @@ export class OverlayService extends EventEmitter {
     if (!record)
       throw new HttpError(404, "unknown_overlay", `Unknown overlay: ${id}`);
     this.requirePublish(record.device);
-    if (record.kind === "blob" || record.kind === "device-scene") {
-      const result = await this.deps.mqtt.publish(record.topic, "", {
-        retain: true,
-        qos: 1,
-      });
-      return { confirmed: result.outcome === "confirmed", pending: !result.ok };
-    }
+    if (record.kind === "blob" || record.kind === "device-scene")
+      return explicitOutcome(
+        await this.sendExplicit(
+          this.admitExplicit(record.kind === "blob" ? null : record.device, ""),
+        ),
+      );
     const result = await this.writeMirror(record.topic, "");
     return { confirmed: result.outcome === "confirmed", pending: !result.ok };
   }
@@ -968,26 +1005,132 @@ export class OverlayService extends EventEmitter {
   }
 
   /**
-   * v1 POST /api/overlay: store a scene overlay for a device (A-147). Kept
-   * until it is known that no outside caller uses the route. It is an own
-   * write of a new command, not a clear: it ends the granular suppression of
-   * the device as "replaced".
+   * v1 POST /api/overlay: store a scene overlay for a device (A-147), for a
+   * device the state store does not know (StateStore.writeSceneOverlay runs
+   * the others in their lane). Kept until it is known that no outside caller
+   * uses the route. An explicit write (scene-layers.js X2): the newest
+   * command, it ends the device's granular suppression as "replaced".
    *
    * @param {string} device
    * @param {string|null} scene null or "" clears
    * @returns {Promise<ClearResult>}
-   * @throws {import("../core/errors.js").HttpError} 503 mqtt_offline, 409 shadow_output
+   * @throws {import("../core/errors.js").HttpError} 503 mqtt_offline, 409 shadow_output, 400 unknown_scene, 409 own_write_on_its_way
    */
   async publishSceneOverlay(device, scene) {
-    this.requirePublish(device);
-    if (scene && !this.sceneKnown(scene))
-      throw new HttpError(400, "unknown_scene", `Unknown scene: ${scene}`);
-    const result = await this.deps.mqtt.publish(
-      this.deps.topics.overlayDeviceScene(device),
-      scene ?? "",
-      { retain: true, qos: 1 },
+    const result = await this.sendExplicit(
+      this.admitExplicit(device, scene ?? ""),
     );
     return { confirmed: result.outcome === "confirmed", pending: !result.ok };
+  }
+
+  /**
+   * PIXD-95 item 1: admit an explicit write of a scene topic (scene-layers.js
+   * X1 to X5). Synchronous: admission and reservation are one reducer step.
+   * The caller sends it with `sendExplicit`, or takes it back with
+   * `withdrawExplicit` when something between the two fails.
+   *
+   * @param {string|null} device the device's granular topic; null: the blob (clear only)
+   * @param {string} payload a scene key, or "" to clear
+   * @returns {ExplicitTicket}
+   * @throws {import("../core/errors.js").HttpError} 503 mqtt_offline or stopping, 409 shadow_output, 400 unknown_scene, 409 blob_not_writer, 409 own_write_on_its_way while pixdcon's own write on the topic (a choice's clear, a blob rewrite) is on its way or due
+   */
+  admitExplicit(device, payload) {
+    this.requirePublish(device);
+    if (device === null && payload !== "")
+      throw new Error("Only a clear of the blob is an explicit write");
+    if (payload !== "" && !this.sceneKnown(payload))
+      throw new HttpError(400, "unknown_scene", `Unknown scene: ${payload}`);
+    const before =
+      device === null ? null : this.suppressions(device).granular;
+    const connection = this.layers.connection;
+    const decision = this.feed({
+      type: "explicit",
+      device,
+      payload,
+      connection,
+    });
+    if (decision.action !== "apply") {
+      if (decision.reason === "not_writer")
+        throw new HttpError(
+          409,
+          "blob_not_writer",
+          "This instance is not the blob writer",
+        );
+      if (decision.reason === "own_write_on_its_way")
+        throw new HttpError(
+          409,
+          "own_write_on_its_way",
+          "pixdcon is writing this overlay itself (a scene choice); try again in a moment",
+        );
+      throw new HttpError(503, "mqtt_offline", "MQTT is offline");
+    }
+    return {
+      device,
+      payload,
+      topic:
+        device === null
+          ? this.deps.topics.overlayBlob
+          : this.deps.topics.overlayDeviceScene(device),
+      write: this.layers.writes,
+      connection,
+      retired: before && !before.confirmed ? before.generation : null,
+    };
+  }
+
+  /**
+   * Send an admitted explicit write and feed its outcome. Checked again
+   * first: the connection it was admitted on, and the device's output;
+   * otherwise it is withdrawn and nothing is sent.
+   *
+   * @param {ExplicitTicket} ticket
+   * @returns {Promise<import("../mqtt/mqtt-gateway.js").PublishResult>}
+   * @throws {import("../core/errors.js").HttpError} 503 mqtt_offline (the connection changed: nothing was sent), 409 shadow_output
+   */
+  async sendExplicit(ticket) {
+    try {
+      this.requirePublish(ticket.device);
+      if (
+        !this.layers.connected ||
+        this.layers.connection !== ticket.connection
+      )
+        throw new HttpError(
+          503,
+          "mqtt_offline",
+          "The MQTT connection changed; nothing was sent, try again",
+        );
+    } catch (error) {
+      this.withdrawExplicit(ticket);
+      throw error;
+    }
+    const result = await this.deps.mqtt.publish(ticket.topic, ticket.payload, {
+      retain: true,
+      qos: 1,
+    });
+    if (this.active) {
+      // offline: before the send (no connection) it was certainly not sent;
+      // after it, the end of the connection has settled the write already.
+      const outcome =
+        result.outcome === "confirmed"
+          ? "confirmed"
+          : result.outcome === "error" ||
+              (result.outcome === "offline" && result.connection === 0)
+            ? "failed"
+            : result.outcome === "offline"
+              ? null
+              : "unknown";
+      if (outcome !== null)
+        this.feed({ type: "published", write: ticket.write, outcome });
+    }
+    return result;
+  }
+
+  /**
+   * Take back an admitted explicit write that was not sent.
+   *
+   * @param {ExplicitTicket} ticket
+   */
+  withdrawExplicit(ticket) {
+    this.feed({ type: "published", write: ticket.write, outcome: "failed" });
   }
 
   /**

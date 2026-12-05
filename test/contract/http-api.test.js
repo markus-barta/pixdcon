@@ -1247,6 +1247,14 @@ async function recordedApi(t, options = {}) {
     },
     get: () => device,
     list: () => [device],
+    has: (/** @type {string} */ name) => name === device.name,
+    // PIXD-95 item 1: a device's scene overlay is written in its lane.
+    writeSceneOverlay: async () => ({
+      ok: true,
+      outcome: "confirmed",
+      connection: 1,
+      error: null,
+    }),
     runningConfigV1: () => ({
       devices: [
         {
@@ -1274,7 +1282,11 @@ async function recordedApi(t, options = {}) {
     builtinModes: { ulanzi: [], pixoo: [] },
     ownership: { status: () => ({ known: true, devices: [] }) },
     scheduler: { status: () => ({ loopsAlive: 1 }) },
-    overlays: Object.assign(new EventEmitter(), { list: () => [overlay] }),
+    overlays: Object.assign(new EventEmitter(), {
+      list: () => [overlay],
+      get: (/** @type {string} */ id) =>
+        [overlay].find((record) => record.id === id) ?? null,
+    }),
     scenes: Object.assign(new EventEmitter(), { list: () => [] }),
     config: Object.assign(new EventEmitter(), {
       file: () => ({ valid: true }),
@@ -1759,12 +1771,13 @@ test("settings overlay routes: shadow devices return 409 before publishing or cl
 test("v1 overlay: omitted scene publishes the empty retained overlay via the clear command", async (t) => {
   const api = await recordedApi(t);
   const calls = /** @type {unknown[]} */ ([]);
-  api.deps.overlays.publishSceneOverlay = async (
+  // In the device's lane (PIXD-95 item 1).
+  api.deps.state.writeSceneOverlay = async (
     /** @type {string} */ name,
     /** @type {string|null} */ scene,
   ) => {
     calls.push([name, scene]);
-    return { confirmed: true };
+    return { ok: true, outcome: "confirmed", connection: 1, error: null };
   };
   for (const scene of [undefined, null, ""]) {
     const result = await api.api("/api/overlay", "POST", {
@@ -1787,6 +1800,77 @@ test("v1 overlay: omitted scene publishes the empty retained overlay via the cle
     ).status,
     400,
   );
+  // Anything but a confirmed write answers 503, as before.
+  for (const outcome of ["timeout", "offline", "error"]) {
+    api.deps.state.writeSceneOverlay = async () => ({
+      ok: false,
+      outcome,
+      connection: 1,
+      error: "x",
+    });
+    const result = await api.api("/api/overlay", "POST", {
+      deviceName: "pixoo-189",
+      scene: "clock",
+    });
+    assert.equal(result.status, 503, outcome);
+    assert.equal(result.body.code, "mqtt_offline");
+  }
+});
+
+test("v2 overlay clear: a device's scene overlay goes through its lane and answers by the outcome (PIXD-95 item 1)", async (t) => {
+  const api = await recordedApi(t);
+  const record = {
+    id: "device-scene:pixoo-189",
+    kind: "device-scene",
+    device: "pixoo-189",
+  };
+  api.deps.overlays.get = (/** @type {string} */ id) =>
+    id === record.id ? record : null;
+  api.deps.overlays.clear = async () => {
+    throw new Error("a device's scene overlay must not bypass its lane");
+  };
+  const calls = /** @type {unknown[]} */ ([]);
+  /** @type {string} */
+  let outcome = "confirmed";
+  api.deps.state.writeSceneOverlay = async (
+    /** @type {string} */ name,
+    /** @type {string|null} */ scene,
+  ) => {
+    calls.push([name, scene]);
+    return { ok: outcome === "confirmed", outcome, connection: 1, error: null };
+  };
+  /** @type {Array<[string, number, unknown]>} */
+  const cases = [
+    ["confirmed", 200, { confirmed: true, pending: false }],
+    ["timeout", 200, { confirmed: false, pending: true }],
+    ["error", 502, "publish_failed"],
+    ["offline", 503, "mqtt_offline"],
+  ];
+  for (const [given, status, answer] of cases) {
+    outcome = given;
+    const result = await api.api(`/api/v2/overlays/${record.id}`, "DELETE");
+    assert.equal(result.status, status, given);
+    if (typeof answer === "string") assert.equal(result.body.code, answer);
+    else
+      assert.deepEqual(
+        { confirmed: result.body.confirmed, pending: result.body.pending },
+        answer,
+      );
+  }
+  assert.deepEqual(calls, Array.from({ length: 4 }, () => ["pixoo-189", null]));
+  // A device the state store does not hold has no choice to order against.
+  record.device = "gone";
+  let cleared = 0;
+  api.deps.overlays.clear = async () => {
+    cleared++;
+    return { confirmed: true, pending: false };
+  };
+  assert.equal(
+    (await api.api(`/api/v2/overlays/${record.id}`, "DELETE")).status,
+    200,
+  );
+  assert.equal(cleared, 1);
+  assert.equal(calls.length, 4);
 });
 
 test("v1 device save: scene and editable fields commit in one atomic store write", async (t) => {

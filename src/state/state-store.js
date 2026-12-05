@@ -138,6 +138,15 @@ export class StateStore extends EventEmitter {
      * @type {Map<string, SuppressionEvent>}
      */
     this.heldRetires = new Map();
+    /**
+     * Retirements an explicit write removed from config.json itself, before
+     * it was sent (PIXD-95 item 1, writeSceneOverlay), by
+     * "<device>/<layer>/<generation>": their queued retire has nothing left
+     * to do and writes nothing.
+     *
+     * @type {Set<string>}
+     */
+    this.removedRetires = new Set();
     /** @param {SuppressionEvent} event */
     const suppression = (event) => this.retireSuppression(event);
     this.deps.overlays.on("suppression", suppression);
@@ -199,6 +208,7 @@ export class StateStore extends EventEmitter {
     this.ended = true;
     this.earlySuppressions.length = 0;
     this.heldRetires.clear();
+    this.removedRetires.clear();
     this.tokens.clear();
     for (const lane of this.queues.values()) lane.close();
     for (const off of this.unwire.splice(0)) off();
@@ -214,6 +224,8 @@ export class StateStore extends EventEmitter {
     const { device, layer, generation } = event;
     if (!this.states.has(device)) return;
     void this.command(device, async () => {
+      if (this.removedRetires.delete(`${device}/${layer}/${generation}`))
+        return;
       if (this.require(device).runtime.origin !== "config") return;
       // Kept, and done once the file is valid again (PIXD-95 item 5): also
       // when the file turns out invalid only at the write's own read.
@@ -221,23 +233,100 @@ export class StateStore extends EventEmitter {
         this.heldRetires.set(`${device}/${layer}/${generation}`, event);
       if (!this.deps.config.file().valid) return hold();
       try {
-        await this.deps.config.updateDevice(device, (raw) => {
-          const saved =
-            /** @type {import("../types.js").DeviceConfig["supersedes"]} */ (
-              raw.supersedes
-            );
-          if (saved?.[layer]?.generation !== generation) return;
-          delete saved[layer];
-          if (Object.keys(saved).length === 0) delete raw.supersedes;
-        });
+        await this.removeSaved(device, layer, generation);
       } catch (error) {
+        hold();
         if (error instanceof HttpError && error.code === "config_invalid")
-          return hold();
+          return;
+        // Kept as well (PIXD-95 item 1): an explicit write of the device
+        // finishes it first, or is refused (writeSceneOverlay).
         throw error;
       }
     }).catch((error) =>
       this.deps.logger.error("[State] Cannot retire saved suppression", error),
     );
+  }
+
+  /**
+   * Remove exactly this generation of a saved suppression from config.json;
+   * a newer one in the layer stays. Runs in the device's lane.
+   *
+   * @param {string} device
+   * @param {import("../types.js").SceneLayer} layer
+   * @param {number} generation
+   * @returns {Promise<void>}
+   * @throws {import("../core/errors.js").HttpError} 409 config_invalid
+   */
+  async removeSaved(device, layer, generation) {
+    await this.deps.config.updateDevice(device, (raw) => {
+      const saved =
+        /** @type {import("../types.js").DeviceConfig["supersedes"]} */ (
+          raw.supersedes
+        );
+      if (saved?.[layer]?.generation !== generation) return;
+      delete saved[layer];
+      if (Object.keys(saved).length === 0) delete raw.supersedes;
+    });
+  }
+
+  /**
+   * PIXD-95 item 1: write a scene, or a clear, to a device's granular
+   * overlay topic through the API (v1 POST /api/overlay, v2 DELETE of
+   * device-scene:<name>). It runs in the device's lane, like its choices, so
+   * it is ordered against them (overlay/scene-layers.js X2): admitted, the
+   * choice's suppression it retires removed from config.json, then sent.
+   * Nothing is sent when that removal cannot be made durable (fail closed).
+   *
+   * @param {string} name
+   * @param {string|null} scene null clears
+   * @returns {Promise<import("../mqtt/mqtt-gateway.js").PublishResult>}
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 config_invalid (a saved suppression would be retired while config.json cannot be written), and what OverlayService.admitExplicit and sendExplicit throw
+   */
+  async writeSceneOverlay(name, scene) {
+    return this.command(name, async () => {
+      const saved = this.require(name).runtime.origin === "config";
+      // A retirement of this device that could not be written yet is
+      // finished first: a suppression that is gone from memory must not
+      // come back from config.json after a restart and clear this write.
+      if (saved)
+        for (const [key, event] of [...this.heldRetires]) {
+          if (event.device !== name) continue;
+          if (!this.deps.config.file().valid)
+            throw new HttpError(
+              409,
+              "config_invalid",
+              "Repair config.json first: a scene choice this overlay replaced is still in it",
+            );
+          await this.removeSaved(name, event.layer, event.generation);
+          this.heldRetires.delete(key);
+        }
+      const pending = skeletonRead(
+        () => this.deps.overlays.suppressions(name).granular,
+        null,
+      );
+      if (
+        saved &&
+        pending &&
+        !pending.confirmed &&
+        !this.deps.config.file().valid
+      )
+        throw new HttpError(
+          409,
+          "config_invalid",
+          "Repair config.json first: the scene choice this overlay replaces cannot be removed from it",
+        );
+      const ticket = this.deps.overlays.admitExplicit(name, scene ?? "");
+      if (saved && ticket.retired !== null) {
+        try {
+          await this.removeSaved(name, "granular", ticket.retired);
+          this.removedRetires.add(`${name}/granular/${ticket.retired}`);
+        } catch (error) {
+          this.deps.overlays.withdrawExplicit(ticket);
+          throw error;
+        }
+      }
+      return this.deps.overlays.sendExplicit(ticket);
+    });
   }
 
   /** The retirements that waited for a valid config.json (PIXD-95 item 5), each in its device's lane. */
@@ -266,6 +355,11 @@ export class StateStore extends EventEmitter {
   /** @returns {DeviceView[]} config order, then blob-only devices */
   views() {
     return this.list().map((state) => this.view(state.name));
+  }
+
+  /** @param {string} name @returns {boolean} the store holds the device (it runs, from config.json or the blob) */
+  has(name) {
+    return this.states.has(name);
   }
 
   /**

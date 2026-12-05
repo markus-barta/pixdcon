@@ -885,13 +885,270 @@ test("held setting overlay: a setting overlay whose scene has no schema yet is k
   assert.equal(world.settings.state(D, "A").values.n.effective, 9);
   assert.equal(world.overlays.get("setting:" + D + ":A:n")?.valid, true);
 });
-// Blocker: the frozen LayersInput has no explicit scene/blob own-write
-// input (PIXD-95). Mirror writes are fenced; arbitrary scene writes/whole-blob clears
-// still need that core decision (w1-to-coordinator-1.md). Do not invent one
-// in the shell or silently treat their echoes as outside commands.
-test.todo(
-  "explicit clears and the v1 overlay route: an own write through clear, clearSettings, publishSettings, publishSceneOverlay or publishControl is remembered until its echo; what arrives on its topic before that is older",
-);
+// PIXD-95 item 1: an API write of a scene topic (Clear of a scene overlay or
+// of the config overlay, the v1 overlay route) is an explicit write
+// (scene-layers.js X1 to X5): ordered at its admission, in the device's lane
+// for a device's topic. Mirror writes (clearSettings, publishSettings,
+// publishControl) are fenced by topic-fence.js already.
+test("explicit writes (PIXD-95 item 1): while a scene choice's own clear is on its way, Clear of the device's scene overlay and the v1 overlay route answer 409 own_write_on_its_way; once its echo is back they work", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const pending = delayOverlayWrites(t, world);
+  await world.state.chooseScene(D, "C");
+  await until(() => pending.length === 1);
+  for (const [path, body, method] of /** @type {const} */ ([
+    [`/api/v2/overlays/device-scene:${D}`, {}, "DELETE"],
+    ["/api/overlay", { deviceName: D, scene: "X" }, "POST"],
+  ])) {
+    const answer = await world.api(path, { method, body });
+    assert.equal(answer.status, 409, path);
+    assert.equal(answer.body.code, "own_write_on_its_way", path);
+  }
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  /** @type {any} */ (gateway.publish).mock.restore();
+  pending[0].finish({
+    ok: true,
+    outcome: "confirmed",
+    connection: gateway.status().connection,
+    error: null,
+  });
+  await world.broker.inject(world.topics.overlayDeviceScene(D), "", {
+    retain: true,
+  });
+  await world.flush();
+  const answer = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(answer.status, 200);
+  await world.flush();
+  assert.equal(world.state.view(D).desired.scene.scene, "X");
+});
+
+test("explicit writes (PIXD-95 item 1): a scene written through the v1 route is the newest command: the choice that waits for its replay leaves config.json before the scene is sent, the stale replay clears nothing, and the display shows the scene", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.state.chooseScene(D, "C"); // its clear waits for the replay
+  const release = world.broker.holdRetained();
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  await gateway.settle();
+  await world.flush();
+  const saved = async () =>
+    JSON.parse(await readFile(world.configPath, "utf8")).devices[0].supersedes
+      ?.granular;
+  assert.ok(await saved(), "the choice's suppression is saved");
+  const original = gateway.publish.bind(gateway);
+  /** @type {unknown} */
+  let atSend = "not sent";
+  t.mock.method(
+    gateway,
+    "publish",
+    /** @type {typeof gateway.publish} */ (
+      async (topic, payload, options) => {
+        if (topic === world.topics.overlayDeviceScene(D) && payload === "X")
+          atSend = (await saved()) ?? null;
+        return original(topic, payload, options);
+      }
+    ),
+  );
+  const answer = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(answer.status, 200);
+  assert.equal(atSend, null, "removed from config.json before the send");
+  release(); // the replay of B the broker held back
+  await world.flush();
+  await world.clock.advance(5000); // ticks
+  await world.flush();
+  assert.equal(world.broker.retained()[world.topics.overlayDeviceScene(D)], "X");
+  assert.equal(world.state.view(D).desired.scene.scene, "X");
+  assert.equal(world.overlays.suppressions(D).granular, null);
+});
+
+test("explicit writes (PIXD-95 item 1): with config.json invalid, a scene overlay write that would retire a saved choice is refused (409 config_invalid) and nothing is sent; repaired, it goes through", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.state.chooseScene(D, "C"); // its clear waits for the replay
+  const release = world.broker.holdRetained();
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  await gateway.settle();
+  await world.flush();
+  const valid = await readFile(world.configPath, "utf8");
+  await writeFile(world.configPath, "{broken");
+  await world.flush();
+  assert.equal(world.config.file().valid, false);
+  const before = overlayPublications(world).length;
+  for (const [path, body, method] of /** @type {const} */ ([
+    [`/api/v2/overlays/device-scene:${D}`, {}, "DELETE"],
+    ["/api/overlay", { deviceName: D, scene: "X" }, "POST"],
+  ])) {
+    const answer = await world.api(path, { method, body });
+    // DELETE: the record is listed only once the replay is delivered.
+    if (method === "DELETE" && answer.status === 404) continue;
+    assert.equal(answer.status, 409, path);
+    assert.equal(answer.body.code, "config_invalid", path);
+  }
+  assert.equal(overlayPublications(world).length, before, "nothing sent");
+  assert.ok(world.overlays.suppressions(D).granular, "the choice still holds");
+  await writeFile(world.configPath, valid);
+  await world.flush();
+  const answer = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(answer.status, 200);
+  release();
+  await world.flush();
+  assert.equal(world.state.view(D).desired.scene.scene, "X");
+});
+
+test("explicit writes (PIXD-95 item 1, gate r2): when the choice it retires cannot be removed from config.json, nothing is sent; the next write of the device removes it first, so a restart cannot bring it back", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  await world.broker.dropClients();
+  await until(() => gateway.status().state === "offline");
+  await world.state.chooseScene(D, "C"); // its clear waits for the replay
+  const release = world.broker.holdRetained();
+  await world.clock.advance(5000);
+  await until(() => gateway.status().connection === 2);
+  await gateway.settle();
+  await world.flush();
+  const saved = async () =>
+    JSON.parse(await readFile(world.configPath, "utf8")).devices[0].supersedes
+      ?.granular;
+  assert.ok(await saved());
+  // The disk fails twice: the write's own removal and the queued retirement.
+  const update = world.config.updateDevice.bind(world.config);
+  let failures = 2;
+  t.mock.method(
+    world.config,
+    "updateDevice",
+    /** @type {typeof world.config.updateDevice} */ (
+      async (name, mutate) => {
+        if (failures-- > 0) throw new Error("disk full");
+        return update(name, mutate);
+      }
+    ),
+  );
+  const before = overlayPublications(world).length;
+  const first = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(first.status, 500);
+  await world.flush();
+  assert.equal(overlayPublications(world).length, before, "nothing sent");
+  assert.ok(await saved(), "still in config.json");
+  assert.equal(world.overlays.suppressions(D).granular, null, "retired in memory");
+  const second = await world.api("/api/overlay", {
+    method: "POST",
+    body: { deviceName: D, scene: "X" },
+  });
+  assert.equal(second.status, 200);
+  assert.equal(await saved(), undefined, "removed before the send");
+  release();
+  await world.flush();
+  await world.restart();
+  await world.flush();
+  assert.equal(world.state.view(D).desired.scene.scene, "X");
+});
+
+test("explicit writes (PIXD-95 item 1): a clear of a scene overlay that was certainly not sent answers 502, one cut off by the connection 503; the v1 route answers 503 for both", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  for (const [outcome, connection, status] of /** @type {const} */ ([
+    ["error", 1, 502],
+    ["offline", 0, 503],
+  ])) {
+    const publish = t.mock.method(gateway, "publish", async () => ({
+      ok: false,
+      outcome,
+      connection,
+      error: "x",
+    }));
+    const answer = await world.api(`/api/v2/overlays/device-scene:${D}`, {
+      method: "DELETE",
+      body: {},
+    });
+    assert.equal(answer.status, status, outcome);
+    const v1 = await world.api("/api/overlay", {
+      method: "POST",
+      body: { deviceName: D, scene: "X" },
+    });
+    assert.equal(v1.status, 503, `v1 ${outcome}`);
+    publish.mock.restore();
+  }
+  // Nothing of the failed writes is left on the way.
+  const answer = await world.api(`/api/v2/overlays/device-scene:${D}`, {
+    method: "DELETE",
+    body: {},
+  });
+  assert.equal(answer.status, 200);
+});
+
+test("explicit writes (PIXD-95 item 1): Clear of the config overlay answers 409 while a blob rewrite of pixdcon is on its way; otherwise the blob is gone from the list at once, and nothing pixdcon writes brings it back", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(
+    world.topics.overlayBlob,
+    JSON.stringify({ devices: [{ name: D, scene: "B" }] }),
+  );
+  const pending = delayOverlayWrites(t, world);
+  await world.state.chooseScene(D, "C");
+  await until(() =>
+    pending.some((write) => write.topic === world.topics.overlayBlob),
+  );
+  const refused = await world.api("/api/v2/overlays/blob", {
+    method: "DELETE",
+    body: {},
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code, "own_write_on_its_way");
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  /** @type {any} */ (gateway.publish).mock.restore();
+  const rewrite = pending.find(
+    (write) => write.topic === world.topics.overlayBlob,
+  );
+  assert.ok(rewrite);
+  rewrite.finish({
+    ok: true,
+    outcome: "confirmed",
+    connection: gateway.status().connection,
+    error: null,
+  });
+  await world.broker.inject(world.topics.overlayBlob, rewrite.payload, {
+    retain: true,
+  });
+  await world.flush();
+  const answer = await world.api("/api/v2/overlays/blob", { method: "DELETE", body: {} });
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.confirmed, true);
+  assert.equal(
+    answer.body.overlays.some((/** @type {any} */ r) => r.id === "blob"),
+    false,
+  );
+  await world.flush();
+  await world.clock.advance(5000);
+  await world.flush();
+  assert.equal(world.broker.retained()[world.topics.overlayBlob], undefined);
+  assert.equal(world.state.view(D).desired.scene.scene, "C");
+});
 
 // --- Cross-read round 3 (knowledge entry, section "Cross-read round 3"; the pure rules are run in ordering.test.js) ---
 test("overlay rule 19 (N3, A-182): a retained scene overlay that is cleared while pixdcon is disconnected stops deciding after the reconnect: the display shows the choice, the Overlays page lists the record as not confirmed, nothing is published; with the overlay still stored and its replay held back (holdRetained) the display returns to it when the replay is delivered", async (t) => {

@@ -34,6 +34,7 @@ import {
   text,
 } from "./commands.js";
 import { copyScene } from "./scene-copy.js";
+import { explicitOutcome } from "../overlay/overlay-service.js";
 
 /** @typedef {import("./http-server.js").RouteMeta} RouteMeta */
 
@@ -227,7 +228,7 @@ export const V2_ROUTES = Object.freeze([
     path: "/api/v2/overlays/:id",
     summary: "Clear one overlay (retained empty payload)",
     ok: "{confirmed: boolean, pending: boolean, overlays: OverlayRecord[]}",
-    errors: "404 unknown_overlay, 503 mqtt_offline, 409 shadow_output, 409 blob_not_writer (the config overlay, while this instance is not its writer)",
+    errors: "404 unknown_overlay, 503 mqtt_offline, 409 shadow_output, 409 blob_not_writer (the config overlay, while this instance is not its writer), 409 own_write_on_its_way (a scene overlay or the config overlay while pixdcon's own write on it, from a scene choice, is on its way or due; try again), 409 config_invalid (a scene overlay whose clear would retire a saved scene choice while config.json cannot be written), 502 publish_failed (a scene overlay or the config overlay whose clear was certainly not sent) (PIXD-95)",
     rows: "A-148, A-139",
   },
 
@@ -530,7 +531,17 @@ export function registerV2Routes(server, deps) {
     },
     "GET /api/v2/overlays": () => server.answer(deps.overlays.list()),
     "DELETE /api/v2/overlays/:id": async (ctx) => {
-      const result = await deps.overlays.clear(ctx.params.id);
+      // A device's scene overlay is cleared in the device's lane, ordered
+      // against its choices (PIXD-95 item 1).
+      const record = deps.overlays.get(ctx.params.id);
+      const result =
+        record?.kind === "device-scene" &&
+        record.device !== null &&
+        deps.state.has(record.device)
+          ? explicitOutcome(
+              await deps.state.writeSceneOverlay(record.device, null),
+            )
+          : await deps.overlays.clear(ctx.params.id);
       return server.answer({
         confirmed: result.confirmed,
         pending: result.pending,
