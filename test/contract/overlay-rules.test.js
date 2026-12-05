@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { manualClock } from "../../src/core/clock.js";
+import { HttpError } from "../../src/core/errors.js";
 import { createApp } from "../../src/main.js";
 import { startStack, stopApp } from "../helpers/harness.js";
 
@@ -93,6 +94,99 @@ test("overlay rule 5: a UI choice with an unconfirmed clear survives a restart o
       world.broker.retained()[world.topics.overlayDeviceScene(D)] === undefined,
   );
 });
+test("PIXD-95 item 5: a suppression retired while config.json is invalid leaves the file once it is valid again, so a restart cannot bring it back", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const pending = delayOverlayWrites(t, world);
+  await world.state.chooseScene(D, "C");
+  const valid = await readFile(world.configPath, "utf8");
+  assert.ok(JSON.parse(valid).devices[0].supersedes.granular);
+  await until(() => pending.length === 1);
+  // The file breaks; then the broker confirms the choice's clear.
+  await writeFile(world.configPath, "{broken");
+  await world.flush();
+  assert.equal(world.config.file().valid, false);
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  pending[0].finish({
+    ok: true,
+    outcome: "confirmed",
+    connection: gateway.status().connection,
+    error: null,
+  });
+  await world.flush();
+  assert.equal(
+    await readFile(world.configPath, "utf8"),
+    "{broken",
+    "the broken file is left alone",
+  );
+  // Repaired, with the suppression still in it: the retirement is done now.
+  await writeFile(world.configPath, valid);
+  await world.flush();
+  assert.equal(world.config.file().valid, true);
+  /** @type {any} */
+  let after = null;
+  for (let round = 0; round < 10; round++) {
+    await world.flush();
+    after = JSON.parse(await readFile(world.configPath, "utf8"));
+    if (after.devices[0].supersedes?.granular === undefined) break;
+  }
+  assert.equal(after.devices[0].supersedes?.granular, undefined);
+  assert.equal(after.devices[0].scene, "C");
+});
+
+test("PIXD-95 item 5 (gate r1): a held retirement whose own write finds the file invalid again is held again, and done at the next repair", async (t) => {
+  const world = await serviceWorld(t);
+  await world.inject(world.topics.overlayDeviceScene(D), "B");
+  const pending = delayOverlayWrites(t, world);
+  await world.state.chooseScene(D, "C");
+  const valid = await readFile(world.configPath, "utf8");
+  await until(() => pending.length === 1);
+  await writeFile(world.configPath, "{broken");
+  await world.flush();
+  const gateway = world.app.modules.mqtt;
+  assert.ok(gateway);
+  pending[0].finish({
+    ok: true,
+    outcome: "confirmed",
+    connection: gateway.status().connection,
+    error: null,
+  });
+  await world.flush();
+  // The first repair: the file breaks again under the replay's own write.
+  const original = world.config.updateDevice.bind(world.config);
+  let refused = 0;
+  t.mock.method(
+    world.config,
+    "updateDevice",
+    /** @type {typeof original} */ (
+      async (...args) => {
+        if (refused++ === 0)
+          throw new HttpError(409, "config_invalid", "config.json became invalid");
+        return original(...args);
+      }
+    ),
+  );
+  await writeFile(world.configPath, valid);
+  await world.flush();
+  await world.flush();
+  assert.equal(refused, 1, "the replay's write was refused once");
+  assert.ok(
+    JSON.parse(await readFile(world.configPath, "utf8")).devices[0].supersedes?.granular,
+    "still in the file",
+  );
+  // The next repair (a new valid file): done now.
+  await writeFile(world.configPath, `${valid}\n`);
+  /** @type {any} */
+  let after = null;
+  for (let round = 0; round < 10; round++) {
+    await world.flush();
+    after = JSON.parse(await readFile(world.configPath, "utf8"));
+    if (after.devices[0].supersedes?.granular === undefined) break;
+  }
+  assert.equal(after.devices[0].supersedes?.granular, undefined);
+});
+
 test("overlay rule 6: a blob overlay scene for the device is superseded the same way, other blob fields stay", async (t) => {
   const world = await serviceWorld(t);
   await world.inject(
