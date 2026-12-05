@@ -1249,6 +1249,8 @@ test("explicit writes (PIXD-95 item 1): a clear of a scene overlay that was cert
   await world.inject(world.topics.overlayDeviceScene(D), "B");
   const gateway = world.app.modules.mqtt;
   assert.ok(gateway);
+  const onTheWay = () =>
+    world.overlays.layers.granular.get(D)?.outstanding.length ?? 0;
   for (const [outcome, connection, status] of /** @type {const} */ ([
     ["error", 1, 502],
     ["offline", 0, 503],
@@ -1270,13 +1272,23 @@ test("explicit writes (PIXD-95 item 1): a clear of a scene overlay that was cert
     });
     assert.equal(v1.status, 503, `v1 ${outcome}`);
     publish.mock.restore();
+    if (outcome === "error")
+      assert.equal(onTheWay(), 0, "certainly not sent: nothing on its way");
+    // offline is settled by the end of the connection, which comes with it.
+    else {
+      assert.equal(onTheWay(), 2, "offline: settled by the connection's end");
+      await world.reconnect();
+      assert.equal(onTheWay(), 0, "the connection's end settled both");
+    }
   }
-  // Nothing of the failed writes is left on the way.
   const answer = await world.api(`/api/v2/overlays/device-scene:${D}`, {
     method: "DELETE",
     body: {},
   });
   assert.equal(answer.status, 200);
+  await world.flush();
+  assert.equal(onTheWay(), 0, "its echo is back");
+  assert.equal(world.broker.retained()[world.topics.overlayDeviceScene(D)], undefined);
 });
 
 test("explicit writes (PIXD-95 item 1): Clear of the config overlay answers 409 while a blob rewrite of pixdcon is on its way; otherwise the blob is gone from the list at once, and nothing pixdcon writes brings it back", async (t) => {
