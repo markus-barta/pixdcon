@@ -1107,6 +1107,198 @@ test("scene releaseAll budget: hung frames share the supplied remaining drain bu
   }
 });
 
+test("PIXD-90 W1: an interleaving walk (a flip that keeps the old loop until a later stop, an acquire whose init stays in flight across the next steps, {output} on every acquire) keeps the counted holds, the installed set, each loop's state path and destroy-once", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const peer = await virtualRuntimePeer(t);
+  const { control, contexts, devices } = peer;
+  /** @typedef {import('../../src/scenes/scene-runtime.js').SceneInstance} Instance */
+  /** A loop: what it holds, in the output it was built for. @type {Map<string, {instance: Instance, output: string}>} */
+  const loops = new Map();
+  /** Loops a flip kept until a later stop. @type {Array<{instance: Instance, output: string}>} */
+  const kept = [];
+  /** An acquire whose init waits. @type {{key: string, output: string, gate: PromiseWithResolvers<unknown>, result: Promise<{instance?: Instance, error?: unknown}>, steps: number}|null} */
+  let inflight = null;
+  /** @type {Map<Instance, number>} */
+  const identities = new Map();
+  /** @type {Map<Instance, string>} the output each held instance was acquired for */
+  const outputOf = new Map();
+  const coverage = new Set();
+  const operations = ["acquire", "acquire", "acquire-gated", "flip-hold", "rebuild", "stop", "stop", "release", "invalidate", "remove", "disable"];
+  /** @param {string} key @param {Instance} instance @param {string} output */
+  const adopt = async (key, instance, output) => {
+    // A handed-out instance is of the device's output now: an acquire whose
+    // mode the policy left meanwhile must be superseded, not served (gate r1).
+    assert.equal(devices.get(instance.device)?.output, output, `a stale instance was handed out: ${key} ${output}`);
+    const old = loops.get(key);
+    loops.set(key, { instance, output });
+    outputOf.set(instance, output);
+    // Every acquire is released once, also one that handed back the same instance.
+    if (old) await peer.runtime.release(old.instance);
+  };
+  const settleInflight = async () => {
+    if (!inflight) return;
+    const { key, output, gate, result } = inflight;
+    inflight = null;
+    gate.resolve(undefined);
+    const outcome = /** @type {any} */ (await result);
+    if (outcome.instance) await adopt(key, outcome.instance, output);
+    else {
+      assert.equal(/** @type {any} */ (outcome.error)?.superseded, true, `only a superseded acquire may fail: ${String(outcome.error)}`);
+      // Superseded is right only when the display's output changed since
+      // the acquire began; otherwise a release took the load away (N2).
+      const [, device] = JSON.parse(key);
+      assert.notEqual(devices.get(device)?.output, output, `an acquire was superseded although the output did not change (N2): ${key}`);
+    }
+  };
+  /** @param {string} device */
+  const releaseDevice = async (device) => {
+    for (const [key, loop] of loops) {
+      if (loop.instance.device !== device) continue;
+      loops.delete(key);
+      await peer.runtime.release(loop.instance);
+    }
+  };
+  /** @param {string} evidence */
+  const check = async (evidence) => {
+    const { runtime } = peer;
+    /** @type {Map<Instance, number>} */
+    const holds = new Map();
+    for (const loop of [...loops.values(), ...kept]) holds.set(loop.instance, (holds.get(loop.instance) ?? 0) + 1);
+    /** @type {Map<Instance, number>} */
+    const counted = new Map();
+    const expected = new Set(holds.keys());
+    for (const [key, entry] of runtime.entries) {
+      for (const [instance, count] of entry.holders) counted.set(instance, count);
+      // Settled: an entry lives only while a modeled loop holds it, and only
+      // then may it keep an unheld replacement (gate r1).
+      assert.ok([...holds.keys()].some((instance) => JSON.stringify([instance.scene, instance.device]) === key), `entry ${key} without a modeled holder: ${evidence}`);
+      if (entry.current) expected.add(entry.current);
+    }
+    // Exactly the model's holds: none missing, none extra, the same counts.
+    assert.deepEqual(
+      new Map([...counted].map(([instance, count]) => [instance.ref.token, count])),
+      new Map([...holds].map(([instance, count]) => [instance.ref.token, count])),
+      `the runtime counts exactly the model's holds: ${evidence}`,
+    );
+    assert.deepEqual(runtime.instances, expected, `installed = held ∪ each entry's current: ${evidence}`);
+    assert.equal(control.live.size, runtime.instances.size, `timers match instances: ${evidence}`);
+    assert.equal(contexts.subscriptions.size, runtime.instances.size, `MQTT owners match instances: ${evidence}`);
+    for (const instance of runtime.instances) {
+      if (!identities.has(instance))
+        await instance.renderFrame({ deviceName: instance.device, record: (/** @type {number} */ id) => identities.set(instance, id) });
+      const record = control.live.get(/** @type {number} */ (identities.get(instance)));
+      const device = devices.get(instance.device);
+      assert.ok(record && device);
+      assert.ok(device.exists && device.enabled, `no instance after removal/disable: ${evidence}`);
+      // A held instance writes the paths of the output its loop was built for;
+      // an unheld current one (a prepared replacement), its entry's: the
+      // mode of the loops that hold that entry, until a loop of the other
+      // mode acquires (refreshOutput) or the last hold ends.
+      const entry = runtime.entries.get(JSON.stringify([instance.scene, instance.device]));
+      const output = holds.has(instance) ? outputOf.get(instance) : entry?.output;
+      assert.equal(record.path.startsWith("v1/"), output === "drive", `state path of the loop's output (${instance.ref.token} ${instance.scene}/${instance.device} path ${record.path} held=${holds.get(instance) ?? 0} acquiredFor=${outputOf.get(instance)} device=${device.output} current=${runtime.isCurrent(instance)}): ${evidence}`);
+    }
+    assert.ok([...control.destroyed.values()].every((count) => count === 1), `destroy exactly once: ${evidence}`);
+  };
+  for (const seed of [0x5a17, 0x9e3779b9, 0x7f4a7c15, 0x2545f491]) {
+    let random = seed >>> 0;
+    const next = () => { random ^= random << 13; random ^= random >>> 17; random ^= random << 5; return random >>> 0; };
+    /** @type {string[]} */ const trace = [];
+    for (let step = 0; step < 140; step++) {
+      const operation = operations[next() % operations.length];
+      const device = ["first", "second"][next() % 2];
+      const scene = ["one", "two"][next() % 2];
+      const key = JSON.stringify([scene, device]);
+      const policy = devices.get(device);
+      assert.ok(policy);
+      trace.push(`${operation}(${scene},${device})`);
+      const evidence = `seed=${seed.toString(16)} step=${step} ${trace.slice(-16).join(" → ")}`;
+      // The in-flight init ends: on a removal, after two more steps, or when
+      // another acquire of the same entry would wait for it (a real loop
+      // waits for the init; the model holds its gate until it is settled).
+      if (inflight && (operation === "remove" || operation === "disable" || ++inflight.steps > 2 ||
+        ((operation === "acquire" || operation === "acquire-gated") && inflight.key === key))) await settleInflight();
+      coverage.add(operation);
+      if (operation === "acquire" || (operation === "acquire-gated" && inflight)) {
+        policy.exists = policy.enabled = true;
+        const output = policy.output;
+        await adopt(key, await peer.runtime.acquire(scene, device, { output }), output);
+      } else if (operation === "acquire-gated") {
+        policy.exists = policy.enabled = true;
+        const output = policy.output;
+        const gate = Promise.withResolvers();
+        const before = control.started;
+        control.gate = gate;
+        const result = peer.runtime.acquire(scene, device, { output }).then((instance) => ({ instance }), (error) => ({ error }));
+        await waitFor(() => control.started > before || peer.runtime.pending.size === 0);
+        control.gate = null;
+        if (control.started > before) inflight = { key, output, gate, result, steps: 0 };
+        else {
+          gate.resolve(undefined);
+          const outcome = /** @type {any} */ (await result);
+          // No init started: an instance was at hand, or the acquire failed at once (gate r1).
+          if (outcome.instance) await adopt(key, outcome.instance, output);
+          else assert.fail(`an acquire failed before any init: ${String(outcome.error)} ${evidence}`);
+        }
+      } else if (operation === "rebuild" && !inflight) {
+        // The scheduler's rebuild: the output flips, the old loop keeps its
+        // instance until its stop, and the rebuilt loop's acquire is in flight.
+        policy.exists = policy.enabled = true;
+        policy.output = policy.output === "drive" ? "shadow" : "drive";
+        for (const [k, loop] of loops) if (loop.instance.device === device) { loops.delete(k); kept.push(loop); }
+        const output = policy.output;
+        const gate = Promise.withResolvers();
+        const before = control.started;
+        control.gate = gate;
+        const result = peer.runtime.acquire(scene, device, { output }).then((instance) => ({ instance }), (error) => ({ error }));
+        await waitFor(() => control.started > before || peer.runtime.pending.size === 0);
+        control.gate = null;
+        if (control.started > before) inflight = { key, output, gate, result, steps: 0 };
+        else {
+          gate.resolve(undefined);
+          const outcome = /** @type {any} */ (await result);
+          // No init started: an instance was at hand, or the acquire failed at once (gate r1).
+          if (outcome.instance) await adopt(key, outcome.instance, output);
+          else assert.fail(`an acquire failed before any init: ${String(outcome.error)} ${evidence}`);
+        }
+      } else if (operation === "rebuild") {
+        // One in flight already: only the flip.
+        policy.output = policy.output === "drive" ? "shadow" : "drive";
+        for (const [k, loop] of loops) if (loop.instance.device === device) { loops.delete(k); kept.push(loop); }
+      } else if (operation === "flip-hold") {
+        policy.output = policy.output === "drive" ? "shadow" : "drive";
+        // The scheduler's old loop keeps its instance until it is stopped.
+        for (const [k, loop] of loops) if (loop.instance.device === device) { loops.delete(k); kept.push(loop); }
+      } else if (operation === "stop") {
+        while (kept.length) await peer.runtime.release(/** @type {any} */ (kept.shift()).instance);
+      } else if (operation === "release") {
+        const loop = loops.get(key);
+        if (loop) { loops.delete(key); await peer.runtime.release(loop.instance); }
+      } else if (operation === "invalidate") {
+        await peer.runtime.invalidate([scene]);
+      } else {
+        if (operation === "remove") policy.exists = false;
+        else policy.enabled = false;
+        await releaseDevice(device);
+        for (let i = kept.length - 1; i >= 0; i--) if (kept[i].instance.device === device) await peer.runtime.release(kept.splice(i, 1)[0].instance);
+      }
+      if (!inflight) {
+        await waitFor(() => peer.runtime.pending.size === 0);
+        await check(evidence);
+      }
+    }
+    await settleInflight();
+    while (kept.length) await peer.runtime.release(/** @type {any} */ (kept.shift()).instance);
+    for (const [, loop] of loops) await peer.runtime.release(loop.instance);
+    loops.clear();
+    await waitFor(() => peer.runtime.pending.size === 0);
+    await check(`seed=${seed.toString(16)} end`);
+    assert.equal(peer.runtime.instances.size, 0, "everything released");
+    for (const policy of devices.values()) { policy.exists = policy.enabled = true; policy.output = "drive"; }
+  }
+  assert.deepEqual(coverage, new Set(operations), "every operation ran");
+});
+
 test("scene ownership model: seeded lifecycle walks preserve owners, state paths and a bounded instance set", async (t) => {
   const started = performance.now();
   // Only intervals are virtual: real imports/init/adapter cleanup still run.
