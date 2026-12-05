@@ -94,7 +94,7 @@
       "was": "PreviewStore.feedFromDevice"
     },
     {
-      "site": "src/render/render-loop.js:172",
+      "site": "src/render/render-loop.js:180",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "pacing, stop deadline or plug wait",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -102,7 +102,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends"
     },
     {
-      "site": "src/render/render-loop.js:298",
+      "site": "src/render/render-loop.js:306",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "frame pacing, quiet/backoff/exhausted probe or plug OFF/ON wait wake",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -110,7 +110,7 @@
       "test": "test/smoke/drivers-render.test.js: slow exhausted probes preserve the cycle budget"
     },
     {
-      "site": "src/render/render-loop.js:418",
+      "site": "src/render/render-loop.js:426",
       "id": "work:this.deps.scenes.acquire#1",
       "input": "scene instance acquired asynchronously",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -280,7 +280,7 @@
       "test": "test/smoke/drivers-render.test.js: watchdog restarts a dead runtime only"
     },
     {
-      "site": "src/render/render-loop.js:171",
+      "site": "src/render/render-loop.js:179",
       "id": "then:this.task.then#1",
       "input": "loop task completion during stop",
       "metadata": "stop call and this loop task",
@@ -288,7 +288,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:172",
+      "site": "src/render/render-loop.js:180",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "stop deadline or cancellation",
       "metadata": "stop-local AbortController",
@@ -296,7 +296,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:184",
+      "site": "src/render/render-loop.js:192",
       "id": "then:this.deps.scenes.release().catch#1",
       "input": "release rejection after stop deadline",
       "metadata": "captured retired instance",
