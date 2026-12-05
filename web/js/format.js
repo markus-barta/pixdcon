@@ -45,9 +45,17 @@ export function failureMessage(message, prefix = "") {
       "Not retried": "Retry", "Not reloaded": "Reload", "Not added": "Add",
       "Not changed": "", "Not confirmed": "", "Nicht bestätigt": "",
     });
-    const subject = Object.hasOwn(actions, label) ? actions[label]
-      : label.replace(/ (?:not ended|not confirmed|nicht bestätigt|could not be loaded)$/, "");
     const german = /** @type {any} */ (globalThis).document?.documentElement?.getAttribute("lang")?.toLowerCase().startsWith("de");
+    // A load is not a write (PIXD-110 LOW-3): "could not be loaded" stays,
+    // with the timeout as its reason; "not confirmed" is a write's word.
+    if (/ could not be loaded$/.test(label)) {
+      const why = german
+        ? `pixdcon hat innerhalb von ${seconds} s nicht geantwortet.`
+        : `pixdcon did not answer within ${seconds} s.`;
+      return `${label}: ${why}`;
+    }
+    const subject = Object.hasOwn(actions, label) ? actions[label]
+      : label.replace(/ (?:not ended|not confirmed|nicht bestätigt)$/, "");
     const claim = german ? subject ? "nicht bestätigt" : "Nicht bestätigt" : subject ? "not confirmed" : "Not confirmed";
     const reason = german
       ? `pixdcon hat innerhalb von ${seconds} s nicht geantwortet.`

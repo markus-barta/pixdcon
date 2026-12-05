@@ -548,6 +548,15 @@ export function createSettingsForm(host, options) {
         },
         failed: (error) => {
           of.previewFailure = failureText(error);
+          // No answer in time (PIXD-110 LOW-5): what this request carried may
+          // be on the display or not; an earlier "not previewed" no longer holds.
+          if (/did not answer within|hat innerhalb von \d+ s nicht geantwortet/.test(of.previewFailure))
+            effect(owner, ["epoch", "scene", "schema"], () => {
+              for (const [key, draft] of plan.sent) {
+                const edit = of.book.edits.get(key);
+                if (edit?.draft === draft) delete edit.previewApplied;
+              }
+            });
         },
       });
     } catch {
@@ -855,7 +864,7 @@ export function createSettingsForm(host, options) {
       rows = new Map();
       setHtml(
         body,
-        `<div class="below" style="color:var(--bad)">${icon("alert")}Settings could not be loaded: ${esc(loadError)} <button class="btn" type="button" data-act="retry">${icon("reload")}Retry</button></div>`,
+        `<div class="below" style="color:var(--bad)">${icon("alert")}${esc(failureMessage(loadError, "Settings could not be loaded"))} <button class="btn" type="button" data-act="retry">${icon("reload")}Retry</button></div>`,
       );
     } else if (current) {
       const keys = Object.keys(current.schema ?? {});
@@ -889,8 +898,11 @@ export function createSettingsForm(host, options) {
             marker = `<span class="warn">not previewed · showing ${esc(markValue(field, layer.effective))}</span>`;
           else if (edit && scope.previewFailure) {
             // The last preview failed: this edit is not on the display (Tick Q1).
+            // A timeout says nothing either way: pixdcon may have taken it
+            // (PIXD-110 LOW-5, in line with A7's "not confirmed").
             changed = true;
-            marker = `<span class="warn">not previewed · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
+            const unknown = /did not answer within|hat innerhalb von \d+ s nicht geantwortet/.test(scope.previewFailure);
+            marker = `<span class="warn">${unknown ? "not confirmed" : "not previewed"} · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
           } else if (edit || "preview" in layer) {
             changed = true;
             marker = `<span class="chg">previewing · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
@@ -913,10 +925,17 @@ export function createSettingsForm(host, options) {
       : 0;
     const firstError = book.errors()[0];
     const changes = book.changes();
-    const serverPreview =
+    const held =
       current?.preview && current.preview.session === session()
-        ? Object.values(current.values ?? {}).filter((layer) => layer && "preview" in layer).length
-        : 0;
+        ? Object.values(current.values ?? {}).filter((layer) => layer && "preview" in layer)
+        : [];
+    // Revert is offered while this page holds any preview layer.
+    const serverPreview = held.length;
+    // A preview layer that holds what is saved changes nothing on the
+    // display (PIXD-110 LOW-2): the status line does not count it.
+    const previewChanges = held.filter(
+      (layer) => JSON.stringify(layer.preview) !== JSON.stringify("saved" in layer ? layer.saved : layer.default),
+    ).length;
     if (overlays > 0 && phase === "ready") {
       const disabled = frozen || context.mqttConnected === false || context.shadow;
       const reason = context.shadow
@@ -975,8 +994,8 @@ export function createSettingsForm(host, options) {
     else if (action.note && changes === 0) line = { text: action.note, cls: "" };
     else if (changes === 0 && edits.size > 0)
       line = { text: "Removed setting edits kept below · not previewed or saved", cls: "warn" };
-    else if (changes > 0 || serverPreview > 0) {
-      const n = Math.max(changes, serverPreview);
+    else if (changes > 0 || previewChanges > 0) {
+      const n = Math.max(changes, previewChanges);
       line = {
         text: `Previewing ${n} ${n === 1 ? "change" : "changes"} · not saved; leaving this page reverts them`,
         cls: "chg",

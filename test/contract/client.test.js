@@ -1909,6 +1909,31 @@ test("r3 gate Q4 (Revert): Revert ends the preview in the scene's lane; an edit 
   }
 });
 
+test("PIXD-110 LOW-5: a preview that gets no answer in time reads 'not confirmed · was N' on its row; a preview pixdcon answered with an error reads 'not previewed · was N'", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const outcome of ["timeout", "500"]) {
+    const calls = heldFetch();
+    const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
+    const root = pageRoot();
+    devicePage.mount(root, { name: "d1" });
+    try {
+      pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch }), `${epoch}-11`);
+      await settle();
+      typeInto(field(root, "n"), "5");
+      await settle();
+      const put = pending(calls, "PUT", "/settings/clock/preview");
+      if (outcome === "500") put.answer(500, {});
+      else t.mock.timers.tick(120_000); // no answer
+      await settle();
+      const marker = root.querySelector('[data-row="n"] .mk').textContent;
+      assert.match(marker, outcome === "timeout" ? /^not confirmed · was 1$/ : /^not previewed · was 1$/, `${outcome}: ${marker}`);
+    } finally {
+      devicePage.unmount();
+      await drain(calls);
+    }
+  }
+});
+
 test("r3 gate Q5 (time bound): an end that gets no answer fails after 15 s with Retry, and the next preview of the scene leaves after it", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const calls = heldFetch();
@@ -2895,14 +2920,14 @@ function r4PreviewFeedback(root) {
   // in both the title and Display line and belongs to the submitted draft.
   const line = root.querySelector(".dev-head .sub");
   const title = r4Text(line).includes("Settings not previewed:") || R4_PREVIEW_TIMEOUT_TEXT.test(r4Text(line)) && R4_PREVIEW_TIMEOUT_TEXT.test(r4Text(root.querySelector(".why .v-disp"))) && !line.querySelector('[data-act="end-retry"]');
-  const marker = root.querySelectorAll(".set-body .mk").some((/** @type {any} */ mk) => /^not previewed/.test(r4Text(mk)));
+  const marker = root.querySelectorAll(".set-body .mk").some((/** @type {any} */ mk) => /^not (?:previewed|confirmed)/.test(r4Text(mk)));
   return `title ${title ? "says it" : "-"} · marker ${marker ? "says it" : "-"}`;
 }
 /** The kind of a row's marker (default, saved, previewing, not previewed, …), without the values it names. @param {any} root @param {string} key */
 const r4Marker = (root, key) => r4Text(root.querySelector(`.set-body [data-row="${key}"] .mk`)).split("·")[0].trim() || "∅";
 /** The edits the next Save sends: the rows whose marker says an edit (previewing, not previewed). @param {any} root */
 const r4Unsaved = (root) =>
-  root.querySelectorAll(".set-body [data-row]").filter((/** @type {any} */ row) => /^(previewing|not previewed)/.test(r4Text(row.querySelector(".mk")))).map((/** @type {any} */ row) => row.getAttribute("data-row")).join(" ") || "none";
+  root.querySelectorAll(".set-body [data-row]").filter((/** @type {any} */ row) => /^(previewing|not previewed|not confirmed)/.test(r4Text(row.querySelector(".mk")))).map((/** @type {any} */ row) => row.getAttribute("data-row")).join(" ") || "none";
 /**
  * The projection of field rejection (gate note2 M2; design note §3): what
  * pixdcon said about a value belongs to the scene definition it judged it
@@ -2943,7 +2968,7 @@ const r4Refusal = (root, key) => String(root.querySelector(`.set-body [data-row=
  *
  * @param {string} said
  */
-const r4MarkerDeps = (said) => (/^not previewed, not saved/.test(said) ? R4_REJECTION : /^not previewed/.test(said) ? R4_FEEDBACK : R4_BOOKKEEPING);
+const r4MarkerDeps = (said) => (/^not previewed, not saved/.test(said) ? R4_REJECTION : /^not (?:previewed|confirmed)/.test(said) ? R4_FEEDBACK : R4_BOOKKEEPING);
 const R4_TIMEOUT_TEXT = /^(?:Save|Revert|Clear|Preview|Settings preview) (?:not confirmed: pixdcon did not answer within \d+ s\.|nicht bestätigt: pixdcon hat innerhalb von \d+ s nicht geantwortet\.)/;
 const R4_PREVIEW_TIMEOUT_TEXT = /^Settings preview not confirmed: pixdcon did not answer within \d+ s\./;
 const R4_END_TIMEOUT_TEXT = /^Settings preview of Clock not confirmed: pixdcon did not answer within \d+ s\./;
@@ -3818,7 +3843,7 @@ function r4Revalidation(ctx, final) {
     const marker = r4Text(row.querySelector(".mk"));
     const said = r4Refusal(ctx.root, key);
     const value = Number(r4Value(row.querySelector("[data-key]")));
-    const edit = /^(previewing|not previewed)/.test(marker);
+    const edit = /^(previewing|not previewed|not confirmed)/.test(marker);
     const reason = edit ? r4Verdict(schema[key], value) : null;
     const now = reason ? `the current one says "${reason}"` : "the current one takes the value";
     if (/^pixdcon refused this value/.test(said) && said !== `pixdcon refused this value: ${reason}`) {
@@ -3862,7 +3887,7 @@ function r4Survival(ctx) {
     const marker = r4Marker(ctx.root, key);
     const what = `the edit ${key} = ${edit.value} of the story (${saved ? "a Save that pixdcon answered carried it" : "neither saved nor reverted, its scope and opening still shown"})`;
     if (shown !== edit.value) found.push(`${what} is gone: its field reads ${shown}`);
-    else if (!saved && !/^(previewing|not previewed)/.test(marker)) found.push(`${what} is gone: the form holds no edit of ${key}, its row says "${marker}"`);
+    else if (!saved && !/^(previewing|not previewed|not confirmed)/.test(marker)) found.push(`${what} is gone: the form holds no edit of ${key}, its row says "${marker}"`);
     if (!saved) {
       if (edit.intent === "reset") resets.push(key);
       else pending[key] = Number(edit.value);
@@ -7268,7 +7293,7 @@ test("r4 harness self-test: a preview failure written to the scene the form show
     const differences = await r4Case(t, kind, "scene", end, { modules: { device } });
     for (const piece of [
       /after the end, device: preview feedback \[opening, epoch, life, scene, draft, schema\]: "title says it · marker says it" — the story without the old operation reads "title - · marker -"/,
-      /after the end, device: row marker of n \[opening, epoch, life, scene, draft, schema\]: "not previewed" — the story without the old operation reads "previewing"/,
+      /after the end, device: row marker of n \[opening, epoch, life, scene, draft, schema\]: "not (?:previewed|confirmed)" — the story without the old operation reads "previewing"/,
       /device: settings status line .*: "(?:Not previewed|Preview not confirmed): .*the old operation's end changed it/,
     ])
       assert.ok(differences.some((d) => piece.test(d)), `× ${end}: the harness reports ${piece}:\n${differences.join("\n")}`);
@@ -13810,7 +13835,7 @@ test("r4 harness self-test: B3 original page-local must-fail control: r5a A", as
     const differences = await r4Case(t, kind, "scene", end, { modules: { device } });
     for (const piece of [
       /after the end, device: preview feedback \[opening, epoch, life, scene, draft, schema\]: "title says it · marker says it" — the story without the old operation reads "title - · marker -"/,
-      /after the end, device: row marker of n \[opening, epoch, life, scene, draft, schema\]: "not previewed" — the story without the old operation reads "previewing"/,
+      /after the end, device: row marker of n \[opening, epoch, life, scene, draft, schema\]: "not (?:previewed|confirmed)" — the story without the old operation reads "previewing"/,
       /device: settings status line .*: "(?:Not previewed|Preview not confirmed): .*the old operation's end changed it/,
     ])
       assert.ok(differences.some((d) => piece.test(d)), `× ${end}: the harness reports ${piece}:\n${differences.join("\n")}`);
@@ -14129,7 +14154,8 @@ async function r5B3UnparsedFeedback(t, variant, end, device) {
     else { held.abandon(); t.mock.timers.tick(15_000); await settle(); held.late(); }
     await settle();
     if (variant === "failure lost") {
-      assert.match(marker(), /^not previewed/, "B3 r3: the failed valid edit must say not previewed");
+      // A timeout says nothing either way (PIXD-110 LOW-5): "not confirmed".
+      assert.match(marker(), end === "timeout" ? /^not confirmed/ : /^not previewed/, "B3 r3: the failed valid edit must say not previewed");
       assert.match(status(), end === "500" ? /Not previewed:.*500/ : /^Preview not confirmed:.*within 15 s/, "B3 r3: the held preview's failure must be visible despite the invalid keystroke");
     } else {
       assert.doesNotMatch(status(), /Not previewed:|[Nn]ot confirmed:|[Nn]icht bestätigt:/, "B3 r3: the successful preview must clear the stale failure despite the invalid keystroke");
@@ -15300,7 +15326,8 @@ async function r3RealSaveRun(t, kind, change, end, mode, modules, variant = {}) 
       if (!(previewing ? /^previewing/ : /^not previewed/).test(marker)) absolute.push(`real W1 state for ${key}: ${JSON.stringify(layer)} under the preview stamp ${JSON.stringify(stamp)}, first sent in draft ${first?.body.draft ?? "none"}: row marker "${marker}" disagrees with the held preview`);
     }
     if (end === "success" && (!held || held.status === 200) && !errors) {
-      const count = Math.max(pendingEdits, Object.values(current.values).filter((layer) => Object.hasOwn(layer, "preview")).length);
+      // PIXD-110 LOW-2: a kept preview at the saved value is not a change.
+      const count = Math.max(pendingEdits, Object.values(current.values).filter((/** @type {any} */ layer) => Object.hasOwn(layer, "preview") && JSON.stringify(layer.preview) !== JSON.stringify(Object.hasOwn(layer, "saved") ? layer.saved : layer.default)).length);
       const expected = held && pendingEdits === 0 ? "Saved to config.json" : count
         ? `Previewing ${count} ${count === 1 ? "change" : "changes"} · not saved; leaving this page reverts them`
         : "No unsaved changes";
@@ -15538,6 +15565,47 @@ const pixd112LateAnswer = async (/** @type {any} */ story) => {
   assert.equal(pixd112Marker(root, "m"), "not previewed · showing 1", "PIXD-112 gate r1: a late answer does not claim what a newer state took back");
   assert.equal(statusText(root), "Changes not previewed · not saved; pixdcon kept its previous settings");
 };
+test("PIXD-110 LOW-5 (gate r1): a request that times out makes every edit it carried uncertain, also one another page's preview had marked not previewed", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await pixd112Story(t, async (/** @type {any} */ story) => {
+    const { root, until, other, hold, refresh } = story;
+    const calls = /** @type {any[]} */ (story.calls);
+    r4Type(field(root, "n"), "2");
+    await until("n previewed", () => calls.some((call) => call.method === "PUT" && call.answer?.applied === true));
+    assert.equal((await other({ session: "page-b", draft: 1, values: { n: 9 } })).applied, true);
+    await refresh();
+    assert.equal(pixd112Marker(root, "n"), "not previewed · showing 9");
+    const late = hold();
+    r4Type(field(root, "m"), "3");
+    await until("A's preview of n and m processed", () => calls.some((call) => call.method === "PUT" && call.processed && call.body?.values?.m === 3));
+    t.mock.timers.tick(15_000);
+    await settle();
+    assert.match(pixd112Marker(root, "n"), /^not confirmed · was /, "n was carried by the request that timed out");
+    assert.match(pixd112Marker(root, "m"), /^not confirmed · was /);
+    late.release();
+    await until("the late answer", () => calls.every((call) => call.answered));
+  });
+});
+
+test("PIXD-110 LOW-3 (gate r1): a settings load that gets no answer in time keeps its load label", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  try {
+    pending(calls, "GET", "/settings/clock"); // no answer
+    t.mock.timers.tick(120_000);
+    await settle();
+    const text = String(root.querySelector(".set-body .below")?.textContent ?? "").replace(/\s+/g, " ").trim();
+    assert.match(text, /^Settings could not be loaded: pixdcon did not answer within 15 s\./, text);
+    assert.doesNotMatch(text, /[Nn]ot confirmed/);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
 test("PIXD-112: real story: an atomic refusal of another field leaves an edit that pixdcon still previews marked previewing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   await pixd112Story(t, pixd112Refusal);
@@ -15563,7 +15631,7 @@ test("PIXD-112 (gate r1): real story: a preview answer that comes after a newer 
 
 test("PIXD-111 self-test: a wrong pending status in a real story without a Save is caught", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const device = await r4DeviceWithForm([["const n = Math.max(changes, serverPreview);", "const n = Math.max(changes, serverPreview) + 1;"]]);
+  const device = await r4DeviceWithForm([["const n = Math.max(changes, previewChanges);", "const n = Math.max(changes, previewChanges) + 1;"]]);
   const result = await r3RealSaveRun(t, r4KindOf("settings save"), null, "success", "without", { ...await r8MeasurementModules(), device });
   assert.ok(result.absolute.some((found) => found.startsWith('successful Save status: expected "Previewing 1 change · not saved; leaving this page reverts them" from real W1 state and retained edits, got "Previewing 2 changes')), `LOW-8: caught: ${JSON.stringify(result.absolute)}`);
 });
@@ -15809,7 +15877,8 @@ async function intDuplicateAfterSave(t, failed, module) {
     assert.match(root.querySelector(`[data-row="${key}"] .mk`).textContent, /^previewing/, "PIXD-104: marker agrees with W1's effective preview");
     assert.equal(statusText(root), failed
       ? "Not saved: Repair config.json before saving."
-      : "Previewing 2 changes · not saved; leaving this page reverts them", "PIXD-104: Save status agrees with W1 and the retained edit");
+      // One retained edit; W1's kept preview of the saved value is not a change (PIXD-110 LOW-2).
+      : "Previewing 1 change · not saved; leaving this page reverts them", "PIXD-104: Save status agrees with W1 and the retained edit");
   } finally {
     release?.();
     globalThis.fetch = fetchBeforeHold;
@@ -16224,13 +16293,21 @@ test("gate r3 A7: real refusals retain their action label; timeout subjects surv
   for (const lang of ["en", "de"]) {
     document.documentElement.setAttribute("lang", lang);
     assert.match(failureMessage(refusal.message, "Not changed"), /^Not changed:/);
-    for (const [label, subject] of [["Not changed", ""], ["Not switched", "Switch"], ["Not saved", "Save"], ["Not restored", "Restore"], ["Not copied", "Copy"], ["Not cleared", "Clear"], ["Not retried", "Retry"], ["Not reverted", "Revert"], ["Not reloaded", "Reload"], ["Not previewed", "Preview"], ["Settings not previewed", "Settings preview"], ["Settings preview of Clock not ended", "Settings preview of Clock"], ["The log could not be loaded", "The log"], ["config.json could not be loaded", "config.json"]]) {
+    for (const [label, subject] of [["Not changed", ""], ["Not switched", "Switch"], ["Not saved", "Save"], ["Not restored", "Restore"], ["Not copied", "Copy"], ["Not cleared", "Clear"], ["Not retried", "Retry"], ["Not reverted", "Revert"], ["Not reloaded", "Reload"], ["Not previewed", "Preview"], ["Settings not previewed", "Settings preview"], ["Settings preview of Clock not ended", "Settings preview of Clock"]]) {
       const text = failureMessage(`${label}: pixdcon did not answer within 15 s.`, label);
       const claim = lang === "de" ? subject ? "nicht bestätigt" : "Nicht bestätigt" : subject ? "not confirmed" : "Not confirmed";
       const reason = lang === "de" ? "pixdcon hat innerhalb von 15 s nicht geantwortet." : "pixdcon did not answer within 15 s.";
       assert.equal(text, `${subject ? `${subject} ` : ""}${claim}: ${reason}`);
       assert.equal(failureMessage(text), text, "PIXD-105: formatting a stored failure again preserves its subject");
       assert.doesNotMatch(text, /Not changed|Nicht geändert/);
+    }
+    // A load keeps its label (PIXD-110 LOW-3): not a write, so not "not confirmed".
+    for (const label of ["The log could not be loaded", "config.json could not be loaded"]) {
+      const text = failureMessage(`${label}: pixdcon did not answer within 15 s.`, label);
+      const reason = lang === "de" ? "pixdcon hat innerhalb von 15 s nicht geantwortet." : "pixdcon did not answer within 15 s.";
+      assert.equal(text, `${label}: ${reason}`);
+      assert.equal(failureMessage(text), text, "formatting it again keeps it");
+      assert.doesNotMatch(text, /not confirmed|nicht bestätigt/);
     }
   }
 }));
