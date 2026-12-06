@@ -404,13 +404,17 @@ test("saver (PIXD-146, Codex round 3 on #83): commit sends a row's draft and not
  * @param {Record<string, unknown>} held
  */
 function server(held) {
+  // The signature of the form as last built: frames.js rebuilds only when the overview differs (sigOf) (gate r1).
+  let sig = JSON.stringify(held);
   return {
     held,
     /** @param {ReturnType<typeof createSaver>} saver @param {Record<string, unknown>} form */
     rebuild(saver, form) {
+      if (JSON.stringify(held) === sig) return false;
       if (saver.pending().length || saver.settling || saver.busy) return false;
       Object.assign(form, held);
       saver.rebase({ ...held });
+      sig = JSON.stringify(held);
       return true;
     },
   };
@@ -480,5 +484,47 @@ test("saver (PIXD-169): a committed draft back at the baseline after a failed sa
   void r.saver.retry(NAME);
   await settle();
   assert.deepEqual(r.patches[2]?.body, { displayName: "a" });
+});
+
+test("saver (PIXD-169, gate r1): a person who moves a row back while its Retry runs keeps that newer try when the Retry fails; it goes once, at the baseline", async () => {
+  const px = server({ gamma: 0.65 });
+  const r = rig({ gamma: 0.65 }, { after: (saver, form) => px.rebuild(saver, form) });
+  r.edit("gamma", 0.7, true);
+  await r.pass(SETTLE_MS);
+  px.held.gamma = 0.7; // it arrived; the answer did not
+  r.patches[0].fail("pixdcon did not answer in time");
+  await settle();
+  assert.equal(r.saver.marks.get("gamma")?.state, "failed");
+  void r.saver.retry("gamma"); // sends 0.7 again
+  await settle();
+  assert.deepEqual(r.patches[1]?.body, { settings: { gamma: 0.7 } });
+  r.edit("gamma", 0.65, true); // the person slides back while the Retry runs
+  await r.pass(SETTLE_MS);
+  r.patches[1].fail("pixdcon did not answer in time");
+  await settle();
+  assert.deepEqual(r.patches[2]?.body, { settings: { gamma: 0.65 } }, "the newer try goes, at the baseline");
+  px.held.gamma = 0.65;
+  r.patches[2].ok();
+  await settle();
+  assert.equal(r.patches.length, 3);
+  assert.deepEqual([r.saver.failed(), r.saver.pending()], [[], []]);
+  assert.equal(px.held.gamma, 0.65);
+});
+
+test("saver (PIXD-169, gate r1): a retried row whose value the browser refuses ends its try: it says why, sends nothing, and does not hold the form's rebuild", async () => {
+  /** @type {Record<string, unknown>} */
+  const refused = {};
+  const r = rig({ battery_mah: 1200 }, { problem: (key) => (refused[key] ? "Whole numbers only" : "") });
+  r.edit("battery_mah", 1500);
+  await r.pass(0);
+  r.patches[0].fail("no answer");
+  await settle();
+  // The person types 1200.1: the form reads it as 1200 (the baseline), the browser refuses it.
+  refused.battery_mah = true;
+  r.edit("battery_mah", 1200, true);
+  await r.pass(SETTLE_MS);
+  assert.equal(r.patches.length, 1, "nothing is sent");
+  assert.deepEqual(r.saver.marks.get("battery_mah"), { state: "failed", text: "Whole numbers only", until: Infinity, retry: false });
+  assert.deepEqual(r.saver.pending(), [], "the form may be rebuilt from pixdcon's answer");
 });
 

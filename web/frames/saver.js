@@ -88,9 +88,19 @@ export function createSaver(deps) {
    * @type {Set<string>}
    */
   const forced = new Set();
+  /** When each forced row was tried again, by `tries` (gate r1: a save ends only the tries made before it started). @type {Map<string, number>} */
+  const triedAt = new Map();
+  let tries = 0;
   /** A row is tried again: an uncertain one must go, whatever its value. @param {string} key */
   function again(key) {
-    if (uncertain.has(key)) forced.add(key);
+    if (!uncertain.has(key)) return;
+    forced.add(key);
+    triedAt.set(key, ++tries);
+  }
+  /** The try of a forced row is over (it went through, or failed, or the browser refused its value). @param {string} key */
+  function settle(key) {
+    forced.delete(key);
+    triedAt.delete(key);
   }
   /** What waits to go: changed rows, and uncertain rows tried again. @param {Record<string, unknown>} values */
   function waiting(values) {
@@ -122,7 +132,11 @@ export function createSaver(deps) {
     for (const key of waiting(values)) {
       if (marks.get(key)?.state === "failed" || drafts.has(key)) continue;
       const problem = deps.problem(key);
-      if (problem) marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
+      if (problem) {
+        marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
+        // The try ends here: a value the browser refuses never blocks the form's rebuild (gate r1).
+        settle(key);
+      }
       else sent[key] = values[key];
     }
     if (Object.keys(sent).length === 0) {
@@ -142,6 +156,7 @@ export function createSaver(deps) {
    */
   async function save(body, sent) {
     const keys = Object.keys(sent);
+    const started = tries;
     busy = true;
     note = null;
     for (const key of keys) marks.delete(key);
@@ -151,7 +166,7 @@ export function createSaver(deps) {
       Object.assign(baseline, sent);
       for (const key of keys) {
         uncertain.delete(key);
-        forced.delete(key);
+        settle(key);
       }
       savedAt = now();
       for (const key of keys) marks.set(key, { state: "saved", text: deps.savedText(key), until: savedAt + SAVED_MS, retry: false });
@@ -169,8 +184,12 @@ export function createSaver(deps) {
       const same = (key, values) => JSON.stringify(current[key]) === JSON.stringify(values[key]);
       for (const key of keys) {
         uncertain.add(key); // pixdcon may hold it or not (PIXD-169)
-        forced.delete(key); // tried again only by the person, never by a loop
-        if (drafts.has(key) || same(key, sent) || same(key, baseline))
+        // Tried again by the person while this save ran: that newer try
+        // stands and goes with the drain. Otherwise this try is over: only
+        // the person tries again, never a loop (gate r1).
+        const newer = (triedAt.get(key) ?? 0) > started;
+        if (!newer) settle(key);
+        if (!newer && (drafts.has(key) || same(key, sent) || same(key, baseline)))
           marks.set(key, { state: "failed", text, until: Infinity, retry: true });
       }
       if (keys.length === 0) note = text;
@@ -198,6 +217,7 @@ export function createSaver(deps) {
       baseline = values;
       // pixdcon's answer settles what nobody tried again (PIXD-169).
       for (const key of [...uncertain]) if (!forced.has(key)) uncertain.delete(key);
+      // (forced rows are pending: the page does not rebuild under them)
       for (const [key, mark] of marks) if (mark.state === "failed") marks.delete(key);
     },
     /**
