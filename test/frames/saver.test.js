@@ -245,6 +245,18 @@ test("saver (PIXD-159): a row edited again while its save runs is not marked by 
   assert.deepEqual(r.saver.failed(), ["fit"]);
 });
 
+test("saver (PIXD-159, gate r1): a row moved back to what pixdcon had while its save ran still says that save failed; nothing new goes, so the failure is not hidden", async () => {
+  const r = rig({ gamma: 0.65 });
+  r.edit("gamma", 0.7, true);
+  await r.pass(SETTLE_MS);
+  r.edit("gamma", 0.65, true);
+  await r.pass(SETTLE_MS);
+  r.patches[0].fail("pixdcon did not answer in time");
+  await settle();
+  assert.equal(r.patches.length, 1, "nothing to send: the form holds what pixdcon had");
+  assert.deepEqual(r.saver.marks.get("gamma"), { state: "failed", text: "Not saved: pixdcon did not answer in time", until: Infinity, retry: true });
+});
+
 test("saver: a value the browser refuses is not sent and says why, without Retry; the other rows go", async () => {
   const r = rig({ battery_mah: 1200, order: "date" }, { problem: (key) => (key === "battery_mah" ? "Value must be greater than or equal to 100." : "") });
   r.edit("battery_mah", 5, true);
