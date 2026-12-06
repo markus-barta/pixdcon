@@ -522,6 +522,8 @@ async function drawPvCons(d, cx, cy, productionW, consumptionW, pvColor, consCol
 // 16 buckets of 90 min: 6 h is exactly 4 px, so the 00/06/12/18/24 ticks sit evenly (PIXD-62).
 // Until 2026-10-09 the day had 18 × 80-min buckets; such a state file is re-binned on load.
 const BOILER_BUCKETS = 16;
+/** A replacement takes its predecessor's final flush this long after it starts (PIXD-162). */
+const BOILER_ADOPT_MS = 5000;
 const BOILER_BUCKET_MIN = 90;
 const BOILER_LEGACY_BUCKETS = 18;
 const BOILER_LEGACY_BUCKET_MIN = 80;
@@ -1785,6 +1787,13 @@ export default {
     }
     this._ensureBoilerDay(new Date());
     this._boilerSampling = true;
+    // A replacement (scene reload) read the file before the instance it
+    // replaces wrote its final flush: take that a few seconds later, before
+    // its own first sample (PIXD-162).
+    this._boilerSampled = false;
+    this._boilerAdoptTimer = setTimeout(() => {
+      this._boilerAdopting = this._adoptBoilerFlush();
+    }, BOILER_ADOPT_MS);
     this._boilerTimer = setInterval(() => { void this._sampleBoiler(); }, BOILER_SAMPLE_MS);
   },
 
@@ -1827,10 +1836,33 @@ export default {
       const bucket = this._boilerHistory.buckets[index];
       bucket.sum += current;
       bucket.count++;
+      this._boilerSampled = true;
       this._boilerDirty = true;
       this._boilerRevision++;
     }
     await this._saveBoilerHistory(newDay || bucketChanged);
+  },
+
+  async _adoptBoilerFlush() {
+    // Today's file with more samples than this instance holds is the final
+    // flush of the instance it replaced (PIXD-162). Anything else (no file,
+    // another day, fewer samples, unreadable, or this instance sampled
+    // already) keeps what it has.
+    if (this._boilerSampled || !this._boilerSampling) return;
+    try {
+      const saved = JSON.parse(await fs.readFile(this._boilerStatePath, "utf8"));
+      if (this._boilerSampled || !this._boilerSampling) return;
+      const today = boilerLocalDate(new Date());
+      const valid = Array.isArray(saved?.buckets) && saved.buckets.length === BOILER_BUCKETS &&
+        saved.buckets.every((b) => b && Number.isFinite(b.sum) &&
+          Number.isSafeInteger(b.count) && b.count >= 0 && (b.count > 0 || b.sum === 0));
+      const samples = (history) => history.buckets.reduce((n, b) => n + b.count, 0);
+      if (!valid || saved.date !== today || this._boilerHistory.date !== today) return;
+      if (samples(saved) <= samples(this._boilerHistory)) return;
+      this._boilerHistory = saved;
+      this._boilerDirty = false;
+      this._boilerRevision++;
+    } catch {}
   },
 
   _saveBoilerHistory(force = false) {
@@ -1856,6 +1888,8 @@ export default {
 
   async _stopBoilerHistory() {
     this._boilerSampling = false;
+    if (this._boilerAdoptTimer) clearTimeout(this._boilerAdoptTimer);
+    this._boilerAdoptTimer = null;
     if (this._boilerTimer) clearInterval(this._boilerTimer);
     this._boilerTimer = null;
     if (!this._boilerSave) return; // init failed before the history started
