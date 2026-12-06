@@ -187,7 +187,7 @@
       "was": "SceneRegistry.sync"
     },
     {
-      "site": "src/frames/album.js:615",
+      "site": "src/frames/album.js:625",
       "id": "timer:this.clock.every#1",
       "input": "the album sync interval (15 min) ticks",
       "metadata": "started flag; ticker handle",
@@ -195,7 +195,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:676",
+      "site": "src/frames/album.js:686",
       "id": "timer:this.clock.every#2",
       "input": "the first sync after the start delay",
       "metadata": "started flag; kick handle (cancelled after its first tick)",
@@ -203,7 +203,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:1110",
+      "site": "src/frames/album.js:1120",
       "id": "timer:this.clock.sleep#1",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -211,7 +211,16 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1132",
+      "site": "src/frames/album.js:429",
+      "id": "iterate:for await#1",
+      "input": "the body of one photo download, chunk by chunk",
+      "metadata": "none of its own: the chunks belong to the download that is being read",
+      "fence": "none",
+      "test": "test/frames/album.test.js: PIXD-161:",
+      "why": "read inside the download that asked for it, counted against MAX_PHOTO_BYTES and cut off there (PIXD-161); the download as a whole is fenced by the sync generation where its result is applied"
+    },
+    {
+      "site": "src/frames/album.js:1142",
       "id": "timer:this.clock.sleep#2",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -219,7 +228,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1152",
+      "site": "src/frames/album.js:1162",
       "id": "fetch:this.deps.fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -227,7 +236,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1153",
+      "site": "src/frames/album.js:1163",
       "id": "fetch:fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -235,7 +244,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1179",
+      "site": "src/frames/album.js:1189",
       "id": "timer:this.clock.sleep#3",
       "input": "the timeout of one iCloud request",
       "metadata": "the request's own race",

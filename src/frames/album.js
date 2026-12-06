@@ -419,10 +419,20 @@ async function readPhoto(response) {
     } catch {}
     throw new TooLarge(`larger than ${MAX_PHOTO_BYTES} bytes`);
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > MAX_PHOTO_BYTES)
-    throw new TooLarge(`larger than ${MAX_PHOTO_BYTES} bytes`);
-  return bytes;
+  // Counted while it streams, so an answer without Content-Length (or with
+  // a wrong one) is cut off at the limit, not buffered whole (PIXD-161).
+  // Leaving the loop cancels the stream.
+  /** @type {Uint8Array[]} */
+  const chunks = [];
+  let total = 0;
+  if (response.body)
+    for await (const chunk of response.body) {
+      total += chunk.byteLength;
+      if (total > MAX_PHOTO_BYTES)
+        throw new TooLarge(`larger than ${MAX_PHOTO_BYTES} bytes`);
+      chunks.push(chunk);
+    }
+  return Buffer.concat(chunks, total);
 }
 
 /**
