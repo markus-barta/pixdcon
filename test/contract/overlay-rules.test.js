@@ -702,22 +702,13 @@ test("PIXD-165: a previewed scene that is removed never takes the controller dow
     assert.equal(world.settings.previews.size, 0, `announced=${announced}: the preview is gone`);
     assert.deepEqual(world.settings.endPreview("page"), [], "ending it again reports nothing");
     assert.equal(world.settings.state(D, "A").values.n.effective, 1, "other scenes unaffected");
-    // B comes back under the same key. Nothing runs it (D shows A), and
-    // nobody asks for its state: it is sent anyway, newer than the one the
-    // page holds, so the page takes it (gate r1: a reset revision was
-    // refused as not newer; gate r2: without a running instance nothing
-    // sent it).
-    /** @type {any[]} */
-    const sent = [];
-    const listen = (/** @type {any} */ state) => {
-      if (state.device === D && state.scene === "B") sent.push(state);
-    };
-    world.settings.on("settings", listen);
+    // B comes back under the same key. Read as a page does when it shows B:
+    // newer than the state the page holds, so the page takes it (gate r1: a
+    // reset revision was refused as not newer). That nothing sends it by
+    // itself is older than this ticket: PIXD-167.
     scenes.get = get;
     scenes.emit("changed", { keys: ["B"] });
-    world.settings.off("settings", listen);
-    const back = sent.at(-1);
-    assert.ok(back, `announced=${announced}: B's state was sent`);
+    const back = world.settings.state(D, "B");
     assert.equal(back.preview, null);
     assert.equal(back.values.n.effective, 1);
     assert.equal(back.incarnation, held.incarnation);
@@ -771,33 +762,29 @@ test("PIXD-165 (gate r1): a cleanup that fails for another reason than a missing
     .listeners("changed")
     .filter((handler) => overlays.listeners("changed").includes(handler));
   assert.equal(handlers.length, 1, "the settings refresh handler");
-  assert.doesNotThrow(() => handlers[0]({ keys: ["B"] }));
+  // While B fails, X is previewed and then removed: B's failure must not
+  // keep X's preview (gate r3).
+  world.settings.sessionConnection("other", true);
+  world.settings.preview(D, "X", { session: "other", draft: 1, values: { n: 9 } });
+  const failing = scenes.get;
+  scenes.get = (key) => (key === "X" ? undefined : failing(key));
+  assert.doesNotThrow(() => handlers[0]({ keys: ["B", "X"] }));
   assert.ok(
     logged.some(([message]) => String(message).includes("Refreshing settings failed")),
     "the refresh logged the failure",
   );
+  assert.equal(world.settings.previews.size, 0, "X's preview ended with X despite B's failure");
   assert.deepEqual(unhandled, [], "no unhandled rejection");
 });
 
-test("PIXD-165 (gate r2): the scenes watched for their return are bounded; revisions of a device never go back within its incarnation", async (t) => {
+test("PIXD-165 (gate r2): settings revisions of a device never go back within its incarnation: a scene shown for the first time, or again after it was gone, counts on from the device's highest", async (t) => {
   const world = await serviceWorld(t);
-  const before = world.settings.state(D, "A");
-  const states = world.settings.states.get(D);
-  assert.ok(states);
-  // 100 scenes that were shown and are gone now (the registry knows none).
-  for (let i = 0; i < 100; i++) states.set(`gone-${i}`, before);
-  const { overlays, registry } = world.settings.deps;
-  const [refresh] = registry
-    .listeners("changed")
-    .filter((handler) => overlays.listeners("changed").includes(handler));
-  refresh({ keys: [] });
-  assert.equal(world.settings.gone.size, 64, "the newest 64");
-  assert.ok(world.settings.gone.has(JSON.stringify([D, "gone-99"])));
-  assert.ok(!world.settings.gone.has(JSON.stringify([D, "gone-0"])));
-  // A scene shown for the first time counts on from the device's highest
-  // revision, so even a scene no longer watched cannot come back older.
-  const first = world.settings.state(D, "C");
-  assert.ok(first.rev > before.rev, `C ${first.rev} after A ${before.rev}`);
+  const a = world.settings.state(D, "A");
+  world.settings.preview(D, "A", { session: "page", draft: 1, values: { n: 4 } });
+  const previewed = world.settings.state(D, "A");
+  assert.ok(previewed.rev > a.rev);
+  const c = world.settings.state(D, "C");
+  assert.ok(c.rev > previewed.rev, `C ${c.rev} after A ${previewed.rev}`);
 });
 
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {

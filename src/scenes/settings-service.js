@@ -130,14 +130,6 @@ export class SettingsService extends EventEmitter {
      * @type {Map<string, {incarnation: number, rev: number}>}
      */
     this.revFloor = new Map();
-    /**
-     * Scenes that went away while their device stayed, pair(device, scene),
-     * newest last, at most GONE_KEPT: when one comes back, its state is
-     * sent again at once, also when nothing runs it (PIXD-165).
-     *
-     * @type {Set<string>}
-     */
-    this.gone = new Set();
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -253,7 +245,6 @@ export class SettingsService extends EventEmitter {
     if (previous && isDeepStrictEqual(previous, next)) return previous;
     next.rev += 1;
     const frozen = freeze(next);
-    this.gone.delete(pair(device, scene));
     if (frozen.rev > this.floorOf(device, incarnation))
       this.revFloor.set(device, { incarnation, rev: frozen.rev });
     if (!this.states.has(device)) this.states.set(device, new Map());
@@ -679,6 +670,8 @@ export class SettingsService extends EventEmitter {
   }
 
   refreshStates() {
+    /** @type {{error: unknown} | null} */
+    let failure = null;
     for (const [device, states] of this.states) {
       if (!this.deps.runtime.device(device)) {
         for (const scene of states.keys())
@@ -688,31 +681,17 @@ export class SettingsService extends EventEmitter {
         continue;
       }
       for (const scene of [...states.keys()]) {
-        if (this.stateIfKnown(device, scene)) continue;
+        // One scene that fails stops neither the others nor the other
+        // devices; the first failure is rethrown at the end (PIXD-165).
+        try {
+          if (this.stateIfKnown(device, scene)) continue;
+        } catch (error) {
+          failure ??= { error };
+          continue;
+        }
         // The scene is gone: so are its previews (PIXD-165).
         states.delete(scene);
         this.previews.delete(pair(device, scene));
-        this.gone.delete(pair(device, scene)); // newest last
-        this.gone.add(pair(device, scene));
-        for (const old of this.gone) {
-          if (this.gone.size <= GONE_KEPT) break;
-          this.gone.delete(old);
-        }
-      }
-    }
-    // A scene that came back is sent again at once (state() emits it).
-    /** @type {{error: unknown} | null} */
-    let failure = null;
-    for (const key of [...this.gone]) {
-      const [device, scene] = /** @type {[string, string]} */ (JSON.parse(key));
-      if (!this.deps.runtime.device(device)) {
-        this.gone.delete(key);
-        continue;
-      }
-      try {
-        this.stateIfKnown(device, scene);
-      } catch (error) {
-        failure ??= { error };
       }
     }
     if (failure) throw failure.error;
@@ -827,8 +806,6 @@ function effectiveValues(state) {
 }
 /** How many ended pages are remembered (PIXD-95). */
 const ENDED_KEPT = 256;
-/** How many removed scenes are watched for their return (PIXD-165). */
-const GONE_KEPT = 64;
 
 /** @param {unknown} session @param {unknown} draft */
 function checkDraft(session, draft) {
