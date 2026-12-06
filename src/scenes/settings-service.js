@@ -130,6 +130,20 @@ export class SettingsService extends EventEmitter {
      * @type {Map<string, {incarnation: number, rev: number}>}
      */
     this.revFloor = new Map();
+    /**
+     * Scene keys whose states were dropped because the scene left the
+     * registry. When the registry names one as changed again, its state is
+     * sent for every device: a page that held the old one takes it
+     * (PIXD-167). Bounded by the scene keys the config names.
+     *
+     * @type {Set<string>}
+     */
+    this.removedScenes = new Set();
+    /**
+     * The registry "changed" handler, kept for tests.
+     * @type {((event?: {keys?: string[]}) => void) | null}
+     */
+    this.onRegistry = null;
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -163,13 +177,27 @@ export class SettingsService extends EventEmitter {
         this.deps.logger.error("[Settings] Refreshing settings failed", error);
       }
     };
+    /** @param {{keys?: string[]}} [event] */
+    const registry = (event) => {
+      if (!this.active) return;
+      refresh();
+      try {
+        this.sendReturned(event?.keys ?? []);
+      } catch (error) {
+        this.deps.logger.error(
+          "[Settings] Sending returned scenes failed",
+          error,
+        );
+      }
+    };
+    this.onRegistry = registry;
     this.deps.runtime.on("changed", runtime);
     this.deps.overlays.on("changed", overlays);
-    this.deps.registry.on("changed", overlays);
+    this.deps.registry.on("changed", registry);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtime),
       () => this.deps.overlays.off("changed", overlays),
-      () => this.deps.registry.off("changed", overlays),
+      () => this.deps.registry.off("changed", registry),
     );
   }
 
@@ -692,10 +720,38 @@ export class SettingsService extends EventEmitter {
           failure ??= { error };
           continue;
         }
-        // The scene is gone: so are its previews (PIXD-165).
+        // The scene is gone: so are its previews (PIXD-165). Its key is
+        // remembered so its return is sent (PIXD-167).
         states.delete(scene);
         this.previews.delete(pair(device, scene));
+        this.removedScenes.add(scene);
       }
+    }
+    if (failure) throw failure.error;
+  }
+
+  /**
+   * Scenes the registry names as changed that had left: their state is
+   * computed (and so sent, state() emits it) for every device it applies
+   * to, without a page asking (PIXD-167). A key that is still unknown stays
+   * remembered. The first failure is rethrown after all keys are handled.
+   *
+   * @param {string[]} keys
+   */
+  sendReturned(keys) {
+    /** @type {{error: unknown} | null} */
+    let failure = null;
+    for (const scene of keys) {
+      if (!this.removedScenes.has(scene)) continue;
+      let back = false;
+      for (const device of this.deps.runtime.get().devices) {
+        try {
+          if (this.stateIfKnown(device.name, scene)) back = true;
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
+      if (back) this.removedScenes.delete(scene);
     }
     if (failure) throw failure.error;
   }
