@@ -190,6 +190,31 @@ export async function createV1Instance(target, deps) {
       log(error);
     }
   };
+  // One wrapper per scene callback: subscribing the same callback again
+  // reaches the MQTT context as the same function, which then adds no second
+  // handler (PIXD-157, a scene's self-heal loop).
+  /** @type {WeakMap<object, (payload: string) => unknown>} */
+  const exact = new WeakMap();
+  /** @type {WeakMap<object, (payload: string, topic: string) => unknown>} */
+  const wildcard = new WeakMap();
+  /** @param {(payload: string) => unknown} callback */
+  const exactHandler = (callback) => {
+    /** @param {string} payload */
+    const make = (payload) => invoke(() => callback(payload));
+    if (typeof callback !== "function") return make;
+    const known = exact.get(callback) ?? make;
+    exact.set(callback, known);
+    return known;
+  };
+  /** @param {(payload: string, topic: string) => unknown} callback */
+  const wildcardHandler = (callback) => {
+    /** @param {string} payload @param {string} topic */
+    const make = (payload, topic) => invoke(() => callback(payload, topic));
+    if (typeof callback !== "function") return make;
+    const known = wildcard.get(callback) ?? make;
+    wildcard.set(callback, known);
+    return known;
+  };
   /** @returns {V1SceneContext} */
   const context = () => ({
     logger: deps.logger,
@@ -220,14 +245,10 @@ export async function createV1Instance(target, deps) {
     mqtt: {
       deviceName: mqtt.deviceName,
       subscribe(topic, callback) {
-        if (active)
-          mqtt.subscribe(topic, (payload) => invoke(() => callback(payload)));
+        if (active) mqtt.subscribe(topic, exactHandler(callback));
       },
       subscribeWildcard(pattern, callback) {
-        if (active)
-          mqtt.subscribeWildcard(pattern, (payload, topic) =>
-            invoke(() => callback(payload, topic)),
-          );
+        if (active) mqtt.subscribeWildcard(pattern, wildcardHandler(callback));
       },
       unsubscribeAll: () => mqtt.unsubscribeAll(),
     },

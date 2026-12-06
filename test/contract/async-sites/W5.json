@@ -28,7 +28,7 @@
       "test": "test/contract/scenes.test.js: scene runtime order:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:210",
+      "site": "src/scenes/v1-scene-adapter.js:235",
       "id": "subscribe:settings.subscribe#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -37,7 +37,7 @@
       "was": "createV1Instance"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:224",
+      "site": "src/scenes/v1-scene-adapter.js:248",
       "id": "subscribe:mqtt.subscribe#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -45,7 +45,7 @@
       "test": "test/contract/scenes.test.js: v1 scene contract:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:228",
+      "site": "src/scenes/v1-scene-adapter.js:251",
       "id": "subscribe:mqtt.subscribeWildcard#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -104,7 +104,7 @@
       "test": "test/contract/scenes.test.js: migration file contract:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:262",
+      "site": "src/scenes/v1-scene-adapter.js:283",
       "id": "timer:setTimeout#1",
       "input": "remaining frame-drain deadline during scene release",
       "metadata": "InstanceRef token, inactive instance, admitted frames and remaining loop stop budget",
@@ -136,7 +136,7 @@
       "test": "test/contract/scenes.test.js: scenes watcher order:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:253",
+      "site": "src/scenes/v1-scene-adapter.js:274",
       "id": "then:Promise.resolve().then#1",
       "input": "scheduled release teardown",
       "metadata": "InstanceRef and one shared releasing promise",
@@ -144,7 +144,7 @@
       "test": "test/contract/scenes.test.js: scene release: release and shutdown unsubscribe immediately"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:260",
+      "site": "src/scenes/v1-scene-adapter.js:281",
       "id": "then:Promise.allSettled().then#1",
       "input": "all admitted frames settle",
       "metadata": "snapshot of this instance frames at release",
@@ -152,7 +152,7 @@
       "test": "test/contract/scenes.test.js: scene release deadline: a hung frame"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:328",
+      "site": "src/scenes/v1-scene-adapter.js:349",
       "id": "then:Promise.resolve().then#2",
       "input": "admitted render starts",
       "metadata": "InstanceRef and frame promise registered before yielding",

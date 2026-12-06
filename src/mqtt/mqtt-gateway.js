@@ -475,6 +475,27 @@ export class MqttGateway extends EventEmitter {
   sceneContext(ref) {
     const owner = MqttGateway.sceneOwner(ref);
     let released = false;
+    /**
+     * The callbacks this instance subscribed, per filter. Subscribing the
+     * same callback to the same filter again (a scene's self-heal loop) adds
+     * no second handler: it asks the broker for the retained message again,
+     * which the one handler receives (PIXD-157).
+     *
+     * @type {Map<string, Set<unknown>>}
+     */
+    const held = new Map();
+    /** @param {string} filter @param {unknown} callback @returns {boolean} true when it was held already */
+    const again = (filter, callback) => {
+      if (!held.get(filter)?.has(callback)) return false;
+      void this.wireSubscribe(filter);
+      return true;
+    };
+    /** @param {string} filter @param {unknown} callback */
+    const hold = (filter, callback) => {
+      const callbacks = held.get(filter) ?? new Set();
+      callbacks.add(callback);
+      held.set(filter, callbacks);
+    };
     return {
       deviceName: ref.device,
       subscribe: (topic, callback) => {
@@ -485,18 +506,23 @@ export class MqttGateway extends EventEmitter {
           );
           return;
         }
+        if (again(topic, callback)) return;
         this.subscribe(owner, topic, (message) => {
           if (!released) return callback(message.payload);
         });
+        hold(topic, callback);
       },
       subscribeWildcard: (pattern, callback) => {
         if (released) return;
+        if (again(pattern, callback)) return;
         this.subscribe(owner, pattern, (message) => {
           if (!released) return callback(message.payload, message.topic);
         });
+        hold(pattern, callback);
       },
       unsubscribeAll: () => {
         released = true;
+        held.clear();
         this.unsubscribeAll(owner);
       },
     };
