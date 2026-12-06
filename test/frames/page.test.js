@@ -128,7 +128,9 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   // The form is not drawn anew while a person types in it.
   assert.match(source, /const typing = typedField\(document\.activeElement\) && Boolean\(card\.form\?\.contains\(/);
   // The queue's PATCH is the frame's route; it is the page's only PATCH.
-  assert.match(source, /patch: \(body\) => call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, body\),/);
+  assert.match(source, /patch: async \(body\) => \{\n\s+const answer = await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, body\);/);
+  // A change that went through but is not on disk yet says so (PIXD-158).
+  assert.match(source, /if \(typeof answer\?\.warning === "string"\) say\(answer\.warning, "bad"\);/);
   assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
   // Enter, Retry and "Send again" go through the same queue (gate PR #56, 1: what is edited meanwhile is drained by it).
   assert.match(source, /await card\.saver\.flushNow\(\);/);
