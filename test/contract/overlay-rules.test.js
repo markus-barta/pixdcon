@@ -687,6 +687,7 @@ test("PIXD-165: a previewed scene that is removed never takes the controller dow
       world.settings.preview(D, "B", { session: "page", draft: 1, values: { n: 7 } }).applied,
       true,
     );
+    const held = world.settings.state(D, "B"); // what the page holds
     // Scene B goes away (raw config edit, watcher, overlay-only scene); the device stays.
     const get = scenes.get;
     scenes.get = (key) => (key === "B" ? undefined : get(key));
@@ -701,7 +702,68 @@ test("PIXD-165: a previewed scene that is removed never takes the controller dow
     assert.equal(world.settings.previews.size, 0, `announced=${announced}: the preview is gone`);
     assert.deepEqual(world.settings.endPreview("page"), [], "ending it again reports nothing");
     assert.equal(world.settings.state(D, "A").values.n.effective, 1, "other scenes unaffected");
+    // B comes back under the same key: its state counts on from the one the
+    // page holds, so the page takes it (gate r1: a reset revision was refused
+    // as not newer and the page kept showing the ended preview).
+    scenes.get = get;
+    scenes.emit("changed", { keys: ["B"] });
+    const back = world.settings.state(D, "B");
+    assert.equal(back.preview, null);
+    assert.equal(back.values.n.effective, 1);
+    assert.equal(back.incarnation, held.incarnation);
+    assert.ok(back.rev > held.rev, `announced=${announced}: rev ${back.rev} after ${held.rev}`);
   }
+  assert.deepEqual(unhandled, [], "no unhandled rejection");
+});
+
+test("PIXD-165 (gate r1): a cleanup that fails for another reason than a missing scene is logged, and the controller stays up", async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  /** @param {unknown} reason */
+  const record = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", record);
+  t.after(() => process.off("unhandledRejection", record));
+  const world = await serviceWorld(t);
+  const scenes = world.app.modules.scenes;
+  /** @type {unknown[][]} */
+  const logged = [];
+  const logger = world.settings.deps.logger;
+  const error = logger.error;
+  logger.error = (/** @type {unknown[]} */ ...args) => {
+    logged.push(args);
+  };
+  t.after(() => {
+    logger.error = error;
+  });
+  world.settings.sessionConnection("page", true);
+  world.settings.preview(D, "B", { session: "page", draft: 1, values: { n: 7 } });
+  // The registry fails for B (not a missing scene); nobody announces it.
+  const get = scenes.get;
+  scenes.get = (key) => {
+    if (key === "B") throw new Error("registry broken");
+    return get(key);
+  };
+  world.settings.sessionConnection("page", false);
+  await world.clock.advance(6000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(
+    logged.some(([message]) => String(message).includes("lost page's previews")),
+    "the grace timer logged the failure",
+  );
+  assert.equal(world.settings.previews.size, 0);
+  // An event that refreshes the states hits the same failure: logged too.
+  // (Only the settings service's handler: other listeners read the stub.)
+  logged.length = 0;
+  const { overlays, registry } = world.settings.deps;
+  const handlers = registry
+    .listeners("changed")
+    .filter((handler) => overlays.listeners("changed").includes(handler));
+  assert.equal(handlers.length, 1, "the settings refresh handler");
+  assert.doesNotThrow(() => handlers[0]({ keys: ["B"] }));
+  assert.ok(
+    logged.some(([message]) => String(message).includes("Refreshing settings failed")),
+    "the refresh logged the failure",
+  );
   assert.deepEqual(unhandled, [], "no unhandled rejection");
 });
 

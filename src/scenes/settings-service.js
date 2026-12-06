@@ -120,6 +120,15 @@ export class SettingsService extends EventEmitter {
     this.ended = new Map();
     /** Sessions whose live connection is open (PIXD-95). @type {Set<string>} */
     this.live = new Set();
+    /**
+     * The last state revision of a scene that went away while its device
+     * stayed: pair(device, scene) → incarnation and revision. A scene that
+     * comes back under the same key in the same incarnation counts on from
+     * there, so a page that held the old state takes the new one (PIXD-165).
+     *
+     * @type {Map<string, {incarnation: number, rev: number}>}
+     */
+    this.goneRevs = new Map();
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -140,10 +149,18 @@ export class SettingsService extends EventEmitter {
       )
         return;
       this.runtimeRev = effective.rev;
-      this.refreshStates();
+      refresh();
     };
     const overlays = () => {
-      if (this.active) this.refreshStates();
+      if (this.active) refresh();
+    };
+    // An event handler must not take the controller down (PIXD-165).
+    const refresh = () => {
+      try {
+        this.refreshStates();
+      } catch (error) {
+        this.deps.logger.error("[Settings] Refreshing settings failed", error);
+      }
     };
     this.deps.runtime.on("changed", runtime);
     this.deps.overlays.on("changed", overlays);
@@ -216,7 +233,7 @@ export class SettingsService extends EventEmitter {
       scene,
       epoch: this.deps.epoch,
       incarnation,
-      rev: previous?.rev ?? 0,
+      rev: previous?.rev ?? this.revBefore(device, scene, incarnation),
       schema: meta.settingsSchema,
       values,
       savedFrom: runtime.blobKeys.includes("sceneSettings") ? "blob" : "config",
@@ -227,6 +244,7 @@ export class SettingsService extends EventEmitter {
     if (previous && isDeepStrictEqual(previous, next)) return previous;
     next.rev += 1;
     const frozen = freeze(next);
+    this.goneRevs.delete(pair(device, scene));
     if (!this.states.has(device)) this.states.set(device, new Map());
     this.states.get(device)?.set(scene, frozen);
     if (this.active) {
@@ -640,15 +658,36 @@ export class SettingsService extends EventEmitter {
         for (const scene of states.keys())
           this.previews.delete(pair(device, scene));
         this.states.delete(device);
+        for (const key of [...this.goneRevs.keys()])
+          if (JSON.parse(key)[0] === device) this.goneRevs.delete(key);
         continue;
       }
-      for (const scene of [...states.keys()]) {
+      for (const [scene, last] of [...states]) {
         if (this.stateIfKnown(device, scene)) continue;
-        // The scene is gone: so are its previews (PIXD-165).
+        // The scene is gone: so are its previews; its revision is kept
+        // for its return (PIXD-165).
         states.delete(scene);
         this.previews.delete(pair(device, scene));
+        this.goneRevs.set(pair(device, scene), {
+          incarnation: last.incarnation,
+          rev: last.rev,
+        });
       }
     }
+  }
+
+  /**
+   * The revision a new state of this scene counts on from: the one it had
+   * when it went away in this incarnation, else 0 (PIXD-165).
+   *
+   * @param {string} device
+   * @param {string} scene
+   * @param {number} incarnation
+   * @returns {number}
+   */
+  revBefore(device, scene, incarnation) {
+    const gone = this.goneRevs.get(pair(device, scene));
+    return gone?.incarnation === incarnation ? gone.rev : 0;
   }
 
   /**
