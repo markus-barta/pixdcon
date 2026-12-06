@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import home2 from "../../scenes/pixoo/home2.js";
+import home3 from "../../scenes/pixoo/home3.js";
 import { memoryPixooSurface } from "../helpers/pixoo-surface.js";
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
@@ -472,4 +473,110 @@ test("Node-RED's real payload: temp_c as a numeric string, with state and checke
   send({ state: "ok", temp_c: "warm", checked_at: now });
   send({ state: "ok", temp_c: "", checked_at: now });
   assert.equal(scene._boilerCurrent(), 55);
+});
+
+/** Fire a scene's adopt timer (mocked timers) and wait for its read (PIXD-162). @param {any} scene @param {Map<any, {cb: Function, ms: number}>} active */
+async function adoptOf(scene, active) {
+  const timer = active.get(scene._boilerAdoptTimer);
+  assert.equal(timer?.ms, 5000, "the adopt timer");
+  timer?.cb();
+  await scene._boilerAdopting;
+}
+
+test("PIXD-162: a reloaded scene keeps the samples its predecessor took after its last save: the replacement takes the predecessor's final flush before its own first sample", async (t) => {
+  const setTime = clock(t, "2026-10-08T00:10:00+02:00");
+  const active = timers(t);
+  const old = await setup(t);
+  old.publish(50);
+  for (let minute = 11; minute <= 14; minute++) {
+    setTime(`2026-10-08T00:${minute}:00+02:00`);
+    await old.scene._sampleBoiler();
+  }
+  await old.scene._saveBoilerHistory(true); // a regular save: 4 samples on disk
+  for (let minute = 15; minute <= 17; minute++) {
+    setTime(`2026-10-08T00:${minute}:00+02:00`);
+    await old.scene._sampleBoiler(); // 3 more, not saved yet (5-min batching)
+  }
+  // The replacement is prepared first (acquire before release): it reads 4.
+  const replacement = Object.create(home2);
+  replacement._boilerStatePath = old.path;
+  t.mock.method(replacement, "_startSyncboxPoll", () => {});
+  const handlers = new Map();
+  const ctx = {
+    ...old.ctx,
+    mqtt: {
+      subscribe: (/** @type {string} */ key, /** @type {Function} */ cb) => handlers.set(key, cb),
+      subscribeWildcard: (/** @type {string} */ key, /** @type {Function} */ cb) => handlers.set(key, cb),
+      unsubscribeAll: () => handlers.clear(),
+    },
+  };
+  await replacement.init(ctx);
+  t.after(async () => {
+    if (replacement._boilerSampling) await replacement.destroy(ctx);
+  });
+  assert.equal(replacement._boilerHistory.buckets[0].count, 4);
+  // Then the old instance is released: its final flush writes all 7.
+  await old.scene.destroy(old.ctx);
+  // A few seconds after it started the replacement takes the flush; its
+  // first sample adds its own.
+  await adoptOf(replacement, active);
+  handlers.get(topic)(JSON.stringify({ state: "ok", temp_c: 52 }));
+  setTime("2026-10-08T00:18:00+02:00");
+  await replacement._sampleBoiler();
+  assert.deepEqual(replacement._boilerHistory.buckets[0], { sum: 7 * 50 + 52, count: 8 }, "7 of the predecessor and its own");
+  await replacement._saveBoilerHistory(true);
+  assert.equal(JSON.parse(await fs.readFile(old.path, "utf8")).buckets[0].count, 8);
+});
+
+test("PIXD-162 (home3): the same hand-over of the boiler history on a reload", async (t) => {
+  const setTime = clock(t, "2026-10-08T00:10:00+02:00");
+  const active = timers(t);
+  const dir = await fs.mkdtemp(join(tmpdir(), "pixdcon-boiler3-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const path = join(dir, ".state", "home3-boiler.json");
+  /** @param {Map<string, Function>} handlers */
+  const ctxOf = (handlers) => ({
+    logger,
+    settings: { all: () => ({}), subscribe: () => () => {} },
+    mqtt: {
+      subscribe: (/** @type {string} */ key, /** @type {Function} */ cb) => handlers.set(key, cb),
+      subscribeWildcard: (/** @type {string} */ key, /** @type {Function} */ cb) => handlers.set(key, cb),
+      unsubscribeAll: () => handlers.clear(),
+    },
+  });
+  const start = async () => {
+    const scene = Object.create(home3);
+    scene._boilerStatePath = path;
+    t.mock.method(scene, "_startSyncboxPoll", () => {});
+    const handlers = new Map();
+    const ctx = ctxOf(handlers);
+    await scene.init(ctx);
+    t.after(async () => {
+      if (scene._boilerSampling) await scene.destroy(ctx);
+    });
+    const boilerTopic = [...handlers.keys()].find((key) => key.includes("health/boiler"));
+    assert.ok(boilerTopic, "home3 subscribes to the boiler topic");
+    const publish = (/** @type {number} */ temp) =>
+      handlers.get(boilerTopic)(JSON.stringify({ state: "ok", temp_c: temp }));
+    return { scene, ctx, publish };
+  };
+  const old = await start();
+  old.publish(50);
+  for (let minute = 11; minute <= 14; minute++) {
+    setTime(`2026-10-08T00:${minute}:00+02:00`);
+    await old.scene._sampleBoiler();
+  }
+  await old.scene._saveBoilerHistory(true);
+  for (let minute = 15; minute <= 17; minute++) {
+    setTime(`2026-10-08T00:${minute}:00+02:00`);
+    await old.scene._sampleBoiler();
+  }
+  const replacement = await start();
+  assert.equal(replacement.scene._boilerHistory.buckets[0].count, 4);
+  await old.scene.destroy(old.ctx);
+  await adoptOf(replacement.scene, active);
+  replacement.publish(52);
+  setTime("2026-10-08T00:18:00+02:00");
+  await replacement.scene._sampleBoiler();
+  assert.deepEqual(replacement.scene._boilerHistory.buckets[0], { sum: 7 * 50 + 52, count: 8 });
 });
