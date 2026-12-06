@@ -131,7 +131,14 @@ export function createSaver(deps) {
       deps.saved?.(body);
     } catch (error) {
       const text = deps.failedText(error);
-      for (const key of keys) marks.set(key, { state: "failed", text, until: Infinity, retry: true });
+      // A row edited again while this save ran (and no longer a draft) has
+      // a newer value: this failure is not its, and the drain below sends
+      // it (PIXD-159). A row still being typed in says the failure until its
+      // draft is committed (PIXD-146).
+      const current = deps.alive() ? deps.read() : sent;
+      for (const key of keys)
+        if (drafts.has(key) || JSON.stringify(current[key]) === JSON.stringify(sent[key]))
+          marks.set(key, { state: "failed", text, until: Infinity, retry: true });
       if (keys.length === 0) note = text;
     }
     busy = false;

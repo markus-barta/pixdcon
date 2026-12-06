@@ -224,6 +224,27 @@ test("saver: a failed resend says so in the form's note; a failed change says so
   assert.deepEqual(r.patches[5].body, { settings: { order: "newest" } });
 });
 
+test("saver (PIXD-159): a row edited again while its save runs is not marked by that save's failure; its newer value goes, unchanged rows say why and offer Retry", async () => {
+  const r = rig({ gamma: 0.65, fit: "fill" });
+  r.edit("gamma", 0.7, true);
+  r.edit("fit", "fit");
+  await r.pass(SETTLE_MS);
+  assert.deepEqual(r.patches.map((p) => p.body), [{ settings: { gamma: 0.7, fit: "fit" } }]);
+  // While it runs, gamma is slid on to 0.8 and rests.
+  r.edit("gamma", 0.8, true);
+  await r.pass(SETTLE_MS);
+  assert.equal(r.patches.length, 1, "busy: the newer value waits");
+  r.patches[0].fail("pixdcon answered 502");
+  await settle();
+  assert.deepEqual(r.patches[1]?.body, { settings: { gamma: 0.8 } }, "the newer value went after the failure");
+  assert.equal(r.saver.marks.get("gamma")?.state, undefined, "no failure mark of the older value while the newer one runs");
+  assert.deepEqual(r.saver.marks.get("fit"), { state: "failed", text: "Not saved: pixdcon answered 502", until: Infinity, retry: true }, "an unchanged row still says why");
+  r.patches[1].ok();
+  await settle();
+  assert.equal(r.saver.marks.get("gamma")?.state, "saved");
+  assert.deepEqual(r.saver.failed(), ["fit"]);
+});
+
 test("saver: a value the browser refuses is not sent and says why, without Retry; the other rows go", async () => {
   const r = rig({ battery_mah: 1200, order: "date" }, { problem: (key) => (key === "battery_mah" ? "Value must be greater than or equal to 100." : "") });
   r.edit("battery_mah", 5, true);
