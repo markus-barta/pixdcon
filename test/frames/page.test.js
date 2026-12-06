@@ -129,6 +129,13 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   assert.match(source, /const typing = typedField\(document\.activeElement\) && Boolean\(card\.form\?\.contains\(/);
   // The queue's PATCH is the frame's route; it is the page's only PATCH.
   assert.match(source, /patch: async \(body\) => \{\n\s+const answer = await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, body\);/);
+  // Pairing answers and removals say how they went in the pairing block, which is visible whichever display is
+  // selected; the block stays visible while it says so (PIXD-168).
+  assert.match(source, /said: \(what, name, answer\) => wallDone\(/);
+  assert.match(source, /wallDone\(`\$\{name\} was removed\.`/);
+  assert.match(source, /sayWall\(`\$\{name\} was not removed: /);
+  assert.match(source, /section\.hidden = requests\.length === 0 && !ui\.wall;/);
+  assert.match(source, /if \(ui\.wall && now >= ui\.wall\.until\) \{/);
   // A change that went through but is not on disk yet says so (PIXD-158).
   assert.match(source, /if \(typeof answer\?\.warning === "string"\) say\(answer\.warning, "bad"\);/);
   assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
