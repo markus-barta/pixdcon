@@ -131,7 +131,18 @@ export function createSaver(deps) {
       deps.saved?.(body);
     } catch (error) {
       const text = deps.failedText(error);
-      for (const key of keys) marks.set(key, { state: "failed", text, until: Infinity, retry: true });
+      // A row edited on while this save ran, to a value the drain below
+      // sends, is not marked by this failure (PIXD-159). Every other row
+      // says it: one that still holds the sent value, one still being typed
+      // in (until its draft is committed, PIXD-146), and one moved back to
+      // what pixdcon had, which sends nothing although the failed save may
+      // have arrived (gate r1).
+      const current = deps.alive() ? deps.read() : sent;
+      /** @param {string} key @param {Record<string, unknown>} values */
+      const same = (key, values) => JSON.stringify(current[key]) === JSON.stringify(values[key]);
+      for (const key of keys)
+        if (drafts.has(key) || same(key, sent) || same(key, baseline))
+          marks.set(key, { state: "failed", text, until: Infinity, retry: true });
       if (keys.length === 0) note = text;
     }
     busy = false;
