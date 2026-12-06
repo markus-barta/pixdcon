@@ -218,17 +218,17 @@ test("PIXD-158 (gate r1): an admin change answers with its own view, taken befor
   t.after(() => {
     clients.save = save;
   });
-  const first = call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "A" } });
+  const first = call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "A", settings: { gamma: 0.7 } } });
   while (waiting.length < 1) await new Promise((resolve) => setTimeout(resolve, 5));
-  const second = call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "B" } });
+  const second = call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "B", settings: { gamma: 0.8 } } });
   while (waiting.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
   const removal = call("DELETE", "/api/v2/frames/clients/inkplate6");
   while (waiting.length < 3) await new Promise((resolve) => setTimeout(resolve, 5));
   clients.save = save;
   for (const go of waiting) go(undefined);
   const [a, b, removed] = await Promise.all([first, second, removal]);
-  assert.deepEqual([a.status, a.body.room], [200, "A"], "the first answer is the first change, not the second");
-  assert.deepEqual([b.status, b.body.room], [200, "B"]);
+  assert.deepEqual([a.status, a.body.room, a.body.settings.gamma], [200, "A", 0.7], "the first answer is the first change, not the second (gate r2: also its settings)");
+  assert.deepEqual([b.status, b.body.room, b.body.settings.gamma], [200, "B", 0.8]);
   assert.equal(removed.status, 200, "a removal while a change writes does not turn that change into a 404");
 });
 

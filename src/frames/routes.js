@@ -207,13 +207,14 @@ export function registerFrameRoutes(server, frames) {
       checkName(ctx.params.name);
       const body = await ctx.body();
       clients.acceptPairing(ctx.params.name, String(body.code ?? ""), ctx.req.socket.remoteAddress ?? "");
-      // This change's view, taken before the write: a change that comes in meanwhile is its own request's (PIXD-158).
-      const view = clients.view(ctx.params.name);
+      // This change's view, a copy taken before the write: a change that comes in meanwhile is its own request's (PIXD-158).
+      const view = structuredClone(clients.view(ctx.params.name));
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
       summary: "Accept a frame's pairing request; the code must match the one the frame shows",
       body: "{code}",
+      ok: "the frame's view, answered once clients.json holds it; `warning` when it could not be written yet (in effect anyway, written again shortly; PIXD-158)",
       errors: "404 unknown_pairing, 409 type_mismatch",
     },
   );
@@ -226,7 +227,7 @@ export function registerFrameRoutes(server, frames) {
       clients.rejectPairing(ctx.params.name);
       return server.answer({ ok: true, ...(await persisted()) });
     },
-    { summary: "Reject a frame's pairing request" },
+    { summary: "Reject a frame's pairing request", ok: "{ok: true, warning?} (warning: see accept)" },
   );
 
   server.route(
@@ -239,12 +240,13 @@ export function registerFrameRoutes(server, frames) {
       // New render settings make new pictures: render them now, before the
       // frame's next sync asks for them (its download pass is short).
       frames.prewarm(ctx.params.name);
-      const view = clients.view(ctx.params.name); // before the write (PIXD-158)
+      const view = structuredClone(clients.view(ctx.params.name)); // a copy, before the write (PIXD-158)
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
       summary: "Change a frame's name, room or settings: stored for an inkplate (settings_rev rises), sent as one set command to a frame that owns its settings (iPad)",
       body: "{displayName?, room?, settings?: {key: value}}",
+      ok: "the frame's view, answered once clients.json holds it; `warning` when it could not be written yet (in effect anyway, written again shortly; PIXD-158)",
       errors: "400 invalid_setting",
     },
   );
@@ -272,7 +274,7 @@ export function registerFrameRoutes(server, frames) {
       clients.remove(ctx.params.name);
       return server.answer({ ok: true, ...(await persisted()) });
     },
-    { summary: "Remove a frame; its token stops working" },
+    { summary: "Remove a frame; its token stops working", ok: "{ok: true, warning?} (warning: see accept)" },
   );
 
   server.route(
