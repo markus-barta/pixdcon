@@ -511,6 +511,35 @@ test("frames 2.1.0: with caps=captions the frame gets plain pictures plus captio
   assert.equal((await drawn(old.images[0])).date, "month");
 });
 
+test("PIXD-160: a photo date a sync corrected gives a frame that draws dates into its pictures a new picture with the new date; every other id stays, and a captions frame keeps all of them", async (t) => {
+  const { call, pair, album } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const sync = (/** @type {string} */ query) => call("GET", `/api/v2/clients/inkplate6/sync${query}`, { token: TOKEN_A });
+  const GUID = "22222222-BBBB-4000-8000-000000000002";
+  const ids = (/** @type {any} */ body) => body.images.map((/** @type {any} */ i) => i.id);
+  const of = (/** @type {any} */ body) => body.images.find((/** @type {any} */ i) => i.id.startsWith(GUID.replace(/-/g, "")));
+  const legacy = (await sync("")).body;
+  const captioned = (await sync("?caps=captions")).body;
+  // A sync corrects the photo's date (album.js keeps the first one in firstTaken).
+  const photo = /** @type {any} */ (album.photo(GUID));
+  photo.firstTaken = photo.taken;
+  photo.taken = "2021-03-14";
+  const legacyAfter = (await sync("")).body;
+  assert.notEqual(of(legacyAfter).id, of(legacy).id, "a new picture for the corrected photo");
+  assert.deepEqual(
+    ids(legacyAfter).filter((/** @type {string} */ id) => id !== of(legacyAfter).id),
+    ids(legacy).filter((/** @type {string} */ id) => id !== of(legacy).id),
+    "every other picture keeps its id",
+  );
+  const drawn = JSON.parse((await call("GET", of(legacyAfter).url, { token: TOKEN_A })).body.toString().slice(4));
+  assert.equal(drawn.taken, "2021-03-14", "drawn with the corrected date");
+  const captionedAfter = (await sync("?caps=captions")).body;
+  assert.deepEqual(ids(captionedAfter), ids(captioned), "a captions frame gets the date as text: its ids stay");
+  // Corrected back to the first date: the first id again.
+  photo.taken = photo.firstTaken;
+  assert.equal(of((await sync("")).body).id, of(legacy).id);
+});
+
 test("frames 2.1.0: a frame without caps keeps exactly the 2.0 picture ids; the preview key follows what a captions frame draws", async (t) => {
   const { call, pair } = await stack(t);
   await pair("inkplate6", "inkplate", TOKEN_A);

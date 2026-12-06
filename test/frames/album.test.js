@@ -458,6 +458,41 @@ test("taken: the local date of dateCreated (process TZ), batchDateCreated when i
   );
 });
 
+test("taken (PIXD-160): a date a later sync corrects keeps the first one as firstTaken, across a reload; a photo whose date never changed has none", async (t) => {
+  const { fake, album, make } = await setup(t);
+  fake.state.items = [
+    item("GUID-FIXED", { date: null, batchDate: "2023-03-03T12:00:00Z" }),
+    item("GUID-SAME", { date: "2024-01-15T08:00:00Z" }),
+  ];
+  album.setSource(LINK);
+  assert.equal((await album.syncNow()).ok, true);
+  assert.equal(album.photo("GUID-FIXED")?.firstTaken, undefined);
+  // The item gains its own dateCreated: a corrected date.
+  fake.state.items = [
+    item("GUID-FIXED", { date: "2022-08-20T10:00:00Z" }),
+    item("GUID-SAME", { date: "2024-01-15T08:00:00Z" }),
+  ];
+  assert.equal((await album.syncNow()).ok, true);
+  assert.deepEqual(
+    [album.photo("GUID-FIXED")?.taken, album.photo("GUID-FIXED")?.firstTaken],
+    ["2022-08-20", "2023-03-03"],
+  );
+  assert.equal(album.photo("GUID-SAME")?.firstTaken, undefined);
+  // A further sync keeps the first date, not the one before it.
+  fake.state.items = [
+    item("GUID-FIXED", { date: "2022-08-21T10:00:00Z" }),
+    item("GUID-SAME", { date: "2024-01-15T08:00:00Z" }),
+  ];
+  assert.equal((await album.syncNow()).ok, true);
+  assert.equal(album.photo("GUID-FIXED")?.firstTaken, "2023-03-03");
+  // index.json keeps it: a restart reads it back.
+  const reloaded = make();
+  assert.deepEqual(
+    [reloaded.photo("GUID-FIXED")?.taken, reloaded.photo("GUID-FIXED")?.firstTaken],
+    ["2022-08-21", "2023-03-03"],
+  );
+});
+
 test("incremental: only new photos are downloaded, removed ones are deleted", async (t) => {
   const { fake, album, photosDir } = await setup(t);
   fake.state.items = [item("GUID-ONE"), item("GUID-TWO"), item("GUID-THREE")];

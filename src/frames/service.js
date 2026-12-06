@@ -46,7 +46,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
 /** @typedef {{x: number, y: number, w: number, h: number}} Box */
-/** @typedef {{guid: string, taken: string, width: number, height: number, file: string, bytes: number}} AlbumPhoto */
+/** @typedef {{guid: string, taken: string, firstTaken?: string, width: number, height: number, file: string, bytes: number}} AlbumPhoto */
 
 /**
  * @typedef {object} AlbumLike what album.js AlbumSync offers
@@ -344,11 +344,24 @@ export class FramesService {
    * @param {string} name @param {string} guid @param {Map<string, number>} [numbering]
    */
   #idOf(name, guid, numbering = this.#numbering()) {
-    const text = this.#numberText(name, guid, numbering);
+    const text = [this.#numberText(name, guid, numbering), this.#correctedDate(name, guid)].filter(Boolean).join("|");
     const key = text
       ? createHash("sha1").update(`${this.renderKey(name)}|${text}`).digest("hex").slice(0, 6)
       : this.renderKey(name);
     return `${compact(guid)}-${key}`;
+  }
+
+  /**
+   * The photo's date, for a frame that has it drawn into its pictures (no
+   * captions), once a sync corrected it: a new picture id, so the frame
+   * loads the picture with the right date (PIXD-160). "" otherwise, which
+   * keeps every other id exactly as it was.
+   * @param {string} name @param {string} guid
+   */
+  #correctedDate(name, guid) {
+    if (this.clients.get(name).captions) return "";
+    const photo = this.deps.album.photo(guid);
+    return photo?.firstTaken !== undefined && photo.firstTaken !== photo.taken ? `taken:${photo.taken}` : "";
   }
 
   /** 6 hex digits of the settings the renderer reads. @param {string} name */

@@ -99,6 +99,7 @@ import { systemClock } from "../core/clock.js";
  * @typedef {object} AlbumPhoto
  * @property {string} guid iCloud photoGuid
  * @property {string} taken YYYY-MM-DD, the local date (process TZ) of dateCreated
+ * @property {string} [firstTaken] the date it was first indexed with, once a sync corrected it (PIXD-160)
  * @property {number} width of the stored derivative, from the album's metadata
  * @property {number} height
  * @property {string} file absolute path
@@ -109,6 +110,7 @@ import { systemClock } from "../core/clock.js";
  * @typedef {object} IndexEntry One photo in index.json.
  * @property {string} guid
  * @property {string} taken
+ * @property {string} [firstTaken] the date it was first indexed with, kept only once a sync corrected it (PIXD-160)
  * @property {number} width
  * @property {number} height
  * @property {string} file "photos/<guid>.<jpg|png>", relative to dir
@@ -331,8 +333,13 @@ function kindOf(bytes) {
 /** @param {unknown} value @returns {value is IndexEntry} */
 function isEntry(value) {
   if (!isObject(value)) return false;
-  const { guid, taken, width, height, file, bytes } = value;
+  const { guid, taken, width, height, file, bytes, firstTaken } = value;
   if (typeof guid !== "string" || !GUID.test(guid) || typeof file !== "string")
+    return false;
+  if (
+    firstTaken !== undefined &&
+    (typeof firstTaken !== "string" || !DATE.test(firstTaken))
+  )
     return false;
   const match = ENTRY_FILE.exec(file);
   return (
@@ -954,9 +961,14 @@ export class AlbumSync {
         want.created !== null
           ? localDate(want.created)
           : (old?.taken ?? localDate(this.now()));
+      // The date it was first indexed with, kept once a sync corrects it: a
+      // frame that draws the date into its pictures gets a new picture
+      // (PIXD-160).
+      const first = old ? (old.firstTaken ?? old.taken) : taken;
       entries.push({
         guid,
         taken,
+        ...(first !== taken ? { firstTaken: first } : {}),
         width: size.width,
         height: size.height,
         file: relative,
