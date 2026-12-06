@@ -189,6 +189,7 @@ export function registerFrameRoutes(server, frames) {
       checkName(ctx.params.name);
       const body = await ctx.body();
       clients.acceptPairing(ctx.params.name, String(body.code ?? ""), ctx.req.socket.remoteAddress ?? "");
+      await clients.save(); // the frame's token is on disk before we confirm (PIXD-158)
       return server.answer(clients.view(ctx.params.name));
     },
     {
@@ -201,9 +202,10 @@ export function registerFrameRoutes(server, frames) {
   server.route(
     "POST",
     "/api/v2/frames/pairing/:name/reject",
-    (ctx) => {
+    async (ctx) => {
       checkName(ctx.params.name);
       clients.rejectPairing(ctx.params.name);
+      await clients.save(); // PIXD-158
       return server.answer({ ok: true });
     },
     { summary: "Reject a frame's pairing request" },
@@ -219,6 +221,7 @@ export function registerFrameRoutes(server, frames) {
       // New render settings make new pictures: render them now, before the
       // frame's next sync asks for them (its download pass is short).
       frames.prewarm(ctx.params.name);
+      await clients.save(); // PIXD-158
       return server.answer(clients.view(ctx.params.name));
     },
     {
@@ -246,9 +249,10 @@ export function registerFrameRoutes(server, frames) {
   server.route(
     "DELETE",
     "/api/v2/frames/clients/:name",
-    (ctx) => {
+    async (ctx) => {
       checkName(ctx.params.name);
       clients.remove(ctx.params.name);
+      await clients.save(); // the token is gone from disk before we confirm (PIXD-158)
       return server.answer({ ok: true });
     },
     { summary: "Remove a frame; its token stops working" },

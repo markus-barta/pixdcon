@@ -161,6 +161,48 @@ test("frames: pairing needs the frame's token, waits for the code in the page, a
   assert.deepEqual([removed.status, removed.body.code], [401, "unauthorized"]);
 });
 
+test("PIXD-158: accepting and rejecting a pairing, changing a frame and removing it answer only once clients.json holds the change; a failed write answers an error and the change is written by the next save", async (t) => {
+  const { call, dir, clock } = await stack(t);
+  const file = join(dir, "clients.json");
+  const onDisk = async () => JSON.parse(await readFile(file, "utf8"));
+  /** The debounced save writes in the background: wait for it. @param {(disk: any) => boolean} check */
+  const written = async (check) => {
+    for (let tries = 0; tries < 200; tries++) {
+      if (check(await onDisk().catch(() => null) ?? {})) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("the debounced save did not write");
+  };
+  // The clock stands still: the debounced save cannot have run. What is on
+  // disk after an answer was written for that answer.
+  await call("POST", "/api/v2/clients/inkplate6/pair", { token: TOKEN_A, body: { type: "inkplate", code: "482913" } });
+  const accepted = await call("POST", "/api/v2/frames/pairing/inkplate6/accept", { body: { code: "482913" } });
+  assert.equal(accepted.status, 200);
+  assert.ok((await onDisk()).clients.inkplate6, "the paired frame is on disk");
+  const patched = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "Küche" } });
+  assert.equal(patched.status, 200);
+  assert.equal((await onDisk()).clients.inkplate6.room, "Küche");
+  await call("POST", "/api/v2/clients/ipad-wz/pair", { token: TOKEN_B, body: { type: "ipad", code: "482913" } });
+  await clock.advance(1000); // the pairing request is written
+  await written((disk) => disk.pairing?.length === 1);
+  const rejected = await call("POST", "/api/v2/frames/pairing/ipad-wz/reject");
+  assert.equal(rejected.status, 200);
+  assert.equal((await onDisk()).pairing.length, 0, "the rejection is on disk");
+  // A write that fails: the temp file's path is taken by a directory.
+  const { mkdir, rmdir } = await import("node:fs/promises");
+  const blocked = `${file}.tmp-${process.pid}`;
+  await mkdir(blocked);
+  const failed = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "Bad" } });
+  assert.equal(failed.status, 500, "no success for a change that is not on disk");
+  assert.equal((await onDisk()).clients.inkplate6.room, "Küche");
+  await rmdir(blocked);
+  await clock.advance(1000); // the debounced save writes it after all
+  await written((disk) => disk.clients?.inkplate6?.room === "Bad");
+  const removed = await call("DELETE", "/api/v2/frames/clients/inkplate6");
+  assert.equal(removed.status, 200);
+  assert.equal((await onDisk()).clients.inkplate6, undefined, "the removed frame's token is off disk");
+});
+
 test("frames: at most five pairing requests are open; they expire after 15 minutes", async (t) => {
   const { call, clock } = await stack(t);
   for (let i = 0; i < 5; i++) {

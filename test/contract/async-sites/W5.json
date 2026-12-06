@@ -389,7 +389,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:201",
+      "site": "src/frames/routes.js:202",
       "id": "route:server.route#10",
       "input": "an HTTP request: POST reject a pairing from the page",
       "metadata": "none",
@@ -397,7 +397,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:212",
+      "site": "src/frames/routes.js:214",
       "id": "route:server.route#11",
       "input": "an HTTP request: PATCH a frame's name or settings from the page",
       "metadata": "schema of the frame",
@@ -405,7 +405,7 @@
       "test": "test/contract/frames-api.test.js: frames: a changed render setting gives every picture a new id"
     },
     {
-      "site": "src/frames/routes.js:231",
+      "site": "src/frames/routes.js:234",
       "id": "route:server.route#12",
       "input": "an HTTP request: POST a command for a frame from the page",
       "metadata": "the frame's command list",
@@ -413,7 +413,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/routes.js:246",
+      "site": "src/frames/routes.js:249",
       "id": "route:server.route#13",
       "input": "an HTTP request: DELETE a frame from the page",
       "metadata": "none",
@@ -421,7 +421,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:257",
+      "site": "src/frames/routes.js:261",
       "id": "route:server.route#14",
       "input": "an HTTP request: POST the photo an inkplate shows next from the page (a step through its order, a photo, or null)",
       "metadata": "the frame's order and the album",
@@ -429,7 +429,7 @@
       "test": "test/contract/frames-api.test.js: frames: the page chooses the inkplate's next photo"
     },
     {
-      "site": "src/frames/routes.js:273",
+      "site": "src/frames/routes.js:277",
       "id": "route:server.route#15",
       "input": "an HTTP request: GET the current picture of an inkplate (or, with ?photo, the photo chosen to come next) for the page",
       "metadata": "none: a question",
@@ -437,7 +437,7 @@
       "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API"
     },
     {
-      "site": "src/frames/routes.js:288",
+      "site": "src/frames/routes.js:292",
       "id": "route:server.route#16",
       "input": "an HTTP request: GET the calibration wedge for the page",
       "metadata": "none: a question",
@@ -446,7 +446,7 @@
       "why": "renders the wedge from the frame's current gamma and changes nothing"
     },
     {
-      "site": "src/frames/routes.js:298",
+      "site": "src/frames/routes.js:302",
       "id": "route:server.route#17",
       "input": "an HTTP request: GET an album photo thumbnail for the page",
       "metadata": "none: a question",
@@ -676,7 +676,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/routes.js:313",
+      "site": "src/frames/routes.js:317",
       "id": "route:server.route#18",
       "input": "an HTTP request of a frame: POST /api/v2/clients/{name}/hide or /unhide (one registration for both)",
       "metadata": "the frame's bearer token, its name; the body names the photo and the scope",
@@ -685,7 +685,7 @@
       "test": "test/contract/frames-api.test.js: frames: hide a photo"
     },
     {
-      "site": "src/frames/routes.js:332",
+      "site": "src/frames/routes.js:336",
       "id": "route:server.route#19",
       "input": "an HTTP request of the page: POST /api/v2/frames/hidden/show",
       "metadata": "none: a command of the page; the body names the photo and the scope",
