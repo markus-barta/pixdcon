@@ -255,6 +255,38 @@ test("saver (PIXD-159, gate r1): a row moved back to what pixdcon had while its 
   await settle();
   assert.equal(r.patches.length, 1, "nothing to send: the form holds what pixdcon had");
   assert.deepEqual(r.saver.marks.get("gamma"), { state: "failed", text: "Not saved: pixdcon did not answer in time", until: Infinity, retry: true });
+  // Retry sends the row's value although it equals the baseline: pixdcon
+  // may hold 0.7 (gate r2).
+  void r.saver.retry("gamma");
+  await settle();
+  assert.deepEqual(r.patches[1]?.body, { settings: { gamma: 0.65 } });
+  r.patches[1].ok();
+  await settle();
+  assert.deepEqual([r.saver.failed(), r.saver.pending()], [[], []]);
+  assert.equal(r.saver.marks.get("gamma")?.state, "saved");
+  // Settled: a later flush sends nothing for it.
+  await r.saver.flushNow();
+  assert.equal(r.patches.length, 2);
+});
+
+test("saver (PIXD-159, gate r2): a draft committed back to the baseline after a failed save goes too; a form rebuilt from pixdcon's answer settles the row without a send", async () => {
+  const r = rig({ [NAME]: "a", "@room": "" });
+  r.edit(NAME, "b");
+  await r.pass(0);
+  r.patches[0].fail("no answer");
+  await settle();
+  r.form[NAME] = "a";
+  r.saver.draft(NAME);
+  void r.saver.commitDrafts();
+  await settle();
+  assert.deepEqual(r.patches[1]?.body, { displayName: "a" }, "the baseline value goes: pixdcon may hold b");
+  r.patches[1].fail("no answer");
+  await settle();
+  // pixdcon's overview arrives: the form is rebuilt from it, nothing is left to send.
+  r.saver.rebase({ [NAME]: "a", "@room": "" });
+  await r.saver.flushNow();
+  assert.equal(r.patches.length, 2);
+  assert.deepEqual(r.saver.failed(), []);
 });
 
 test("saver: a value the browser refuses is not sent and says why, without Retry; the other rows go", async () => {

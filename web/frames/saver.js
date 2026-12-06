@@ -73,6 +73,15 @@ export function createSaver(deps) {
   let note = null;
   /** Rows being typed in: their value is a draft, sent by no save until it is committed (PIXD-146). @type {Set<string>} */
   const drafts = new Set();
+  /**
+   * Rows whose last save failed: pixdcon may or may not hold what was sent,
+   * so the baseline is not known for them. Their value goes with the next
+   * save that includes them (Retry, an edit, a commit) even when it equals
+   * the baseline; a save that goes through or a form rebuilt from pixdcon's
+   * answer settles them (PIXD-159, gate r2).
+   * @type {Set<string>}
+   */
+  const uncertain = new Set();
 
   /** @param {Record<string, unknown>} sent @returns {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} what PATCH takes */
   function bodyOf(sent) {
@@ -96,7 +105,8 @@ export function createSaver(deps) {
     const values = deps.read();
     /** @type {Record<string, unknown>} */
     const sent = {};
-    for (const key of changedKeys(values, baseline)) {
+    const candidates = new Set([...changedKeys(values, baseline), ...[...uncertain].filter((key) => Object.hasOwn(values, key))]);
+    for (const key of candidates) {
       if (marks.get(key)?.state === "failed" || drafts.has(key)) continue;
       const problem = deps.problem(key);
       if (problem) marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
@@ -126,6 +136,7 @@ export function createSaver(deps) {
     try {
       await deps.patch(body);
       Object.assign(baseline, sent);
+      for (const key of keys) uncertain.delete(key);
       savedAt = now();
       for (const key of keys) marks.set(key, { state: "saved", text: deps.savedText(key), until: savedAt + SAVED_MS, retry: false });
       deps.saved?.(body);
@@ -140,9 +151,11 @@ export function createSaver(deps) {
       const current = deps.alive() ? deps.read() : sent;
       /** @param {string} key @param {Record<string, unknown>} values */
       const same = (key, values) => JSON.stringify(current[key]) === JSON.stringify(values[key]);
-      for (const key of keys)
+      for (const key of keys) {
+        uncertain.add(key);
         if (drafts.has(key) || same(key, sent) || same(key, baseline))
           marks.set(key, { state: "failed", text, until: Infinity, retry: true });
+      }
       if (keys.length === 0) note = text;
     }
     busy = false;
@@ -166,6 +179,7 @@ export function createSaver(deps) {
      */
     rebase(values) {
       baseline = values;
+      uncertain.clear(); // pixdcon's answer is what it holds
       for (const [key, mark] of marks) if (mark.state === "failed") marks.delete(key);
     },
     /**
