@@ -90,6 +90,10 @@ async function fakeICloud() {
     webstreamDelayMs: 0,
     /** awaited before each image is served, to hold downloads in a test */
     imageGate: /** @type {(() => Promise<void>)|null} */ (null),
+    /** checksum -> bytes to stream for it, chunked and without Content-Length (PIXD-161) */
+    huge: /** @type {Map<string, number>} */ (new Map()),
+    /** checksum -> bytes the server got to write before the client went away */
+    streamed: /** @type {Map<string, number>} */ (new Map()),
     requests:
       /** @type {Array<{method: string, host: string, path: string, headers: import("node:http").IncomingHttpHeaders, body: string}>} */ ([]),
   };
@@ -163,6 +167,23 @@ async function fakeICloud() {
       if (req.method === "GET" && host === IMAGE_HOST && image) {
         const checksum = decodeURIComponent(image[1]);
         const serve = () => {
+          const huge = state.huge.get(checksum);
+          if (huge !== undefined) {
+            res.writeHead(200, { "Content-Type": "image/jpeg" });
+            const chunk = Buffer.alloc(1024 * 1024, 0x55);
+            let sent = 0;
+            const pump = () => {
+              while (sent < huge && !res.destroyed) {
+                sent += chunk.length;
+                state.streamed.set(checksum, sent);
+                if (!res.write(chunk)) return void res.once("drain", pump);
+              }
+              if (!res.destroyed) res.end();
+            };
+            res.on("close", () => state.streamed.set(checksum, sent));
+            pump();
+            return;
+          }
           const broken = state.broken.get(checksum);
           if (broken) {
             res.writeHead(broken);
@@ -704,6 +725,25 @@ test("a listing that never answers times out, three times", async (t) => {
   assert.match(result.error ?? "", /timeout after 100 ms/);
   assert.equal(fake.count("webstream"), 1 + 3);
   assert.deepEqual(await files(photosDir), ["GUID-SLOW.jpg"]);
+});
+
+test("PIXD-161: a photo answer without Content-Length is cut off at the limit while it streams, not read whole; the other photos arrive", async (t) => {
+  const { fake, album } = await setup(t);
+  fake.state.items = [item("GUID-OK"), item("GUID-HUGE")];
+  fake.state.huge.set("GUID-HUGE-2048x1536", 512 * 1024 * 1024);
+  album.setSource(LINK);
+  const result = await album.syncNow();
+  assert.equal(result.ok, false);
+  assert.equal(result.photos, 1, "the other photo arrived");
+  assert.equal(album.photo("GUID-HUGE"), undefined);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const streamed = fake.state.streamed.get("GUID-HUGE-2048x1536") ?? 0;
+  assert.ok(streamed < 128 * 1024 * 1024, `the client stopped reading at the limit: the server wrote ${streamed >> 20} MiB of 512`);
+  assert.equal(
+    fake.state.requests.filter((r) => r.path.includes("GUID-HUGE-2048x1536")).length,
+    1,
+    "too large is not tried again",
+  );
 });
 
 test("a failed download fails that photo only; the next sync fetches it", async (t) => {
