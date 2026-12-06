@@ -178,13 +178,57 @@
       "was": "SceneRegistry.refresh"
     },
     {
-      "site": "src/scenes/scene-registry.js:239",
+      "site": "src/scenes/scene-registry.js:310",
       "id": "import:import#1",
       "input": "scene metadata import or delegated registry work completion",
       "metadata": "main registry lane position, import URL token and lane AbortSignal",
       "fence": "one registry lane; update stages all keys privately and checks signal after every await before one atomic commit or changed event",
       "test": "test/contract/scenes.test.js: registry shutdown:",
       "was": "SceneRegistry.sync"
+    },
+    {
+      "site": "src/scenes/scene-registry.js:314",
+      "id": "listener:options?.signal.addEventListener(\"abort\")#1",
+      "input": "the registry lane's AbortSignal (shutdown) while a scene file loads",
+      "metadata": "the import being waited for",
+      "fence": "none",
+      "test": "test/contract/scenes.test.js: PIXD-163:",
+      "why": "ends only this import's wait (limit.abort); readMeta then sees the lane signal aborted and commits nothing; removed in finally (PIXD-163)"
+    },
+    {
+      "site": "src/scenes/scene-registry.js:315",
+      "id": "timer:clock.sleep#1",
+      "input": "the import time limit runs out, or the wait is ended",
+      "metadata": "this import's AbortController",
+      "fence": "none",
+      "test": "test/contract/scenes.test.js: PIXD-163:",
+      "why": "settles timedOut only; the race takes it only while the import has not settled; readMeta turns it into a broken scene or, after shutdown, into nothing (PIXD-163)"
+    },
+    {
+      "site": "src/scenes/scene-registry.js:315",
+      "id": "then:clock.sleep().then#1",
+      "input": "the import time limit runs out, or the wait is ended",
+      "metadata": "this import's AbortController",
+      "fence": "none",
+      "test": "test/contract/scenes.test.js: PIXD-163:",
+      "why": "rejects with the time-limit or stop error; nothing is applied here (PIXD-163)"
+    },
+    {
+      "site": "src/scenes/scene-registry.js:322",
+      "id": "then:timedOut.catch#1",
+      "input": "the time-limit promise settles after the race",
+      "metadata": "none",
+      "fence": "none",
+      "test": "test/contract/scenes.test.js: PIXD-163:",
+      "why": "swallows the late settlement only, so it is never an unhandled rejection; nothing is applied (PIXD-163)"
+    },
+    {
+      "site": "src/scenes/scene-registry.js:324",
+      "id": "import:import#2",
+      "input": "scene metadata import under a time limit",
+      "metadata": "main registry lane position, import URL token and lane AbortSignal",
+      "fence": "one registry lane; update stages all keys privately and checks signal after every await before one atomic commit or changed event; a late result after the time limit is never used",
+      "test": "test/contract/scenes.test.js: PIXD-163:"
     },
     {
       "site": "src/frames/album.js:625",

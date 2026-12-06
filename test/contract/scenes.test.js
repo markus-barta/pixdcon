@@ -30,6 +30,7 @@ import {
   normalizeSchema,
 } from "../../src/scenes/scene-registry.js";
 import { createLane } from "../../src/core/ordering.js";
+import { manualClock } from "../../src/core/clock.js";
 import { SceneRuntime } from "../../src/scenes/scene-runtime.js";
 import { OUT_DIR } from "../helpers/golden.js";
 import { DeviceError, SceneError } from "../../src/core/errors.js";
@@ -2577,6 +2578,39 @@ function registryGate() {
   });
   return { promise, resolve };
 }
+
+test("PIXD-163: a scene file that never finishes loading becomes broken after the import time limit; the other scenes load and are kept, and startup is not held", async () => {
+  await mkdir(OUT_DIR, { recursive: true });
+  const dir = await mkdtemp(join(OUT_DIR, "registry-"));
+  const clock = manualClock();
+  const registry = new SceneRegistry({
+    baseDir: () => dir,
+    scenes: () => ({
+      hangs: { path: "hangs.mjs", source: "config" },
+      fine: { path: "fine.mjs", source: "config" },
+    }),
+    findBuiltin: () => null,
+    normalizeSettingValue: (value) => value,
+    logger: silentLogger,
+    clock,
+    importTimeoutMs: 30_000,
+  });
+  await writeFile(join(dir, "hangs.mjs"), 'await new Promise(() => {});\nexport default { name: "Never", render() {} };');
+  await writeFile(join(dir, "fine.mjs"), 'export default { name: "Fine", render() {} };');
+  let done = false;
+  const loading = registry.load().then(() => {
+    done = true;
+  });
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, false, "within the limit it waits");
+  await clock.advance(30_000);
+  await loading;
+  const hangs = registry.get("hangs");
+  assert.equal(hangs?.status, "broken");
+  assert.match(String(hangs?.error), /did not finish loading within 30000 ms/);
+  assert.equal(registry.get("fine")?.status, "ok");
+  assert.equal(registry.get("fine")?.name, "Fine");
+});
 
 test("registry shutdown: load, refresh and sync commit nothing, emit nothing and resolve without keys when aborted during import", async (t) => {
   for (const method of ["load", "refresh", "sync"]) {

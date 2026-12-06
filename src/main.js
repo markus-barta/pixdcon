@@ -351,6 +351,7 @@ export async function createApp(env = process.env, overrides = {}) {
     findBuiltin: factories.findBuiltin,
     normalizeSettingValue: factories.normalizeSettingValue,
     logger,
+    clock, // a scene file that never finishes loading becomes broken (PIXD-163)
   });
   const settings = new SettingsService({
     config,
