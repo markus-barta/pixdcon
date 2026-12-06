@@ -161,7 +161,7 @@ test("frames: pairing needs the frame's token, waits for the code in the page, a
   assert.deepEqual([removed.status, removed.body.code], [401, "unauthorized"]);
 });
 
-test("PIXD-158: accepting and rejecting a pairing, changing a frame and removing it answer only once clients.json holds the change; a failed write answers an error and the change is written by the next save", async (t) => {
+test("PIXD-158: accepting and rejecting a pairing, changing a frame and removing it answer only once clients.json holds the change; a failed write answers with a warning (the change is in effect) and the next save writes it", async (t) => {
   const { call, dir, clock } = await stack(t);
   const file = join(dir, "clients.json");
   const onDisk = async () => JSON.parse(await readFile(file, "utf8"));
@@ -193,7 +193,10 @@ test("PIXD-158: accepting and rejecting a pairing, changing a frame and removing
   const blocked = `${file}.tmp-${process.pid}`;
   await mkdir(blocked);
   const failed = await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "Bad" } });
-  assert.equal(failed.status, 500, "no success for a change that is not on disk");
+  // The change is in effect (gate r1): the answer says so, and that it is not on disk yet.
+  assert.equal(failed.status, 200);
+  assert.equal(failed.body.room, "Bad");
+  assert.match(failed.body.warning, /could not write it to disk yet/);
   assert.equal((await onDisk()).clients.inkplate6.room, "Küche");
   await rmdir(blocked);
   await clock.advance(1000); // the debounced save writes it after all
@@ -201,6 +204,32 @@ test("PIXD-158: accepting and rejecting a pairing, changing a frame and removing
   const removed = await call("DELETE", "/api/v2/frames/clients/inkplate6");
   assert.equal(removed.status, 200);
   assert.equal((await onDisk()).clients.inkplate6, undefined, "the removed frame's token is off disk");
+});
+
+test("PIXD-158 (gate r1): an admin change answers with its own view, taken before its write; a change or removal that comes in while it writes is its own request's", async (t) => {
+  const { call, pair, frames } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const clients = frames.clients;
+  const save = clients.save.bind(clients);
+  /** @type {Array<(value: unknown) => void>} */
+  const waiting = [];
+  // Each write waits until the test lets it go (until the test ends: stop() writes too).
+  clients.save = () => new Promise((resolve) => waiting.push(resolve)).then(save);
+  t.after(() => {
+    clients.save = save;
+  });
+  const first = call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "A" } });
+  while (waiting.length < 1) await new Promise((resolve) => setTimeout(resolve, 5));
+  const second = call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { room: "B" } });
+  while (waiting.length < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+  const removal = call("DELETE", "/api/v2/frames/clients/inkplate6");
+  while (waiting.length < 3) await new Promise((resolve) => setTimeout(resolve, 5));
+  clients.save = save;
+  for (const go of waiting) go(undefined);
+  const [a, b, removed] = await Promise.all([first, second, removal]);
+  assert.deepEqual([a.status, a.body.room], [200, "A"], "the first answer is the first change, not the second");
+  assert.deepEqual([b.status, b.body.room], [200, "B"]);
+  assert.equal(removed.status, 200, "a removal while a change writes does not turn that change into a 404");
 });
 
 test("frames: at most five pairing requests are open; they expire after 15 minutes", async (t) => {

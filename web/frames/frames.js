@@ -200,6 +200,17 @@ function say(text, tone = "ok") {
   paintMsg();
 }
 
+/**
+ * A change went through: say so, and when pixdcon could not write it to disk
+ * yet (its answer's `warning`, PIXD-158) say that too, as a problem.
+ *
+ * @param {string} text @param {any} answer
+ */
+function sayDone(text, answer) {
+  if (typeof answer?.warning === "string") say(`${text} ${answer.warning}`, "bad");
+  else say(text);
+}
+
 function paintMsg() {
   const slot = q(".fx-msg");
   slot.className = `fx-msg slot${ui.msg?.tone === "bad" ? " bad" : ""}`;
@@ -492,7 +503,11 @@ function newCard(frame) {
     saver: createSaver({
       read: () => (card.form ? readForm(card.form) : {}),
       problem: (key) => (card.form ? problemOf(card.form, key) : ""),
-      patch: (body) => call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}`, body),
+      patch: async (body) => {
+        const answer = await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}`, body);
+        if (typeof answer?.warning === "string") say(answer.warning, "bad"); // applied, not on disk yet (PIXD-158)
+        return answer;
+      },
       after: refresh,
       paint: () => paintStatus(card),
       alive: () => cards.get(card.frame.name) === card,
@@ -982,7 +997,7 @@ const answers = createPairingAnswers({
     what === "accept"
       ? call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code })
       : call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`),
-  said: (what, name) => say(what === "accept" ? `${name} is paired.` : `The request of ${name} was rejected.`),
+  said: (what, name, answer) => sayDone(what === "accept" ? `${name} is paired.` : `The request of ${name} was rejected.`, answer),
   failedText: (what, error) => `Not ${what}ed: ${reason(error)}`,
   paint: () => {
     if (data) paintPairing();
@@ -1053,8 +1068,7 @@ async function setAlbum(url) {
 /** @param {string} name */
 async function removeFrame(name) {
   try {
-    await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}`);
-    say(`${name} was removed.`);
+    sayDone(`${name} was removed.`, await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}`));
   } catch (error) {
     say(`${name} was not removed: ${reason(error)}`, "bad");
     const card = cards.get(name);

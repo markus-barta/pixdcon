@@ -40,7 +40,7 @@ export function seatPairing(block, part, slot, onClick) {
 /**
  * @typedef {object} AnswerDeps
  * @property {(what: "accept"|"reject", name: string, code: string) => Promise<unknown>} send the POST; rejects when pixdcon refused or did not answer
- * @property {(what: "accept"|"reject", name: string) => void} said the request was answered
+ * @property {(what: "accept"|"reject", name: string, answer: unknown) => void} said the request was answered; `answer` is pixdcon's (it may carry a `warning`, PIXD-158)
  * @property {(what: "accept"|"reject", error: unknown) => string} failedText what the request says when it was not
  * @property {() => void} paint what the block shows changed
  * @property {() => Promise<unknown>} after what follows every answer, good or bad (a fresh overview)
@@ -70,9 +70,9 @@ export function createPairingAnswers(deps) {
       marks.set(name, { busy: what, token });
       deps.paint();
       try {
-        await deps.send(what, name, code);
+        const answer = await deps.send(what, name, code);
         if (marks.get(name)?.token === token) marks.delete(name);
-        deps.said(what, name);
+        deps.said(what, name, answer);
       } catch (error) {
         if (marks.get(name)?.token === token) marks.set(name, { error: deps.failedText(what, error) });
       }

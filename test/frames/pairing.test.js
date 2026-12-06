@@ -76,13 +76,13 @@ async function settle() {
  * @param {{guard?: boolean}} [o] guard false: answers without the "one at a time" rule, to show what the seating alone does
  */
 function page(o = {}) {
-  /** @type {Array<{what: string, name: string, code: string, ok: () => void, fail: (reason: string) => void}>} */
+  /** @type {Array<{what: string, name: string, code: string, ok: (answer?: unknown) => void, fail: (reason: string) => void}>} */
   const posts = [];
   const said = /** @type {string[]} */ ([]);
   let handled = 0;
   const answers = createPairingAnswers({
-    send: (what, name, code) => new Promise((resolve, reject) => posts.push({ what, name, code, ok: () => resolve(undefined), fail: (reason) => reject(new Error(reason)) })),
-    said: (what, name) => said.push(`${what} ${name}`),
+    send: (what, name, code) => new Promise((resolve, reject) => posts.push({ what, name, code, ok: (answer) => resolve(answer), fail: (reason) => reject(new Error(reason)) })),
+    said: (what, name, answer) => said.push(`${what} ${name}${typeof (/** @type {any} */ (answer))?.warning === "string" ? ` (${/** @type {any} */ (answer).warning})` : ""}`),
     failedText: (what, error) => `Not ${what}ed: ${error instanceof Error ? error.message : String(error)}`,
     paint: () => {},
     after: async () => {},
@@ -221,4 +221,15 @@ test("pairing: a request that vanishes from the overview while its answer runs, 
   p.posts[1].ok();
   await settle();
   assert.deepEqual(p.answers.marks.get("ipad-kitchen"), { error: "said by someone else" });
+});
+
+test("pairing (PIXD-158): an answer that went through but is not on disk yet says so; it is still an answer, not a failure", async () => {
+  const p = page();
+  seatPairing(p.block, p.part, null, p.onClick);
+  p.accept.click();
+  await settle();
+  p.posts[0].ok({ warning: "not on disk yet" });
+  await settle();
+  assert.deepEqual(p.said, ["accept ipad-kitchen (not on disk yet)"]);
+  assert.equal(p.answers.marks.has("ipad-kitchen"), false, "no error at the request");
 });

@@ -59,6 +59,24 @@ function sendBinary(ctx, bytes, type, cache) {
 export function registerFrameRoutes(server, frames) {
   const clients = frames.clients;
 
+  /**
+   * Write clients.json before an admin change is answered (PIXD-158). The
+   * change is in effect already and stays so: when the write fails, the
+   * debounced save writes it again, and the answer says so in `warning`
+   * instead of claiming it is on disk.
+   *
+   * @returns {Promise<{warning?: string}>}
+   */
+  const persisted = async () => {
+    try {
+      await clients.save();
+      return {};
+    } catch (error) {
+      frames.deps.logger.error(`[Frames] writing clients.json failed: ${error instanceof Error ? error.message : String(error)}`);
+      return { warning: "Done, but pixdcon could not write it to disk yet; it tries again shortly." };
+    }
+  };
+
   /** @param {RequestContext} ctx */
   const auth = (ctx) => {
     checkName(ctx.params.name);
@@ -189,8 +207,9 @@ export function registerFrameRoutes(server, frames) {
       checkName(ctx.params.name);
       const body = await ctx.body();
       clients.acceptPairing(ctx.params.name, String(body.code ?? ""), ctx.req.socket.remoteAddress ?? "");
-      await clients.save(); // the frame's token is on disk before we confirm (PIXD-158)
-      return server.answer(clients.view(ctx.params.name));
+      // This change's view, taken before the write: a change that comes in meanwhile is its own request's (PIXD-158).
+      const view = clients.view(ctx.params.name);
+      return server.answer({ ...view, ...(await persisted()) });
     },
     {
       summary: "Accept a frame's pairing request; the code must match the one the frame shows",
@@ -205,8 +224,7 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       clients.rejectPairing(ctx.params.name);
-      await clients.save(); // PIXD-158
-      return server.answer({ ok: true });
+      return server.answer({ ok: true, ...(await persisted()) });
     },
     { summary: "Reject a frame's pairing request" },
   );
@@ -221,8 +239,8 @@ export function registerFrameRoutes(server, frames) {
       // New render settings make new pictures: render them now, before the
       // frame's next sync asks for them (its download pass is short).
       frames.prewarm(ctx.params.name);
-      await clients.save(); // PIXD-158
-      return server.answer(clients.view(ctx.params.name));
+      const view = clients.view(ctx.params.name); // before the write (PIXD-158)
+      return server.answer({ ...view, ...(await persisted()) });
     },
     {
       summary: "Change a frame's name, room or settings: stored for an inkplate (settings_rev rises), sent as one set command to a frame that owns its settings (iPad)",
@@ -252,8 +270,7 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       clients.remove(ctx.params.name);
-      await clients.save(); // the token is gone from disk before we confirm (PIXD-158)
-      return server.answer({ ok: true });
+      return server.answer({ ok: true, ...(await persisted()) });
     },
     { summary: "Remove a frame; its token stops working" },
   );
