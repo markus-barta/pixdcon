@@ -23,6 +23,17 @@ import { applyAnswer, getState } from "../store.js";
 import { deviceTitle, typeLabel } from "../view/model.js";
 
 /**
+ * Display errors in a row (render, re-initialisation or brightness) while a
+ * non-built-in scene plays, before pixdcon power-cycles a Pixoo: the render
+ * loop's breaker (LOOP_DEFAULTS.breakerErrors in src/render/render-loop.js;
+ * a test keeps the two equal). Scene errors reset it; probes, built-in modes,
+ * pause and stop do not count. The cycle also needs drive output, MQTT and
+ * cycles left. Not maxPowerCycles, which is how many cycles may be tried
+ * (PIXD-170).
+ */
+const BREAKER_ERRORS = 10;
+
+/**
  * @param {any} view
  * @returns {string} the numbered steps, as the mockups write them
  */
@@ -39,7 +50,7 @@ function steps(view) {
   const plug = view.facts?.powerCyclePlugTopic;
   const cycles = health.powerCycles ?? { count: 0, max: 0 };
   const second = plug
-    ? `<li><div><b>Wait for the automatic power cycle.</b> The Pixoo64’s HTTP stack can hang after a long uptime while ping still answers. pixdcon switches the plug <span class="mono">${esc(plug)}</span> off and on after ${esc(cycles.max)} failed renders in a row; ${esc(cycles.count)} of ${esc(cycles.max)} cycles are used. Wait about a minute.</div></li>`
+    ? `<li><div><b>Wait for the automatic power cycle.</b> The Pixoo64’s HTTP stack can hang after a long uptime while ping still answers. After ${BREAKER_ERRORS} display errors in a row while a scene plays (scene errors start the count again; built-in modes, pause and stop do not count), pixdcon switches the plug <span class="mono">${esc(plug)}</span> off and on, when the display is driven, MQTT is connected and cycles are left; ${esc(cycles.count)} of ${esc(cycles.max)} cycles are used. Wait about a minute.</div></li>`
     : "";
   return `<ol class="recov"><li><div><b>Power and cable.</b> Check that the display is lit and its power cable is seated.</div></li>${second}<li><div><b>Power-cycle by hand.</b> Unplug the display for about 10 s and plug it back in. The Pixoo64 has no access-point rescue; only a power cycle helps.</div></li><li><div><b>If it keeps happening.</b> The telemetry on <span class="mono">${esc(base)}/${esc(view.name)}/telemetry</span> records every failed poll as <span class="mono">reachable: false</span>, so it shows how often the display hangs.</div></li></ol>`;
 }
