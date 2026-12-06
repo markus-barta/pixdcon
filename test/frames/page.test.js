@@ -134,10 +134,13 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   assert.match(source, /said: \(what, name, answer\) => wallDone\(/);
   assert.match(source, /wallDone\(`\$\{name\} was removed\.`/);
   assert.match(source, /sayWall\(`\$\{name\} was not removed: /);
-  assert.match(source, /section\.hidden = requests\.length === 0 && !ui\.wall;/);
+  assert.match(source, /pairing\.hidden = \(data\?\.pairing \?\? \[\]\)\.length === 0 && !ui\.wall;/);
+  // A note never repaints the requests: a request just answered keeps its disabled buttons until the next overview (gate r2).
+  assert.match(source, /function sayWall\(text, tone = "ok"\) \{\n {2}ui\.wall = \{ text, tone, until: Date\.now\(\) \+ 8000 \};\n {2}paintWall\(\);\n\}/);
+  assert.match(source, /setHtml\(list, requests\.map\(/);
   assert.match(source, /if \(ui\.wall && now >= ui\.wall\.until\) \{/);
   // The pane's line and the block's note are two places: the pane never writes into the note (gate r1).
-  assert.match(source, /class="fx-msg fx-wall slot/);
+  assert.match(source, /class="fx-msg fx-wall slot" role="status" aria-live="polite" hidden/);
   assert.match(source, /const slot = q\("\.fx-msg:not\(\.fx-wall\)"\);/);
   assert.equal((source.match(/q\("\.fx-msg"\)/g) ?? []).length, 0, "no other plain .fx-msg lookup");
   // A change that went through but is not on disk yet says so (PIXD-158).

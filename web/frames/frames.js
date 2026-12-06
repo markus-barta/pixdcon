@@ -123,6 +123,10 @@ const TILES = 21;
 let root = null;
 /** The block of pairing requests: an element of its own, in the Devices page's slot above the displays. @type {HTMLElement|null} */
 let pairing = null;
+/** Inside the pairing block: its note (how an answer or a removal went) and its requests, painted apart so a note never repaints the requests (PIXD-168). @type {HTMLElement|null} */
+let pairingNote = null;
+/** @type {HTMLElement|null} */
+let pairingList = null;
 /** The last answer of GET /api/v2/frames. @type {any} */
 let data = null;
 let loadError = "";
@@ -210,7 +214,7 @@ function say(text, tone = "ok") {
  */
 function sayWall(text, tone = "ok") {
   ui.wall = { text, tone, until: Date.now() + 8000 };
-  if (data) paintPairing();
+  paintWall();
 }
 
 /**
@@ -466,16 +470,26 @@ function paintMosaic(album, photos) {
 function paintPairing() {
   const requests = data.pairing ?? [];
   const section = pairing;
-  if (!section) return;
+  if (!section || !pairingList) return;
   answers.keep(requests.map((/** @type {any} */ r) => r.name));
-  const note = ui.wall
-    ? `<p class="fx-msg fx-wall slot${ui.wall.tone === "bad" ? " bad" : ""}" role="status" aria-live="polite">${icon(ui.wall.tone === "bad" ? "alert" : "check")}<span>${esc(ui.wall.text)}</span></p>`
-    : "";
+  const list = pairingList;
   keepFocus(section, () =>
-    setHtml(section, note + requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),
+    setHtml(list, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),
   );
-  // Visible while it has requests, or says how one went (PIXD-168).
-  section.hidden = requests.length === 0 && !ui.wall;
+  paintWall();
+}
+
+/**
+ * The pairing block's note alone. A request just answered stays as it is
+ * (its buttons still disabled) until the next overview (PIXD-168, gate r2).
+ * The block is visible while it has requests, or says how one went.
+ */
+function paintWall() {
+  if (!pairing || !pairingNote) return;
+  pairingNote.className = `fx-msg fx-wall slot${ui.wall?.tone === "bad" ? " bad" : ""}`;
+  setHtml(pairingNote, ui.wall ? `${icon(ui.wall.tone === "bad" ? "alert" : "check")}<span>${esc(ui.wall.text)}</span>` : "");
+  pairingNote.hidden = !ui.wall;
+  pairing.hidden = (data?.pairing ?? []).length === 0 && !ui.wall;
 }
 
 // --- frames --------------------------------------------------------------------
@@ -933,7 +947,7 @@ function tick() {
   }
   if (ui.wall && now >= ui.wall.until) {
     ui.wall = null;
-    if (data) paintPairing();
+    paintWall();
   }
   let stale = Boolean(ui.albumNote && now >= ui.albumNote.until);
   if (stale) ui.albumNote = null;
@@ -1363,6 +1377,11 @@ function mount(target) {
   pairing.className = "p-frames fx-pairing";
   pairing.setAttribute("aria-label", "Pairing requests");
   pairing.hidden = true;
+  // A live region that stays: its text changes, the element does not (PIXD-168).
+  pairingNote = fromHtml(`<p class="fx-msg fx-wall slot" role="status" aria-live="polite" hidden></p>`);
+  // The requests as the block's own grid items (display: contents).
+  pairingList = fromHtml(`<div class="fx-requests" style="display:contents"></div>`);
+  pairing.append(pairingNote, pairingList);
   setInterval(tick, TICK_MS);
   void refresh();
 }
