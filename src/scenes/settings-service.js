@@ -130,6 +130,11 @@ export class SettingsService extends EventEmitter {
      * @type {Map<string, {incarnation: number, rev: number}>}
      */
     this.revFloor = new Map();
+    /**
+     * The registry "changed" handler, kept for tests.
+     * @type {((event?: {keys?: string[]}) => void) | null}
+     */
+    this.onRegistry = null;
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -163,13 +168,27 @@ export class SettingsService extends EventEmitter {
         this.deps.logger.error("[Settings] Refreshing settings failed", error);
       }
     };
+    /** @param {{keys?: string[]}} [event] */
+    const registry = (event) => {
+      if (!this.active) return;
+      refresh();
+      try {
+        this.sendChanged(event?.keys ?? []);
+      } catch (error) {
+        this.deps.logger.error(
+          "[Settings] Sending returned scenes failed",
+          error,
+        );
+      }
+    };
+    this.onRegistry = registry;
     this.deps.runtime.on("changed", runtime);
     this.deps.overlays.on("changed", overlays);
-    this.deps.registry.on("changed", overlays);
+    this.deps.registry.on("changed", registry);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtime),
       () => this.deps.overlays.off("changed", overlays),
-      () => this.deps.registry.off("changed", overlays),
+      () => this.deps.registry.off("changed", registry),
     );
   }
 
@@ -697,6 +716,32 @@ export class SettingsService extends EventEmitter {
         this.previews.delete(pair(device, scene));
       }
     }
+    if (failure) throw failure.error;
+  }
+
+  /**
+   * Scenes the registry names as changed: every device that holds no state
+   * of one gets it computed, and so sent (state() emits it), without a page
+   * asking. That is how a scene that left and came back reaches a page that
+   * still shows its old state (PIXD-167); a device whose computation fails
+   * stays without a cached state and is tried again with the next change.
+   * The cache stays bounded by devices × configured scenes. The first
+   * failure is rethrown after all keys are handled.
+   *
+   * @param {string[]} keys
+   */
+  sendChanged(keys) {
+    /** @type {{error: unknown} | null} */
+    let failure = null;
+    for (const scene of keys)
+      for (const device of this.deps.runtime.get().devices) {
+        if (this.states.get(device.name)?.has(scene)) continue; // refreshStates handled it
+        try {
+          this.stateIfKnown(device.name, scene);
+        } catch (error) {
+          failure ??= { error };
+        }
+      }
     if (failure) throw failure.error;
   }
 

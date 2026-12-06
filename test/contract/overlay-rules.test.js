@@ -702,13 +702,21 @@ test("PIXD-165: a previewed scene that is removed never takes the controller dow
     assert.equal(world.settings.previews.size, 0, `announced=${announced}: the preview is gone`);
     assert.deepEqual(world.settings.endPreview("page"), [], "ending it again reports nothing");
     assert.equal(world.settings.state(D, "A").values.n.effective, 1, "other scenes unaffected");
-    // B comes back under the same key. Read as a page does when it shows B:
-    // newer than the state the page holds, so the page takes it (gate r1: a
-    // reset revision was refused as not newer). That nothing sends it by
-    // itself is older than this ticket: PIXD-167.
+    // B comes back under the same key. Nothing runs it (D shows A) and
+    // nobody reads it: it is sent anyway (PIXD-167), newer than the state
+    // the page holds, so the page takes it (PIXD-165 gate r1: a reset
+    // revision was refused as not newer).
+    /** @type {any[]} */
+    const sent = [];
+    const listen = (/** @type {any} */ state) => {
+      if (state.device === D && state.scene === "B") sent.push(state);
+    };
+    world.settings.on("settings", listen);
     scenes.get = get;
     scenes.emit("changed", { keys: ["B"] });
-    const back = world.settings.state(D, "B");
+    world.settings.off("settings", listen);
+    assert.ok(sent.length > 0, `announced=${announced}: B's state was sent without a read`);
+    const back = sent.at(-1);
     assert.equal(back.preview, null);
     assert.equal(back.values.n.effective, 1);
     assert.equal(back.incarnation, held.incarnation);
@@ -757,18 +765,16 @@ test("PIXD-165 (gate r1): a cleanup that fails for another reason than a missing
   // An event that refreshes the states hits the same failure: logged too.
   // (Only the settings service's handler: other listeners read the stub.)
   logged.length = 0;
-  const { overlays, registry } = world.settings.deps;
-  const handlers = registry
-    .listeners("changed")
-    .filter((handler) => overlays.listeners("changed").includes(handler));
-  assert.equal(handlers.length, 1, "the settings refresh handler");
+  const onRegistry = world.settings.onRegistry;
+  assert.ok(onRegistry, "the settings service's registry handler");
+  assert.ok(world.settings.deps.registry.listeners("changed").includes(onRegistry));
   // While B fails, X is previewed and then removed: B's failure must not
   // keep X's preview (gate r3).
   world.settings.sessionConnection("other", true);
   world.settings.preview(D, "X", { session: "other", draft: 1, values: { n: 9 } });
   const failing = scenes.get;
   scenes.get = (key) => (key === "X" ? undefined : failing(key));
-  assert.doesNotThrow(() => handlers[0]({ keys: ["B", "X"] }));
+  assert.doesNotThrow(() => onRegistry({ keys: ["B", "X"] }));
   assert.ok(
     logged.some(([message]) => String(message).includes("Refreshing settings failed")),
     "the refresh logged the failure",
@@ -805,6 +811,47 @@ test("PIXD-164: a page session id longer than 128 characters is refused by previ
     world.settings.preview(D, "A", { session: longest, draft: 1, values: { n: 2 } }).applied,
     true,
   );
+});
+
+test("PIXD-167 (gate r1): a scene that comes back reaches every device; one whose state fails is tried again with the next change, and nothing is remembered for scenes that stay gone", async (t) => {
+  const world = await serviceWorld(t);
+  const scenes = world.app.modules.scenes;
+  world.settings.state(D, "B");
+  world.settings.state(D2, "B");
+  const get = scenes.get;
+  scenes.get = (key) => (key === "B" ? undefined : get(key));
+  world.settings.onRegistry?.({ keys: ["B"] }); // B left: both states dropped
+  assert.equal(world.settings.states.get(D)?.has("B"), false);
+  assert.equal(world.settings.states.get(D2)?.has("B"), false);
+  /** @type {string[]} */
+  const sent = [];
+  const listen = (/** @type {any} */ state) => {
+    if (state.scene === "B") sent.push(state.device);
+  };
+  world.settings.on("settings", listen);
+  t.after(() => world.settings.off("settings", listen));
+  // B comes back; D2's computation fails this once.
+  scenes.get = get;
+  const state = world.settings.state.bind(world.settings);
+  let failOnce = true;
+  world.settings.state = (device, scene) => {
+    if (device === D2 && scene === "B" && failOnce) {
+      failOnce = false;
+      throw new Error("settings source broken");
+    }
+    return state(device, scene);
+  };
+  t.after(() => {
+    world.settings.state = state;
+  });
+  assert.doesNotThrow(() => world.settings.onRegistry?.({ keys: ["B"] }));
+  assert.deepEqual(sent, [D], "D got it; D2 failed");
+  // The next change naming B tries D2 again (it holds no state of B).
+  assert.doesNotThrow(() => world.settings.onRegistry?.({ keys: ["B"] }));
+  assert.deepEqual(sent, [D, D2]);
+  // A scene that is gone for good leaves nothing behind: no state is made for it.
+  assert.doesNotThrow(() => world.settings.onRegistry?.({ keys: ["gone-for-good"] }));
+  assert.equal(world.settings.states.get(D)?.has("gone-for-good") ?? false, false);
 });
 
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {
