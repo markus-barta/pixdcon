@@ -23,7 +23,7 @@ async function settle() {
  * a clock that moves when the test says so.
  *
  * @param {Record<string, unknown>} values the form as built
- * @param {{alive?: () => boolean, problem?: (key: string) => string, byFrame?: boolean}} [o]
+ * @param {{alive?: () => boolean, problem?: (key: string) => string, byFrame?: boolean, after?: (saver: ReturnType<typeof createSaver>, form: Record<string, unknown>) => void}} [o] after: what the page does after every save (frames.js rebuilds the form from the overview when nothing waits)
  */
 function rig(values, o = {}) {
   const form = { ...values };
@@ -33,12 +33,15 @@ function rig(values, o = {}) {
   /** @type {Array<{body: any, ok: () => void, fail: (reason: string) => void}>} */
   const patches = [];
   const counts = { after: 0, paint: 0, saved: /** @type {any[]} */ ([]) };
+  /** @type {ReturnType<typeof createSaver>|null} */
+  let saverRef = null;
   const saver = createSaver({
     read: () => ({ ...form }),
     problem: o.problem ?? (() => ""),
     patch: (body) => new Promise((resolve, reject) => patches.push({ body, ok: () => resolve(undefined), fail: (reason) => reject(new Error(reason)) })),
     after: async () => {
       counts.after += 1;
+      if (o.after && saverRef) o.after(saverRef, form);
     },
     paint: () => {
       counts.paint += 1;
@@ -59,6 +62,7 @@ function rig(values, o = {}) {
       timers = timers.filter((t) => t !== timer);
     },
   });
+  saverRef = saver;
   saver.rebase({ ...form });
   return {
     saver,
@@ -392,3 +396,89 @@ test("saver (PIXD-146, Codex round 3 on #83): commit sends a row's draft and not
   await r.pass(0);
   assert.deepEqual(r.patches[1]?.body, { displayName: "b" });
 });
+
+/**
+ * pixdcon as the page sees it (PIXD-169): what it holds, and the page's
+ * rebuild rule (frames.js): after a save the form is built anew from the
+ * overview only when nothing is pending, settling or busy.
+ * @param {Record<string, unknown>} held
+ */
+function server(held) {
+  return {
+    held,
+    /** @param {ReturnType<typeof createSaver>} saver @param {Record<string, unknown>} form */
+    rebuild(saver, form) {
+      if (saver.pending().length || saver.settling || saver.busy) return false;
+      Object.assign(form, held);
+      saver.rebase({ ...held });
+      return true;
+    },
+  };
+}
+
+test("saver (PIXD-169): a failed save at the baseline, retried while another save runs, is sent once and the form is not rebuilt under it", async () => {
+  const px = server({ gamma: 0.65, fit: "fill" });
+  const r = rig({ gamma: 0.65, fit: "fill" }, { after: (saver, form) => px.rebuild(saver, form) });
+  r.edit("gamma", 0.7, true);
+  await r.pass(SETTLE_MS);
+  r.edit("gamma", 0.65, true); // back to what pixdcon had, while 0.7 is on its way
+  r.edit("fit", "fit");
+  await r.pass(SETTLE_MS);
+  px.held.gamma = 0.7; // pixdcon took 0.7, but the answer was lost
+  r.patches[0].fail("pixdcon did not answer in time");
+  await settle();
+  assert.deepEqual(r.patches[1]?.body, { settings: { fit: "fit" } }, "the drain sends fit; gamma waits for Retry");
+  assert.equal(r.saver.marks.get("gamma")?.state, "failed");
+  void r.saver.retry("gamma"); // while fit's save runs
+  await settle();
+  assert.ok(r.saver.pending().includes("gamma"), "the retried row waits: no rebuild under it");
+  px.held.fit = "fit";
+  r.patches[1].ok();
+  await settle();
+  assert.deepEqual(r.patches[2]?.body, { settings: { gamma: 0.65 } }, "gamma goes once, at the baseline value");
+  px.held.gamma = 0.65;
+  r.patches[2].ok();
+  await settle();
+  assert.equal(r.patches.length, 3);
+  assert.deepEqual([r.saver.failed(), r.saver.pending()], [[], []]);
+  assert.deepEqual(px.held, { gamma: 0.65, fit: "fit" }, "pixdcon holds what the form shows");
+});
+
+test("saver (PIXD-169): an uncertain row nobody tries again is settled by the next overview: no send, the form shows what pixdcon holds", async () => {
+  const px = server({ gamma: 0.65, fit: "fill" });
+  const r = rig({ gamma: 0.65, fit: "fill" }, { after: (saver, form) => px.rebuild(saver, form) });
+  r.edit("gamma", 0.7, true);
+  await r.pass(SETTLE_MS);
+  r.edit("gamma", 0.65, true);
+  await r.pass(SETTLE_MS);
+  px.held.gamma = 0.7;
+  r.patches[0].fail("pixdcon did not answer in time");
+  await settle();
+  // The rebuild ran after the failed save: nothing was pending.
+  assert.equal(r.form.gamma, 0.7, "the form shows what pixdcon holds");
+  await r.saver.flushNow();
+  assert.equal(r.patches.length, 1, "no automatic resend");
+  assert.deepEqual([r.saver.failed(), r.saver.pending()], [[], []]);
+});
+
+test("saver (PIXD-169): a committed draft back at the baseline after a failed save goes once; a failure of that send waits for Retry (no loop)", async () => {
+  const r = rig({ [NAME]: "a", "@room": "" });
+  r.edit(NAME, "b");
+  await r.pass(0);
+  r.patches[0].fail("no answer");
+  await settle();
+  r.form[NAME] = "a";
+  r.saver.draft(NAME);
+  void r.saver.commitDrafts();
+  await settle();
+  assert.deepEqual(r.patches[1]?.body, { displayName: "a" });
+  r.patches[1].fail("no answer");
+  await settle();
+  await r.pass(SETTLE_MS * 3);
+  assert.equal(r.patches.length, 2, "no automatic resend");
+  assert.equal(r.saver.marks.get(NAME)?.state, "failed");
+  void r.saver.retry(NAME);
+  await settle();
+  assert.deepEqual(r.patches[2]?.body, { displayName: "a" });
+});
+

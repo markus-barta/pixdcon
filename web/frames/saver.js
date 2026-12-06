@@ -73,6 +73,29 @@ export function createSaver(deps) {
   let note = null;
   /** Rows being typed in: their value is a draft, sent by no save until it is committed (PIXD-146). @type {Set<string>} */
   const drafts = new Set();
+  /**
+   * Rows whose last save failed: pixdcon may or may not hold what was sent
+   * (PIXD-169). Untouched, the next form built from pixdcon's answer settles
+   * them (rebase), as before.
+   * @type {Set<string>}
+   */
+  const uncertain = new Set();
+  /**
+   * Uncertain rows the person tried again (Retry, an edit, a commit): their
+   * value goes once even when it equals the baseline, and until it is
+   * through they count as pending, so the form is not rebuilt under them
+   * (PIXD-169).
+   * @type {Set<string>}
+   */
+  const forced = new Set();
+  /** A row is tried again: an uncertain one must go, whatever its value. @param {string} key */
+  function again(key) {
+    if (uncertain.has(key)) forced.add(key);
+  }
+  /** What waits to go: changed rows, and uncertain rows tried again. @param {Record<string, unknown>} values */
+  function waiting(values) {
+    return [...new Set([...changedKeys(values, baseline), ...[...forced].filter((key) => Object.hasOwn(values, key))])];
+  }
 
   /** @param {Record<string, unknown>} sent @returns {{displayName?: unknown, room?: unknown, settings?: Record<string, unknown>}} what PATCH takes */
   function bodyOf(sent) {
@@ -96,7 +119,7 @@ export function createSaver(deps) {
     const values = deps.read();
     /** @type {Record<string, unknown>} */
     const sent = {};
-    for (const key of changedKeys(values, baseline)) {
+    for (const key of waiting(values)) {
       if (marks.get(key)?.state === "failed" || drafts.has(key)) continue;
       const problem = deps.problem(key);
       if (problem) marks.set(key, { state: "failed", text: problem, until: Infinity, retry: false });
@@ -126,6 +149,10 @@ export function createSaver(deps) {
     try {
       await deps.patch(body);
       Object.assign(baseline, sent);
+      for (const key of keys) {
+        uncertain.delete(key);
+        forced.delete(key);
+      }
       savedAt = now();
       for (const key of keys) marks.set(key, { state: "saved", text: deps.savedText(key), until: savedAt + SAVED_MS, retry: false });
       deps.saved?.(body);
@@ -140,9 +167,12 @@ export function createSaver(deps) {
       const current = deps.alive() ? deps.read() : sent;
       /** @param {string} key @param {Record<string, unknown>} values */
       const same = (key, values) => JSON.stringify(current[key]) === JSON.stringify(values[key]);
-      for (const key of keys)
+      for (const key of keys) {
+        uncertain.add(key); // pixdcon may hold it or not (PIXD-169)
+        forced.delete(key); // tried again only by the person, never by a loop
         if (drafts.has(key) || same(key, sent) || same(key, baseline))
           marks.set(key, { state: "failed", text, until: Infinity, retry: true });
+      }
       if (keys.length === 0) note = text;
     }
     busy = false;
@@ -166,6 +196,8 @@ export function createSaver(deps) {
      */
     rebase(values) {
       baseline = values;
+      // pixdcon's answer settles what nobody tried again (PIXD-169).
+      for (const key of [...uncertain]) if (!forced.has(key)) uncertain.delete(key);
       for (const [key, mark] of marks) if (mark.state === "failed") marks.delete(key);
     },
     /**
@@ -177,6 +209,7 @@ export function createSaver(deps) {
     edited(key, typed) {
       drafts.delete(key);
       marks.delete(key);
+      again(key);
       note = null;
       stopTimer();
       timer = setTimer(() => {
@@ -210,14 +243,20 @@ export function createSaver(deps) {
     commitDrafts() {
       if (drafts.size === 0) return Promise.resolve();
       // A newer value is a new try: what its row said about an older one that failed is gone, as edited() does.
-      for (const key of drafts) marks.delete(key);
+      for (const key of drafts) {
+        marks.delete(key);
+        again(key);
+      }
       drafts.clear();
       stopTimer();
       return flush();
     },
     /** What was typed or slid goes now, not after its settle time (Enter in the form): drafts too. */
     flushNow() {
-      for (const key of drafts) marks.delete(key);
+      for (const key of drafts) {
+        marks.delete(key);
+        again(key);
+      }
       drafts.clear();
       stopTimer();
       return flush();
@@ -225,6 +264,7 @@ export function createSaver(deps) {
     /** Retry of a row whose change did not go through. @param {string} key */
     retry(key) {
       marks.delete(key);
+      again(key);
       return flush();
     },
     /**
@@ -250,8 +290,8 @@ export function createSaver(deps) {
       }
       return dropped;
     },
-    /** @returns {string[]} keys whose value pixdcon does not have yet */
-    pending: () => changedKeys(deps.read(), baseline),
+    /** @returns {string[]} keys whose value pixdcon does not have yet, and failed rows tried again until they are through (PIXD-169) */
+    pending: () => waiting(deps.read()),
     /** @returns {string[]} keys whose last change did not go through */
     failed: () => [...marks].filter(([, mark]) => mark.state === "failed").map(([key]) => key),
     marks,
