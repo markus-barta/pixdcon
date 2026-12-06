@@ -226,7 +226,9 @@ function wallDone(text, answer) {
 }
 
 function paintMsg() {
-  const slot = q(".fx-msg");
+  // The pane's own line, never the pairing block's note (fx-wall), which sits
+  // first in the part when the block is seated there (PIXD-168, gate r1).
+  const slot = q(".fx-msg:not(.fx-wall)");
   slot.className = `fx-msg slot${ui.msg?.tone === "bad" ? " bad" : ""}`;
   setHtml(slot, ui.msg ? `${icon(ui.msg.tone === "bad" ? "alert" : "check")}<span>${esc(ui.msg.text)}</span>` : "");
 }
@@ -467,7 +469,7 @@ function paintPairing() {
   if (!section) return;
   answers.keep(requests.map((/** @type {any} */ r) => r.name));
   const note = ui.wall
-    ? `<p class="fx-msg slot${ui.wall.tone === "bad" ? " bad" : ""}" role="status" aria-live="polite">${icon(ui.wall.tone === "bad" ? "alert" : "check")}<span>${esc(ui.wall.text)}</span></p>`
+    ? `<p class="fx-msg fx-wall slot${ui.wall.tone === "bad" ? " bad" : ""}" role="status" aria-live="polite">${icon(ui.wall.tone === "bad" ? "alert" : "check")}<span>${esc(ui.wall.text)}</span></p>`
     : "";
   keepFocus(section, () =>
     setHtml(section, note + requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),

@@ -136,6 +136,10 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   assert.match(source, /sayWall\(`\$\{name\} was not removed: /);
   assert.match(source, /section\.hidden = requests\.length === 0 && !ui\.wall;/);
   assert.match(source, /if \(ui\.wall && now >= ui\.wall\.until\) \{/);
+  // The pane's line and the block's note are two places: the pane never writes into the note (gate r1).
+  assert.match(source, /class="fx-msg fx-wall slot/);
+  assert.match(source, /const slot = q\("\.fx-msg:not\(\.fx-wall\)"\);/);
+  assert.equal((source.match(/q\("\.fx-msg"\)/g) ?? []).length, 0, "no other plain .fx-msg lookup");
   // A change that went through but is not on disk yet says so (PIXD-158).
   assert.match(source, /if \(typeof answer\?\.warning === "string"\) say\(answer\.warning, "bad"\);/);
   assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
