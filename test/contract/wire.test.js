@@ -441,8 +441,9 @@ test("PIXD-157: a scene that subscribes the same callback to the same topic agai
   await gateway.settle();
   assert.equal(entries(), 2, "one gateway entry per filter and callback");
   await until(() => exact.length > 1 && wild.length > 1);
-  assert.ok(
-    exact.every((payload) => payload === "stored"),
+  assert.equal(
+    exact.filter((payload) => payload !== "stored").length,
+    0,
     "the repeats replayed the retained message",
   );
   // A different callback on the same filter is a second handler, as before.
@@ -450,15 +451,18 @@ test("PIXD-157: a scene that subscribes the same callback to the same topic agai
   await gateway.settle();
   assert.equal(entries(), 3);
   await until(() => other.length === 1);
-  exact.length = 0;
-  wild.length = 0;
+  // Count only the live message: a retained replay of the repeats may still
+  // be on its way (gate r1 note).
   await broker.inject("heal/exact", "live");
   await broker.inject("heal/w/one", "live");
-  await until(() => exact.length === 1 && wild.length === 1);
+  const lives = () => exact.filter((payload) => payload === "live").length;
+  const wildLives = () =>
+    wild.filter((entry) => entry === "heal/w/one=live").length;
+  await until(() => lives() === 1 && wildLives() === 1);
   await gateway.settle();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.deepEqual(exact, ["live"], "one call per message");
-  assert.deepEqual(wild, ["heal/w/one=live"], "one call per message");
+  assert.equal(lives(), 1, "one call per message");
+  assert.equal(wildLives(), 1, "one call per message");
   // Released: repeats subscribe nothing.
   context.unsubscribeAll();
   context.subscribe("heal/exact", onExact);
