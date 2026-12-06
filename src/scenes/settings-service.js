@@ -586,6 +586,9 @@ export class SettingsService extends EventEmitter {
    * @param {boolean} connected
    */
   sessionConnection(session, connected) {
+    // An id no page makes is not tracked (PIXD-164; previews refuse it too).
+    if (typeof session !== "string" || !session || session.length > SESSION_MAX)
+      return;
     this.grace.get(session)?.abort();
     this.grace.delete(session);
     if (connected) this.live.add(session);
@@ -806,12 +809,15 @@ function effectiveValues(state) {
 }
 /** How many ended pages are remembered (PIXD-95). */
 const ENDED_KEPT = 256;
+/** The longest page session id taken (the page makes 16 hex digits; PIXD-164). */
+const SESSION_MAX = 128;
 
 /** @param {unknown} session @param {unknown} draft */
 function checkDraft(session, draft) {
   if (
     typeof session !== "string" ||
     !session ||
+    session.length > SESSION_MAX ||
     !Number.isSafeInteger(draft) ||
     Number(draft) < 0
   )
