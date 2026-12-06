@@ -121,14 +121,23 @@ export class SettingsService extends EventEmitter {
     /** Sessions whose live connection is open (PIXD-95). @type {Set<string>} */
     this.live = new Set();
     /**
-     * The last state revision of a scene that went away while its device
-     * stayed: pair(device, scene) → incarnation and revision. A scene that
-     * comes back under the same key in the same incarnation counts on from
-     * there, so a page that held the old state takes the new one (PIXD-165).
+     * The highest settings revision given to any scene of a device in its
+     * incarnation. A state that has no cached predecessor (a scene shown for
+     * the first time, or one that went away and came back) counts on from
+     * it, so a page that held an older state of that scene always takes the
+     * new one (PIXD-165).
      *
      * @type {Map<string, {incarnation: number, rev: number}>}
      */
-    this.goneRevs = new Map();
+    this.revFloor = new Map();
+    /**
+     * Scenes that went away while their device stayed, pair(device, scene),
+     * newest last, at most GONE_KEPT: when one comes back, its state is
+     * sent again at once, also when nothing runs it (PIXD-165).
+     *
+     * @type {Set<string>}
+     */
+    this.gone = new Set();
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -233,7 +242,7 @@ export class SettingsService extends EventEmitter {
       scene,
       epoch: this.deps.epoch,
       incarnation,
-      rev: previous?.rev ?? this.revBefore(device, scene, incarnation),
+      rev: previous?.rev ?? this.floorOf(device, incarnation),
       schema: meta.settingsSchema,
       values,
       savedFrom: runtime.blobKeys.includes("sceneSettings") ? "blob" : "config",
@@ -244,7 +253,9 @@ export class SettingsService extends EventEmitter {
     if (previous && isDeepStrictEqual(previous, next)) return previous;
     next.rev += 1;
     const frozen = freeze(next);
-    this.goneRevs.delete(pair(device, scene));
+    this.gone.delete(pair(device, scene));
+    if (frozen.rev > this.floorOf(device, incarnation))
+      this.revFloor.set(device, { incarnation, rev: frozen.rev });
     if (!this.states.has(device)) this.states.set(device, new Map());
     this.states.get(device)?.set(scene, frozen);
     if (this.active) {
@@ -543,7 +554,8 @@ export class SettingsService extends EventEmitter {
       ]);
       this.drafts.set(seen, Math.max(scope.draft, this.drafts.get(seen) ?? -1));
     }
-    const changed = [];
+    /** @type {Array<[string, string]>} */
+    const ended = [];
     for (const [key, preview] of this.previews) {
       const [device, scene] = /** @type {[string, string]} */ (JSON.parse(key));
       if (
@@ -553,11 +565,25 @@ export class SettingsService extends EventEmitter {
         (scope?.draft !== undefined && preview.draft > scope.draft)
       )
         continue;
-      this.previews.delete(key);
-      // A device or scene that is gone has no state to report (PIXD-165).
-      const state = this.stateIfKnown(device, scene);
-      if (state) changed.push(state);
+      ended.push([device, scene]);
     }
+    // Every preview ends before any state is reported: a report that fails
+    // strands no other preview of the session (PIXD-165).
+    for (const [device, scene] of ended)
+      this.previews.delete(pair(device, scene));
+    const changed = [];
+    /** @type {{error: unknown} | null} */
+    let failure = null;
+    for (const [device, scene] of ended) {
+      try {
+        // A device or scene that is gone has no state to report.
+        const state = this.stateIfKnown(device, scene);
+        if (state) changed.push(state);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
     return changed;
   }
 
@@ -658,36 +684,51 @@ export class SettingsService extends EventEmitter {
         for (const scene of states.keys())
           this.previews.delete(pair(device, scene));
         this.states.delete(device);
-        for (const key of [...this.goneRevs.keys()])
-          if (JSON.parse(key)[0] === device) this.goneRevs.delete(key);
+        this.revFloor.delete(device);
         continue;
       }
-      for (const [scene, last] of [...states]) {
+      for (const scene of [...states.keys()]) {
         if (this.stateIfKnown(device, scene)) continue;
-        // The scene is gone: so are its previews; its revision is kept
-        // for its return (PIXD-165).
+        // The scene is gone: so are its previews (PIXD-165).
         states.delete(scene);
         this.previews.delete(pair(device, scene));
-        this.goneRevs.set(pair(device, scene), {
-          incarnation: last.incarnation,
-          rev: last.rev,
-        });
+        this.gone.delete(pair(device, scene)); // newest last
+        this.gone.add(pair(device, scene));
+        for (const old of this.gone) {
+          if (this.gone.size <= GONE_KEPT) break;
+          this.gone.delete(old);
+        }
       }
     }
+    // A scene that came back is sent again at once (state() emits it).
+    /** @type {{error: unknown} | null} */
+    let failure = null;
+    for (const key of [...this.gone]) {
+      const [device, scene] = /** @type {[string, string]} */ (JSON.parse(key));
+      if (!this.deps.runtime.device(device)) {
+        this.gone.delete(key);
+        continue;
+      }
+      try {
+        this.stateIfKnown(device, scene);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
   }
 
   /**
-   * The revision a new state of this scene counts on from: the one it had
-   * when it went away in this incarnation, else 0 (PIXD-165).
+   * The revision a state without a cached predecessor counts on from: the
+   * highest one of the device in this incarnation, else 0 (PIXD-165).
    *
    * @param {string} device
-   * @param {string} scene
    * @param {number} incarnation
    * @returns {number}
    */
-  revBefore(device, scene, incarnation) {
-    const gone = this.goneRevs.get(pair(device, scene));
-    return gone?.incarnation === incarnation ? gone.rev : 0;
+  floorOf(device, incarnation) {
+    const floor = this.revFloor.get(device);
+    return floor?.incarnation === incarnation ? floor.rev : 0;
   }
 
   /**
@@ -786,6 +827,8 @@ function effectiveValues(state) {
 }
 /** How many ended pages are remembered (PIXD-95). */
 const ENDED_KEPT = 256;
+/** How many removed scenes are watched for their return (PIXD-165). */
+const GONE_KEPT = 64;
 
 /** @param {unknown} session @param {unknown} draft */
 function checkDraft(session, draft) {
