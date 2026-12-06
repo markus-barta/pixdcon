@@ -672,6 +672,121 @@ test("PIXD-95 preview fence (gate r1): a preview of a page without a live connec
   assert.equal(world.settings.state(D, "A").values.n.effective, 8, "a page with its connection open");
 });
 
+test("PIXD-165: a previewed scene that is removed never takes the controller down; its preview ends with the scene, or after the grace time when the removal was not announced", async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  /** @param {unknown} reason */
+  const record = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", record);
+  t.after(() => process.off("unhandledRejection", record));
+  for (const announced of [true, false]) {
+    const world = await serviceWorld(t);
+    const scenes = world.app.modules.scenes;
+    world.settings.sessionConnection("page", true);
+    assert.equal(
+      world.settings.preview(D, "B", { session: "page", draft: 1, values: { n: 7 } }).applied,
+      true,
+    );
+    const held = world.settings.state(D, "B"); // what the page holds
+    // Scene B goes away (raw config edit, watcher, overlay-only scene); the device stays.
+    const get = scenes.get;
+    scenes.get = (key) => (key === "B" ? undefined : get(key));
+    if (announced) {
+      scenes.emit("changed", { keys: ["B"] });
+      assert.equal(world.settings.previews.size, 0, "the preview ends with its scene");
+    }
+    // The page's connection drops without its leave beacon (laptop asleep).
+    world.settings.sessionConnection("page", false);
+    await world.clock.advance(6000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(world.settings.previews.size, 0, `announced=${announced}: the preview is gone`);
+    assert.deepEqual(world.settings.endPreview("page"), [], "ending it again reports nothing");
+    assert.equal(world.settings.state(D, "A").values.n.effective, 1, "other scenes unaffected");
+    // B comes back under the same key. Read as a page does when it shows B:
+    // newer than the state the page holds, so the page takes it (gate r1: a
+    // reset revision was refused as not newer). That nothing sends it by
+    // itself is older than this ticket: PIXD-167.
+    scenes.get = get;
+    scenes.emit("changed", { keys: ["B"] });
+    const back = world.settings.state(D, "B");
+    assert.equal(back.preview, null);
+    assert.equal(back.values.n.effective, 1);
+    assert.equal(back.incarnation, held.incarnation);
+    assert.ok(back.rev > held.rev, `announced=${announced}: rev ${back.rev} after ${held.rev}`);
+  }
+  assert.deepEqual(unhandled, [], "no unhandled rejection");
+});
+
+test("PIXD-165 (gate r1): a cleanup that fails for another reason than a missing scene is logged, and the controller stays up", async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  /** @param {unknown} reason */
+  const record = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", record);
+  t.after(() => process.off("unhandledRejection", record));
+  const world = await serviceWorld(t);
+  const scenes = world.app.modules.scenes;
+  /** @type {unknown[][]} */
+  const logged = [];
+  const logger = world.settings.deps.logger;
+  const error = logger.error;
+  logger.error = (/** @type {unknown[]} */ ...args) => {
+    logged.push(args);
+  };
+  t.after(() => {
+    logger.error = error;
+  });
+  world.settings.sessionConnection("page", true);
+  world.settings.preview(D, "B", { session: "page", draft: 1, values: { n: 7 } });
+  world.settings.preview(D, "C", { session: "page", draft: 1, values: { n: 8 } });
+  // The registry fails for B (not a missing scene); nobody announces it.
+  const get = scenes.get;
+  scenes.get = (key) => {
+    if (key === "B") throw new Error("registry broken");
+    return get(key);
+  };
+  world.settings.sessionConnection("page", false);
+  await world.clock.advance(6000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(
+    logged.some(([message]) => String(message).includes("lost page's previews")),
+    "the grace timer logged the failure",
+  );
+  assert.equal(world.settings.previews.size, 0, "B's failure strands no other preview (gate r2)");
+  assert.equal(world.settings.state(D, "C").values.n.effective, 1, "C's preview ended too");
+  // An event that refreshes the states hits the same failure: logged too.
+  // (Only the settings service's handler: other listeners read the stub.)
+  logged.length = 0;
+  const { overlays, registry } = world.settings.deps;
+  const handlers = registry
+    .listeners("changed")
+    .filter((handler) => overlays.listeners("changed").includes(handler));
+  assert.equal(handlers.length, 1, "the settings refresh handler");
+  // While B fails, X is previewed and then removed: B's failure must not
+  // keep X's preview (gate r3).
+  world.settings.sessionConnection("other", true);
+  world.settings.preview(D, "X", { session: "other", draft: 1, values: { n: 9 } });
+  const failing = scenes.get;
+  scenes.get = (key) => (key === "X" ? undefined : failing(key));
+  assert.doesNotThrow(() => handlers[0]({ keys: ["B", "X"] }));
+  assert.ok(
+    logged.some(([message]) => String(message).includes("Refreshing settings failed")),
+    "the refresh logged the failure",
+  );
+  assert.equal(world.settings.previews.size, 0, "X's preview ended with X despite B's failure");
+  assert.deepEqual(unhandled, [], "no unhandled rejection");
+});
+
+test("PIXD-165 (gate r2): settings revisions of a device never go back within its incarnation: a scene shown for the first time, or again after it was gone, counts on from the device's highest", async (t) => {
+  const world = await serviceWorld(t);
+  const a = world.settings.state(D, "A");
+  world.settings.preview(D, "A", { session: "page", draft: 1, values: { n: 4 } });
+  const previewed = world.settings.state(D, "A");
+  assert.ok(previewed.rev > a.rev);
+  const c = world.settings.state(D, "C");
+  assert.ok(c.rev > previewed.rev, `C ${c.rev} after A ${previewed.rev}`);
+});
+
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {
   const world = await serviceWorld(t);
   world.settings.preview(D, "A", {

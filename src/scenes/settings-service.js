@@ -120,6 +120,16 @@ export class SettingsService extends EventEmitter {
     this.ended = new Map();
     /** Sessions whose live connection is open (PIXD-95). @type {Set<string>} */
     this.live = new Set();
+    /**
+     * The highest settings revision given to any scene of a device in its
+     * incarnation. A state that has no cached predecessor (a scene shown for
+     * the first time, or one that went away and came back) counts on from
+     * it, so a page that held an older state of that scene always takes the
+     * new one (PIXD-165).
+     *
+     * @type {Map<string, {incarnation: number, rev: number}>}
+     */
+    this.revFloor = new Map();
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -140,10 +150,18 @@ export class SettingsService extends EventEmitter {
       )
         return;
       this.runtimeRev = effective.rev;
-      this.refreshStates();
+      refresh();
     };
     const overlays = () => {
-      if (this.active) this.refreshStates();
+      if (this.active) refresh();
+    };
+    // An event handler must not take the controller down (PIXD-165).
+    const refresh = () => {
+      try {
+        this.refreshStates();
+      } catch (error) {
+        this.deps.logger.error("[Settings] Refreshing settings failed", error);
+      }
     };
     this.deps.runtime.on("changed", runtime);
     this.deps.overlays.on("changed", overlays);
@@ -216,7 +234,7 @@ export class SettingsService extends EventEmitter {
       scene,
       epoch: this.deps.epoch,
       incarnation,
-      rev: previous?.rev ?? 0,
+      rev: previous?.rev ?? this.floorOf(device, incarnation),
       schema: meta.settingsSchema,
       values,
       savedFrom: runtime.blobKeys.includes("sceneSettings") ? "blob" : "config",
@@ -227,6 +245,8 @@ export class SettingsService extends EventEmitter {
     if (previous && isDeepStrictEqual(previous, next)) return previous;
     next.rev += 1;
     const frozen = freeze(next);
+    if (frozen.rev > this.floorOf(device, incarnation))
+      this.revFloor.set(device, { incarnation, rev: frozen.rev });
     if (!this.states.has(device)) this.states.set(device, new Map());
     this.states.get(device)?.set(scene, frozen);
     if (this.active) {
@@ -525,7 +545,8 @@ export class SettingsService extends EventEmitter {
       ]);
       this.drafts.set(seen, Math.max(scope.draft, this.drafts.get(seen) ?? -1));
     }
-    const changed = [];
+    /** @type {Array<[string, string]>} */
+    const ended = [];
     for (const [key, preview] of this.previews) {
       const [device, scene] = /** @type {[string, string]} */ (JSON.parse(key));
       if (
@@ -535,10 +556,25 @@ export class SettingsService extends EventEmitter {
         (scope?.draft !== undefined && preview.draft > scope.draft)
       )
         continue;
-      this.previews.delete(key);
-      if (this.deps.runtime.device(device))
-        changed.push(this.state(device, scene));
+      ended.push([device, scene]);
     }
+    // Every preview ends before any state is reported: a report that fails
+    // strands no other preview of the session (PIXD-165).
+    for (const [device, scene] of ended)
+      this.previews.delete(pair(device, scene));
+    const changed = [];
+    /** @type {{error: unknown} | null} */
+    let failure = null;
+    for (const [device, scene] of ended) {
+      try {
+        // A device or scene that is gone has no state to report.
+        const state = this.stateIfKnown(device, scene);
+        if (state) changed.push(state);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
     return changed;
   }
 
@@ -569,6 +605,13 @@ export class SettingsService extends EventEmitter {
           return;
         this.grace.delete(session);
         this.endPreview(session);
+      })
+      .catch((error) => {
+        // A failed cleanup must not take the controller down (PIXD-165).
+        this.deps.logger.error(
+          "[Settings] Ending a lost page's previews failed",
+          error,
+        );
       });
   }
 
@@ -627,22 +670,57 @@ export class SettingsService extends EventEmitter {
   }
 
   refreshStates() {
+    /** @type {{error: unknown} | null} */
+    let failure = null;
     for (const [device, states] of this.states) {
       if (!this.deps.runtime.device(device)) {
         for (const scene of states.keys())
           this.previews.delete(pair(device, scene));
         this.states.delete(device);
+        this.revFloor.delete(device);
         continue;
       }
       for (const scene of [...states.keys()]) {
+        // One scene that fails stops neither the others nor the other
+        // devices; the first failure is rethrown at the end (PIXD-165).
         try {
-          this.state(device, scene);
+          if (this.stateIfKnown(device, scene)) continue;
         } catch (error) {
-          if (error instanceof HttpError && error.statusCode === 404)
-            states.delete(scene);
-          else throw error;
+          failure ??= { error };
+          continue;
         }
+        // The scene is gone: so are its previews (PIXD-165).
+        states.delete(scene);
+        this.previews.delete(pair(device, scene));
       }
+    }
+    if (failure) throw failure.error;
+  }
+
+  /**
+   * The revision a state without a cached predecessor counts on from: the
+   * highest one of the device in this incarnation, else 0 (PIXD-165).
+   *
+   * @param {string} device
+   * @param {number} incarnation
+   * @returns {number}
+   */
+  floorOf(device, incarnation) {
+    const floor = this.revFloor.get(device);
+    return floor?.incarnation === incarnation ? floor.rev : 0;
+  }
+
+  /**
+   * @param {string} device
+   * @param {string} scene
+   * @returns {SettingsState | null} null when the device or the scene is unknown
+   */
+  stateIfKnown(device, scene) {
+    try {
+      return this.state(device, scene);
+    } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 404) return null;
+      throw error;
     }
   }
 
