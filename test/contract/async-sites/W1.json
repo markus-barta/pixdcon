@@ -240,7 +240,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:820",
+      "site": "src/main.js:823",
       "id": "timer:clock.every#1",
       "input": "the 1 s tick of the controller status",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -248,7 +248,7 @@
       "test": "test/contract/composition.test.js: controller health: the measured status and its reasons are in the snapshot"
     },
     {
-      "site": "src/main.js:859",
+      "site": "src/main.js:862",
       "id": "then:runStep().catch#1",
       "input": "shutdown step rejects, possibly after its wait ended",
       "metadata": "named shutdown step; application stopping",
@@ -257,7 +257,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:869",
+      "site": "src/main.js:872",
       "id": "timer:clock.sleep#1",
       "input": "one shutdown phase exhausts its allocated wait budget",
       "metadata": "absolute app deadline; phase budget capped by remaining time",
@@ -265,7 +265,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:941",
+      "site": "src/main.js:944",
       "id": "timer:setTimeout#1",
       "input": "the 8 s limit for the whole shutdown",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -273,7 +273,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:955",
+      "site": "src/main.js:958",
       "id": "listener:process.on(\"SIGINT\")#1",
       "input": "SIGINT of the process",
       "metadata": "none; the first one wins",
@@ -281,7 +281,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:956",
+      "site": "src/main.js:959",
       "id": "listener:process.on(\"SIGTERM\")#1",
       "input": "SIGTERM of the process",
       "metadata": "none; the first one wins",
@@ -289,7 +289,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:957",
+      "site": "src/main.js:960",
       "id": "listener:process.on(\"uncaughtException\")#1",
       "input": "uncaughtException of the process",
       "metadata": "none; the first one wins",
@@ -297,7 +297,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:961",
+      "site": "src/main.js:964",
       "id": "listener:process.on(\"unhandledRejection\")#1",
       "input": "unhandledRejection of the process",
       "metadata": "none; the first one wins",
@@ -718,7 +718,7 @@
       "test": "test/contract/ordering.test.js: F3: v1's empty list is held back as a replay"
     },
     {
-      "site": "src/main.js:831",
+      "site": "src/main.js:834",
       "id": "then:frames.start().catch#1",
       "input": "the photo frames' start failed",
       "metadata": "none",

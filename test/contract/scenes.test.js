@@ -2601,7 +2601,9 @@ test("PIXD-163: a scene file that never finishes loading becomes broken after th
   const loading = registry.load().then(() => {
     done = true;
   });
-  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+  // Wait until the time limit is armed (the import has started), however
+  // long reading the file takes (gate r1).
+  while (clock.pending() === 0) await new Promise((resolve) => setImmediate(resolve));
   assert.equal(done, false, "within the limit it waits");
   await clock.advance(30_000);
   await loading;

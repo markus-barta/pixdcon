@@ -804,6 +804,9 @@ export async function createApp(env = process.env, overrides = {}) {
         scenes.load({ signal }),
       );
       await registryLane.drain();
+      // Shutdown began while the registry loaded (a scene file that took
+      // until its time limit, PIXD-163): start nothing after stop().
+      if (stopping) return { port: listening };
       await runStep("settings.start", () => settings.start(), logger);
       await runStep("state.start", () => state.start(), logger);
       await runStep("health.start", () => health.start(), logger);

@@ -300,7 +300,8 @@ export class SceneRegistry extends EventEmitter {
    * one scene whose module never settles (a top-level await that hangs)
    * becomes broken instead of holding every scene, and startup, behind it
    * (PIXD-163). Its late result is never used. Shutdown (the lane's signal)
-   * ends the wait too.
+   * only cancels the timer: a running import is waited for as before, and
+   * readMeta commits nothing after the signal.
    *
    * @param {string} href @param {RegistryWorkOptions} [options]
    * @returns {Promise<unknown>}
@@ -313,11 +314,8 @@ export class SceneRegistry extends EventEmitter {
     const stop = () => limit.abort();
     options?.signal?.addEventListener("abort", stop, { once: true });
     const timedOut = clock.sleep(ms, limit.signal).then((elapsed) => {
-      throw new Error(
-        elapsed
-          ? `Scene file did not finish loading within ${ms} ms`
-          : "Scene import stopped",
-      );
+      if (!elapsed) return new Promise(() => {}); // cancelled: the import decides
+      throw new Error(`Scene file did not finish loading within ${ms} ms`);
     });
     timedOut.catch(() => {}); // it settles after the race as well
     try {

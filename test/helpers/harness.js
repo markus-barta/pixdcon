@@ -178,7 +178,7 @@ export function cleanupStack() {
  * and at once when the start itself fails.
  *
  * @param {import("node:test").TestContext} t
- * @param {{clock?: import("../../src/types.js").Clock, config?: (config: Record<string, any>) => void, prepare?: (context: StackSetup) => Promise<void>, configText?: string, env?: Record<string, string>, mqtt?: boolean, brokerPort?: number}} [options] prepare: seed scene files or retained messages before app construction; configText: write this instead of a generated config.json; brokerPort: bind the broker there instead of a free port
+ * @param {{clock?: import("../../src/types.js").Clock, config?: (config: Record<string, any>) => void, prepare?: (context: StackSetup) => Promise<void>, beforeStart?: (app: any) => unknown, configText?: string, env?: Record<string, string>, mqtt?: boolean, brokerPort?: number}} [options] prepare: seed scene files or retained messages before app construction; beforeStart: reach into the app between construction and start(); configText: write this instead of a generated config.json; brokerPort: bind the broker there instead of a free port
  */
 export async function startStack(t, options = {}) {
   requireNetGuard();
@@ -240,6 +240,7 @@ export async function startStack(t, options = {}) {
     );
     // Registered before start(): a start that fails half way is stopped too.
     cleanup.add("pixdcon2", () => stopApp(app, options.clock));
+    await options.beforeStart?.(app);
     const { port } = await app.start();
     const base = `http://127.0.0.1:${port}`;
 
