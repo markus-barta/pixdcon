@@ -16944,6 +16944,7 @@ test("PIXD-170: the recovery dialog names the render loop's breaker for the Pixo
   const source = await readFile(new URL("../../web/js/components/recovery-dialog.js", import.meta.url), "utf8");
   const declared = /const BREAKER_ERRORS = (\d+);/.exec(source);
   assert.equal(Number(declared?.[1]), LOOP_DEFAULTS.breakerErrors, "the dialog's number is the loop's breaker");
-  assert.match(source, /off and on after \$\{BREAKER_ERRORS\} failed renders in a row/);
+  // Only display errors during scene playback open the breaker (gate r1).
+  assert.match(source, /off and on after \$\{BREAKER_ERRORS\} frames in a row that the display did not take while a scene plays \(scene errors do not count\)/);
   assert.doesNotMatch(source, /after \$\{esc\(cycles\.max\)\} failed renders/);
 });
