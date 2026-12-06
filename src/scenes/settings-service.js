@@ -326,8 +326,7 @@ export class SettingsService extends EventEmitter {
     if (change.session !== undefined || change.draft !== undefined) {
       checkDraft(change.session, change.draft);
       const key = JSON.stringify([change.session, device, scene, incarnation]);
-      this.keep(
-        this.drafts,
+      this.drafts.set(
         key,
         Math.max(change.draft ?? 0, this.drafts.get(key) ?? -1),
       );
@@ -389,8 +388,7 @@ export class SettingsService extends EventEmitter {
         ).action !== "apply"
       )
         return { state: before, rejected: {}, overlaysNotCleared: [] };
-      this.keep(
-        this.drafts,
+      this.drafts.set(
         draftKey,
         Math.max(change.draft ?? 0, this.drafts.get(draftKey) ?? -1),
       );
@@ -433,8 +431,7 @@ export class SettingsService extends EventEmitter {
         "Device was replaced while saving",
       );
     if (scoped)
-      this.keep(
-        this.committed,
+      this.committed.set(
         draftKey,
         Math.max(change.draft ?? 0, this.committed.get(draftKey) ?? -1),
       );
@@ -497,7 +494,7 @@ export class SettingsService extends EventEmitter {
     )
       return { state: this.state(device, scene), rejected: {}, applied: false };
     const state = this.state(device, scene);
-    this.keep(this.drafts, key, preview.draft);
+    this.drafts.set(key, preview.draft);
     const checked = this.validate(state.schema, preview.values);
     if (Object.keys(checked.rejected).length)
       return { state, rejected: checked.rejected, applied: false };
@@ -546,11 +543,7 @@ export class SettingsService extends EventEmitter {
         scope.scene,
         this.deps.runtime.incarnationOf(scope.device),
       ]);
-      this.keep(
-        this.drafts,
-        seen,
-        Math.max(scope.draft, this.drafts.get(seen) ?? -1),
-      );
+      this.drafts.set(seen, Math.max(scope.draft, this.drafts.get(seen) ?? -1));
     }
     /** @type {Array<[string, string]>} */
     const ended = [];
@@ -593,6 +586,9 @@ export class SettingsService extends EventEmitter {
    * @param {boolean} connected
    */
   sessionConnection(session, connected) {
+    // An id no page makes is not tracked (PIXD-164; previews refuse it too).
+    if (typeof session !== "string" || !session || session.length > SESSION_MAX)
+      return;
     this.grace.get(session)?.abort();
     this.grace.delete(session);
     if (connected) this.live.add(session);
@@ -718,24 +714,6 @@ export class SettingsService extends EventEmitter {
   }
 
   /**
-   * Record a draft fence, newest last; the oldest beyond DRAFTS_KEPT are
-   * dropped, so pages that come and go do not grow the maps for the life of
-   * the process (PIXD-164).
-   *
-   * @param {Map<string, number>} map this.drafts or this.committed
-   * @param {string} key
-   * @param {number} draft
-   */
-  keep(map, key, draft) {
-    map.delete(key);
-    map.set(key, draft);
-    for (const old of map.keys()) {
-      if (map.size <= DRAFTS_KEPT) break;
-      map.delete(old);
-    }
-  }
-
-  /**
    * @param {string} device
    * @param {string} scene
    * @returns {SettingsState | null} null when the device or the scene is unknown
@@ -831,8 +809,6 @@ function effectiveValues(state) {
 }
 /** How many ended pages are remembered (PIXD-95). */
 const ENDED_KEPT = 256;
-/** How many draft fences (session, device, scene, incarnation) are kept, per map (PIXD-164). */
-const DRAFTS_KEPT = 4096;
 /** The longest page session id taken (the page makes 16 hex digits; PIXD-164). */
 const SESSION_MAX = 128;
 

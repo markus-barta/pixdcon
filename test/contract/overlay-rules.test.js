@@ -787,24 +787,22 @@ test("PIXD-165 (gate r2): settings revisions of a device never go back within it
   assert.ok(c.rev > previewed.rev, `C ${c.rev} after A ${previewed.rev}`);
 });
 
-test("PIXD-164: pages that come and go do not grow the settings service's draft fences without bound; a session id longer than 128 is refused", async (t) => {
+test("PIXD-164: a page session id longer than 128 characters is refused by preview and save, and its live connection is not tracked", async (t) => {
   const world = await serviceWorld(t);
-  for (let i = 0; i < 4200; i++) {
-    world.settings.sessionConnection(`page-${i}`, true);
-    world.settings.preview(D, "A", { session: `page-${i}`, draft: 1, values: { n: (i % 9) + 1 } });
-  }
-  assert.equal(world.settings.drafts.size, 4096, "the newest 4096");
-  // The newest page's fence holds: its older draft changes nothing.
-  assert.equal(
-    world.settings.preview(D, "A", { session: "page-4199", draft: 0, values: { n: 3 } }).applied,
-    false,
-  );
+  const long = "x".repeat(129);
   assert.throws(
-    () => world.settings.preview(D, "A", { session: "x".repeat(129), draft: 1, values: { n: 2 } }),
+    () => world.settings.preview(D, "A", { session: long, draft: 1, values: { n: 2 } }),
     /Expected a page session/,
   );
+  await assert.rejects(world.settings.save(D, "A", { set: { n: 2 }, session: long, draft: 1 }), /Expected a page session/);
+  world.settings.sessionConnection(long, true);
+  assert.equal(world.settings.live.has(long), false);
+  // 128 is taken.
+  const longest = "x".repeat(128);
+  world.settings.sessionConnection(longest, true);
+  assert.equal(world.settings.live.has(longest), true);
   assert.equal(
-    world.settings.preview(D, "A", { session: "x".repeat(128), draft: 1, values: { n: 2 } }).applied,
+    world.settings.preview(D, "A", { session: longest, draft: 1, values: { n: 2 } }).applied,
     true,
   );
 });

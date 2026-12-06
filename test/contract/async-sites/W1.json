@@ -599,7 +599,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/scenes/settings-service.js:604",
+      "site": "src/scenes/settings-service.js:600",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -608,7 +608,7 @@
       "was": "SettingsService.sessionConnection"
     },
     {
-      "site": "src/scenes/settings-service.js:605",
+      "site": "src/scenes/settings-service.js:601",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -616,7 +616,7 @@
       "test": "test/contract/overlay-rules.test.js: preview rule 2:"
     },
     {
-      "site": "src/scenes/settings-service.js:616",
+      "site": "src/scenes/settings-service.js:612",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "ending a lost page's previews throws",
       "metadata": "page session whose grace time ran out",
@@ -625,7 +625,7 @@
       "why": "logs the failure only; no state is applied (PIXD-165: a cleanup failure must not reach unhandledRejection)"
     },
     {
-      "site": "src/scenes/settings-service.js:815",
+      "site": "src/scenes/settings-service.js:793",
       "id": "then:entry.lane.run().catch#1",
       "input": "scene-instance subscriber fails or its lane was closed",
       "metadata": "InstanceRef and subscriber lane",
