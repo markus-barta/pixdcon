@@ -672,6 +672,39 @@ test("PIXD-95 preview fence (gate r1): a preview of a page without a live connec
   assert.equal(world.settings.state(D, "A").values.n.effective, 8, "a page with its connection open");
 });
 
+test("PIXD-165: a previewed scene that is removed never takes the controller down; its preview ends with the scene, or after the grace time when the removal was not announced", async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = [];
+  /** @param {unknown} reason */
+  const record = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", record);
+  t.after(() => process.off("unhandledRejection", record));
+  for (const announced of [true, false]) {
+    const world = await serviceWorld(t);
+    const scenes = world.app.modules.scenes;
+    world.settings.sessionConnection("page", true);
+    assert.equal(
+      world.settings.preview(D, "B", { session: "page", draft: 1, values: { n: 7 } }).applied,
+      true,
+    );
+    // Scene B goes away (raw config edit, watcher, overlay-only scene); the device stays.
+    const get = scenes.get;
+    scenes.get = (key) => (key === "B" ? undefined : get(key));
+    if (announced) {
+      scenes.emit("changed", { keys: ["B"] });
+      assert.equal(world.settings.previews.size, 0, "the preview ends with its scene");
+    }
+    // The page's connection drops without its leave beacon (laptop asleep).
+    world.settings.sessionConnection("page", false);
+    await world.clock.advance(6000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(world.settings.previews.size, 0, `announced=${announced}: the preview is gone`);
+    assert.deepEqual(world.settings.endPreview("page"), [], "ending it again reports nothing");
+    assert.equal(world.settings.state(D, "A").values.n.effective, 1, "other scenes unaffected");
+  }
+  assert.deepEqual(unhandled, [], "no unhandled rejection");
+});
+
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {
   const world = await serviceWorld(t);
   world.settings.preview(D, "A", {

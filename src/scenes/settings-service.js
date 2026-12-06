@@ -536,8 +536,9 @@ export class SettingsService extends EventEmitter {
       )
         continue;
       this.previews.delete(key);
-      if (this.deps.runtime.device(device))
-        changed.push(this.state(device, scene));
+      // A device or scene that is gone has no state to report (PIXD-165).
+      const state = this.stateIfKnown(device, scene);
+      if (state) changed.push(state);
     }
     return changed;
   }
@@ -569,6 +570,13 @@ export class SettingsService extends EventEmitter {
           return;
         this.grace.delete(session);
         this.endPreview(session);
+      })
+      .catch((error) => {
+        // A failed cleanup must not take the controller down (PIXD-165).
+        this.deps.logger.error(
+          "[Settings] Ending a lost page's previews failed",
+          error,
+        );
       });
   }
 
@@ -635,14 +643,25 @@ export class SettingsService extends EventEmitter {
         continue;
       }
       for (const scene of [...states.keys()]) {
-        try {
-          this.state(device, scene);
-        } catch (error) {
-          if (error instanceof HttpError && error.statusCode === 404)
-            states.delete(scene);
-          else throw error;
-        }
+        if (this.stateIfKnown(device, scene)) continue;
+        // The scene is gone: so are its previews (PIXD-165).
+        states.delete(scene);
+        this.previews.delete(pair(device, scene));
       }
+    }
+  }
+
+  /**
+   * @param {string} device
+   * @param {string} scene
+   * @returns {SettingsState | null} null when the device or the scene is unknown
+   */
+  stateIfKnown(device, scene) {
+    try {
+      return this.state(device, scene);
+    } catch (error) {
+      if (error instanceof HttpError && error.statusCode === 404) return null;
+      throw error;
     }
   }
 
