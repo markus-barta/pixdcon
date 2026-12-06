@@ -175,6 +175,52 @@ test("v1 scene contract: init gets a fresh ctx, render gets the device surface, 
   await assert.rejects(instance.renderFrame(surface), SceneError);
 });
 
+test("PIXD-157: the v1 adapter hands the MQTT context one handler per scene callback, so a scene that subscribes the same callback again (its self-heal loop) is recognised as a repeat", async () => {
+  const contexts = sceneContexts();
+  const ref = { scene: "heal", device: "fake", token: "heal" };
+  /** @type {string[]} */
+  const seen = [];
+  const instance = await createV1Instance(
+    {
+      ref,
+      moduleNamespace: {
+        default: {
+          /** @param {any} ctx */
+          async init(ctx) {
+            /** @param {string} payload */
+            const onExact = (payload) => seen.push(`exact:${payload}`);
+            /** @param {string} payload @param {string} topic */
+            const onWild = (payload, topic) => seen.push(`${topic}:${payload}`);
+            for (let tick = 0; tick < 3; tick++) {
+              ctx.mqtt.subscribe("heal/exact", onExact);
+              ctx.mqtt.subscribeWildcard("heal/w/#", onWild);
+            }
+            ctx.mqtt.subscribe("heal/exact", () => seen.push("other"));
+          },
+          async render() {
+            return 25;
+          },
+        },
+      },
+    },
+    {
+      ...contexts,
+      settingsTopic: () => "settings",
+      shadowStateDir: null,
+      resources: { assetDirs: [], stateFields: [] },
+      logger: silentLogger,
+    },
+  );
+  const held = contexts.subscriptions.get("heal") ?? [];
+  const handlers = (/** @type {string} */ pattern) =>
+    new Set(
+      held.filter((entry) => entry.pattern === pattern).map((e) => e.callback),
+    ).size;
+  assert.equal(handlers("heal/exact"), 2, "the repeated callback is one handler, the other callback a second");
+  assert.equal(handlers("heal/w/#"), 1);
+  await instance.release();
+});
+
 test("v1 scene contract: failures classify render and init; failed init releases callbacks", async () => {
   const contexts = sceneContexts();
   const deps = {

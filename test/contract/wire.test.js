@@ -411,6 +411,63 @@ test("gateway instance tokens: the scene contexts of a running instance and of i
   assert.deepEqual(old, ["current"]);
   assert.deepEqual(fresh, []);
 });
+test("PIXD-157: a scene that subscribes the same callback to the same topic again (its self-heal loop) keeps one handler; each repeat asks the broker for the retained message again", async (t) => {
+  const { gateway, broker } = await gatewayStack(t);
+  await broker.inject("heal/exact", "stored", { retain: true });
+  await broker.inject("heal/w/one", "stored", { retain: true });
+  const ref = { scene: "home3", device: "D", token: "one" };
+  const context = gateway.sceneContext(ref);
+  const owner = MqttGateway.sceneOwner(ref);
+  const entries = () =>
+    [...gateway.subscriptions.values()].filter((entry) => entry.owner === owner)
+      .length;
+  /** @type {string[]} */
+  const exact = [];
+  /** @type {string[]} */
+  const wild = [];
+  /** @type {string[]} */
+  const other = [];
+  /** @param {string} payload */
+  const onExact = (payload) => exact.push(payload);
+  /** @param {string} payload @param {string} topic */
+  const onWild = (payload, topic) => wild.push(`${topic}=${payload}`);
+  context.subscribe("heal/exact", onExact);
+  context.subscribeWildcard("heal/w/+", onWild);
+  await until(() => exact.length === 1 && wild.length === 1);
+  for (let tick = 0; tick < 50; tick++) {
+    context.subscribe("heal/exact", onExact);
+    context.subscribeWildcard("heal/w/+", onWild);
+  }
+  await gateway.settle();
+  assert.equal(entries(), 2, "one gateway entry per filter and callback");
+  await until(() => exact.length > 1 && wild.length > 1);
+  assert.equal(
+    exact.filter((payload) => payload !== "stored").length,
+    0,
+    "the repeats replayed the retained message",
+  );
+  // A different callback on the same filter is a second handler, as before.
+  context.subscribe("heal/exact", (payload) => other.push(payload));
+  await gateway.settle();
+  assert.equal(entries(), 3);
+  await until(() => other.length === 1);
+  // Count only the live message: a retained replay of the repeats may still
+  // be on its way (gate r1 note).
+  await broker.inject("heal/exact", "live");
+  await broker.inject("heal/w/one", "live");
+  const lives = () => exact.filter((payload) => payload === "live").length;
+  const wildLives = () =>
+    wild.filter((entry) => entry === "heal/w/one=live").length;
+  await until(() => lives() === 1 && wildLives() === 1);
+  await gateway.settle();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(lives(), 1, "one call per message");
+  assert.equal(wildLives(), 1, "one call per message");
+  // Released: repeats subscribe nothing.
+  context.unsubscribeAll();
+  context.subscribe("heal/exact", onExact);
+  assert.equal(entries(), 0);
+});
 test("gateway last will: the will of the CONNECT packet is the health topic of the status base the process started with", async (t) => {
   const topics = createTopics({ statusBaseTopic: "shadow/status" });
   const { gateway, broker } = await gatewayStack(t, {

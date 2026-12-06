@@ -381,7 +381,7 @@
       "test": "test/contract/wire.test.js: gateway settle:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:488",
+      "site": "src/mqtt/mqtt-gateway.js:510",
       "id": "subscribe:this.subscribe#2",
       "input": "message to a scene instance subscription",
       "metadata": "InstanceRef owner and released flag; gateway transport identity",
@@ -390,7 +390,7 @@
       "was": "MqttGateway.sceneContext"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:494",
+      "site": "src/mqtt/mqtt-gateway.js:518",
       "id": "subscribe:this.subscribe#3",
       "input": "message to a scene instance subscription",
       "metadata": "InstanceRef owner and released flag; gateway transport identity",
@@ -398,7 +398,7 @@
       "test": "test/contract/wire.test.js: gateway instance tokens:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:546",
+      "site": "src/mqtt/mqtt-gateway.js:572",
       "id": "listener:client.on(\"connect\")#1",
       "input": "CONNACK on a disposable transport",
       "metadata": "transport attempt",
@@ -406,7 +406,7 @@
       "test": "test/contract/wire.test.js: gateway order:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:556",
+      "site": "src/mqtt/mqtt-gateway.js:582",
       "id": "listener:client.on(\"message\")#1",
       "input": "MQTT PUBLISH packet",
       "metadata": "transport attempt, delivered retain flag, monotonically numbered connection",
@@ -414,7 +414,7 @@
       "test": "test/contract/wire.test.js: gateway: every message"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:571",
+      "site": "src/mqtt/mqtt-gateway.js:597",
       "id": "then:Promise.resolve().catch#1",
       "input": "owner handler rejects",
       "metadata": "the handler promise",
@@ -423,7 +423,7 @@
       "why": "logs rejection without applying state or blocking delivery to other owners"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:579",
+      "site": "src/mqtt/mqtt-gateway.js:605",
       "id": "listener:client.on(\"error\")#1",
       "input": "transport error",
       "metadata": "transport attempt",
@@ -431,7 +431,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:595",
+      "site": "src/mqtt/mqtt-gateway.js:621",
       "id": "listener:client.on(\"close\")#1",
       "input": "transport closes",
       "metadata": "transport attempt and last connection",
@@ -439,7 +439,7 @@
       "test": "test/contract/wire.test.js: gateway order:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:600",
+      "site": "src/mqtt/mqtt-gateway.js:626",
       "id": "timer:this.options.clock.sleep#5",
       "input": "five-second reconnect wait expires or is aborted",
       "metadata": "closed transport attempt and reconnect AbortController",
@@ -447,7 +447,7 @@
       "test": "test/contract/wire.test.js: gateway publish:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:600",
+      "site": "src/mqtt/mqtt-gateway.js:626",
       "id": "then:this.options.clock.sleep().then#2",
       "input": "five-second reconnect wait expires or is aborted",
       "metadata": "closed transport attempt and reconnect AbortController",
@@ -455,7 +455,7 @@
       "test": "test/contract/wire.test.js: gateway publish:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:635",
+      "site": "src/mqtt/mqtt-gateway.js:661",
       "id": "subscribe:client.subscribe#1",
       "input": "SUBACK or subscription failure",
       "metadata": "the subscription promise of this transport",
@@ -465,7 +465,7 @@
       "why": "settles a pacing barrier only; actual messages are fenced and delivered at client.on(message)"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:638",
+      "site": "src/mqtt/mqtt-gateway.js:664",
       "id": "then:ack.then#1",
       "input": "SUBACK barrier promise settles",
       "metadata": "exact pending promise",
