@@ -787,6 +787,28 @@ test("PIXD-165 (gate r2): settings revisions of a device never go back within it
   assert.ok(c.rev > previewed.rev, `C ${c.rev} after A ${previewed.rev}`);
 });
 
+test("PIXD-164: pages that come and go do not grow the settings service's draft fences without bound; a session id longer than 128 is refused", async (t) => {
+  const world = await serviceWorld(t);
+  for (let i = 0; i < 4200; i++) {
+    world.settings.sessionConnection(`page-${i}`, true);
+    world.settings.preview(D, "A", { session: `page-${i}`, draft: 1, values: { n: (i % 9) + 1 } });
+  }
+  assert.equal(world.settings.drafts.size, 4096, "the newest 4096");
+  // The newest page's fence holds: its older draft changes nothing.
+  assert.equal(
+    world.settings.preview(D, "A", { session: "page-4199", draft: 0, values: { n: 3 } }).applied,
+    false,
+  );
+  assert.throws(
+    () => world.settings.preview(D, "A", { session: "x".repeat(129), draft: 1, values: { n: 2 } }),
+    /Expected a page session/,
+  );
+  assert.equal(
+    world.settings.preview(D, "A", { session: "x".repeat(128), draft: 1, values: { n: 2 } }).applied,
+    true,
+  );
+});
+
 test("preview rule 2: a preview ends on revert, on save, on the end-session call, and when the live connection is gone", async (t) => {
   const world = await serviceWorld(t);
   world.settings.preview(D, "A", {
