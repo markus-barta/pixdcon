@@ -70,8 +70,8 @@ import {
 
 export class SceneRegistry extends EventEmitter {
   /**
-   * @param {{baseDir: () => string, scenes: () => Record<string, import("../types.js").EffectiveScene>, findBuiltin: import("../types.js").Factories["findBuiltin"], normalizeSettingValue: import("../types.js").Factories["normalizeSettingValue"], logger: import("../types.js").Logger}} deps
-   * `scenes` returns the effective map (RuntimeConfig.scenes); `findBuiltin` answers whether a device type has a built-in mode; `normalizeSettingValue` judges schema defaults
+   * @param {{baseDir: () => string, scenes: () => Record<string, import("../types.js").EffectiveScene>, findBuiltin: import("../types.js").Factories["findBuiltin"], normalizeSettingValue: import("../types.js").Factories["normalizeSettingValue"], logger: import("../types.js").Logger, clock?: import("../types.js").Clock, importTimeoutMs?: number}} deps
+   * `scenes` returns the effective map (RuntimeConfig.scenes); `findBuiltin` answers whether a device type has a built-in mode; `normalizeSettingValue` judges schema defaults; with `clock`, a scene file's import that does not settle within `importTimeoutMs` (default IMPORT_TIMEOUT_MS) makes that scene broken (PIXD-163)
    */
   constructor(deps) {
     super();
@@ -236,7 +236,7 @@ export class SceneRegistry extends EventEmitter {
       if (options?.signal?.aborted) return null;
       const url = pathToFileURL(file);
       url.searchParams.set("meta", `${this.identity}-${++this.sequence}`);
-      const namespace = await import(url.href);
+      const namespace = await this.importWithin(url.href, options);
       if (options?.signal?.aborted) return null;
       const checked = checkV1Module(namespace);
       if (!checked.ok) throw new Error(checked.problem);
@@ -294,7 +294,41 @@ export class SceneRegistry extends EventEmitter {
       };
     }
   }
+
+  /**
+   * Import a scene file, for at most importTimeoutMs when a clock is given:
+   * one scene whose module never settles (a top-level await that hangs)
+   * becomes broken instead of holding every scene, and startup, behind it
+   * (PIXD-163). Its late result is never used. Shutdown (the lane's signal)
+   * only cancels the timer: a running import is waited for as before, and
+   * readMeta commits nothing after the signal.
+   *
+   * @param {string} href @param {RegistryWorkOptions} [options]
+   * @returns {Promise<unknown>}
+   */
+  async importWithin(href, options) {
+    const clock = this.deps.clock;
+    if (!clock) return import(href);
+    const ms = this.deps.importTimeoutMs ?? IMPORT_TIMEOUT_MS;
+    const limit = new AbortController();
+    const stop = () => limit.abort();
+    options?.signal?.addEventListener("abort", stop, { once: true });
+    const timedOut = clock.sleep(ms, limit.signal).then((elapsed) => {
+      if (!elapsed) return new Promise(() => {}); // cancelled: the import decides
+      throw new Error(`Scene file did not finish loading within ${ms} ms`);
+    });
+    timedOut.catch(() => {}); // it settles after the race as well
+    try {
+      return await Promise.race([import(href), timedOut]);
+    } finally {
+      limit.abort();
+      options?.signal?.removeEventListener("abort", stop);
+    }
+  }
 }
+
+/** How long a scene file may take to load before its scene is broken (PIXD-163). */
+const IMPORT_TIMEOUT_MS = 30_000;
 
 /**
  * Normalise a scene's settingsSchema to the v1 field shape (matrix A-084):

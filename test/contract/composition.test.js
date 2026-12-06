@@ -860,6 +860,31 @@ test("registry lane: a path overlay whose import is slow, then a newer path for 
   assert.equal(registryLane.pending(), 0);
 });
 
+test("PIXD-163: a shutdown that begins while the registry's first load runs (a scene file at its time limit) starts nothing after the load", async (t) => {
+  const clock = manualClock();
+  /** @type {Promise<unknown>|undefined} */
+  let stopped;
+  const stack = await startStack(t, {
+    mqtt: false,
+    clock,
+    beforeStart: (/** @type {any} */ app) => {
+      const { scenes } = app.modules;
+      const load = scenes.load.bind(scenes);
+      scenes.load = async (/** @type {any} */ options) => {
+        stopped = app.stop(); // shutdown arrives during the first load
+        return load(options);
+      };
+    },
+  });
+  const { settings, state, scheduler } = stack.app.modules;
+  assert.ok(stopped, "stop() ran during the first load");
+  assert.equal(settings.active, false, "settings did not start after stop()");
+  assert.equal(state.active, false, "the state store did not start after stop()");
+  assert.equal(scheduler.active, false, "the scheduler did not start after stop()");
+  for (let step = 0; step < 100; step++) await clock.advance(100);
+  await stopped;
+});
+
 function importGate() {
   let entered = () => {},
     release = () => {};
