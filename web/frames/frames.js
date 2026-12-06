@@ -123,6 +123,10 @@ const TILES = 21;
 let root = null;
 /** The block of pairing requests: an element of its own, in the Devices page's slot above the displays. @type {HTMLElement|null} */
 let pairing = null;
+/** Inside the pairing block: its note (how an answer or a removal went) and its requests, painted apart so a note never repaints the requests (PIXD-168). @type {HTMLElement|null} */
+let pairingNote = null;
+/** @type {HTMLElement|null} */
+let pairingList = null;
 /** The last answer of GET /api/v2/frames. @type {any} */
 let data = null;
 let loadError = "";
@@ -138,6 +142,7 @@ const cards = new Map();
 
 const ui = {
   /** @type {Note|null} */ msg: null,
+  /** How a pairing answer or a frame's removal went: shown in the pairing block, which is visible whichever display is selected (PIXD-168). @type {Note|null} */ wall: null,
   /** @type {Note|null} */ albumNote: null,
   linkOpen: false,
   albumConfirm: false,
@@ -201,18 +206,33 @@ function say(text, tone = "ok") {
 }
 
 /**
- * A change went through: say so, and when pixdcon could not write it to disk
- * yet (its answer's `warning`, PIXD-158) say that too, as a problem.
+ * The outcome of a pairing answer or of a frame's removal: in the pairing
+ * block above the displays, not in the frame pane, which is hidden while
+ * another display is selected and goes with a removed frame (PIXD-168).
+ *
+ * @param {string} text @param {"ok"|"bad"} [tone]
+ */
+function sayWall(text, tone = "ok") {
+  ui.wall = { text, tone, until: Date.now() + 8000 };
+  paintWall();
+}
+
+/**
+ * A pairing answer or a removal went through: say so in the pairing block,
+ * and when pixdcon could not write it to disk yet (its answer's `warning`,
+ * PIXD-158) say that too, as a problem.
  *
  * @param {string} text @param {any} answer
  */
-function sayDone(text, answer) {
-  if (typeof answer?.warning === "string") say(`${text} ${answer.warning}`, "bad");
-  else say(text);
+function wallDone(text, answer) {
+  if (typeof answer?.warning === "string") sayWall(`${text} ${answer.warning}`, "bad");
+  else sayWall(text);
 }
 
 function paintMsg() {
-  const slot = q(".fx-msg");
+  // The pane's own line, never the pairing block's note (fx-wall), which sits
+  // first in the part when the block is seated there (PIXD-168, gate r1).
+  const slot = q(".fx-msg:not(.fx-wall)");
   slot.className = `fx-msg slot${ui.msg?.tone === "bad" ? " bad" : ""}`;
   setHtml(slot, ui.msg ? `${icon(ui.msg.tone === "bad" ? "alert" : "check")}<span>${esc(ui.msg.text)}</span>` : "");
 }
@@ -450,12 +470,26 @@ function paintMosaic(album, photos) {
 function paintPairing() {
   const requests = data.pairing ?? [];
   const section = pairing;
-  if (!section) return;
+  if (!section || !pairingList) return;
   answers.keep(requests.map((/** @type {any} */ r) => r.name));
+  const list = pairingList;
   keepFocus(section, () =>
-    setHtml(section, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),
+    setHtml(list, requests.map((/** @type {any} */ r) => pairingHtml(r, data.types ?? {}, answers.marks.get(r.name))).join("")),
   );
-  section.hidden = requests.length === 0;
+  paintWall();
+}
+
+/**
+ * The pairing block's note alone. A request just answered stays as it is
+ * (its buttons still disabled) until the next overview (PIXD-168, gate r2).
+ * The block is visible while it has requests, or says how one went.
+ */
+function paintWall() {
+  if (!pairing || !pairingNote) return;
+  pairingNote.className = `fx-msg fx-wall slot${ui.wall?.tone === "bad" ? " bad" : ""}`;
+  setHtml(pairingNote, ui.wall ? `${icon(ui.wall.tone === "bad" ? "alert" : "check")}<span>${esc(ui.wall.text)}</span>` : "");
+  pairingNote.hidden = !ui.wall;
+  pairing.hidden = (data?.pairing ?? []).length === 0 && !ui.wall;
 }
 
 // --- frames --------------------------------------------------------------------
@@ -911,6 +945,10 @@ function tick() {
     ui.msg = null;
     paintMsg();
   }
+  if (ui.wall && now >= ui.wall.until) {
+    ui.wall = null;
+    paintWall();
+  }
   let stale = Boolean(ui.albumNote && now >= ui.albumNote.until);
   if (stale) ui.albumNote = null;
   for (const card of cards.values()) {
@@ -997,7 +1035,7 @@ const answers = createPairingAnswers({
     what === "accept"
       ? call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/accept`, { code })
       : call("POST", `/api/v2/frames/pairing/${encodeURIComponent(name)}/reject`),
-  said: (what, name, answer) => sayDone(what === "accept" ? `${name} is paired.` : `The request of ${name} was rejected.`, answer),
+  said: (what, name, answer) => wallDone(what === "accept" ? `${name} is paired.` : `The request of ${name} was rejected.`, answer),
   failedText: (what, error) => `Not ${what}ed: ${reason(error)}`,
   paint: () => {
     if (data) paintPairing();
@@ -1068,9 +1106,9 @@ async function setAlbum(url) {
 /** @param {string} name */
 async function removeFrame(name) {
   try {
-    sayDone(`${name} was removed.`, await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}`));
+    wallDone(`${name} was removed.`, await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}`));
   } catch (error) {
-    say(`${name} was not removed: ${reason(error)}`, "bad");
+    sayWall(`${name} was not removed: ${reason(error)}`, "bad");
     const card = cards.get(name);
     if (card) card.confirm = false;
   }
@@ -1339,6 +1377,11 @@ function mount(target) {
   pairing.className = "p-frames fx-pairing";
   pairing.setAttribute("aria-label", "Pairing requests");
   pairing.hidden = true;
+  // A live region that stays: its text changes, the element does not (PIXD-168).
+  pairingNote = fromHtml(`<p class="fx-msg fx-wall slot" role="status" aria-live="polite" hidden></p>`);
+  // The requests as the block's own grid items (display: contents).
+  pairingList = fromHtml(`<div class="fx-requests" style="display:contents"></div>`);
+  pairing.append(pairingNote, pairingList);
   setInterval(tick, TICK_MS);
   void refresh();
 }

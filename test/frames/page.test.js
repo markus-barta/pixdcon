@@ -129,6 +129,20 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   assert.match(source, /const typing = typedField\(document\.activeElement\) && Boolean\(card\.form\?\.contains\(/);
   // The queue's PATCH is the frame's route; it is the page's only PATCH.
   assert.match(source, /patch: async \(body\) => \{\n\s+const answer = await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, body\);/);
+  // Pairing answers and removals say how they went in the pairing block, which is visible whichever display is
+  // selected; the block stays visible while it says so (PIXD-168).
+  assert.match(source, /said: \(what, name, answer\) => wallDone\(/);
+  assert.match(source, /wallDone\(`\$\{name\} was removed\.`/);
+  assert.match(source, /sayWall\(`\$\{name\} was not removed: /);
+  assert.match(source, /pairing\.hidden = \(data\?\.pairing \?\? \[\]\)\.length === 0 && !ui\.wall;/);
+  // A note never repaints the requests: a request just answered keeps its disabled buttons until the next overview (gate r2).
+  assert.match(source, /function sayWall\(text, tone = "ok"\) \{\n {2}ui\.wall = \{ text, tone, until: Date\.now\(\) \+ 8000 \};\n {2}paintWall\(\);\n\}/);
+  assert.match(source, /setHtml\(list, requests\.map\(/);
+  assert.match(source, /if \(ui\.wall && now >= ui\.wall\.until\) \{/);
+  // The pane's line and the block's note are two places: the pane never writes into the note (gate r1).
+  assert.match(source, /class="fx-msg fx-wall slot" role="status" aria-live="polite" hidden/);
+  assert.match(source, /const slot = q\("\.fx-msg:not\(\.fx-wall\)"\);/);
+  assert.equal((source.match(/q\("\.fx-msg"\)/g) ?? []).length, 0, "no other plain .fx-msg lookup");
   // A change that went through but is not on disk yet says so (PIXD-158).
   assert.match(source, /if \(typeof answer\?\.warning === "string"\) say\(answer\.warning, "bad"\);/);
   assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
