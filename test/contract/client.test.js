@@ -16937,3 +16937,13 @@ test("PIXD-152: opening the Display Admin keeps a running Add a display (its rea
     displaysPage.unmount(); root.remove(); r4SetOp("add-device", null); await r4AnswerAll({ calls });
   }
 });
+
+test("PIXD-170: the recovery dialog names the render loop's breaker for the Pixoo power cycle, not maxPowerCycles", async () => {
+  const { LOOP_DEFAULTS } = await import("../../src/render/render-loop.js");
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../../web/js/components/recovery-dialog.js", import.meta.url), "utf8");
+  const declared = /const BREAKER_ERRORS = (\d+);/.exec(source);
+  assert.equal(Number(declared?.[1]), LOOP_DEFAULTS.breakerErrors, "the dialog's number is the loop's breaker");
+  assert.match(source, /off and on after \$\{BREAKER_ERRORS\} failed renders in a row/);
+  assert.doesNotMatch(source, /after \$\{esc\(cycles\.max\)\} failed renders/);
+});
