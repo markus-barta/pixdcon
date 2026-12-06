@@ -574,7 +574,7 @@
       "was": "OverlayService.publishSettings"
     },
     {
-      "site": "src/scenes/settings-service.js:194",
+      "site": "src/scenes/settings-service.js:185",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime change notice",
       "metadata": "epoch and effective revision",
@@ -583,7 +583,7 @@
       "was": "SettingsService.start"
     },
     {
-      "site": "src/scenes/settings-service.js:195",
+      "site": "src/scenes/settings-service.js:186",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "overlay change notice",
       "metadata": "current overlays; settings cache keyed by device incarnation and scene",
@@ -591,15 +591,15 @@
       "test": "test/contract/overlay-rules.test.js: save rule 3:"
     },
     {
-      "site": "src/scenes/settings-service.js:196",
+      "site": "src/scenes/settings-service.js:187",
       "id": "listener:this.deps.registry.on(\"changed\")#1",
       "input": "registry metadata/schema change notice, with the changed scene keys",
-      "metadata": "current registry and cached device incarnations; scene keys that left (removedScenes)",
-      "fence": "active before rejudging held setting values; released-instance callbacks are excluded; a returning scene's state is computed afresh for every device and counts on from the device's revision floor (PIXD-167)",
+      "metadata": "current registry and cached device incarnations",
+      "fence": "active before rejudging held setting values; released-instance callbacks are excluded; a changed scene's state is computed for every device that holds none (a scene that left and came back) and counts on from the device's revision floor (PIXD-167)",
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/scenes/settings-service.js:628",
+      "site": "src/scenes/settings-service.js:619",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -608,7 +608,7 @@
       "was": "SettingsService.sessionConnection"
     },
     {
-      "site": "src/scenes/settings-service.js:629",
+      "site": "src/scenes/settings-service.js:620",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "five-second page-disconnect grace expires or is aborted",
       "metadata": "page session and exact disconnect AbortController",
@@ -616,7 +616,7 @@
       "test": "test/contract/overlay-rules.test.js: preview rule 2:"
     },
     {
-      "site": "src/scenes/settings-service.js:640",
+      "site": "src/scenes/settings-service.js:631",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "ending a lost page's previews throws",
       "metadata": "page session whose grace time ran out",
@@ -625,7 +625,7 @@
       "why": "logs the failure only; no state is applied (PIXD-165: a cleanup failure must not reach unhandledRejection)"
     },
     {
-      "site": "src/scenes/settings-service.js:849",
+      "site": "src/scenes/settings-service.js:838",
       "id": "then:entry.lane.run().catch#1",
       "input": "scene-instance subscriber fails or its lane was closed",
       "metadata": "InstanceRef and subscriber lane",

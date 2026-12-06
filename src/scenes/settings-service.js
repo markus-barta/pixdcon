@@ -131,15 +131,6 @@ export class SettingsService extends EventEmitter {
      */
     this.revFloor = new Map();
     /**
-     * Scene keys whose states were dropped because the scene left the
-     * registry. When the registry names one as changed again, its state is
-     * sent for every device: a page that held the old one takes it
-     * (PIXD-167). Bounded by the scene keys the config names.
-     *
-     * @type {Set<string>}
-     */
-    this.removedScenes = new Set();
-    /**
      * The registry "changed" handler, kept for tests.
      * @type {((event?: {keys?: string[]}) => void) | null}
      */
@@ -182,7 +173,7 @@ export class SettingsService extends EventEmitter {
       if (!this.active) return;
       refresh();
       try {
-        this.sendReturned(event?.keys ?? []);
+        this.sendChanged(event?.keys ?? []);
       } catch (error) {
         this.deps.logger.error(
           "[Settings] Sending returned scenes failed",
@@ -720,39 +711,37 @@ export class SettingsService extends EventEmitter {
           failure ??= { error };
           continue;
         }
-        // The scene is gone: so are its previews (PIXD-165). Its key is
-        // remembered so its return is sent (PIXD-167).
+        // The scene is gone: so are its previews (PIXD-165).
         states.delete(scene);
         this.previews.delete(pair(device, scene));
-        this.removedScenes.add(scene);
       }
     }
     if (failure) throw failure.error;
   }
 
   /**
-   * Scenes the registry names as changed that had left: their state is
-   * computed (and so sent, state() emits it) for every device it applies
-   * to, without a page asking (PIXD-167). A key that is still unknown stays
-   * remembered. The first failure is rethrown after all keys are handled.
+   * Scenes the registry names as changed: every device that holds no state
+   * of one gets it computed, and so sent (state() emits it), without a page
+   * asking. That is how a scene that left and came back reaches a page that
+   * still shows its old state (PIXD-167); a device whose computation fails
+   * stays without a cached state and is tried again with the next change.
+   * The cache stays bounded by devices × configured scenes. The first
+   * failure is rethrown after all keys are handled.
    *
    * @param {string[]} keys
    */
-  sendReturned(keys) {
+  sendChanged(keys) {
     /** @type {{error: unknown} | null} */
     let failure = null;
-    for (const scene of keys) {
-      if (!this.removedScenes.has(scene)) continue;
-      let back = false;
+    for (const scene of keys)
       for (const device of this.deps.runtime.get().devices) {
+        if (this.states.get(device.name)?.has(scene)) continue; // refreshStates handled it
         try {
-          if (this.stateIfKnown(device.name, scene)) back = true;
+          this.stateIfKnown(device.name, scene);
         } catch (error) {
           failure ??= { error };
         }
       }
-      if (back) this.removedScenes.delete(scene);
-    }
     if (failure) throw failure.error;
   }
 
