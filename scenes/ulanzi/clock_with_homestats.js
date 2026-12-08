@@ -91,6 +91,8 @@ const NIGHT = {
 
 // Brightness heartbeat — re-assert every 5 min (missed transition guard)
 const BRI_HEARTBEAT_MS = 5 * 60 * 1000;
+// A Sonnen outage warns once, then at most this often while it lasts (PIXD-172).
+const SONNEN_WARN_REPEAT_MS = 10 * 60 * 1000;
 const DEFAULT_SETTINGS = {
   dayStartHour: 7,
   nightStartHour: 19,
@@ -485,6 +487,19 @@ export default {
     const controller = new AbortController();
     this._sonnenPollController = controller;
 
+    // One warning per outage, a reminder every 10 min, one line when it answers again
+    // (PIXD-172): polling every 3 s, a warning per failed poll flooded the log ring.
+    let failures = 0;
+    let lastWarnAt = 0;
+    const failed = (reason) => {
+      failures += 1;
+      const now = Date.now();
+      if (failures > 1 && now - lastWarnAt < SONNEN_WARN_REPEAT_MS) return;
+      lastWarnAt = now;
+      const count = failures > 1 ? ` (${failures} polls failed so far)` : "";
+      logger.warn(`[clock_with_homestats] Sonnen API ${reason}${count}`);
+    };
+
     const poll = async () => {
       try {
         const res = await fetch(url, {
@@ -493,12 +508,16 @@ export default {
         });
 
         if (!res.ok) {
-          logger.warn(`[clock_with_homestats] Sonnen API HTTP ${res.status}`);
+          failed(`HTTP ${res.status}`);
           return;
         }
 
         const data = await res.json();
         if (controller.signal.aborted) return;
+        if (failures > 0) {
+          logger.info(`[clock_with_homestats] Sonnen API answers again after ${failures} failed polls`);
+          failures = 0;
+        }
 
         // USOC = user state of charge (0–100)
         const pct = parseFloat(data.USOC);
@@ -515,9 +534,7 @@ export default {
       } catch (err) {
         if (controller.signal.aborted) return;
         // Network error / timeout — keep last known values, don't crash
-        logger.warn(
-          `[clock_with_homestats] Sonnen API poll failed: ${err.message}`,
-        );
+        failed(`poll failed: ${err.message}`);
       }
     };
 
