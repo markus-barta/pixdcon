@@ -7,6 +7,7 @@ import test from "node:test";
 import home from "../../scenes/pixoo/home.js";
 import health from "../../scenes/pixoo/health.js";
 import clock from "../../scenes/ulanzi/clock_with_homestats.js";
+import clock2 from "../../scenes/ulanzi/clock_with_homestats2.js";
 import { memoryPixooSurface } from "../helpers/pixoo-surface.js";
 
 const logger = { info() {}, warn() {}, error() {}, debug() {} };
@@ -309,6 +310,57 @@ test("Sonnen destroy aborts fetch and a late JSON body cannot overwrite battery 
   assert.equal(scene._state.batteryPct, 40);
   assert.equal(scene._state.batteryState, "standby");
 });
+
+for (const [name, scene0] of [["clock_with_homestats", clock], ["clock_with_homestats2", clock2]]) {
+  test(`${name}: a Sonnen outage logs one warning, a 10-min reminder and one recovery line (PIXD-172)`, async (t) => {
+    const { intervals } = timers(t);
+    environment(t, "SONNEN_BATTERY_HOST", "offline.invalid");
+    environment(t, "SONNEN_BATTERY_API_TOKEN", "scene-test-placeholder");
+    let now = 1_000_000;
+    t.mock.method(Date, "now", () => now);
+    const answers = [];
+    t.mock.method(globalThis, "fetch", async () => {
+      const next = answers.shift();
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const lines = [];
+    const log = {
+      info: (m) => lines.push(["info", m]),
+      warn: (m) => lines.push(["warn", m]),
+      error() {},
+      debug() {},
+    };
+    const scene = Object.create(scene0);
+    scene._state = { batteryPct: 40, batteryState: "standby" };
+    scene._settings = scene._mapSettings({});
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    const poll = async (answer) => {
+      answers.push(answer);
+      [...intervals][0].cb();
+      await settle();
+    };
+    answers.push({ ok: false, status: 500 });
+    scene._startSonnenPoll(log);
+    await settle();
+    // 3 s polls for 12 minutes: HTTP errors and network errors alike.
+    for (let i = 1; i < 240; i++) {
+      now += 3000;
+      await poll(i % 2 ? new Error("fetch failed") : { ok: false, status: 502 });
+    }
+    now += 3000;
+    await poll({ ok: true, json: async () => ({ USOC: 77, BatteryCharging: true }) });
+    await scene._stopSonnenPoll();
+    const warns = lines.filter(([level]) => level === "warn").map(([, m]) => m);
+    assert.deepEqual(warns, [
+      `[${name}] Sonnen API HTTP 500`,
+      `[${name}] Sonnen API HTTP 502 (201 polls failed so far)`,
+    ]);
+    assert.ok(lines.some(([level, m]) => level === "info" && m === `[${name}] Sonnen API answers again after 240 failed polls`));
+    assert.equal(scene._state.batteryPct, 77);
+    assert.equal(scene._state.batteryState, "charging");
+  });
+}
 
 test("clock day mode uses its displayed timezone and accepts overnight schedules", async (t) => {
   environment(t, "TZ", "UTC");
