@@ -527,3 +527,14 @@
     .fa-bar.ind .fa-fill{width:100%;opacity:.45}
   }
 }
+
+/* OpenPaper's native buffer is portrait; the case turns with the rendered bitmap. */
+.dv[data-kind="openpaper"]{aspect-ratio:3/4;max-width:252px}
+.dv[data-kind="openpaper"] .dv-screen,.dv[data-kind="openpaper"] .dv-empty{inset:5%;background:#b9c7c9}
+.dv[data-kind="openpaper"]:is([data-rot="90"],[data-rot="270"]){aspect-ratio:4/3;max-width:320px}
+.dv[data-kind="openpaper"]:is([data-rot="90"],[data-rot="270"]) .dv-body{inset:auto;top:50%;left:50%;width:75%;height:133.333%;transform:translate(-50%,-50%) rotate(90deg)}
+.dv[data-kind="openpaper"][data-rot="270"] .dv-body{transform:translate(-50%,-50%) rotate(270deg)}
+.dv[data-kind="openpaper"][data-rot="180"] .dv-body{transform:rotate(180deg)}
+.op-actions,.op-picker,.op-connection{display:grid;gap:8px;margin-block:12px}
+.op-connection label{display:grid;gap:4px;overflow-wrap:anywhere}
+.op-connection input{min-width:0;width:100%}

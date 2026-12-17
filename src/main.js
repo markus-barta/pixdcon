@@ -636,6 +636,11 @@ export async function createApp(env = process.env, overrides = {}) {
     album: new AlbumSync({ dir: join(framesDir, "album"), clock, logger }),
     render: {
       renderEink: (file, options) => renderPool.renderEink(file, options),
+      renderSpectra: (file, options) => renderPool.renderSpectra(file, options),
+      renderSpectraCard: (options) => renderPool.renderSpectraCard(options),
+      renderSpectraComparison: (file, options) =>
+        renderPool.renderSpectraComparison(file, options),
+      spectraPreview: (bmp) => renderPool.spectraPreview(bmp),
       renderWedge: (options) => renderPool.renderWedge(options),
       focus: (file, width, height) => renderPool.focus(file, width, height),
       thumbnail: (input, width) =>
@@ -761,6 +766,7 @@ export async function createApp(env = process.env, overrides = {}) {
       scheduler,
       live,
       registryLane,
+      frames,
     },
 
     /** @returns {Promise<{port: number}>} */

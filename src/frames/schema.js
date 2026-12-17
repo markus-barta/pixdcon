@@ -2,11 +2,13 @@
  * Photo frame client types: their capabilities, commands and settings schema
  * (PIXD-136; contract: PAIMOS knowledge `guideline photo-frame-client-api`).
  *
- * A frame fetches from pixdcon instead of being pushed to. Two types:
+ * A frame fetches from pixdcon instead of being pushed to. Three types:
  *  - inkplate  Inkplate 6 e-paper frame (OPS-827). Sleeps, syncs once a day,
  *              gets a playlist of rendered pictures. Its settings use the
  *              firmware's names; order, fit, orientation, date and gamma are
  *              read only by the server's renderer, overlay_style by both.
+ *  - openpaper OpenPaper L offline firmware, Basic-authenticated current.bmp;
+ *              the server owns photo selection and all render settings.
  *  - ipad      iPad slideshow (OPS-828, frame-remote.py). Syncs its own album
  *              and owns its settings: it reports them and the values each takes
  *              (`capabilities.settings`, which replace the defaults below, so the
@@ -49,7 +51,7 @@
  * @property {"server"|"frame"} settingsBy who owns the settings: the server (handed out with sync) or the frame (reported in state, changed by a `set` command)
  */
 
-/** @type {Readonly<Record<"inkplate"|"ipad", ClientType>>} */
+/** @type {Readonly<Record<"inkplate"|"ipad"|"openpaper", ClientType>>} */
 export const CLIENT_TYPES = Object.freeze({
   inkplate: {
     label: "Inkplate 6 (e-paper)",
@@ -104,6 +106,27 @@ export const CLIENT_TYPES = Object.freeze({
     },
     renderKeys: ["fit", "orientation", "date", "gamma", "overlay_style", "number"],
     settingsBy: "server",
+  },
+  openpaper: {
+    label: "OpenPaper L (13.3\" colour e-paper)",
+    capabilities: ["images", "battery"],
+    commands: [],
+    settingsBy: "server",
+    settings: {
+      interval_min: { kind: "int", min: 5, max: 1440, presets: [30, 60, 180, 720, 1440], default: 180 },
+      night: { kind: "window", nullable: true, default: { start: "23:00", end: "07:00" } },
+      order: { kind: "enum", values: ["date", "random"], default: "date" },
+      fit: { kind: "enum", values: ["fill", "fit"], default: "fill" },
+      orientation: { kind: "enum", values: [0, 90, 180, 270], default: 0 },
+      date: { kind: "enum", values: ["off", "year", "month", "day"], default: "month" },
+      number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },
+      saturation: { kind: "range", from: 0, to: 2, step: 0.05, default: 1 },
+      contrast: { kind: "range", from: 0.5, to: 1.5, step: 0.05, default: 1 },
+      dither: { kind: "enum", values: ["jarvis-judice-ninke", "floyd-steinberg", "atkinson", "sierra-2"], default: "jarvis-judice-ninke" },
+      serpentine: { kind: "enum", values: [false, true], default: true },
+      caption_inset: { kind: "int", min: 0, max: 240, default: 36 },
+    },
+    renderKeys: ["fit", "orientation", "date", "number", "saturation", "contrast", "dither", "serpentine", "caption_inset"],
   },
   ipad: {
     label: "iPad frame",

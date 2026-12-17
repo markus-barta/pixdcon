@@ -89,7 +89,7 @@ jobs:
         timeout-minutes: 3
         run: |
           npm run test:scenes
-          node test/helpers/run.js "test/frames/*.test.js"
+          npm run test:frames
           npm run test:scripts
 
   # PUBLIC repository: native runners per platform, without QEMU.

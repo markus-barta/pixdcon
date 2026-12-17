@@ -64,12 +64,12 @@ export class RenderPool {
     if (this.worker) return this.worker;
     const worker = new Worker(WORKER_URL);
     worker.unref();
-    worker.on("message", (/** @type {{id: number, ok: boolean, bytes?: ArrayBuffer, value?: unknown, error?: string}} */ message) => {
+    worker.on("message", (/** @type {{id: number, ok: boolean, bytes?: ArrayBuffer, value?: unknown, error?: string, code?: string}} */ message) => {
       const job = this.pending.get(message.id);
       if (!job) return; // timed out or failed already
       this.pending.delete(message.id);
       job.timer.abort();
-      if (!message.ok) job.reject(new Error(message.error ?? "render failed"));
+      if (!message.ok) job.reject(Object.assign(new Error(message.error ?? "render failed"), {code:message.code}));
       else job.resolve(message.bytes ? Buffer.from(message.bytes) : message.value);
     });
     worker.on("error", (error) => {
@@ -131,6 +131,15 @@ export class RenderPool {
   renderWedge(options) {
     return this.#call("wedge", { options });
   }
+
+  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
+  renderSpectra(file, options) { return this.#call("spectra", { file, options }); }
+  /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
+  renderSpectraCard(options) { return this.#call("spectra-card", { options }); }
+  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
+  renderSpectraComparison(file, options) { return this.#call("spectra-comparison", { file, options }); }
+  /** @param {Buffer} bmp @returns {Promise<Buffer>} */
+  spectraPreview(bmp) { return this.#call("spectra-preview", { bmp }); }
 
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).

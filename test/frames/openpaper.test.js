@@ -1,0 +1,1764 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import sharp from "sharp";
+import { HttpServer } from "../../src/api/http-server.js";
+import { manualClock, systemClock } from "../../src/core/clock.js";
+import { HttpError } from "../../src/core/errors.js";
+import { registerFrameRoutes } from "../../src/frames/routes.js";
+import { FramesService } from "../../src/frames/service.js";
+import { RenderPool } from "../../src/frames/render-pool.js";
+import {
+  encodeBmp,
+  spectraPreview,
+  RENDERER_VERSION,
+  CALIBRATION_HASH,
+} from "../../src/frames/spectra.js";
+import {
+  WAKE_WINDOW_MS,
+  REAL_RETRY_WINDOW_MS,
+} from "../../src/frames/openpaper.js";
+import { CLIENT_TYPES } from "../../src/frames/schema.js";
+import {
+  BODY_TRANSFER_MS,
+  FakeOpenPaper,
+  readOpenPaperBmp,
+} from "../helpers/openpaper-frame.js";
+import { requireNetGuard, startStack, waitFor } from "../helpers/harness.js";
+
+const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+/** @param {import('node:test').TestContext} t @param {string} [start] */
+async function stack(t, start = "2026-12-10T09:00:00Z") {
+  requireNetGuard();
+  const dir = await mkdtemp(join(tmpdir(), "pixd173-"));
+  const clock = manualClock(Date.parse(start));
+  /** @type {string[]} */
+  const logs = [];
+  const logger = Object.fromEntries(
+    Object.keys(quiet).map((level) => [
+      level,
+      /** @param {...unknown} args */
+      (...args) =>
+        logs.push(
+          JSON.stringify(args, (_, v) =>
+            v instanceof Error
+              ? {
+                  ...v,
+                  name: v.name,
+                  message: v.message,
+                  stack: v.stack,
+                  cause: v.cause,
+                }
+              : v,
+          ),
+        ),
+    ]),
+  );
+  const photos = ["a", "b", "c", "d"].map((guid, i) => ({
+    guid,
+    taken: `2026-01-0${i + 1}`,
+    width: 20,
+    height: 30,
+    file: guid,
+    bytes: 1,
+  }));
+  let set = true;
+  const album = {
+    photos: () => photos,
+    photo: (/** @type {string} */ guid) => photos.find((p) => p.guid === guid),
+    hasSource: () => set,
+    setSource: (/** @type {string|null} */ url) => {
+      set = url !== null;
+    },
+    start() {},
+    stop() {},
+    syncNow: async () => ({
+      ok: true,
+      photos: photos.length,
+      added: 0,
+      removed: 0,
+    }),
+    status: () => ({ set, photos: photos.length }),
+  };
+  const render = {
+    fail: false,
+    calls: 0,
+    bad: new Set(),
+    renderEink: async () => Buffer.from("inkplate"),
+    renderWedge: async () => Buffer.from("wedge"),
+    focus: async () => ({ box: null, faces: 0 }),
+    thumbnail: async () => Buffer.from("thumb"),
+    /** @returns {Promise<Buffer>} */
+    renderSpectra: async (
+      /** @type {string} */ file,
+      /** @type {Record<string, unknown>} */ options,
+    ) => {
+      render.calls++;
+      if (render.fail) throw new Error("synthetic render failure");
+      if (render.bad.has(file))
+        throw Object.assign(new Error("synthetic decode failure"), {
+          code: "PHOTO_DECODE_FAILED",
+        });
+      const pixels = new Uint8Array(1200 * 1600).fill(6);
+      const hash = createHash("sha256")
+        .update(JSON.stringify([file, options]))
+        .digest();
+      for (let i = 0; i < 256; i++)
+        pixels[2400 + i] = [0, 1, 2, 3, 5, 6][hash[i % 32] % 6];
+      return encodeBmp(pixels);
+    },
+    /** @param {Record<string, unknown>} [_options] @returns {Promise<Buffer>} */
+    renderSpectraCard: async (_options = {}) =>
+      encodeBmp(new Uint8Array(1200 * 1600).fill(5)),
+    renderSpectraComparison: async (
+      /** @type {string} */ file,
+      /** @type {Record<string,unknown>} */ options,
+    ) => render.renderSpectra(file, { ...options, comparison: true }),
+    spectraPreview,
+  };
+  let frames = new FramesService({
+    dir,
+    clock,
+    logger: /** @type {any} */ (logger),
+    album,
+    render,
+    zone: "Europe/Vienna",
+  });
+  await frames.start();
+  let server = new HttpServer({
+    port: 0,
+    host: "127.0.0.1",
+    webRoot: resolve("web"),
+    logger: /** @type {any} */ (logger),
+  });
+  registerFrameRoutes(server, frames);
+  let base = `http://127.0.0.1:${(await server.start()).port}`;
+  t.after(async () => {
+    await frames.stop();
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const call = async (
+    /** @type {string} */ method,
+    /** @type {string} */ path,
+    /** @type {unknown} */ body = undefined,
+    /** @type {Record<string,string>} */ headers = {},
+  ) => {
+    const r = await fetch(base + path, {
+      method,
+      headers: { "Content-Type": "application/json", ...headers },
+      ...(method === "GET" || method === "HEAD"
+        ? {}
+        : { body: JSON.stringify(body ?? {}) }),
+    });
+    const bytes = Buffer.from(await r.arrayBuffer());
+    return {
+      status: r.status,
+      headers: r.headers,
+      body: r.headers.get("content-type")?.includes("json")
+        ? JSON.parse(bytes.toString())
+        : bytes,
+    };
+  };
+  const credentials = (
+    await call("POST", "/api/v2/frames/openpaper", {
+      name: "paper",
+      room: "Room",
+    })
+  ).body;
+  const device = new FakeOpenPaper(
+    base + credentials.path,
+    credentials.user,
+    credentials.password,
+    (ms) => clock.advance(ms),
+  );
+  const disk = async () =>
+    JSON.parse(await readFile(join(dir, "clients.json"), "utf8"));
+  const current = () => frames.clients.get("paper").current;
+  const patch = (/** @type {Record<string, unknown>} */ settings) =>
+    call("PATCH", "/api/v2/frames/clients/paper", { settings });
+  const restart = async () => {
+    await frames.stop();
+    await server.stop();
+    frames = new FramesService({
+      dir,
+      clock,
+      logger: /** @type {any} */ (logger),
+      album,
+      render,
+      zone: "Europe/Vienna",
+    });
+    await frames.start();
+    server = new HttpServer({
+      port: 0,
+      host: "127.0.0.1",
+      webRoot: resolve("web"),
+      logger: /** @type {any} */ (logger),
+    });
+    registerFrameRoutes(server, frames);
+    base = `http://127.0.0.1:${(await server.start()).port}`;
+    device.url = base + credentials.path;
+  };
+  return {
+    frames: () => frames,
+    clock,
+    dir,
+    logs,
+    photos,
+    render,
+    album,
+    device,
+    credentials,
+    call,
+    patch,
+    disk,
+    current,
+    restart,
+  };
+}
+
+test("OpenPaper: schema and one-time Basic credentials, constant auth envelope, rotation, cross-type isolation and no credential disclosure", async (t) => {
+  const s = await stack(t);
+  assert.equal(
+    CLIENT_TYPES.openpaper.label,
+    'OpenPaper L (13.3" colour e-paper)',
+  );
+  assert.equal(CLIENT_TYPES.openpaper.settings.interval_min.default, 180);
+  assert.ok(Buffer.from(s.credentials.password, "base64url").length >= 16);
+  assert.match(s.credentials.password, /^[A-Za-z0-9_-]+$/);
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/openpaper", { name: "paper" }))
+      .status,
+    409,
+  );
+  const missing = await s.call("GET", s.credentials.path);
+  assert.equal(missing.status, 401);
+  assert.match(missing.headers.get("www-authenticate") ?? "", /^Basic/);
+  for (const [path, auth] of [
+    [s.credentials.path, "Basic Zm9vOmJhcg=="],
+    ["/api/v2/clients/unknown/current.bmp", "Basic Zm9vOmJhcg=="],
+    [s.credentials.path, "Bearer invalid-token-0123456789"],
+  ]) {
+    const bad = await s.call("GET", path, undefined, { Authorization: auth });
+    assert.equal(bad.status, 401);
+    assert.deepEqual(bad.body, missing.body);
+  }
+  assert.equal(s.current(), null);
+  for (const [method, suffix] of [
+    ["GET", "sync"],
+    ["POST", "state"],
+    ["GET", "commands"],
+    ["GET", "images/wedge.png"],
+    ["POST", "pair"],
+  ]) {
+    const bad = await s.call(
+      method,
+      `/api/v2/clients/paper/${suffix}`,
+      { type: "inkplate", code: "123456" },
+      { Authorization: `Bearer ${s.credentials.password}` },
+    );
+    assert.ok(bad.status >= 400);
+  }
+  const token = "synthetic-pair-token-0123456789";
+  for (const type of ["inkplate", "ipad"]) {
+    await s.call(
+      "POST",
+      `/api/v2/clients/${type}/pair`,
+      { type, code: "123456" },
+      { Authorization: `Bearer ${token}` },
+    );
+    await s.call("POST", `/api/v2/frames/pairing/${type}/accept`, {
+      code: "123456",
+    });
+    assert.equal(
+      (
+        await s.call("GET", `/api/v2/clients/${type}/current.bmp`, undefined, {
+          Authorization: `Basic ${Buffer.from(`${type}:${token}`).toString("base64")}`,
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await s.call("POST", `/api/v2/frames/clients/${type}/password`)).status,
+      409,
+    );
+  }
+  const changed = await s.call("POST", "/api/v2/frames/clients/paper/password");
+  assert.equal(changed.headers.get("cache-control"), "no-store");
+  assert.equal((await s.device.wake()).status, 401);
+  s.device.password = changed.body.password;
+  assert.equal((await s.device.wake()).status, 200);
+  const overview = JSON.stringify((await s.call("GET", "/api/v2/frames")).body);
+  const stored = JSON.stringify(await s.disk());
+  for (const secret of [
+    s.credentials.password,
+    changed.body.password,
+    Buffer.from(`paper:${changed.body.password}`).toString("base64"),
+  ]) {
+    assert.ok(
+      !stored.includes(secret) &&
+        !overview.includes(secret) &&
+        !s.logs.join("\n").includes(secret),
+    );
+  }
+  assert.ok(!overview.includes("tokenSha256"));
+  assert.equal((await s.disk()).clients.paper.room, "Room");
+});
+
+test("OpenPaper: accepted BMP, ETag 304, early/on-time/days-late timer once, failed download retry, button/motion/reset/HEAD and restart", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  assert.equal((await s.device.wake({ method: "HEAD" })).status, 200);
+  assert.equal(s.current(), null);
+  const first = await s.device.wake();
+  assert.equal(first.status, 200);
+  readOpenPaperBmp(first.body);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal((await s.disk()).clients.paper.current.guid, "a");
+  const before = structuredClone(s.current());
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 1791, "the first body took nine seconds");
+  await s.clock.advance(60_000);
+  await s.device.wake({ wake: "motion" });
+  assert.equal(s.device.sleep, 1731);
+  await s.clock.advance(27 * 60_000);
+  assert.equal(
+    (await s.device.wake()).status,
+    304,
+    "two minutes early is not due",
+  );
+  await s.clock.advance(70_000);
+  assert.equal(
+    (await s.device.wake({ failDownload: true })).status,
+    200,
+    "50s early is within 3%",
+  );
+  assert.equal(s.current()?.guid, "b");
+  const offered = structuredClone(s.current());
+  await s.clock.advance(2 * 86400_000);
+  const retryAt = s.clock.now();
+  const retry = await s.device.wake();
+  assert.equal(retry.status, 200);
+  assert.deepEqual(
+    s.current(),
+    { ...offered, since: retryAt },
+    "retry keeps photo and starts a full interval",
+  );
+  assert.ok(offered);
+  offered.since = retryAt;
+  assert.equal(s.device.sleep, 1800);
+  await s.restart();
+  assert.deepEqual(s.current(), offered);
+  await s.device.wake({ method: "HEAD" });
+  assert.deepEqual(s.current(), offered);
+  await s.device.wake({ wake: "motion" });
+  assert.deepEqual(s.current(), offered);
+  await s.device.wake({ wake: "reset", forced: true });
+  assert.deepEqual(s.current(), offered);
+  await s.clock.advance(2 * 86400_000);
+  await s.device.wake();
+  assert.equal(
+    s.current()?.guid,
+    "c",
+    "days late acknowledged timer steps only once",
+  );
+  assert.equal((await s.device.wake()).status, 304, "repeat does not step");
+  await s.clock.advance(30 * 60_000);
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "d", "exactly due");
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "a");
+  assert.ok(s.current()?.since !== before?.since);
+});
+
+test("OpenPaper: failed first download and failed render never skip; settings re-render without stepping; persisted page choice, next and test card", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake({ failDownload: true });
+  const first = structuredClone(s.current());
+  await s.clock.advance(20 * 60_000);
+  const retryAt = s.clock.now();
+  await s.device.wake();
+  assert.deepEqual(s.current(), { ...first, since: retryAt });
+  assert.ok(first);
+  first.since = retryAt;
+  assert.equal(s.device.sleep, 300);
+  const oldEtag = s.device.etag;
+  await s.patch({ saturation: 0.6 });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.current()?.since, first?.since);
+  assert.notEqual(s.device.etag, oldEtag);
+  s.render.fail = true;
+  await s.patch({ contrast: 1.4 });
+  const before = structuredClone(s.current());
+  assert.equal((await s.device.wake({ wake: "button" })).status, 500);
+  assert.deepEqual(s.current(), before);
+  s.render.fail = false;
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "b");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" });
+  await s.restart();
+  await s.device.wake({ wake: "motion" });
+  assert.equal(s.current()?.guid, "d");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "a");
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  const photo = structuredClone(s.current());
+  const card = await s.device.wake();
+  assert.equal(readOpenPaperBmp(card.body)[0], 5);
+  assert.deepEqual(s.current(), photo);
+  assert.equal((await s.device.wake()).status, 304);
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.frames().clients.get("paper").testCard, false);
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "c");
+});
+
+test("OpenPaper: left-out and removed current photos, all left out, empty/unset album, valid telemetry only and wrong-display notice", async (t) => {
+  const s = await stack(t);
+  await s.device.wake({
+    headers: {
+      "X-OpenPaper-Battery-Millivolts": "4200",
+      "X-OpenPaper-USB-Connected": "0",
+      "X-OpenPaper-Charging": "1",
+      "X-OpenPaper-WiFi-RSSI": "-67",
+      "X-OpenPaper-Orientation": "3",
+      "X-OpenPaper-Firmware-Version": "1.2.3",
+    },
+  });
+  const telemetry = s.frames().clients.get("paper").state;
+  assert.deepEqual(telemetry, {
+    volts: 4.2,
+    usb: false,
+    charging: true,
+    rssi: -67,
+    orientation: 3,
+    release: "1.2.3",
+    display: "epd13",
+    wakeup: "timer",
+  });
+  await s.device.wake({
+    headers: {
+      "X-OpenPaper-Battery-Millivolts": "nan",
+      "X-OpenPaper-USB-Connected": "2",
+      "X-OpenPaper-Charging": "2",
+      "X-OpenPaper-Firmware-Version": "x".repeat(41),
+      "X-OpenPaper-WiFi-RSSI": "-999",
+      "X-OpenPaper-Orientation": "4",
+    },
+  });
+  assert.deepEqual(s.frames().clients.get("paper").state, telemetry);
+  const before = structuredClone(s.current());
+  assert.equal(
+    (await s.device.wake({ headers: { "X-OpenPaper-Display": "epd7" } }))
+      .status,
+    409,
+  );
+  assert.deepEqual(s.current(), before);
+  assert.equal(
+    (await s.call("GET", "/api/v2/frames")).body.clients[0].state.display,
+    "epd7",
+  );
+  s.frames().clients.hide("paper", "A", "device");
+  const choices = await s.call("GET", "/api/v2/frames/clients/paper/photos");
+  assert.equal(choices.status, 200);
+  assert.deepEqual(
+    choices.body.photos.map((/** @type {any} */ p) => p.guid),
+    ["b", "c", "d"],
+  );
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "b");
+  s.photos.splice(
+    s.photos.findIndex((p) => p.guid === "b"),
+    1,
+  );
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "c");
+  for (const p of s.photos)
+    s.frames().clients.hide("paper", p.guid.toUpperCase(), "all");
+  assert.equal((await s.device.wake()).status, 404);
+  s.photos.length = 0;
+  assert.equal((await s.device.wake()).status, 404);
+  await s.album.setSource(null);
+  assert.equal((await s.device.wake()).status, 404);
+});
+
+for (const [label, start, end] of [
+  ["midnight", "2026-12-10T21:50:00Z", "2026-12-11T06:00:00Z"],
+  ["spring DST", "2026-03-28T21:50:00Z", "2026-03-29T05:00:00Z"],
+  ["autumn DST", "2026-10-24T20:50:00Z", "2026-10-25T06:00:00Z"],
+])
+  test(`OpenPaper: night across ${label}, sleep through to local 07:00, no drift advance before night ends`, async (t) => {
+    const s = await stack(t, start);
+    await s.patch({ interval_min: 30 });
+    await s.device.wake();
+    const initial = structuredClone(s.current());
+    await s.clock.advance(30 * 60_000);
+    assert.equal((await s.device.wake()).status, 304);
+    assert.deepEqual(s.current(), initial);
+    assert.equal(s.device.sleep, (Date.parse(end) - s.clock.now()) / 1000);
+    await s.clock.advance(Date.parse(end) - s.clock.now() - 30_000);
+    await s.device.wake();
+    assert.deepEqual(s.current(), initial);
+    await s.clock.advance(30_000);
+    await s.device.wake();
+    assert.equal(s.current()?.guid, "b");
+  });
+
+test("OpenPaper: real render pool and in-process server deliver untouched BMP and measured-colour PNG without blocking the event loop", async (t) => {
+  const s = await stack(t);
+  const file = join(s.dir, "synthetic.png");
+  await sharp({
+    create: { width: 80, height: 120, channels: 3, background: "#d2a381" },
+  })
+    .png()
+    .toFile(file);
+  for (const p of s.photos) p.file = file;
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  s.render.renderSpectra = (file, options) => pool.renderSpectra(file, options);
+  s.render.renderSpectraCard = (options = {}) =>
+    pool.renderSpectraCard(options);
+  s.render.spectraPreview = async (bmp) =>
+    Buffer.from(await pool.spectraPreview(bmp));
+  await s.patch({
+    saturation: 1.2,
+    date: "day",
+    number: "x/y",
+    orientation: 90,
+  });
+  const start = performance.now();
+  const response = await s.device.wake();
+  t.diagnostic(
+    `full render and request: ${Math.round(performance.now() - start)} ms (local target: 3000 ms)`,
+  );
+  assert.equal(response.status, 200);
+  readOpenPaperBmp(response.body);
+  assert.ok(
+    pool.worker && pool.worker.threadId > 0,
+    "render runs in a worker thread off the HTTP event loop",
+  );
+  const png = await s.call("GET", "/api/v2/frames/clients/paper/preview.png");
+  assert.equal((await sharp(png.body).metadata()).width, 1200);
+});
+
+test("OpenPaper: createApp's render object delivers photos, both cards and previews through the real worker", async (t) => {
+  const { app, base, dataDir, api } = await startStack(t, {
+    mqtt: false,
+    config: (config) => {
+      config.devices = [];
+    },
+  });
+  const frames = app.modules.frames;
+  // Only the album is synthetic: exercise the exact render object built by
+  // createApp, so a missing delivery/preview function cannot hide in a fake.
+  const file = join(dataDir, "synthetic.png");
+  await sharp({
+    create: { width: 80, height: 120, channels: 3, background: "#d2a381" },
+  })
+    .png()
+    .toFile(file);
+  const photos = [
+    {
+      guid: "synthetic",
+      taken: "2026-01-01",
+      width: 80,
+      height: 120,
+      file,
+      bytes: 1,
+    },
+  ];
+  const album = frames.deps.album;
+  album.photos = () => photos;
+  album.photo = (guid) => photos.find((p) => p.guid === guid);
+  album.status = () => ({ set: true, photos: photos.length });
+  for (const method of /** @type {const} */ ([
+    "renderSpectra",
+    "renderSpectraCard",
+    "renderSpectraComparison",
+    "spectraPreview",
+  ]))
+    assert.equal(
+      typeof frames.deps.render[method],
+      "function",
+      `${method} wired by createApp`,
+    );
+  const added = await api("/api/v2/frames/openpaper", {
+    body: { name: "paper" },
+  });
+  assert.equal(added.status, 201);
+  const device = new FakeOpenPaper(
+    base + added.body.path,
+    added.body.user,
+    added.body.password,
+  );
+  const tags = new Set();
+  for (const mode of ["photo", "test-card", "comparison-card"]) {
+    if (mode !== "photo")
+      assert.equal(
+        (
+          await api(`/api/v2/frames/clients/paper/${mode}`, {
+            method: "POST",
+            body: {},
+          })
+        ).status,
+        200,
+      );
+    const response = await device.wake();
+    assert.equal(response.status, 200, mode);
+    readOpenPaperBmp(response.body);
+    tags.add(response.headers.get("etag"));
+    const preview = await fetch(
+      `${base}/api/v2/frames/clients/paper/preview.png`,
+    );
+    assert.equal(preview.status, 200, mode);
+    const metadata = await sharp(
+      Buffer.from(await preview.arrayBuffer()),
+    ).metadata();
+    assert.deepEqual(
+      [metadata.format, metadata.width, metadata.height],
+      ["png", 1200, 1600],
+    );
+    assert.equal((await device.wake()).status, 304, `${mode} stays held`);
+  }
+  assert.equal(tags.size, 3);
+});
+
+test("OpenPaper: concurrent due wakes advance once; disk failure rolls back; a removed photo keeps its place; choosing the current photo holds it", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.clock.advance(5 * 60_000);
+  const auth = {
+    Authorization: `Basic ${Buffer.from(`paper:${s.credentials.password}`).toString("base64")}`,
+    "X-OpenPaper-Display": "epd13",
+    "X-OpenPaper-Wakeup": "timer",
+    "If-None-Match": s.device.etag ?? "",
+  };
+  const answers = await Promise.all([
+    s.call("GET", s.credentials.path, undefined, auth),
+    s.call("GET", s.credentials.path, undefined, auth),
+  ]);
+  assert.deepEqual(
+    answers.map((a) => a.status),
+    [200, 200],
+  );
+  assert.equal(answers[0].headers.get("etag"), answers[1].headers.get("etag"));
+  assert.equal(s.current()?.guid, "b");
+  const clients = s.frames().clients;
+  const save = clients.save.bind(clients);
+  clients.save = () => Promise.reject(new Error("synthetic disk failure"));
+  const before = structuredClone(s.current());
+  const failed = await s.device.wake({ wake: "button" });
+  assert.equal(failed.status, 500);
+  assert.deepEqual(s.current(), before);
+  clients.save = save;
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "c");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "c");
+  s.photos.splice(
+    s.photos.findIndex((p) => p.guid === "c"),
+    1,
+  );
+  await s.device.wake();
+  assert.equal(
+    s.current()?.guid,
+    "d",
+    "removed C keeps its position after A/B",
+  );
+});
+
+test("OpenPaper: render deadline includes queued requests; timeout or a changed choice cannot commit a late render", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const initial = structuredClone(s.current());
+  const render = s.render.renderSpectra;
+  /** @type {(() => void)|undefined} */ let release;
+  const gate = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  s.render.renderSpectra = async (file, options) => {
+    await gate;
+    return render(file, options);
+  };
+  await s.patch({ contrast: 0.6 });
+  // Start two requests while the new setting's render is held, then exhaust
+  // both budgets without letting the render finish.
+  const first = s.device.wake({ wake: "button" });
+  const second = s.device.wake();
+  // One probe plus up to three real transfers: admit each attempt before
+  // exhausting its budget, while every render stays held behind the gate.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await s.clock.advance(8001);
+  }
+  assert.deepEqual(
+    (await Promise.all([first, second])).map((a) => a.status),
+    [503, 503],
+  );
+  assert.deepEqual(s.current(), initial);
+  release?.();
+  await s.device.wake({ wake: "reset", forced: true });
+  assert.equal(
+    s.current()?.guid,
+    initial?.guid,
+    "late timed-out button did not step",
+  );
+  s.render.renderSpectra = render;
+});
+
+test("OpenPaper: random order completes each round, survives restart and skips left-out photos", async (t) => {
+  const s = await stack(t);
+  await s.patch({ order: "random", interval_min: 5, night: null });
+  /** @type {string[]} */ const seen = [];
+  for (let i = 0; i < 12; i++) {
+    await s.device.wake();
+    seen.push(s.current()?.guid ?? "");
+    await s.clock.advance(5 * 60_000);
+    if (i === 5) await s.restart();
+  }
+  for (let i = 0; i < 12; i += 4)
+    assert.equal(new Set(seen.slice(i, i + 4)).size, 4);
+  const hidden = s.current()?.guid ?? "a";
+  s.frames().clients.hide("paper", hidden.toUpperCase(), "device");
+  for (let i = 0; i < 4; i++) {
+    await s.device.wake();
+    assert.notEqual(s.current()?.guid, hidden);
+    await s.clock.advance(5 * 60_000);
+  }
+});
+
+test("OpenPaper: unsuccessful credential writes leave no orphan frame and keep the previous password valid", async (t) => {
+  const s = await stack(t);
+  const clients = s.frames().clients;
+  const save = clients.save.bind(clients);
+  clients.save = () => Promise.reject(new Error("synthetic disk failure"));
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/openpaper", { name: "other" }))
+      .status,
+    500,
+  );
+  assert.equal(clients.clients.has("other"), false);
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/password")).status,
+    500,
+  );
+  clients.save = save;
+  assert.equal((await s.device.wake()).status, 200);
+});
+
+test("OpenPaper: an acknowledged due timer steps after schedule/order or render settings change", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const initial = s.current()?.guid;
+  const etag = s.device.etag;
+  await s.clock.advance(6 * 60_000);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  assert.notEqual(s.current()?.guid, initial);
+  const stepped = s.current()?.guid;
+  assert.notEqual(s.device.etag, etag);
+  assert.equal(s.device.sleep, 300);
+  const before = s.device.etag;
+  await s.patch({ order: "random" });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, stepped);
+  assert.notEqual(s.device.etag, before);
+  await s.clock.advance(5 * 60_000);
+  await s.patch({ saturation: 1.3 });
+  await s.device.wake();
+  assert.notEqual(s.current()?.guid, stepped);
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper: calibration card works without an album and always sleeps a full interval, including 304, HEAD, restart and night", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  await s.device.wake();
+  const pointer = structuredClone(s.current());
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  s.photos.length = 0;
+  await s.album.setSource(null);
+  for (const advance of [0, 31 * 60_000, 86400_000]) {
+    await s.clock.advance(advance);
+    const reply = await s.device.wake();
+    assert.ok(reply.status === 200 || reply.status === 304);
+    assert.equal(s.device.sleep, 1800);
+    assert.deepEqual(s.current(), pointer);
+  }
+  assert.equal((await s.device.wake({ method: "HEAD" })).status, 304);
+  assert.equal(s.device.sleep, 1800);
+  await s.restart();
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 1800);
+  await s.patch({ night: { start: "23:00", end: "07:00" } });
+  await s.clock.advance(Date.parse("2026-12-12T23:00:00Z") - s.clock.now());
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.device.sleep, 7 * 3600);
+  assert.deepEqual(s.current(), pointer);
+  assert.equal(
+    (await s.call("GET", "/api/v2/frames/clients/paper/preview.png")).status,
+    200,
+  );
+});
+
+test("OpenPaper: comparison card requires a visible photo, holds its source/crop and uses the same sleep, restart and exit rules", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  const pointer = structuredClone(s.current());
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/comparison-card"))
+      .status,
+    200,
+  );
+  const comparison = await s.device.wake();
+  assert.equal(comparison.status, 200);
+  assert.equal(s.frames().clients.get("paper").comparisonPhoto, "a");
+  readOpenPaperBmp(comparison.body);
+  await s.clock.advance(86400_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 300);
+  assert.deepEqual(s.current(), pointer);
+  await s.restart();
+  assert.equal((await s.device.wake()).status, 304);
+  const preview = await s.call(
+    "GET",
+    "/api/v2/frames/clients/paper/preview.png",
+  );
+  assert.equal(preview.status, 200);
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.frames().clients.get("paper").testCard, false);
+  assert.equal(s.frames().clients.get("paper").comparisonPhoto, null);
+  assert.equal(s.current()?.guid, "b");
+  for (const p of s.photos)
+    s.frames().clients.hide("paper", p.guid.toUpperCase(), "device");
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/comparison-card"))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/test-card")).status,
+    200,
+  );
+  assert.equal(
+    (await s.device.wake()).status,
+    200,
+    "flat card works with all photos left out",
+  );
+});
+
+test("OpenPaper: decode failures skip at three, warn once, persist across restart and retry only a changed source", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.frames().openpaper.stop();
+  s.frames().openpaper.stopped = false;
+  s.frames().openpaper.cache.clear();
+  s.photos[1].bytes++;
+  s.render.bad.add("b");
+  // Avoid speculative attempts: HTTP errors end the first wake after its
+  // probe and one real GET. The third decode happens on the next wake.
+  s.frames().openpaper.prewarm = () => {};
+  assert.equal((await s.device.wake({ wake: "button" })).status, 500);
+  assert.deepEqual(
+    s.device.requests.slice(-2).map((r) => r.status),
+    [500, 500],
+  );
+  assert.equal((await s.disk()).clients.paper.decodeFailures.b.count, 2);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.device.validator, "");
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+  assert.equal(s.current()?.guid, "c");
+  assert.equal(
+    s.logs.filter((line) => line.includes("skipping photo b")).length,
+    1,
+  );
+  const overview = (await s.call("GET", "/api/v2/frames")).body;
+  assert.deepEqual(overview.clients[0].skippedPhotos, [
+    { guid: "b", taken: "2026-01-02" },
+  ]);
+  assert.equal((await s.disk()).clients.paper.decodeFailures.b.count, 3);
+  await s.restart();
+  assert.ok(
+    !s
+      .frames()
+      .openpaper.photos("paper")
+      .some((p) => p.guid === "b"),
+  );
+  await s.album.syncNow();
+  assert.ok(
+    !s
+      .frames()
+      .openpaper.photos("paper")
+      .some((p) => p.guid === "b"),
+    "unchanged sync does not retry",
+  );
+  const b = s.photos.find((p) => p.guid === "b");
+  assert.ok(b);
+  b.bytes++;
+  s.render.bad.clear();
+  await s.album.syncNow();
+  assert.ok(
+    s
+      .frames()
+      .openpaper.photos("paper")
+      .some((p) => p.guid === "b"),
+  );
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" }))
+      .status,
+    200,
+  );
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+});
+
+test("OpenPaper: renderer and calibration identity invalidate every cache key; source replacement at the same size also invalidates", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const c = s.frames().clients.get("paper");
+  const expected = createHash("sha256")
+    .update(
+      JSON.stringify([
+        RENDERER_VERSION,
+        CALIBRATION_HASH,
+        "a",
+        op.fingerprint("a"),
+        op.options("paper", "a"),
+      ]),
+    )
+    .digest("hex");
+  assert.equal(op.key("paper", "a"), expected);
+  const old = createHash("sha256")
+    .update(JSON.stringify([1, "a", op.options("paper", "a")]))
+    .digest("hex");
+  assert.notEqual(expected, old);
+  await s.device.wake();
+  const key = op.key("paper", "a");
+  const etag = s.device.etag;
+  await s.patch({ dither: "atkinson", serpentine: false });
+  assert.notEqual(op.key("paper", "a"), key);
+  await s.device.wake();
+  assert.notEqual(s.device.etag, etag);
+  assert.equal(c.current?.guid, "a");
+  const photo = s.photos[0];
+  photo.file = join(s.dir, "replace.png");
+  await writeFile(photo.file, "first");
+  const first = op.key("paper", "a");
+  await writeFile(photo.file, "other");
+  assert.notEqual(op.key("paper", "a"), first);
+  assert.equal((await s.patch({ dither: "unknown" })).status, 400);
+  assert.equal((await s.patch({ serpentine: "on" })).status, 400);
+});
+
+test("OpenPaper: an album addition with numbering cannot force a second refresh on an acknowledged due timer", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null, number: "x/y" });
+  await s.device.wake();
+  await s.clock.advance(5 * 60_000);
+  s.photos.push({ ...s.photos[3], guid: "e", taken: "2026-01-05", file: "e" });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper: a held card with an album never shortens sleep after the photo interval expires", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  await s.device.wake();
+  await s.clock.advance(30 * 60_000);
+  await s.device.wake();
+  assert.equal(s.device.sleep, 300);
+  await s.clock.advance(86400_000);
+  await s.device.wake();
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper: a newly added frame previews its initial photo before the device connects, without delivering it", async (t) => {
+  const s = await stack(t);
+  const overview = (await s.call("GET", "/api/v2/frames")).body;
+  assert.equal(overview.render.frames.paper.showing, null);
+  assert.equal(overview.render.frames.paper.next.guid, "a");
+  assert.equal(
+    (await s.call("GET", "/api/v2/frames/clients/paper/preview.png?photo=a"))
+      .status,
+    200,
+  );
+  assert.equal(s.current(), null);
+});
+
+/** @param {Awaited<ReturnType<typeof stack>>} s */
+function playback(s) {
+  const c = s.frames().clients.get("paper");
+  // load() restores absent optional fields with their null/false defaults.
+  const playlist = {
+    ...c.playlist,
+    handedAt: c.playlist.handedAt ?? null,
+    schedule: c.playlist.schedule ?? null,
+    nextHanded: c.playlist.nextHanded ?? false,
+    nextFrom: c.playlist.nextFrom ?? null,
+    nextHandedAt: c.playlist.nextHandedAt ?? null,
+    beforeChoice: c.playlist.beforeChoice ?? null,
+    resume: c.playlist.resume ?? null,
+  };
+  return structuredClone({
+    current: c.current,
+    playlist,
+    testCard: c.testCard,
+    comparisonPhoto: c.comparisonPhoto,
+  });
+}
+
+test("OpenPaper real firmware: ten due timer wakes draw ten successive photos, probes leave due schedule untouched", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  for (let n = 1; n <= 10; n++) {
+    const before = playback(s);
+    const tag = s.device.etag;
+    await s.clock.advance(5 * 60_000);
+    const arrivedAt = s.clock.now();
+    const reply = await s.device.wake({
+      between: async () => {
+        assert.deepEqual(playback(s), before);
+        assert.equal(s.device.requests.at(-1)?.response.get("etag"), tag);
+      },
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(s.current()?.guid, ["a", "b", "c", "d"][n % 4]);
+    assert.equal(s.current()?.since, arrivedAt);
+    assert.equal(s.device.draws, n + 1);
+    assert.equal(s.device.sleep, 300);
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.headers["If-None-Match"], undefined);
+    assert.equal(real.headers["If-None-Match"], tag);
+  }
+});
+
+for (const restart of [false, true])
+  test(`OpenPaper real firmware: button pair advances exactly once, same photo on both legs, restart between legs ${restart}`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    const before = playback(s);
+    await s.device.wake({
+      wake: "button",
+      between: async () => {
+        assert.deepEqual(playback(s), before);
+        if (restart) {
+          await s.restart();
+          assert.deepEqual(playback(s), before);
+        }
+      },
+    });
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.device.draws, 2);
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.response.get("etag"), real.response.get("etag"));
+    assert.equal(
+      probe.response.get("last-modified"),
+      real.response.get("last-modified"),
+    );
+    // After a picture finishes (~45 s), a force/double press can reach
+    // the server immediately, without a 30 s press-time debounce.
+    await s.clock.advance(45_000);
+    await s.device.wake({ wake: "button", forced: true });
+    assert.equal(s.current()?.guid, "c");
+    assert.equal(s.device.draws, 3);
+  });
+
+test("OpenPaper real firmware: first ever fetch commits immediately despite changing RSSI and newly available orientation", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  const start = s.clock.now();
+  await s.device.wake({
+    between: async () => {
+      assert.equal(s.current(), null);
+    },
+  });
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.current()?.since, start);
+  assert.equal((await s.disk()).clients.paper.current.etag, s.device.etag);
+  const [probe, real] = s.device.requests;
+  assert.notEqual(
+    probe.headers["X-OpenPaper-WiFi-RSSI"],
+    real.headers["X-OpenPaper-WiFi-RSSI"],
+  );
+  assert.equal(probe.headers["X-OpenPaper-Orientation"], undefined);
+  assert.equal(real.headers["X-OpenPaper-Orientation"], "0");
+  assert.equal(s.device.draws, 1);
+  await s.clock.advance(5 * 60_000);
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "b", "first photo gets exactly one interval");
+});
+
+for (const mode of [
+  "double press",
+  "button after error",
+  "test-card after error",
+  "comparison-card after error",
+])
+  test(`OpenPaper real firmware: ${mode} commits one step without a validator and never returns to the old photo/card`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ interval_min: 5, night: null });
+    await s.device.wake();
+    if (mode.includes("card")) {
+      await s.call(
+        "POST",
+        `/api/v2/frames/clients/paper/${mode.split(" ")[0]}`,
+      );
+      await s.device.wake();
+    }
+    await s.clock.advance(45_000);
+    if (mode.includes("error")) s.device.error();
+    const before = playback(s);
+    const draws = s.device.draws;
+    await s.device.wake({
+      wake: "button",
+      forced: mode === "double press",
+      between: async () => {
+        assert.deepEqual(playback(s), before, "probe consumes nothing");
+        await s.restart();
+      },
+    });
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.headers["If-None-Match"], undefined);
+    assert.equal(real.headers["If-None-Match"], undefined);
+    assert.notEqual(
+      probe.headers["X-OpenPaper-WiFi-RSSI"],
+      real.headers["X-OpenPaper-WiFi-RSSI"],
+    );
+    assert.equal(probe.response.get("etag"), real.response.get("etag"));
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.device.draws, draws + 1);
+    assert.equal(s.device.sleep, 300);
+    const saved = (await s.disk()).clients.paper;
+    assert.equal(saved.current.etag, s.device.etag);
+    assert.equal(saved.testCard, false);
+    assert.equal(saved.comparisonPhoto, null);
+    await s.clock.advance(5 * 60_000);
+    await s.device.wake();
+    assert.equal(
+      s.current()?.guid,
+      "c",
+      "next timer continues from the committed photo",
+    );
+    await s.clock.advance(45_000);
+    await s.device.wake({ wake: "button", forced: true });
+    assert.equal(
+      s.current()?.guid,
+      "d",
+      "another double press still changes photo",
+    );
+  });
+
+for (const mode of [
+  "timer",
+  "button",
+  "double press",
+  "button after error",
+  "overdue recovery",
+  "first fetch",
+])
+  test(`OpenPaper real firmware: ${mode} retries two incomplete real downloads within one wake, retaining its original validator and decision`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ interval_min: 5, night: null });
+    if (mode !== "first fetch") await s.device.wake();
+    await s.clock.advance(5 * 60_000);
+    if (mode.includes("error") || mode === "overdue recovery") s.device.error();
+    const validator =
+      mode === "double press" ? undefined : (s.device.etag ?? undefined);
+    const draws = s.device.draws;
+    const start = s.clock.now();
+    const response = await s.device.wake({
+      wake:
+        mode.includes("button") || mode === "double press" ? "button" : "timer",
+      forced: mode === "double press",
+      failDownload: 2,
+    });
+    assert.equal(response.status, 200);
+    const [probe, ...attempts] = s.device.requests.slice(-4);
+    assert.equal(probe.headers["If-None-Match"], undefined);
+    assert.equal(attempts.length, 3);
+    assert.deepEqual(
+      attempts.map((r) => r.headers["If-None-Match"]),
+      [validator, validator, validator],
+    );
+    assert.equal(new Set(attempts.map((r) => r.response.get("etag"))).size, 1);
+    assert.equal(
+      s.current()?.guid,
+      mode === "first fetch" || mode === "overdue recovery" ? "a" : "b",
+    );
+    assert.equal(s.current()?.since, start);
+    assert.equal(
+      s.clock.now() - start,
+      2 * 7500 + 4000 + BODY_TRANSFER_MS,
+      "two late body failures, 1/3 s retry gaps and a complete 9 s body",
+    );
+    assert.equal(s.device.sleep, 281);
+    assert.equal(s.device.draws, draws + 1);
+    assert.equal(s.current()?.etag, s.device.etag);
+  });
+
+for (const timing of [
+  { label: "7.5 s body failure", failAtMs: 7500, stallMs: 0 },
+  {
+    label: "8 s body failure with a 15 s stall",
+    failAtMs: 8000,
+    stallMs: 15000,
+  },
+])
+  for (const mode of [
+    "double press",
+    "single press",
+    "button after error",
+    "test-card exit",
+    "comparison-card exit",
+    "test-card after error",
+    "comparison-card after error",
+  ])
+    test(`OpenPaper late retry: ${mode}, ${timing.label}, restart between attempts`, async (t) => {
+      const s = await stack(t);
+      await s.patch({ interval_min: 5, night: null });
+      await s.device.wake();
+      if (mode.includes("card")) {
+        await s.call(
+          "POST",
+          `/api/v2/frames/clients/paper/${mode.split(" ")[0]}`,
+        );
+        await s.device.wake();
+      }
+      await s.clock.advance(46_000);
+      if (mode.includes("error")) s.device.error();
+      const before = playback(s);
+      const draws = s.device.draws;
+      const validator =
+        mode === "double press" ? undefined : (s.device.etag ?? undefined);
+      const start = s.clock.now();
+      // Reconstruct the persisted session between every attempt, including
+      // when the second retry is >30 s after the original real request.
+      s.device.delay = async (ms) => {
+        await s.clock.advance(ms);
+        await s.restart();
+      };
+      const reply = await s.device.wake({
+        wake: "button",
+        forced: mode === "double press",
+        failDownload: 2,
+        failAtMs: timing.failAtMs,
+        stallMs: timing.stallMs,
+        between: async () => {
+          assert.deepEqual(playback(s), before, "probe preserves playback");
+          await s.clock.advance(1000);
+        },
+      });
+      const [probe, ...attempts] = s.device.requests.slice(-4);
+      assert.equal(reply.status, 200);
+      assert.equal(attempts.length, 3);
+      assert.deepEqual(
+        attempts.map((r) => r.status),
+        [200, 200, 200],
+      );
+      assert.deepEqual(
+        attempts.map((r) => r.headers["If-None-Match"]),
+        [validator, validator, validator],
+      );
+      assert.equal(
+        new Set(attempts.map((r) => r.response.get("etag"))).size,
+        1,
+      );
+      assert.equal(probe.response.get("etag"), reply.headers.get("etag"));
+      assert.equal(s.current()?.guid, "b", "only one button step");
+      assert.equal(s.current()?.since, start + 1000, "first real arrival wins");
+      assert.equal(
+        s.current()?.etag,
+        s.device.etag,
+        "draw matches saved pointer",
+      );
+      assert.equal(s.device.draws, draws + 1);
+      assert.equal(s.frames().clients.get("paper").testCard, false);
+      assert.equal(s.frames().clients.get("paper").comparisonPhoto, null);
+      const retryAt =
+        start + 1000 + 2 * (timing.failAtMs + timing.stallMs) + 4000;
+      assert.ok(retryAt - start > WAKE_WINDOW_MS);
+      if (timing.stallMs) assert.ok(retryAt - start > REAL_RETRY_WINDOW_MS);
+      assert.equal(s.clock.now(), retryAt + BODY_TRANSFER_MS);
+      assert.deepEqual((await s.disk()).clients.paper.wake.real, {
+        at: retryAt,
+        validator: validator ?? null,
+      });
+      // A new wake following download + conversion + drawing must step.
+      await s.clock.advance(37_000);
+      await s.device.wake({ wake: "button", forced: true });
+      assert.equal(s.current()?.guid, "c");
+      assert.equal(s.device.draws, draws + 2);
+      const settled = structuredClone(s.current());
+      assert.equal((await s.device.wake()).status, 304);
+      assert.deepEqual(s.current(), settled, "next timer never goes back to B");
+    });
+
+for (const gap of [REAL_RETRY_WINDOW_MS, REAL_RETRY_WINDOW_MS + 1])
+  test(`OpenPaper late retry: validator-less real window boundary ${gap} ms`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    await s.clock.advance(46_000);
+    await s.device.probe({ wake: "button" });
+    const at = s.clock.now();
+    const failed = await s.device.real({
+      wake: "button",
+      forced: true,
+      failDownload: true,
+      failAtMs: 8000,
+    });
+    assert.equal(failed.retryable, true);
+    assert.ok(failed.body.length < 960118, "the incomplete body is truncated");
+    await s.clock.advance(gap - 8000);
+    await s.restart();
+    assert.equal(s.clock.now() - at, gap);
+    await s.device.wake({ wake: "button", forced: true });
+    assert.equal(s.current()?.guid, gap === REAL_RETRY_WINDOW_MS ? "b" : "c");
+    assert.equal(s.current()?.etag, s.device.etag);
+  });
+
+for (const mismatch of ["validator added", "validator removed", "signature"])
+  test(`OpenPaper late retry: ${mismatch} cannot reuse the extended window`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    await s.clock.advance(46_000);
+    await s.device.probe({ wake: "button" });
+    await s.device.real({
+      wake: "button",
+      forced: mismatch !== "validator removed",
+      failDownload: true,
+      failAtMs: 8000,
+    });
+    await s.clock.advance(3000);
+    await s.restart();
+    if (mismatch === "validator added") await s.device.real({ wake: "button" });
+    else
+      await s.device.wake({
+        wake: "button",
+        forced: true,
+        ...(mismatch === "signature"
+          ? { headers: { "X-OpenPaper-Battery-Millivolts": "4799" } }
+          : {}),
+      });
+    assert.equal(
+      s.current()?.guid,
+      "c",
+      "a different request starts a new decision",
+    );
+    assert.equal(s.current()?.etag, s.device.etag);
+  });
+
+for (const status of [404, 500, 503])
+  test(`OpenPaper fake firmware: HTTP ${status} ends a wake without retrying`, async (t) => {
+    const s = await stack(t);
+    await s.device.wake();
+    const before = playback(s);
+    const draws = s.device.draws;
+    const op = s.frames().openpaper;
+    const current = op.current.bind(op);
+    op.current = () =>
+      Promise.reject(
+        new HttpError(status, "synthetic", "Synthetic HTTP failure"),
+      );
+    const start = s.clock.now();
+    const count = s.device.requests.length;
+    const reply = await s.device.wake({ wake: "button", failDownload: true });
+    assert.equal(reply.status, status);
+    assert.equal(reply.failed, true);
+    assert.equal(reply.retryable, false);
+    assert.deepEqual(
+      s.device.requests.slice(count).map((r) => r.status),
+      [status, status],
+    );
+    assert.equal(
+      s.clock.now(),
+      start,
+      "no retry gap or BMP transfer for an HTTP error",
+    );
+    assert.deepEqual(playback(s), before);
+    assert.equal(s.device.draws, draws);
+    assert.equal(s.device.validator, "");
+    assert.equal(s.device.bmp, null);
+    op.current = current;
+  });
+
+test("OpenPaper fake firmware: a truncated HTTP error body cannot turn its status into a transport retry", async (t) => {
+  requireNetGuard();
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests++;
+    res.writeHead(503, { "Content-Length": "100", Connection: "close" });
+    res.end("incomplete");
+  });
+  t.after(
+    () => new Promise((resolve) => server.close(() => resolve(undefined))),
+  );
+  await new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(undefined)),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const device = new FakeOpenPaper(
+    `http://127.0.0.1:${address.port}/current.bmp`,
+    "paper",
+    "synthetic-password",
+    async () => assert.fail("HTTP errors must not schedule a retry"),
+  );
+  const reply = await device.wake();
+  assert.equal(reply.status, 503);
+  assert.equal(reply.failed, true);
+  assert.equal(requests, 2, "one probe and one real GET");
+});
+
+test("OpenPaper real firmware: probe HTTP error is ignored, the real GET keeps its validator and advances a due timer", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.clock.advance(5 * 60_000);
+  const validator = s.device.validator;
+  const op = s.frames().openpaper;
+  const current = op.current.bind(op);
+  let probe = true;
+  op.current = (...args) => {
+    if (probe) {
+      probe = false;
+      return Promise.reject(new Error("synthetic probe-only failure"));
+    }
+    return current(...args);
+  };
+  await s.device.wake({
+    between: async () => {
+      assert.equal(s.device.validator, validator);
+    },
+  });
+  assert.deepEqual(
+    s.device.requests.slice(-2).map((r) => r.status),
+    [500, 200],
+  );
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.draws, 2);
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper real firmware: pairing uses arrival before the lock even when a queued real GET runs after the window", async (t) => {
+  const s = await stack(t);
+  // This test moves the shared clock around two concurrent requests itself.
+  s.device.transferDelay = async () => {};
+  await s.device.wake();
+  await s.clock.advance(45_000);
+  const probe = await s.device.probe({ wake: "button" });
+  const before = playback(s);
+  await s.clock.advance(9000);
+  const op = s.frames().openpaper;
+  const deliver = op.deliver.bind(op);
+  let entered = false;
+  /** @type {(() => void)|undefined} */ let release;
+  const gate = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  op.deliver = async (...args) => {
+    entered = true;
+    await gate;
+    return deliver(...args);
+  };
+  const first = s.device.real({ wake: "button", forced: true });
+  await waitFor(() => entered);
+  const held = op.locks.get("paper");
+  await s.clock.advance(500);
+  const queued = s.device.real({ wake: "button", forced: true });
+  await waitFor(() => op.locks.get("paper") !== held);
+  await s.clock.advance(1500);
+  assert.deepEqual(playback(s), before);
+  release?.();
+  const responses = await Promise.all([first, queued]);
+  assert.deepEqual(
+    responses.map((r) => r.headers.get("etag")),
+    [probe.headers.get("etag"), probe.headers.get("etag")],
+  );
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(
+    (await s.disk()).clients.paper.current.etag,
+    probe.headers.get("etag"),
+  );
+});
+
+test("OpenPaper real firmware: lost validator after errors redraws the offered photo, resets overdue interval only on real GET", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.clock.advance(5 * 60_000);
+  await s.device.wake({ failDownload: true });
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.validator, "");
+  assert.equal(s.device.bmp, null);
+  for (const minutes of [5, 15, 60]) {
+    await s.clock.advance(minutes * 60_000);
+    const before = playback(s);
+    const draws = s.device.draws;
+    const arrivedAt = s.clock.now();
+    const reply = await s.device.wake({
+      between: async () => {
+        assert.deepEqual(playback(s), before);
+        await s.restart();
+        assert.deepEqual(playback(s), before);
+      },
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.current()?.since, arrivedAt);
+    assert.equal(s.device.sleep, 300);
+    assert.equal(s.device.draws, draws + 1);
+    assert.ok(s.device.bmp);
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.headers["If-None-Match"], undefined);
+    assert.equal(real.headers["If-None-Match"], undefined);
+    assert.equal(probe.response.get("etag"), real.response.get("etag"));
+    assert.equal(
+      probe.response.get("last-modified"),
+      real.response.get("last-modified"),
+    );
+    s.device.error(); // Wi-Fi loss clears the validator too.
+  }
+});
+
+test("OpenPaper real firmware: probe only preserves initial, chosen, due and card state, including restart and expiration", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  for (const mode of [
+    "initial",
+    "due",
+    "choice",
+    "test-card",
+    "comparison-card",
+  ]) {
+    if (mode === "due") await s.clock.advance(5 * 60_000);
+    if (mode === "choice")
+      await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" });
+    if (mode.endsWith("card"))
+      await s.call("POST", `/api/v2/frames/clients/paper/${mode}`);
+    const before = playback(s);
+    const wake = mode.endsWith("card") ? "button" : "timer";
+    const probe = await s.device.probe({ wake });
+    assert.equal(probe.status, 200);
+    assert.deepEqual(playback(s), before, mode);
+    await s.restart();
+    assert.deepEqual(playback(s), before, mode);
+    // The restarted real leg commits the exact same candidate (or a due
+    // timer's successor, proven by the stored ETag).
+    if (mode !== "due") {
+      const real = await s.device.real({ wake });
+      assert.equal(probe.headers.get("etag"), real.headers.get("etag"), mode);
+      assert.equal(
+        probe.headers.get("last-modified"),
+        real.headers.get("last-modified"),
+        mode,
+      );
+    } else {
+      await s.clock.advance(WAKE_WINDOW_MS + 1);
+      assert.deepEqual(playback(s), before);
+      await s.device.wake();
+      assert.equal(
+        s.current()?.guid,
+        "b",
+        "expired probe did not consume the due step",
+      );
+    }
+  }
+  const before = playback(s);
+  await s.device.probe({ wake: "button" });
+  await s.clock.advance(5 * 60_000);
+  await s.restart();
+  assert.deepEqual(playback(s), before);
+  await s.device.wake({ wake: "button" });
+  assert.equal(
+    s.current()?.guid,
+    "c",
+    "a lone button probe did not skip its candidate",
+  );
+  assert.ok(
+    !s.logs.some((line) =>
+      /ECONNRESET|unhandled|request failed after/.test(line),
+    ),
+  );
+});
+
+test("OpenPaper real firmware: Last-Modified is valid on every 200/304/HEAD, stable per ETag and unique across same-second changes/restarts/cards", async (t) => {
+  const s = await stack(t);
+  /** @type {Map<string, string>} */ const dates = new Map();
+  /** @param {{headers: Headers}} reply */
+  const check = (reply) => {
+    const tag = reply.headers.get("etag");
+    const date = reply.headers.get("last-modified");
+    assert.ok(tag && date);
+    assert.equal(new Date(date).toUTCString(), date);
+    assert.ok(Date.parse(date) <= s.clock.now());
+    if (dates.has(tag)) assert.equal(date, dates.get(tag));
+    else {
+      assert.ok(![...dates.values()].includes(date));
+      dates.set(tag, date);
+    }
+  };
+  check(await s.device.wake());
+  assert.equal(s.device.validator, `etag:${s.device.etag}`);
+  check(await s.device.wake());
+  for (const contrast of [0.7, 0.8, 0.9]) {
+    await s.patch({ contrast });
+    check(await s.device.wake());
+  }
+  check(await s.device.wake({ method: "HEAD" }));
+  await s.restart();
+  check(await s.device.wake());
+  for (const card of ["test-card", "comparison-card"]) {
+    await s.call("POST", `/api/v2/frames/clients/paper/${card}`);
+    check(await s.device.wake());
+    check(await s.device.wake());
+  }
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "a" });
+  check(await s.device.wake()); // Same ETag as a previous photo visit.
+  for (const req of s.device.requests)
+    if (req.status === 200 || req.status === 304)
+      check({ headers: req.response });
+  assert.ok(dates.size >= 6);
+});
+
+test("OpenPaper fake firmware: missing Last-Modified means empty equals empty, errors clear etag: memory, recovery draws", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const original = op.current.bind(op);
+  op.current = async (...args) => ({
+    ...(await original(...args)),
+    modified: "",
+  });
+  await s.device.wake();
+  assert.equal(
+    s.device.draws,
+    0,
+    "firmware skips a 200 with empty Last-Modified and empty stored string",
+  );
+  assert.equal(s.device.validator, "");
+  op.current = original;
+  await s.device.wake();
+  assert.equal(s.device.draws, 1);
+  const stored = s.device.validator;
+  await s.patch({ saturation: 1.3, dither: "sierra-2" });
+  op.current = async (...args) => ({
+    ...(await original(...args)),
+    modified: stored,
+  });
+  await s.device.wake();
+  assert.equal(
+    s.device.draws,
+    1,
+    "Last-Modified equal to stored string also suppresses drawing a new ETag",
+  );
+  assert.equal(s.device.validator, stored);
+  op.current = original;
+  const password = s.device.password;
+  s.device.password = "synthetic-invalid";
+  assert.equal((await s.device.wake()).status, 401);
+  assert.equal(s.device.validator, "");
+  s.device.password = password;
+  await s.device.wake();
+  assert.equal(s.device.draws, 2);
+  assert.equal(s.current()?.guid, "a");
+});
+
+test("OpenPaper real firmware: failed real-leg persistence or unavailable album preserves a held card and pending choice", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  await s.device.wake();
+  const before = playback(s);
+  const clients = s.frames().clients;
+  const save = clients.save.bind(clients);
+  clients.save = () =>
+    clients.get("paper").testCard === false
+      ? Promise.reject(new Error("synthetic final pointer write failure"))
+      : save();
+  assert.equal((await s.device.wake({ wake: "button" })).status, 500);
+  assert.deepEqual(
+    playback(s),
+    before,
+    "failed commit restores card and pointer",
+  );
+  clients.save = save;
+  await s.album.setSource(null);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 404);
+  assert.deepEqual(
+    playback(s),
+    before,
+    "unavailable album cannot exit the card",
+  );
+  await s.album.setSource("synthetic");
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "b");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" });
+  const chosen = playback(s);
+  const failing = clients.save;
+  clients.save = () =>
+    clients.get("paper").current?.guid === "d"
+      ? Promise.reject(new Error("synthetic choice write failure"))
+      : save();
+  assert.equal((await s.device.wake()).status, 500);
+  assert.deepEqual(playback(s), chosen);
+  clients.save = failing;
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "d");
+});
+
+for (const wake of ["timer", "button"])
+  test(`OpenPaper real firmware: orphan ${wake} probe followed by another pair inside the window never skips`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ interval_min: 5, night: null });
+    await s.device.wake();
+    await s.clock.advance(5 * 60_000);
+    const before = playback(s);
+    await s.device.probe({ wake });
+    assert.deepEqual(playback(s), before);
+    await s.restart();
+    await s.device.wake({ wake });
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.device.draws, 2);
+    assert.equal(s.device.sleep, 300);
+    // More unconditional/replayed legs from that same wake still offer B.
+    const since = s.current()?.since;
+    await s.clock.advance(1000);
+    const repeat = await s.device.probe({ wake });
+    assert.equal(repeat.headers.get("etag"), s.device.etag);
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.current()?.since, since);
+    await s.restart();
+    if (wake === "timer") {
+      assert.equal((await s.device.real({ wake })).status, 304);
+      assert.equal(s.current()?.guid, "b");
+    } else {
+      // Replaying the pre-wake validator must not take another step.
+      const old = before.current?.etag;
+      const reply = await s.call("GET", s.credentials.path, undefined, {
+        ...s.device.headers({ wake }),
+        "If-None-Match": old ?? "",
+      });
+      assert.equal(reply.headers.get("etag"), s.device.etag);
+      assert.equal(s.current()?.guid, "b");
+    }
+  });
