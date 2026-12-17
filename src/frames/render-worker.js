@@ -13,6 +13,7 @@
  * Owner: frames worker.
  */
 
+import { renderSpectra, renderSpectraCard, spectraPreview } from "./spectra.js";
 import { parentPort } from "node:worker_threads";
 import { renderEink, renderWedge } from "./eink.js";
 import { detectFaces, focusBox } from "./faces.js";
@@ -35,6 +36,11 @@ port.on("message", async (/** @type {{id: number, op: string, args: any}} */ mes
       port.postMessage({ id, ok: true, bytes }, [bytes]);
     } else if (op === "wedge") {
       const bytes = own(await renderWedge(args.options));
+      port.postMessage({ id, ok: true, bytes }, [bytes]);
+    } else if (["spectra", "spectra-card", "spectra-preview"].includes(op)) {
+      const result = op === "spectra" ? await renderSpectra(args.file, args.options)
+        : op === "spectra-card" ? await renderSpectraCard(args.options) : await spectraPreview(Buffer.from(args.bmp));
+      const bytes = own(result);
       port.postMessage({ id, ok: true, bytes }, [bytes]);
     } else if (op === "focus") {
       const faces = await detectFaces(args.file);

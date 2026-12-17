@@ -30,7 +30,7 @@
  * Owner: frames worker.
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
@@ -78,6 +78,8 @@ const SAVE_MS = 200;
  * @property {Array<{id: string, name: string, args?: Record<string, unknown>, at: number}>} commands
  * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
  * @property {number} nextCommand
+ * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string}|null} [current] OpenPaper delivery pointer
+ * @property {boolean} [testCard] OpenPaper calibration mode
  * @property {import("./playlist.js").PlaylistState} playlist
  */
 
@@ -95,6 +97,8 @@ const SAVE_MS = 200;
 export function tokenHash(token) {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
+
+const EMPTY_HASH = tokenHash("");
 
 /** @param {string} a @param {string} b hex digests of equal length */
 function sameHash(a, b) {
@@ -232,6 +236,10 @@ export class FrameClients {
     const rev = Number.isInteger(raw.rev) ? raw.rev : 1;
     return {
       type,
+      ...(type === "openpaper" ? {
+        current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
+        testCard: raw.testCard === true,
+      } : {}),
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
       room: typeof raw.room === "string" ? raw.room : "",
       tokenSha256: typeof raw.tokenSha256 === "string" ? raw.tokenSha256 : "",
@@ -412,10 +420,72 @@ export class FrameClients {
   authenticate(name, token) {
     const client = this.clients.get(name);
     const hash = token ? tokenHash(token) : null;
-    if (hash && client && sameHash(hash, client.tokenSha256)) return client;
+    if (hash && client && client.type !== "openpaper" && sameHash(hash, client.tokenSha256)) return client;
     if (hash && this.pairing.some((p) => p.name === name && sameHash(hash, p.tokenSha256)))
       throw new HttpError(401, "pairing_pending", "Accept this frame in the pixdcon page first");
     throw new HttpError(401, "unauthorized", "Missing or unknown token; pair this frame");
+  }
+
+  /** Add an offline frame; only the hash enters the store. @param {unknown} name @param {unknown} room */
+  createOpenPaper(name, room = "") {
+    if (typeof name !== "string" || !NAME.test(name) || typeof room !== "string" || room.trim().length > 40)
+      throw new HttpError(400, "invalid_request", "Use a name of 1–40 lowercase letters, digits or dashes, and a room up to 40 characters");
+    if (this.clients.has(name) || this.pairing.some((p) => p.name === name))
+      throw new HttpError(409, "name_taken", "A frame with that name already exists");
+    const password = randomBytes(24).toString("base64url");
+    this.clients.set(name, this.#revive({ type: "openpaper", tokenSha256: tokenHash(password), room: room.trim(), pairedAt: this.deps.clock.now(), settings: defaultsOf(schemaFor("openpaper")), playlist: { seed: `r${this.deps.clock.now().toString(36)}` } }));
+    this.#dirty();
+    return { path: `/api/v2/clients/${name}/current.bmp`, user: name, password };
+  }
+
+  /** @param {string} name */
+  newOpenPaperPassword(name) {
+    const client = this.get(name);
+    if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "This frame uses pairing");
+    const password = randomBytes(24).toString("base64url");
+    client.tokenSha256 = tokenHash(password);
+    this.#dirty();
+    return { path: `/api/v2/clients/${name}/current.bmp`, user: name, password };
+  }
+
+  /** Same answer and a constant-time hash comparison for unknown users too.
+   * @param {string} name @param {string|undefined} header
+   */
+  authenticateBasic(name, header) {
+    const match = typeof header === "string" && header.length <= 512 ? /^Basic ([A-Za-z0-9+/]+={0,2})$/i.exec(header) : null;
+    const decoded = match ? Buffer.from(match[1], "base64").toString("utf8") : "";
+    const colon = decoded.indexOf(":");
+    const user = decoded.slice(0, colon);
+    const password = colon < 0 ? "" : decoded.slice(colon + 1);
+    const client = this.clients.get(name);
+    const correct = sameHash(tokenHash(password), client?.tokenSha256 || EMPTY_HASH);
+    if (!match || colon < 1 || user !== name || user.length > 128 || password.length === 0 || password.length > 128 || !correct || client?.type !== "openpaper")
+      throw new HttpError(401, "unauthorized", "Missing or wrong frame credentials");
+    return client;
+  }
+
+  /** @param {string} name @param {Record<string, unknown>} state */
+  seenOpenPaper(name, state) {
+    const client = this.get(name);
+    client.lastSeenAt = this.deps.clock.now();
+    client.state = { ...client.state, ...state };
+    this.#dirty("state");
+  }
+
+  /** @param {string} name @param {NonNullable<ClientRecord['current']>} pointer @param {import('./playlist.js').PlaylistState} playlist */
+  deliveredOpenPaper(name, pointer, playlist) {
+    const client = this.get(name);
+    client.current = pointer;
+    client.playlist = playlist;
+    this.#dirty();
+  }
+
+  /** @param {string} name @param {boolean} enabled */
+  openPaperCard(name, enabled) {
+    const client = this.get(name);
+    if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Only OpenPaper has this test card");
+    client.testCard = enabled;
+    this.#dirty();
   }
 
   /**
@@ -433,6 +503,8 @@ export class FrameClients {
     if (!token)
       throw new HttpError(401, "unauthorized", "Pairing needs the frame's new token as Bearer (at least 22 characters)");
     const { type, code } = body;
+    if (type === "openpaper" || this.clients.get(name)?.type === "openpaper")
+      throw new HttpError(409, "no_pairing", "Add OpenPaper in the page");
     if (!isClientType(type))
       throw new HttpError(400, "invalid_request", `type must be one of ${Object.keys(CLIENT_TYPES).join(", ")}`);
     if (typeof code !== "string" || !CODE.test(code))
@@ -981,6 +1053,7 @@ export class FrameClients {
       lastSyncAt: client.lastSyncAt,
       pairedAt: client.pairedAt,
       pendingCommands: client.commands.length,
+      ...(client.type === "openpaper" ? { testCard: client.testCard === true } : {}),
     };
   }
 

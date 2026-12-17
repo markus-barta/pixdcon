@@ -289,6 +289,53 @@ the lists in its answers. The Display Admin's **House** row lists the left-out p
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
 
+### OpenPaper L (PIXD-173; client API 2.4.0)
+
+**Displays → Add a display → OpenPaper L** creates an offline frame by name and room.
+Copy its URL, user and password into the vendor firmware's offline settings. The URL uses
+this page's address and must fit the firmware's 128-character limit; use a shorter address
+if needed. The password appears once. **New password** replaces it immediately. Only its
+SHA-256 hash is saved; passwords are absent from overview responses and logs.
+
+The native portrait panel is 1200×1600, Spectra 6 (`epd13`). It fetches
+`GET /api/v2/clients/<name>/current.bmp` with Basic authentication. It does not pair, sync,
+report state or poll commands. Inkplate and iPad cannot use this route. Missing, wrong and
+unknown credentials all get the same 401 with `WWW-Authenticate: Basic`.
+
+pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 180), night
+pause, date or shuffled order, fill or fit, orientation, date and photo number, saturation,
+contrast, and caption inset (default 36 px for the mat). Orientation is the panel's clockwise
+turn seen from the front, from native portrait. The firmware's sensor may additionally turn
+it 180°. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
+USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
+percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
+
+An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
+it never advances early across the night pause. Days late still advances once. A button or
+**Next** / **Choose a photo** requests a change; page choices apply on the next fetch.
+Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
+answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
+or none after a failed first download, retries the same photo even when late. A forced reset
+without a tag fetches the same picture again. Settings change its ETag without stepping.
+Left-out photos and photos removed from the album are skipped; no album or no eligible photos
+returns 404 `no_images`. The preview says **Offered to the frame**: the server cannot confirm
+that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
+skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
+
+200 and 304 carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
+night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
+runs in the existing worker pool and a cold fetch waiting 8 s returns 503 `render_pending`.
+The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
+not dither it again. The renderer shares EXIF, crop and face focus with Inkplate; it maps into
+the measured panel range, diffuses error in linear RGB, and adds binary black captions with
+a white ring after dithering. Palette source: epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
+
+Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user, password}`;
+`POST /api/v2/frames/clients/<name>/password` → replacement credentials (both `no-store`);
+`POST …/test-card`; `GET …/photos` for eligible choices; existing `PATCH …/<name>`,
+`POST …/<name>/next`, `GET …/<name>/preview.png`, and `DELETE …/<name>` manage the frame.
+Like the rest of the page, these admin routes use the controller's existing LAN access model.
+
 ## MQTT topics
 
 All pixdcon topics are prefixed with `home/hsb1/pixdcon/`:

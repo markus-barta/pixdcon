@@ -91,6 +91,12 @@ export function chipsHtml(frame, rendering, now) {
   chips.push(
     `<span class="chip ${here.tone}">${dot(here.tone)}${esc(here.label)}${here.at ? `<span class="chip-d">${esc(here.word)} ${agoHtml(here.at)}</span>` : ""}</span>`,
   );
+  if (frame.type === "openpaper") {
+    const low = typeof state.volts === "number" && state.volts <= 4.2;
+    if (typeof state.volts === "number") chips.push(`<span class="chip${low ? " warn" : ""}"><span class="num">${state.volts.toFixed(2)} V</span>${low ? " · low" : ""}</span>`);
+    if (state.usb === true) chips.push('<span class="chip">USB</span>');
+    if (state.charging === true) chips.push('<span class="chip">Charging</span>');
+  }
   const battery = state.battery ?? {};
   if (typeof battery.pct === "number") {
     const pct = Math.max(0, Math.min(100, Math.round(battery.pct)));
@@ -194,7 +200,7 @@ export function nextCaptionHtml(frame, next, total) {
   const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(total) > 0 ? `/${Number(total)}` : ""}</span>` : "";
   const first = `<b>Up next</b>${date ? ` · taken ${esc(date)}` : ""}${place}`;
   const syncAt = typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : "";
-  const when = next.handed ? "The frame has it; it comes at its next change" : `Comes after the next sync${syncAt}, or at once with a long press on the frame`;
+  const when = frame.type === "openpaper" ? "Comes on the frame's next fetch" : next.handed ? "The frame has it; it comes at its next change" : `Comes after the next sync${syncAt}, or at once with a long press on the frame`;
   const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
   return `<span>${first}</span><span>${when} · ${back}</span>`;
 }
@@ -209,7 +215,7 @@ function showingCaptionHtml(frame, showing, now) {
   const state = frame.state ?? {};
   if (showing && typeof showing === "object") {
     const date = taken(showing.taken);
-    const first = `<b>${showing.estimated ? "Probably showing" : "On the frame now"}</b>${date ? ` · taken ${esc(date)}` : ""}`;
+    const first = `<b>${frame.type === "openpaper" ? "Offered to the frame" : showing.estimated ? "Probably showing" : "On the frame now"}</b>${date ? ` · taken ${esc(date)}` : ""}`;
     const second = [];
     if (typeof showing.confirmedAt === "number" && showing.confirmedAt > 0) second.push(`confirmed ${agoHtml(showing.confirmedAt)}`);
     if (ahead(showing.nextChangeAt, now))
@@ -260,13 +266,19 @@ export function factsHtml(frame, rendering) {
   const state = frame.state ?? {};
   /** @type {Array<[string, string]>} */
   const facts = [];
-  if (frame.capabilities.includes("images")) facts.push(["Last sync", agoHtml(frame.lastSyncAt)]);
+  if (frame.type === "openpaper") {
+    facts.push(["Last seen", agoHtml(frame.lastSeenAt)]);
+    if (typeof state.rssi === "number") facts.push(["Wi-Fi", `${state.rssi} dBm`]);
+    if (state.usb !== undefined) facts.push(["USB", state.usb ? "Connected" : "Disconnected"]);
+    if (state.orientation !== undefined) facts.push(["Sensor orientation", String(state.orientation)]);
+    if (state.wakeup) facts.push(["Wake reason", esc(state.wakeup)]);
+  } else if (frame.capabilities.includes("images")) facts.push(["Last sync", agoHtml(frame.lastSyncAt)]);
   const total = Number(rendering?.total) || 0;
   if (total > 0) facts.push(["Rendered", `<span class="num">${grouped(Math.min(total, Number(rendering?.ready) || 0))} of ${plural(total, "picture")}</span>`]);
   if (typeof state.cached === "number") facts.push(["On the frame", `<span class="num">${plural(state.cached, "picture")}</span>`]);
   if (state.link) facts.push(["Connection", esc(state.link)]);
   const paired = day(frame.pairedAt);
-  if (paired) facts.push(["Paired", esc(paired)]);
+  if (paired) facts.push([frame.type === "openpaper" ? "Added" : "Paired", esc(paired)]);
   if (frame.settingsBy !== "frame") facts.push(["Settings", `<span class="num">revision ${Number(frame.settingsRev) || 0}</span>`]);
   if (state.release) facts.push(["Release", `<span class="mono">${esc(state.release)}</span>`]);
   return facts.map(([key, value]) => `<div><dt>${key}</dt><dd>${value}</dd></div>`).join("");

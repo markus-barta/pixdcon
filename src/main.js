@@ -636,6 +636,9 @@ export async function createApp(env = process.env, overrides = {}) {
     album: new AlbumSync({ dir: join(framesDir, "album"), clock, logger }),
     render: {
       renderEink: (file, options) => renderPool.renderEink(file, options),
+      renderSpectra: (file, options) => renderPool.renderSpectra(file, options),
+      renderSpectraCard: (options) => renderPool.renderSpectraCard(options),
+      spectraPreview: (bmp) => renderPool.spectraPreview(bmp),
       renderWedge: (options) => renderPool.renderWedge(options),
       focus: (file, width, height) => renderPool.focus(file, width, height),
       thumbnail: (input, width) =>

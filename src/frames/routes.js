@@ -2,7 +2,7 @@
  * HTTP routes of the photo frames (PIXD-136; contract: PAIMOS knowledge
  * `guideline photo-frame-client-api`).
  *
- *   /api/v2/clients/:name/…  what a frame calls, with its token as Bearer
+ *   /api/v2/clients/:name/…  Bearer for Inkplate/iPad; Basic for OpenPaper current.bmp
  *   /api/v2/frames…          what the pixdcon page calls (no login, like the rest of the page)
  *
  * Errors use the server's envelope {error, code}. Pictures are written
@@ -80,8 +80,61 @@ export function registerFrameRoutes(server, frames) {
   /** @param {RequestContext} ctx */
   const auth = (ctx) => {
     checkName(ctx.params.name);
-    return clients.authenticate(ctx.params.name, bearerOf(ctx.req));
+    const client = clients.authenticate(ctx.params.name, bearerOf(ctx.req));
+    if (client.type === "openpaper") throw new HttpError(409, "wrong_type", "OpenPaper uses current.bmp");
+    return client;
   };
+
+  server.route("GET", "/api/v2/clients/:name/current.bmp", async (ctx) => {
+    try { clients.authenticateBasic(ctx.params.name, ctx.req.headers.authorization); }
+    catch (error) { ctx.res.setHeader("WWW-Authenticate", 'Basic realm="OpenPaper"'); throw error; }
+    const result = await frames.openpaper.current(ctx.params.name, ctx.req.headers, ctx.req.method === "HEAD");
+    const unchanged = ctx.req.headers["if-none-match"] === result.etag;
+    ctx.res.writeHead(unchanged ? 304 : 200, {
+      ETag: result.etag, "Cache-Control": "private, no-cache", "Content-Type": "image/bmp",
+      ...(unchanged ? {} : { "Content-Length": result.bmp.length }),
+      "X-OpenPaper-Sleep-Seconds": result.sleep,
+    });
+    ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
+    return HANDLED;
+  }, {
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Timer acknowledges current ETag before stepping; button or page choice steps once. HEAD never steps.",
+    ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
+    errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
+  });
+
+  server.route("POST", "/api/v2/frames/openpaper", async (ctx) => {
+    const body = await ctx.body();
+    const credentials = clients.createOpenPaper(body.name, body.room);
+    try { await clients.save(); }
+    catch (error) { clients.remove(credentials.user); throw error; }
+    frames.openpaper.prewarm(credentials.user);
+    ctx.res.setHeader("Cache-Control", "no-store");
+    return server.answer(credentials, 201);
+  }, { summary: "Add offline OpenPaper by name and room; password answered once, only SHA-256 stored", body: "{name, room?}", ok: "201 {path, user, password}", errors: "400 invalid_request, 409 name_taken" });
+
+  server.route("POST", "/api/v2/frames/clients/:name/password", async (ctx) => {
+    const client = clients.get(ctx.params.name);
+    const previous = client.tokenSha256;
+    const credentials = clients.newOpenPaperPassword(ctx.params.name);
+    const replacement = client.tokenSha256;
+    try { await clients.save(); }
+    catch (error) { if (client.tokenSha256 === replacement) client.tokenSha256 = previous; throw error; }
+    ctx.res.setHeader("Cache-Control", "no-store");
+    return server.answer(credentials);
+  }, { summary: "New OpenPaper password, voiding the old immediately; answered once", ok: "{path, user, password}", errors: "409 wrong_type" });
+
+  server.route("GET", "/api/v2/frames/clients/:name/photos", (ctx) => {
+    frames.openpaper.client(ctx.params.name);
+    return server.answer({ photos: frames.openpaper.photos(ctx.params.name).map(({ guid, taken }) => ({ guid, taken })) });
+  }, { summary: "Album photos available to this OpenPaper, for Choose a photo", ok: "{photos: [{guid, taken}]}" });
+
+  server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
+    clients.openPaperCard(ctx.params.name, true);
+    await clients.save();
+    frames.openpaper.prewarm(ctx.params.name);
+    return server.answer({ ok: true });
+  }, { summary: "OpenPaper test card on its next fetch; stays until Next or Choose a photo", ok: "{ok: true}", errors: "409 wrong_type" });
 
   // --- the frame's side ------------------------------------------------------
 
@@ -283,10 +336,12 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       const body = await ctx.body();
-      return server.answer({ next: frames.chooseNext(ctx.params.name, body) });
+      const next = frames.chooseNext(ctx.params.name, body);
+      if (clients.get(ctx.params.name).type === "openpaper") await clients.save();
+      return server.answer({ next });
     },
     {
-      summary: "Choose the photo an inkplate shows next: a step through its order, or a photo (null: its own order); it goes out with the next sync",
+      summary: "Choose an e-paper frame's next photo: step or guid (null: its own order); Inkplate takes it at sync, OpenPaper at its next fetch",
       body: "{step: 1 | -1} | {photo: guid | null}",
       ok: "{next: {guid, id, previewKey, taken, index, handed} | null}",
       errors: "400 invalid_choice, 404 no_images, 404 unknown_photo",
@@ -303,7 +358,7 @@ export function registerFrameRoutes(server, frames) {
       return sendBinary(ctx, await frames.preview(ctx.params.name, photo), "image/png", "no-cache");
     },
     {
-      summary: "The picture an inkplate shows now (or, with ?photo=<guid>, that photo of the album), rendered with its current settings",
+      summary: "An e-paper frame's current picture (or ?photo=<guid>), rendered with its settings; OpenPaper PNG uses the panel's measured colours",
       ok: "image/png",
     },
   );

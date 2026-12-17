@@ -26,6 +26,7 @@
  * Owner: UI worker.
  */
 
+import { addOpenPaper, openPaperAddReady, paintOpenPaperAdd } from "../../frames/openpaper.js";
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
@@ -599,6 +600,7 @@ const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 /** @param {HTMLFormElement} form @returns {boolean} the Add form has a valid name and an address */
 function addReady(form) {
   const data = new FormData(form);
+  if (data.get("type") === "openpaper") return openPaperAddReady(form);
   return NAME_RE.test(String(data.get("name") ?? "").trim()) && String(data.get("ip") ?? "").trim() !== "";
 }
 
@@ -610,6 +612,7 @@ function addReady(form) {
 function addDisplay(form) {
   const data = new FormData(form);
   const name = String(data.get("name") ?? "").trim();
+  if (data.get("type") === "openpaper") { void addOpenPaper(form); return; }
   start(
     "add-device",
     async () =>
@@ -655,6 +658,7 @@ function paintAdd() {
       : esc(adding.note ?? "pixdcon saves it to config.json and starts it at once. A photo frame adds itself: it asks to be paired."),
   );
   setAttr(/** @type {HTMLElement} */ (form.querySelector(".adm-add-s")), "data-tone", adding.failure ? "bad" : null);
+  paintOpenPaperAdd(form);
 }
 
 /** @param {Event} event the Add form sent */
@@ -792,11 +796,13 @@ export const page = {
           <summary class="btn adm-add-b">${icon("plus")}Add a display</summary>
           <form class="adm-addf" aria-label="Add a display">
             <label>Name<input class="input mono" name="name" placeholder="ulanzi-58" autocomplete="off" spellcheck="false" aria-describedby="adm-add-nh"><span class="adm-add-h" id="adm-add-nh">Starts with a letter or digit; then letters, digits, dot, dash or underscore; no spaces; up to 63 characters.</span></label>
-            <label>Type<span class="select"><select name="type"><option value="ulanzi">Ulanzi / AWTRIX (32×8)</option><option value="pixoo">Pixoo64 (64×64)</option></select>${icon("down", "")}</span></label>
+            <label>Type<span class="select"><select name="type"><option value="ulanzi">Ulanzi / AWTRIX (32×8)</option><option value="pixoo">Pixoo64 (64×64)</option><option value="openpaper">OpenPaper L (13.3&quot; colour e-paper)</option></select>${icon("down", "")}</span></label>
             <label>Address<input class="input mono" name="ip" placeholder="192.168.1.xx" autocomplete="off" inputmode="decimal" spellcheck="false"></label>
+            <div class="op-room-slot"></div>
             <button class="btn primary" type="submit" disabled>${icon("plus")}Add</button>
             <p class="adm-add-s" role="status">pixdcon saves it to config.json and starts it at once. A photo frame adds itself: it asks to be paired.</p>
           </form>
+          <div class="adm-credentials"></div>
         </details>
       </aside>
       <section class="adm-pane" aria-label="The selected display">

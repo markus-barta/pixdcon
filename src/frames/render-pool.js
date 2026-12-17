@@ -132,6 +132,13 @@ export class RenderPool {
     return this.#call("wedge", { options });
   }
 
+  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
+  renderSpectra(file, options) { return this.#call("spectra", { file, options }); }
+  /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
+  renderSpectraCard(options) { return this.#call("spectra-card", { options }); }
+  /** @param {Buffer} bmp @returns {Promise<Buffer>} */
+  spectraPreview(bmp) { return this.#call("spectra-preview", { bmp }); }
+
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).
    *

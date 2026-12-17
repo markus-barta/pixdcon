@@ -55,12 +55,12 @@ export function frameEntry(frame) {
     name: frame.name,
     title: frame.displayName || frame.name,
     room: typeof frame.room === "string" ? frame.room.trim() : "",
-    badge: paper ? "Inkplate" : "iPad",
-    hardware: paper ? "Inkplate 6 · 800×600 e-paper, 8 greys" : "iPad mini 4 · 2048×1536 colour LCD, touch",
+    badge: frame.type === "openpaper" ? "OpenPaper L" : paper ? "Inkplate" : "iPad",
+    hardware: frame.type === "openpaper" ? "OpenPaper L · 1200×1600 colour e-paper, Spectra 6" : paper ? "Inkplate 6 · 800×600 e-paper, 8 greys" : "iPad mini 4 · 2048×1536 colour LCD, touch",
     content: "Photos",
     look: paper ? "paper" : "pad",
     battery: Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null,
-    charging: frame.state?.battery?.charging === true,
+    charging: frame.type === "openpaper" ? frame.state?.charging === true : frame.state?.battery?.charging === true,
   };
 }
 

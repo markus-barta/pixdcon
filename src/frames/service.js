@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
+import { OpenPaperFrames } from "./openpaper.js";
 import { FrameClients } from "./clients.js";
 import { POOL_UNAVAILABLE } from "./render-pool.js";
 import {
@@ -65,6 +66,9 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} renderEink
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} renderWedge
  * @property {(input: string, width: number, height: number) => Promise<{box: Box|null, faces: number}>} focus
+ * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} [renderSpectra]
+ * @property {(options: Record<string, unknown>) => Promise<Buffer>} [renderSpectraCard]
+ * @property {(bmp: Buffer) => Promise<Buffer>} [spectraPreview]
  * @property {(input: string, width: number) => Promise<Buffer>} thumbnail JPEG for the page
  */
 
@@ -109,6 +113,7 @@ export class FramesService {
     this.deps = deps;
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
+    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, focus: (photo) => this.#focus(photo) });
     this.facesFile = join(deps.dir, "faces.json");
     /** @type {Record<string, {box: Box|null, faces: number}>} */
     this.faces = {};
@@ -137,12 +142,14 @@ export class FramesService {
       this.faces = {};
     }
     this.deps.album.start();
+    for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
   }
 
   async stop() {
     this.stopped = true;
     this.warmQueue.clear();
     await this.deps.album.stop();
+    await this.openpaper.stop();
     await this.clients.stop();
     // Renders still running are not waited for: one that waits for its face
     // box could hold up the shutdown until the render pool gives up. The pool
@@ -373,6 +380,7 @@ export class FramesService {
    */
   async image(name, file) {
     const client = this.clients.get(name);
+    if (client.type === "openpaper") throw new HttpError(404, "no_images", "OpenPaper uses current.bmp");
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
     if (file === "wedge.png")
@@ -536,6 +544,7 @@ export class FramesService {
   prewarm(name) {
     const client = this.clients.get(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images") || this.stopped) return;
+    if (client.type === "openpaper") { this.openpaper.prewarm(name); return; }
     const numbering = this.#numbering();
     const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
     if (!ids.length) return;
@@ -594,6 +603,13 @@ export class FramesService {
     const numbering = this.#numbering();
     for (const [name, client] of this.clients.clients) {
       if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
+      if (client.type === "openpaper") {
+        const photo = client.current ? this.openpaper.photoView(name, client.current.guid) : null;
+        frames[name] = { total: 0, ready: 0, queued: 0,
+          showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt: this.openpaper.nextAt(name), offered: true } : null,
+          next: client.playlist.next ? this.openpaper.photoView(name, client.playlist.next) : null };
+        continue;
+      }
       const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
       /** @type {Set<string>} */
       let files = new Set();
@@ -934,6 +950,7 @@ export class FramesService {
    */
   chooseNext(name, body) {
     const client = this.clients.get(name);
+    if (client.type === "openpaper") return this.openpaper.choose(name, body);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} steps through its photos itself`);
     const now = this.showing(name).photo?.guid ?? null;
@@ -976,6 +993,7 @@ export class FramesService {
    */
   async preview(name, guid = null) {
     const client = this.clients.get(name);
+    if (client.type === "openpaper") return this.openpaper.preview(name, guid);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
     const photo = guid ? this.deps.album.photo(guid) : this.showing(name).photo;
