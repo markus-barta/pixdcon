@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -10,7 +10,12 @@ import { manualClock, systemClock } from "../../src/core/clock.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
 import { RenderPool } from "../../src/frames/render-pool.js";
-import { encodeBmp, spectraPreview } from "../../src/frames/spectra.js";
+import {
+  encodeBmp,
+  spectraPreview,
+  RENDERER_VERSION,
+  CALIBRATION_HASH,
+} from "../../src/frames/spectra.js";
 import { CLIENT_TYPES } from "../../src/frames/schema.js";
 import { FakeOpenPaper, readOpenPaperBmp } from "../helpers/openpaper-frame.js";
 import { requireNetGuard } from "../helpers/harness.js";
@@ -26,7 +31,21 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
   const logger = Object.fromEntries(
     Object.keys(quiet).map((level) => [
       level,
-      (/** @type {string} */ line) => logs.push(line),
+      /** @param {...unknown} args */
+      (...args) =>
+        logs.push(
+          JSON.stringify(args, (_, v) =>
+            v instanceof Error
+              ? {
+                  ...v,
+                  name: v.name,
+                  message: v.message,
+                  stack: v.stack,
+                  cause: v.cause,
+                }
+              : v,
+          ),
+        ),
     ]),
   );
   const photos = ["a", "b", "c", "d"].map((guid, i) => ({
@@ -58,6 +77,7 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
   const render = {
     fail: false,
     calls: 0,
+    bad: new Set(),
     renderEink: async () => Buffer.from("inkplate"),
     renderWedge: async () => Buffer.from("wedge"),
     focus: async () => ({ box: null, faces: 0 }),
@@ -69,6 +89,10 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
     ) => {
       render.calls++;
       if (render.fail) throw new Error("synthetic render failure");
+      if (render.bad.has(file))
+        throw Object.assign(new Error("synthetic decode failure"), {
+          code: "PHOTO_DECODE_FAILED",
+        });
       const pixels = new Uint8Array(1200 * 1600).fill(6);
       const hash = createHash("sha256")
         .update(JSON.stringify([file, options]))
@@ -80,6 +104,10 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
     /** @param {Record<string, unknown>} [_options] @returns {Promise<Buffer>} */
     renderSpectraCard: async (_options = {}) =>
       encodeBmp(new Uint8Array(1200 * 1600).fill(5)),
+    renderSpectraComparison: async (
+      /** @type {string} */ file,
+      /** @type {Record<string,unknown>} */ options,
+    ) => render.renderSpectra(file, { ...options, comparison: true }),
     spectraPreview,
   };
   let frames = new FramesService({
@@ -305,9 +333,12 @@ test("OpenPaper: accepted BMP, ETag 304, early/on-time/days-late timer once, fai
   assert.equal(retry.status, 200);
   assert.deepEqual(
     s.current(),
-    offered,
-    "failed transfer retries same photo even days late",
+    { ...offered, since: s.clock.now() },
+    "retry keeps photo and starts a full interval",
   );
+  assert.ok(offered);
+  offered.since = s.clock.now();
+  assert.equal(s.device.sleep, 1800);
   await s.restart();
   assert.deepEqual(s.current(), offered);
   await s.device.wake({ method: "HEAD" });
@@ -316,8 +347,13 @@ test("OpenPaper: accepted BMP, ETag 304, early/on-time/days-late timer once, fai
   assert.deepEqual(s.current(), offered);
   await s.device.wake({ wake: "reset", forced: true });
   assert.deepEqual(s.current(), offered);
+  await s.clock.advance(2 * 86400_000);
   await s.device.wake();
-  assert.equal(s.current()?.guid, "c", "days late steps only once");
+  assert.equal(
+    s.current()?.guid,
+    "c",
+    "days late acknowledged timer steps only once",
+  );
   assert.equal((await s.device.wake()).status, 304, "repeat does not step");
   await s.clock.advance(30 * 60_000);
   await s.device.wake();
@@ -334,7 +370,10 @@ test("OpenPaper: failed first download and failed render never skip; settings re
   const first = structuredClone(s.current());
   await s.clock.advance(20 * 60_000);
   await s.device.wake();
-  assert.deepEqual(s.current(), first);
+  assert.deepEqual(s.current(), { ...first, since: s.clock.now() });
+  assert.ok(first);
+  first.since = s.clock.now();
+  assert.equal(s.device.sleep, 300);
   const oldEtag = s.device.etag;
   await s.patch({ saturation: 0.6 });
   await s.device.wake();
@@ -618,7 +657,7 @@ test("OpenPaper: unsuccessful credential writes leave no orphan frame and keep t
   assert.equal((await s.device.wake()).status, 200);
 });
 
-test("OpenPaper: a schedule or order change gives a new ETag and keeps the photo on the first fetch", async (t) => {
+test("OpenPaper: an acknowledged due timer steps after schedule/order or render settings change", async (t) => {
   const s = await stack(t);
   await s.device.wake();
   const initial = s.current()?.guid;
@@ -626,12 +665,232 @@ test("OpenPaper: a schedule or order change gives a new ETag and keeps the photo
   await s.clock.advance(6 * 60_000);
   await s.patch({ interval_min: 5, night: null });
   await s.device.wake();
-  assert.equal(s.current()?.guid, initial);
+  assert.notEqual(s.current()?.guid, initial);
+  const stepped = s.current()?.guid;
   assert.notEqual(s.device.etag, etag);
-  assert.equal(s.device.sleep, 60);
+  assert.equal(s.device.sleep, 300);
   const before = s.device.etag;
   await s.patch({ order: "random" });
   await s.device.wake();
-  assert.equal(s.current()?.guid, initial);
+  assert.equal(s.current()?.guid, stepped);
   assert.notEqual(s.device.etag, before);
+  await s.clock.advance(5 * 60_000);
+  await s.patch({ saturation: 1.3 });
+  await s.device.wake();
+  assert.notEqual(s.current()?.guid, stepped);
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper: calibration card works without an album and always sleeps a full interval, including 304, HEAD, restart and night", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  await s.device.wake();
+  const pointer = structuredClone(s.current());
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  s.photos.length = 0;
+  await s.album.setSource(null);
+  for (const advance of [0, 31 * 60_000, 86400_000]) {
+    await s.clock.advance(advance);
+    const reply = await s.device.wake();
+    assert.ok(reply.status === 200 || reply.status === 304);
+    assert.equal(s.device.sleep, 1800);
+    assert.deepEqual(s.current(), pointer);
+  }
+  assert.equal((await s.device.wake({ method: "HEAD" })).status, 304);
+  assert.equal(s.device.sleep, 1800);
+  await s.restart();
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 1800);
+  await s.patch({ night: { start: "23:00", end: "07:00" } });
+  await s.clock.advance(Date.parse("2026-12-12T23:00:00Z") - s.clock.now());
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.device.sleep, 7 * 3600);
+  assert.deepEqual(s.current(), pointer);
+  assert.equal(
+    (await s.call("GET", "/api/v2/frames/clients/paper/preview.png")).status,
+    200,
+  );
+});
+
+test("OpenPaper: comparison card requires a visible photo, holds its source/crop and uses the same sleep, restart and exit rules", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  const pointer = structuredClone(s.current());
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/comparison-card"))
+      .status,
+    200,
+  );
+  const comparison = await s.device.wake();
+  assert.equal(comparison.status, 200);
+  assert.equal(s.frames().clients.get("paper").comparisonPhoto, "a");
+  readOpenPaperBmp(comparison.body);
+  await s.clock.advance(86400_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 300);
+  assert.deepEqual(s.current(), pointer);
+  await s.restart();
+  assert.equal((await s.device.wake()).status, 304);
+  const preview = await s.call(
+    "GET",
+    "/api/v2/frames/clients/paper/preview.png",
+  );
+  assert.equal(preview.status, 200);
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.frames().clients.get("paper").testCard, false);
+  assert.equal(s.frames().clients.get("paper").comparisonPhoto, null);
+  assert.equal(s.current()?.guid, "b");
+  for (const p of s.photos)
+    s.frames().clients.hide("paper", p.guid.toUpperCase(), "device");
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/comparison-card"))
+      .status,
+    404,
+  );
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/test-card")).status,
+    200,
+  );
+  assert.equal(
+    (await s.device.wake()).status,
+    200,
+    "flat card works with all photos left out",
+  );
+});
+
+test("OpenPaper: decode failures skip at three, warn once, persist across restart and retry only a changed source", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.frames().openpaper.stop();
+  s.frames().openpaper.stopped = false;
+  s.frames().openpaper.cache.clear();
+  s.photos[1].bytes++;
+  s.render.bad.add("b");
+  // Avoid speculative attempts: count exactly three delivery decodes.
+  s.frames().openpaper.prewarm = () => {};
+  for (let n = 0; n < 3; n++) {
+    const reply = await s.device.wake({ wake: "button" });
+    assert.equal(reply.status, n < 2 ? 500 : 200);
+  }
+  assert.equal(s.current()?.guid, "c");
+  assert.equal(
+    s.logs.filter((line) => line.includes("skipping photo b")).length,
+    1,
+  );
+  const overview = (await s.call("GET", "/api/v2/frames")).body;
+  assert.deepEqual(overview.clients[0].skippedPhotos, [
+    { guid: "b", taken: "2026-01-02" },
+  ]);
+  assert.equal((await s.disk()).clients.paper.decodeFailures.b.count, 3);
+  await s.restart();
+  assert.ok(
+    !s
+      .frames()
+      .openpaper.photos("paper")
+      .some((p) => p.guid === "b"),
+  );
+  await s.album.syncNow();
+  assert.ok(
+    !s
+      .frames()
+      .openpaper.photos("paper")
+      .some((p) => p.guid === "b"),
+    "unchanged sync does not retry",
+  );
+  const b = s.photos.find((p) => p.guid === "b");
+  assert.ok(b);
+  b.bytes++;
+  s.render.bad.clear();
+  await s.album.syncNow();
+  assert.ok(
+    s
+      .frames()
+      .openpaper.photos("paper")
+      .some((p) => p.guid === "b"),
+  );
+  assert.equal(
+    (await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" }))
+      .status,
+    200,
+  );
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+});
+
+test("OpenPaper: renderer and calibration identity invalidate every cache key; source replacement at the same size also invalidates", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const c = s.frames().clients.get("paper");
+  const expected = createHash("sha256")
+    .update(
+      JSON.stringify([
+        RENDERER_VERSION,
+        CALIBRATION_HASH,
+        "a",
+        op.fingerprint("a"),
+        op.options("paper", "a"),
+      ]),
+    )
+    .digest("hex");
+  assert.equal(op.key("paper", "a"), expected);
+  const old = createHash("sha256")
+    .update(JSON.stringify([1, "a", op.options("paper", "a")]))
+    .digest("hex");
+  assert.notEqual(expected, old);
+  await s.device.wake();
+  const key = op.key("paper", "a");
+  const etag = s.device.etag;
+  await s.patch({ dither: "atkinson", serpentine: false });
+  assert.notEqual(op.key("paper", "a"), key);
+  await s.device.wake();
+  assert.notEqual(s.device.etag, etag);
+  assert.equal(c.current?.guid, "a");
+  const photo = s.photos[0];
+  photo.file = join(s.dir, "replace.png");
+  await writeFile(photo.file, "first");
+  const first = op.key("paper", "a");
+  await writeFile(photo.file, "other");
+  assert.notEqual(op.key("paper", "a"), first);
+  assert.equal((await s.patch({ dither: "unknown" })).status, 400);
+  assert.equal((await s.patch({ serpentine: "on" })).status, 400);
+});
+
+test("OpenPaper: an album addition with numbering cannot force a second refresh on an acknowledged due timer", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null, number: "x/y" });
+  await s.device.wake();
+  await s.clock.advance(5 * 60_000);
+  s.photos.push({ ...s.photos[3], guid: "e", taken: "2026-01-05", file: "e" });
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper: a held card with an album never shortens sleep after the photo interval expires", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  await s.device.wake();
+  await s.clock.advance(30 * 60_000);
+  await s.device.wake();
+  assert.equal(s.device.sleep, 300);
+  await s.clock.advance(86400_000);
+  await s.device.wake();
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper: a newly added frame previews its initial photo before the device connects, without delivering it", async (t) => {
+  const s = await stack(t);
+  const overview = (await s.call("GET", "/api/v2/frames")).body;
+  assert.equal(overview.render.frames.paper.showing, null);
+  assert.equal(overview.render.frames.paper.next.guid, "a");
+  assert.equal(
+    (await s.call("GET", "/api/v2/frames/clients/paper/preview.png?photo=a"))
+      .status,
+    200,
+  );
+  assert.equal(s.current(), null);
 });

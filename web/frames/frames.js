@@ -63,7 +63,7 @@
  * Owner: UI worker.
  */
 
-import { openPaperUrl, photoPickerHtml, showOpenPaperCredentials } from "./openpaper.js";
+import { openPaperPreview, photoPickerHtml, renewOpenPaperPassword } from "./openpaper.js";
 import { dot, fromHtml, icon, setAttr, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
 import {
@@ -517,7 +517,7 @@ function cardHtml(frame, uid) {
         <div class="dv-cmds" role="group" aria-label="Slideshow" hidden></div>
         <p class="dv-note slot" role="status" aria-live="polite"></p>
         <dl class="fc-facts"></dl>
-        ${frame.type === "openpaper" ? `<div class="op-actions"><button class="btn" type="button" data-act="op-choose" data-name="${esc(frame.name)}">Choose a photo</button><button class="btn" type="button" data-act="op-card" data-name="${esc(frame.name)}">Test card</button><button class="btn" type="button" data-act="op-password" data-name="${esc(frame.name)}">New password</button></div><div class="op-picker-slot"></div><div class="op-credentials"></div>` : ""}
+        ${frame.type === "openpaper" ? `<div class="op-actions"><button class="btn" type="button" data-act="op-choose" data-name="${esc(frame.name)}">Choose a photo</button><button class="btn" type="button" data-act="op-card" data-name="${esc(frame.name)}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${esc(frame.name)}">Compare dithers</button><button class="btn" type="button" data-act="op-password" data-name="${esc(frame.name)}">New password</button></div><div class="op-picker-slot"></div><div class="op-credentials"></div>` : ""}
         <div class="fc-remove"></div>
       </div>
       <div class="fc-settings" id="${uid}-more"></div>
@@ -589,7 +589,7 @@ function buildForm(card) {
 
 /** @param {any} frame @returns {{key: string, src: string}|null} the picture the device shows, when there is one to ask for */
 function pictureOf(frame) {
-  if (frame.type === "openpaper" && frame.testCard) return { key: `test-${frame.settingsRev}`, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=test-${frame.settingsRev}` };
+  if (frame.type === "openpaper") return openPaperPreview(frame,data.render?.frames?.[frame.name]);
   if (frame.capabilities.includes("images")) {
     if (!data.album?.set || !(Number(data.album.photos) > 0)) return null;
     // A photo chosen to come next is what the device shows while it is chosen.
@@ -834,8 +834,9 @@ function updateCard(card, frame, now) {
   setHtml(cq(card, ".fc-chips"), chipsHtml(frame, data.render?.frames?.[frame.name], now));
   const alert = cq(card, ".fc-alert");
   const wrongDisplay = frame.type === "openpaper" && frame.state?.display === "epd7";
-  alert.hidden = !frame.state?.error && !wrongDisplay;
-  setHtml(alert, wrongDisplay ? "This frame reports epd7. OpenPaper L needs epd13." : frame.state?.error ? `${icon("alert")}<span><b>The frame reports an error.</b> ${esc(frame.state.error)}</span>` : "");
+  const skipped = frame.skippedPhotos??[];
+  alert.hidden = !frame.state?.error && !wrongDisplay && skipped.length===0;
+  setHtml(alert, wrongDisplay ? "This frame reports epd7. OpenPaper L needs epd13." : frame.state?.error ? `${icon("alert")}<span><b>The frame reports an error.</b> ${esc(frame.state.error)}</span>` : skipped.length ? `Skipped after 3 failed decodes: ${skipped.map(p=>esc(p.taken||p.guid)).join(", ")}. Retried when album sync changes them.` : "");
   paintDevice(card, now);
   const chosen = data.render?.frames?.[frame.name]?.next;
   setHtml(
@@ -1159,11 +1160,8 @@ async function openPaperAction(act, card) {
       const photos = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
       setHtml(cq(card, ".op-picker-slot"), photoPickerHtml(photos.photos, name));
     } else if (act === "op-card") { await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-card`); await refresh(); }
-    else if (act === "op-password") {
-      openPaperUrl(`/api/v2/clients/${name}/current.bmp`, window.location.origin);
-      const credentials = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/password`);
-      showOpenPaperCredentials(cq(card, ".op-credentials"), credentials, window.location.origin);
-    }
+    else if (act === "op-comparison") { await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`); await refresh(); }
+    else if (act === "op-password") await renewOpenPaperPassword(cq(card, ".op-credentials"),name,window.location.origin,window.confirm.bind(window));
   } catch (error) { say(reason(error), "bad"); }
   finally {
     card.picking = false;

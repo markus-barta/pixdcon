@@ -122,9 +122,11 @@ export const CLIENT_TYPES = Object.freeze({
       number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },
       saturation: { kind: "range", from: 0, to: 2, step: 0.05, default: 1 },
       contrast: { kind: "range", from: 0.5, to: 1.5, step: 0.05, default: 1 },
+      dither: { kind: "enum", values: ["jarvis-judice-ninke", "floyd-steinberg", "atkinson"], default: "jarvis-judice-ninke" },
+      serpentine: { kind: "enum", values: [false, true], default: true },
       caption_inset: { kind: "int", min: 0, max: 240, default: 36 },
     },
-    renderKeys: ["fit", "orientation", "date", "number", "saturation", "contrast", "caption_inset"],
+    renderKeys: ["fit", "orientation", "date", "number", "saturation", "contrast", "dither", "serpentine", "caption_inset"],
   },
   ipad: {
     label: "iPad frame",

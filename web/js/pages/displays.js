@@ -26,7 +26,7 @@
  * Owner: UI worker.
  */
 
-import { addOpenPaper, openPaperAddReady, paintOpenPaperAdd } from "../../frames/openpaper.js";
+import { addOpenPaper, openPaperPreview, openPaperAddReady, paintOpenPaperAdd } from "../../frames/openpaper.js";
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
@@ -119,6 +119,7 @@ function stateOf(entry, now) {
 
 /** @param {any} frame @returns {string} the address of a frame's picture, "" without one */
 function frameThumb(frame) {
+  if(frame.type==="openpaper") return openPaperPreview(frame,framesData()?.render?.frames?.[frame.name])?.src??"";
   if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images"))
     return `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(`${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`)}`;
   const id = frame.state?.photo?.id;

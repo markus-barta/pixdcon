@@ -7,6 +7,8 @@
  * Render first, persist before answering; serialize requests per frame. The
  * speculative current/next render never mutates the delivery pointer.
  */
+import { statSync } from "node:fs";
+import { RENDERER_VERSION, CALIBRATION_HASH } from "./spectra.js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -90,13 +92,68 @@ export class OpenPaperFrames {
       );
     return c;
   }
+  /** File identity changes when sync replaces the bytes, even at the same path/size.
+   * @param {string} guid
+   */
+  fingerprint(guid) {
+    const photo = this.deps.album.photo(guid);
+    if (!photo) return "missing";
+    let file = null;
+    try {
+      const s = statSync(photo.file);
+      file = [s.size, s.mtimeMs, s.ctimeMs, s.ino];
+    } catch {
+      /* Missing input is reported by the decoder. */
+    }
+    return createHash("sha256")
+      .update(JSON.stringify([photo, file]))
+      .digest("hex");
+  }
+  /** @param {string} name */
+  skipped(name) {
+    const failures = this.client(name).decodeFailures ?? {};
+    return this.deps.album
+      .photos()
+      .filter(
+        (p) =>
+          failures[p.guid]?.count >= 3 &&
+          failures[p.guid].fingerprint === this.fingerprint(p.guid),
+      );
+  }
+  /** @param {string} name @param {string} guid @param {string} fingerprint */
+  async decodeFailed(name, guid, fingerprint) {
+    const c = this.client(name);
+    c.decodeFailures ??= {};
+    const previous = c.decodeFailures[guid];
+    const count = Math.min(
+      3,
+      previous?.fingerprint === fingerprint ? previous.count + 1 : 1,
+    );
+    c.decodeFailures[guid] = { fingerprint, count };
+    if (
+      count === 3 &&
+      (previous?.fingerprint !== fingerprint || previous.count < 3)
+    )
+      this.deps.logger.warn(
+        `[Frames] ${name}: skipping photo ${guid} after 3 failed decodes; retry after album sync changes it`,
+      );
+    await this.deps.clients.save();
+  }
   /** @param {string} name */
   photos(name) {
     const left = this.deps.clients.hiddenFor(name);
-    return this.deps.album.photos().filter((p) => !left.has(keyOf(p.guid)));
+    const skipped = new Set(this.skipped(name).map((p) => p.guid));
+    return this.deps.album
+      .photos()
+      .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
   }
   /** @param {string} name @param {number} [since] */
-  nextAt(name, since = this.client(name).current?.since) {
+  nextAt(
+    name,
+    since = this.client(name).testCard
+      ? this.deps.clock.now()
+      : this.client(name).current?.since,
+  ) {
     if (since === undefined) return null;
     const s = this.client(name).settings;
     return framePosition({
@@ -250,12 +307,23 @@ export class OpenPaperFrames {
   /** @param {string} name @param {string} guid */
   key(name, guid) {
     return createHash("sha256")
-      .update(JSON.stringify([1, guid, this.options(name, guid)]))
+      .update(
+        JSON.stringify([
+          RENDERER_VERSION,
+          CALIBRATION_HASH,
+          guid,
+          this.fingerprint(guid),
+          this.options(name, guid),
+        ]),
+      )
       .digest("hex");
   }
   /** @param {string} name @param {string} guid @param {boolean} [card] */
   async rendered(name, guid, card = false) {
-    const key = `${name}/${card ? "card-" : ""}${this.key(name, guid)}`;
+    const comparison = card ? this.client(name).comparisonPhoto : null;
+    const fingerprint = this.fingerprint(guid);
+    const owner = this.client(name);
+    const key = `${name}/${card ? (comparison ? "comparison-" : "card-") : ""}${this.key(name, guid)}`;
     const cached = this.cache.get(key);
     if (cached) return cached.bmp;
     const running = this.renders.get(key);
@@ -284,17 +352,44 @@ export class OpenPaperFrames {
           throw new Error("Spectra renderer unavailable");
         if (!card && !photo)
           throw new HttpError(404, "no_images", "No photos for this frame");
-        bmp = card
-          ? await render.renderSpectraCard(options)
-          : await render.renderSpectra(
-              /** @type {import('./service.js').AlbumPhoto} */ (photo).file,
-              {
-                ...options,
-                focus: await this.deps.focus(
-                  /** @type {import('./service.js').AlbumPhoto} */ (photo),
-                ),
-              },
-            );
+        try {
+          if (comparison) {
+            if (!photo || !render.renderSpectraComparison)
+              throw new HttpError(
+                404,
+                "no_images",
+                "No photo for comparison card",
+              );
+            bmp = await render.renderSpectraComparison(photo.file, {
+              ...options,
+              focus: await this.deps.focus(photo),
+            });
+          } else
+            bmp = card
+              ? await render.renderSpectraCard(options)
+              : await render.renderSpectra(
+                  /** @type {import('./service.js').AlbumPhoto} */ (photo).file,
+                  {
+                    ...options,
+                    focus: await this.deps.focus(
+                      /** @type {import('./service.js').AlbumPhoto} */ (photo),
+                    ),
+                  },
+                );
+        } catch (error) {
+          if (
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "PHOTO_DECODE_FAILED"
+          )
+            if (
+              this.deps.clients.clients.get(name) === owner &&
+              this.fingerprint(guid) === fingerprint
+            )
+              await this.decodeFailed(name, guid, fingerprint);
+          throw error;
+        }
         if (!this.stopped) {
           await mkdir(join(this.deps.dir, "render", name), { recursive: true });
           const temp = file + "." + stamp.toString("hex") + ".tmp";
@@ -320,10 +415,19 @@ export class OpenPaperFrames {
   }
   /** @param {string} name */
   prewarm(name) {
-    if (this.stopped || !this.deps.album.status().set) return;
+    if (this.stopped) return;
     const c = this.client(name);
+    if (c.testCard) {
+      void this.rendered(name, c.comparisonPhoto ?? "test-card", true).catch(
+        () => {},
+      );
+      return;
+    }
+    if (!this.deps.album.status().set) return;
     const initial = this.plan(name);
-    const current = c.current?.guid ?? initial.items[0]?.guid;
+    const current = this.photos(name).some((p) => p.guid === c.current?.guid)
+      ? c.current?.guid
+      : initial.items[0]?.guid;
     const visible = new Set(this.photos(name).map((photo) => photo.guid));
     const nextPlan = c.current
       ? initial
@@ -342,14 +446,14 @@ export class OpenPaperFrames {
         });
     const next = c.playlist.next ?? nextPlan.items[0]?.guid;
     for (const guid of new Set([current, next]))
-      if (guid)
-        void this.rendered(name, guid, c.testCard === true).catch(() => {});
+      if (guid) void this.rendered(name, guid).catch(() => {});
   }
   /** @param {string} name @param {string|null} [guid] */
   async preview(name, guid = null) {
     const c = this.client(name);
     const wanted =
       guid ??
+      (c.testCard ? (c.comparisonPhoto ?? "test-card") : null) ??
       c.playlist.next ??
       c.current?.guid ??
       this.plan(name).items[0]?.guid;
@@ -404,7 +508,7 @@ export class OpenPaperFrames {
       timer.abort();
     }
   }
-  /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head @param {{active: boolean}} request */
+  /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head @param {{active: boolean}} request @returns {Promise<{bmp: Buffer, etag: string, sleep: number}>} */
   async deliver(name, headers, head, request) {
     const c = this.client(name);
     const telemetry = openPaperTelemetry(headers);
@@ -417,10 +521,13 @@ export class OpenPaperFrames {
         "OpenPaper L needs display epd13",
       );
     }
-    if (!this.deps.album.status().set || !this.photos(name).length)
-      throw new HttpError(404, "no_images", "No photos for this frame");
     if (!head && c.testCard && telemetry.wakeup === "button")
       this.deps.clients.openPaperCard(name, false);
+    if (
+      (!c.testCard || c.comparisonPhoto) &&
+      (!this.deps.album.status().set || !this.photos(name).length)
+    )
+      throw new HttpError(404, "no_images", "No photos for this frame");
     const now = this.deps.clock.now();
     const night = /** @type {any} */ (c.settings.night);
     const local = localParts(now, this.deps.zone);
@@ -437,8 +544,6 @@ export class OpenPaperFrames {
         (telemetry.wakeup === "timer" &&
           acknowledged &&
           c.current &&
-          c.current.renderKey === this.key(name, c.current.guid) &&
-          c.current.settingsRev === c.rev &&
           !atNight &&
           due !== null &&
           now >= due - drift));
@@ -451,15 +556,31 @@ export class OpenPaperFrames {
         : null;
     const change = !head && (!validCurrent || step || chosen !== null);
     const plan = this.plan(name, chosen);
-    const guid =
-      (change || !validCurrent ? plan.items[0]?.guid : c.current?.guid) ??
-      visible[0].guid;
+    const guid = c.testCard
+      ? (c.comparisonPhoto ?? "test-card")
+      : ((change || !validCurrent ? plan.items[0]?.guid : c.current?.guid) ??
+        visible[0]?.guid);
+    if (!guid)
+      throw new HttpError(404, "no_images", "No photos for this frame");
     const rev = c.rev;
     const choice = c.playlist.next;
     const testCard = c.testCard;
+    const comparisonPhoto = c.comparisonPhoto;
+    const sourceKey = this.key(name, guid);
     const tokenHash = c.tokenSha256;
     const hiddenRev = this.deps.clients.hidden.rev;
-    const bmp = await this.rendered(name, guid, c.testCard === true);
+    let bmp;
+    try {
+      bmp = await this.rendered(name, guid, c.testCard === true);
+    } catch (error) {
+      if (
+        !c.testCard &&
+        request.active &&
+        this.skipped(name).some((p) => p.guid === guid)
+      )
+        return this.deliver(name, headers, head, request);
+      throw error;
+    }
     if (
       !request.active ||
       this.stopped ||
@@ -467,9 +588,12 @@ export class OpenPaperFrames {
       c.rev !== rev ||
       c.playlist.next !== choice ||
       c.testCard !== testCard ||
+      c.comparisonPhoto !== comparisonPhoto ||
+      this.key(name, guid) !== sourceKey ||
       c.tokenSha256 !== tokenHash ||
       this.deps.clients.hidden.rev !== hiddenRev ||
-      !this.photos(name).some((p) => p.guid === guid)
+      ((!c.testCard || comparisonPhoto) &&
+        !this.photos(name).some((p) => p.guid === guid))
     )
       throw new HttpError(
         503,
@@ -478,7 +602,7 @@ export class OpenPaperFrames {
       );
     const etag = tagOf(
       bmp,
-      `${c.testCard ? "card" : "photo"}/${this.key(name, guid)}/${c.rev}`,
+      `${c.testCard ? (comparisonPhoto ? "comparison" : "card") : "photo"}/${this.key(name, guid)}/${c.rev}`,
     );
     if (!head && !c.testCard) {
       const old = c.current;
@@ -487,7 +611,14 @@ export class OpenPaperFrames {
         name,
         {
           guid,
-          since: change ? now : (c.current?.since ?? now),
+          since:
+            change ||
+            (telemetry.wakeup === "timer" &&
+              !acknowledged &&
+              due !== null &&
+              now >= due)
+              ? this.deps.clock.now()
+              : (c.current?.since ?? now),
           etag,
           renderKey: this.key(name, guid),
           settingsRev: c.rev,

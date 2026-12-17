@@ -79,6 +79,8 @@ const SAVE_MS = 200;
  * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
  * @property {number} nextCommand
  * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string}|null} [current] OpenPaper delivery pointer
+ * @property {string|null} [comparisonPhoto] Fixed comparison source
+ * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
  * @property {boolean} [testCard] OpenPaper calibration mode
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -239,6 +241,8 @@ export class FrameClients {
       ...(type === "openpaper" ? {
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
         testCard: raw.testCard === true,
+        comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
+        decodeFailures: raw.decodeFailures && typeof raw.decodeFailures === "object" ? Object.fromEntries(Object.entries(raw.decodeFailures).filter(([,v]) => v && typeof v === "object" && typeof v.fingerprint === "string" && Number.isInteger(v.count) && v.count > 0)) : {},
       } : {}),
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
       room: typeof raw.room === "string" ? raw.room : "",
@@ -480,11 +484,12 @@ export class FrameClients {
     this.#dirty();
   }
 
-  /** @param {string} name @param {boolean} enabled */
-  openPaperCard(name, enabled) {
+  /** @param {string} name @param {boolean} enabled @param {string|null} [photo] */
+  openPaperCard(name, enabled, photo = null) {
     const client = this.get(name);
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Only OpenPaper has this test card");
     client.testCard = enabled;
+    client.comparisonPhoto = enabled ? photo : null;
     this.#dirty();
   }
 

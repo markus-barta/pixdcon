@@ -294,7 +294,7 @@ An Inkplate gets the whole album as one round (at most 400) and keeps it on its 
 **Displays → Add a display → OpenPaper L** creates an offline frame by name and room.
 Copy its URL, user and password into the vendor firmware's offline settings. The URL uses
 this page's address and must fit the firmware's 128-character limit; use a shorter address
-if needed. The password appears once. **New password** replaces it immediately. Only its
+if needed. The password appears once. **New password** asks for confirmation, then replaces it immediately. Only its
 SHA-256 hash is saved; passwords are absent from overview responses and logs.
 
 The native portrait panel is 1200×1600, Spectra 6 (`epd13`). It fetches
@@ -304,7 +304,8 @@ unknown credentials all get the same 401 with `WWW-Authenticate: Basic`.
 
 pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 180), night
 pause, date or shuffled order, fill or fit, orientation, date and photo number, saturation,
-contrast, and caption inset (default 36 px for the mat). Orientation is the panel's clockwise
+contrast, dither (Jarvis–Judice–Ninke by default, Floyd–Steinberg or Atkinson), serpentine
+scan (on by default), and caption inset (default 36 px for the mat). Orientation is the panel's clockwise
 turn seen from the front, from native portrait. The firmware's sensor may additionally turn
 it 180°. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
@@ -316,25 +317,45 @@ it never advances early across the night pause. Days late still advances once. A
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
-without a tag fetches the same picture again. Settings change its ETag without stepping.
+without a tag fetches the same picture again. Settings change its ETag without stepping before the change is due; an acknowledged due timer
+still steps after a settings change or a numbered album addition. An overdue unacknowledged
+timer retries its photo with a full new interval.
 Left-out photos and photos removed from the album are skipped; no album or no eligible photos
 returns 404 `no_images`. The preview says **Offered to the frame**: the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
+It works without an album or with all photos left out. **Compare dithers** holds one visible album
+photo in four labelled quarters with the same crop: Jarvis–Judice–Ninke and Atkinson, each at
+saturation 1 and 1.3, using the current contrast, orientation, fit, focus and serpentine setting.
+Both cards sleep a full interval counted from each fetch, or until night ends; they never
+shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
+logged once and listed on the frame card. Its failure count survives restart; an unchanged
+album sync does not retry it. A changed source file or metadata makes it eligible again.
 
 200 and 304 carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
 night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
 runs in the existing worker pool and a cold fetch waiting 8 s returns 503 `render_pending`.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate; it maps into
-the measured panel range, diffuses error in linear RGB, and adds binary black captions with
-a white ring after dithering. Palette source: epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
+the measured panel range, applies contrast around perceptual mid grey, reduces chroma only
+as far as the ink gamut forces, and selects only enclosing inks (black/white for greys). It
+diffuses bounded error in linear RGB and adds binary black captions with
+a white ring after dithering. Atkinson distributes six eighths of the error, giving a stronger
+tone change than the full-error kernels. Ink palette, mixing and tone are separate renderer
+inputs; renderer version, calibration hash and source identity invalidate every cached variant.
+Palette source: epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
 
 Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user, password}`;
 `POST /api/v2/frames/clients/<name>/password` → replacement credentials (both `no-store`);
-`POST …/test-card`; `GET …/photos` for eligible choices; existing `PATCH …/<name>`,
+`POST …/test-card` (no album required), `POST …/comparison-card` (visible photo required); `GET …/photos` for eligible choices; existing `PATCH …/<name>`,
 `POST …/<name>/next`, `GET …/<name>/preview.png`, and `DELETE …/<name>` manage the frame.
 Like the rest of the page, these admin routes use the controller's existing LAN access model.
+
+Before updating, back up `clients.json` from the frames data directory. A rollback to a version
+without OpenPaper support drops unknown OpenPaper entries on its next save; Inkplate and iPad
+entries survive. Keep the backup for a later upgrade, or add OpenPaper again and enter its
+new password on the device. Restore a backup only with the controller stopped and a version
+that supports OpenPaper.
 
 ## MQTT topics
 

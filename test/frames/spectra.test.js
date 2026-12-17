@@ -8,6 +8,7 @@ import {
   ditherSpectra,
   renderSpectra,
   renderSpectraCard,
+  renderSpectraComparison,
   spectraPreview,
 } from "../../src/frames/spectra.js";
 import { readOpenPaperBmp } from "../helpers/openpaper-frame.js";
@@ -183,6 +184,8 @@ test("OpenPaper page: URL from opened address and 128-character limit; volts/low
     "saturation",
     "contrast",
     "caption_inset",
+    "dither",
+    "serpentine",
   ])
     assert.ok(form.includes(`data-key="${key}"`), key);
   assert.doesNotMatch(form, /data-key="gamma"/);
@@ -291,4 +294,213 @@ test("OpenPaper connection sheet: copies all three fields, works without clipboa
     if (savedNavigator)
       Object.defineProperty(globalThis, "navigator", savedNavigator);
   }
+});
+
+test("Spectra comparison: four labelled quarters share exactly one crop, JJN/Atkinson at saturation 1/1.3, all orientations", async () => {
+  const source = await synthetic();
+  const { preparePhoto, intoBuffer } =
+    await import("../../src/frames/photo-layout.js");
+  for (const orientation of /** @type {const} */ ([0, 90, 180, 270])) {
+    const w = orientation === 90 || orientation === 270 ? 1600 : 1200,
+      h = w === 1600 ? 1200 : 1600;
+    const qw = w / 2,
+      qh = h / 2;
+    const focus = { x: 0.65, y: 0.1, w: 0.25, h: 0.3 };
+    const { pipeline, width, height } = await preparePhoto(source, qw, qh, {
+      fit: "fill",
+      focus,
+    });
+    const rgb = await pipeline
+      .removeAlpha()
+      .toColourspace("srgb")
+      .raw()
+      .toBuffer();
+    const pixels = readOpenPaperBmp(
+      await renderSpectraComparison(source, {
+        orientation,
+        focus,
+        serpentine: false,
+      }),
+    );
+    const expected = new Uint8Array(w * h);
+    for (let q = 0; q < 4; q++) {
+      const part = ditherSpectra(rgb, width, height, {
+        mixing: {
+          method: q < 2 ? "jarvis-judice-ninke" : "atkinson",
+          serpentine: false,
+        },
+        tone: { saturation: q % 2 ? 1.3 : 1 },
+      });
+      for (let y = 0; y < qh; y++)
+        expected.set(
+          part.subarray(y * qw, (y + 1) * qw),
+          (y + Math.floor(q / 2) * qh) * w + (q % 2) * qw,
+        );
+    }
+    const turned = intoBuffer(expected, w, h, orientation, 1200, 1600);
+    let labels = 0;
+    for (let i = 0; i < pixels.length; i++)
+      if (pixels[i] !== turned[i]) {
+        labels++;
+        assert.ok(pixels[i] === 0 || pixels[i] === 6);
+      }
+    assert.ok(
+      labels > 1000,
+      "binary labels in the comparison, no crop changes",
+    );
+    assert.ok(
+      labels < 40000,
+      "only labels differ from the four expected crops",
+    );
+  }
+});
+
+test("OpenPaper page: list/card preview identity changes with delivered photo and card mode; password cancellation never writes", async () => {
+  const { openPaperPreview, renewOpenPaperPassword } = await import(
+    new URL("../../web/frames/openpaper.js", import.meta.url).href
+  );
+  const frame = { name: "paper", type: "openpaper", settingsRev: 1 };
+  const a = openPaperPreview(frame, { showing: { previewKey: "a" } });
+  const b = openPaperPreview(frame, { showing: { previewKey: "b" } });
+  assert.notEqual(a.src, b.src);
+  assert.equal(
+    openPaperPreview({ ...frame, testCard: true, cardKey: "card" }, {}).key,
+    "card",
+  );
+  assert.equal(
+    openPaperPreview({ ...frame, testCard: true, cardKey: "comparison" }, {})
+      .key,
+    "comparison",
+  );
+  assert.match(
+    openPaperPreview(frame, { next: { guid: "next", previewKey: "next-key" } })
+      .src,
+    /photo=next&/,
+  );
+  const global = /** @type {any} */ (globalThis);
+  const savedFetch = global.fetch;
+  let requests = 0,
+    questions = 0;
+  global.fetch = async () => {
+    requests++;
+    throw new Error("request should not happen");
+  };
+  try {
+    await renewOpenPaperPassword(
+      {},
+      "paper",
+      "http://127.0.0.1",
+      (/** @type {string} */ message) => {
+        questions++;
+        assert.match(message, /stops connecting/);
+        return false;
+      },
+    );
+    assert.equal(questions, 1);
+    assert.equal(requests, 0);
+    await assert.rejects(
+      renewOpenPaperPassword({}, "paper", "http://127.0.0.1", () => true),
+      /request should not happen/,
+    );
+    assert.equal(requests, 1, "confirmed replacement reaches the request");
+  } finally {
+    global.fetch = savedFetch;
+  }
+});
+
+test("OpenPaper page wiring: actual sidebar follows showing.previewKey", async () => {
+  const { openPaperPreview } = await import(
+    new URL("../../web/frames/openpaper.js", import.meta.url).href
+  );
+  const page = await readFile(
+    new URL("../../web/js/pages/displays.js", import.meta.url),
+    "utf8",
+  );
+  const thumbSource = page.match(
+    /function frameThumb\(frame\) \{[\s\S]*?\n\}/,
+  )?.[0];
+  assert.ok(thumbSource);
+  let key = "first";
+  const thumb = new Function(
+    "framesData",
+    "openPaperPreview",
+    `return (${thumbSource});`,
+  )(
+    () => ({ render: { frames: { paper: { showing: { previewKey: key } } } } }),
+    openPaperPreview,
+  );
+  const frame = {
+    name: "paper",
+    type: "openpaper",
+    capabilities: ["images"],
+    settingsRev: 1,
+  };
+  const first = thumb(frame);
+  key = "second";
+  assert.notEqual(thumb(frame), first, "sidebar refreshes as the photo steps");
+});
+
+test("OpenPaper page wiring: actual password action confirms before writes", async () => {
+  const { renewOpenPaperPassword } = await import(
+    new URL("../../web/frames/openpaper.js", import.meta.url).href
+  );
+  const frame = {
+    name: "paper",
+    type: "openpaper",
+    capabilities: ["images"],
+    settingsRev: 1,
+  };
+  const frames = await readFile(
+    new URL("../../web/frames/frames.js", import.meta.url),
+    "utf8",
+  );
+  const source = frames.match(
+    /async function openPaperAction\(act, card\) \{[\s\S]*?\n\}/,
+  )?.[0];
+  assert.ok(source);
+  let requests = 0,
+    questions = 0;
+  const action = new Function(
+    "call",
+    "renewOpenPaperPassword",
+    "openPaperUrl",
+    "showOpenPaperCredentials",
+    "cq",
+    "window",
+    "say",
+    "reason",
+    `return (${source});`,
+  )(
+    async () => {
+      requests++;
+      return {};
+    },
+    renewOpenPaperPassword,
+    () => {},
+    () => {},
+    () => ({}),
+    {
+      location: { origin: "http://127.0.0.1" },
+      confirm: () => {
+        questions++;
+        return false;
+      },
+    },
+    () => {},
+    String,
+  );
+  await action("op-password", { frame, el: { querySelectorAll: () => [] } });
+  assert.equal(questions, 1);
+  assert.equal(requests, 0);
+});
+
+test("OpenPaper update notes: back up clients.json and explain that rollback drops OpenPaper entries", async () => {
+  const readme = await readFile(
+    new URL("../../README.md", import.meta.url),
+    "utf8",
+  );
+  const section =
+    readme.split("### OpenPaper L")[1]?.split("## MQTT topics")[0] ?? "";
+  assert.match(section, /Before updating, back up `clients\.json`/);
+  assert.match(section, /rollback[\s\S]*drops unknown OpenPaper entries/);
 });

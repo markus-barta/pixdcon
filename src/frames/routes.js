@@ -98,7 +98,7 @@ export function registerFrameRoutes(server, frames) {
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
     return HANDLED;
   }, {
-    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Timer acknowledges current ETag before stepping; button or page choice steps once. HEAD never steps.",
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
     ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
     errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
   });
@@ -134,7 +134,19 @@ export function registerFrameRoutes(server, frames) {
     await clients.save();
     frames.openpaper.prewarm(ctx.params.name);
     return server.answer({ ok: true });
-  }, { summary: "OpenPaper test card on its next fetch; stays until Next or Choose a photo", ok: "{ok: true}", errors: "409 wrong_type" });
+  }, { summary: "OpenPaper test card without an album on its next fetch; full sleep interval or night end; stays until Next, Choose or button", ok: "{ok: true}", errors: "409 wrong_type" });
+
+  server.route("POST", "/api/v2/frames/clients/:name/comparison-card", async (ctx) => {
+    const name=ctx.params.name;
+    const client=frames.openpaper.client(name);
+    const photos=frames.openpaper.photos(name);
+    const photo=photos.find(p=>p.guid===(client.playlist.next??client.current?.guid))??photos[0];
+    if(!photo) throw new HttpError(404,"no_images","Choose an album photo for the comparison card");
+    clients.openPaperCard(name,true,photo.guid);
+    await clients.save();
+    frames.openpaper.prewarm(name);
+    return server.answer({ok:true});
+  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, JJN/Atkinson at saturation 1/1.3; full sleep interval or night end, until Next, Choose or button",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
 
   // --- the frame's side ------------------------------------------------------
 

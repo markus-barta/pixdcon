@@ -68,6 +68,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {(input: string, width: number, height: number) => Promise<{box: Box|null, faces: number}>} focus
  * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} [renderSpectra]
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} [renderSpectraCard]
+ * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} [renderSpectraComparison]
  * @property {(bmp: Buffer) => Promise<Buffer>} [spectraPreview]
  * @property {(input: string, width: number) => Promise<Buffer>} thumbnail JPEG for the page
  */
@@ -605,9 +606,10 @@ export class FramesService {
       if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
       if (client.type === "openpaper") {
         const photo = client.current ? this.openpaper.photoView(name, client.current.guid) : null;
+        const pending = client.playlist.next ?? (!client.current ? this.openpaper.plan(name).items[0]?.guid : null);
         frames[name] = { total: 0, ready: 0, queued: 0,
           showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt: this.openpaper.nextAt(name), offered: true } : null,
-          next: client.playlist.next ? this.openpaper.photoView(name, client.playlist.next) : null };
+          next: pending ? this.openpaper.photoView(name, pending) : null };
         continue;
       }
       const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
@@ -644,7 +646,11 @@ export class FramesService {
       types: Object.fromEntries(
         Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities }]),
       ),
-      clients: this.clients.list(),
+      clients: this.clients.list().map(client=>client.type==="openpaper" ? {
+        ...client,
+        skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
+        cardKey:client.testCard ? `${this.clients.get(client.name).comparisonPhoto ? "comparison" : "test"}-${this.openpaper.key(client.name,this.clients.get(client.name).comparisonPhoto??"test-card")}-${client.settingsRev}` : null,
+      } : client),
       pairing: this.clients.pendingPairing(),
       // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
       hidden: this.clients.hiddenEntries().map(({ key, ...row }) => {

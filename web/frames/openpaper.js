@@ -136,3 +136,41 @@ export async function addOpenPaper(form) {
     }
   }
 }
+
+/** Both the list thumbnail and frame card follow the server's render identity.
+ * @param {any} frame @param {any} render
+ */
+export function openPaperPreview(frame, render) {
+  const next = render?.next;
+  const key = frame.testCard
+    ? frame.cardKey
+    : (next?.previewKey ?? render?.showing?.previewKey);
+  if (typeof key !== "string") return null;
+  const photo =
+    !frame.testCard && typeof next?.guid === "string"
+      ? `photo=${encodeURIComponent(next.guid)}&`
+      : "";
+  return {
+    key,
+    src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?${photo}r=${encodeURIComponent(key)}`,
+  };
+}
+
+/** Confirmation precedes the request that irreversibly invalidates the device's password.
+ * @param {HTMLElement} host @param {string} name @param {string} origin
+ * @param {(message: string) => boolean} confirm
+ */
+export async function renewOpenPaperPassword(host, name, origin, confirm) {
+  if (
+    !confirm(
+      "Create a new password? The frame stops connecting until you enter the new password on it.",
+    )
+  )
+    return;
+  openPaperUrl(`/api/v2/clients/${name}/current.bmp`, origin);
+  const credentials = await call(
+    "POST",
+    `/api/v2/frames/clients/${encodeURIComponent(name)}/password`,
+  );
+  showOpenPaperCredentials(host, credentials, origin);
+}

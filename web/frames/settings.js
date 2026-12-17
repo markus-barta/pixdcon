@@ -104,6 +104,8 @@ const FIELDS = {
   mark_charging: { label: "Charging mark", group: "screen", hint: "Top right while it charges: the battery with “lädt” and the time to full." },
   saturation: { label: "Colour saturation", group: "picture", text: (v) => Number(v).toFixed(2) },
   contrast: { label: "Contrast", group: "picture", text: (v) => Number(v).toFixed(2) },
+  dither: { label: "Dither", group: "picture", options: { "jarvis-judice-ninke": "Jarvis–Judice–Ninke", "floyd-steinberg": "Floyd–Steinberg", atkinson: "Atkinson" } },
+  serpentine: { label: "Serpentine scan", group: "picture", hint: "Alternate the scan direction on each row." },
   caption_inset: { label: "Caption inset", group: "screen", unit: "px", hint: "Keeps date and number clear of the mat." },
   gamma: { label: "E-paper gamma", group: "picture", hint: "Lower lifts the shadows; 1 leaves the photo as it is.", text: (v) => Number(v).toFixed(2) },
   brightness: { label: "Brightness", group: "picture", text: share },

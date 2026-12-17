@@ -13,7 +13,7 @@
  * Owner: frames worker.
  */
 
-import { renderSpectra, renderSpectraCard, spectraPreview } from "./spectra.js";
+import { renderSpectra, renderSpectraCard, renderSpectraComparison, spectraPreview } from "./spectra.js";
 import { parentPort } from "node:worker_threads";
 import { renderEink, renderWedge } from "./eink.js";
 import { detectFaces, focusBox } from "./faces.js";
@@ -37,8 +37,9 @@ port.on("message", async (/** @type {{id: number, op: string, args: any}} */ mes
     } else if (op === "wedge") {
       const bytes = own(await renderWedge(args.options));
       port.postMessage({ id, ok: true, bytes }, [bytes]);
-    } else if (["spectra", "spectra-card", "spectra-preview"].includes(op)) {
+    } else if (["spectra", "spectra-card", "spectra-comparison", "spectra-preview"].includes(op)) {
       const result = op === "spectra" ? await renderSpectra(args.file, args.options)
+        : op === "spectra-comparison" ? await renderSpectraComparison(args.file, args.options)
         : op === "spectra-card" ? await renderSpectraCard(args.options) : await spectraPreview(Buffer.from(args.bmp));
       const bytes = own(result);
       port.postMessage({ id, ok: true, bytes }, [bytes]);
@@ -53,6 +54,6 @@ port.on("message", async (/** @type {{id: number, op: string, args: any}} */ mes
       port.postMessage({ id, ok: false, error: `unknown operation ${op}` });
     }
   } catch (error) {
-    port.postMessage({ id, ok: false, error: error instanceof Error ? error.message : String(error) });
+    port.postMessage({ id, ok: false, code: error && typeof error === "object" && "code" in error ? error.code : undefined, error: error instanceof Error ? error.message : String(error) });
   }
 });
