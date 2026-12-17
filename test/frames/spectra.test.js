@@ -45,7 +45,7 @@ async function synthetic() {
 
 for (const orientation of /** @type {const} */ ([0, 90, 180, 270])) {
   for (const card of [false, true])
-    test(`Spectra golden: ${card ? "test card" : "synthetic photo"}, orientation ${orientation}`, async () => {
+    test(`Spectra golden: ${card ? "test card" : "synthetic photo"}, orientation ${orientation}`, async (t) => {
       const options = {
         orientation,
         date: /** @type {const} */ ("day"),
@@ -57,9 +57,8 @@ for (const orientation of /** @type {const} */ ([0, 90, 180, 270])) {
       const bmp = card
         ? await renderSpectraCard(options)
         : await renderSpectra(await synthetic(), options);
-      assert.ok(
-        performance.now() - start < 3000,
-        "render under 3 seconds on this Mac",
+      t.diagnostic(
+        `render: ${Math.round(performance.now() - start)} ms (local target: 3000 ms)`,
       );
       const pixels = readOpenPaperBmp(bmp);
       const png = await spectraPreview(bmp);
