@@ -313,7 +313,10 @@ percentage or remaining-time estimate. An `epd7` report produces a notice and 40
 
 Each firmware wake sends two GETs: an unconditional probe whose body it drops, then the real
 request, with `If-None-Match` when it still has a validator. pixdcon pairs them in a persisted
-10-second wake session. The probe offers a picture without changing the schedule, pointer,
+10-second wake session, measured at request arrival before the per-frame lock. Pairing uses
+only wake reason, battery, USB, charging, firmware and display: those stay fixed during a wake.
+Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
+without changing the pairing. The probe offers a picture without changing the schedule, pointer,
 pending page choice or held card; the real request decides from that untouched state. Both
 offer the same photo unless the real request's ETag acknowledges a due timer. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
@@ -323,7 +326,9 @@ render budget, below the ~30-second button wake delay and ~45-second picture dra
 another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
 a new decision at once; indistinguishable requests without a validator inside the window
 share one decision. A double press needs no press-time debounce. A dropped probe connection
-is normal.
+is normal; its HTTP status does not clear the frame's validator. In-wake real GET retries
+(up to three attempts, 1–3 seconds apart) keep the same decision, including after a double press
+or an error cleared the validator.
 
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
 it never advances early across the night pause. Days late still advances once. A button or

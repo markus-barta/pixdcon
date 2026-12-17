@@ -98,7 +98,7 @@ export function registerFrameRoutes(server, frames) {
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
     return HANDLED;
   }, {
-    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Persisted 10 s probe/real GET pair makes one decision; probe preserves pointer, schedule, choices and cards across restart. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. One decision including in-wake retries; probe preserves pointer, schedule, choices and cards across restart. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
     ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag, stable Last-Modified per ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
     errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
   });

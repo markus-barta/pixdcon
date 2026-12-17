@@ -1,6 +1,8 @@
 /** Strict offline firmware double (format facts in PIXD-173, no vendor code).
  * Every wake sends a body-dropping unconditional probe and then the real
- * GET. Its persisted string is "etag:<tag>"; any error clears it. Firmware
+ * GET, with fresh RSSI and orientation measurements on each leg. The probe
+ * ignores HTTP errors; real transfers retry up to three attempts, 1–3 s
+ * apart. Only an exhausted update clears the "etag:<tag>" validator. Firmware
  * also compares Last-Modified with that string, including empty == empty.
  */
 import assert from "node:assert/strict";
@@ -35,8 +37,10 @@ export function readOpenPaperBmp(bmp) {
 }
 
 export class FakeOpenPaper {
-  /** @param {string} url @param {string} user @param {string} password */
-  constructor(url, user, password) {
+  /** @param {string} url @param {string} user @param {string} password
+   * @param {(ms: number) => Promise<void>} [delay] advance the test clock instead of wall time
+   */
+  constructor(url, user, password, delay) {
     assert.ok(url.length <= 128);
     this.url = url;
     this.user = user;
@@ -45,6 +49,9 @@ export class FakeOpenPaper {
     this.bmp = /** @type {Buffer|null} */ (null);
     this.sleep = 0;
     this.draws = 0;
+    this.wakes = 0;
+    this.delay =
+      delay ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     /** @type {Array<{headers: Record<string, string>, status: number, response: Headers}>} */
     this.requests = [];
   }
@@ -59,8 +66,14 @@ export class FakeOpenPaper {
   headers(options = {}) {
     return {
       Authorization: `Basic ${Buffer.from(`${this.user}:${this.password}`).toString("base64")}`,
+      "X-OpenPaper-Battery-Millivolts": "4800",
+      "X-OpenPaper-USB-Connected": "0",
+      "X-OpenPaper-Charging": "0",
+      "X-OpenPaper-Firmware-Version": "0.1.41",
       "X-OpenPaper-Display": "epd13",
       "X-OpenPaper-Wakeup": options.wake ?? "timer",
+      "X-OpenPaper-WiFi-RSSI": "-68",
+      "X-OpenPaper-Orientation": "0",
       ...options.headers,
     };
   }
@@ -73,6 +86,21 @@ export class FakeOpenPaper {
         ([key]) => key.toLowerCase() !== "if-none-match",
       ),
     );
+    // Keep explicit malformed telemetry malformed on both legs. Normal wakes
+    // alternate between orientation appearing on the real GET and changing.
+    headers["X-OpenPaper-WiFi-RSSI"] = String(
+      Number(headers["X-OpenPaper-WiFi-RSSI"]) + 1,
+    );
+    if (this.wakes % 2 && !options.headers?.["X-OpenPaper-Orientation"])
+      delete headers["X-OpenPaper-Orientation"];
+    else {
+      const orientation = Number(headers["X-OpenPaper-Orientation"]);
+      headers["X-OpenPaper-Orientation"] = String(
+        orientation >= 0 && orientation <= 3
+          ? (orientation + 1) % 4
+          : orientation + 1,
+      );
+    }
     return new Promise((resolve, reject) => {
       const req = request(
         this.url,
@@ -83,25 +111,47 @@ export class FakeOpenPaper {
             if (value !== undefined) response.set(key, String(value));
           const status = res.statusCode ?? 0;
           this.requests.push({ headers, status, response });
-          if (status >= 400) this.error();
           // destroy() is deliberate, not a transfer error for this leg.
           res.destroy();
           resolve({ status, headers: response });
         },
       );
-      req.on("error", (error) => {
-        this.error();
-        reject(error);
-      });
+      req.on("error", reject);
       req.end();
     });
   }
-  /** @param {{wake?: string, method?: string, failDownload?: boolean, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
+  /** @param {{wake?: string, method?: string, failDownload?: boolean|number, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
   async wake(options = {}) {
+    this.wakes++;
     try {
-      await this.probe(options);
+      // getRedirect does not decide whether the update failed.
+      await this.probe(options).catch(() => {});
       await options.between?.();
-      return await this.real(options);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const response = await this.real({
+            ...options,
+            failDownload:
+              options.failDownload === true ||
+              (typeof options.failDownload === "number" &&
+                attempt < options.failDownload),
+            headers: {
+              ...options.headers,
+              "X-OpenPaper-WiFi-RSSI": String(
+                Number(options.headers?.["X-OpenPaper-WiFi-RSSI"] ?? -68) -
+                  attempt,
+              ),
+            },
+          });
+          if (!response.failed || attempt === 2) {
+            if (response.failed) this.error();
+            return response;
+          }
+        } catch (error) {
+          if (attempt === 2) throw error;
+        }
+        await this.delay(attempt === 0 ? 1000 : 3000);
+      }
     } catch (error) {
       this.error();
       throw error;
@@ -135,15 +185,29 @@ export class FakeOpenPaper {
         const modified = response.headers.get("last-modified") ?? "";
         const etag = response.headers.get("etag");
         const validator = etag ? `etag:${etag}` : modified;
-        if (validator === this.validator || modified === this.validator)
-          return { status: response.status, headers: response.headers, body };
+        if (
+          !options.forced &&
+          (validator === this.validator || modified === this.validator)
+        )
+          return {
+            status: response.status,
+            headers: response.headers,
+            body,
+            failed: false,
+          };
         readOpenPaperBmp(body);
         this.bmp = body;
         this.validator = validator;
         this.draws++;
       }
-    } else this.error();
-    if (options.failDownload) this.error();
-    return { status: response.status, headers: response.headers, body };
+    }
+    return {
+      status: response.status,
+      headers: response.headers,
+      body,
+      failed:
+        !!options.failDownload ||
+        (response.status !== 200 && response.status !== 304),
+    };
   }
 }

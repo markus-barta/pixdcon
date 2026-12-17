@@ -5,7 +5,10 @@
  * explicitly advance; motion/reset/HEAD never advance the schedule.
  * Timer drift allowance: 3% of interval, capped at 120 s, never across night.
  * Offline firmware sends a body-dropping, unconditional probe then a real
- * GET. Pair those within 10 s using a persisted playback snapshot, never committing a
+ * GET. Pair those within 10 s of arrival using only wake-fixed headers
+ * (wakeup, battery, USB, charging, firmware and display), with a persisted
+ * playback snapshot. RSSI is sampled per request and orientation can change
+ * or appear between legs, so neither identifies a wake. Never commit a
  * probe's proposed pointer, choice, card exit or interval. The real GET uses
  * the untouched state; only its ETag can acknowledge a due timer. Ten seconds
  * covers the observed ~1 s pair and our 8 s render budget, below the ~30 s
@@ -502,6 +505,7 @@ export class OpenPaperFrames {
   }
   /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head */
   async current(name, headers, head) {
+    const arrivedAt = this.deps.clock.now();
     const previous = this.locks.get(name) ?? Promise.resolve();
     const request = { active: true };
     const timer = new AbortController();
@@ -519,24 +523,28 @@ export class OpenPaperFrames {
           let probe = false;
           let wake = null;
           if (!head) {
-            // No credentials in the marker. Same firmware headers identify
-            // the two legs even when an error cleared the stored validator.
+            // Only values fixed per wake identify its legs. A cleared
+            // validator, fresh RSSI or new orientation must still pair.
             const signature = createHash("sha256")
               .update(
                 JSON.stringify(
-                  Object.entries(headers)
-                    .filter(([key]) => key.startsWith("x-openpaper-"))
-                    .sort(),
+                  [
+                    "wakeup",
+                    "battery-millivolts",
+                    "usb-connected",
+                    "charging",
+                    "firmware-version",
+                    "display",
+                  ].map((key) => headers[`x-openpaper-${key}`] ?? null),
                 ),
               )
               .digest("hex");
-            const now = this.deps.clock.now();
             const pending = c.wake;
             const paired =
               pending &&
               pending.signature === signature &&
-              now >= pending.at &&
-              now - pending.at <= WAKE_WINDOW_MS &&
+              arrivedAt >= pending.at &&
+              arrivedAt - pending.at <= WAKE_WINDOW_MS &&
               pending.expected === this.wakeKey(c);
             const newButton =
               paired &&
@@ -547,7 +555,7 @@ export class OpenPaperFrames {
             if (!paired || newButton) {
               probe = !headers["if-none-match"];
               wake = {
-                at: now,
+                at: arrivedAt,
                 signature,
                 expected: this.wakeKey(c),
                 base: structuredClone({
