@@ -173,6 +173,7 @@ test("OpenPaper page: URL from opened address and 128-character limit; volts/low
   assert.doesNotMatch(chips, /%|left/);
   assert.match(factsHtml(frame), /-65 dBm/);
   const form = formHtml(frame, "op");
+  assert.match(form, /Sierra 2/);
   for (const key of [
     "interval_min",
     "night",
@@ -296,7 +297,7 @@ test("OpenPaper connection sheet: copies all three fields, works without clipboa
   }
 });
 
-test("Spectra comparison: four labelled quarters share exactly one crop, JJN/Atkinson at saturation 1/1.3, all orientations", async () => {
+test("Spectra comparison: four labelled quarters share exactly one crop, JJN/Sierra 2 at saturation 1/1.3, all orientations", async () => {
   const source = await synthetic();
   const { preparePhoto, intoBuffer } =
     await import("../../src/frames/photo-layout.js");
@@ -326,7 +327,7 @@ test("Spectra comparison: four labelled quarters share exactly one crop, JJN/Atk
     for (let q = 0; q < 4; q++) {
       const part = ditherSpectra(rgb, width, height, {
         mixing: {
-          method: q < 2 ? "jarvis-judice-ninke" : "atkinson",
+          method: q < 2 ? "jarvis-judice-ninke" : "sierra-2",
           serpentine: false,
         },
         tone: { saturation: q % 2 ? 1.3 : 1 },

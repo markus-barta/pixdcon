@@ -91,15 +91,15 @@ export function registerFrameRoutes(server, frames) {
     const result = await frames.openpaper.current(ctx.params.name, ctx.req.headers, ctx.req.method === "HEAD");
     const unchanged = ctx.req.headers["if-none-match"] === result.etag;
     ctx.res.writeHead(unchanged ? 304 : 200, {
-      ETag: result.etag, "Cache-Control": "private, no-cache", "Content-Type": "image/bmp",
+      ETag: result.etag, "Last-Modified": result.modified, "Cache-Control": "private, no-cache", "Content-Type": "image/bmp",
       ...(unchanged ? {} : { "Content-Length": result.bmp.length }),
       "X-OpenPaper-Sleep-Seconds": result.sleep,
     });
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
     return HANDLED;
   }, {
-    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
-    ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Persisted 10 s probe/real GET pair makes one decision; probe preserves pointer, schedule, choices and cards across restart. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
+    ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag, stable Last-Modified per ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
     errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
   });
 
@@ -146,7 +146,7 @@ export function registerFrameRoutes(server, frames) {
     await clients.save();
     frames.openpaper.prewarm(name);
     return server.answer({ok:true});
-  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, JJN/Atkinson at saturation 1/1.3; full sleep interval or night end, until Next, Choose or button",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
+  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, JJN/Sierra 2 at saturation 1/1.3; full sleep interval or night end, until Next, Choose or button",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
 
   // --- the frame's side ------------------------------------------------------
 

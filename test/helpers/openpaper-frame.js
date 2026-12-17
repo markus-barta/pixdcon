@@ -1,8 +1,10 @@
 /** Strict offline firmware double (format facts in PIXD-173, no vendor code).
- * It retains an ETag only after a fully accepted BMP. A failed transfer keeps
- * the old image/tag, and the next retry is a timer request with that old tag.
+ * Every wake sends a body-dropping unconditional probe and then the real
+ * GET. Its persisted string is "etag:<tag>"; any error clears it. Firmware
+ * also compares Last-Modified with that string, including empty == empty.
  */
 import assert from "node:assert/strict";
+import { request } from "node:http";
 
 /** @param {Buffer} bmp */
 export function readOpenPaperBmp(bmp) {
@@ -39,21 +41,87 @@ export class FakeOpenPaper {
     this.url = url;
     this.user = user;
     this.password = password;
-    this.etag = /** @type {string|null} */ (null);
+    this.validator = "";
     this.bmp = /** @type {Buffer|null} */ (null);
     this.sleep = 0;
+    this.draws = 0;
+    /** @type {Array<{headers: Record<string, string>, status: number, response: Headers}>} */
+    this.requests = [];
   }
-  /** @param {{wake?: string, method?: string, failDownload?: boolean, headers?: Record<string, string>, forced?: boolean}} [options] */
-  async wake(options = {}) {
-    const method = options.method ?? "GET";
-    const headers = {
+  get etag() {
+    return this.validator.startsWith("etag:") ? this.validator.slice(5) : null;
+  }
+  error() {
+    this.validator = "";
+    this.bmp = null; // Firmware paints an error instead of keeping the photo.
+  }
+  /** @param {{wake?: string, method?: string, headers?: Record<string, string>}} options */
+  headers(options = {}) {
+    return {
       Authorization: `Basic ${Buffer.from(`${this.user}:${this.password}`).toString("base64")}`,
       "X-OpenPaper-Display": "epd13",
       "X-OpenPaper-Wakeup": options.wake ?? "timer",
       ...options.headers,
+    };
+  }
+  /** Drop the socket as soon as response headers arrive, without reading data.
+   * @param {{wake?: string, method?: string, headers?: Record<string, string>}} [options]
+   */
+  async probe(options = {}) {
+    const headers = Object.fromEntries(
+      Object.entries(this.headers(options)).filter(
+        ([key]) => key.toLowerCase() !== "if-none-match",
+      ),
+    );
+    return new Promise((resolve, reject) => {
+      const req = request(
+        this.url,
+        { method: options.method ?? "GET", headers },
+        (res) => {
+          const response = new Headers();
+          for (const [key, value] of Object.entries(res.headers))
+            if (value !== undefined) response.set(key, String(value));
+          const status = res.statusCode ?? 0;
+          this.requests.push({ headers, status, response });
+          if (status >= 400) this.error();
+          // destroy() is deliberate, not a transfer error for this leg.
+          res.destroy();
+          resolve({ status, headers: response });
+        },
+      );
+      req.on("error", (error) => {
+        this.error();
+        reject(error);
+      });
+      req.end();
+    });
+  }
+  /** @param {{wake?: string, method?: string, failDownload?: boolean, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
+  async wake(options = {}) {
+    try {
+      await this.probe(options);
+      await options.between?.();
+      return await this.real(options);
+    } catch (error) {
+      this.error();
+      throw error;
+    }
+  }
+  /** Exposed to test a restart or a missing real leg, not to skip probes in schedule tests.
+   * @param {{wake?: string, method?: string, failDownload?: boolean, headers?: Record<string, string>, forced?: boolean}} [options]
+   */
+  async real(options = {}) {
+    const method = options.method ?? "GET";
+    const headers = {
+      ...this.headers(options),
       ...(this.etag && !options.forced ? { "If-None-Match": this.etag } : {}),
     };
     const response = await fetch(this.url, { method, headers });
+    this.requests.push({
+      headers,
+      status: response.status,
+      response: response.headers,
+    });
     const body = Buffer.from(await response.arrayBuffer());
     if (response.status === 200 || response.status === 304) {
       const sleep = response.headers.get("x-openpaper-sleep-seconds");
@@ -64,12 +132,18 @@ export class FakeOpenPaper {
         assert.ok(this.bmp);
         assert.equal(body.length, 0);
       } else if (method !== "HEAD" && !options.failDownload) {
+        const modified = response.headers.get("last-modified") ?? "";
+        const etag = response.headers.get("etag");
+        const validator = etag ? `etag:${etag}` : modified;
+        if (validator === this.validator || modified === this.validator)
+          return { status: response.status, headers: response.headers, body };
         readOpenPaperBmp(body);
         this.bmp = body;
-        this.etag = response.headers.get("etag");
-        assert.ok(this.etag);
+        this.validator = validator;
+        this.draws++;
       }
-    }
+    } else this.error();
+    if (options.failDownload) this.error();
     return { status: response.status, headers: response.headers, body };
   }
 }

@@ -18,6 +18,7 @@ const kernels = /** @type {const} */ ([
   "jarvis-judice-ninke",
   "floyd-steinberg",
   "atkinson",
+  "sierra-2",
 ]);
 /** @param {number[]} rgb @param {number} [w] @param {number} [h] */
 function solid(rgb, w = 128, h = 128) {

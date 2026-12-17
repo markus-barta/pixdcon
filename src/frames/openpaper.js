@@ -4,8 +4,18 @@
  * later. A late acknowledged timer advances once. Buttons and page choices
  * explicitly advance; motion/reset/HEAD never advance the schedule.
  * Timer drift allowance: 3% of interval, capped at 120 s, never across night.
- * Render first, persist before answering; serialize requests per frame. The
- * speculative current/next render never mutates the delivery pointer.
+ * Offline firmware sends a body-dropping, unconditional probe then a real
+ * GET. Pair those within 10 s using a persisted playback snapshot, never committing a
+ * probe's proposed pointer, choice, card exit or interval. The real GET uses
+ * the untouched state; only its ETag can acknowledge a due timer. Ten seconds
+ * covers the observed ~1 s pair and our 8 s render budget, below the ~30 s
+ * button wake / ~45 s draw and far below 5/15/60 min retries. Double-press
+ * wakes need no press-time debounce. Retain the snapshot for the whole window:
+ * an orphan probe then another pair must not step twice. A button acknowledging
+ * the newly offered ETag proves a new wake and starts another session at once.
+ * Indistinguishable validator-less wakes inside the window share one decision.
+ * A lone probe expires without consuming anything; restart preserves it.
+ * Render first, persist before answering; serialize requests per frame.
  */
 import { statSync } from "node:fs";
 import { RENDERER_VERSION, CALIBRATION_HASH } from "./spectra.js";
@@ -27,6 +37,7 @@ const tagOf = (bytes, identity) =>
   `"${createHash("sha256").update(identity).update(bytes).digest("hex")}"`;
 /** @param {string} guid */
 const keyOf = (guid) => guid.replaceAll("-", "").toUpperCase();
+export const WAKE_WINDOW_MS = 10_000;
 
 /** Valid telemetry only; absent/malformed headers leave the previous measurement.
  * @param {import('node:http').IncomingHttpHeaders} headers
@@ -164,8 +175,8 @@ export class OpenPaperFrames {
       tz: this.deps.zone,
     }).nextAt;
   }
-  /** @param {string} name */
-  sleepSeconds(name) {
+  /** @param {string} name @param {number} [since] */
+  sleepSeconds(name, since = undefined) {
     const now = this.deps.clock.now();
     const c = this.client(name);
     const night = /** @type {{start: string, end: string}|null} */ (
@@ -175,12 +186,12 @@ export class OpenPaperFrames {
     const at =
       inNight(p.hour * 60 + p.minute, night) && night
         ? nextLocalTime(now, night.end, this.deps.zone, 0)
-        : (this.nextAt(name) ?? now + Number(c.settings.interval_min) * 60_000);
+        : (this.nextAt(name, since) ??
+          now + Number(c.settings.interval_min) * 60_000);
     return Math.max(60, Math.min(86400, Math.ceil((at - now) / 1000)));
   }
-  /** @param {string} name @param {string|null} [chosen] */
-  plan(name, chosen = null) {
-    const c = this.client(name);
+  /** @param {string} name @param {string|null} [chosen] @param {Pick<import('./clients.js').ClientRecord, 'current'|'playlist'>} [c] */
+  plan(name, chosen = null, c = this.client(name)) {
     const all = [...this.deps.album.photos()];
     // Keep a removed photo's place as a left-out tombstone, so its successor
     // is still next in both date and saved random rounds.
@@ -199,7 +210,7 @@ export class OpenPaperFrames {
       leftOut: new Set(
         all.filter((p) => !visible.has(p.guid)).map((p) => p.guid),
       ),
-      order: c.settings.order === "random" ? "random" : "date",
+      order: this.client(name).settings.order === "random" ? "random" : "date",
       state: c.playlist,
       lastShown: chosen === c.current?.guid ? null : (c.current?.guid ?? null),
       count: 1,
@@ -468,6 +479,27 @@ export class OpenPaperFrames {
       throw new Error("Spectra preview unavailable");
     return this.deps.render.spectraPreview(bmp);
   }
+  /** Relevant playback inputs only, normalised across clients.json revival.
+   * An admin choice/settings/card/hidden change starts a fresh decision.
+   * @param {import('./clients.js').ClientRecord} c
+   */
+  wakeKey(c) {
+    const p = c.playlist;
+    return JSON.stringify([
+      c.rev,
+      c.current ? [c.current.guid, c.current.since, c.current.etag] : null,
+      p.seed,
+      p.order ?? null,
+      p.rounds,
+      p.seeds ?? [],
+      p.handed,
+      p.at ?? null,
+      p.next ?? null,
+      c.testCard ?? false,
+      c.comparisonPhoto ?? null,
+      this.deps.clients.hidden.rev,
+    ]);
+  }
   /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head */
   async current(name, headers, head) {
     const previous = this.locks.get(name) ?? Promise.resolve();
@@ -483,7 +515,58 @@ export class OpenPaperFrames {
               "render_pending",
               "Picture is warming; retry shortly",
             );
-          return await this.deliver(name, headers, head, request);
+          const c = this.client(name);
+          let probe = false;
+          let wake = null;
+          if (!head) {
+            // No credentials in the marker. Same firmware headers identify
+            // the two legs even when an error cleared the stored validator.
+            const signature = createHash("sha256")
+              .update(
+                JSON.stringify(
+                  Object.entries(headers)
+                    .filter(([key]) => key.startsWith("x-openpaper-"))
+                    .sort(),
+                ),
+              )
+              .digest("hex");
+            const now = this.deps.clock.now();
+            const pending = c.wake;
+            const paired =
+              pending &&
+              pending.signature === signature &&
+              now >= pending.at &&
+              now - pending.at <= WAKE_WINDOW_MS &&
+              pending.expected === this.wakeKey(c);
+            const newButton =
+              paired &&
+              headers["x-openpaper-wakeup"] === "button" &&
+              pending.offered &&
+              headers["if-none-match"] === pending.offered.etag &&
+              pending.offered.etag !== pending.base.current?.etag;
+            if (!paired || newButton) {
+              probe = !headers["if-none-match"];
+              wake = {
+                at: now,
+                signature,
+                expected: this.wakeKey(c),
+                base: structuredClone({
+                  current: c.current,
+                  playlist: c.playlist,
+                  testCard: c.testCard,
+                  comparisonPhoto: c.comparisonPhoto,
+                }),
+              };
+            } else wake = pending;
+            c.wake = wake;
+            try {
+              await this.deps.clients.save();
+            } catch (error) {
+              c.wake = pending;
+              throw error;
+            }
+          }
+          return await this.deliver(name, headers, head, request, probe, wake);
         } finally {
           if (this.locks.get(name) === work) this.locks.delete(name);
         }
@@ -508,9 +591,10 @@ export class OpenPaperFrames {
       timer.abort();
     }
   }
-  /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head @param {{active: boolean}} request @returns {Promise<{bmp: Buffer, etag: string, sleep: number}>} */
-  async deliver(name, headers, head, request) {
+  /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head @param {{active: boolean}} request @param {boolean} probe @param {import('./clients.js').ClientRecord['wake']} wake @returns {Promise<{bmp: Buffer, etag: string, modified: string, sleep: number}>} */
+  async deliver(name, headers, head, request, probe, wake) {
     const c = this.client(name);
+    const state = wake?.base ?? c;
     const telemetry = openPaperTelemetry(headers);
     if (!head) this.deps.clients.seenOpenPaper(name, telemetry);
     if (telemetry.display === "epd7") {
@@ -521,10 +605,12 @@ export class OpenPaperFrames {
         "OpenPaper L needs display epd13",
       );
     }
-    if (!head && c.testCard && telemetry.wakeup === "button")
-      this.deps.clients.openPaperCard(name, false);
+    // A button proposes leaving a held card; commit only on the real leg,
+    // after rendering and persistence succeed.
+    const card =
+      state.testCard === true && (head || telemetry.wakeup !== "button");
     if (
-      (!c.testCard || c.comparisonPhoto) &&
+      (!card || state.comparisonPhoto) &&
       (!this.deps.album.status().set || !this.photos(name).length)
     )
       throw new HttpError(404, "no_images", "No photos for this frame");
@@ -532,34 +618,46 @@ export class OpenPaperFrames {
     const night = /** @type {any} */ (c.settings.night);
     const local = localParts(now, this.deps.zone);
     const atNight = inNight(local.hour * 60 + local.minute, night);
-    const due = this.nextAt(name);
+    const due = state.current ? this.nextAt(name, state.current.since) : null;
     const drift = Math.min(
       120_000,
       Number(c.settings.interval_min) * 60_000 * 0.03,
     );
-    const acknowledged = headers["if-none-match"] === c.current?.etag;
+    const validator = headers["if-none-match"];
+    const acknowledged =
+      typeof validator === "string" &&
+      (validator === state.current?.etag ||
+        (wake?.offered?.guid === state.current?.guid &&
+          validator === wake?.offered?.etag));
     const step =
       !head &&
       (telemetry.wakeup === "button" ||
         (telemetry.wakeup === "timer" &&
           acknowledged &&
-          c.current &&
+          state.current &&
           !atNight &&
           due !== null &&
           now >= due - drift));
     const visible = this.photos(name);
     const validCurrent =
-      c.current && visible.some((p) => p.guid === c.current?.guid);
+      state.current && visible.some((p) => p.guid === state.current?.guid);
     const chosen =
-      c.playlist.next && visible.some((p) => p.guid === c.playlist.next)
-        ? c.playlist.next
+      state.playlist.next && visible.some((p) => p.guid === state.playlist.next)
+        ? state.playlist.next
         : null;
-    const change = !head && (!validCurrent || step || chosen !== null);
-    const plan = this.plan(name, chosen);
-    const guid = c.testCard
-      ? (c.comparisonPhoto ?? "test-card")
-      : ((change || !validCurrent ? plan.items[0]?.guid : c.current?.guid) ??
-        visible[0]?.guid);
+    // Once this session offered a successor, every later leg keeps it,
+    // even if its validator is absent/newer than the snapshot's. An older
+    // conditional real GET can still promote an overdue retry to a step.
+    const offeredChange =
+      wake?.offered && wake.offered.guid !== state.current?.guid;
+    const change =
+      !head && (!validCurrent || step || chosen !== null || !!offeredChange);
+    const plan = this.plan(name, chosen, state);
+    const guid = card
+      ? (state.comparisonPhoto ?? "test-card")
+      : ((change || !validCurrent
+          ? plan.items[0]?.guid
+          : state.current?.guid) ?? visible[0]?.guid);
     if (!guid)
       throw new HttpError(404, "no_images", "No photos for this frame");
     const rev = c.rev;
@@ -571,14 +669,14 @@ export class OpenPaperFrames {
     const hiddenRev = this.deps.clients.hidden.rev;
     let bmp;
     try {
-      bmp = await this.rendered(name, guid, c.testCard === true);
+      bmp = await this.rendered(name, guid, card);
     } catch (error) {
       if (
-        !c.testCard &&
+        !card &&
         request.active &&
         this.skipped(name).some((p) => p.guid === guid)
       )
-        return this.deliver(name, headers, head, request);
+        return this.deliver(name, headers, head, request, probe, wake);
       throw error;
     }
     if (
@@ -592,7 +690,7 @@ export class OpenPaperFrames {
       this.key(name, guid) !== sourceKey ||
       c.tokenSha256 !== tokenHash ||
       this.deps.clients.hidden.rev !== hiddenRev ||
-      ((!c.testCard || comparisonPhoto) &&
+      ((!card || comparisonPhoto) &&
         !this.photos(name).some((p) => p.guid === guid))
     )
       throw new HttpError(
@@ -602,11 +700,31 @@ export class OpenPaperFrames {
       );
     const etag = tagOf(
       bmp,
-      `${c.testCard ? (comparisonPhoto ? "comparison" : "card") : "photo"}/${this.key(name, guid)}/${c.rev}`,
+      `${card ? (comparisonPhoto ? "comparison" : "card") : "photo"}/${this.key(name, guid)}/${c.rev}`,
     );
-    if (!head && !c.testCard) {
-      const old = c.current;
-      const playlist = c.playlist;
+    const old = {
+      current: c.current,
+      playlist: c.playlist,
+      testCard: c.testCard,
+      comparisonPhoto: c.comparisonPhoto,
+      modified: c.modified,
+      wake: c.wake,
+    };
+    // Firmware also compares Last-Modified with its stored validator (even
+    // empty == empty). Keep an exact persisted ETag/date association, including
+    // revisited photos and cards. Resolve same-second changes backwards so
+    // dates are unique, valid HTTP dates and never ahead of the server clock.
+    const modified = { ...c.modified };
+    if (modified[etag] === undefined) {
+      const used = new Set(Object.values(modified));
+      let second = Math.floor(now / 1000);
+      while (used.has(second)) second--;
+      modified[etag] = second;
+    }
+    c.modified = modified;
+    if (!head && !probe && !card) {
+      c.testCard = false;
+      c.comparisonPhoto = null;
       this.deps.clients.deliveredOpenPaper(
         name,
         {
@@ -617,25 +735,40 @@ export class OpenPaperFrames {
               !acknowledged &&
               due !== null &&
               now >= due)
-              ? this.deps.clock.now()
-              : (c.current?.since ?? now),
+              ? wake?.offered?.guid === guid
+                ? wake.offered.since
+                : this.deps.clock.now()
+              : (state.current?.since ?? now),
           etag,
           renderKey: this.key(name, guid),
           settingsRev: c.rev,
           taken: this.deps.album.photo(guid)?.taken,
         },
-        change ? { ...plan.state, next: null } : c.playlist,
+        change ? { ...plan.state, next: null } : state.playlist,
       );
-      try {
-        await this.deps.clients.save();
-      } catch (error) {
-        c.current = old;
-        c.playlist = playlist;
-        throw error;
-      }
-    } else if (!head) await this.deps.clients.save();
+    }
+    if (!head && !probe && wake)
+      c.wake = {
+        ...wake,
+        expected: this.wakeKey(c),
+        ...(!card && c.current ? { offered: c.current } : {}),
+      };
+    try {
+      await this.deps.clients.save();
+    } catch (error) {
+      Object.assign(c, old);
+      throw error;
+    }
     this.prewarm(name);
-    return { bmp, etag, sleep: this.sleepSeconds(name) };
+    return {
+      bmp,
+      etag,
+      modified: new Date(modified[etag] * 1000).toUTCString(),
+      sleep: this.sleepSeconds(
+        name,
+        probe && change && !card ? now : undefined,
+      ),
+    };
   }
   async stop() {
     this.stopped = true;

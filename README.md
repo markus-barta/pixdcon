@@ -304,12 +304,26 @@ unknown credentials all get the same 401 with `WWW-Authenticate: Basic`.
 
 pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 180), night
 pause, date or shuffled order, fill or fit, orientation, date and photo number, saturation,
-contrast, dither (Jarvis–Judice–Ninke by default, Floyd–Steinberg or Atkinson), serpentine
+contrast, dither (Jarvis–Judice–Ninke by default, Floyd–Steinberg, Atkinson or Sierra 2), serpentine
 scan (on by default), and caption inset (default 36 px for the mat). Orientation is the panel's clockwise
 turn seen from the front, from native portrait. The firmware's sensor may additionally turn
 it 180°. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
 percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
+
+Each firmware wake sends two GETs: an unconditional probe whose body it drops, then the real
+request, with `If-None-Match` when it still has a validator. pixdcon pairs them in a persisted
+10-second wake session. The probe offers a picture without changing the schedule, pointer,
+pending page choice or held card; the real request decides from that untouched state. Both
+offer the same photo unless the real request's ETag acknowledges a due timer. A lone probe
+expires without consuming a photo; a restart between requests preserves the pair, also when
+neither request has a validator. The window covers the observed ~1-second pair and the 8-second
+render budget, below the ~30-second button wake delay and ~45-second picture draw, and far below
+5/15/60-minute retries. The snapshot lasts the full window so an orphan probe followed by
+another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
+a new decision at once; indistinguishable requests without a validator inside the window
+share one decision. A double press needs no press-time debounce. A dropped probe connection
+is normal.
 
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
 it never advances early across the night pause. Days late still advances once. A button or
@@ -319,20 +333,26 @@ answer. `If-None-Match` acknowledges the last delivered picture: a timer with an
 or none after a failed first download, retries the same photo even when late. A forced reset
 without a tag fetches the same picture again. Settings change its ETag without stepping before the change is due; an acknowledged due timer
 still steps after a settings change or a numbered album addition. An overdue unacknowledged
-timer retries its photo with a full new interval.
+timer retries its photo with a full new interval, counted from the real request. An error clears
+the firmware's stored validator (and replaces the picture with its error screen); recovery
+offers the same photo again, without skipping ahead.
 Left-out photos and photos removed from the album are skipped; no album or no eligible photos
 returns 404 `no_images`. The preview says **Offered to the frame**: the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
 It works without an album or with all photos left out. **Compare dithers** holds one visible album
-photo in four labelled quarters with the same crop: Jarvis–Judice–Ninke and Atkinson, each at
+photo in four labelled quarters with the same crop: Jarvis–Judice–Ninke and Sierra 2, each at
 saturation 1 and 1.3, using the current contrast, orientation, fit, focus and serpentine setting.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
 shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
 album sync does not retry it. A changed source file or metadata makes it eligible again.
 
-200 and 304 carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
+200 and 304 carry `ETag` and a valid, non-empty `Last-Modified`, stable for each ETag and distinct
+from other tags for that frame, including same-second changes, cards and restarts. ETag is the
+validator that decides whether a timer can advance; Last-Modified prevents the firmware's
+empty-validator comparison from suppressing a recovery draw.
+Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
 night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
 runs in the existing worker pool and a cold fetch waiting 8 s returns 503 `render_pending`.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
@@ -340,7 +360,8 @@ not dither it again. The renderer shares EXIF, crop and face focus with Inkplate
 the measured panel range, applies contrast around perceptual mid grey, reduces chroma only
 as far as the ink gamut forces, and selects only enclosing inks (black/white for greys). It
 diffuses bounded error in linear RGB and adds binary black captions with
-a white ring after dithering. Atkinson distributes six eighths of the error, giving a stronger
+a white ring after dithering. Sierra 2 is the two-row, divisor-16 kernel; serpentine applies to
+all four methods. Atkinson distributes six eighths of the error, giving a stronger
 tone change than the full-error kernels. Ink palette, mixing and tone are separate renderer
 inputs; renderer version, calibration hash and source identity invalidate every cached variant.
 Palette source: epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.

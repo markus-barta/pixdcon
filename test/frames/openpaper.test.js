@@ -16,6 +16,7 @@ import {
   RENDERER_VERSION,
   CALIBRATION_HASH,
 } from "../../src/frames/spectra.js";
+import { WAKE_WINDOW_MS } from "../../src/frames/openpaper.js";
 import { CLIENT_TYPES } from "../../src/frames/schema.js";
 import { FakeOpenPaper, readOpenPaperBmp } from "../helpers/openpaper-frame.js";
 import { requireNetGuard } from "../helpers/harness.js";
@@ -176,7 +177,7 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
     frames = new FramesService({
       dir,
       clock,
-      logger: quiet,
+      logger: /** @type {any} */ (logger),
       album,
       render,
       zone: "Europe/Vienna",
@@ -186,7 +187,7 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
       port: 0,
       host: "127.0.0.1",
       webRoot: resolve("web"),
-      logger: quiet,
+      logger: /** @type {any} */ (logger),
     });
     registerFrameRoutes(server, frames);
     base = `http://127.0.0.1:${(await server.start()).port}`;
@@ -602,6 +603,10 @@ test("OpenPaper: render deadline includes queued requests; timeout or a changed 
   const second = s.device.wake();
   await new Promise((resolve) => setTimeout(resolve, 30));
   await s.clock.advance(8001);
+  // Each firmware wake now has two HTTP budgets: let the timed-out probes
+  // reach their real GETs, then exhaust those queued/active requests too.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await s.clock.advance(8001);
   assert.deepEqual(
     (await Promise.all([first, second])).map((a) => a.status),
     [503, 503],
@@ -768,11 +773,11 @@ test("OpenPaper: decode failures skip at three, warn once, persist across restar
   s.frames().openpaper.cache.clear();
   s.photos[1].bytes++;
   s.render.bad.add("b");
-  // Avoid speculative attempts: count exactly three delivery decodes.
+  // Avoid speculative attempts: both firmware legs attempt delivery decodes.
   s.frames().openpaper.prewarm = () => {};
-  for (let n = 0; n < 3; n++) {
+  for (let n = 0; n < 2; n++) {
     const reply = await s.device.wake({ wake: "button" });
-    assert.equal(reply.status, n < 2 ? 500 : 200);
+    assert.equal(reply.status, n < 1 ? 500 : 200);
   }
   assert.equal(s.current()?.guid, "c");
   assert.equal(
@@ -894,3 +899,341 @@ test("OpenPaper: a newly added frame previews its initial photo before the devic
   );
   assert.equal(s.current(), null);
 });
+
+/** @param {Awaited<ReturnType<typeof stack>>} s */
+function playback(s) {
+  const c = s.frames().clients.get("paper");
+  // load() restores absent optional fields with their null/false defaults.
+  const playlist = {
+    ...c.playlist,
+    handedAt: c.playlist.handedAt ?? null,
+    schedule: c.playlist.schedule ?? null,
+    nextHanded: c.playlist.nextHanded ?? false,
+    nextFrom: c.playlist.nextFrom ?? null,
+    nextHandedAt: c.playlist.nextHandedAt ?? null,
+    beforeChoice: c.playlist.beforeChoice ?? null,
+    resume: c.playlist.resume ?? null,
+  };
+  return structuredClone({
+    current: c.current,
+    playlist,
+    testCard: c.testCard,
+    comparisonPhoto: c.comparisonPhoto,
+  });
+}
+
+test("OpenPaper real firmware: ten due timer wakes draw ten successive photos, probes leave due schedule untouched", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  for (let n = 1; n <= 10; n++) {
+    const before = playback(s);
+    const tag = s.device.etag;
+    await s.clock.advance(5 * 60_000);
+    const reply = await s.device.wake({
+      between: async () => {
+        assert.deepEqual(playback(s), before);
+        assert.equal(s.device.requests.at(-1)?.response.get("etag"), tag);
+      },
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(s.current()?.guid, ["a", "b", "c", "d"][n % 4]);
+    assert.equal(s.current()?.since, s.clock.now());
+    assert.equal(s.device.draws, n + 1);
+    assert.equal(s.device.sleep, 300);
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.headers["If-None-Match"], undefined);
+    assert.equal(real.headers["If-None-Match"], tag);
+  }
+});
+
+for (const restart of [false, true])
+  test(`OpenPaper real firmware: button pair advances exactly once, same photo on both legs, restart between legs ${restart}`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    const before = playback(s);
+    await s.device.wake({
+      wake: "button",
+      between: async () => {
+        assert.deepEqual(playback(s), before);
+        if (restart) {
+          await s.restart();
+          assert.deepEqual(playback(s), before);
+        }
+      },
+    });
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.device.draws, 2);
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.response.get("etag"), real.response.get("etag"));
+    assert.equal(
+      probe.response.get("last-modified"),
+      real.response.get("last-modified"),
+    );
+    // After a picture finishes (~45 s), a force/double press can reach
+    // the server immediately, without a 30 s press-time debounce.
+    await s.clock.advance(45_000);
+    await s.device.wake({ wake: "button", forced: true });
+    assert.equal(s.current()?.guid, "c");
+    assert.equal(s.device.draws, 3);
+  });
+
+test("OpenPaper real firmware: lost validator after errors redraws the offered photo, resets overdue interval only on real GET", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.clock.advance(5 * 60_000);
+  await s.device.wake({ failDownload: true });
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.validator, "");
+  assert.equal(s.device.bmp, null);
+  for (const minutes of [5, 15, 60]) {
+    await s.clock.advance(minutes * 60_000);
+    const before = playback(s);
+    const draws = s.device.draws;
+    const reply = await s.device.wake({
+      between: async () => {
+        assert.deepEqual(playback(s), before);
+        await s.restart();
+        assert.deepEqual(playback(s), before);
+      },
+    });
+    assert.equal(reply.status, 200);
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.current()?.since, s.clock.now());
+    assert.equal(s.device.draws, draws + 1);
+    assert.ok(s.device.bmp);
+    const [probe, real] = s.device.requests.slice(-2);
+    assert.equal(probe.headers["If-None-Match"], undefined);
+    assert.equal(real.headers["If-None-Match"], undefined);
+    assert.equal(probe.response.get("etag"), real.response.get("etag"));
+    assert.equal(
+      probe.response.get("last-modified"),
+      real.response.get("last-modified"),
+    );
+    s.device.error(); // Wi-Fi loss clears the validator too.
+  }
+});
+
+test("OpenPaper real firmware: probe only preserves initial, chosen, due and card state, including restart and expiration", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  for (const mode of [
+    "initial",
+    "due",
+    "choice",
+    "test-card",
+    "comparison-card",
+  ]) {
+    if (mode === "due") await s.clock.advance(5 * 60_000);
+    if (mode === "choice")
+      await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" });
+    if (mode.endsWith("card"))
+      await s.call("POST", `/api/v2/frames/clients/paper/${mode}`);
+    const before = playback(s);
+    const wake = mode.endsWith("card") ? "button" : "timer";
+    const probe = await s.device.probe({ wake });
+    assert.equal(probe.status, 200);
+    assert.deepEqual(playback(s), before, mode);
+    await s.restart();
+    assert.deepEqual(playback(s), before, mode);
+    // The restarted real leg commits the exact same candidate (or a due
+    // timer's successor, proven by the stored ETag).
+    if (mode !== "due") {
+      const real = await s.device.real({ wake });
+      assert.equal(probe.headers.get("etag"), real.headers.get("etag"), mode);
+      assert.equal(
+        probe.headers.get("last-modified"),
+        real.headers.get("last-modified"),
+        mode,
+      );
+    } else {
+      await s.clock.advance(WAKE_WINDOW_MS + 1);
+      assert.deepEqual(playback(s), before);
+      await s.device.wake();
+      assert.equal(
+        s.current()?.guid,
+        "b",
+        "expired probe did not consume the due step",
+      );
+    }
+  }
+  const before = playback(s);
+  await s.device.probe({ wake: "button" });
+  await s.clock.advance(5 * 60_000);
+  await s.restart();
+  assert.deepEqual(playback(s), before);
+  await s.device.wake({ wake: "button" });
+  assert.equal(
+    s.current()?.guid,
+    "c",
+    "a lone button probe did not skip its candidate",
+  );
+  assert.ok(
+    !s.logs.some((line) =>
+      /ECONNRESET|unhandled|request failed after/.test(line),
+    ),
+  );
+});
+
+test("OpenPaper real firmware: Last-Modified is valid on every 200/304/HEAD, stable per ETag and unique across same-second changes/restarts/cards", async (t) => {
+  const s = await stack(t);
+  /** @type {Map<string, string>} */ const dates = new Map();
+  /** @param {{headers: Headers}} reply */
+  const check = (reply) => {
+    const tag = reply.headers.get("etag");
+    const date = reply.headers.get("last-modified");
+    assert.ok(tag && date);
+    assert.equal(new Date(date).toUTCString(), date);
+    assert.ok(Date.parse(date) <= s.clock.now());
+    if (dates.has(tag)) assert.equal(date, dates.get(tag));
+    else {
+      assert.ok(![...dates.values()].includes(date));
+      dates.set(tag, date);
+    }
+  };
+  check(await s.device.wake());
+  assert.equal(s.device.validator, `etag:${s.device.etag}`);
+  check(await s.device.wake());
+  for (const contrast of [0.7, 0.8, 0.9]) {
+    await s.patch({ contrast });
+    check(await s.device.wake());
+  }
+  check(await s.device.wake({ method: "HEAD" }));
+  await s.restart();
+  check(await s.device.wake());
+  for (const card of ["test-card", "comparison-card"]) {
+    await s.call("POST", `/api/v2/frames/clients/paper/${card}`);
+    check(await s.device.wake());
+    check(await s.device.wake());
+  }
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "a" });
+  check(await s.device.wake()); // Same ETag as a previous photo visit.
+  for (const req of s.device.requests)
+    if (req.status === 200 || req.status === 304)
+      check({ headers: req.response });
+  assert.ok(dates.size >= 6);
+});
+
+test("OpenPaper fake firmware: missing Last-Modified means empty equals empty, errors clear etag: memory, recovery draws", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const original = op.current.bind(op);
+  op.current = async (...args) => ({
+    ...(await original(...args)),
+    modified: "",
+  });
+  await s.device.wake();
+  assert.equal(
+    s.device.draws,
+    0,
+    "firmware skips a 200 with empty Last-Modified and empty stored string",
+  );
+  assert.equal(s.device.validator, "");
+  op.current = original;
+  await s.device.wake();
+  assert.equal(s.device.draws, 1);
+  const stored = s.device.validator;
+  await s.patch({ saturation: 1.3, dither: "sierra-2" });
+  op.current = async (...args) => ({
+    ...(await original(...args)),
+    modified: stored,
+  });
+  await s.device.wake();
+  assert.equal(
+    s.device.draws,
+    1,
+    "Last-Modified equal to stored string also suppresses drawing a new ETag",
+  );
+  assert.equal(s.device.validator, stored);
+  op.current = original;
+  const password = s.device.password;
+  s.device.password = "synthetic-invalid";
+  assert.equal((await s.device.wake()).status, 401);
+  assert.equal(s.device.validator, "");
+  s.device.password = password;
+  await s.device.wake();
+  assert.equal(s.device.draws, 2);
+  assert.equal(s.current()?.guid, "a");
+});
+
+test("OpenPaper real firmware: failed real-leg persistence or unavailable album preserves a held card and pending choice", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  await s.device.wake();
+  const before = playback(s);
+  const clients = s.frames().clients;
+  const save = clients.save.bind(clients);
+  clients.save = () =>
+    clients.get("paper").testCard === false
+      ? Promise.reject(new Error("synthetic final pointer write failure"))
+      : save();
+  assert.equal((await s.device.wake({ wake: "button" })).status, 500);
+  assert.deepEqual(
+    playback(s),
+    before,
+    "failed commit restores card and pointer",
+  );
+  clients.save = save;
+  await s.album.setSource(null);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 404);
+  assert.deepEqual(
+    playback(s),
+    before,
+    "unavailable album cannot exit the card",
+  );
+  await s.album.setSource("synthetic");
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "b");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" });
+  const chosen = playback(s);
+  const failing = clients.save;
+  clients.save = () =>
+    clients.get("paper").current?.guid === "d"
+      ? Promise.reject(new Error("synthetic choice write failure"))
+      : save();
+  assert.equal((await s.device.wake()).status, 500);
+  assert.deepEqual(playback(s), chosen);
+  clients.save = failing;
+  await s.device.wake();
+  assert.equal(s.current()?.guid, "d");
+});
+
+for (const wake of ["timer", "button"])
+  test(`OpenPaper real firmware: orphan ${wake} probe followed by another pair inside the window never skips`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ interval_min: 5, night: null });
+    await s.device.wake();
+    await s.clock.advance(5 * 60_000);
+    const before = playback(s);
+    await s.device.probe({ wake });
+    assert.deepEqual(playback(s), before);
+    await s.restart();
+    await s.device.wake({ wake });
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.device.draws, 2);
+    assert.equal(s.device.sleep, 300);
+    // More unconditional/replayed legs from that same wake still offer B.
+    const since = s.current()?.since;
+    await s.clock.advance(1000);
+    const repeat = await s.device.probe({ wake });
+    assert.equal(repeat.headers.get("etag"), s.device.etag);
+    assert.equal(s.current()?.guid, "b");
+    assert.equal(s.current()?.since, since);
+    await s.restart();
+    if (wake === "timer") {
+      assert.equal((await s.device.real({ wake })).status, 304);
+      assert.equal(s.current()?.guid, "b");
+    } else {
+      // Replaying the pre-wake validator must not take another step.
+      const old = before.current?.etag;
+      const reply = await s.call("GET", s.credentials.path, undefined, {
+        ...s.device.headers({ wake }),
+        "If-None-Match": old ?? "",
+      });
+      assert.equal(reply.headers.get("etag"), s.device.etag);
+      assert.equal(s.current()?.guid, "b");
+    }
+  });

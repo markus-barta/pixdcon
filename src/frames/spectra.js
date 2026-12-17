@@ -51,11 +51,11 @@ const INKS = CALIBRATION.inks.map((ink) => ({
   light: ink.rgb.map((v) => LUT[v]),
 }));
 
-export const RENDERER_VERSION = 2;
+export const RENDERER_VERSION = 3;
 export const CALIBRATION_HASH = createHash("sha256")
   .update(JSON.stringify(CALIBRATION))
   .digest("hex");
-/** @typedef {"jarvis-judice-ninke"|"floyd-steinberg"|"atkinson"} Dither */
+/** @typedef {"jarvis-judice-ninke"|"floyd-steinberg"|"atkinson"|"sierra-2"} Dither */
 /** @typedef {{name: string, index: number, rgb: number[]}} Ink */
 /** @typedef {{saturation?: number, contrast?: number}} Tone */
 /** @typedef {{method?: Dither, serpentine?: boolean}} Mixing */
@@ -96,6 +96,18 @@ const KERNELS = Object.freeze({
       [0, 1, 1],
       [1, 1, 1],
       [0, 2, 1],
+    ],
+  },
+  "sierra-2": {
+    divisor: 16,
+    taps: [
+      [1, 0, 4],
+      [2, 0, 3],
+      [-2, 1, 1],
+      [-1, 1, 2],
+      [0, 1, 3],
+      [1, 1, 2],
+      [2, 1, 1],
     ],
   },
 });
@@ -482,7 +494,7 @@ export async function renderSpectraCard(options = {}) {
 }
 
 /** Same face-focused crop in every quarter; labels use binary caption inks.
- * Comparison uses current contrast/scan and fixed JJN/Atkinson × saturation 1/1.3.
+ * Comparison uses current contrast/scan and fixed JJN/Sierra 2 × saturation 1/1.3.
  * @param {Buffer|string} input @param {Options} [options]
  */
 export async function renderSpectraComparison(input, options = {}) {
@@ -495,7 +507,7 @@ export async function renderSpectraComparison(input, options = {}) {
   const { rgb, width, height } = await photoRaster(input, qw, qh, s);
   const picture = new Uint8Array(w * h).fill(6);
   for (let quarter = 0; quarter < 4; quarter++) {
-    const method = quarter < 2 ? "jarvis-judice-ninke" : "atkinson";
+    const method = quarter < 2 ? "jarvis-judice-ninke" : "sierra-2";
     const saturation = quarter % 2 ? 1.3 : 1;
     const photo = ditherSpectra(rgb, width, height, {
       mixing: { method, serpentine: s.serpentine },
@@ -510,7 +522,7 @@ export async function renderSpectraComparison(input, options = {}) {
       tile,
       qw,
       qh,
-      `${quarter < 2 ? "Jarvis–Judice–Ninke" : "Atkinson"} / ${saturation}`,
+      `${quarter < 2 ? "Jarvis–Judice–Ninke" : "Sierra 2"} / ${saturation}`,
       s.inset,
       false,
     );
