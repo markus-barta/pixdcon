@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; img-src 'self' file:; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+  />
+  <title>OpenPaper L · Print comparison</title>
+  <style>
+    :root {
+      --ink: #223731;
+      --muted: #526660;
+      --paper: #f0ede6;
+      --rule: #b6bdb4;
+      --accent: #a53a1a;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0 auto;
+      padding: 24px clamp(14px, 4vw, 86px);
+      background: var(--paper);
+      color: var(--ink);
+      font:
+        16px/1.4 "Avenir Next",
+        "Gill Sans",
+        sans-serif;
+    }
+    header,
+    nav,
+    footer,
+    .captions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header {
+      border-top: 3px solid var(--ink);
+      justify-content: space-between;
+      padding: 18px 0;
+    }
+    h1 {
+      font:
+        normal clamp(25px, 3vw, 48px)/1.1 "Iowan Old Style",
+        Georgia,
+        serif;
+      letter-spacing: -0.03em;
+      margin: 0;
+    }
+    small,
+    footer,
+    legend {
+      font:
+        12px/1.6 Menlo,
+        monospace;
+      color: var(--muted);
+    }
+    small,
+    legend {
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+    }
+    nav {
+      border-block: 1px solid var(--rule);
+      padding: 16px 0;
+      gap: 10px 24px;
+    }
+    select,
+    button {
+      font: inherit;
+      color: inherit;
+      padding: 5px 10px;
+      border: 1px solid var(--rule);
+      background: transparent;
+      cursor: pointer;
+    }
+    select {
+      font-weight: 600;
+      max-width: 100%;
+    }
+    button[aria-pressed="true"] {
+      background: var(--ink);
+      color: var(--paper);
+      border-color: var(--ink);
+    }
+    button:hover,
+    select:hover {
+      border-color: var(--accent);
+    }
+    fieldset {
+      padding: 0;
+      margin: 0;
+      border: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .captions {
+      padding: 12px 0;
+    }
+    .captions label {
+      flex: 1;
+      text-align: center;
+    }
+    main {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    figure {
+      margin: 0;
+      background: #fdfbf5;
+      display: grid;
+      justify-items: center;
+      align-content: center;
+      min-height: 290px;
+      padding: clamp(6px, 1.3vw, 22px);
+      box-shadow:
+        0 6px 12px #24372f12,
+        0 1px 2px #24372f22;
+    }
+    img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      max-height: calc(100vh - 295px);
+      object-fit: contain;
+    }
+    a {
+      color: var(--accent);
+    }
+    footer {
+      margin-top: 20px;
+      justify-content: space-between;
+    }
+    #hint {
+      margin: 0;
+      max-width: 85ch;
+    }
+    @media (max-width: 640px) {
+      body {
+        padding: 14px;
+      }
+      nav {
+        gap: 10px;
+      }
+      figure {
+        min-height: 120px;
+      }
+      .captions select {
+        font-size: 14px;
+      }
+      img {
+        max-height: none;
+      }
+    }
+  </style>
+  <header>
+    <h1>OpenPaper L &nbsp;·&nbsp; Print comparison</h1>
+    <small>150 ppi &nbsp; / &nbsp; Six inks</small>
+  </header>
+  <nav>
+    <fieldset>
+      <legend>Photograph</legend>
+      <select id="scene" aria-label="Photograph"></select>
+    </fieldset>
+    <fieldset id="views"><legend>Viewing distance</legend></fieldset>
+  </nav>
+  <div class="captions">
+    <label><select aria-label="Left method" id="left"></select></label>
+    <button id="reverse" title="Exchange sides" aria-label="Exchange sides">
+      ⇄
+    </button>
+    <label><select aria-label="Right method" id="right"></select></label>
+  </div>
+  <main>
+    <figure>
+      <a><img alt="" /></a>
+    </figure>
+    <figure>
+      <a><img alt="" /></a>
+    </figure>
+  </main>
+  <footer>
+    <p id="hint"></p>
+    <span>← → photo &nbsp; · &nbsp; <a href="gamut.png">Ink gamut</a></span>
+  </footer>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const titles = {
+      portrait: "Astronaut",
+      elder: "Window light",
+      hands: "Backlight",
+      lake: "Lake",
+      night: "Wet street",
+      infant: "Archive",
+    };
+    const methods = {
+      jjn: "Jarvis–Judice–Ninke",
+      sierra2: "Sierra 2",
+      feedback: "Feedback",
+      balance: "Balance",
+      print: "Print",
+      swap: "Swap",
+    };
+    const scenes = Object.keys(titles);
+    const modes = {
+      "40cm": "40 cm",
+      "1m": "1 m",
+      "3m": "3 m",
+      crop: "1∶1 crop",
+      full: "Full panel",
+    };
+    let mode = "1m";
+    for (const id of ["scene", "left", "right"]) {
+      const selector = $(id);
+      for (const [key, name] of Object.entries(
+        id === "scene" ? titles : methods,
+      ))
+        selector.add(new Option(name, key));
+      selector.onchange = draw;
+    }
+    $("right").value = "feedback";
+    for (const [key, name] of Object.entries(modes)) {
+      const b = document.createElement("button");
+      b.textContent = name;
+      b.value = key;
+      b.onclick = () => {
+        mode = key;
+        draw();
+      };
+      $("views").append(b);
+    }
+    function draw() {
+      const scene = $("scene").value;
+      for (const b of $("views").querySelectorAll("button"))
+        b.setAttribute("aria-pressed", b.value === mode);
+      const images = document.querySelectorAll("figure img");
+      for (const [n, id] of ["left", "right"].entries()) {
+        const m = $(id).value,
+          img = images[n];
+        const path = "compare/" + scene + "/" + m + "-" + mode + ".png";
+        img.alt = titles[scene] + " · " + methods[m] + " · " + modes[mode];
+        img.parentElement.href = path;
+        img.src = path;
+      }
+      $("hint").textContent = ["full", "crop"].includes(mode)
+        ? "Measured ink colours. Open either PNG at 100% for native dots."
+        : "Simulated vision. Display size and lighting affect the result. Open either PNG for its original size.";
+    }
+    $("reverse").onclick = () => {
+      const l = $("left"),
+        r = $("right");
+      [l.value, r.value] = [r.value, l.value];
+      draw();
+    };
+    document.onkeydown = (e) => {
+      if (
+        e.target.tagName === "SELECT" ||
+        !["ArrowLeft", "ArrowRight"].includes(e.key)
+      )
+        return;
+      const s = $("scene");
+      s.selectedIndex =
+        (s.selectedIndex + scenes.length + (e.key === "ArrowLeft" ? -1 : 1)) %
+        scenes.length;
+      draw();
+    };
+    draw();
+  </script>
+</html>
