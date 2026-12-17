@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import { HttpServer } from "../../src/api/http-server.js";
 import { manualClock, systemClock } from "../../src/core/clock.js";
+import { HttpError } from "../../src/core/errors.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
 import { RenderPool } from "../../src/frames/render-pool.js";
@@ -16,9 +18,16 @@ import {
   RENDERER_VERSION,
   CALIBRATION_HASH,
 } from "../../src/frames/spectra.js";
-import { WAKE_WINDOW_MS } from "../../src/frames/openpaper.js";
+import {
+  WAKE_WINDOW_MS,
+  REAL_RETRY_WINDOW_MS,
+} from "../../src/frames/openpaper.js";
 import { CLIENT_TYPES } from "../../src/frames/schema.js";
-import { FakeOpenPaper, readOpenPaperBmp } from "../helpers/openpaper-frame.js";
+import {
+  BODY_TRANSFER_MS,
+  FakeOpenPaper,
+  readOpenPaperBmp,
+} from "../helpers/openpaper-frame.js";
 import { requireNetGuard, startStack, waitFor } from "../helpers/harness.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -312,10 +321,10 @@ test("OpenPaper: accepted BMP, ETag 304, early/on-time/days-late timer once, fai
   assert.equal((await s.disk()).clients.paper.current.guid, "a");
   const before = structuredClone(s.current());
   assert.equal((await s.device.wake()).status, 304);
-  assert.equal(s.device.sleep, 1800);
+  assert.equal(s.device.sleep, 1791, "the first body took nine seconds");
   await s.clock.advance(60_000);
   await s.device.wake({ wake: "motion" });
-  assert.equal(s.device.sleep, 1740);
+  assert.equal(s.device.sleep, 1731);
   await s.clock.advance(27 * 60_000);
   assert.equal(
     (await s.device.wake()).status,
@@ -331,15 +340,16 @@ test("OpenPaper: accepted BMP, ETag 304, early/on-time/days-late timer once, fai
   assert.equal(s.current()?.guid, "b");
   const offered = structuredClone(s.current());
   await s.clock.advance(2 * 86400_000);
+  const retryAt = s.clock.now();
   const retry = await s.device.wake();
   assert.equal(retry.status, 200);
   assert.deepEqual(
     s.current(),
-    { ...offered, since: s.clock.now() },
+    { ...offered, since: retryAt },
     "retry keeps photo and starts a full interval",
   );
   assert.ok(offered);
-  offered.since = s.clock.now();
+  offered.since = retryAt;
   assert.equal(s.device.sleep, 1800);
   await s.restart();
   assert.deepEqual(s.current(), offered);
@@ -371,10 +381,11 @@ test("OpenPaper: failed first download and failed render never skip; settings re
   await s.device.wake({ failDownload: true });
   const first = structuredClone(s.current());
   await s.clock.advance(20 * 60_000);
+  const retryAt = s.clock.now();
   await s.device.wake();
-  assert.deepEqual(s.current(), { ...first, since: s.clock.now() });
+  assert.deepEqual(s.current(), { ...first, since: retryAt });
   assert.ok(first);
-  first.since = s.clock.now();
+  first.since = retryAt;
   assert.equal(s.device.sleep, 300);
   const oldEtag = s.device.etag;
   await s.patch({ saturation: 0.6 });
@@ -858,14 +869,19 @@ test("OpenPaper: decode failures skip at three, warn once, persist across restar
   s.frames().openpaper.cache.clear();
   s.photos[1].bytes++;
   s.render.bad.add("b");
-  // Avoid speculative attempts: the probe and real-transfer retries reach
-  // the existing three-decode threshold within this single wake.
+  // Avoid speculative attempts: HTTP errors end the first wake after its
+  // probe and one real GET. The third decode happens on the next wake.
   s.frames().openpaper.prewarm = () => {};
-  assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 500);
   assert.deepEqual(
-    s.device.requests.slice(-3).map((r) => r.status),
-    [500, 500, 200],
+    s.device.requests.slice(-2).map((r) => r.status),
+    [500, 500],
   );
+  assert.equal((await s.disk()).clients.paper.decodeFailures.b.count, 2);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.device.validator, "");
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 200);
   assert.equal(s.current()?.guid, "c");
   assert.equal(
     s.logs.filter((line) => line.includes("skipping photo b")).length,
@@ -1017,6 +1033,7 @@ test("OpenPaper real firmware: ten due timer wakes draw ten successive photos, p
     const before = playback(s);
     const tag = s.device.etag;
     await s.clock.advance(5 * 60_000);
+    const arrivedAt = s.clock.now();
     const reply = await s.device.wake({
       between: async () => {
         assert.deepEqual(playback(s), before);
@@ -1025,7 +1042,7 @@ test("OpenPaper real firmware: ten due timer wakes draw ten successive photos, p
     });
     assert.equal(reply.status, 200);
     assert.equal(s.current()?.guid, ["a", "b", "c", "d"][n % 4]);
-    assert.equal(s.current()?.since, s.clock.now());
+    assert.equal(s.current()?.since, arrivedAt);
     assert.equal(s.device.draws, n + 1);
     assert.equal(s.device.sleep, 300);
     const [probe, real] = s.device.requests.slice(-2);
@@ -1189,11 +1206,230 @@ for (const mode of [
       mode === "first fetch" || mode === "overdue recovery" ? "a" : "b",
     );
     assert.equal(s.current()?.since, start);
-    assert.equal(s.clock.now() - start, 4000, "retry gaps are 1 and 3 seconds");
-    assert.equal(s.device.sleep, 296);
+    assert.equal(
+      s.clock.now() - start,
+      2 * 7500 + 4000 + BODY_TRANSFER_MS,
+      "two late body failures, 1/3 s retry gaps and a complete 9 s body",
+    );
+    assert.equal(s.device.sleep, 281);
     assert.equal(s.device.draws, draws + 1);
     assert.equal(s.current()?.etag, s.device.etag);
   });
+
+for (const timing of [
+  { label: "7.5 s body failure", failAtMs: 7500, stallMs: 0 },
+  {
+    label: "8 s body failure with a 15 s stall",
+    failAtMs: 8000,
+    stallMs: 15000,
+  },
+])
+  for (const mode of [
+    "double press",
+    "single press",
+    "button after error",
+    "test-card exit",
+    "comparison-card exit",
+    "test-card after error",
+    "comparison-card after error",
+  ])
+    test(`OpenPaper late retry: ${mode}, ${timing.label}, restart between attempts`, async (t) => {
+      const s = await stack(t);
+      await s.patch({ interval_min: 5, night: null });
+      await s.device.wake();
+      if (mode.includes("card")) {
+        await s.call(
+          "POST",
+          `/api/v2/frames/clients/paper/${mode.split(" ")[0]}`,
+        );
+        await s.device.wake();
+      }
+      await s.clock.advance(46_000);
+      if (mode.includes("error")) s.device.error();
+      const before = playback(s);
+      const draws = s.device.draws;
+      const validator =
+        mode === "double press" ? undefined : (s.device.etag ?? undefined);
+      const start = s.clock.now();
+      // Reconstruct the persisted session between every attempt, including
+      // when the second retry is >30 s after the original real request.
+      s.device.delay = async (ms) => {
+        await s.clock.advance(ms);
+        await s.restart();
+      };
+      const reply = await s.device.wake({
+        wake: "button",
+        forced: mode === "double press",
+        failDownload: 2,
+        failAtMs: timing.failAtMs,
+        stallMs: timing.stallMs,
+        between: async () => {
+          assert.deepEqual(playback(s), before, "probe preserves playback");
+          await s.clock.advance(1000);
+        },
+      });
+      const [probe, ...attempts] = s.device.requests.slice(-4);
+      assert.equal(reply.status, 200);
+      assert.equal(attempts.length, 3);
+      assert.deepEqual(
+        attempts.map((r) => r.status),
+        [200, 200, 200],
+      );
+      assert.deepEqual(
+        attempts.map((r) => r.headers["If-None-Match"]),
+        [validator, validator, validator],
+      );
+      assert.equal(
+        new Set(attempts.map((r) => r.response.get("etag"))).size,
+        1,
+      );
+      assert.equal(probe.response.get("etag"), reply.headers.get("etag"));
+      assert.equal(s.current()?.guid, "b", "only one button step");
+      assert.equal(s.current()?.since, start + 1000, "first real arrival wins");
+      assert.equal(
+        s.current()?.etag,
+        s.device.etag,
+        "draw matches saved pointer",
+      );
+      assert.equal(s.device.draws, draws + 1);
+      assert.equal(s.frames().clients.get("paper").testCard, false);
+      assert.equal(s.frames().clients.get("paper").comparisonPhoto, null);
+      const retryAt =
+        start + 1000 + 2 * (timing.failAtMs + timing.stallMs) + 4000;
+      assert.ok(retryAt - start > WAKE_WINDOW_MS);
+      if (timing.stallMs) assert.ok(retryAt - start > REAL_RETRY_WINDOW_MS);
+      assert.equal(s.clock.now(), retryAt + BODY_TRANSFER_MS);
+      assert.deepEqual((await s.disk()).clients.paper.wake.real, {
+        at: retryAt,
+        validator: validator ?? null,
+      });
+      // A new wake following download + conversion + drawing must step.
+      await s.clock.advance(37_000);
+      await s.device.wake({ wake: "button", forced: true });
+      assert.equal(s.current()?.guid, "c");
+      assert.equal(s.device.draws, draws + 2);
+      const settled = structuredClone(s.current());
+      assert.equal((await s.device.wake()).status, 304);
+      assert.deepEqual(s.current(), settled, "next timer never goes back to B");
+    });
+
+for (const gap of [REAL_RETRY_WINDOW_MS, REAL_RETRY_WINDOW_MS + 1])
+  test(`OpenPaper late retry: validator-less real window boundary ${gap} ms`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    await s.clock.advance(46_000);
+    await s.device.probe({ wake: "button" });
+    const at = s.clock.now();
+    const failed = await s.device.real({
+      wake: "button",
+      forced: true,
+      failDownload: true,
+      failAtMs: 8000,
+    });
+    assert.equal(failed.retryable, true);
+    assert.ok(failed.body.length < 960118, "the incomplete body is truncated");
+    await s.clock.advance(gap - 8000);
+    await s.restart();
+    assert.equal(s.clock.now() - at, gap);
+    await s.device.wake({ wake: "button", forced: true });
+    assert.equal(s.current()?.guid, gap === REAL_RETRY_WINDOW_MS ? "b" : "c");
+    assert.equal(s.current()?.etag, s.device.etag);
+  });
+
+for (const mismatch of ["validator added", "validator removed", "signature"])
+  test(`OpenPaper late retry: ${mismatch} cannot reuse the extended window`, async (t) => {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    await s.clock.advance(46_000);
+    await s.device.probe({ wake: "button" });
+    await s.device.real({
+      wake: "button",
+      forced: mismatch !== "validator removed",
+      failDownload: true,
+      failAtMs: 8000,
+    });
+    await s.clock.advance(3000);
+    await s.restart();
+    if (mismatch === "validator added") await s.device.real({ wake: "button" });
+    else
+      await s.device.wake({
+        wake: "button",
+        forced: true,
+        ...(mismatch === "signature"
+          ? { headers: { "X-OpenPaper-Battery-Millivolts": "4799" } }
+          : {}),
+      });
+    assert.equal(
+      s.current()?.guid,
+      "c",
+      "a different request starts a new decision",
+    );
+    assert.equal(s.current()?.etag, s.device.etag);
+  });
+
+for (const status of [404, 500, 503])
+  test(`OpenPaper fake firmware: HTTP ${status} ends a wake without retrying`, async (t) => {
+    const s = await stack(t);
+    await s.device.wake();
+    const before = playback(s);
+    const draws = s.device.draws;
+    const op = s.frames().openpaper;
+    const current = op.current.bind(op);
+    op.current = () =>
+      Promise.reject(
+        new HttpError(status, "synthetic", "Synthetic HTTP failure"),
+      );
+    const start = s.clock.now();
+    const count = s.device.requests.length;
+    const reply = await s.device.wake({ wake: "button", failDownload: true });
+    assert.equal(reply.status, status);
+    assert.equal(reply.failed, true);
+    assert.equal(reply.retryable, false);
+    assert.deepEqual(
+      s.device.requests.slice(count).map((r) => r.status),
+      [status, status],
+    );
+    assert.equal(
+      s.clock.now(),
+      start,
+      "no retry gap or BMP transfer for an HTTP error",
+    );
+    assert.deepEqual(playback(s), before);
+    assert.equal(s.device.draws, draws);
+    assert.equal(s.device.validator, "");
+    assert.equal(s.device.bmp, null);
+    op.current = current;
+  });
+
+test("OpenPaper fake firmware: a truncated HTTP error body cannot turn its status into a transport retry", async (t) => {
+  requireNetGuard();
+  let requests = 0;
+  const server = createServer((_req, res) => {
+    requests++;
+    res.writeHead(503, { "Content-Length": "100", Connection: "close" });
+    res.end("incomplete");
+  });
+  t.after(
+    () => new Promise((resolve) => server.close(() => resolve(undefined))),
+  );
+  await new Promise((resolve) =>
+    server.listen(0, "127.0.0.1", () => resolve(undefined)),
+  );
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const device = new FakeOpenPaper(
+    `http://127.0.0.1:${address.port}/current.bmp`,
+    "paper",
+    "synthetic-password",
+    async () => assert.fail("HTTP errors must not schedule a retry"),
+  );
+  const reply = await device.wake();
+  assert.equal(reply.status, 503);
+  assert.equal(reply.failed, true);
+  assert.equal(requests, 2, "one probe and one real GET");
+});
 
 test("OpenPaper real firmware: probe HTTP error is ignored, the real GET keeps its validator and advances a due timer", async (t) => {
   const s = await stack(t);
@@ -1227,6 +1463,8 @@ test("OpenPaper real firmware: probe HTTP error is ignored, the real GET keeps i
 
 test("OpenPaper real firmware: pairing uses arrival before the lock even when a queued real GET runs after the window", async (t) => {
   const s = await stack(t);
+  // This test moves the shared clock around two concurrent requests itself.
+  s.device.transferDelay = async () => {};
   await s.device.wake();
   await s.clock.advance(45_000);
   const probe = await s.device.probe({ wake: "button" });
@@ -1278,6 +1516,7 @@ test("OpenPaper real firmware: lost validator after errors redraws the offered p
     await s.clock.advance(minutes * 60_000);
     const before = playback(s);
     const draws = s.device.draws;
+    const arrivedAt = s.clock.now();
     const reply = await s.device.wake({
       between: async () => {
         assert.deepEqual(playback(s), before);
@@ -1287,7 +1526,7 @@ test("OpenPaper real firmware: lost validator after errors redraws the offered p
     });
     assert.equal(reply.status, 200);
     assert.equal(s.current()?.guid, "b");
-    assert.equal(s.current()?.since, s.clock.now());
+    assert.equal(s.current()?.since, arrivedAt);
     assert.equal(s.device.sleep, 300);
     assert.equal(s.device.draws, draws + 1);
     assert.ok(s.device.bmp);

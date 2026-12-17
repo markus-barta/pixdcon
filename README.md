@@ -320,15 +320,22 @@ without changing the pairing. The probe offers a picture without changing the sc
 pending page choice or held card; the real request decides from that untouched state. Both
 offer the same photo unless the real request's ETag acknowledges a due timer. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
-neither request has a validator. The window covers the observed ~1-second pair and the 8-second
-render budget, below the ~30-second button wake delay and ~45-second picture draw, and far below
-5/15/60-minute retries. The snapshot lasts the full window so an orphan probe followed by
-another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
+neither request has a validator. The probe window covers the observed ~1-second pair and the
+8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
+`If-None-Match` value or absence. Requests with the same wake signature and validator state
+reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
+preserved across restart. This covers failures late in the ~9-second body transfer, a 15-second
+stall and the 1–3-second retry gaps. A new wake following a successful 200 needs about 46 seconds
+for transfer, conversion and drawing; buttons never get 304, and a new unconditional probe
+cannot match a conditional real leg. Error backoff takes at least 5 minutes. A probe alone
+still expires after 10 seconds. The snapshot lasts the full probe window so an orphan probe
+followed by another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
 a new decision at once; indistinguishable requests without a validator inside the window
 share one decision. A double press needs no press-time debounce. A dropped probe connection
 is normal; its HTTP status does not clear the frame's validator. In-wake real GET retries
 (up to three attempts, 1–3 seconds apart) keep the same decision, including after a double press
-or an error cleared the validator.
+or an error cleared the validator. Only transport failures or incomplete bodies cause these
+retries; an HTTP error such as 404, 500 or 503 ends that wake.
 
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
 it never advances early across the night pause. Days late still advances once. A button or

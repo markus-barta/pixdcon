@@ -11,9 +11,15 @@
  * or appear between legs, so neither identifies a wake. Never commit a
  * probe's proposed pointer, choice, card exit or interval. The real GET uses
  * the untouched state; only its ETag can acknowledge a due timer. Ten seconds
- * covers the observed ~1 s pair and our 8 s render budget, below the ~30 s
- * button wake / ~45 s draw and far below 5/15/60 min retries. Double-press
- * wakes need no press-time debounce. Retain the snapshot for the whole window:
+ * covers the observed ~1 s pair and our 8 s render budget. After a real GET
+ * commits, retain its arrival and exact If-None-Match (including absence):
+ * matching retries reuse the snapshot for 30 s from the latest real arrival.
+ * This covers a late failure in the ~9 s body, a 15 s stall and 1–3 s retry
+ * gaps, refreshed on each retry. A successful 200 needs ~46 s to download,
+ * convert and draw before another wake; buttons never get 304, and a new
+ * unconditional probe cannot match a real leg with a validator. Error backoff
+ * takes at least 5 min. Double-press wakes need no press-time debounce.
+ * Retain the snapshot for the whole probe window:
  * an orphan probe then another pair must not step twice. A button acknowledging
  * the newly offered ETag proves a new wake and starts another session at once.
  * Indistinguishable validator-less wakes inside the window share one decision.
@@ -41,6 +47,7 @@ const tagOf = (bytes, identity) =>
 /** @param {string} guid */
 const keyOf = (guid) => guid.replaceAll("-", "").toUpperCase();
 export const WAKE_WINDOW_MS = 10_000;
+export const REAL_RETRY_WINDOW_MS = 30_000;
 
 /** Valid telemetry only; absent/malformed headers leave the previous measurement.
  * @param {import('node:http').IncomingHttpHeaders} headers
@@ -540,11 +547,17 @@ export class OpenPaperFrames {
               )
               .digest("hex");
             const pending = c.wake;
+            const validator = headers["if-none-match"] ?? null;
             const paired =
               pending &&
               pending.signature === signature &&
-              arrivedAt >= pending.at &&
-              arrivedAt - pending.at <= WAKE_WINDOW_MS &&
+              ((arrivedAt >= pending.at &&
+                arrivedAt - pending.at <= WAKE_WINDOW_MS) ||
+                (pending.real &&
+                  Number.isFinite(pending.real.at) &&
+                  pending.real.validator === validator &&
+                  arrivedAt >= pending.real.at &&
+                  arrivedAt - pending.real.at <= REAL_RETRY_WINDOW_MS)) &&
               pending.expected === this.wakeKey(c);
             const newButton =
               paired &&
@@ -574,7 +587,22 @@ export class OpenPaperFrames {
               throw error;
             }
           }
-          return await this.deliver(name, headers, head, request, probe, wake);
+          return await this.deliver(
+            name,
+            headers,
+            head,
+            request,
+            probe,
+            !probe && wake
+              ? {
+                  ...wake,
+                  real: {
+                    at: arrivedAt,
+                    validator: headers["if-none-match"] ?? null,
+                  },
+                }
+              : wake,
+          );
         } finally {
           if (this.locks.get(name) === work) this.locks.delete(name);
         }

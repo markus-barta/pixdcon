@@ -1,12 +1,18 @@
 /** Strict offline firmware double (format facts in PIXD-173, no vendor code).
  * Every wake sends a body-dropping unconditional probe and then the real
  * GET, with fresh RSSI and orientation measurements on each leg. The probe
- * ignores HTTP errors; real transfers retry up to three attempts, 1–3 s
- * apart. Only an exhausted update clears the "etag:<tag>" validator. Firmware
- * also compares Last-Modified with that string, including empty == empty.
+ * ignores HTTP errors; only transport failures/incomplete bodies retry, up
+ * to three attempts, 1–3 s apart. An HTTP error ends the wake immediately.
+ * With an injected test clock, a 200 body takes 9 s; a download can fail
+ * inside that body or after a stall. Only a failed update clears the
+ * "etag:<tag>" validator. Firmware also compares Last-Modified with that
+ * string, including empty == empty.
  */
 import assert from "node:assert/strict";
 import { request } from "node:http";
+
+export const BODY_TRANSFER_MS = 9000;
+class TransportFailure extends Error {}
 
 /** @param {Buffer} bmp */
 export function readOpenPaperBmp(bmp) {
@@ -52,6 +58,8 @@ export class FakeOpenPaper {
     this.wakes = 0;
     this.delay =
       delay ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    // Real-clock integration tests use loopback's actual transfer duration.
+    this.transferDelay = delay ?? (async () => {});
     /** @type {Array<{headers: Record<string, string>, status: number, response: Headers}>} */
     this.requests = [];
   }
@@ -120,7 +128,7 @@ export class FakeOpenPaper {
       req.end();
     });
   }
-  /** @param {{wake?: string, method?: string, failDownload?: boolean|number, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
+  /** @param {{wake?: string, method?: string, failDownload?: boolean|number, failAtMs?: number, stallMs?: number, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
   async wake(options = {}) {
     this.wakes++;
     try {
@@ -143,12 +151,13 @@ export class FakeOpenPaper {
               ),
             },
           });
-          if (!response.failed || attempt === 2) {
+          if (!response.retryable || attempt === 2) {
             if (response.failed) this.error();
             return response;
           }
         } catch (error) {
-          if (attempt === 2) throw error;
+          if (!(error instanceof TransportFailure) || attempt === 2)
+            throw error;
         }
         await this.delay(attempt === 0 ? 1000 : 3000);
       }
@@ -158,7 +167,7 @@ export class FakeOpenPaper {
     }
   }
   /** Exposed to test a restart or a missing real leg, not to skip probes in schedule tests.
-   * @param {{wake?: string, method?: string, failDownload?: boolean, headers?: Record<string, string>, forced?: boolean}} [options]
+   * @param {{wake?: string, method?: string, failDownload?: boolean, failAtMs?: number, stallMs?: number, headers?: Record<string, string>, forced?: boolean}} [options]
    */
   async real(options = {}) {
     const method = options.method ?? "GET";
@@ -166,13 +175,41 @@ export class FakeOpenPaper {
       ...this.headers(options),
       ...(this.etag && !options.forced ? { "If-None-Match": this.etag } : {}),
     };
-    const response = await fetch(this.url, { method, headers });
-    this.requests.push({
-      headers,
-      status: response.status,
-      response: response.headers,
-    });
-    const body = Buffer.from(await response.arrayBuffer());
+    let response;
+    let body;
+    try {
+      response = await fetch(this.url, { method, headers });
+      this.requests.push({
+        headers,
+        status: response.status,
+        response: response.headers,
+      });
+      if (response.status === 200 || response.status === 304)
+        body = Buffer.from(await response.arrayBuffer());
+      else {
+        // HTTP status ends the update, even if its error body is broken.
+        await response.body?.cancel().catch(() => {});
+        body = Buffer.alloc(0);
+      }
+    } catch (error) {
+      throw new TransportFailure("OpenPaper transfer failed", { cause: error });
+    }
+    const incomplete =
+      response.status === 200 && method !== "HEAD" && !!options.failDownload;
+    if (response.status === 200 && method !== "HEAD") {
+      const elapsed = incomplete
+        ? (options.failAtMs ?? 7500)
+        : BODY_TRANSFER_MS;
+      assert.ok(elapsed > 0 && elapsed <= BODY_TRANSFER_MS);
+      await this.transferDelay(
+        elapsed + (incomplete ? (options.stallMs ?? 0) : 0),
+      );
+      if (incomplete)
+        body = body.subarray(
+          0,
+          Math.floor((body.length * elapsed) / BODY_TRANSFER_MS),
+        );
+    }
     if (response.status === 200 || response.status === 304) {
       const sleep = response.headers.get("x-openpaper-sleep-seconds");
       assert.match(sleep ?? "", /^\d+$/);
@@ -181,7 +218,7 @@ export class FakeOpenPaper {
       if (response.status === 304) {
         assert.ok(this.bmp);
         assert.equal(body.length, 0);
-      } else if (method !== "HEAD" && !options.failDownload) {
+      } else if (method !== "HEAD" && !incomplete) {
         const modified = response.headers.get("last-modified") ?? "";
         const etag = response.headers.get("etag");
         const validator = etag ? `etag:${etag}` : modified;
@@ -194,6 +231,7 @@ export class FakeOpenPaper {
             headers: response.headers,
             body,
             failed: false,
+            retryable: false,
           };
         readOpenPaperBmp(body);
         this.bmp = body;
@@ -206,8 +244,8 @@ export class FakeOpenPaper {
       headers: response.headers,
       body,
       failed:
-        !!options.failDownload ||
-        (response.status !== 200 && response.status !== 304),
+        incomplete || (response.status !== 200 && response.status !== 304),
+      retryable: incomplete,
     };
   }
 }
