@@ -37,6 +37,11 @@ if (process.argv[2] === "--cleanup") {
 } else {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), marker));
   const fifo = join(dir, "fifo");
-  execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  try {
+    execFileSync("mkfifo", [fifo], { stdio: "ignore" });
+  } catch (error) {
+    cleanup(fifo);
+    throw error;
+  }
   process.stdout.write(fifo);
 }

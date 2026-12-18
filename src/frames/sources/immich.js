@@ -11,7 +11,8 @@
  * A configured password is confirmed on the host before any request. If it
  * is missing, nothing is sent and the error is "authentication is required".
  * Flow:
- *   GET /api/server/version → { major, minor, patch }   (no share key, no secret)
+ *   GET /api/server/version → { major, minor, patch }
+ *   (no share key, no token, no cookie, no secret)
  *   a `/s/<slug>` link is `GET /api/shared-links/me?slug=` and the body must
  *   include `key` (ASSUMPTION)
  *   a password, when configured, is `GET /api/shared-links/me?key=&password=`
@@ -278,6 +279,9 @@ class ImmichSource {
    * @returns {Promise<Record<string, string>>}
    */
   async #authHeaders(secrets, signal) {
+    // A token from an earlier listing must not survive a 401 or an unlock
+    // that no longer returns one.
+    this.#token = null;
     if (this.#credential == null) return {};
     const password = await readSecret(this.#deps, this.#credential, LABEL, this.#origin);
     secrets.push(password);
@@ -349,7 +353,7 @@ class ImmichSource {
    * @param {AbortSignal | undefined} signal
    */
   async #loadVersion(secrets, signal) {
-    const body = await this.#getJson("/api/server/version", {}, {}, secrets, signal, false);
+    const body = await this.#getJson("/api/server/version", {}, {}, secrets, signal, false, false);
     const version = parseVersion(body);
     if (version == null) {
       throw this.#problem(secrets, "the server version format changed", "format");
@@ -423,8 +427,16 @@ class ImmichSource {
    * @param {string[]} secrets
    * @param {AbortSignal | undefined} signal
    */
-  async #getJson(path, query, headers, secrets, signal, includeKey = true) {
-    const { response } = await this.#request(path, query, headers, secrets, signal, includeKey);
+  async #getJson(path, query, headers, secrets, signal, includeKey = true, withToken = true) {
+    const { response } = await this.#request(
+      path,
+      query,
+      headers,
+      secrets,
+      signal,
+      includeKey,
+      withToken,
+    );
     if (response.status !== 200) {
       await cancel(response);
       throw this.#problem(
@@ -433,7 +445,7 @@ class ImmichSource {
         "http",
       );
     }
-    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets));
+    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets, withToken));
     try {
       return JSON.parse(bytes.toString("utf8"));
     } catch {
@@ -448,7 +460,7 @@ class ImmichSource {
    * @param {string[]} secrets
    * @param {AbortSignal | undefined} signal
    */
-  async #request(path, query, headers, secrets, signal, includeKey = true) {
+  async #request(path, query, headers, secrets, signal, includeKey = true, withToken = true) {
     const url = new URL(path, this.#origin);
     if (includeKey) {
       if (this.#shareKey == null) {
@@ -457,13 +469,14 @@ class ImmichSource {
       url.searchParams.set("key", this.#shareKey);
     }
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
-    if (this.#token != null) url.searchParams.set("token", this.#token);
-    const sentCredential = this.#token != null;
+    const sendToken = withToken && this.#token != null;
+    if (sendToken) url.searchParams.set("token", /** @type {string} */ (this.#token));
+    const sentCredential = sendToken;
     const { response } = await safeFetch(
       this.#deps,
       url.toString(),
       { headers, signal },
-      this.#policy(secrets),
+      this.#policy(secrets, withToken),
     );
     if (response.status === 401 || response.status === 403) {
       await cancel(response);
@@ -481,13 +494,14 @@ class ImmichSource {
    * request is still on this origin, and strips it from any redirect.
    *
    * @param {string[]} secrets
+   * @param {boolean} [withToken] the version GET passes false and stays keyless
    */
-  #policy(secrets) {
+  #policy(secrets, withToken = true) {
     return {
       label: LABEL,
       origin: this.#origin,
       credentialHeaders:
-        this.#token == null
+        !withToken || this.#token == null
           ? undefined
           : { cookie: `immich_shared_link_token=${this.#token}` },
       secrets,

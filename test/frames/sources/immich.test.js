@@ -451,6 +451,67 @@ test("a share token from the cookie is sent only as that cookie and the token qu
   assertClean(`${JSON.stringify(source.describe())}\n${log.text()}`, [...SECRETS, token]);
 });
 
+test("a later listing asks for the server version without the share token", async () => {
+  const asset = immichAsset();
+  const token = "sharetokenpixd189ok";
+  let unlocks = 0;
+  const { source, calls, log } = create((url, init) => {
+    if (url.pathname.endsWith("version")) return json(IMMICH_VERSION);
+    if (url.pathname.endsWith("/me") && url.searchParams.has("password")) {
+      unlocks += 1;
+      assert.equal(headersOf(init).get("cookie"), null);
+      assert.equal(url.searchParams.has("token"), false);
+      if (unlocks === 1) {
+        return json({
+          token,
+          album: null,
+          allowDownload: true,
+          assets: [asset],
+          assetCount: 1,
+        });
+      }
+      if (unlocks === 2) return json({}, 401);
+      return json({ album: null, allowDownload: true, assets: [asset], assetCount: 1 });
+    }
+    if (url.pathname.endsWith("/original")) {
+      return new Response("full-bytes", { status: 200, headers: { "content-type": "image/jpeg" } });
+    }
+    return json({}, 404);
+  }, { apiKey: IMMICH_API_KEY });
+
+  const first = await source.list({ signal: new AbortController().signal });
+  const opened = await source.open(first.items[0], { variant: "full" });
+  assert.equal((await readStream(/** @type {import("node:stream").Readable} */ (opened.stream))).toString(), "full-bytes");
+  const firstOriginal = calls.find((call) => call.includes("/original"));
+  assert.equal(firstOriginal?.includes(`token=${token}`), true);
+  assert.equal(firstOriginal?.includes("cookie"), true);
+
+  const refused = await source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(refused instanceof Error);
+  assert.match(refused.message, /refused the credential/);
+
+  const second = await source.list({ signal: new AbortController().signal });
+  assert.equal(second.items.length, 1);
+  const again = await source.open(second.items[0], { variant: "full" });
+  assert.equal((await readStream(/** @type {import("node:stream").Readable} */ (again.stream))).toString(), "full-bytes");
+  const originals = calls.filter((call) => call.includes("/original"));
+  assert.equal(originals[1]?.includes("token="), false);
+  assert.equal(originals[1]?.includes("cookie"), false);
+
+  const versions = calls.filter((call) => call.includes("/api/server/version"));
+  assert.equal(versions.length, 3);
+  for (const call of versions) {
+    assert.equal(call.includes("token="), false);
+    assert.equal(call.includes("key="), false);
+    assert.equal(call.includes("cookie"), false);
+    assert.equal(call.includes("password="), false);
+  }
+  assertClean(`${refused.message}\n${JSON.stringify(source.describe())}\n${log.text()}`, [...SECRETS, token]);
+});
+
 test("a different port does not receive the Immich password", async () => {
   let fetched = 0;
   /** @type {string[]} */

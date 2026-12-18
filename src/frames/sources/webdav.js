@@ -3,9 +3,9 @@
  * collection. There is no paging. Pixel size and EXIF come from a bounded
  * prefix GET the first time a guid is seen; a later listing reuses that
  * metadata when the path, size and mtime (the guid) are unchanged. A prefix
- * read that fails is not cached, so the next listing tries again. Hidden
- * names are judged on the path relative to the collection, so a root such
- * as `/.photos/` still lists its children.
+ * read that fails is tried on the next three listings, then once a day.
+ * Hidden names are judged on the path relative to the collection, so a root
+ * such as `/.photos/` still lists its children.
  * ASSUMPTION, verify live: a collection is an element with a `collection`
  * child, or an href that ends in `/`; files use `getcontentlength`,
  * `getcontenttype`, `getlastmodified` and `getetag`. Href values that leave
@@ -28,6 +28,9 @@ const FILE_CAP = 20000;
 const RESPONSE_CAP = 20001;
 const XML_CAP = 8_000_000;
 const PREFIX = 512 * 1024;
+/** This failure plus the next three listings still probe. Then once a day. */
+const PROBE_BURST = 3;
+const PROBE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:">
@@ -56,6 +59,8 @@ const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"]);
  * @property {number} width
  * @property {number} height
  * @property {string} mime
+ * @property {number} [failures] consecutive failed probes; absent after a success
+ * @property {number} [retryAt] earliest `clock.now()` for another probe
  */
 
 /**
@@ -175,9 +180,10 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
     if (file == null) continue;
     const guid = fileGuid(relative, file.size, file.mtimeMs);
     const remembered = cache.get(guid);
+    const probe = shouldProbe(remembered, deps.clock.now());
     /** @type {{ mime?: string, width?: number, height?: number, taken?: string | null } | null} */
-    let details = remembered ?? null;
-    if (remembered == null) {
+    let details = !probe && remembered != null && (remembered.failures ?? 0) === 0 ? remembered : null;
+    if (probe) {
       details = await prefixMeta(deps, file.href, policy, signal).catch((error) => {
         if (error instanceof SourceError && (error.code === "auth" || error.code === "redirect")) {
           throw error;
@@ -201,12 +207,21 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
     if (file.size > 0) item.size = file.size;
     if (file.etag != null) item.etag = file.etag;
     items.push(item);
-    // A failed probe (503, timeout, unreadable prefix) must not stick, or
-    // the EXIF date is never read. A later listing probes that guid again.
-    if (details != null) {
+    // A failed probe is remembered. The next three listings try again, then
+    // once a day, so an unreadable file is not fetched on every sync.
+    if (probe && details != null) {
       cache.set(guid, { taken: item.taken, width: item.width, height: item.height, mime });
-    } else {
-      cache.delete(guid);
+    } else if (probe) {
+      const failures = (remembered?.failures ?? 0) + 1;
+      const now = deps.clock.now();
+      cache.set(guid, {
+        taken: item.taken,
+        width: item.width,
+        height: item.height,
+        mime,
+        failures,
+        retryAt: failures <= PROBE_BURST ? now : now + PROBE_INTERVAL_MS,
+      });
     }
     /** @type {WebdavFile} */
     const stored = { href: file.href, mime };
@@ -537,6 +552,19 @@ async function prefixMeta(deps, href, policy, signal) {
  */
 function problem(secrets, message, code) {
   return new SourceError(safeText(LABEL, `${LABEL}: ${message}`, secrets), { code });
+}
+
+/**
+ * A success stays. A failure is probed again on the next three listings,
+ * then not until `retryAt`.
+ *
+ * @param {CachedMeta | undefined} entry
+ * @param {number} now
+ */
+function shouldProbe(entry, now) {
+  if (entry == null) return true;
+  if ((entry.failures ?? 0) === 0) return false;
+  return now >= (entry.retryAt ?? 0);
 }
 
 /** @param {number} ms */

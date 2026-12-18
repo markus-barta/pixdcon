@@ -66,7 +66,7 @@ class FolderSource {
    */
   constructor(config, deps) {
     this.#deps = deps;
-    const target = resolveTarget(config);
+    const target = resolveTarget(config, deps.path);
     this.#localRoot = target.localRoot;
     this.#webdav = target.webdav;
     this.#username = target.username;
@@ -208,10 +208,11 @@ class FolderSource {
 
 /**
  * @param {FolderConfig} config
+ * @param {import("./deps.js").SourcePath} pathApi
  */
-function resolveTarget(config) {
+function resolveTarget(config, pathApi) {
   if (typeof config?.root === "string" && config.root.trim() !== "") {
-    const root = absoluteRoot(config.root.trim());
+    const root = absoluteRoot(config.root.trim(), pathApi);
     return {
       localRoot: root,
       webdav: null,
@@ -222,7 +223,7 @@ function resolveTarget(config) {
   }
   const link = typeof config?.link === "string" ? config.link.trim() : "";
   if (link.startsWith("/") && !link.startsWith("//")) {
-    const root = absoluteRoot(link);
+    const root = absoluteRoot(link, pathApi);
     return {
       localRoot: root,
       webdav: null,
@@ -248,7 +249,7 @@ function resolveTarget(config) {
     } catch {
       throw new SourceError(`${LABEL}: the folder path is not usable`, { code: "link" });
     }
-    const root = absoluteRoot(pathname);
+    const root = absoluteRoot(pathname, pathApi);
     return {
       localRoot: root,
       webdav: null,
@@ -284,26 +285,41 @@ function resolveTarget(config) {
   };
 }
 
-/** @param {string} root */
-function absoluteRoot(root) {
+/**
+ * Lexical absolute path. `..` is resolved before the allowlist compare, so
+ * `/mnt/photos/../../etc` does not pass a string prefix check and the
+ * missing-versus-present difference is never observed.
+ *
+ * @param {string} root
+ * @param {import("./deps.js").SourcePath} pathApi
+ */
+function absoluteRoot(root, pathApi) {
   if (!root.startsWith("/") || root.includes("\0")) {
     throw new SourceError(`${LABEL}: the folder path must be absolute`, { code: "link" });
   }
-  return root;
+  const resolved = pathApi.resolve(root);
+  if (!resolved.startsWith("/") || resolved.includes("\0")) {
+    throw new SourceError(`${LABEL}: the folder path must be absolute`, { code: "link" });
+  }
+  return resolved;
 }
 
-/** @param {URL} url */
+/**
+ * `webdavs` and `davs` become https. Plain `webdav` and `dav` become http,
+ * and only on loopback. Assigning `url.protocol` cannot move a non-special
+ * scheme onto https, so the URL is rebuilt from the rest of `href`.
+ *
+ * @param {URL} url
+ */
 function webdavUrl(url) {
-  const copy = new URL(url.toString());
-  if (copy.protocol === "webdavs:" || copy.protocol === "davs:") copy.protocol = "https:";
-  else if (copy.protocol === "webdav:" || copy.protocol === "dav:") {
-    if (!isLoopbackHost(copy.hostname)) {
-      throw new SourceError(`${LABEL}: WebDAV requires HTTPS`, { code: "link" });
-    }
-    copy.protocol = "http:";
+  const secure = url.protocol === "https:" || url.protocol === "webdavs:" || url.protocol === "davs:";
+  const plain = url.protocol === "http:" || url.protocol === "webdav:" || url.protocol === "dav:";
+  if (!secure && !(plain && isLoopbackHost(url.hostname))) {
+    throw new SourceError(`${LABEL}: WebDAV requires HTTPS`, { code: "link" });
   }
-  const loopbackHttp = copy.protocol === "http:" && isLoopbackHost(copy.hostname);
-  if (copy.protocol !== "https:" && !loopbackHttp) {
+  const scheme = secure ? "https:" : "http:";
+  const copy = new URL(scheme + url.href.slice(url.protocol.length));
+  if (copy.protocol !== scheme || (scheme === "http:" && !isLoopbackHost(copy.hostname))) {
     throw new SourceError(`${LABEL}: WebDAV requires HTTPS`, { code: "link" });
   }
   return copy;
