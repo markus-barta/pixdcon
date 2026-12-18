@@ -14,10 +14,13 @@
  *   GET /api/server/version → { major, minor, patch }   (no share key, no secret)
  *   a `/s/<slug>` link is `GET /api/shared-links/me?slug=` and the body must
  *   include `key` (ASSUMPTION)
- *   a password, when configured, is `POST /api/shared-links/me?key=` with
- *   JSON `{ password }` (never an account API key, never a query value).
- *   The body must include `token`. Later calls send `x-immich-share-token`
- *   and only to this host (ASSUMPTION, verify live).
+ *   a password, when configured, is `GET /api/shared-links/me?key=&password=`
+ *   (never an account API key, never a POST body). The token comes from
+ *   the JSON `token` field or the `immich_shared_link_token` cookie.
+ *   Later calls send that cookie and `token` in the query, only to this
+ *   origin (ASSUMPTION, verify live before PIXD-188 offers the option).
+ *   A share with no password still lists when that GET returns the link
+ *   document and no token.
  *   GET /api/shared-links/me?key=<share key>
  *   when `album` is set, GET /api/albums/<id>?key= (else the `assets` on `me`)
  *   a page whose `assets` is `{ items, nextPage }` is followed with `page`
@@ -93,7 +96,6 @@ class ImmichSource {
     }
     this.#deps = deps;
     this.#origin = url.origin;
-    this.#hostname = url.hostname;
     this.#loopback = url.protocol === "http:";
     /** @type {string | null} */
     this.#shareKey = key;
@@ -113,13 +115,12 @@ class ImmichSource {
     this.#known = new Set();
     const configured =
       !this.#credentialRejected &&
-      (this.#credential == null || credentialPresent(deps, this.#credential, url.hostname));
+      (this.#credential == null || credentialPresent(deps, this.#credential, url.origin));
     this.#status = configured ? "ready" : "auth-missing";
   }
 
   #deps;
   #origin;
-  #hostname;
   #loopback;
   /** @type {string | null} */
   #shareKey;
@@ -150,7 +151,7 @@ class ImmichSource {
         : {
             credential: {
               name: this.#credential.name,
-              present: credentialPresent(this.#deps, this.#credential, this.#hostname),
+              present: credentialPresent(this.#deps, this.#credential, this.#origin),
             },
           }),
     };
@@ -169,7 +170,7 @@ class ImmichSource {
       if (this.#credential != null) {
         // Confirm the secret exists before any request. Do not keep it;
         // the unlock request reads it again.
-        await readSecret(this.#deps, this.#credential, LABEL, this.#hostname);
+        await readSecret(this.#deps, this.#credential, LABEL, this.#origin);
       }
       await this.#loadVersion(secrets, options.signal);
       const headers = await this.#authHeaders(secrets, options.signal);
@@ -235,7 +236,6 @@ class ImmichSource {
           "link",
         );
       }
-      const headers = this.#tokenHeaders();
       if (this.#version == null) await this.#loadVersion(secrets, options.signal);
       if (this.#shareKey == null) {
         throw this.#problem(secrets, "the photo is not in the last listing", "link");
@@ -246,7 +246,7 @@ class ImmichSource {
           : `/api/assets/${guid}/thumbnail`;
       /** @type {Record<string, string>} */
       const query = options.variant === "large" ? { size: "preview" } : {};
-      const { response } = await this.#request(path, query, headers, secrets, options.signal);
+      const { response } = await this.#request(path, query, {}, secrets, options.signal);
       if (response.status !== 200 || response.body == null) {
         await cancel(response);
         throw this.#problem(secrets, "the photo could not be read", "http");
@@ -265,8 +265,13 @@ class ImmichSource {
   }
 
   /**
-   * Password-protected shares: POST the password, keep the returned token.
-   * The password is not stored. No account API key is sent.
+   * Password-protected shares. ASSUMPTION, verify on a live Immich before
+   * PIXD-188 offers the option: `GET /api/shared-links/me?key=&password=`.
+   * The token is the JSON `token` or the `immich_shared_link_token` cookie.
+   * No account API key is sent. The password is not stored.
+   *
+   * A body that is already the shared-link document is kept, so a share
+   * that has no password still lists when a credential is configured.
    *
    * @param {string[]} secrets
    * @param {AbortSignal | undefined} signal
@@ -274,24 +279,20 @@ class ImmichSource {
    */
   async #authHeaders(secrets, signal) {
     if (this.#credential == null) return {};
-    const password = await readSecret(this.#deps, this.#credential, LABEL, this.#hostname);
+    const password = await readSecret(this.#deps, this.#credential, LABEL, this.#origin);
     secrets.push(password);
     /** @type {Record<string, string>} */
     const query = {};
     if (this.#shareKey != null) query.key = this.#shareKey;
     else if (this.#slug != null) query.slug = this.#slug;
+    query.password = password;
     const url = new URL("/api/shared-links/me", this.#origin);
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     const { response } = await safeFetch(
       this.#deps,
       url.toString(),
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ password }),
-        signal,
-      },
-      this.#policy(secrets, {}),
+      { method: "GET", signal },
+      this.#policy(secrets),
     );
     if (response.status === 401 || response.status === 403) {
       await cancel(response);
@@ -305,32 +306,30 @@ class ImmichSource {
         "http",
       );
     }
-    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets, {}));
+    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets));
     let parsed;
     try {
       parsed = JSON.parse(bytes.toString("utf8"));
     } catch {
       throw this.#problem(secrets, "the shared link format changed", "format");
     }
-    if (!isRecord(parsed) || typeof parsed.token !== "string" || parsed.token.length < 8 || parsed.token.length > 512) {
-      throw this.#problem(secrets, "the shared link format changed", "format");
+    if (!isRecord(parsed)) throw this.#problem(secrets, "the shared link format changed", "format");
+    const token = shareToken(parsed, response);
+    if (token === undefined) throw this.#problem(secrets, "the shared link format changed", "format");
+    if (token != null) {
+      secrets.push(token);
+      this.#token = token;
     }
-    secrets.push(parsed.token);
-    this.#token = parsed.token;
     if (typeof parsed.key === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(parsed.key)) {
       if (this.#shareKey == null) secrets.push(parsed.key);
       this.#shareKey = parsed.key;
     }
-    if (parsed.album != null || parsed.assets != null || parsed.allowDownload != null) {
-      this.#unlocked = parsed;
+    const linkBody = parsed.album != null || parsed.assets != null || parsed.allowDownload != null;
+    if (linkBody) this.#unlocked = parsed;
+    if (token == null && !linkBody) {
+      throw this.#problem(secrets, "the shared link format changed", "format");
     }
-    return { "x-immich-share-token": parsed.token };
-  }
-
-  /** @returns {Record<string, string>} */
-  #tokenHeaders() {
-    if (this.#token == null) return {};
-    return { "x-immich-share-token": this.#token };
+    return {};
   }
 
   /**
@@ -434,7 +433,7 @@ class ImmichSource {
         "http",
       );
     }
-    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets, headers));
+    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets));
     try {
       return JSON.parse(bytes.toString("utf8"));
     } catch {
@@ -458,12 +457,13 @@ class ImmichSource {
       url.searchParams.set("key", this.#shareKey);
     }
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
-    const sentCredential = headers["x-immich-share-token"] != null;
+    if (this.#token != null) url.searchParams.set("token", this.#token);
+    const sentCredential = this.#token != null;
     const { response } = await safeFetch(
       this.#deps,
       url.toString(),
       { headers, signal },
-      this.#policy(secrets, headers),
+      this.#policy(secrets),
     );
     if (response.status === 401 || response.status === 403) {
       await cancel(response);
@@ -477,17 +477,19 @@ class ImmichSource {
   }
 
   /**
+   * The cookie is a credential header: safeFetch attaches it only while the
+   * request is still on this origin, and strips it from any redirect.
+   *
    * @param {string[]} secrets
-   * @param {Record<string, string>} headers
    */
-  #policy(secrets, headers) {
+  #policy(secrets) {
     return {
       label: LABEL,
       origin: this.#origin,
       credentialHeaders:
-        headers["x-immich-share-token"] == null
+        this.#token == null
           ? undefined
-          : { "x-immich-share-token": headers["x-immich-share-token"] },
+          : { cookie: `immich_shared_link_token=${this.#token}` },
       secrets,
       allowLoopbackHttp: this.#loopback,
     };
@@ -605,6 +607,48 @@ function iso(value) {
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return null;
   return new Date(ms).toISOString();
+}
+
+/**
+ * A usable share token, null when the response has none, undefined when
+ * the body and the cookie disagree or the token is not a token.
+ *
+ * @param {Record<string, unknown>} parsed
+ * @param {Response} response
+ * @returns {string | null | undefined}
+ */
+function shareToken(parsed, response) {
+  const fromBody = typeof parsed.token === "string" ? parsed.token : null;
+  const fromCookie = cookieToken(response);
+  if (fromBody != null && fromCookie != null && fromBody !== fromCookie) return undefined;
+  const token = fromBody ?? fromCookie;
+  if (token == null) return null;
+  if (!/^[\w.~+/=-]{8,512}$/.test(token)) return undefined;
+  return token;
+}
+
+/**
+ * @param {Response} response
+ * @returns {string | null}
+ */
+function cookieToken(response) {
+  /** @type {string[]} */
+  const lines =
+    typeof response.headers.getSetCookie === "function" ? response.headers.getSetCookie() : [];
+  if (lines.length === 0) {
+    const single = response.headers.get("set-cookie");
+    if (single != null && single !== "") lines.push(single);
+  }
+  for (const line of lines) {
+    const match = /^immich_shared_link_token=([^;]+)/i.exec(line.trim());
+    if (match?.[1] == null) continue;
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+  return null;
 }
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */

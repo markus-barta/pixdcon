@@ -2,16 +2,23 @@
  * A password is read at request time from one host-configured place derived
  * from a reference name: the env var `PIXDCON_SRC_<NAME>`, or the regular
  * file `<secretsDir>/pixdcon-<name>`. The page cannot name an env var or a
- * path. The name is `^[a-z0-9-]{1,40}$`. `secretsDir` and the host binding
- * come from deps (host config), never from the page. The secret is not
- * stored on the source, not returned to the page, and not placed in an error.
+ * path. The name is `^[a-z0-9-]{1,40}$`. `secretsDir` and the origin binding
+ * come from deps (host config), never from the page. A binding is an origin
+ * (`https://nas.example` or `https://nas.example:8443`), not a bare hostname.
+ * The file is opened with `O_NOFOLLOW` and at most 4097 bytes are read from
+ * that handle. The secret is not stored on the source, not returned to the
+ * page, and not placed in an error.
  */
 
+import { constants } from "node:fs";
 import { readNamedEnv } from "./deps.js";
 import { SourceError } from "./errors.js";
 
 const NAME = /^[a-z0-9-]{1,40}$/;
 const SECRET_CAP = 4096;
+// O_NOFOLLOW closes the gap between a name check and a later open.
+// O_NONBLOCK keeps a FIFO from stalling the read.
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 /**
  * @typedef {object} CredentialRef
@@ -48,19 +55,39 @@ export function credentialRef(value) {
 }
 
 /**
+ * The secret is bound to an origin (scheme, host and port), not a hostname.
+ * `https://nas.example:8443` does not match `https://nas.example`. A bare
+ * hostname does not match anything.
+ *
  * @param {import("./deps.js").SourceDeps} deps
  * @param {CredentialRef | null | undefined} ref
- * @param {string} hostname
+ * @param {string} origin
  * @returns {boolean}
  */
-export function credentialAllowed(deps, ref, hostname) {
-  if (ref == null || typeof hostname !== "string" || hostname === "") return false;
+export function credentialAllowed(deps, ref, origin) {
+  const wanted = originOf(origin);
+  if (ref == null || wanted == null) return false;
   const table = deps.credentialHosts;
   if (table == null || typeof table !== "object") return false;
   const allowed = table[ref.name];
-  const hosts = typeof allowed === "string" ? [allowed] : Array.isArray(allowed) ? allowed : [];
-  const host = hostname.toLowerCase();
-  return hosts.some((entry) => typeof entry === "string" && entry.toLowerCase() === host);
+  const entries = typeof allowed === "string" ? [allowed] : Array.isArray(allowed) ? allowed : [];
+  return entries.some((entry) => originOf(entry) === wanted);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function originOf(value) {
+  if (typeof value !== "string" || value === "") return null;
+  try {
+    const url = new URL(value);
+    if (url.username !== "" || url.password !== "") return null;
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -71,11 +98,11 @@ export function credentialAllowed(deps, ref, hostname) {
  *
  * @param {import("./deps.js").SourceDeps} deps
  * @param {CredentialRef | null | undefined} ref
- * @param {string} hostname
+ * @param {string} origin configured origin; a file-backed name is not "present" for any other
  * @returns {boolean}
  */
-export function credentialPresent(deps, ref, hostname) {
-  if (!credentialAllowed(deps, ref, hostname) || ref == null) return false;
+export function credentialPresent(deps, ref, origin) {
+  if (!credentialAllowed(deps, ref, origin) || ref == null) return false;
   const variable = envName(ref.name);
   if (variable == null) return false;
   const value = readNamedEnv(deps, variable);
@@ -87,12 +114,12 @@ export function credentialPresent(deps, ref, hostname) {
  * @param {import("./deps.js").SourceDeps} deps
  * @param {CredentialRef | null | undefined} ref
  * @param {string} label
- * @param {string} hostname configured host; the secret is not read for any other
+ * @param {string} origin configured origin; the secret is not read for any other
  * @returns {Promise<string>}
  */
-export async function readSecret(deps, ref, label, hostname) {
+export async function readSecret(deps, ref, label, origin) {
   const missing = () => new SourceError(`${label}: authentication is required`, { code: "auth" });
-  if (!credentialAllowed(deps, ref, hostname) || ref == null) throw missing();
+  if (!credentialAllowed(deps, ref, origin) || ref == null) throw missing();
   const variable = envName(ref.name);
   if (variable == null) throw missing();
   const fromEnv = readNamedEnv(deps, variable);
@@ -121,41 +148,44 @@ async function readSecretFile(deps, name, missing) {
     throw missing();
   }
   const candidate = deps.path.join(deps.secretsDir, `pixdcon-${name}`);
-  let info;
-  try {
-    info = await deps.fs.lstat(candidate);
-  } catch {
-    throw missing();
-  }
-  if (typeof info.isFile !== "function" || !info.isFile() || info.isSymbolicLink()) throw missing();
-  if (typeof info.size === "number" && info.size > SECRET_CAP) throw missing();
   let rootReal;
-  let real;
   try {
     rootReal = await deps.fs.realpath(deps.secretsDir);
-    real = await deps.fs.realpath(candidate);
   } catch {
     throw missing();
   }
-  if (!within(deps.path, rootReal, real)) throw missing();
-  let bytes;
+  let handle;
   try {
-    bytes = await deps.fs.readFile(candidate);
+    handle = await deps.fs.open(candidate, READ_FLAGS);
   } catch {
     throw missing();
   }
-  const text = Buffer.isBuffer(bytes)
-    ? bytes.length > SECRET_CAP
-      ? ""
-      : bytes.toString("utf8")
-    : typeof bytes === "string"
-      ? Buffer.byteLength(bytes) > SECRET_CAP
-        ? ""
-        : bytes
-      : "";
-  const secret = text.replace(/^\uFEFF/, "").replace(/\r?\n$/, "");
-  if (secret.length === 0 || secret.trim() === "") throw missing();
-  return secret;
+  try {
+    const info = await handle.stat();
+    if (typeof info.isFile !== "function" || !info.isFile()) throw missing();
+    if (typeof info.isSymbolicLink === "function" && info.isSymbolicLink()) throw missing();
+    if (typeof info.size === "number" && info.size > SECRET_CAP) throw missing();
+    let real;
+    try {
+      real = await deps.fs.realpath(candidate);
+    } catch {
+      throw missing();
+    }
+    if (!within(deps.path, rootReal, real)) throw missing();
+    const bytes = Buffer.alloc(SECRET_CAP + 1);
+    const read = await handle.read(bytes, 0, SECRET_CAP + 1, 0);
+    const count = typeof read?.bytesRead === "number" ? read.bytesRead : 0;
+    if (count > SECRET_CAP) throw missing();
+    const text = bytes.subarray(0, count).toString("utf8");
+    const secret = text.replace(/^\uFEFF/, "").replace(/\r?\n$/, "");
+    if (secret.length === 0 || secret.trim() === "") throw missing();
+    return secret;
+  } catch (error) {
+    if (error instanceof SourceError) throw error;
+    throw missing();
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 /**

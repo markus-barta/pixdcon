@@ -11,8 +11,12 @@
  * Further pages: `)]}'` then a batchexecute array whose string payload is
  * the next album node. RPC id assumed: `snAcKc`. `"SNlM0e"` is the `at` token.
  *
- * Immich 1.106–1.250:
+ * Immich 1.106 and later majors (ASSUMPTION, verify live before a password
+ * option is offered):
  *   GET /api/server/version → { major, minor, patch }
+ *   a password is GET /api/shared-links/me?key=&password= ; the token is
+ *   JSON `token` or Set-Cookie `immich_shared_link_token`, then Cookie and
+ *   `token` on later calls. Not a POST, and not `x-immich-share-token`.
  *   GET /api/shared-links/me?key=
  *   GET /api/albums/<id>?key=  and, when assets is `{ items, nextPage }`, `page`
  *   GET /api/assets/<id>/original?key=

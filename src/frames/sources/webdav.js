@@ -2,7 +2,10 @@
  * WebDAV folder listing. PROPFIND Depth 1, then one PROPFIND per child
  * collection. There is no paging. Pixel size and EXIF come from a bounded
  * prefix GET the first time a guid is seen; a later listing reuses that
- * metadata when the path, size and mtime (the guid) are unchanged.
+ * metadata when the path, size and mtime (the guid) are unchanged. A prefix
+ * read that fails is not cached, so the next listing tries again. Hidden
+ * names are judged on the path relative to the collection, so a root such
+ * as `/.photos/` still lists its children.
  * ASSUMPTION, verify live: a collection is an element with a `collection`
  * child, or an href that ends in `/`; files use `getcontentlength`,
  * `getcontenttype`, `getlastmodified` and `getetag`. Href values that leave
@@ -79,7 +82,7 @@ export function isSkippedName(name) {
  * @param {Map<string, CachedMeta>} [cache]
  */
 export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
-  const { headers, secrets } = await basicAuth(deps, auth, root.hostname);
+  const { headers, secrets } = await basicAuth(deps, auth, root.origin);
   const policy = {
     label: LABEL,
     origin: root.origin,
@@ -133,7 +136,10 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
     if (entries == null) throw problem(secrets, "the WebDAV answer format changed", "format");
     for (const entry of entries) {
       if (entry.relation !== "inside") continue;
-      if (skippedPath(entry.path)) continue;
+      const relativePath = relativeTo(root, entry.path);
+      // The collection's own segments are not hidden names. `/.photos/`
+      // still lists `vacation/a.jpg`; a child `.cache` does not.
+      if (relativePath == null || skippedPath(relativePath)) continue;
       if (entry.collection) {
         if (!seen.has(entry.path)) {
           seen.add(entry.path);
@@ -141,16 +147,15 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
         }
         continue;
       }
-      const relative = relativeTo(root, entry.path);
-      const ext = extensionOf(relative);
-      if (relative == null || !acceptable(ext, entry.mime)) continue;
-      if (files.has(relative)) continue;
+      const ext = extensionOf(relativePath);
+      if (!acceptable(ext, entry.mime)) continue;
+      if (files.has(relativePath)) continue;
       if (files.size >= FILE_CAP) throw problem(secrets, "the folder is too large", "http");
       const hrefUrl = new URL(root.origin);
       hrefUrl.pathname = requestPath(entry.path);
-      files.set(relative, {
+      files.set(relativePath, {
         href: hrefUrl.toString(),
-        relative,
+        relative: relativePath,
         size: entry.size,
         mtimeMs: entry.mtimeMs,
         headerMime: entry.mime,
@@ -196,14 +201,21 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
     if (file.size > 0) item.size = file.size;
     if (file.etag != null) item.etag = file.etag;
     items.push(item);
-    cache.set(guid, { taken: item.taken, width: item.width, height: item.height, mime });
+    // A failed probe (503, timeout, unreadable prefix) must not stick, or
+    // the EXIF date is never read. A later listing probes that guid again.
+    if (details != null) {
+      cache.set(guid, { taken: item.taken, width: item.width, height: item.height, mime });
+    } else {
+      cache.delete(guid);
+    }
     /** @type {WebdavFile} */
     const stored = { href: file.href, mime };
     if (file.size > 0) stored.size = file.size;
     openable.set(item.guid, stored);
   }
+  const live = new Set(items.map((item) => item.guid));
   for (const key of cache.keys()) {
-    if (!items.some((item) => item.guid === key)) cache.delete(key);
+    if (!live.has(key)) cache.delete(key);
   }
   if (detailsFailed) deps.log.warn("Ordner: some image details could not be read");
   return { items, openable };
@@ -220,7 +232,7 @@ export async function openWebdav(deps, root, auth, file, options) {
   if (options.variant !== "full" && options.variant !== "large") {
     throw new SourceError(`${LABEL}: the photo size is not known`, { code: "link" });
   }
-  const { headers, secrets } = await basicAuth(deps, auth, root.hostname);
+  const { headers, secrets } = await basicAuth(deps, auth, root.origin);
   const policy = {
     label: LABEL,
     origin: root.origin,
@@ -261,9 +273,9 @@ export async function openWebdav(deps, root, auth, file, options) {
 /**
  * @param {import("./deps.js").SourceDeps} deps
  * @param {{ username: string, credential: import("./credentials.js").CredentialRef | null | undefined }} auth
- * @param {string} hostname
+ * @param {string} origin configured origin; the secret is not read for any other
  */
-async function basicAuth(deps, auth, hostname) {
+async function basicAuth(deps, auth, origin) {
   if (
     typeof auth.username !== "string" ||
     auth.username === "" ||
@@ -272,7 +284,7 @@ async function basicAuth(deps, auth, hostname) {
   ) {
     throw new SourceError(`${LABEL}: authentication is required`, { code: "auth" });
   }
-  const password = await readSecret(deps, auth.credential, LABEL, hostname);
+  const password = await readSecret(deps, auth.credential, LABEL, origin);
   const token = Buffer.from(`${auth.username}:${password}`, "utf8").toString("base64");
   return {
     headers: { Authorization: `Basic ${token}` },
@@ -327,9 +339,9 @@ function emptyEntry() {
 }
 
 /**
- * Linear scan. An unclosed `<response>` stops the scan. More than
- * RESPONSE_CAP responses is refused (null) instead of spending quadratic
- * time on a hostile body.
+ * Linear scan. An unclosed `<response>` refuses the whole body (null),
+ * so a cut listing is not reported as complete. More than RESPONSE_CAP
+ * responses is refused the same way.
  *
  * @param {string} xml
  * @returns {string[] | null}
@@ -347,7 +359,7 @@ function responseBlocks(xml) {
       continue;
     }
     const close = findClose(xml, "response", open.end);
-    if (close == null) break;
+    if (close == null) return null;
     blocks.push(xml.slice(open.end, close.start));
     from = close.end;
   }

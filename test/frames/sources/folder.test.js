@@ -4,7 +4,9 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { constants } from "node:fs";
+import { link as hardLink, mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -89,7 +91,7 @@ test("lists a local folder from EXIF or mtime, with stable guids, and cannot lea
     const mtime = new Date("2020-01-02T03:04:05.000Z");
     await utimes(join(root, "nested", "shot.png"), mtime, mtime);
 
-    const source = folder.create({ root }, deps(log));
+    const source = folder.create({ root }, deps(log, {}, { localRoots: [root] }));
     const listed = await source.list({ signal: new AbortController().signal });
     assert.equal(listed.complete, true);
     assert.equal(listed.items.length, 4);
@@ -207,7 +209,7 @@ test("WebDAV lists with Depth 1, ignores paths that leave the collection, and do
       username: USER,
       credential: { name: "nas" },
     },
-    deps(log, { PIXDCON_SRC_NAS: PASSWORD }),
+    deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: server.origin }),
   );
   assert.equal(source.describe().status, "ready");
   assert.equal(source.describe().link.includes(PASSWORD), false);
@@ -255,7 +257,7 @@ test("a missing WebDAV password fails before any request", async (t) => {
   const log = captureLog();
   const source = folder.create(
     { link: `${server.origin}/photos/`, username: USER, credential: { name: "nas" } },
-    deps(log, {}),
+    deps(log, {}, { origin: server.origin }),
   );
   assert.equal(source.describe().status, "auth-missing");
   const error = await source.list({ signal: new AbortController().signal }).then(
@@ -292,7 +294,7 @@ test("reads a WebDAV password from a file and never echoes it", async (t) => {
     credential: { name: "nas" },
   };
   const before = JSON.stringify(config);
-  const source = folder.create(config, deps(log, {}, { secretsDir: dir }));
+  const source = folder.create(config, deps(log, {}, { secretsDir: dir, origin: server.origin }));
   const listed = await source.list({ signal: new AbortController().signal });
   assert.deepEqual(listed.items, []);
   assert.equal(JSON.stringify(config), before);
@@ -316,7 +318,7 @@ test("a redirect to another host is not followed with the password", async () =>
     const log = captureLog();
     const source = folder.create(
       { link: `${home.origin}/photos/`, username: USER, credential: { name: "nas" } },
-      deps(log, { PIXDCON_SRC_NAS: PASSWORD }),
+      deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: home.origin }),
     );
     const error = await source.list({ signal: new AbortController().signal }).then(
       () => null,
@@ -339,7 +341,7 @@ test("a transport error and a refused password do not echo the secret", async ()
   const blowing = folder.create(
     { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
     {
-      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { host: "nas.example" }),
+      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: "https://nas.example" }),
       fetch() {
         thrown = true;
         return Promise.reject(new Error(`dial failed ${PASSWORD} ${basic(USER, PASSWORD)}`));
@@ -359,7 +361,7 @@ test("a transport error and a refused password do not echo the secret", async ()
   const refused = folder.create(
     { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
     {
-      ...deps(refusedLog, { PIXDCON_SRC_NAS: PASSWORD }, { host: "nas.example" }),
+      ...deps(refusedLog, { PIXDCON_SRC_NAS: PASSWORD }, { origin: "https://nas.example" }),
       fetch: async () => new Response("denied", { status: 401 }),
     },
   );
@@ -398,7 +400,7 @@ test("a WebDAV answer that is not multistatus is a format error", async () => {
   const source = folder.create(
     { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
     {
-      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { host: "nas.example" }),
+      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: "https://nas.example" }),
       fetch: async () =>
         new Response("<html>changed</html>", {
           status: 200,
@@ -428,7 +430,7 @@ test("a second local listing does not open the files again", async () => {
     const fs = nodeFs();
     const log = captureLog();
     const source = folder.create({ root }, {
-      ...deps(log),
+      ...deps(log, {}, { localRoots: [root] }),
       fs: {
         ...fs,
         open(file, flags) {
@@ -463,7 +465,7 @@ test("local listing skips NAS system folders and dotfiles, and keeps ..Urlaub", 
       await writeFile(join(root, name, "thumb.jpg"), jpeg);
     }
     await writeFile(join(root, ".hidden.jpg"), jpeg);
-    const source = folder.create({ root }, deps(captureLog()));
+    const source = folder.create({ root }, deps(captureLog(), {}, { localRoots: [root] }));
     const listed = await source.list({ signal: new AbortController().signal });
     assert.equal(listed.items.length, 2);
     assert.equal(listed.complete, true);
@@ -518,7 +520,7 @@ test("WebDAV at / lists the children, encodes # % and ?, and ignores a double-en
   t.after(() => server.close());
   const source = folder.create(
     { link: `${server.origin}/`, username: USER, credential: { name: "nas" } },
-    deps(captureLog(), { PIXDCON_SRC_NAS: PASSWORD }),
+    deps(captureLog(), { PIXDCON_SRC_NAS: PASSWORD }, { origin: server.origin }),
   );
   const listed = await source.list({ signal: new AbortController().signal });
   assert.equal(listed.complete, true);
@@ -536,7 +538,7 @@ test("a WebDAV octet-stream JPEG stays in the listing when the prefix read fails
   const source = folder.create(
     { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
     {
-      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { host: "nas.example" }),
+      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: "https://nas.example" }),
       fetch: async (_input, init) => {
         if (init?.method === "PROPFIND") {
           return new Response(
@@ -567,7 +569,7 @@ test("a credential cannot name an env var, a path, or /dev/zero, and is not read
   const log = captureLog();
   /** @type {import("../../../src/frames/sources/deps.js").SourceDeps} */
   const bundle = {
-    ...deps(log, {}, { host: "nas.example" }),
+    ...deps(log, {}, { origin: "https://nas.example" }),
     fs: {
       ...fs,
       lstat(file) {
@@ -662,8 +664,446 @@ test("a huge or unclosed WebDAV multistatus is refused quickly", () => {
     ),
     null,
   );
+  const closed = "<d:response><d:href>/photos/a.jpg</d:href></d:response>";
+  assert.equal(
+    parseMultistatus(
+      `<d:multistatus>${closed}<d:response><d:href>/photos/b.jpg</d:href>`,
+      new URL("https://nas.example/photos/"),
+    ),
+    null,
+  );
   assert.ok(Date.now() - started < 1000);
 });
+
+test("a WebDAV root whose own name would be skipped still lists its children", async (t) => {
+  const jpeg = await sharp({
+    create: { width: 4, height: 4, channels: 3, background: "teal" },
+  })
+    .jpeg()
+    .toBuffer();
+  const server = await listen((req, res) => {
+    const path = req.url ?? "";
+    if (req.method === "PROPFIND" && (path === "/.photos" || path === "/.photos/")) {
+      res.writeHead(207, { "content-type": "application/xml" });
+      res.end(
+        propfind([
+          entry("/.photos/", { collection: true }),
+          entry("/.photos/keep.jpg", { length: jpeg.length, type: "image/jpeg" }),
+          entry("/.photos/.cache/", { collection: true }),
+          entry("/.photos/%23Familie/", { collection: true }),
+        ]),
+      );
+      return;
+    }
+    if (req.method === "PROPFIND" && path.startsWith("/.photos/.cache")) {
+      res.writeHead(207, { "content-type": "application/xml" });
+      res.end(
+        propfind([
+          entry("/.photos/.cache/", { collection: true }),
+          entry("/.photos/.cache/hidden.jpg", { length: jpeg.length, type: "image/jpeg" }),
+        ]),
+      );
+      return;
+    }
+    if (req.method === "PROPFIND" && path.startsWith("/.photos/%23Familie")) {
+      res.writeHead(500);
+      res.end();
+      return;
+    }
+    if (req.method === "GET" && path === "/.photos/keep.jpg") {
+      res.writeHead(200, { "content-type": "image/jpeg" });
+      res.end(jpeg);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(() => server.close());
+  const source = folder.create(
+    { link: `${server.origin}/.photos/`, username: USER, credential: { name: "nas" } },
+    deps(captureLog(), { PIXDCON_SRC_NAS: PASSWORD }, { origin: server.origin }),
+  );
+  const listed = await source.list({ signal: new AbortController().signal });
+  assert.equal(listed.complete, true);
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0]?.width, 4);
+  const urls = server.requests.map((request) => request.url);
+  assert.equal(urls.includes("/.photos/keep.jpg"), true);
+  assert.equal(urls.some((url) => url.includes(".cache")), false);
+  assert.equal(urls.some((url) => url.includes("%23Familie") || url.includes("#Familie")), false);
+});
+
+test("a failed WebDAV prefix read is probed again on the next listing", async () => {
+  const jpeg = await sharp({
+    create: { width: 5, height: 3, channels: 3, background: "purple" },
+  })
+    .jpeg()
+    .toBuffer();
+  let gets = 0;
+  const log = captureLog();
+  const source = folder.create(
+    { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
+    {
+      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: "https://nas.example" }),
+      fetch: async (_input, init) => {
+        if (init?.method === "PROPFIND") {
+          return new Response(
+            propfind([
+              entry("/photos/", { collection: true }),
+              entry("/photos/a.jpg", { length: jpeg.length, type: "image/jpeg" }),
+            ]),
+            { status: 207, headers: { "content-type": "application/xml" } },
+          );
+        }
+        gets += 1;
+        if (gets === 1) return new Response("busy", { status: 503 });
+        return new Response(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+      },
+    },
+  );
+  const first = await source.list({ signal: new AbortController().signal });
+  assert.equal(first.complete, true);
+  assert.equal(first.items.length, 1);
+  assert.equal(first.items[0]?.width, 0);
+  assert.equal(gets, 1);
+  const second = await source.list({ signal: new AbortController().signal });
+  assert.equal(gets, 2);
+  assert.equal(second.items[0]?.width, 5);
+  assert.equal(second.items[0]?.height, 3);
+});
+
+test("a credential bound to an origin is not sent to another port", async () => {
+  let fetched = 0;
+  let envReads = 0;
+  let sawNas = false;
+  const log = captureLog();
+  /** @type {import("../../../src/frames/sources/deps.js").SourceDeps} */
+  const bundle = {
+    ...deps(log, {}, { origin: "https://nas.example" }),
+    env: {
+      get(name) {
+        envReads += 1;
+        if (name === "PIXDCON_SRC_NAS") sawNas = true;
+        return name === "PIXDCON_SRC_NAS" ? PASSWORD : undefined;
+      },
+    },
+    fetch() {
+      fetched += 1;
+      return Promise.resolve(new Response("no", { status: 500 }));
+    },
+  };
+  const wrongPort = folder.create(
+    { link: "https://nas.example:8443/photos/", username: USER, credential: { name: "nas" } },
+    bundle,
+  );
+  const blocked = await wrongPort.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(blocked instanceof Error);
+  assert.match(blocked.message, /authentication is required/);
+  const loop = folder.create(
+    { link: "http://127.0.0.1:10/photos/", username: USER, credential: { name: "nas" } },
+    {
+      ...bundle,
+      credentialHosts: { nas: "http://127.0.0.1:9" },
+    },
+  );
+  const otherPort = await loop.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(otherPort instanceof Error);
+  assert.match(otherPort.message, /authentication is required/);
+  assert.equal(fetched, 0);
+  assert.equal(envReads, 0);
+  assert.equal(sawNas, false);
+  const allowed = folder.create(
+    { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
+    bundle,
+  );
+  const failed = await allowed.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(failed instanceof Error);
+  assert.match(failed.message, /could not be read/);
+  assert.equal(fetched, 1);
+  assert.equal(sawNas, true);
+  assertClean(`${blocked.message}\n${otherPort.message}\n${failed.message}\n${log.text()}`, [PASSWORD]);
+});
+
+test("a secret file that is a symlink, too large, or a FIFO is not read", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pixd189-secret-guard-"));
+  const outside = join(dir, "outside-secret");
+  const link = join(dir, "pixdcon-nas");
+  await writeFile(outside, PASSWORD);
+  await symlink(outside, link);
+  /** @type {Array<{ file: string, flags: number }>} */
+  const opened = [];
+  const fs = nodeFs();
+  const log = captureLog();
+  const bundle = deps(log, {}, {
+    secretsDir: dir,
+    origin: "https://nas.example",
+    fs: {
+      ...fs,
+      open(file, flags) {
+        opened.push({ file: String(file), flags });
+        return fs.open(file, flags);
+      },
+    },
+  });
+  const linked = folder.create(
+    { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
+    bundle,
+  );
+  const linkError = await linked.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(linkError instanceof Error);
+  assert.match(linkError.message, /authentication is required/);
+  assert.equal(opened.some((entry) => entry.file === outside), false);
+  assert.ok(opened.some((entry) => (entry.flags & constants.O_NOFOLLOW) !== 0));
+  assert.ok(opened.some((entry) => (entry.flags & constants.O_NONBLOCK) !== 0));
+  assertClean(linkError.message, [PASSWORD]);
+
+  await rm(link);
+  const huge = "h".repeat(4097);
+  await writeFile(link, huge);
+  let reads = 0;
+  const hugeBundle = deps(log, {}, {
+    secretsDir: dir,
+    origin: "https://nas.example",
+    fs: {
+      ...fs,
+      async open(file, flags) {
+        const handle = await fs.open(file, flags);
+        const limited = {
+          stat: () => handle.stat(),
+          close: () => handle.close(),
+          read: async (/** @type {Buffer} */ buffer, /** @type {number} */ offset, /** @type {number} */ length, /** @type {number} */ position) => {
+            reads += 1;
+            const result = await handle.read(buffer, offset, length, position);
+            assert.ok(result.bytesRead <= 4097);
+            return result;
+          },
+        };
+        return /** @type {import("node:fs/promises").FileHandle} */ (/** @type {unknown} */ (limited));
+      },
+    },
+  });
+  const oversized = folder.create(
+    { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
+    hugeBundle,
+  );
+  const hugeError = await oversized.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(hugeError instanceof Error);
+  assert.match(hugeError.message, /authentication is required/);
+  assert.equal(reads, 0);
+  assert.equal(hugeError.message.includes(huge.slice(0, 16)), false);
+
+  const exact = "e".repeat(4096);
+  await writeFile(link, exact);
+  const server = await listen((req, res) => {
+    if (req.method === "PROPFIND") {
+      res.writeHead(207, { "content-type": "application/xml" });
+      res.end(propfind([entry("/photos/", { collection: true })]));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  t.after(async () => {
+    await server.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const exactSource = folder.create(
+    { link: `${server.origin}/photos/`, username: USER, credential: { name: "nas" } },
+    deps(captureLog(), {}, { secretsDir: dir, origin: server.origin }),
+  );
+  const listed = await exactSource.list({ signal: new AbortController().signal });
+  assert.deepEqual(listed.items, []);
+  assert.equal(server.requests[0]?.headers.authorization, basic(USER, exact));
+
+  await rm(link);
+  const fifo = join(dir, "pixdcon-nas");
+  // The guard refuses mkfifo. The sources script creates one FIFO first and
+  // passes its path; a direct `node --test` run can still call mkfifo.
+  const shared = process.env.PIXDCON_TEST_FIFO;
+  if (typeof shared === "string" && shared.length > 0) {
+    await hardLink(shared, fifo);
+  } else {
+    await new Promise((resolve, reject) => {
+      execFile("mkfifo", [fifo], (error) => (error ? reject(error) : resolve(undefined)));
+    });
+  }
+  assert.equal((await stat(fifo)).isFIFO(), true);
+  const fifoSource = folder.create(
+    { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
+    deps(captureLog(), {}, { secretsDir: dir, origin: "https://nas.example" }),
+  );
+  const started = Date.now();
+  const fifoError = await Promise.race([
+    fifoSource.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    ),
+    new Promise((resolve) => setTimeout(() => resolve("hung"), 1500)),
+  ]);
+  assert.ok(fifoError instanceof Error);
+  assert.match(fifoError.message, /authentication is required/);
+  assert.ok(Date.now() - started < 1500);
+});
+
+test("the page cannot choose a local root the host did not allow, and a walk stops at the caps", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pixd189-allow-"));
+  const outside = await mkdtemp(join(tmpdir(), "pixd189-allow-out-"));
+  try {
+    const jpeg = await sharp({
+      create: { width: 2, height: 2, channels: 3, background: "gray" },
+    })
+      .jpeg()
+      .toBuffer();
+    await mkdir(join(root, "sub"));
+    await writeFile(join(root, "sub", "a.jpg"), jpeg);
+    const log = captureLog();
+    let reads = 0;
+    const fs = nodeFs();
+    const guarded = {
+      ...fs,
+      /** @param {string} dir */
+      readdir(dir) {
+        reads += 1;
+        return fs.readdir(dir);
+      },
+    };
+    const whole = folder.create(
+      { link: "file:///" },
+      { ...deps(log, {}, { localRoots: [root] }), fs: guarded },
+    );
+    assert.equal(whole.describe().status, "error");
+    const denied = await whole.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(denied instanceof Error);
+    assert.match(denied.message, /not allowed/);
+    assert.equal(reads, 0);
+    const slash = folder.create({ root: "/" }, deps(log, {}, { localRoots: [root] }));
+    const slashError = await slash.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(slashError instanceof Error);
+    assert.match(slashError.message, /not allowed/);
+    const sibling = folder.create({ root: outside }, deps(log, {}, { localRoots: [root] }));
+    const siblingError = await sibling.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(siblingError instanceof Error);
+    assert.match(siblingError.message, /not allowed/);
+
+    const child = folder.create(
+      { root: join(root, "sub") },
+      deps(log, {}, { localRoots: [root] }),
+    );
+    const listed = await child.list({ signal: new AbortController().signal });
+    assert.equal(listed.complete, true);
+    assert.equal(listed.items.length, 1);
+
+    const escape = join(root, "to-root");
+    await symlink("/", escape);
+    const linked = folder.create({ root: escape }, deps(log, {}, { localRoots: [root] }));
+    assert.equal(linked.describe().status, "ready");
+    const escaped = await linked.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(escaped instanceof Error);
+    assert.match(escaped.message, /not allowed/);
+
+    const tooDeep = folder.create({ root: "/mnt/photos" }, {
+      ...deps(log, {}, { localRoots: ["/mnt/photos"] }),
+      fs: mockTree("/mnt/photos", { directories: 2001 }),
+    });
+    const deep = await tooDeep.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(deep instanceof Error);
+    assert.match(deep.message, /too large/);
+    const tooMany = folder.create({ root: "/mnt/photos" }, {
+      ...deps(log, {}, { localRoots: ["/mnt/photos"] }),
+      fs: mockTree("/mnt/photos", { files: 20001 }),
+    });
+    const many = await tooMany.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(many instanceof Error);
+    assert.match(many.message, /too large/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+/**
+ * @param {string} root
+ * @param {{ directories?: number, files?: number }} shape
+ * @returns {import("../../../src/frames/sources/deps.js").SourceFs}
+ */
+function mockTree(root, shape) {
+  /** @type {import("node:fs").Dirent[]} */
+  const children = shape.directories != null
+    ? Array.from({ length: shape.directories }, (_, index) => fakeEntry(`d${String(index).padStart(4, "0")}`, true))
+    : Array.from({ length: shape.files ?? 0 }, (_, index) => fakeEntry(`f${String(index).padStart(5, "0")}.jpg`, false));
+  let opens = 0;
+  return {
+    readdir: async (dir) => (dir === root ? children : []),
+    realpath: async (file) => file,
+    stat: async (file) =>
+      /** @type {import("node:fs").Stats} */ (/** @type {unknown} */ ({
+        isDirectory: () => file === root || !String(file).endsWith(".jpg"),
+        isFile: () => String(file).endsWith(".jpg"),
+        isSymbolicLink: () => false,
+        size: 8,
+        mtimeMs: 1_700_000_000_000,
+      })),
+    lstat: async (file) =>
+      /** @type {import("node:fs").Stats} */ (/** @type {unknown} */ ({
+        isDirectory: () => file === root || !String(file).endsWith(".jpg"),
+        isFile: () => String(file).endsWith(".jpg"),
+        isSymbolicLink: () => false,
+        size: 8,
+      })),
+    readFile: async () => Buffer.alloc(0),
+    open: async () => {
+      opens += 1;
+      if (opens > 20000) throw new Error("opened past the file cap");
+      throw new Error("unreadable");
+    },
+  };
+}
+
+/**
+ * @param {string} name
+ * @param {boolean} directory
+ */
+function fakeEntry(name, directory) {
+  return /** @type {import("node:fs").Dirent} */ ({
+    name,
+    isSymbolicLink: () => false,
+    isDirectory: () => directory,
+    isFile: () => !directory,
+  });
+}
 
 /**
  * Minimal EXIF blob: DateTimeOriginal, and OffsetTimeOriginal when set.
@@ -703,7 +1143,7 @@ function exifBuffer(date, offset) {
 /**
  * @param {ReturnType<typeof captureLog>} log
  * @param {Record<string, string>} [env]
- * @param {{ host?: string, secretsDir?: string, credentialHosts?: Record<string, string>, fs?: import("../../../src/frames/sources/deps.js").SourceFs }} [options]
+ * @param {{ origin?: string, secretsDir?: string, credentialHosts?: Record<string, string | readonly string[]>, localRoots?: readonly string[], fs?: import("../../../src/frames/sources/deps.js").SourceFs }} [options]
  */
 function deps(log, env = {}, options = {}) {
   return {
@@ -713,7 +1153,8 @@ function deps(log, env = {}, options = {}) {
     log: log.log,
     clock: clockAt(),
     secretsDir: options.secretsDir,
-    credentialHosts: options.credentialHosts ?? { nas: options.host ?? "127.0.0.1" },
+    localRoots: options.localRoots,
+    credentialHosts: options.credentialHosts ?? (options.origin == null ? {} : { nas: options.origin }),
     env: {
       /** @param {string} name */
       get(name) {

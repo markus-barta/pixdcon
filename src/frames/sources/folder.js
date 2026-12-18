@@ -2,8 +2,10 @@
  * Ordner: a directory on the host, or a WebDAV collection over HTTPS.
  * FTP, SFTP and SMB are not spoken here — mount them on the host (nixcfg)
  * and pass the local path. The WebDAV password is a credential reference
- * (`{ name }`, host-bound), never part of the link, the description, a
- * log line or an error. The page cannot choose the env var or the file.
+ * (`{ name }`, bound to the origin), never part of the link, the description,
+ * a log line or an error. The page cannot choose the env var, the file, or
+ * which local directory is walked: `localRoots` is host config, and a link
+ * of `/` or `file:///` is refused unless that path is inside the list.
  *
  * A local guid is the hash of the relative path, size and mtime. `taken`
  * is the EXIF date when sharp can read one, otherwise the mtime. Symlinks
@@ -27,6 +29,8 @@ const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW;
 const MAX_BYTES = 64 * 1024 * 1024;
 const PREFIX = 512 * 1024;
 const DEPTH_CAP = 40;
+const DIR_CAP = 2000;
+const FILE_CAP = 20000;
 
 /**
  * @typedef {object} FolderConfig
@@ -69,8 +73,9 @@ class FolderSource {
     this.#credential = target.webdav == null ? null : credentialRef(target.credential);
     this.#credentialRejected =
       target.webdav != null && target.credential != null && this.#credential == null;
-    this.#host = target.webdav?.hostname ?? "";
+    this.#origin = target.webdav?.origin ?? "";
     this.#display = target.display;
+    this.#localDenied = target.localRoot != null && !rootPermitted(deps, target.localRoot);
     /** @type {Map<string, LocalHit>} */
     this.#local = new Map();
     /** @type {Map<string, import("./webdav.js").WebdavFile>} */
@@ -83,8 +88,8 @@ class FolderSource {
       target.webdav == null ||
       (!this.#credentialRejected &&
         usableUser(target.username) &&
-        credentialPresent(deps, this.#credential, this.#host));
-    this.#status = authed ? "ready" : "auth-missing";
+        credentialPresent(deps, this.#credential, this.#origin));
+    this.#status = this.#localDenied ? "error" : authed ? "ready" : "auth-missing";
   }
 
   #deps;
@@ -94,7 +99,8 @@ class FolderSource {
   /** @type {import("./credentials.js").CredentialRef | null} */
   #credential;
   #credentialRejected;
-  #host;
+  #origin;
+  #localDenied;
   #display;
   #local;
   #remote;
@@ -114,7 +120,7 @@ class FolderSource {
         : {
             credential: {
               name: this.#credential.name,
-              present: credentialPresent(this.#deps, this.#credential, this.#host),
+              present: credentialPresent(this.#deps, this.#credential, this.#origin),
             },
           }),
     };
@@ -135,6 +141,9 @@ class FolderSource {
         this.#status = "ready";
         this.#deps.log.info(`folder: listed ${String(listed.items.length)} items`);
         return { items: listed.items, complete: true };
+      }
+      if (this.#localDenied) {
+        throw new SourceError(`${LABEL}: the folder is not allowed`, { code: "link" });
       }
       const listed = await listLocal(this.#deps, this.#localRoot ?? "", options.signal, this.#meta);
       this.#local = listed.hits;
@@ -322,8 +331,12 @@ async function listLocal(deps, root, signal, cache) {
     rootReal = await deps.fs.realpath(root);
     const stat = await deps.fs.stat(rootReal);
     if (!stat.isDirectory()) throw new Error("not a directory");
-  } catch {
+  } catch (error) {
+    if (error instanceof SourceError) throw error;
     throw new SourceError(`${LABEL}: the folder could not be read`, { code: "link" });
+  }
+  if (!(await realRootAllowed(deps, rootReal))) {
+    throw new SourceError(`${LABEL}: the folder is not allowed`, { code: "link" });
   }
   /** @type {Map<string, LocalHit>} */
   const hits = new Map();
@@ -331,7 +344,8 @@ async function listLocal(deps, root, signal, cache) {
   const items = [];
   const seen = new Set([rootReal]);
   let skipped = false;
-  await walk(deps, rootReal, rootReal, "", 0, seen, hits, items, signal, cache, () => {
+  const budget = { directories: 0, files: 0 };
+  await walk(deps, rootReal, rootReal, "", 0, seen, hits, items, signal, cache, budget, () => {
     skipped = true;
   });
   const live = new Set(items.map((item) => item.guid));
@@ -354,11 +368,16 @@ async function listLocal(deps, root, signal, cache) {
  * @param {Array<{ guid: string, taken: string | null, width: number, height: number, kind: "photo", mime: string, size: number, etag?: string }>} items
  * @param {AbortSignal | undefined} signal
  * @param {Map<string, import("./webdav.js").CachedMeta>} cache
+ * @param {{ directories: number, files: number }} budget
  * @param {() => void} skip
  */
-async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, signal, cache, skip) {
+async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, signal, cache, budget, skip) {
   if (signal?.aborted) throw new SourceError(`${LABEL}: the request failed`, { code: "http" });
   if (depth > DEPTH_CAP) throw new SourceError(`${LABEL}: the folder is nested too deeply`, { code: "http" });
+  budget.directories += 1;
+  if (budget.directories > DIR_CAP) {
+    throw new SourceError(`${LABEL}: the folder is too large`, { code: "http" });
+  }
   let entries;
   try {
     entries = await deps.fs.readdir(dirReal);
@@ -398,12 +417,29 @@ async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, 
     }
     if (stat.isDirectory()) {
       seen.add(real);
-      await walk(deps, rootReal, real, logicalChild, depth + 1, seen, hits, items, signal, cache, skip);
+      await walk(
+        deps,
+        rootReal,
+        real,
+        logicalChild,
+        depth + 1,
+        seen,
+        hits,
+        items,
+        signal,
+        cache,
+        budget,
+        skip,
+      );
       continue;
     }
     if (!stat.isFile()) continue;
     const ext = deps.path.extname(name).toLowerCase();
     if (!IMAGE_EXT.has(ext)) continue;
+    budget.files += 1;
+    if (budget.files > FILE_CAP) {
+      throw new SourceError(`${LABEL}: the folder is too large`, { code: "http" });
+    }
     seen.add(real);
     const added = await addLocal(deps, real, logicalChild, stat, signal, cache);
     if (added == null) {
@@ -542,6 +578,68 @@ function inside(path, root, target) {
   if (rel === "") return true;
   if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
   return !rel.split(path.sep).includes("..");
+}
+
+/**
+ * Lexical check used before any read. `/` and `file:///` fail closed when
+ * the host did not allow them. A sibling such as `/mnt/photos-evil` is not
+ * inside `/mnt/photos`.
+ *
+ * @param {import("./deps.js").SourceDeps} deps
+ * @param {string} root
+ */
+function rootPermitted(deps, root) {
+  const allowed = allowlist(deps);
+  if (allowed == null) return false;
+  return allowed.some((entry) => nested(entry, root));
+}
+
+/**
+ * The real path must stay inside a real allowlist entry. A symlink at the
+ * requested root that points at `/` does not, unless the host allowlisted
+ * that same path.
+ *
+ * @param {import("./deps.js").SourceDeps} deps
+ * @param {string} rootReal
+ */
+async function realRootAllowed(deps, rootReal) {
+  const allowed = allowlist(deps);
+  if (allowed == null) return false;
+  for (const entry of allowed) {
+    try {
+      const real = await deps.fs.realpath(entry);
+      if (inside(deps.path, real, rootReal)) return true;
+    } catch {
+      // An allowlist entry that cannot be resolved does not grant access.
+    }
+  }
+  return false;
+}
+
+/**
+ * @param {import("./deps.js").SourceDeps} deps
+ * @returns {string[] | null}
+ */
+function allowlist(deps) {
+  const roots = deps.localRoots;
+  if (!Array.isArray(roots) || roots.length === 0) return null;
+  /** @type {string[]} */
+  const clean = [];
+  for (const entry of roots) {
+    if (typeof entry !== "string" || !entry.startsWith("/") || entry.includes("\0")) return null;
+    clean.push(entry.length > 1 && entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return clean;
+}
+
+/**
+ * @param {string} root allowlist entry, absolute, no trailing slash except `/`
+ * @param {string} target requested root
+ */
+function nested(root, target) {
+  const wanted = target.length > 1 && target.endsWith("/") ? target.slice(0, -1) : target;
+  if (wanted === root) return true;
+  return root !== "/" ? wanted.startsWith(`${root}/`) : wanted.startsWith("/");
 }
 
 /** @param {number} ms */

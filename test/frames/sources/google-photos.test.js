@@ -220,6 +220,41 @@ test("a length-prefixed paging response and the alternate album shape both list"
   assert.equal(listed.complete, true);
 });
 
+test("an empty loose node does not end the album, and a later page must keep the album id", async () => {
+  const first = googleAlbum(
+    [googleItem("PhotoKeep1111", PHOTO_URL, 640, 480, null, "image/jpeg")],
+    GOOGLE_NEXT,
+  );
+  const html =
+    `<!doctype html><script>AF_initDataCallback({key: 'ds:0', hash: '1', data:${JSON.stringify([first, ["not-the-album", [], null]])}, sideChannel: {}});</script>` +
+    `<script>"SNlM0e":"${GOOGLE_AT}"</script>`;
+  const other = [
+    "OTHERALBUM999",
+    [["PhotoDecoy9999", ["https://lh3.googleusercontent.com/pw/decoy-one", 10, 10], null, "image/jpeg"]],
+    null,
+  ];
+  const { bundle } = deps(async (input) => {
+    if (String(input).includes("batchexecute")) return new Response(googleBatch(other), { status: 200 });
+    return new Response(html, { status: 200 });
+  });
+  const source = googlePhotos.create({ link: SHARE }, bundle);
+  const error = await source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /format changed/);
+
+  const onlyEmpty = deps(async () => new Response(googlePage(["abcd", [], null]), { status: 200 }));
+  const blank = googlePhotos.create({ link: SHARE }, onlyEmpty.bundle);
+  const emptyError = await blank.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(emptyError instanceof Error);
+  assert.match(emptyError.message, /format changed/);
+});
+
 test("a transport error cannot carry the share key", async () => {
   const { bundle, log } = deps(async (input) => {
     throw new Error(`connect failed ${String(input)}`);

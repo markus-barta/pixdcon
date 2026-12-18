@@ -6,6 +6,9 @@
  * holds the album node. Two shapes are accepted (ASSUMPTION, verify live):
  *   [albumId, title, null, items, nextToken | null]
  *   [albumId, items, nextToken | null]
+ * The second shape must contain at least one item. An empty
+ * `[text, [], null]` is not a last page. Later pages must use the album
+ * id from page 1.
  *   item = [guid, [lh3Url, width, height], takenUnix | null, _, _, _, [mime]]
  *   or the same guid and lh3 triple with a mime string anywhere in the item.
  * `takenUnix` is microseconds when >= 1e14, milliseconds when >= 1e11,
@@ -46,6 +49,7 @@ const PUBLIC_HOSTS = new Set(["photos.google.com", "photos.app.goo.gl"]);
 
 /**
  * @typedef {object} ParsedAlbum
+ * @property {string} id
  * @property {GoogleItem[]} items
  * @property {string | null} next
  */
@@ -123,6 +127,9 @@ class GoogleSource {
         seen.add(next);
         pages += 1;
         const album = await this.#nextPage(first, next, options.signal, secrets);
+        if (album.id !== first.album.id) {
+          throw this.#problem(secrets, "the shared album page format changed", "format");
+        }
         items.push(...album.items);
         next = album.next;
       }
@@ -209,7 +216,7 @@ class GoogleSource {
   }
 
   /**
-   * @param {{ share: { id: string, key: string }, at: string | null, origin: string }} first
+   * @param {{ album: { id: string }, share: { id: string, key: string }, at: string | null, origin: string }} first
    * @param {string} token
    * @param {AbortSignal | undefined} signal
    * @param {string[]} secrets
@@ -254,7 +261,7 @@ class GoogleSource {
       );
     }
     const body = (await readBody(response, HTML_CAP, policy)).toString("utf8");
-    const album = pickAlbum(batchAlbums(body));
+    const album = pickAlbum(batchAlbums(body), first.album.id);
     if (album == null) {
       throw this.#problem(secrets, "the shared album page format changed", "format");
     }
@@ -400,12 +407,14 @@ function batchChunks(text) {
 
 /**
  * @param {ParsedAlbum[]} found
+ * @param {string} [albumId] page 1's id; a later page may not switch albums
  * @returns {ParsedAlbum | null}
  */
-function pickAlbum(found) {
-  if (found.length === 0) return null;
-  const nonempty = found.filter((album) => album.items.length > 0);
-  const pool = nonempty.length > 0 ? nonempty : found;
+function pickAlbum(found, albumId) {
+  const scoped = albumId == null ? found : found.filter((album) => album.id === albumId);
+  if (scoped.length === 0) return null;
+  const nonempty = scoped.filter((album) => album.items.length > 0);
+  const pool = nonempty.length > 0 ? nonempty : scoped;
   const first = pool[0];
   if (first == null) return null;
   const same = pool.every(
@@ -478,7 +487,10 @@ function asAlbumAt(value, itemsAt, nextAt, loose) {
     if (item == null) return null;
     items.push(item);
   }
-  return { items, next: next === "" ? null : next };
+  // `[text, [], null]` is not an empty last page. A real empty album uses
+  // the strict shape. A loose node with no items must not end the listing.
+  if (loose && items.length === 0) return null;
+  return { id: value[0], items, next: next === "" ? null : next };
 }
 
 /**

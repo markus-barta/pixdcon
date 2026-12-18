@@ -29,7 +29,8 @@
  * @property {{ now: () => number }} clock
  * @property {{ get: (name: string) => string | undefined }} [env] one named variable; never the whole environment
  * @property {string} [secretsDir] absolute host directory of `pixdcon-<name>` files; never from the page
- * @property {Readonly<Record<string, string | readonly string[]>>} [credentialHosts] reference name → host the secret may be sent to
+ * @property {Readonly<Record<string, string | readonly string[]>>} [credentialHosts] reference name → origin (scheme, host and port) the secret may be sent to
+ * @property {readonly string[]} [localRoots] absolute directories a local folder may sit inside; never from the page
  */
 
 import { SourceError } from "./errors.js";

@@ -44,7 +44,7 @@ function create(handler, credential = {}) {
     path: nodePath,
     log: log.log,
     clock: clockAt(),
-    credentialHosts: { immich: "photos.example" },
+    credentialHosts: { immich: "https://photos.example" },
     env: {
       get(name) {
         return name === "PIXDCON_SRC_IMMICH" ? credential.apiKey : undefined;
@@ -144,18 +144,22 @@ test("sends a share password only to the configured host and drops it on a redir
     if (url.hostname === "evil.example") {
       other += 1;
       const headers = headersOf(init);
-      if (headers.get("x-api-key") != null || headers.get("x-immich-share-token") != null) other += 10;
+      if (headers.get("x-api-key") != null || headers.get("cookie") != null) other += 10;
       return json({ ok: false }, 200);
     }
     if (url.pathname === "/api/server/version") {
       assert.equal(headersOf(init).get("x-api-key"), null);
       assert.equal(headersOf(init).get("x-immich-share-token"), null);
+      assert.equal(headersOf(init).get("cookie"), null);
+      assert.equal(url.searchParams.has("password"), false);
       return json(IMMICH_VERSION);
     }
-    if (init?.method === "POST") {
+    if (url.pathname === "/api/shared-links/me" && url.searchParams.has("password")) {
+      assert.equal(init?.method ?? "GET", "GET");
       assert.equal(url.searchParams.get("key"), IMMICH_SHARE);
-      assert.equal(url.searchParams.has("password"), false);
-      assert.equal(String(init.body), JSON.stringify({ password: IMMICH_API_KEY }));
+      assert.equal(url.searchParams.get("password"), IMMICH_API_KEY);
+      assert.equal(headersOf(init).get("x-immich-share-token"), null);
+      assert.equal(headersOf(init).get("x-api-key"), null);
       return new Response("", {
         status: 302,
         headers: { location: "https://evil.example/api/shared-links/me?key=stolen" },
@@ -168,7 +172,10 @@ test("sends a share password only to the configured host and drops it on a redir
     (caught) => caught,
   );
   assert.equal(other, 0);
+  assert.equal(calls.some((call) => call.startsWith("POST ")), false);
   assert.equal(calls.some((call) => call.includes("x-api-key")), false);
+  assert.equal(calls.some((call) => call.includes("x-immich-share-token")), false);
+  assert.equal(calls.some((call) => call.includes("password=")), true);
   assert.ok(error instanceof Error);
   assert.match(error.message, /another host/);
   assert.equal(source.describe().status, "error");
@@ -189,7 +196,7 @@ test("a missing credential is a clear error and is never requested", async () =>
       path: nodePath,
       log: log.log,
       clock: clockAt(),
-      credentialHosts: { immich: "photos.example" },
+      credentialHosts: { immich: "https://photos.example" },
       env: {
         get() {
           return undefined;
@@ -220,7 +227,10 @@ test("401 without a credential asks for authentication; a refused key does not e
 
   const refused = create((url, init) => {
     if (url.pathname.endsWith("version")) return json(IMMICH_VERSION);
-    if (init?.method === "POST") return json({}, 401);
+    if (url.searchParams.has("password")) {
+      assert.equal(init?.method ?? "GET", "GET");
+      return json({}, 401);
+    }
     return json({}, 401);
   }, { apiKey: IMMICH_API_KEY });
   const error = await refused.source.list({ signal: new AbortController().signal }).then(
@@ -386,6 +396,96 @@ test("a custom /s/ link is Immich and uses the key the server returns", async ()
   assert.equal(listed.items.length, 1);
   assert.equal(calls.some((call) => call.includes(`key=${IMMICH_SHARE}`)), false);
   assertClean(`${source.describe().link}\n${log.text()}`, [IMMICH_SHARE, "wedding-day-pixd189"]);
+});
+
+test("a configured password still lists a share that has no password", async () => {
+  const asset = immichAsset();
+  const token = "sharetokenpixd189ok";
+  const { source, calls } = create((url, init) => {
+    if (url.pathname.endsWith("version")) return json(IMMICH_VERSION);
+    if (url.pathname.endsWith("/me") && url.searchParams.has("password")) {
+      assert.equal(init?.method ?? "GET", "GET");
+      assert.equal(headersOf(init).get("x-immich-share-token"), null);
+      return json({ album: null, allowDownload: true, assets: [asset], assetCount: 1 });
+    }
+    return json({}, 404);
+  }, { apiKey: IMMICH_API_KEY });
+  const listed = await source.list({ signal: new AbortController().signal });
+  assert.equal(listed.complete, true);
+  assert.deepEqual(listed.items.map((item) => item.guid), [asset.id]);
+  assert.equal(calls.some((call) => call.startsWith("POST ")), false);
+  assert.equal(calls.some((call) => call.includes("x-immich-share-token")), false);
+  assert.equal(token.length > 0, true);
+});
+
+test("a share token from the cookie is sent only as that cookie and the token query", async () => {
+  const asset = immichAsset();
+  const token = "sharetokenpixd189ok";
+  const { source, calls, log } = create((url, init) => {
+    if (url.pathname.endsWith("version")) return json(IMMICH_VERSION);
+    if (url.pathname.endsWith("/me") && url.searchParams.has("password")) {
+      return new Response(
+        JSON.stringify({ album: null, allowDownload: true, assets: [asset], assetCount: 1 }),
+        {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": `immich_shared_link_token=${token}; Path=/; HttpOnly`,
+          },
+        },
+      );
+    }
+    if (url.pathname.endsWith("/original")) {
+      assert.equal(url.searchParams.get("token"), token);
+      assert.equal(headersOf(init).get("cookie"), `immich_shared_link_token=${token}`);
+      assert.equal(headersOf(init).get("x-immich-share-token"), null);
+      return new Response("full-bytes", { status: 200, headers: { "content-type": "image/jpeg" } });
+    }
+    return json({}, 404);
+  }, { apiKey: IMMICH_API_KEY });
+  const listed = await source.list({ signal: new AbortController().signal });
+  const opened = await source.open(listed.items[0], { variant: "full" });
+  assert.equal((await readStream(/** @type {import("node:stream").Readable} */ (opened.stream))).toString(), "full-bytes");
+  assert.equal(calls.some((call) => call.includes("x-immich-share-token")), false);
+  assert.equal(calls.some((call) => call.startsWith("POST ")), false);
+  assertClean(`${JSON.stringify(source.describe())}\n${log.text()}`, [...SECRETS, token]);
+});
+
+test("a different port does not receive the Immich password", async () => {
+  let fetched = 0;
+  /** @type {string[]} */
+  const envReads = [];
+  const log = captureLog();
+  const source = immich.create(
+    { link: "https://photos.example:8443/share/" + IMMICH_SHARE, credential: { name: "immich" } },
+    {
+      fetch() {
+        fetched += 1;
+        return Promise.resolve(json(IMMICH_VERSION));
+      },
+      fs: nodeFs(),
+      path: nodePath,
+      log: log.log,
+      clock: clockAt(),
+      credentialHosts: { immich: "https://photos.example" },
+      env: {
+        get(name) {
+          envReads.push(name);
+          return name === "PIXDCON_SRC_IMMICH" ? IMMICH_API_KEY : undefined;
+        },
+      },
+    },
+  );
+  assert.equal(source.describe().status, "auth-missing");
+  const error = await source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.equal(fetched, 0);
+  assert.deepEqual(envReads, []);
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /authentication is required/);
+  assertClean(`${error.message}\n${log.text()}`, SECRETS);
 });
 
 test("a truncated album without a next page is a format error", async () => {

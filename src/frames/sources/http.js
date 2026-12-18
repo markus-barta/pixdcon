@@ -41,6 +41,8 @@ export async function safeFetch(deps, urlString, options, policy) {
     delete headers["x-api-key"];
     delete headers["x-immich-share-token"];
     delete headers["X-Immich-Share-Token"];
+    delete headers.cookie;
+    delete headers.Cookie;
     if (current.origin === policy.origin && policy.credentialHeaders) {
       Object.assign(headers, policy.credentialHeaders);
     }

@@ -63,8 +63,11 @@ export function captureLog() {
  * @param {readonly string[]} secrets
  */
 export function assertClean(text, secrets) {
-  if (/[?&#](?:amp;)?(?:key|password)=/i.test(text)) {
+  if (/[?&#](?:amp;)?(?:key|password|token)=/i.test(text)) {
     assert.fail("output contains a query credential");
+  }
+  if (/immich_shared_link_token=/i.test(text)) {
+    assert.fail("output contains a share token");
   }
   if (/\bauthorization:\s*basic\s+\S+/i.test(text)) {
     assert.fail("output contains an authorization header");
