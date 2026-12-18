@@ -21,6 +21,7 @@ import { runInNewContext } from "node:vm";
 import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
+import { tabletStyle } from "../../web/frames/crop-preview.js";
 import { tileDate } from "../../web/frames/dates.js";
 
 // Browser helpers use DOM types; load them without pulling those into Node's typecheck.
@@ -187,7 +188,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
   const update = runInNewContext(
     [functionSource(source, "paintDevice"), functionSource(source, "updateCard"), "updateCard"].join("\n"),
     {
-      data, document: { activeElement: null }, setAttr, setHtml,
+      data, document: { activeElement: null }, setAttr, setHtml, tabletStyle,
       cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slots[selector] ??= slot(),
       pictureOf: () => ({ key: "sensor-2", src: "/api/v2/frames/clients/paper/preview.png?r=sensor-2" }),
       deviceEmptyHtml: blank, chipsHtml: blank, captionHtml: blank, factsHtml: blank,
@@ -195,8 +196,11 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
       typedField: () => false, sigOf: blank,
     },
   );
-  for (const [type, orientation, effective, expected] of [
+  for (const [type, orientation, effective, expected, fit] of [
     ["openpaper", "auto", 90, "90"],
+    ["openpaper", "auto", 90, "90", "fill"],
+    ["openpaper", "auto", 90, "90", "fit"],
+    ["openpaper", "auto", 90, "90", "smart"],
     ["openpaper", 90, 90, "90"],
     ["openpaper", 90, undefined, "90"],
     ["openpaper", "auto", 0, "0"],
@@ -205,7 +209,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
   ]) {
     const frame = {
       name: "paper", type, capabilities: type === "ipad" ? [] : ["images"],
-      settings: { orientation }, state: { orientation: 2 },
+      settings: { orientation, fit }, state: { orientation: 2 },
       ...(effective === undefined ? {} : { effectiveOrientation: { buffer: effective } }),
     };
     /** @type {any} */
@@ -213,7 +217,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
     for (const open of [false, true]) {
       card.open = open;
       update(card, frame, 0);
-      assert.equal(card.slots[".dv"].getAttribute("data-rot"), expected, `${type} ${orientation}, open=${open}`);
+      assert.equal(card.slots[".dv"].getAttribute("data-rot"), expected, `${type} ${orientation}, fit=${fit}, open=${open}`);
       assert.equal(card.slots[".dv-img"].src, "/api/v2/frames/clients/paper/preview.png?r=sensor-2");
       assert.equal(card.el.hasAttribute("data-open"), open);
     }

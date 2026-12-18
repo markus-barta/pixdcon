@@ -263,8 +263,9 @@ test("smart API: three frame types, authenticated tablet, manual override, resta
         setSource() {},
         hasSource: () => true,
         status: () => ({ set: true, photos: 1 }),
-        photos: () => [photo],
-        photo: (id) => (id === photo.guid ? photo : undefined),
+        // Like the real album, return fresh records on every lookup.
+        photos: () => [{ ...photo }],
+        photo: (id) => (id === photo.guid ? { ...photo } : undefined),
         syncNow: async () => ({ ok: true, photos: 1, added: 0, removed: 0 }),
       },
       render: {
@@ -461,6 +462,17 @@ test("smart API: three frame types, authenticated tablet, manual override, resta
   const group = await json(paper);
   assert.equal(group.mode, "fit");
   assert.equal(group.fallback, "group does not fit");
+  // Portrait Auto has no matching sources. The landscape photo stays
+  // selectable and its smart exception belongs to the portrait aspect.
+  await json(admin + "paper", "PATCH", { settings: { match_orientation: true } });
+  const { photos } = await json(admin + "paper/photos");
+  assert.deepEqual(photos, [{ guid: photo.guid, taken: photo.taken }]);
+  const choice = photos[0].guid.toUpperCase();
+  const reviewed = await json(admin + "paper/crops/" + choice);
+  assert.equal(reviewed.aspect, "3x4");
+  assert.ok(visibleDecision(reviewed, true));
+  const { next } = await json(admin + "paper/next", "POST", { photo: choice });
+  assert.equal(next.guid, reviewed.guid);
   assert.equal(
     (
       await json(paper, "PUT", {
