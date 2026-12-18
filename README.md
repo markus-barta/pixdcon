@@ -368,15 +368,19 @@ Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping
 night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
 runs in the existing worker pool and a cold fetch waiting 8 s returns 503 `render_pending`.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
-not dither it again. The renderer shares EXIF, crop and face focus with Inkplate; it maps into
-the measured panel range, applies contrast around perceptual mid grey, reduces chroma only
-as far as the ink gamut forces, and selects only enclosing inks (black/white for greys). It
-diffuses bounded error in linear RGB and adds binary black captions with
-a white ring after dithering. Sierra 2 is the two-row, divisor-16 kernel; serpentine applies to
+not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
+contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
+ink proportions from measured solids and mixtures. Colour fades smoothly near grey,
+especially in shadows, and compresses gradually near the panel's gamut limit. Pure greys
+use black and white. Each ink's coverage error diffuses separately to keep the dot mix
+stable across gradients. Binary black captions with a white ring follow dithering.
+Sierra 2 is the two-row, divisor-16 kernel. Serpentine applies to
 all four methods. Atkinson distributes six eighths of the error, giving a stronger
 tone change than the full-error kernels. Ink palette, mixing and tone are separate renderer
 inputs; renderer version, calibration hash and source identity invalidate every cached variant.
-Palette source: epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
+The preview uses the six RGB values from epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
+Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-docs
+`1c0dc71` (2026-11-10). Actual colours depend on the panel and lighting.
 
 Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user, password}`;
 `POST /api/v2/frames/clients/<name>/password` → replacement credentials (both `no-store`);
