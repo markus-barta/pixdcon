@@ -27,6 +27,7 @@
  * Render first, persist before answering; serialize requests per frame.
  */
 import { statSync } from "node:fs";
+import sharp from "sharp";
 import { RENDERER_VERSION, CALIBRATION_HASH } from "./spectra.js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -90,6 +91,36 @@ export function openPaperTelemetry(headers) {
   return state;
 }
 
+/** Auto chooses shape only: firmware autoRotation handles the 180° cases.
+ * Measured upright at sensor 2 with deployed orientation 90 anchors 0/2 to 90;
+ * 1/3 use 0. Numeric overrides pass through exactly as in fd76be6.
+ * @param {import('./clients.js').ClientRecord} client
+ */
+export function openPaperOrientation(client) {
+  const reading = client.state?.orientation;
+  const sensor = typeof reading === "number" ? reading : NaN;
+  const valid = Number.isInteger(sensor) && sensor >= 0 && sensor <= 3;
+  const auto = client.settings.orientation === "auto";
+  const degrees =
+    auto
+      ? valid
+        ? [90, 0, 90, 0][sensor]
+        : 0
+      : Number(client.settings.orientation) || 0;
+  const label = {
+    0: "Portrait",
+    180: "Portrait 180",
+    90: "Landscape",
+    270: "Landscape 180",
+  }[degrees] ?? "Portrait";
+  return {
+    degrees,
+    buffer: degrees,
+    label: auto ? `${label} (auto, ${valid ? `sensor ${sensor}` : "no sensor"})` : label,
+    landscape: degrees === 90 || degrees === 270,
+  };
+}
+
 export class OpenPaperFrames {
   /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string, focus: (photo: import('./service.js').AlbumPhoto) => Promise<import('./service.js').Box|null>}} deps */
   constructor(deps) {
@@ -100,6 +131,8 @@ export class OpenPaperFrames {
     this.renders = new Map();
     /** @type {Map<string, {bmp: Buffer, png?: Buffer}>} */
     this.cache = new Map();
+    /** @type {Map<string, {fingerprint: string, aspect: number}>} */
+    this.aspects = new Map();
     this.stopped = false;
   }
   /** @param {string} name */
@@ -160,13 +193,58 @@ export class OpenPaperFrames {
       );
     await this.deps.clients.save();
   }
+  /** Read upright dimensions once per source identity, only for matching frames.
+   * Album derivative dimensions alone can describe the encoded EXIF axes.
+   * @param {string} name
+   */
+  async refreshAspects(name) {
+    if (!this.client(name).settings.match_orientation) return;
+    const photos = this.deps.album.photos();
+    const alive = new Set(photos.map((p) => p.guid));
+    for (const guid of this.aspects.keys())
+      if (!alive.has(guid)) this.aspects.delete(guid);
+    for (const photo of photos) {
+      const fingerprint = this.fingerprint(photo.guid);
+      if (this.aspects.get(photo.guid)?.fingerprint === fingerprint) continue;
+      let aspect = photo.width / photo.height;
+      try {
+        const meta = await sharp(photo.file, { failOn: "error" }).metadata();
+        aspect =
+          (meta.autoOrient?.width ?? meta.width ?? photo.width) /
+          (meta.autoOrient?.height ?? meta.height ?? photo.height);
+      } catch {
+        /* A decode failure is counted by the renderer, not metadata inspection. */
+      }
+      this.aspects.set(photo.guid, { fingerprint, aspect });
+    }
+  }
   /** @param {string} name */
-  photos(name) {
+  selection(name) {
     const left = this.deps.clients.hiddenFor(name);
     const skipped = new Set(this.skipped(name).map((p) => p.guid));
-    return this.deps.album
+    const all = this.deps.album
       .photos()
       .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
+    const c = this.client(name);
+    if (!c.settings.match_orientation) return { photos: all, fallback: false };
+    const landscape = openPaperOrientation(c).landscape;
+    const matching = all.filter((p) => {
+      const aspect = this.aspects.get(p.guid)?.aspect ?? p.width / p.height;
+      return (
+        !Number.isFinite(aspect) ||
+        aspect <= 0 ||
+        (aspect >= 0.9 && aspect <= 1.1) ||
+        (landscape ? aspect > 1.1 : aspect < 0.9)
+      );
+    });
+    return {
+      photos: matching.length ? matching : all,
+      fallback: all.length > 0 && matching.length === 0,
+    };
+  }
+  /** @param {string} name */
+  photos(name) {
+    return this.selection(name).photos;
   }
   /** @param {string} name @param {number} [since] */
   nextAt(
@@ -239,11 +317,11 @@ export class OpenPaperFrames {
         .find((p) => keyOf(p.guid) === keyOf(String(body.photo)));
       if (!p)
         throw new HttpError(404, "unknown_photo", "No such photo in the album");
-      if (!photos.includes(p))
+      if (!photos.some((q) => q.guid === p.guid))
         throw new HttpError(
           409,
           "left_out",
-          "This photo is left out of this frame; show it again first",
+          "This photo is left out or does not match the frame orientation",
         );
       guid = p.guid;
     } else if (body.step === 1 || body.step === -1) {
@@ -255,15 +333,15 @@ export class OpenPaperFrames {
       else {
         const known =
           c.settings.order === "random" ? (c.playlist.rounds.at(-1) ?? []) : [];
+        const dated = [...this.deps.album.photos()]
+          .sort(
+            (a, b) =>
+              a.taken.localeCompare(b.taken) || a.guid.localeCompare(b.guid),
+          )
+          .map((p) => p.guid);
         const order = known.length
-          ? known
-          : [...this.deps.album.photos()]
-              .sort(
-                (a, b) =>
-                  a.taken.localeCompare(b.taken) ||
-                  a.guid.localeCompare(b.guid),
-              )
-              .map((p) => p.guid);
+          ? [...known, ...dated.filter((guid) => !known.includes(guid))]
+          : dated;
         const at = from ? order.indexOf(from) : -1;
         for (let n = 1; n <= order.length; n++) {
           const candidate =
@@ -314,8 +392,11 @@ export class OpenPaperFrames {
     const settings = Object.fromEntries(
       CLIENT_TYPES.openpaper.renderKeys.map((key) => [key, c.settings[key]]),
     );
+    const orientation = openPaperOrientation(c);
     return {
       ...settings,
+      orientation: orientation.buffer,
+      orientation_label: orientation.label,
       number:
         c.settings.number === "x"
           ? `#${index}`
@@ -436,6 +517,12 @@ export class OpenPaperFrames {
   }
   /** @param {string} name */
   prewarm(name) {
+    void this.warm(name).catch(() => {});
+  }
+  /** @param {string} name */
+  async warm(name) {
+    if (this.stopped) return;
+    await this.refreshAspects(name);
     if (this.stopped) return;
     const c = this.client(name);
     if (c.testCard) {
@@ -465,18 +552,25 @@ export class OpenPaperFrames {
           lastShown: current ?? null,
           count: 1,
         });
-    const next = c.playlist.next ?? nextPlan.items[0]?.guid;
+    const next =
+      c.playlist.next && visible.has(c.playlist.next)
+        ? c.playlist.next
+        : nextPlan.items[0]?.guid;
     for (const guid of new Set([current, next]))
       if (guid) void this.rendered(name, guid).catch(() => {});
   }
   /** @param {string} name @param {string|null} [guid] */
   async preview(name, guid = null) {
+    await this.refreshAspects(name);
     const c = this.client(name);
+    const available = new Set(this.photos(name).map((p) => p.guid));
     const wanted =
       guid ??
       (c.testCard ? (c.comparisonPhoto ?? "test-card") : null) ??
-      c.playlist.next ??
-      c.current?.guid ??
+      (c.playlist.next && available.has(c.playlist.next)
+        ? c.playlist.next
+        : null) ??
+      (c.current && available.has(c.current.guid) ? c.current.guid : null) ??
       this.plan(name).items[0]?.guid;
     if (!wanted && !c.testCard)
       throw new HttpError(404, "no_images", "No photos for this frame");
@@ -633,6 +727,7 @@ export class OpenPaperFrames {
     const state = wake?.base ?? c;
     const telemetry = openPaperTelemetry(headers);
     if (!head) this.deps.clients.seenOpenPaper(name, telemetry);
+    await this.refreshAspects(name);
     if (telemetry.display === "epd7") {
       if (!head) await this.deps.clients.save();
       throw new HttpError(

@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
-import { OpenPaperFrames } from "./openpaper.js";
+import { OpenPaperFrames, openPaperOrientation } from "./openpaper.js";
 import { FrameClients } from "./clients.js";
 import { POOL_UNAVAILABLE } from "./render-pool.js";
 import {
@@ -605,8 +605,11 @@ export class FramesService {
     for (const [name, client] of this.clients.clients) {
       if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
       if (client.type === "openpaper") {
+        await this.openpaper.refreshAspects(name);
         const photo = client.current ? this.openpaper.photoView(name, client.current.guid) : null;
-        const pending = client.playlist.next ?? (!client.current ? this.openpaper.plan(name).items[0]?.guid : null);
+        const available = new Set(this.openpaper.photos(name).map(p => p.guid));
+        const pending = client.playlist.next && available.has(client.playlist.next) ? client.playlist.next :
+          (!client.current || !available.has(client.current.guid) ? this.openpaper.plan(name).items[0]?.guid : null);
         frames[name] = { total: 0, ready: 0, queued: 0,
           showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt: this.openpaper.nextAt(name), offered: true } : null,
           next: pending ? this.openpaper.photoView(name, pending) : null };
@@ -648,6 +651,8 @@ export class FramesService {
       ),
       clients: this.clients.list().map(client=>client.type==="openpaper" ? {
         ...client,
+        effectiveOrientation: openPaperOrientation(this.clients.get(client.name)),
+        orientationFallback: this.openpaper.selection(client.name).fallback,
         skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
         cardKey:client.testCard ? `${this.clients.get(client.name).comparisonPhoto ? "comparison" : "test"}-${this.openpaper.key(client.name,this.clients.get(client.name).comparisonPhoto??"test-card")}-${client.settingsRev}` : null,
       } : client),

@@ -17,10 +17,15 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
 import { tileDate } from "../../web/frames/dates.js";
+
+// Browser helpers use DOM types; load them without pulling those into Node's typecheck.
+/** @type {any} */
+const { setAttr, setHtml } = await import(new URL("../../web/js/dom.js", import.meta.url).href);
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -162,6 +167,58 @@ function functionSource(source, name) {
   assert.ok(end > start, `the end of ${name}`);
   return source.slice(start, end + 2);
 }
+
+test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card preview like explicit 90", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  // Execute the actual card update and device painter with small DOM slots.
+  const slot = () => {
+    const attrs = new Map();
+    return {
+      getAttribute: (/** @type {string} */ name) => attrs.get(name) ?? null,
+      hasAttribute: (/** @type {string} */ name) => attrs.has(name),
+      setAttribute: (/** @type {string} */ name, /** @type {string} */ value) => attrs.set(name, value),
+      removeAttribute: (/** @type {string} */ name) => attrs.delete(name),
+      closest: () => null,
+    };
+  };
+  const data = { album: { set: true, photos: 4 } };
+  const noop = () => {};
+  const blank = () => "";
+  const update = runInNewContext(
+    [functionSource(source, "paintDevice"), functionSource(source, "updateCard"), "updateCard"].join("\n"),
+    {
+      data, document: { activeElement: null }, setAttr, setHtml,
+      cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slots[selector] ??= slot(),
+      pictureOf: () => ({ key: "sensor-2", src: "/api/v2/frames/clients/paper/preview.png?r=sensor-2" }),
+      deviceEmptyHtml: blank, chipsHtml: blank, captionHtml: blank, factsHtml: blank,
+      paintCommands: noop, paintRemove: noop, paintStatus: noop,
+      typedField: () => false, sigOf: blank,
+    },
+  );
+  for (const [type, orientation, effective, expected] of [
+    ["openpaper", "auto", 90, "90"],
+    ["openpaper", 90, 90, "90"],
+    ["openpaper", 90, undefined, "90"],
+    ["openpaper", "auto", 0, "0"],
+    ["inkplate", 90, 0, "90"],
+    ["ipad", undefined, 0, "90"],
+  ]) {
+    const frame = {
+      name: "paper", type, capabilities: type === "ipad" ? [] : ["images"],
+      settings: { orientation }, state: { orientation: 2 },
+      ...(effective === undefined ? {} : { effectiveOrientation: { buffer: effective } }),
+    };
+    /** @type {any} */
+    const card = { el: slot(), slots: {}, form: {}, sig: "", imgKey: "", imgState: "empty", imgShown: false };
+    for (const open of [false, true]) {
+      card.open = open;
+      update(card, frame, 0);
+      assert.equal(card.slots[".dv"].getAttribute("data-rot"), expected, `${type} ${orientation}, open=${open}`);
+      assert.equal(card.slots[".dv-img"].src, "/api/v2/frames/clients/paper/preview.png?r=sensor-2");
+      assert.equal(card.el.hasAttribute("data-open"), open);
+    }
+  }
+});
 
 test("frames page (gate PR #56, 3): detached from the page the part does nothing: no tick work, no render, no preview retry", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");

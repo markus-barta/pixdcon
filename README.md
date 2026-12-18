@@ -305,9 +305,26 @@ unknown credentials all get the same 401 with `WWW-Authenticate: Basic`.
 pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 180), night
 pause, date or shuffled order, fill or fit, orientation, date and photo number, saturation,
 contrast, dither (Jarvis–Judice–Ninke by default, Floyd–Steinberg, Atkinson or Sierra 2), serpentine
-scan (on by default), and caption inset (default 36 px for the mat). Orientation is the panel's clockwise
-turn seen from the front, from native portrait. The firmware's sensor may additionally turn
-it 180°. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
+scan (on by default), and caption inset (default 36 px for the mat). New frames default to
+Auto (latest valid `X-OpenPaper-Orientation`; absent, −1 and malformed readings retain the
+last valid reading, initially portrait). Overrides: Portrait (0), Portrait 180 (180),
+Landscape (90), Landscape 180 (270). Previously saved numeric choices retain exactly
+their existing buffer turns, independent of the sensor; select Auto to enable sensor
+tracking. Auto maps sensors 0/2 to Landscape (the same buffer as explicit 90) and 1/3
+to Portrait (explicit 0). Keep **Auto Rotation enabled on the frame**: the firmware
+handles the 180° flip for sensor 2/3; pixdcon adds no compensation. This mapping is
+anchored to the measured upright picture at sensor 2 with explicit 90. Sensor 0 also
+means “flat or unclear”: the firmware starts at 0 when neither axis passes its threshold,
+so Auto selects landscape in that case too.
+The card shows labels such as “Landscape (auto, sensor 2)”. Landscape content is composed at
+1600×1200, captions included, then turned into the fixed 1200×1600 transport buffer.
+Orientation changes invalidate picture keys and ETags without changing wake pairing.
+Fill crops with face focus; Whole photo preserves the complete EXIF-upright image with
+panel-white borders. Matching photos only (`match_orientation`, off by default) filters
+playback, Next/Previous and Choose by the effective frame shape; aspect 0.9…1.1 matches
+both. If none of the available photos match, all available photos are used and the card
+says so; hidden and repeatedly undecodable photos stay excluded. The test card adds a
+“This way up” arrow and effective orientation text. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
 percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
 
@@ -318,7 +335,8 @@ only wake reason, battery, USB, charging, firmware and display: those stay fixed
 Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
 without changing the pairing. The probe offers a picture without changing the schedule, pointer,
 pending page choice or held card; the real request decides from that untouched state. Both
-offer the same photo unless the real request's ETag acknowledges a due timer. A lone probe
+offer the same photo unless the real request's ETag acknowledges a due timer or orientation
+matching excludes that photo after the sensor changes. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
 neither request has a validator. The probe window covers the observed ~1-second pair and the
 8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
