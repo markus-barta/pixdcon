@@ -64,7 +64,12 @@ function pair(n, kind = 1) {
 /** @param {import("node:test").TestContext} t */
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), "pixd-album-source-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  /** @type {FramesService[]} */
+  const services = [];
+  t.after(async () => {
+    for (const frames of services) if (!frames.stopped) await frames.stop();
+    await rm(dir, { recursive: true, force: true });
+  });
   const jpeg = await sharp({
     create: { width: 40, height: 30, channels: 3, background: "blue" },
   })
@@ -80,6 +85,11 @@ async function setup(t) {
   const logger = { warn: log, error: log, debug: log, info: log };
   const state = {
     error: "",
+    legacyIds: ["OLD"],
+    dates: [when, when + 86400000],
+    photos: [jpeg, jpeg],
+    legacyPhotos: [jpeg, jpeg],
+    encryptedDates: false,
     large: false,
     available: 200,
     partition: "https://p12-ckdatabasews.icloud.com:443",
@@ -93,21 +103,21 @@ async function setup(t) {
   /** @type {typeof fetch} */
   async function fake(input, init) {
     const link = new URL(String(input));
-    if (link.pathname.endsWith("/webstream"))
+    if (link.pathname.endsWith("/webstream")) {
+      if (state.error === "404") return new Response(null, { status: 404 });
       return Response.json({
-        photos: [
-          {
-            photoGuid: "OLD",
-            dateCreated: new Date(when).toISOString(),
-            derivatives: { a: { width: 20, height: 15, checksum: "old" } },
-          },
-        ],
+        photos: state.legacyIds.map((photoGuid, i) => ({
+          photoGuid,
+          dateCreated: new Date(when + i * 1000).toISOString(),
+          derivatives: { a: { width: 20, height: 15, checksum: "old" + i } },
+        })),
       });
+    }
     if (link.pathname.endsWith("/webasseturls"))
       return Response.json({
-        items: {
-          old: { url_location: "test.icloud-content.com", url_path: "/old" },
-        },
+        items: Object.fromEntries(state.legacyIds.map((_, i) => [
+          "old" + i, { url_location: "test.icloud-content.com", url_path: "/old/" + i },
+        ])),
       });
     if (link.origin === cdn) {
       state.observe();
@@ -124,7 +134,13 @@ async function setup(t) {
         return new Response(null, { status: 403 });
       if (state.error === "badJPEG" && link.pathname.startsWith("/full/"))
         return new Response(new Uint8Array([255, 216, 255]));
-      return new Response(new Uint8Array(jpeg));
+      const i = Number(link.pathname.split("/")[2]);
+      if (link.pathname.startsWith("/old/")) {
+        if (state.error === "legacyDownload" && i === 1)
+          return new Response(null, { status: 404 });
+        return new Response(new Uint8Array(state.legacyPhotos[i]));
+      }
+      return new Response(new Uint8Array(state.photos[i] ?? jpeg));
     }
     const body = JSON.parse(String(init?.body));
     assert.equal(link.searchParams.get("sharing_url_key"), token);
@@ -220,6 +236,9 @@ async function setup(t) {
     if (rank === 0 || state.error === "duplicate") {
       const [a, m] = pair(0);
       const [v, w] = pair(2, 2);
+      Object.assign(a.fields, { assetDate: field(state.dates[0], "TIMESTAMP") });
+      if (state.encryptedDates)
+        Object.assign(a.fields, { assetDateEnc: field("opaque", "BYTES") });
       if (state.error === "original") {
         const fields = {
           ...m.fields,
@@ -242,6 +261,14 @@ async function setup(t) {
     if (state.error === "page") return new Response(null, { status: 404 });
     if (state.error === "truncated") return Response.json({ records: [] });
     const [a, m] = pair(1);
+    Object.assign(a.fields, { assetDate: field(state.dates[1], "TIMESTAMP") });
+    if (state.encryptedDates) {
+      Object.assign(a.fields, { assetDate: field(null), addedDate: field(when) });
+      Object.assign(m.fields, {
+        originalCreationDateEnc: field("opaque", "BYTES"),
+        originalCreationDate: field(state.dates[1], "TIMESTAMP"),
+      });
+    }
     const fields = {
       ...m.fields,
       resJPEGFullRes:
@@ -270,7 +297,23 @@ async function setup(t) {
       /fixture-access|sig=fixture|0Synthetic/,
     ),
   );
-  return { dir, clock, logger, state, lines, make, album: make() };
+  const service = (/** @type {AlbumSync} */ album) => {
+    const frames = new FramesService({
+      dir,
+      album,
+      logger,
+      clock,
+      render: {
+        focus: async () => ({ box: null, faces: 0 }),
+        renderEink: async () => Buffer.alloc(0),
+        renderWedge: async () => Buffer.alloc(0),
+        thumbnail: async () => Buffer.alloc(0),
+      },
+    });
+    services.push(frames);
+    return frames;
+  };
+  return { dir, state, lines, make, service, album: make() };
 }
 
 test("source choice validates the link before changing the mirror and persists explicit choices", async (t) => {
@@ -422,7 +465,7 @@ test("photos3 falls back after invalid JPEG bytes and never stores HEIC", async 
 });
 
 test("legacy migration keeps the old index through 404, partial downloads and restart, then migrates a unique hidden photo", async (t) => {
-  const { album, state, make, dir, logger, clock } = await setup(t);
+  const { album, state, make, dir, service } = await setup(t);
   album.setSource(legacy);
   assert.ok((await album.syncNow()).ok);
   const old = album.photos();
@@ -439,18 +482,7 @@ test("legacy migration keeps the old index through 404, partial downloads and re
   }
   const again = make();
   assert.equal(again.status().transitioning, true);
-  const frames = new FramesService({
-    dir,
-    album: again,
-    logger,
-    clock,
-    render: {
-      focus: async () => ({ box: null, faces: 0 }),
-      renderEink: async () => Buffer.alloc(0),
-      renderWedge: async () => Buffer.alloc(0),
-      thumbnail: async () => Buffer.alloc(0),
-    },
-  });
+  const frames = service(again);
   await frames.start();
   try {
     frames.clients.hide("paper", "OLD", "all");
@@ -518,4 +550,145 @@ test("choosing the original link before cutover recovers the existing index", as
   album.setSource(legacy, "sharedstreams");
   assert.deepEqual(make().photos(), before);
   assert.equal(album.status().transitioning, false);
+});
+
+test("returning to legacy after publication keeps the new mirror through 404, partial downloads and restart", async (t) => {
+  const { album, state, make } = await setup(t);
+  album.setSource(legacy);
+  assert.ok((await album.syncNow()).ok);
+  album.setSource(url);
+  assert.ok((await album.syncNow()).ok);
+  const published = album.photos();
+  assert.equal(published.length, 2);
+  album.setSource(legacy);
+  assert.equal(album.status().transitioning, true);
+  assert.deepEqual(album.photos(), published);
+  state.legacyIds.push("SECOND");
+  for (const error of ["404", "legacyDownload"]) {
+    state.error = error;
+    assert.equal((await album.syncNow()).ok, false);
+    assert.deepEqual(album.photos(), published);
+    for (const p of published) assert.ok((await stat(p.file)).size);
+  }
+  const restart = make();
+  assert.equal(restart.status().transitioning, true);
+  assert.deepEqual(restart.photos(), published);
+  state.observe = () => assert.deepEqual(restart.photos(), published);
+  state.gets = [];
+  state.error = "";
+  assert.deepEqual(await restart.syncNow(), { ok: true, added: 1, removed: 2, photos: 2 });
+  assert.deepEqual(state.gets, ["/old/1"]);
+  assert.deepEqual(make().photos().map(p => p.guid), state.legacyIds);
+  assert.equal(make().status().transitioning, false);
+});
+
+test("hidden photos never map across near-identical burst shots or different content", async (t) => {
+  const { album, state, service } = await setup(t);
+  const frames = service(album);
+  await frames.start();
+
+  state.legacyIds = ["P", "Q"];
+  const almostBlue = await sharp({
+    create: { width: 40, height: 30, channels: 3, background: "#0101fe" },
+  }).jpeg().toBuffer();
+  state.photos[1] = state.legacyPhotos[1] = almostBlue;
+  state.dates = [when + 600, when + 1700];
+  album.setSource(legacy);
+  assert.ok((await album.syncNow()).ok);
+  frames.clients.hide("paper", "Q", "all");
+  album.setSource(url);
+  assert.ok((await album.syncNow()).ok);
+  assert.deepEqual(frames.clients.hiddenLists("paper").all, ["Q"]);
+  assert.equal(frames.clients.legacyGuids.size, 0);
+
+  state.legacyIds = ["P"];
+  album.setSource(legacy);
+  assert.ok((await album.syncNow()).ok);
+  assert.equal(frames.clients.legacyGuids.size, 0, "a burst on just one side is enough");
+  state.dates[1] = when + 86400000;
+  state.photos[0] = await sharp({
+    create: { width: 40, height: 30, channels: 3, background: "red" },
+  }).jpeg().toBuffer();
+  frames.clients.hide("paper", "P", "all");
+  album.setSource(url);
+  assert.ok((await album.syncNow()).ok);
+  assert.deepEqual(frames.clients.hiddenLists("paper").all, ["P", "Q"]);
+  assert.equal(frames.clients.legacyGuids.size, 0, "time and aspect alone are insufficient");
+});
+
+test("iPad legacy aliases survive restart in both scopes and retire per reported source", async (t) => {
+  const { album, state, make, service } = await setup(t);
+  const old = "12345678-ABCD-4000-8000-0123456789AB";
+  state.legacyIds = [old];
+  state.dates[0] += 800;
+  const frames = service(album);
+  await frames.start();
+  album.setSource(legacy);
+  assert.ok((await album.syncNow()).ok);
+  for (const name of ["tablet", "other"]) {
+    frames.clients.requestPairing(name, "x".repeat(32), { type: "ipad", code: "123456" });
+    frames.clients.acceptPairing(name, "123456");
+  }
+  for (const scope of ["all", "device"]) frames.hideAt("tablet", { photo: old, scope }, false);
+  album.setSource(url);
+  assert.ok((await album.syncNow()).ok);
+  const next = album.photos()[0].guid;
+  const answer = frames.hiddenAnswer("tablet").hidden;
+  assert.deepEqual(answer?.all, [next, old]);
+  assert.deepEqual(answer?.device, [next, old]);
+  assert.deepEqual((await frames.overview()).hidden.map(h => h.guid), [next, next]);
+  await frames.stop();
+
+  const restart = make();
+  const again = service(restart);
+  await again.start();
+
+  assert.deepEqual(again.hiddenAnswer("tablet").hidden, answer);
+  again.showAgain({ photo: next, scope: "frame", frame: "tablet" });
+  assert.deepEqual(again.hiddenAnswer("tablet").hidden?.device, []);
+  again.hideAt("tablet", { photo: old, scope: "device" }, false);
+  assert.equal((await again.overview()).hidden.length, 2);
+  again.clients.report("tablet", { album_source: "photos-shared-album" });
+  again.clients.report("tablet", { playing: true });
+  const updated = again.hiddenAnswer("tablet").hidden;
+  assert.ok(updated && answer && updated.rev > answer.rev);
+  assert.deepEqual(updated.all, [next]);
+  assert.deepEqual(updated.device, [next]);
+  assert.deepEqual(again.hiddenAnswer("other").hidden?.all, [next, old]);
+  restart.setSource(legacy);
+  assert.ok((await restart.syncNow()).ok);
+  assert.deepEqual((await again.overview()).hidden.map(h => h.guid), [old, old]);
+  assert.ok(again.clients.hiddenFor("other").has(old.replaceAll("-", "")));
+  again.hideAt("tablet", { photo: old, scope: "all" }, true);
+  assert.deepEqual((await again.overview()).hidden, []);
+  assert.deepEqual(again.hiddenAnswer("other").hidden?.all, []);
+});
+
+test("numeric dates survive opaque fields, warning JPEGs stay full size and EXIF axes stay upright after restart", async (t) => {
+  const { album, state, make } = await setup(t);
+  state.encryptedDates = true;
+  album.setSource(legacy);
+  assert.ok((await album.syncNow()).ok);
+  const rotated = await sharp(state.photos[0]).withMetadata({ orientation: 6 }).jpeg().toBuffer();
+  const scan = rotated.indexOf(Buffer.from([0xff, 0xda]));
+  assert.ok(scan > 2);
+  state.photos[0] = Buffer.concat([rotated.subarray(0, scan), Buffer.from("noise"), rotated.subarray(scan)]);
+  state.photos[1] = rotated;
+  album.setSource(url);
+  state.error = "download";
+  assert.equal((await album.syncNow()).ok, false);
+  state.error = "";
+  state.gets = [];
+  const restart = make();
+  const result = await restart.syncNow();
+  assert.ok(result.ok, result.error);
+  assert.deepEqual(state.gets, ["/full/1/photo.jpg"]);
+  const photos = restart.photos();
+  assert.deepEqual(photos.map(p => [p.width, p.height, p.taken]), [
+    [30, 40, "2024-01-03"],
+    [30, 40, "2024-01-04"],
+  ]);
+  assert.equal((await stat(photos[0].file)).mtimeMs, when);
+  assert.equal((await stat(photos[1].file)).mtimeMs, when + 86400000);
+  assert.deepEqual(await readFile(photos[0].file), state.photos[0]);
 });

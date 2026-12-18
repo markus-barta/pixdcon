@@ -242,7 +242,7 @@ export function registerFrameRoutes(server, frames) {
     },
     {
       summary: "How the frame stands, what was changed at it, which commands it carried out",
-      body: "{release|fw, playing, photo, position, battery, settings (frame-owned types: the truth), capabilities (iPad: viewport {width,height} after rotation, settings.fit includes smart only if supported), done, ignored (keys of the last set not taken), …}",
+      body: "{release|fw, playing, photo, position, battery, album_source (iPad: sharedstreams or photos-shared-album), settings (frame-owned types: the truth), capabilities (iPad: viewport {width,height} after rotation, settings.fit includes smart only if supported), done, ignored (keys of the last set not taken), …}",
       ok: "like sync, without images",
     },
   );

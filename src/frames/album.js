@@ -25,9 +25,8 @@
  * album (index.json names a different album, e.g. after source.json was
  * edited by hand) are not this album's and are replaced by its first sync.
  *
- * Changing from legacy to a full-quality link leaves the last index visible
- * until its replacement is ready. Explicit clearing and legacy album changes
- * retain their immediate effect. A generation fences abandoned syncs.
+ * Every link change leaves the published index visible until its replacement
+ * is ready. Only explicit clearing wipes it. A generation fences abandoned syncs.
  *
  * STORAGE under deps.dir: source.json {url, source?, previous?} (0600), index.json (the
  * photo list, paths relative to dir, plus a hash that identifies the album)
@@ -158,6 +157,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const BATCH = 25;
 const TRIES = 3;
 const MAX_PHOTO_BYTES = 64 * 1024 * 1024;
+const DECODE = /** @type {const} */ ({ limitInputPixels: 100_000_000, failOn: "error" });
 const INTERVAL_MS = 15 * 60 * 1000;
 const TIMEOUT_MS = 40_000;
 const DOWNLOAD_FACTOR = 3;
@@ -344,48 +344,74 @@ async function scanPhotos(dir) {
   return present;
 }
 
-/**
- * Both adapters set mtime to the capture time. Require a unique second on
- * each side and matching proportions (the old service downsized images).
- * Dates alone are too weak, especially for bursts. Never guess on a tie.
- * @param {string} dir @param {IndexEntry[]} before @param {IndexEntry[]} after
- */
-async function matchPhotos(dir, before, after) {
-  /** @param {IndexEntry[]} entries */
-  async function unique(entries) {
-    /** @type {Map<number, IndexEntry|null>} */
-    const byTime = new Map();
-    for (const entry of entries) {
-      try {
-        const { mtimeMs } = await stat(join(dir, entry.file));
-        const key = Math.round(mtimeMs / 1000);
-        byTime.set(key, byTime.has(key) ? null : entry);
-      } catch {
-        /* A disappeared file cannot be matched. */
-      }
+/** @param {import("sharp").Sharp} image */
+async function uprightSize(image) {
+  const info = await image.metadata();
+  return info.autoOrient ?? info;
+}
+
+/** Compare small upright RGB samples, allowing modest JPEG/resampling noise.
+ * A local difference can matter even if the rest of the picture is identical.
+ * @param {string} left @param {string} right */
+async function samePicture(left, right) {
+  const sample = (/** @type {string} */ file) =>
+    sharp(file, DECODE).autoOrient().resize(32, 32, { fit: "fill" })
+      .removeAlpha().toColourspace("srgb").raw().toBuffer();
+  try {
+    const a = await sample(left);
+    const b = await sample(right);
+    if (a.length !== b.length) return false;
+    let squared = 0;
+    for (let i = 0; i < a.length; i++) {
+      const delta = a[i] - b[i];
+      if (Math.abs(delta) > 16) return false;
+      squared += delta * delta;
     }
-    return byTime;
+    return squared <= 3 ** 2 * a.length;
+  } catch {
+    return false;
   }
-  const old = await unique(before);
+}
+
+/** Require the same isolated capture second on both sides. Include the
+ * entire replacement listing: even a still-missing download can be a burst
+ * neighbour. The old mirror stores capture time as the file's mtime.
+ * @param {string} dir @param {IndexEntry[]} before @param {IndexEntry[]} after
+ * @param {Map<string,Wanted>} wanted @param {() => void} check */
+async function matchPhotos(dir, before, after, wanted, check) {
+  /** @type {Map<number, IndexEntry|null>} */
+  const old = new Map();
+  /** @type {Map<number, IndexEntry|null>} */
+  const next = new Map();
+  const ready = new Map(after.map(entry => [entry.guid, entry]));
+  for (const entry of before) {
+    check();
+    try {
+      const { mtimeMs } = await stat(join(dir, entry.file));
+      const key = Math.floor(mtimeMs / 1000);
+      old.set(key, old.has(key) ? null : entry);
+    } catch {
+      // The missing photo could have been a neighbour of any candidate.
+      return new Map();
+    }
+  }
+  for (const { guid, created } of wanted.values()) {
+    if (created === null) continue;
+    const key = Math.floor(created / 1000);
+    next.set(key, next.has(key) ? null : ready.get(guid) ?? null);
+  }
+  /** @type {Map<string,string>} */
   const matches = new Map();
-  for (const [time, next] of await unique(after)) {
+  for (const [time, photo] of next) {
+    check();
     const prior = old.get(time);
-    if (
-      !prior ||
-      !next ||
-      !prior.width ||
-      !prior.height ||
-      !next.width ||
-      !next.height
-    )
-      continue;
-    const ratio = (prior.width * next.height) / (prior.height * next.width);
-    if (
-      prior.taken === next.taken &&
-      Math.abs(1 - ratio) < 0.002 &&
-      prior.guid !== next.guid
-    )
-      matches.set(prior.guid, next.guid);
+    if (!prior || !photo || prior.guid === photo.guid || prior.taken !== photo.taken) continue;
+    if ([-2, -1, 1, 2].some(d => old.has(time + d) || next.has(time + d))) continue;
+    if (!prior.width || !prior.height || !photo.width || !photo.height) continue;
+    const ratio = (prior.width * photo.height) / (prior.height * photo.width);
+    if (Math.abs(1 - ratio) >= 0.002) continue;
+    if (await samePicture(join(dir, prior.file), join(dir, photo.file)))
+      matches.set(prior.guid, photo.guid);
   }
   return matches;
 }
@@ -448,6 +474,8 @@ export class AlbumSync {
     this.byGuid = new Map();
     /** @type {string|null} the album (albumId) the files on disk belong to, null when unknown */
     this.mirrorAlbum = null;
+    /** @type {string|null} Adapter of the published index, independent of the pending link. */
+    this.mirrorSource = null;
     /** @type {Promise<SyncResult>|null} */
     this.running = null;
     /** @type {object|null} identifies the run in `running` */
@@ -478,11 +506,9 @@ export class AlbumSync {
   setSource(url, choice) {
     const source = url === null ? null : resolve(url, choice);
     const same = source?.identity === this.source?.identity;
-    const returning = source && this.previous === albumId(source.identity);
-    const previous =
-      !returning && this.entries.length && source?.stageReplacement
-        ? this.mirrorAlbum
-        : null;
+    const previous = source && this.entries.length && this.mirrorAlbum !== albumId(source.identity)
+      ? this.mirrorAlbum
+      : null;
     if (same && (!source || choice === undefined)) return;
     if (!source) rmSync(join(this.dir, "source.json"), { force: true });
     else
@@ -499,14 +525,15 @@ export class AlbumSync {
     this.lastOkAt = null;
     this.lastError = null;
     this.progress = null;
-    if (previous || returning) {
+    if (source) {
       this.deps.logger.info(
-        "[frames] album link set, keeping the previous mirror until the first sync",
+        previous ? "[frames] album link set, keeping the previous mirror until ready" : "[frames] album link set",
       );
       if (this.started) this.kickSoon();
       return;
     }
     this.setEntries([]);
+    this.mirrorSource = null;
     this.afterMirror?.();
     try {
       rmSync(join(this.dir, "photos"), { recursive: true, force: true });
@@ -518,12 +545,7 @@ export class AlbumSync {
         `[frames] the previous album's photos could not be removed: ${describe(error)}`,
       );
     }
-    this.deps.logger.info(
-      source === null
-        ? "[frames] album link removed, mirror cleared"
-        : "[frames] album link set, mirror cleared",
-    );
-    if (this.started && source !== null) this.kickSoon();
+    this.deps.logger.info("[frames] album link removed, mirror cleared");
   }
 
   hasSource() {
@@ -698,6 +720,10 @@ export class AlbumSync {
     if (!this.source) return;
     if (parsed.album === albumId(this.source.identity)) this.previous = null;
     else if (parsed.album !== this.previous) return;
+    // Older indexes predate the source field. Only a legacy mirror could
+    // have been staged for replacement by the previous implementation.
+    this.mirrorSource = typeof parsed.source === "string" ? parsed.source :
+      this.previous ? "sharedstreams" : this.source.source;
     this.setEntries(
       Array.isArray(parsed.photos) ? parsed.photos.filter(isEntry) : [],
     );
@@ -988,7 +1014,7 @@ export class AlbumSync {
         (old && old.file === relative
           ? old
           : source.verifyDecode
-            ? await sharp(join(photosDir, file.name)).metadata()
+            ? await uprightSize(sharp(join(photosDir, file.name), DECODE))
             : want.candidates[0]);
       const taken =
         want.created !== null
@@ -1014,16 +1040,17 @@ export class AlbumSync {
       throw new SyncError(
         `only ${entries.length} of ${expected} photos ready, keeping the previous album`,
       );
-    const matches = migrating
-      ? await matchPhotos(this.dir, this.entries, entries)
+    const matches = migrating && this.mirrorSource !== source.source
+      ? await matchPhotos(this.dir, this.entries, entries, wanted, () => this.check(generation))
       : undefined;
     this.check(generation);
-    const text = `${JSON.stringify({ version: 1, album: id, photos: sorted(entries) }, null, 1)}\n`;
+    const text = `${JSON.stringify({ version: 1, album: id, source: source.source, photos: sorted(entries) }, null, 1)}\n`;
     await writeAtomic(this.dir, "index.json", Buffer.from(text), null, () =>
       this.check(generation),
     );
     this.check(generation);
     this.mirrorAlbum = id;
+    this.mirrorSource = source.source;
     this.setEntries(entries);
     this.previous = null;
     this.afterMirror?.(matches);
@@ -1061,8 +1088,8 @@ export class AlbumSync {
       if (kind === null) continue;
       if (source.verifyDecode) {
         try {
-          const image = sharp(bytes, { limitInputPixels: 100_000_000 });
-          const info = await image.metadata();
+          const image = sharp(bytes, DECODE);
+          const info = await uprightSize(image);
           await image.resize(1, 1).raw().toBuffer();
           derivative.width = info.width;
           derivative.height = info.height;

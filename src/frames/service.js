@@ -152,9 +152,10 @@ export class FramesService {
       this.faces = {};
     }
     this.deps.album.start((matches) => {
-      if (matches?.size) this.clients.migrateHidden(new Map(
-        [...matches].map(([oldGuid, newGuid]) => [keyOfGuid(oldGuid), keyOfGuid(newGuid)]),
-      ));
+      if (matches?.size) {
+        const forward = this.deps.album.status().source === "photos-shared-album";
+        this.clients.migrateHidden(forward ? matches : new Map([...matches].map(([a, b]) => [b, a])));
+      }
       this.#pruneCrops();
     });
     for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
@@ -772,7 +773,8 @@ export class FramesService {
       pairing: this.clients.pendingPairing(),
       // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
       hidden: this.clients.hiddenEntries().map(({ key, ...row }) => {
-        const guid = this.#guidOfKey(key);
+        const legacy = this.clients.legacyGuids.get(key);
+        const guid = legacy && inAlbum.has(legacy) ? legacy : this.#guidOfKey(key);
         return { guid, ...row, taken: this.deps.album.photo(guid)?.taken ?? null };
       }),
     };
@@ -825,6 +827,7 @@ export class FramesService {
 
   /** @param {string} key a photo's key (photoKeyOf) @returns {string} the album's photoGuid for it, else the dashed form of 32 hex digits, else the key */
   #guidOfKey(key) {
+    if (this.clients.legacyGuids.has(key)) return key;
     const known = this.deps.album.photos().find((photo) => keyOfGuid(photo.guid) === key);
     if (known) return known.guid;
     return /^[0-9A-F]{32}$/.test(key) ? `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20)}` : key;
@@ -844,9 +847,15 @@ export class FramesService {
    * @returns {{hidden?: {rev: number, all: string[], device: string[]}}}
    */
   hiddenAnswer(name) {
-    if (CLIENT_TYPES[this.clients.get(name).type].settingsBy !== "frame") return {};
+    const client = this.clients.get(name);
+    if (CLIENT_TYPES[client.type].settingsBy !== "frame") return {};
     const lists = this.clients.hiddenLists(name);
-    return { hidden: { rev: lists.rev, all: lists.all.map((key) => this.#guidOfKey(key)), device: lists.device.map((key) => this.#guidOfKey(key)) } };
+    const guids = (/** @type {string} */ key) => {
+      const legacy = this.clients.legacyGuids.get(key);
+      return legacy && client.state?.albumSource !== "photos-shared-album"
+        ? [key, legacy] : [this.#guidOfKey(key)];
+    };
+    return { hidden: { rev: lists.rev, all: lists.all.flatMap(guids), device: lists.device.flatMap(guids) } };
   }
 
   /**
@@ -873,7 +882,7 @@ export class FramesService {
       // the page takes it back (its playlist goes on as before it, when it has not moved on yet).
       for (const other of scope === "all" ? this.clients.list().map((client) => client.name) : [name]) {
         const next = this.clients.get(other).playlist?.next;
-        if (next && keyOfGuid(next) === key) this.clients.chooseNext(other, null);
+        if (next && this.clients.hiddenKey(keyOfGuid(next)) === this.clients.hiddenKey(key)) this.clients.chooseNext(other, null);
       }
     }
     return { ok: true, photo: this.#guidOfKey(key), scope };

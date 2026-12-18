@@ -50,7 +50,6 @@ export function photosSharedAlbum(url) {
     token,
     url: `${link.origin}/shared/album/${token}`,
     identity: `photos-shared-album:${token}`,
-    stageReplacement: true,
     verifyDecode: true,
     signedRequests: true,
     list: (transport) => list(transport, token),
@@ -253,16 +252,15 @@ function photo(name, asset, master, links, transport) {
   const kind = field(master, "dataClassType");
   if (kind === 2) return "video";
   if (kind !== 1) return null;
-  const stamp =
-    field(asset, "assetDateEnc") ??
-    field(asset, "assetDate") ??
-    field(master, "originalCreationDateEnc") ??
-    field(master, "originalCreationDate") ??
-    field(asset, "addedDate");
-  const created =
-    typeof stamp === "number" && Number.isFinite(new Date(stamp).getTime())
-      ? stamp
-      : null;
+  const created = [
+    field(asset, "assetDateEnc"),
+    field(asset, "assetDate"),
+    field(master, "originalCreationDateEnc"),
+    field(master, "originalCreationDate"),
+    field(asset, "addedDate"),
+  ].find(/** @returns {stamp is number} */ (stamp) =>
+    typeof stamp === "number" && Number.isFinite(new Date(stamp).getTime()),
+  ) ?? null;
   // Record names may be case-sensitive, contain underscores or end in a
   // type suffix. Frame IDs must survive case folding and dash removal.
   const guid = createHash("sha256")

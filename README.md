@@ -254,11 +254,14 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   last sync result. For 2026ff, choose **Alle mit dem Link** in Apple's sharing options.
   Anyone with that link can view the album. Keep it out of git and logs.
   pixdcon checks every 15 minutes and stores the mirror in `<data dir>/frames/album/`.
-  When switching to 2026ff, use **Change link** directly. **Remove link** clears the mirror.
+  Use **Change link** in either direction. **Remove link** clears the mirror immediately.
   The previous album stays visible across failed listings, interrupted downloads and restarts
   until at least 90% of the replacement photos are ready. Hidden choices transfer only for
-  unambiguous matches by capture time and proportions. Check **Left out of the frames**
-  after switching. New files get fresh face detection, crops and decode attempts.
+  isolated capture times with matching proportions and image content. Check **Left out
+  of the frames** after switching and hide any missed photos again, especially bursts.
+  The iPad keeps its legacy IDs until it reports the new source. New files get fresh
+  face detection, crops and decode attempts. See [album rollback](docs/DEPLOY.md#album-rollback)
+  before switching.
 - **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
   top of the page with the code, accept it when the codes match. The frame made up its own token;
   pixdcon keeps only its hash.

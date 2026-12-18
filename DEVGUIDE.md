@@ -211,17 +211,28 @@ and supplies temporary download URLs for missing files. Keep protocol details in
 adapter. The mirror owns retries, storage, progress and safe publication. A pending
 replacement records the old index hash in the private source file. Files downloaded
 before interruption are reused. Publication replaces the index before removing stale
-photos. During migration the 90% threshold also counts unreadable items up to the old
-album size. Hidden entries migrate only with unique capture seconds and matching aspect
-ratios. Decode failures remain specific to the source file.
+photos. Every link change uses the 90% threshold, counting unreadable items up to
+the old album size. The published index records its own adapter during a switch.
+Decode failures remain specific to the source file.
+
+Across adapters, match the same local day and whole capture second (rounded down).
+Reject any other shot within two seconds on either side, including pending downloads.
+Require matching proportions and similar upright 32×32 RGB thumbnails. A failed
+comparison leaves the old hidden choice alone. In `clients.json`, `hidden.legacyGuids`
+maps 2026ff keys to exact legacy GUIDs. Either ID edits the same row per scope.
+Both IDs reach each iPad until its `POST /api/v2/clients/:name/state` reports
+`{"album_source":"photos-shared-album"}`. This changes the hidden revision.
+Partial reports keep the last source. Reporting `sharedstreams` restores aliases.
+The internal mapping also keeps server playlists filtered on a switch back.
 
 The 2026ff adapter resolves anonymous CloudKit access on each sync, counts the
 added-date index and advances by assets, including videos. Keep the token and
 signed download URLs in memory. HTTP 401, 403 or 410 triggers one fresh listing
 per sync, reusing completed files. Apple can return `NOT_FOUND` for invite-only
 albums. Show the sharing hint and keep the last mirror. Prefer JPEG originals
-or JPEG derivatives for HEIC. Use decoded dimensions for the index because
-the CloudKit dimensions can differ from the actual image.
+or JPEG derivatives for HEIC. Skip nonnumeric date fields, including encrypted
+values. Accept decoder warnings like the renderers and use upright EXIF dimensions
+for fresh and staged files because CloudKit dimensions can differ from the image.
 
 ## Scene Scheduling — How It Works
 

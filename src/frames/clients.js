@@ -149,6 +149,8 @@ function reviveHidden(raw, names) {
 
 /** A photo's key in the left-out lists: its photoGuid without dashes, in capitals (service.js photoKeyOf). */
 const GUID_KEY = /^[A-Z0-9_]{1,64}$/;
+/** @param {string} guid */
+const legacyKey = (guid) => guid.replace(/-/g, "").toUpperCase();
 
 export class FrameClients {
   /**
@@ -185,6 +187,11 @@ export class FrameClients {
      * @type {{rev: number, all: Map<string, number>, frames: Map<string, Map<string, number>>}}
      */
     this.hidden = { rev: 0, all: new Map(), frames: new Map() };
+    /** One canonical row per scope. Preserve the exact old GUID for independent iPad syncs.
+     * @type {Map<string,string>} 2026ff key -> legacy photoGuid */
+    this.legacyGuids = new Map();
+    /** @type {Map<string,string>} compact legacy key -> 2026ff key */
+    this.photoKeys = new Map();
   }
 
   /** Read clients.json; a missing file is an empty store, a broken one is kept aside. */
@@ -206,6 +213,8 @@ export class FrameClients {
       }
       if (this.revived) this.#dirty();
       this.hidden = reviveHidden(data.hidden, new Set(this.clients.keys()));
+      for (const [key, guid] of Object.entries(data.hidden?.legacyGuids ?? {}))
+        if (typeof guid === "string") this.#rememberPair(key, guid);
       this.pairing = Array.isArray(data.pairing)
         ? data.pairing.filter(
             (/** @type {any} */ p) =>
@@ -355,6 +364,7 @@ export class FrameClients {
       }
       const hidden = {
         rev: this.hidden.rev,
+        legacyGuids: Object.fromEntries(this.legacyGuids),
         all: Object.fromEntries(this.hidden.all),
         frames: Object.fromEntries([...this.hidden.frames].map(([name, list]) => [name, Object.fromEntries(list)])),
       };
@@ -622,6 +632,7 @@ export class FrameClients {
    * @returns {boolean} the lists changed
    */
   hide(name, guid, scope) {
+    guid = this.hiddenKey(guid);
     const list = scope === "all" ? this.hidden.all : (this.hidden.frames.get(name) ?? new Map());
     if (list.has(guid)) return false;
     list.set(guid, this.deps.clock.now());
@@ -630,20 +641,40 @@ export class FrameClients {
     return true;
   }
 
-  /** Migrate unambiguous photo keys without changing scope or hidden date.
-   * @param {Map<string,string>} matches old compact key to new compact key */
+  /** @param {string} key @param {string} guid */
+  #rememberPair(key, guid) {
+    const old = legacyKey(guid);
+    if (!/^[0-9A-F]{32}$/.test(key) || !/^[A-Za-z0-9-]{1,64}$/.test(guid) || !old ||
+        key === old || this.legacyGuids.has(key) || this.photoKeys.has(old) ||
+        this.legacyGuids.has(old) || this.photoKeys.has(key)) return false;
+    this.legacyGuids.set(key, guid);
+    this.photoKeys.set(old, key);
+    return true;
+  }
+
+  /** @param {string} key */
+  hiddenKey(key) {
+    return this.photoKeys.get(key) ?? key;
+  }
+
+  /** Remember pairs even for future hides from a still-legacy iPad.
+   * @param {Map<string,string>} matches legacy photoGuid to 2026ff key */
   migrateHidden(matches) {
     let changed = false;
-    for (const list of [this.hidden.all, ...this.hidden.frames.values()]) {
-      for (const [oldKey, newKey] of matches) {
+    for (const [guid, newKey] of matches) {
+      if (!this.#rememberPair(newKey, guid)) continue;
+      const oldKey = legacyKey(guid);
+      for (const list of [this.hidden.all, ...this.hidden.frames.values()]) {
+        if (list.has(newKey)) changed = true;
         const at = list.get(oldKey);
-        if (at === undefined || oldKey === newKey) continue;
+        if (at === undefined) continue;
         list.delete(oldKey);
         if (!list.has(newKey)) list.set(newKey, at);
         changed = true;
       }
     }
     if (changed) this.#hiddenChanged();
+    else this.#dirty();
   }
 
   /** The left-out lists changed: a new rev, saved, and every waiting command poll answers now, so a frame that
@@ -666,6 +697,7 @@ export class FrameClients {
    * @returns {boolean} the lists changed
    */
   unhide(name, guid, scope, own = false) {
+    guid = this.hiddenKey(guid);
     let changed = scope === "all" && this.hidden.all.delete(guid);
     // A frame that shows a photo again on every frame shows it again on itself too: its own entry goes as well
     // (`own`; OMARCHY-IPAD on 2.3.0). Another frame's own choice stays; the page shows each entry again by itself.
@@ -683,12 +715,18 @@ export class FrameClients {
 
   /** @param {string} key @returns {boolean} the key is in a left-out list (every frame's or a frame's own) */
   isHiddenKey(key) {
+    key = this.hiddenKey(key);
     return this.hidden.all.has(key) || [...this.hidden.frames.values()].some((list) => list.has(key));
   }
 
   /** @param {string} name @returns {Set<string>} what this frame leaves out: all ∪ its own */
   hiddenFor(name) {
-    return new Set([...this.hidden.all.keys(), ...(this.hidden.frames.get(name)?.keys() ?? [])]);
+    const keys = new Set([...this.hidden.all.keys(), ...(this.hidden.frames.get(name)?.keys() ?? [])]);
+    for (const key of keys) {
+      const guid = this.legacyGuids.get(key);
+      if (guid) keys.add(legacyKey(guid));
+    }
+    return keys;
   }
 
   /** @param {string} name @returns {{rev: number, all: string[], device: string[]}} the lists as a frame takes them */
@@ -913,7 +951,10 @@ export class FrameClients {
       if (client.lastSet && client.lastSet.status === "pending" && done.has(client.lastSet.id))
         client.lastSet = { ...client.lastSet, status: "done" };
     }
+    const previousSource = client.state?.albumSource;
     client.state = normaliseState(body, client.state);
+    if (client.type === "ipad" && previousSource !== client.state.albumSource && this.legacyGuids.size)
+      this.#hiddenChanged();
     // shown_at from a frame clock that is off (or a made-up value) is not
     // used: only a time from the last three days up to ten minutes ahead.
     const photo = /** @type {any} */ (client.state.photo);
@@ -1232,6 +1273,8 @@ export function normaliseState(body, previous) {
   /** @type {Record<string, unknown>} */
   const state = {
     release: text(b.release, 40) ?? text(b.fw, 40) ?? previous?.release,
+    albumSource: b.album_source === "photos-shared-album" || b.album_source === "sharedstreams"
+      ? b.album_source : previous?.albumSource,
     playing: typeof b.playing === "boolean" ? b.playing : previous?.playing,
     photo: {
       id: text(photo.id, 64) ?? text(b.showing, 64) ?? /** @type {any} */ (previous?.photo)?.id,

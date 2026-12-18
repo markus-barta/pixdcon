@@ -17,7 +17,6 @@
  * @property {string} token
  * @property {string} identity legacy index hashes must stay stable
  * @property {(transport:Transport) => Promise<Listing>} list
- * @property {boolean} [stageReplacement] Keep the previous mirror until a complete listing and enough valid downloads.
  * @property {boolean} [verifyDecode]
  * @property {boolean} [signedRequests] Never redirect signed requests or log transport exceptions.
  */
