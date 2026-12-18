@@ -5,16 +5,12 @@
  * supplied from offline firmware 9bc585d; no vendor firmware code used.
  *
  * Three independent inputs: allowed inks, mixing (kernel and scan), and tone.
- * Contrast pivots at sRGB mid grey before linear-light saturation/range mapping.
- * Gamut mapping reduces chroma only as far as the measured convex hull forces,
- * along the ray from the black/white neutral at the same panel luminance.
- * Quantization uses only an enclosing tetrahedron (black/white for greys):
- * unlike nearest RGB ink, this cannot introduce coloured speckles into greys.
- * Error diffuses in linear light so local ink averages reproduce mapped light;
- * carried error is bounded, preventing an impossible colour from staining later
- * rows. Kernels and serpentine scan are independent of palette and tone, so new
- * looks can reuse geometry, mapping, captioning and BMP encoding. No extra gamma.
- * Calibration numbers live in one table for physical panel comparisons.
+ * Contrast pivots at sRGB mid grey. Map perceptual lightness into the paper
+ * range, then solve for continuous ink fractions in CIELAB (PIXD-183).
+ * Diffuse the shortfall of each ink separately. A red/green mixture with
+ * similar average RGB to grey cannot take the place of black/white dots.
+ * Calibration affects the photo and ramps only. The BMP and its preview
+ * always use the six original measured RGB values.
  * Captions follow dithering, Cormorant Garamond SemiBold Italic at 48 px em,
  * binary black with a white ring; no coloured or grey caption edge pixels.
  * Compose upright, turn counter-clockwise into the fixed portrait buffer.
@@ -29,34 +25,67 @@ import { cleanFocus, intoBuffer, preparePhoto } from "./photo-layout.js";
 export const WIDTH = 1200;
 export const HEIGHT = 1600;
 export const CALIBRATION = Object.freeze({
+  // Effective mixing coordinates, separate from the BMP palette. Derived
+  // from DEPG1330RTE133F5HP patches (paperlesspaper-docs 1c0dc71, 2026-11-10).
+  // Start with each solid Lab. For chromatic inks add the 50:50 white-pair
+  // residual (patch minus mean of solids), plus half the blue/green residual
+  // for those two inks. Blend 3:1 with Lab of the preview RGB to temper
+  // dependence on one panel measurement. Rounded to 0.01 Lab units.
   inks: [
-    { name: "black", index: 0, rgb: [0x1f, 0x22, 0x26] },
-    { name: "white", index: 6, rgb: [0xb9, 0xc7, 0xc9] },
-    { name: "blue", index: 1, rgb: [0x23, 0x3f, 0x8e] },
-    { name: "green", index: 2, rgb: [0x35, 0x56, 0x3a] },
-    { name: "red", index: 3, rgb: [0x62, 0x20, 0x1e] },
-    { name: "yellow", index: 5, rgb: [0xc1, 0xbb, 0x1e] },
+    {
+      name: "black",
+      index: 0,
+      rgb: [0x1f, 0x22, 0x26],
+      mixLab: [15.9, 0.66, -9.17],
+    },
+    {
+      name: "white",
+      index: 6,
+      rgb: [0xb9, 0xc7, 0xc9],
+      mixLab: [78.26, -0.4, -2.6],
+    },
+    {
+      name: "blue",
+      index: 1,
+      rgb: [0x23, 0x3f, 0x8e],
+      mixLab: [34.75, 6.9, -47.09],
+    },
+    {
+      name: "green",
+      index: 2,
+      rgb: [0x35, 0x56, 0x3a],
+      mixLab: [41.06, -20.21, 25.26],
+    },
+    {
+      name: "red",
+      index: 3,
+      rgb: [0x62, 0x20, 0x1e],
+      mixLab: [34.05, 39.09, 19.02],
+    },
+    {
+      name: "yellow",
+      index: 5,
+      rgb: [0xc1, 0xbb, 0x1e],
+      mixLab: [75.15, -12.04, 78.05],
+    },
   ],
-  distance: [0.2126, 0.7152, 0.0722],
-  errorLimit: 0.65,
-  neutralTolerance: 0.00001,
+  chromaFade: 12,
+  warmth: 2,
+  jitter: 0.12,
   captionSize: 48,
   ring: 2,
 });
 const linear = (/** @type {number} */ v) =>
   v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
 const LUT = Float32Array.from({ length: 256 }, (_, i) => linear(i / 255));
-const INKS = CALIBRATION.inks.map((ink) => ({
-  ...ink,
-  light: ink.rgb.map((v) => LUT[v]),
-}));
+const INKS = CALIBRATION.inks;
 
-export const RENDERER_VERSION = 3;
+export const RENDERER_VERSION = 4;
 export const CALIBRATION_HASH = createHash("sha256")
   .update(JSON.stringify(CALIBRATION))
   .digest("hex");
 /** @typedef {"jarvis-judice-ninke"|"floyd-steinberg"|"atkinson"|"sierra-2"} Dither */
-/** @typedef {{name: string, index: number, rgb: number[]}} Ink */
+/** @typedef {{name: string, index: number, rgb: number[], mixLab?: number[]}} Ink */
 /** @typedef {{saturation?: number, contrast?: number}} Tone */
 /** @typedef {{method?: Dither, serpentine?: boolean}} Mixing */
 /** @typedef {{orientation?: 0|90|180|270, fit?: "fit"|"fill", focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
@@ -113,114 +142,106 @@ const KERNELS = Object.freeze({
 });
 /** @param {number} v */
 const clamp = (v) => Math.max(0, Math.min(1, v));
-/** @param {number[]} a @param {number[]} b */
-const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-/** @param {number[]} a @param {number[]} b */
-const sub = (a, b) => a.map((v, c) => v - b[c]);
-/** @param {number[]} a @param {number[]} b */
-const cross = (a, b) => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-];
+/** @param {number} t */
+function smooth(t) {
+  const x = clamp(t);
+  return x * x * (3 - 2 * x);
+}
 
-/** Precompute the small hull and all nondegenerate enclosing tetrahedra.
+// Linear sRGB → CIELAB, D65. Keep the linear toe for shadow detail.
+/** @param {number} t */
+const f = (t) => (t > 216 / 24389 ? Math.cbrt(t) : (841 / 108) * t + 4 / 29);
+/** @param {number} r @param {number} g @param {number} b */
+function lab(r, g, b) {
+  const x = f((0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047);
+  const y = f(0.2126729 * r + 0.7151522 * g + 0.072175 * b);
+  const z = f((0.0193339 * r + 0.119192 * g + 0.9503041 * b) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+
+/** Project each ink onto the black-to-white axis and a chroma vector.
+ * Two adjacent vectors span a hue sector. At the shared boundary the
+ * departing ink's fraction goes to zero, so neighbouring recipes agree.
  * @param {Ink[]} inks @param {Tone} tone
  */
 export function colourMapper(inks = CALIBRATION.inks, tone = {}) {
   const lights = inks.map((ink) => ink.rgb.map((v) => LUT[v]));
-  const black = lights[inks.findIndex((ink) => ink.name === "black")];
-  const white = lights[inks.findIndex((ink) => ink.name === "white")];
-  if (!black || !white)
+  const coords = inks.map(({ mixLab }, i) => {
+    const [r, g, b] = lights[i];
+    return mixLab ?? lab(r, g, b);
+  });
+  const black = inks.findIndex((ink) => ink.name === "black");
+  const white = inks.findIndex((ink) => ink.name === "white");
+  if (black < 0 || white < 0)
     throw new RangeError("inks need black and white anchors");
-  const range = sub(white, black);
-  const greyMask = inks.reduce(
-    (mask, ink, i) =>
-      mask | (["black", "white"].includes(ink.name) ? 1 << i : 0),
-    0,
-  );
+  const low = coords[black],
+    high = coords[white];
+  const span = high[0] - low[0];
+  const colours = coords
+    .map(([l, a, b], i) => {
+      const level = (l - low[0]) / span;
+      const x = a - low[1] - level * (high[1] - low[1]);
+      const y = b - low[2] - level * (high[2] - low[2]);
+      return { i, level, x, y, angle: Math.atan2(y, x) };
+    })
+    .filter(({ i }) => i !== black && i !== white)
+    .sort((a, b) => a.angle - b.angle);
+  const sectors = colours
+    .map((u, i) => {
+      const v = colours[(i + 1) % colours.length];
+      return { u, v, det: u.x * v.y - u.y * v.x };
+    })
+    .filter(({ det }) => det > 1e-8);
   const saturation = tone.saturation ?? 1;
   const contrast = tone.contrast ?? 1;
-  /** @type {{normal: number[], offset: number}[]} */
-  const faces = [];
-  /** @type {{ids: number[], origin: number[], inverse: number[][]}[]} */
-  const tetrahedra = [];
-  for (let a = 0; a < lights.length; a++)
-    for (let b = a + 1; b < lights.length; b++)
-      for (let c = b + 1; c < lights.length; c++) {
-        let normal = cross(
-          sub(lights[b], lights[a]),
-          sub(lights[c], lights[a]),
-        );
-        let offset = dot(normal, lights[a]);
-        const sides = lights.map((p) => dot(normal, p) - offset);
-        if (sides.every((v) => v <= 1e-9) || sides.every((v) => v >= -1e-9)) {
-          if (sides.some((v) => v > 1e-9)) {
-            normal = normal.map((v) => -v);
-            offset = -offset;
-          }
-          faces.push({ normal, offset });
-        }
-        for (let d = c + 1; d < lights.length; d++) {
-          const u = sub(lights[b], lights[a]),
-            v = sub(lights[c], lights[a]),
-            w = sub(lights[d], lights[a]);
-          const det = dot(u, cross(v, w));
-          if (Math.abs(det) < 1e-10) continue;
-          tetrahedra.push({
-            ids: [a, b, c, d],
-            origin: lights[a],
-            inverse: [cross(v, w), cross(w, u), cross(u, v)].map((row) =>
-              row.map((n) => n / det),
-            ),
-          });
-        }
-      }
+  const input = Float64Array.from({ length: 256 }, (_, v) =>
+    linear(clamp((v / 255 - 0.5) * contrast + 0.5)),
+  );
+
   /** @param {number} r @param {number} g @param {number} b */
   return (r, g, b) => {
-    // Perceptual mid grey (128), rather than 0.5 linear light (sRGB 188).
-    const rgb = [r, g, b].map((v) =>
-      linear(clamp((v / 255 - 0.5) * contrast + 0.5)),
+    const [l, a, z] = lab(input[r], input[g], input[b]);
+    const t = clamp(l / 100);
+    /** @type {number[]} */
+    const coverage = new Array(inks.length).fill(0);
+    coverage[black] = 1 - t;
+    coverage[white] = t;
+
+    // Fade weak colour more strongly in shadows, where camera noise would
+    // otherwise print isolated coloured dots. Compensate a little of the
+    // cool paper cast in highlights under the same fade (greys stay B/W).
+    // Treat up to C*=6 as noise below L*=20, tapering to C*=1 by L*=45.
+    const noise = 1 + 5 * (1 - smooth((l - 20) / 25));
+    const fade = smooth(
+      (Math.sqrt(a * a + z * z) - noise) / CALIBRATION.chromaFade,
     );
-    const luma = dot(rgb, CALIBRATION.distance);
-    const target = rgb.map(
-      (v, c) => black[c] + clamp(luma + (v - luma) * saturation) * range[c],
-    );
-    const level = clamp(
-      dot(sub(target, black), CALIBRATION.distance) /
-        dot(range, CALIBRATION.distance),
-    );
-    const neutral = black.map((v, c) => v + level * range[c]);
-    const chroma = sub(target, neutral);
-    if (lights.length === 2) return { light: neutral, mask: greyMask };
-    let scale = 1;
-    for (const face of faces) {
-      const outward = dot(face.normal, chroma);
-      if (outward > 1e-12)
-        scale = Math.min(
-          scale,
-          Math.max(0, (face.offset - dot(face.normal, neutral)) / outward),
-        );
+    const gain = (saturation * fade * span) / 100;
+    const bStar = z + CALIBRATION.warmth * t * t;
+    if (gain > 0 && t > 0 && t < 1) {
+      for (const { u, v, det } of sectors) {
+        const m = (gain * (a * v.y - bStar * v.x)) / det;
+        const n = (gain * (bStar * u.x - a * u.y)) / det;
+        if (m < 0 || n < 0) continue;
+        // Substitute chromatic inks for equal-lightness amounts of black
+        // and white. Roll off the last 20% of gamut smoothly so that even
+        // a saturated gradient retains variation along the same hue.
+        const w = m * u.level + n * v.level;
+        const k = m * (1 - u.level) + n * (1 - v.level);
+        const demand = Math.max(w / t, k / (1 - t));
+        const scale =
+          demand <= 0.8 ? 1 : (1 - 0.2 / (1 + (demand - 0.8) / 0.2)) / demand;
+        coverage[black] = Math.max(0, 1 - t - scale * k);
+        coverage[white] = Math.max(0, t - scale * w);
+        coverage[u.i] = m * scale;
+        coverage[v.i] = n * scale;
+        break;
+      }
     }
-    const light = neutral.map((v, c) => v + chroma[c] * scale);
-    if (
-      Math.max(...chroma.map(Math.abs)) * scale <
-      CALIBRATION.neutralTolerance
-    )
-      return { light, mask: greyMask };
-    for (const tetra of tetrahedra) {
-      const delta = sub(light, tetra.origin);
-      const weights = tetra.inverse.map((row) => dot(row, delta));
-      if (
-        weights.every((v) => v >= -1e-7) &&
-        weights.reduce((sum, v) => sum + v, 0) <= 1 + 1e-7
-      )
-        return {
-          light,
-          mask: tetra.ids.reduce((mask, i) => mask | (1 << i), 0),
-        };
-    }
-    throw new RangeError("mapped colour outside ink hull");
+    // Linear light remains the expected area average of the PNG preview.
+    const light = [0, 0, 0];
+    for (let i = 0; i < inks.length; i++)
+      for (let c = 0; c < 3; c++) light[c] += coverage[i] * lights[i][c];
+    return { light, coverage };
   };
 }
 
@@ -277,58 +298,56 @@ export function ditherSpectra(
   const kernel = KERNELS[mixing.method ?? "jarvis-judice-ninke"];
   if (!kernel) throw new RangeError("invalid dither");
   const map = colourMapper(inks, tone);
-  const lights = inks.map((ink) => ink.rgb.map((v) => LUT[v]));
-  const errors = new Float32Array(width * 3 * 3);
+  const count = inks.length;
+  const errors = new Float32Array(3 * width * count);
   const pixels = new Uint8Array(width * height);
   // Repeated source colours (cards, skies, resized synthetic fixtures) share mapping.
-  /** @type {Map<number, ReturnType<ReturnType<typeof colourMapper>>>} */
+  /** @type {Map<number, number[]>} */
   const mapped = new Map();
+  let seed = 123;
   for (let y = 0; y < height; y++) {
     const step = (mixing.serpentine ?? true) && y & 1 ? -1 : 1;
     for (let k = 0; k < width; k++) {
       const x = step === 1 ? k : width - 1 - k,
         i = y * width + x,
         p = i * 3,
-        e = (y % 3) * width * 3 + x * 3;
+        e = ((y % 3) * width + x) * count;
       const key = (rgb[p] << 16) | (rgb[p + 1] << 8) | rgb[p + 2];
-      let target = mapped.get(key);
-      if (!target) {
-        target = map(rgb[p], rgb[p + 1], rgb[p + 2]);
-        if (mapped.size < 65536) mapped.set(key, target);
+      let coverage = mapped.get(key);
+      if (!coverage) {
+        coverage = map(rgb[p], rgb[p + 1], rgb[p + 2]).coverage;
+        if (mapped.size < 65536) mapped.set(key, coverage);
       }
-      const value = target.light.map(
-        (v, c) =>
-          v +
-          Math.max(
-            -CALIBRATION.errorLimit,
-            Math.min(CALIBRATION.errorLimit, errors[e + c]),
-          ),
-      );
+
+      // Print the ink with the largest outstanding share. Small repeatable
+      // threshold jitter breaks periodic patterns on smooth ramps. It never
+      // enters the error itself. Drop debt for absent inks at colour edges.
       let best = 0,
-        distance = Infinity;
-      for (let ink = 0; ink < inks.length; ink++) {
-        if (!(target.mask & (1 << ink))) continue;
-        let d = 0;
-        for (let c = 0; c < 3; c++) d += (value[c] - lights[ink][c]) ** 2;
-        if (d < distance) {
-          distance = d;
-          best = ink;
+        largest = -Infinity;
+      for (let j = 0; j < count; j++) {
+        if (coverage[j] === 0) {
+          errors[e + j] = 0;
+          continue;
+        }
+        errors[e + j] += coverage[j];
+        seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+        const score = errors[e + j] + (CALIBRATION.jitter * seed) / 4294967296;
+        if (score > largest) {
+          best = j;
+          largest = score;
         }
       }
       pixels[i] = inks[best].index;
-      for (let c = 0; c < 3; c++) {
-        errors[e + c] = 0;
-        const error = Math.max(
-          -CALIBRATION.errorLimit,
-          Math.min(CALIBRATION.errorLimit, value[c] - lights[best][c]),
-        );
-        for (const [dx, dy, weight] of kernel.taps) {
-          const nx = x + dx * step;
-          if (nx >= 0 && nx < width && y + dy < height)
-            errors[((y + dy) % 3) * width * 3 + nx * 3 + c] +=
-              (error * weight) / kernel.divisor;
-        }
+      errors[e + best]--;
+      for (const [dx, dy, weight] of kernel.taps) {
+        const nx = x + dx * step;
+        if (nx < 0 || nx >= width || y + dy >= height) continue;
+        const next = (((y + dy) % 3) * width + nx) * count;
+        const amount = weight / kernel.divisor;
+        for (let j = 0; j < count; j++)
+          errors[next + j] += errors[e + j] * amount;
       }
+      errors.fill(0, e, e + count);
     }
   }
   return pixels;
