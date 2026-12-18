@@ -271,6 +271,8 @@ export function factsHtml(frame, rendering) {
     if (typeof state.rssi === "number") facts.push(["Wi-Fi", `${state.rssi} dBm`]);
     if (state.usb !== undefined) facts.push(["USB", state.usb ? "Connected" : "Disconnected"]);
     if (state.orientation !== undefined) facts.push(["Sensor orientation", String(state.orientation)]);
+    if (frame.effectiveOrientation) facts.push(["Picture orientation", esc(frame.effectiveOrientation.label)]);
+    if (frame.orientationFallback) facts.push(["Photos", "No matching photos; showing all available photos."]);
     if (state.wakeup) facts.push(["Wake reason", esc(state.wakeup)]);
   } else if (frame.capabilities.includes("images")) facts.push(["Last sync", agoHtml(frame.lastSyncAt)]);
   const total = Number(rendering?.total) || 0;

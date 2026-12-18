@@ -96,6 +96,7 @@ const FIELDS = {
   night_weekend: { label: "Weekends one hour longer", group: "night", hint: "The night ends an hour later on Saturday and Sunday." },
   night_brightness: { label: "Brightness at night", group: "night", text: share },
   fit: { label: "Fit", group: "picture", hint: "Fill crops the edges; the whole photo leaves bars.", options: { fill: "Fill the screen", fit: "Whole photo" } },
+  match_orientation: { label: "Matching photos only", group: "picture", hint: "Match the frame shape; near-square photos match both. If none match, show all." },
   orientation: { label: "Orientation", group: "picture", hint: "Clockwise turn seen from the front; OpenPaper starts in portrait, Inkplate in landscape.", text: (v) => `${v}°` },
   date: { label: "Date on the picture", group: "screen", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
   overlay_style: { label: "Date, number and status marks", group: "screen", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { fade: "Dark fade", soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
@@ -185,11 +186,15 @@ function control(id, key, spec, value, field, frame) {
         .join("");
       return { own: true, html: `<span class="select fs-select"><select id="${id}">${options}</select>${icon("down", "")}</span>` };
     }
-    const glyphs = key === "orientation";
+    const openpaper = key === "orientation" && frame.type === "openpaper";
+    const choiceText = (v) => openpaper
+      ? ({ auto: "Auto", 0: "Portrait", 180: "Portrait 180", 90: "Landscape", 270: "Landscape 180" })[v]
+      : valueText(key, v);
+    const glyphs = key === "orientation" && !openpaper;
     const options = values
       .map(
         (v, i) =>
-          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(v))}"${v === value ? " checked" : ""}><span>${glyphs ? orientGlyph(Number(v)) : ""}${esc(valueText(key, v))}</span></label>`,
+          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(v))}"${v === value ? " checked" : ""}><span>${glyphs ? orientGlyph(Number(v)) : ""}${esc(choiceText(v))}</span></label>`,
       )
       .join("");
     // One choice of a few: a segmented control (the approved frame-settings design, PIXD-138).
@@ -340,7 +345,7 @@ export function formHtml(frame, uid, zone) {
     const body = control(id, key, spec, frame.settings?.[key], field, frame);
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
-    const hint = field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
+    const hint = frame.type === "openpaper" && key === "orientation" ? "Auto follows the latest valid sensor reading. Keep Auto Rotation on in the frame settings." : field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
     groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)

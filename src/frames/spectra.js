@@ -88,7 +88,7 @@ export const CALIBRATION_HASH = createHash("sha256")
 /** @typedef {{name: string, index: number, rgb: number[], mixLab?: number[]}} Ink */
 /** @typedef {{saturation?: number, contrast?: number}} Tone */
 /** @typedef {{method?: Dither, serpentine?: boolean}} Mixing */
-/** @typedef {{orientation?: 0|90|180|270, fit?: "fit"|"fill", focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
+/** @typedef {{orientation?: 0|90|180|270, fit?: "fit"|"fill", focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
 const KERNELS = Object.freeze({
   "jarvis-judice-ninke": {
     divisor: 48,
@@ -508,6 +508,37 @@ export async function renderSpectraCard(options = {}) {
           (bottom ? h - 1 - n : n) * w + (right ? w - 1 - inset : inset)
         ] = 0;
       }
+  }
+  // OpenPaper adds direction marks; raw renderer calibration goldens stay stable.
+  if (options.orientation_label) {
+    const cx = Math.floor(w / 2);
+    const top = Math.floor(h / 2) - 130;
+    for (let y = top - 24; y < top + 252; y++)
+      picture.fill(6, y * w + cx - 320, y * w + cx + 320);
+    for (let y = 0; y < 120; y++) {
+      const half = y < 48 ? y : 12;
+      picture.fill(0, (top + y) * w + cx - half, (top + y) * w + cx + half + 1);
+    }
+    for (const [line, text] of [
+      "THIS WAY UP",
+      options.orientation_label.toUpperCase(),
+    ].entries()) {
+      const ink = new Float32Array(640 * 64);
+      const size = Math.min(48, 624 / measure(text, 1));
+      drawCoverage(
+        ink,
+        640,
+        64,
+        text,
+        size,
+        Math.max(0, (640 - measure(text, size)) / 2),
+        48,
+      );
+      for (let y = 0; y < 64; y++)
+        for (let x = 0; x < 640; x++)
+          if (ink[y * 640 + x] >= 0.25)
+            picture[(top + 124 + line * 60 + y) * w + cx - 320 + x] = 0;
+    }
   }
   return encodeBmp(intoBuffer(picture, w, h, s.orientation, WIDTH, HEIGHT));
 }

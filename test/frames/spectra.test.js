@@ -504,3 +504,68 @@ test("OpenPaper update notes: back up clients.json and explain that rollback dro
   assert.match(section, /Before updating, back up `clients\.json`/);
   assert.match(section, /rollback[\s\S]*drops unknown OpenPaper entries/);
 });
+
+test("OpenPaper page: Auto and named overrides, fit and matching switch, effective orientation and empty-match notice", () => {
+  const schema = CLIENT_TYPES.openpaper.settings;
+  assert.equal(schema.orientation.default, "auto");
+  assert.equal(schema.match_orientation.default, false);
+  const frame = {
+    name: "paper",
+    type: "openpaper",
+    capabilities: ["images"],
+    schema,
+    settings: defaultsOf(schema),
+    state: { orientation: 2 },
+    effectiveOrientation: { label: "Landscape (auto, sensor 2)" },
+    orientationFallback: true,
+  };
+  const html = formHtml(frame, "paper");
+  for (const label of [
+    "Auto",
+    "Portrait",
+    "Portrait 180",
+    "Landscape",
+    "Landscape 180",
+    "Whole photo",
+    "Matching photos only",
+  ])
+    assert.ok(html.includes(label), label);
+  assert.match(html, /data-key="match_orientation" data-kind="bool"/);
+  const facts = factsHtml(frame);
+  assert.match(facts, /Picture orientation[\s\S]*Landscape \(auto, sensor 2\)/);
+  assert.doesNotMatch(html, /Clockwise/);
+  assert.match(facts, /No matching photos; showing all available photos/);
+  assert.doesNotMatch(
+    factsHtml({ ...frame, orientationFallback: false }),
+    /No matching photos/,
+  );
+});
+
+test("Spectra direction card: binary upward arrow, readable orientation text, marks rotate with the entire card", async () => {
+  const a = readOpenPaperBmp(
+    await renderSpectraCard({ orientation_label: "Portrait" }),
+  );
+  const top = 800 - 130;
+  assert.equal(a[(top + 8) * 1200 + 600], 0, "arrow points up");
+  assert.equal(a[(top + 8) * 1200 + 630], 6, "outside arrow head");
+  assert.equal(a[(top + 40) * 1200 + 630], 0, "triangular arrow head");
+  assert.equal(a[(top + 100) * 1200 + 600], 0, "stem");
+  assert.equal(a[(top + 100) * 1200 + 630], 6);
+  for (const start of [124, 184]) {
+    let black = 0;
+    for (let y = top + start; y < top + start + 60; y++)
+      for (let x = 280; x < 920; x++) {
+        const pixel = a[y * 1200 + x];
+        assert.ok(pixel === 0 || pixel === 6);
+        if (pixel === 0) black++;
+      }
+    assert.ok(black > 200, "text line has visible ink");
+  }
+  const b = readOpenPaperBmp(
+    await renderSpectraCard({
+      orientation: 180,
+      orientation_label: "Portrait",
+    }),
+  );
+  for (let i = 0; i < a.length; i++) assert.equal(a[i], b[b.length - 1 - i]);
+});

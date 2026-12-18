@@ -98,7 +98,7 @@ export function registerFrameRoutes(server, frames) {
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
     return HANDLED;
   }, {
-    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision within 30 s of the latest real arrival, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision within 30 s of the latest real arrival, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
     ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag, stable Last-Modified per ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
     errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
   });
@@ -124,21 +124,23 @@ export function registerFrameRoutes(server, frames) {
     return server.answer(credentials);
   }, { summary: "New OpenPaper password, voiding the old immediately; answered once", ok: "{path, user, password}", errors: "409 wrong_type" });
 
-  server.route("GET", "/api/v2/frames/clients/:name/photos", (ctx) => {
+  server.route("GET", "/api/v2/frames/clients/:name/photos", async (ctx) => {
     frames.openpaper.client(ctx.params.name);
+    await frames.openpaper.refreshAspects(ctx.params.name);
     return server.answer({ photos: frames.openpaper.photos(ctx.params.name).map(({ guid, taken }) => ({ guid, taken })) });
-  }, { summary: "Album photos available to this OpenPaper, for Choose a photo", ok: "{photos: [{guid, taken}]}" });
+  }, { summary: "Album photos available to this OpenPaper, for Choose a photo; honours match_orientation, near-square and empty-match fallback", ok: "{photos: [{guid, taken}]}" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);
     await clients.save();
     frames.openpaper.prewarm(ctx.params.name);
     return server.answer({ ok: true });
-  }, { summary: "OpenPaper test card without an album on its next fetch; full sleep interval or night end; stays until Next, Choose or button", ok: "{ok: true}", errors: "409 wrong_type" });
+  }, { summary: "OpenPaper test card with this-way-up arrow and effective orientation, without an album on its next fetch; full sleep interval or night end; stays until Next, Choose or button", ok: "{ok: true}", errors: "409 wrong_type" });
 
   server.route("POST", "/api/v2/frames/clients/:name/comparison-card", async (ctx) => {
     const name=ctx.params.name;
     const client=frames.openpaper.client(name);
+    await frames.openpaper.refreshAspects(name);
     const photos=frames.openpaper.photos(name);
     const photo=photos.find(p=>p.guid===(client.playlist.next??client.current?.guid))??photos[0];
     if(!photo) throw new HttpError(404,"no_images","Choose an album photo for the comparison card");
@@ -348,6 +350,7 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       const body = await ctx.body();
+      if (clients.get(ctx.params.name).type === "openpaper") await frames.openpaper.refreshAspects(ctx.params.name);
       const next = frames.chooseNext(ctx.params.name, body);
       if (clients.get(ctx.params.name).type === "openpaper") await clients.save();
       return server.answer({ next });

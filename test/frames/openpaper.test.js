@@ -170,6 +170,9 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
       room: "Room",
     })
   ).body;
+  // These schedule/auth/retry fixtures hold a fixed physical orientation.
+  // Auto, changing headers and their geometry are exercised separately below.
+  await call("PATCH", "/api/v2/frames/clients/paper", { settings: { orientation: 0 } });
   const device = new FakeOpenPaper(
     base + credentials.path,
     credentials.user,
@@ -1762,3 +1765,286 @@ for (const wake of ["timer", "button"])
       assert.equal(s.current()?.guid, "b");
     }
   });
+
+/** Synthetic asymmetric quadrant; no personal photos or runtime network.
+ * @param {string} file @param {boolean} [exif]
+ */
+async function asymmetricPhoto(file, exif = false) {
+  const width = 80, height = 60;
+  const rgb = Buffer.alloc(width * height * 3, 255);
+  for (let y = 0; y < height / 2; y++)
+    for (let x = 0; x < width / 2; x++) rgb.fill(0, (y * width + x) * 3, (y * width + x) * 3 + 3);
+  let pipeline = sharp(rgb, { raw: { width, height, channels: 3 } });
+  if (exif) pipeline = pipeline.withMetadata({ orientation: 6 });
+  await pipeline.png().toFile(file);
+}
+
+/** @param {Awaited<ReturnType<typeof stack>>} s @param {import('node:test').TestContext} t */
+async function useRealRenderer(s, t) {
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  s.render.renderSpectra = (file, options) => pool.renderSpectra(file, options);
+  s.render.renderSpectraCard = (options = {}) => pool.renderSpectraCard(options);
+  s.photos.splice(1);
+  const file = join(s.dir, "asymmetric.png");
+  await asymmetricPhoto(file);
+  Object.assign(s.photos[0], { file, width: 80, height: 60 });
+  await s.patch({ date: "off", night: null, orientation: "auto" });
+}
+
+/** @param {Buffer} bmp */
+function corners(bmp) {
+  const pixels = readOpenPaperBmp(bmp);
+  return [[300, 400], [900, 400], [300, 1200], [900, 1200]].map(([x, y]) => pixels[y * 1200 + x]);
+}
+
+test("OpenPaper orientation: real server/BMP geometry for four sensor directions, missing/invalid readings, overrides and ETags", async (t) => {
+  const s = await stack(t);
+  await useRealRenderer(s, t);
+  const get = (/** @type {string|undefined} */ orientation) => {
+    /** @type {Record<string, string>} */
+    const headers = s.device.headers({ wake: "motion" });
+    delete headers["X-OpenPaper-Orientation"];
+    if (orientation !== undefined) headers["X-OpenPaper-Orientation"] = orientation;
+    return s.call("GET", s.credentials.path, undefined, headers);
+  };
+  // No valid reading ever means portrait, including initial malformed readings.
+  for (const invalid of [undefined, "-1", "bad"])
+    assert.deepEqual(corners((await get(invalid)).body), [0, 6, 6, 6]);
+  const tags = new Set();
+  const expected = [[6, 6, 0, 6], [0, 6, 6, 6], [6, 6, 0, 6], [0, 6, 6, 6]];
+  for (let sensor = 0; sensor < 4; sensor++) {
+    const reply = await get(String(sensor));
+    assert.equal(reply.status, 200);
+    assert.deepEqual(corners(reply.body), expected[sensor], `sensor ${sensor}`);
+    tags.add(reply.headers.get("etag"));
+  }
+  assert.equal(tags.size, 4, "sensor label changes render identity even where photo bytes match");
+  const held = await get("3");
+  for (const invalid of [undefined, "-1", "4", "bad", "2.5", ""]) {
+    const reply = await get(invalid);
+    assert.deepEqual(reply.body, held.body);
+    assert.equal(reply.headers.get("etag"), held.headers.get("etag"));
+  }
+  // Explicit settings keep the deployed buffer turn, without compensation.
+  for (const [orientation, expectedCorners] of [
+    [0, [0, 6, 6, 6]], [180, [6, 6, 6, 0]],
+    [90, [6, 6, 0, 6]], [270, [6, 0, 6, 6]],
+  ]) {
+    await s.patch({ orientation });
+    assert.deepEqual(corners((await get("2")).body), expectedCorners, `override ${orientation}`);
+  }
+  await s.restart();
+  assert.equal(s.frames().clients.get("paper").state?.orientation, 2);
+});
+
+/** fd76be6 passed these defaults and the numeric setting straight through to
+ * renderSpectra. Independent of openPaperOrientation/options and headers.
+ * @param {Awaited<ReturnType<typeof stack>>} s @param {number} orientation
+ */
+function legacyPhoto(s, orientation) {
+  return s.render.renderSpectra(s.photos[0].file, {
+    orientation, fit: "fill", date: "month", number: "",
+    saturation: 1, contrast: 1, dither: "jarvis-judice-ninke",
+    serpentine: true, caption_inset: 36, taken: s.photos[0].taken, focus: null,
+  });
+}
+
+/** @param {Awaited<ReturnType<typeof stack>>} s @param {string|undefined} sensor */
+function sensorPicture(s, sensor) {
+  /** @type {Record<string, string>} */
+  const headers = s.device.headers({ wake: "motion" });
+  delete headers["X-OpenPaper-Orientation"];
+  if (sensor !== undefined) headers["X-OpenPaper-Orientation"] = sensor;
+  return s.call("GET", s.credentials.path, undefined, headers);
+}
+
+for (const orientation of [0, 90, 180, 270])
+test(`OpenPaper legacy regression: explicit ${orientation} BMP retains fd76be6 semantics across headers and restart`, async (t) => {
+  const s = await stack(t);
+  await useRealRenderer(s, t);
+  await s.patch({ date: "month", orientation });
+  const legacy = await legacyPhoto(s, orientation);
+  let tag;
+  for (const sensor of [undefined, "0", "1", "2", "3", "-1", "bad"]) {
+    const reply = await sensorPicture(s, sensor);
+    assert.equal(reply.status, 200);
+    assert.deepEqual(reply.body, legacy, `explicit ${orientation}, header ${sensor}`);
+    tag ??= reply.headers.get("etag");
+    assert.equal(reply.headers.get("etag"), tag, "headers cannot alter explicit picture identity");
+  }
+  await s.restart();
+  assert.equal(s.frames().clients.get("paper").settings.orientation, orientation, "saved numeric value survives schema conformance/restart");
+  assert.deepEqual((await sensorPicture(s, "2")).body, legacy);
+});
+
+test("OpenPaper legacy regression: Auto 0/2 equals fd76be6 explicit 90 and 1/3 equals explicit 0", async (t) => {
+  const s = await stack(t);
+  await useRealRenderer(s, t);
+  await s.patch({ date: "month" });
+  /** @type {Map<number, Buffer>} */
+  const legacy = new Map();
+  for (const orientation of [0, 90]) legacy.set(orientation, await legacyPhoto(s, orientation));
+  assert.notDeepEqual(legacy.get(0), legacy.get(90), "asymmetric source distinguishes portrait and landscape");
+  for (const [sensor, orientation] of [[2, 90], [0, 90], [1, 0], [3, 0]]) {
+    assert.deepEqual((await sensorPicture(s, String(sensor))).body, legacy.get(orientation), `Auto ${sensor} equals fd76be6 explicit ${orientation}, including caption`);
+    const frame = (await s.call("GET", "/api/v2/frames")).body.clients[0];
+    assert.equal(frame.effectiveOrientation.buffer, orientation);
+    assert.equal(frame.effectiveOrientation.label, `${orientation === 90 ? "Landscape" : "Portrait"} (auto, sensor ${sensor})`);
+  }
+  await sensorPicture(s, "2");
+  await s.restart();
+  for (const invalid of [undefined, "-1", "bad"])
+    assert.deepEqual((await sensorPicture(s, invalid)).body, legacy.get(90), "latest valid landscape persists across restart and invalid readings");
+  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { name: "new-paper" })).status, 201);
+  assert.equal(s.frames().clients.get("new-paper").settings.orientation, "auto", "new frames default to Auto");
+});
+
+test("OpenPaper direction card: Auto arrow uses measured legacy buffer mapping for every sensor", async (t) => {
+  const s = await stack(t);
+  await useRealRenderer(s, t);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  for (const sensor of [0, 1, 2, 3]) {
+    const reply = await s.device.real({ wake: "motion", forced: true, headers: { "X-OpenPaper-Orientation": String(sensor) } });
+    assert.equal(reply.status, 200);
+    const pixels = readOpenPaperBmp(reply.body);
+    const landscape = sensor === 0 || sensor === 2;
+    const w = landscape ? 1600 : 1200, h = landscape ? 1200 : 1600;
+    // Independent inverse of the legacy 90/0 buffer placement. Firmware and
+    // mounting supply the remaining turn, as anchored by the measured panel.
+    const at = (/** @type {number} */ x, /** @type {number} */ y) =>
+      pixels[landscape ? (w - 1 - x) * 1200 + y : y * 1200 + x];
+    const cx = w / 2, top = h / 2 - 130;
+    assert.equal(at(cx, top + 8), 0, `sensor ${sensor}: arrow tip`);
+    assert.equal(at(cx + 30, top + 8), 6, "outside arrow head");
+    assert.equal(at(cx + 30, top + 40), 0, "arrow head widens downwards");
+    assert.equal(at(cx, top + 100), 0, "stem below head");
+    assert.equal(at(cx + 30, top + 100), 6, "outside stem");
+    let ink = 0;
+    for (let y = top + 184; y < top + 248; y++)
+      for (let x = cx - 320; x < cx + 320; x++)
+        if (at(x, y) === 0) ink++;
+    assert.ok(ink > 200, "full effective orientation label has visible ink");
+  }
+});
+
+test("OpenPaper fit: real server fill crop versus white-border whole photo; EXIF upright in both modes", async (t) => {
+  const s = await stack(t);
+  await useRealRenderer(s, t);
+  await s.patch({ orientation: 0 });
+  const get = () => s.device.real({ wake: "motion", headers: { "X-OpenPaper-Orientation": "1" } });
+  // A black landscape photo leaves white top/bottom bars in portrait Fit.
+  const file = s.photos[0].file;
+  await sharp({ create: { width: 80, height: 40, channels: 3, background: "black" } }).png().toFile(file);
+  await s.patch({ fit: "fit" });
+  const fit = readOpenPaperBmp((await get()).body);
+  assert.equal(fit[100 * 1200 + 600], 6);
+  assert.equal(fit[800 * 1200 + 600], 0);
+  assert.equal(fit[1500 * 1200 + 600], 6);
+  await s.patch({ fit: "fill" });
+  const fill = readOpenPaperBmp((await get()).body);
+  assert.equal(fill[100 * 1200 + 600], 0);
+  assert.equal(fill[1500 * 1200 + 600], 0);
+  const tagged = join(s.dir, "exif.png");
+  await asymmetricPhoto(tagged, true);
+  for (const mode of ["fit", "fill"]) {
+    await s.patch({ fit: mode });
+    s.photos[0].file = tagged;
+    const exif = await get();
+    assert.equal(exif.status, 200);
+    assert.deepEqual(corners(exif.body), [6, 0, 6, 6], `${mode} honours EXIF: black top-left turns to top-right`);
+  }
+});
+
+test("OpenPaper matching: chooser, date/random playback, steps, EXIF axes, near-square, empty fallback and restart", async (t) => {
+  const s = await stack(t);
+  const shapes = [[160, 90], [90, 160], [100, 100], [90, 100]];
+  for (const [i, p] of s.photos.entries()) Object.assign(p, { width: shapes[i][0], height: shapes[i][1] });
+  // Encoded landscape dimensions, but EXIF makes this photo portrait.
+  const file = join(s.dir, "exif.png");
+  await asymmetricPhoto(file, true);
+  s.photos[1].file = file;
+  s.photos[1].width = 80;
+  s.photos[1].height = 60;
+  await s.patch({ match_orientation: true, orientation: 90, night: null });
+  const list = async () => (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.photos.map((/** @type {{guid: string}} */ p) => p.guid);
+  assert.deepEqual(await list(), ["a", "c", "d"]);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" })).status, 409);
+  for (const order of ["date", "random"]) {
+    await s.patch({ order });
+    for (let i = 0; i < 6; i++) {
+      await s.clock.advance(60_000);
+      await s.device.wake({ wake: "button", headers: { "X-OpenPaper-Orientation": "1" } });
+      assert.ok(["a", "c", "d"].includes(s.current()?.guid ?? ""));
+    }
+  }
+  for (const step of [1, -1]) {
+    const result = await s.call("POST", "/api/v2/frames/clients/paper/next", { step });
+    assert.ok(["a", "c", "d"].includes(result.body.next.guid));
+  }
+  await s.patch({ orientation: 0 });
+  assert.deepEqual(await list(), ["b", "c", "d"]);
+  await s.restart();
+  assert.deepEqual(await list(), ["b", "c", "d"]);
+  s.photos.splice(1); // only landscape remains, so portrait matching falls back
+  assert.deepEqual(await list(), ["a"]);
+  let overview = (await s.call("GET", "/api/v2/frames")).body;
+  assert.equal(overview.clients[0].orientationFallback, true);
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "a" });
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "a");
+  await s.patch({ match_orientation: false });
+  overview = (await s.call("GET", "/api/v2/frames")).body;
+  assert.equal(overview.clients[0].orientationFallback, false);
+});
+
+test("OpenPaper Auto pairing: changed orientation across probe/restart/real changes ETag and geometry, consumes one button step", async (t) => {
+  const s = await stack(t);
+  await s.patch({ orientation: "auto", night: null });
+  await s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } });
+  await s.clock.advance(60_000);
+  const before = playback(s);
+  // Fake probe changes 1 to 2; real returns to 1. Orientation is deliberately
+  // excluded from the wake signature, even though its render key differs.
+  await s.device.wake({ wake: "button", headers: { "X-OpenPaper-Orientation": "1" }, between: async () => {
+    assert.deepEqual(playback(s), before);
+    await s.restart();
+  } });
+  const [probe, real] = s.device.requests.slice(-2);
+  assert.notEqual(probe.response.get("etag"), real.response.get("etag"));
+  assert.equal(s.current()?.guid, "b");
+  const since = s.current()?.since;
+  await s.device.real({ wake: "button", forced: true, headers: { "X-OpenPaper-Orientation": "3" } });
+  assert.equal(s.current()?.guid, "b", "changed sensor still reuses wake decision");
+  assert.equal(s.current()?.since, since);
+});
+
+test("OpenPaper matching: Auto follows physical shape, inclusive square boundaries, new random-round photos and hidden-only fallback", async (t) => {
+  const s = await stack(t);
+  for (const [i, p] of s.photos.entries()) Object.assign(p, {
+    width: [200, 100, 90, 110][i], height: [100, 200, 100, 100][i],
+  });
+  await s.patch({ match_orientation: true, orientation: "auto", night: null });
+  const list = async () => (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.photos.map((/** @type {{guid: string}} */ p) => p.guid);
+  await s.device.wake({ headers: { "X-OpenPaper-Orientation": "2" } });
+  assert.deepEqual(await list(), ["a", "c", "d"]);
+  await s.clock.advance(60_000);
+  await s.device.wake({ headers: { "X-OpenPaper-Orientation": "3" } });
+  assert.deepEqual(await list(), ["b", "c", "d"]);
+  assert.ok(["b", "c", "d"].includes(s.current()?.guid ?? ""));
+  for (const guid of ["c", "d"]) s.frames().clients.hide("paper", guid.toUpperCase(), "device");
+  await s.patch({ order: "random", orientation: 90 });
+  await s.clock.advance(60_000);
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "a");
+  s.photos.push({ ...s.photos[0], guid: "e", file: "e", taken: "2026-01-05" });
+  s.frames().clients.hide("paper", "A", "device");
+  const next = await s.call("POST", "/api/v2/frames/clients/paper/next", { step: -1 });
+  assert.equal(next.body.next.guid, "e", "newly synced match joins the stored random round");
+  s.frames().clients.hide("paper", "E", "device");
+  assert.deepEqual(await list(), ["b"], "fallback excludes hidden photos");
+  assert.equal((await s.frames().overview()).clients[0].orientationFallback, true);
+  s.frames().clients.hide("paper", "B", "device");
+  assert.deepEqual(await list(), []);
+  assert.equal((await s.frames().overview()).clients[0].orientationFallback, false);
+});
