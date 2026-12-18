@@ -67,7 +67,8 @@ const SAVE_MS = 200;
  * @property {number} pairedAt
  * @property {Record<string, unknown>} settings
  * @property {number} rev
- * @property {{commands?: string[], settings?: Record<string, unknown>}|null} reported
+ * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
+ * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
  * @property {string[]} ignored   settings the frame could not take
  * @property {number|null} lastSeenAt
@@ -226,7 +227,7 @@ export class FrameClients {
     const schema = schemaFor(type, raw.reported?.settings);
     const serverOwned = CLIENT_TYPES[type].settingsBy === "server";
     const settings = serverOwned
-      ? conform(schema, raw.settings ?? {})
+      ? conform(schema, type === "openpaper" ? { fit: "fill", ...raw.settings } : raw.settings ?? {})
       : Object.fromEntries(
           Object.entries(raw.settings ?? {}).filter(([key, value]) => checkValue(schema[key], value).ok),
         );
@@ -255,6 +256,7 @@ export class FrameClients {
       settings,
       rev: changed ? rev + 1 : rev,
       lastSet: raw.lastSet && typeof raw.lastSet.id === "string" ? raw.lastSet : null,
+      crops: raw.crops && typeof raw.crops === "object" && !Array.isArray(raw.crops) ? raw.crops : {},
       reported: raw.reported ?? null,
       state: raw.state ?? null,
       ignored: Array.isArray(raw.ignored) ? raw.ignored.filter((/** @type {unknown} */ k) => typeof k === "string") : [],
@@ -702,6 +704,15 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /** @param {string} name @param {import('./smart-crop.js').SmartInput} input @param {import('./smart-crop.js').Rect|null} crop */
+  setCrop(name, input, crop) {
+    const client = this.get(name);
+    const crops = client.crops ??= {};
+    if (crop) crops[input.slot] = { source: input.source, crop };
+    else delete crops[input.slot];
+    this.#dirty();
+  }
+
   // --- settings --------------------------------------------------------------
 
   /** @param {string} name @returns {ClientRecord} */
@@ -820,7 +831,10 @@ export class FrameClients {
     client.lastSeenAt = now;
     const capabilities = /** @type {any} */ (body.capabilities);
     if (capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)) {
+      const viewport = capabilities.viewport;
       client.reported = {
+        ...(client.type === "ipad" && [viewport?.width, viewport?.height].every(n => Number.isInteger(n) && n > 0 && n <= 16384)
+          ? { viewport: { width: viewport.width, height: viewport.height } } : {}),
         commands: Array.isArray(capabilities.commands)
           ? capabilities.commands.filter((/** @type {unknown} */ c) => typeof c === "string" && c.length <= 40).slice(0, 32)
           : undefined,

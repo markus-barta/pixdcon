@@ -136,7 +136,8 @@ LEVELS.forEach((value, index) => {
  *   width?: number,
  *   height?: number,
  *   orientation?: Orientation,
- *   fit?: "fill" | "fit",
+ *   fit?: "fill" | "fit" | "smart",
+ *   crop?: import("./smart-crop.js").Rect | null,
  *   focus?: Box | null,
  *   gamma?: number,
  *   date?: DateMode,
@@ -149,7 +150,8 @@ LEVELS.forEach((value, index) => {
  *   width: number,
  *   height: number,
  *   orientation: Orientation,
- *   fit: "fill" | "fit",
+ *   fit: "fill" | "fit" | "smart",
+ *   crop?: import("./smart-crop.js").Rect | null,
  *   focus: Box | null,
  *   gamma: number,
  *   date: DateMode,
@@ -185,8 +187,8 @@ function settings(options) {
     );
   }
   const fit = o.fit ?? "fill";
-  if (fit !== "fill" && fit !== "fit") {
-    throw new RangeError(`fit must be "fill" or "fit", got ${fit}`);
+  if (fit !== "fill" && fit !== "fit" && fit !== "smart") {
+    throw new RangeError(`fit must be "fill", "fit" or "smart", got ${fit}`);
   }
   const gamma = o.gamma ?? DEFAULT_GAMMA;
   if (!Number.isFinite(gamma) || gamma < 0.1 || gamma > 5) {
@@ -214,6 +216,7 @@ function settings(options) {
     height,
     orientation,
     fit,
+    crop: o.crop,
     focus: cleanFocus(o.focus),
     gamma,
     date,
@@ -530,6 +533,7 @@ async function composePicture(input, pw, ph, s) {
  *   width, height  the buffer, default 800×600 (always the panel's landscape buffer)
  *   orientation    how the frame hangs (module comment), default 0
  *   fit            "fill" (default) crops to cover, "fit" shows all on white
+ *   crop           smart rectangle in upright pixels, null for whole photo
  *   focus          the region "fill" keeps, fractions of the upright photo
  *   gamma          default 0.65
  *   date, taken    the caption (module comment), default off

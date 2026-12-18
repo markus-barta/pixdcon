@@ -243,7 +243,8 @@ Comparing the frames with reference pictures is the consumer's job.
 ## Photo frames (PIXD-136)
 
 Frames that fetch from pixdcon instead of being pushed to: an Inkplate 6 e-paper frame (gets a
-playlist of rendered 800×600 pictures with 8 grey levels) and the iPad slideshow (gets
+playlist of rendered 800×600 pictures with 8 grey levels), OpenPaper L (fetches a colour BMP)
+and the iPad slideshow (gets
 settings and commands). Open **Devices** in the page; the photo frames are listed under the pixel displays:
 
 - **Album:** paste the link of a public iCloud shared album. It is synced every 15 minutes into
@@ -289,6 +290,42 @@ the lists in its answers. The Display Admin's **House** row lists the left-out p
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
 
+### Smart fill (PIXD-187)
+
+Under **Displays → Settings → Fit**, choose **Smart fill** to protect detected faces.
+New OpenPaper frames start here. Inkplate still starts on **Fill the screen** and existing
+frames keep their saved setting. The iPad owns its settings and must advertise `smart`
+in `capabilities.settings.fit` before the page offers it.
+
+**Review smart crops** works on any frame, even before switching. Hover or focus a
+preview to see the crop, thirds, faces, eyes and protected zones. The percentage is the
+share of the original photo kept. **Exceptions only** shows automatic fits, kept detections
+below 85% confidence and photos where the largest face covers less than 2% of the image.
+**Edit crop** lets you drag the frame and resize from its lower right corner. Arrow keys
+move it and Shift with an arrow resizes it. **Save crop** can deliberately cut faces.
+**Reset to automatic** removes the override. Each crop belongs to one frame, source
+photo and aspect, so portrait and landscape can differ. Only Smart fill uses these edits.
+
+Smart fill ignores passers-by below 15% of the largest face area. It protects the eyes and
+adds room above the face (40% of its height), at the sides (20% of its width each) and below
+(15% of its height). Within these limits it aims for eyes on the upper third, centres a
+frontal face or group and leaves space in the direction a single person looks. If the
+protected region cannot fit, the frame shows the whole photo. With no detections, edge
+density, saturation, local contrast and a small preference for the centre guide the crop.
+A missed face cannot be protected. YuNet results and automatic decisions are cached in
+`faces.json` by source fingerprint, with decisions split by aspect and algorithm version.
+Manual rectangles live in `clients.json`.
+
+`GET /api/v2/frames/clients/<name>/photos` lists available photos. Append
+`/crops/<guid>` to `/api/v2/frames/clients/<name>` to inspect one decision with GET.
+PUT `{source, aspect, crop}` there using the returned source and aspect. A crop is
+`{left, top, width, height}` in whole EXIF-upright source pixels, or `null` to reset.
+A changed photo or aspect returns 409. An iPad can GET the same decision with Bearer
+authentication at `/api/v2/clients/<name>/crops/<guid>`. It should report its rotated
+stage as `capabilities.viewport: {width, height}`. Without it the preview uses the
+iPad mini’s 4:3 panel and reported orientation. The existing iPad app renders locally
+and needs a separate update to consume these decisions.
+
 ### OpenPaper L (PIXD-173; client API 2.4.0)
 
 **Displays → Add a display → OpenPaper L** creates an offline frame by name and room.
@@ -303,7 +340,7 @@ report state or poll commands. Inkplate and iPad cannot use this route. Missing,
 unknown credentials all get the same 401 with `WWW-Authenticate: Basic`.
 
 pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 180), night
-pause, date or shuffled order, fill or fit, orientation, date and photo number, saturation,
+pause, date or shuffled order, Smart fill, Fill or Whole photo, orientation, date and photo number, saturation,
 contrast, dither (Jarvis–Judice–Ninke by default, Floyd–Steinberg, Atkinson or Sierra 2), serpentine
 scan (on by default), and caption inset (default 36 px for the mat). New frames default to
 Auto (latest valid `X-OpenPaper-Orientation`; absent, −1 and malformed readings retain the

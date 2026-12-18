@@ -49,6 +49,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import * as ort from "onnxruntime-web";
 import sharp from "sharp";
+import { MIN_SHARE } from "./smart-crop.js";
 
 /** The model file (vendored, MIT). */
 export const MODEL_PATH = fileURLToPath(
@@ -72,7 +73,7 @@ export const TOP_K = 50;
 /** Faces of the four turns that cover a kept one by this (IoU) or more are dropped. */
 export const TURN_OVERLAP = 0.3;
 /** frame-faces.py MIN_SHARE: a face under this share of the largest one's area is a passer-by. */
-export const MIN_SHARE = 0.15;
+export { MIN_SHARE };
 /** frame-faces.py CORE_ROOM: room around eyes, nose and mouth, as a share of their box's longer side. */
 export const CORE_ROOM = 0.3;
 

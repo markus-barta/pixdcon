@@ -145,7 +145,7 @@ export class RenderPool {
    * Face box of a photo (faces.js focusBox over detectFaces).
    *
    * @param {string} file @param {number} width @param {number} height
-   * @returns {Promise<{box: {x: number, y: number, w: number, h: number}|null, faces: number}>}
+   * @returns {Promise<{box: {x: number, y: number, w: number, h: number}|null, faces: number, detections?: import("./faces.js").Face[]}>}
    */
   focus(file, width, height) {
     return this.#call("focus", { file, width, height });

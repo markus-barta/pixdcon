@@ -63,6 +63,8 @@
  * Owner: UI worker.
  */
 
+import { tabletStyle } from "./crop-preview.js";
+import { inspectCrops } from "./crops.js";
 import { openPaperPreview, photoPickerHtml, renewOpenPaperPassword } from "./openpaper.js";
 import { dot, fromHtml, icon, setAttr, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
@@ -516,6 +518,7 @@ function cardHtml(frame, uid) {
         <p class="dv-cap"></p>
         <div class="dv-cmds" role="group" aria-label="Slideshow" hidden></div>
         <p class="dv-note slot" role="status" aria-live="polite"></p>
+        <button class="btn sc-open" type="button" data-act="crops" data-name="${esc(frame.name)}">Review smart crops</button>
         <dl class="fc-facts"></dl>
         ${frame.type === "openpaper" ? `<div class="op-actions"><button class="btn" type="button" data-act="op-choose" data-name="${esc(frame.name)}">Choose a photo</button><button class="btn" type="button" data-act="op-card" data-name="${esc(frame.name)}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${esc(frame.name)}">Compare dithers</button><button class="btn" type="button" data-act="op-password" data-name="${esc(frame.name)}">New password</button></div><div class="op-picker-slot"></div><div class="op-credentials"></div>` : ""}
         <div class="fc-remove"></div>
@@ -609,6 +612,10 @@ function pictureOf(frame) {
           : `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`;
     return { key, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(key)}` };
   }
+  if (frame.smartPreview) {
+    const { guid, source } = frame.smartPreview;
+    return { key: source, src: `/api/v2/frames/photos/${encodeURIComponent(guid)}.jpg?r=${encodeURIComponent(source)}` };
+  }
   const id = frame.state?.photo?.id;
   return typeof id === "string" && GUID.test(id) ? { key: id, src: `/api/v2/frames/photos/${encodeURIComponent(id)}.jpg?r=1` } : null;
 }
@@ -621,11 +628,15 @@ function paintDevice(card, now) {
   // How it hangs: the e-paper case turns with its picture; the iPad's case
   // turns round a photo it keeps upright itself (frames.css). An iPad that
   // reports no orientation hangs across, as the old drawing did.
+  const smart = frame.settings?.fit === "smart";
   const turn = frame.type === "openpaper" && frame.effectiveOrientation?.buffer != null
     ? frame.effectiveOrientation.buffer
     : Number(frame.settings?.orientation);
   setAttr(device, "data-rot", String([0, 90, 180, 270].includes(turn) ? turn : frame.capabilities.includes("images") ? 0 : 90));
-  if (!frame.capabilities.includes("images")) setAttr(device, "data-fit", frame.settings?.fit === "fit" ? "fit" : "fill");
+  if (!frame.capabilities.includes("images")) {
+    setAttr(device, "data-fit", smart || frame.settings?.fit === "fit" ? "fit" : "fill");
+    setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
+  }
   const want = pictureOf(frame);
   if (!want) {
     if (card.imgKey) img.removeAttribute("src");
@@ -1191,6 +1202,7 @@ async function onClick(event) {
   if (act === "pair-accept") await answers.answer("accept", name, button.dataset.code ?? "");
   else if (act === "pair-reject") await answers.answer("reject", name, "");
   else if (act === "cmd") await sendCommand(button, name);
+  else if (act === "crops" && card) await inspectCrops(card.el, card.frame, refresh);
   else if (act === "pick") await pickNext(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "show-again") await showAgain(button);

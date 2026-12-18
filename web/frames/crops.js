@@ -1,0 +1,158 @@
+/* global document */
+import { call, reason } from "./api.js";
+import { esc } from "../js/format.js";
+
+import {
+  decisionLine,
+  visibleDecision,
+  moveCrop,
+  initialCrop,
+  previewHtml,
+  position,
+} from "./crop-preview.js";
+
+function makeRow(photo, decision, url, refresh) {
+  const row = document.createElement("article");
+  let draft,
+    drag,
+    saving = false;
+  function paint() {
+    row.className = "sc-row" + (draft ? " editing" : "");
+    row.dataset.exception = String(Number(visibleDecision(decision, true)));
+    row.innerHTML = `${previewHtml(decision, draft)}
+      <div class="sc-detail"><b>${esc(photo.taken)} · ${decision.shape.width} × ${decision.shape.height}</b>
+      <p>${esc(decisionLine(decision))}</p>
+      ${draft ? "<p>Drag to move. Resize from the bottom right. A manual crop may cut faces.</p>" : ""}
+      <div class="sc-actions">${draft ? '<button class="btn primary" data-crop="save">Save crop</button><button class="btn" data-crop="cancel">Cancel</button>' : '<button class="btn" data-crop="edit">Edit crop</button>'}
+      ${decision.rule === "manual" ? '<button class="btn" data-crop="reset">Reset to automatic</button>' : ""}</div>
+      <span role="status">${esc(decision.warning ?? "")}</span></div>`;
+  }
+  paint();
+  function move(start, dx, dy, resize) {
+    draft = moveCrop(decision, start, dx, dy, resize);
+    row.querySelector(".sc-window").style.cssText = position(
+      draft,
+      decision.image,
+    );
+  }
+  row.addEventListener("pointerdown", (e) => {
+    if (!draft || saving || !e.target.closest(".sc-window") || !e.isPrimary)
+      return;
+    const rect = row.querySelector(".sc-stage").getBoundingClientRect();
+    drag = {
+      id: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      rect,
+      start: draft,
+      resize: e.target.matches(".sc-grip"),
+    };
+    row.setPointerCapture(e.pointerId);
+  });
+  row.addEventListener("pointermove", (e) => {
+    if (drag?.id !== e.pointerId || !row.hasPointerCapture(e.pointerId)) return;
+    move(
+      drag.start,
+      ((e.clientX - drag.x) * decision.image.width) / drag.rect.width,
+      ((e.clientY - drag.y) * decision.image.height) / drag.rect.height,
+      drag.resize,
+    );
+  });
+  row.addEventListener("lostpointercapture", () => {
+    drag = null;
+  });
+  row.addEventListener("keydown", (e) => {
+    if (!draft || saving || !e.target.matches(".sc-stage")) return;
+    const step = Math.max(1, Math.round(decision.image.width / 100));
+    const delta = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    }[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    move(draft, ...delta, e.shiftKey);
+  });
+  row.addEventListener("click", async (e) => {
+    const action = e.target.dataset.crop;
+    if (!action || saving) return;
+    if (action === "edit" || action === "cancel") {
+      draft = action === "edit" ? initialCrop(decision) : null;
+      paint();
+      row.querySelector(draft ? ".sc-stage" : "button").focus();
+      return;
+    }
+    saving = true;
+    for (const button of row.querySelectorAll("button")) button.disabled = true;
+    try {
+      decision = await call("PUT", url, {
+        source: decision.source,
+        aspect: decision.aspect,
+        crop: action === "reset" ? null : draft,
+      });
+      draft = null;
+      if (row.isConnected) paint();
+      await refresh();
+    } catch (error) {
+      row.querySelector('[role="status"]').textContent = reason(error);
+    } finally {
+      saving = false;
+      for (const button of row.querySelectorAll("button"))
+        button.disabled = false;
+    }
+  });
+  return row;
+}
+
+/** One bounded request at a time. Closing discards the scan and its late answer. */
+export async function inspectCrops(host, frame, refresh) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "sc-review";
+  dialog.setAttribute("aria-label", "Smart fill");
+  const active = frame.settings?.fit === "smart";
+  const available = frame.schema?.fit?.values?.includes("smart");
+  dialog.innerHTML = `<header><h3>Smart fill · ${esc(frame.displayName || frame.name)}</h3>
+    <button class="btn" type="button">Close</button>
+    <p>${active ? "" : available ? "Preview only. Select Smart fill in Fit to apply these crops. " : "Preview only. This frame hasn’t reported Smart fill support. "}Hover or focus a photo for guides. Gold marks faces, green protects them. Dashed faces are ignored.</p>
+    <label><input type="checkbox"> Exceptions only</label><span role="status">Loading photos…</span></header>
+    <div class="sc-list"></div>`;
+  const status = dialog.querySelector('[role="status"]');
+  const list = dialog.querySelector(".sc-list");
+  const filter = dialog.querySelector("input");
+  dialog
+    .querySelector("button")
+    .addEventListener("click", () => dialog.close());
+  dialog.addEventListener("close", () => dialog.remove());
+  filter.addEventListener("change", () =>
+    list.classList.toggle("exceptions", filter.checked),
+  );
+  host.append(dialog);
+  dialog.showModal();
+  const base = `/api/v2/frames/clients/${encodeURIComponent(frame.name)}`;
+  try {
+    const { photos } = await call("GET", base + "/photos");
+    let checked = 0,
+      exceptions = 0,
+      failed = 0;
+    if (!photos.length) status.textContent = "No available photos.";
+    for (const photo of photos) {
+      if (!dialog.open || !dialog.isConnected) return;
+      const url = base + "/crops/" + encodeURIComponent(photo.guid);
+      try {
+        const d = await call("GET", url);
+        if (!dialog.open || !dialog.isConnected) return;
+        if (d.exceptions.length) exceptions++;
+        list.append(makeRow(photo, d, url, refresh));
+      } catch (error) {
+        failed++;
+        const note = document.createElement("p");
+        note.textContent = photo.taken + " · " + reason(error);
+        list.append(note);
+      }
+      status.textContent = `${++checked}/${photos.length} checked · ${exceptions} exceptions${failed ? " · " + failed + " unavailable" : ""}`;
+    }
+  } catch (error) {
+    status.textContent = reason(error);
+  }
+}

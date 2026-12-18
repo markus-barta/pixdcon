@@ -73,7 +73,7 @@ export const CLIENT_TYPES = Object.freeze({
       sync_at: { kind: "time", default: "03:30" },
       battery_mah: { kind: "int", min: 100, max: 20000, default: 1200 },
       order: { kind: "enum", values: ["date", "random"], default: "date" },
-      fit: { kind: "enum", values: ["fill", "fit"], default: "fill" },
+      fit: { kind: "enum", values: ["fill", "fit", "smart"], default: "fill" },
       orientation: { kind: "enum", values: [0, 90, 180, 270], default: 0 },
       date: {
         kind: "enum",
@@ -116,7 +116,7 @@ export const CLIENT_TYPES = Object.freeze({
       interval_min: { kind: "int", min: 5, max: 1440, presets: [30, 60, 180, 720, 1440], default: 180 },
       night: { kind: "window", nullable: true, default: { start: "23:00", end: "07:00" } },
       order: { kind: "enum", values: ["date", "random"], default: "date" },
-      fit: { kind: "enum", values: ["fill", "fit"], default: "fill" },
+      fit: { kind: "enum", values: ["fill", "fit", "smart"], default: "smart" },
       orientation: { kind: "enum", values: ["auto", 0, 180, 90, 270], default: "auto" },
       match_orientation: { kind: "enum", values: [false, true], default: false },
       date: { kind: "enum", values: ["off", "year", "month", "day"], default: "month" },

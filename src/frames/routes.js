@@ -34,9 +34,10 @@ function checkName(name) {
  * @param {Buffer} bytes
  * @param {string} type
  * @param {string} cache Cache-Control
+ * @param {string} [identity] Include smart image id even on flat photos with identical bytes
  */
-function sendBinary(ctx, bytes, type, cache) {
-  const etag = `"${createHash("sha1").update(bytes).digest("hex").slice(0, 20)}"`;
+function sendBinary(ctx, bytes, type, cache, identity = "") {
+  const etag = `"${createHash("sha1").update(bytes).update(identity).digest("hex").slice(0, 20)}"`;
   if (ctx.req.headers["if-none-match"] === etag) {
     ctx.res.writeHead(304, { ETag: etag, "Cache-Control": cache });
     ctx.res.end();
@@ -98,7 +99,7 @@ export function registerFrameRoutes(server, frames) {
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
     return HANDLED;
   }, {
-    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision within 30 s of the latest real arrival, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit or Smart fill with protected faces and per-photo overrides; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision within 30 s of the latest real arrival, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
     ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag, stable Last-Modified per ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
     errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
   });
@@ -111,7 +112,7 @@ export function registerFrameRoutes(server, frames) {
     frames.openpaper.prewarm(credentials.user);
     ctx.res.setHeader("Cache-Control", "no-store");
     return server.answer(credentials, 201);
-  }, { summary: "Add offline OpenPaper by name and room; password answered once, only SHA-256 stored", body: "{name, room?}", ok: "201 {path, user, password}", errors: "400 invalid_request, 409 name_taken" });
+  }, { summary: "Add offline OpenPaper with Smart fill by name and room; password answered once, only SHA-256 stored", body: "{name, room?}", ok: "201 {path, user, password}", errors: "400 invalid_request, 409 name_taken" });
 
   server.route("POST", "/api/v2/frames/clients/:name/password", async (ctx) => {
     const client = clients.get(ctx.params.name);
@@ -125,10 +126,10 @@ export function registerFrameRoutes(server, frames) {
   }, { summary: "New OpenPaper password, voiding the old immediately; answered once", ok: "{path, user, password}", errors: "409 wrong_type" });
 
   server.route("GET", "/api/v2/frames/clients/:name/photos", async (ctx) => {
-    frames.openpaper.client(ctx.params.name);
-    await frames.openpaper.refreshAspects(ctx.params.name);
-    return server.answer({ photos: frames.openpaper.photos(ctx.params.name).map(({ guid, taken }) => ({ guid, taken })) });
-  }, { summary: "Album photos available to this OpenPaper, for Choose a photo; honours match_orientation, near-square and empty-match fallback", ok: "{photos: [{guid, taken}]}" });
+    checkName(ctx.params.name);
+    const photos = await frames.availablePhotos(ctx.params.name);
+    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })) });
+  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback", ok: "{photos: [{guid, taken}]}" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);
@@ -187,9 +188,9 @@ export function registerFrameRoutes(server, frames) {
     "GET",
     "/api/v2/clients/:name/images/:file",
     async (ctx) => {
-      auth(ctx);
+      const smart = auth(ctx).settings.fit === "smart";
       const png = await frames.image(ctx.params.name, ctx.params.file);
-      return sendBinary(ctx, png, "image/png", "private, max-age=604800");
+      return sendBinary(ctx, png, "image/png", "private, max-age=604800", smart && ctx.params.file !== "wedge.png" ? ctx.params.file : "");
     },
     {
       summary: "A rendered picture (<id>.png) or the calibration wedge (wedge.png), 800×600, 8 grey levels",
@@ -233,7 +234,7 @@ export function registerFrameRoutes(server, frames) {
     },
     {
       summary: "How the frame stands, what was changed at it, which commands it carried out",
-      body: "{release|fw, playing, photo, position, battery, settings (frame-owned types: the truth), capabilities, done, ignored (keys of the last set not taken), …}",
+      body: "{release|fw, playing, photo, position, battery, settings (frame-owned types: the truth), capabilities (iPad: viewport {width,height} after rotation, settings.fit includes smart only if supported), done, ignored (keys of the last set not taken), …}",
       ok: "like sync, without images",
     },
   );
@@ -311,7 +312,7 @@ export function registerFrameRoutes(server, frames) {
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
-      summary: "Change a frame's name, room or settings: stored for an inkplate (settings_rev rises), sent as one set command to a frame that owns its settings (iPad)",
+      summary: "Change a frame's name, room or settings: stored for e-paper frames (fit: fill, fit or smart), sent as one set command to a frame that owns its settings (iPad)",
       body: "{displayName?, room?, settings?: {key: value}}",
       ok: "the frame's view, answered once clients.json holds it; `warning` when it could not be written yet (in effect anyway, written again shortly; PIXD-158)",
       errors: "400 invalid_setting",
@@ -436,4 +437,25 @@ export function registerFrameRoutes(server, frames) {
       errors: "400 invalid_request, 404 unknown_client",
     },
   );
+
+  const cropAnswer = "{guid, version, source, aspect, shape, image, mode: crop|fit, crop: {left, top, width, height}, share, rule, eyesOnThird, fallback, faces, confidence, largest, exceptions}";
+  server.route("GET", "/api/v2/clients/:name/crops/:guid", async (ctx) => {
+    if (auth(ctx).type !== "ipad") throw new HttpError(409, "wrong_type", "Only the iPad renders locally");
+    return server.answer(await frames.crop(ctx.params.name, ctx.params.guid));
+  }, { summary: "Bearer iPad smart decision for this photo and reported viewport, in EXIF-upright source pixels. Fit keeps the complete photo.", ok: cropAnswer, errors: "401 unauthorized, 404 unknown_photo, 409 wrong_type | photo_changed" });
+
+  server.route("GET", "/api/v2/frames/clients/:name/crops/:guid", async (ctx) => {
+    checkName(ctx.params.name);
+    return server.answer(await frames.crop(ctx.params.name, ctx.params.guid));
+  }, { summary: "Inspect Smart fill, including kept and ignored faces, protected zones, eye points, crop and exceptions", ok: cropAnswer });
+
+  server.route("PUT", "/api/v2/frames/clients/:name/crops/:guid", async (ctx) => {
+    checkName(ctx.params.name);
+    const result = await frames.crop(ctx.params.name, ctx.params.guid, await ctx.body());
+    const client = clients.get(ctx.params.name);
+    if (client.type === "openpaper" && client.settings.fit === "smart") frames.prewarm(ctx.params.name);
+    return server.answer({ ...result, ...(await persisted()) });
+  }, { summary: "Save a manual Smart fill rectangle for one frame, photo and aspect, or reset to automatic with null",
+    body: "{source, aspect, crop: {left, top, width, height} | null} from the inspection response, integer upright pixels",
+    ok: cropAnswer + " with optional persistence warning", errors: "400 invalid_crop, 404 unknown_photo, 409 photo_changed" });
 }
