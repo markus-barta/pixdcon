@@ -630,6 +630,22 @@ export class FrameClients {
     return true;
   }
 
+  /** Migrate unambiguous photo keys without changing scope or hidden date.
+   * @param {Map<string,string>} matches old compact key to new compact key */
+  migrateHidden(matches) {
+    let changed = false;
+    for (const list of [this.hidden.all, ...this.hidden.frames.values()]) {
+      for (const [oldKey, newKey] of matches) {
+        const at = list.get(oldKey);
+        if (at === undefined || oldKey === newKey) continue;
+        list.delete(oldKey);
+        if (!list.has(newKey)) list.set(newKey, at);
+        changed = true;
+      }
+    }
+    if (changed) this.#hiddenChanged();
+  }
+
   /** The left-out lists changed: a new rev, saved, and every waiting command poll answers now, so a frame that
    *  takes the lists from its answers (the iPad) has them at once (PIXD-139, contract 2.3.0). */
   #hiddenChanged() {

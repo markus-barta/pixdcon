@@ -334,3 +334,32 @@ test("page (PIXD-146): the scrollbar's room is always kept, so tabs of different
   const css = await readFile(resolve(webRoot, "app.css"), "utf8");
   assert.match(css, /html\{-webkit-text-size-adjust:100%;scrollbar-gutter:stable\}/);
 });
+
+test("album link form selects the matching source on input and sends the chosen value", async () => {
+  const script = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const select = { value: "" };
+  class Input { id = "fx-album-url"; value = ""; }
+  const input = new Input();
+  const ui = {};
+  /** @type {string[][]} */
+  const requests = [];
+  const {onInput, setAlbum} = runInNewContext(
+    ["albumSourceForLink", "onInput", "setAlbum"].map(name => functionSource(script, name)).join("\n") + "\n({onInput,setAlbum})",
+    {
+      URL, ui, HTMLElement: Input, HTMLInputElement: Input,
+      q: (/** @type {string} */ name) => name === "#fx-album-source" ? select : input,
+      call: (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => requests.push([method,path,JSON.stringify(body)]),
+      albumSay() {}, refresh() {},
+    },
+  );
+  for (const [url, source] of [
+    ["https://photos.icloud.com/shared/album/0Synthetic_Shared-Link123", "photos-shared-album"],
+    ["https://www.icloud.com/sharedalbum/#B1aOldSynthetic", "sharedstreams"],
+  ]) {
+    input.value = url;
+    onInput({target:input});
+    assert.equal(select.value,source);
+    await setAlbum(input.value);
+    assert.deepEqual(requests.at(-1),["PUT","/api/v2/frames/album",JSON.stringify({url,source})]);
+  }
+});

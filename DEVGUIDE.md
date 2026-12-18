@@ -197,6 +197,32 @@ pixdcon/
 └── version.json          # release coordinate (inspr-calver-3)
 ```
 
+## Photo album sources
+
+`PUT /api/v2/frames/album` takes `{url, source}`. Use `sharedstreams` for legacy links or
+`photos-shared-album` for Photos shared collections. An omitted API choice is inferred
+from the link. Existing `source.json` files with only `url` retain the legacy default.
+Only `{ "url": null }` clears the mirror. `GET /api/v2/frames` returns the configured
+`album.source`, `sourceLabel`, `transitioning`, `lastSyncAt`, `lastOkAt` and `lastError`.
+
+Each adapter in `src/frames/album.js`'s source list implements the contract in
+`src/frames/album-source.js`. It validates the link, normalizes one complete listing
+and supplies temporary download URLs for missing files. Keep protocol details in the
+adapter. The mirror owns retries, storage, progress and safe publication. A pending
+replacement records the old index hash in the private source file. Files downloaded
+before interruption are reused. Publication replaces the index before removing stale
+photos. During migration the 90% threshold also counts unreadable items up to the old
+album size. Hidden entries migrate only with unique capture seconds and matching aspect
+ratios. Decode failures remain specific to the source file.
+
+The 2026ff adapter resolves anonymous CloudKit access on each sync, counts the
+added-date index and advances by assets, including videos. Keep the token and
+signed download URLs in memory. HTTP 401, 403 or 410 triggers one fresh listing
+per sync, reusing completed files. Apple can return `NOT_FOUND` for invite-only
+albums. Show the sharing hint and keep the last mirror. Prefer JPEG originals
+or JPEG derivatives for HEIC. Use decoded dimensions for the index because
+the CloudKit dimensions can differ from the actual image.
+
 ## Scene Scheduling — How It Works
 
 A scene's `render()` function controls its own timing by returning the number of

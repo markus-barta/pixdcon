@@ -56,10 +56,10 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /**
  * @typedef {object} AlbumLike what album.js AlbumSync offers
- * @property {(url: string|null) => void|Promise<void>} setSource
+ * @property {(url: string|null, source?: unknown) => void|Promise<void>} setSource
  * @property {() => boolean} hasSource
  * @property {() => Promise<{ok: boolean, photos: number, added: number, removed: number, error?: string}>} syncNow
- * @property {(afterMirror?: () => void) => void} start
+ * @property {(afterMirror?: (matches?: Map<string,string>) => void) => void} start
  * @property {() => void|Promise<void>} stop
  * @property {() => AlbumPhoto[]} photos
  * @property {(guid: string) => AlbumPhoto|undefined} photo
@@ -151,7 +151,12 @@ export class FramesService {
     } catch {
       this.faces = {};
     }
-    this.deps.album.start(() => this.#pruneCrops());
+    this.deps.album.start((matches) => {
+      if (matches?.size) this.clients.migrateHidden(new Map(
+        [...matches].map(([oldGuid, newGuid]) => [keyOfGuid(oldGuid), keyOfGuid(newGuid)]),
+      ));
+      this.#pruneCrops();
+    });
     for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
   }
 
@@ -905,12 +910,12 @@ export class FramesService {
     this.deps.logger.info(`[Frames] ${who} ${this.#guidOfKey(key)} ${where} (rev ${this.clients.hidden.rev})`);
   }
 
-  /** @param {unknown} url */
-  async setAlbum(url) {
+  /** @param {unknown} url @param {unknown} [source] */
+  async setAlbum(url, source) {
     if (url !== null && typeof url !== "string")
       throw new HttpError(400, "invalid_request", "url is the album's web link or null");
     try {
-      await this.deps.album.setSource(url);
+      await this.deps.album.setSource(url, source);
     } catch (error) {
       throw new HttpError(400, "invalid_album_link", error instanceof Error ? error.message : String(error));
     }
