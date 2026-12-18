@@ -2,8 +2,8 @@
  * Ordner: a directory on the host, or a WebDAV collection over HTTPS.
  * FTP, SFTP and SMB are not spoken here — mount them on the host (nixcfg)
  * and pass the local path. The WebDAV password is a credential reference
- * (`{ env }` or `{ file }`), never part of the link, the description, a
- * log line or an error.
+ * (`{ name }`, host-bound), never part of the link, the description, a
+ * log line or an error. The page cannot choose the env var or the file.
  *
  * A local guid is the hash of the relative path, size and mtime. `taken`
  * is the EXIF date when sharp can read one, otherwise the mtime. Symlinks
@@ -12,14 +12,14 @@
  */
 
 import { constants } from "node:fs";
-import { credentialPresent } from "./credentials.js";
+import { credentialPresent, credentialRef } from "./credentials.js";
 import { requireDeps } from "./deps.js";
 import { SourceError } from "./errors.js";
 import { fileGuid } from "./guid.js";
 import { imageMeta } from "./image-meta.js";
 import { asUrl, isLoopbackHost, matchesFolder } from "./links.js";
 import { safeText } from "./redact.js";
-import { listWebdav, openWebdav } from "./webdav.js";
+import { isSkippedName, listWebdav, openWebdav } from "./webdav.js";
 
 const LABEL = "Ordner";
 const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"]);
@@ -33,7 +33,7 @@ const DEPTH_CAP = 40;
  * @property {string} [link]
  * @property {string} [root]
  * @property {string} [username]
- * @property {import("./credentials.js").CredentialRef} [credential]
+ * @property {unknown} [credential] `{ name }` only; `env` and `file` are rejected
  */
 
 /**
@@ -66,17 +66,24 @@ class FolderSource {
     this.#localRoot = target.localRoot;
     this.#webdav = target.webdav;
     this.#username = target.username;
-    this.#credential = target.credential;
+    this.#credential = target.webdav == null ? null : credentialRef(target.credential);
+    this.#credentialRejected =
+      target.webdav != null && target.credential != null && this.#credential == null;
+    this.#host = target.webdav?.hostname ?? "";
     this.#display = target.display;
     /** @type {Map<string, LocalHit>} */
     this.#local = new Map();
     /** @type {Map<string, import("./webdav.js").WebdavFile>} */
     this.#remote = new Map();
+    /** @type {Map<string, import("./webdav.js").CachedMeta>} */
+    this.#meta = new Map();
     /** @type {string | null} */
     this.#rootReal = null;
     const authed =
       target.webdav == null ||
-      (usableUser(target.username) && credentialPresent(deps, target.credential));
+      (!this.#credentialRejected &&
+        usableUser(target.username) &&
+        credentialPresent(deps, this.#credential, this.#host));
     this.#status = authed ? "ready" : "auth-missing";
   }
 
@@ -84,10 +91,14 @@ class FolderSource {
   #localRoot;
   #webdav;
   #username;
+  /** @type {import("./credentials.js").CredentialRef | null} */
   #credential;
+  #credentialRejected;
+  #host;
   #display;
   #local;
   #remote;
+  #meta;
   /** @type {string | null} */
   #rootReal;
   #status;
@@ -98,6 +109,14 @@ class FolderSource {
       label: LABEL,
       link: this.#display,
       status: this.#status,
+      ...(this.#credential == null
+        ? {}
+        : {
+            credential: {
+              name: this.#credential.name,
+              present: credentialPresent(this.#deps, this.#credential, this.#host),
+            },
+          }),
     };
   }
 
@@ -110,13 +129,14 @@ class FolderSource {
           this.#webdav,
           { username: this.#username ?? "", credential: this.#credential },
           options.signal,
+          this.#meta,
         );
         this.#remote = listed.openable;
         this.#status = "ready";
         this.#deps.log.info(`folder: listed ${String(listed.items.length)} items`);
         return { items: listed.items, complete: true };
       }
-      const listed = await listLocal(this.#deps, this.#localRoot ?? "", options.signal);
+      const listed = await listLocal(this.#deps, this.#localRoot ?? "", options.signal, this.#meta);
       this.#local = listed.hits;
       this.#rootReal = listed.rootReal;
       this.#status = "ready";
@@ -294,8 +314,9 @@ function usableUser(username) {
  * @param {import("./deps.js").SourceDeps} deps
  * @param {string} root
  * @param {AbortSignal | undefined} signal
+ * @param {Map<string, import("./webdav.js").CachedMeta>} cache
  */
-async function listLocal(deps, root, signal) {
+async function listLocal(deps, root, signal, cache) {
   let rootReal;
   try {
     rootReal = await deps.fs.realpath(root);
@@ -310,9 +331,13 @@ async function listLocal(deps, root, signal) {
   const items = [];
   const seen = new Set([rootReal]);
   let skipped = false;
-  await walk(deps, rootReal, rootReal, "", 0, seen, hits, items, signal, () => {
+  await walk(deps, rootReal, rootReal, "", 0, seen, hits, items, signal, cache, () => {
     skipped = true;
   });
+  const live = new Set(items.map((item) => item.guid));
+  for (const key of cache.keys()) {
+    if (!live.has(key)) cache.delete(key);
+  }
   if (skipped) deps.log.warn("Ordner: skipped an unreadable image or a link that leaves the folder");
   items.sort((a, b) => a.guid.localeCompare(b.guid));
   return { items, hits, rootReal };
@@ -328,9 +353,10 @@ async function listLocal(deps, root, signal) {
  * @param {Map<string, LocalHit>} hits
  * @param {Array<{ guid: string, taken: string | null, width: number, height: number, kind: "photo", mime: string, size: number, etag?: string }>} items
  * @param {AbortSignal | undefined} signal
+ * @param {Map<string, import("./webdav.js").CachedMeta>} cache
  * @param {() => void} skip
  */
-async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, signal, skip) {
+async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, signal, cache, skip) {
   if (signal?.aborted) throw new SourceError(`${LABEL}: the request failed`, { code: "http" });
   if (depth > DEPTH_CAP) throw new SourceError(`${LABEL}: the folder is nested too deeply`, { code: "http" });
   let entries;
@@ -342,13 +368,7 @@ async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, 
   const ordered = [...entries].sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of ordered) {
     const name = entry.name;
-    if (
-      name === "." ||
-      name === ".." ||
-      name.includes("/") ||
-      name.includes("\\") ||
-      name.includes("\0")
-    ) {
+    if (name.includes("/") || name.includes("\\") || name.includes("\0") || isSkippedName(name)) {
       continue;
     }
     const logicalChild = logical === "" ? name : `${logical}/${name}`;
@@ -378,14 +398,14 @@ async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, 
     }
     if (stat.isDirectory()) {
       seen.add(real);
-      await walk(deps, rootReal, real, logicalChild, depth + 1, seen, hits, items, signal, skip);
+      await walk(deps, rootReal, real, logicalChild, depth + 1, seen, hits, items, signal, cache, skip);
       continue;
     }
     if (!stat.isFile()) continue;
     const ext = deps.path.extname(name).toLowerCase();
     if (!IMAGE_EXT.has(ext)) continue;
     seen.add(real);
-    const added = await addLocal(deps, real, logicalChild, stat, signal);
+    const added = await addLocal(deps, real, logicalChild, stat, signal, cache);
     if (added == null) {
       skip();
       continue;
@@ -401,9 +421,27 @@ async function walk(deps, rootReal, dirReal, logical, depth, seen, hits, items, 
  * @param {string} logical
  * @param {import("node:fs").Stats} stat
  * @param {AbortSignal | undefined} signal
+ * @param {Map<string, import("./webdav.js").CachedMeta>} cache
  */
-async function addLocal(deps, real, logical, stat, signal) {
+async function addLocal(deps, real, logical, stat, signal, cache) {
   if (stat.size > MAX_BYTES || stat.size < 1) return null;
+  const mtimeMs = Number.isFinite(stat.mtimeMs) ? Math.trunc(stat.mtimeMs) : 0;
+  const guid = fileGuid(logical, stat.size, mtimeMs);
+  const remembered = cache.get(guid);
+  if (remembered != null) {
+    return {
+      item: {
+        guid,
+        taken: remembered.taken,
+        width: remembered.width,
+        height: remembered.height,
+        kind: /** @type {"photo"} */ ("photo"),
+        mime: remembered.mime,
+        size: stat.size,
+      },
+      hit: { real, mime: remembered.mime, size: stat.size },
+    };
+  }
   let handle;
   try {
     handle = await deps.fs.open(real, READ_FLAGS);
@@ -419,9 +457,8 @@ async function addLocal(deps, real, logical, stat, signal) {
       meta = await imageMeta(full);
     }
     if (meta == null) return null;
-    const mtimeMs = Number.isFinite(stat.mtimeMs) ? Math.trunc(stat.mtimeMs) : 0;
     const item = {
-      guid: fileGuid(logical, stat.size, mtimeMs),
+      guid,
       taken: meta.taken ?? isoMs(mtimeMs),
       width: meta.width,
       height: meta.height,
@@ -429,6 +466,7 @@ async function addLocal(deps, real, logical, stat, signal) {
       mime: meta.mime,
       size: stat.size,
     };
+    cache.set(guid, { taken: item.taken, width: item.width, height: item.height, mime: item.mime });
     return { item, hit: { real, mime: meta.mime, size: stat.size } };
   } finally {
     await handle.close().catch(() => {});
@@ -502,7 +540,7 @@ async function openLocal(deps, rootReal, hit, options) {
 function inside(path, root, target) {
   const rel = path.relative(root, target);
   if (rel === "") return true;
-  if (rel.startsWith("..") || path.isAbsolute(rel)) return false;
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
   return !rel.split(path.sep).includes("..");
 }
 

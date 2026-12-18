@@ -6,10 +6,10 @@
  * Plug-in, once PIXD-188's registry exists:
  *   import sources from "./sources/index.js";
  *   const adapter = sources.find((source) => source.matches(link));
- *   const album = adapter.create(config, { fetch, fs, path, log, clock, env });
- * `env.get(name)` reads one named variable. Without it, only that name is
- * read from the process environment. The fs object is node:fs/promises
- * plus `open(path, flags)` from node:fs/promises (a FileHandle).
+ *   const album = adapter.create(config, { fetch, fs, path, log, clock, env, secretsDir, credentialHosts });
+ * A credential is `{ name }` only. The secret is `PIXDCON_SRC_<NAME>` or
+ * `<secretsDir>/pixdcon-<name>`, and only for a host listed in
+ * `credentialHosts`. `env.get` reads that one derived name.
  */
 
 import folder from "./folder.js";

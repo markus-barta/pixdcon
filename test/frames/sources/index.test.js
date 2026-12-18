@@ -19,6 +19,7 @@ test("the registry tries the specific shares before WebDAV", () => {
     ["https://photos.google.com/share/AlbumId1234?key=secret", "google-photos"],
     ["https://photos.app.goo.gl/ShortId1234", "google-photos"],
     ["https://photos.example/share/abcdefghij", "immich"],
+    ["https://photos.example/s/wedding-day", "immich"],
     ["https://nas.example/dav/photos/", "folder"],
     ["webdavs://nas.example/photos/", "folder"],
     ["/mnt/nas/photos", "folder"],

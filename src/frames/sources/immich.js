@@ -2,22 +2,35 @@
  * Immich shared link.
  *
  * ASSUMPTION, verify live against the server's `/api/server/version`.
- * Supported range: 1.106 through 1.250 (thumbnail `size=preview` and
- * `GET /api/shared-links/me`). Flow:
- *   GET /api/server/version → { major, minor, patch }
+ * The version is a floor, not a ceiling: 1.106+ and any later major
+ * (2.x and after) are accepted. Whether the server can actually serve the
+ * share is decided by the endpoints this adapter calls
+ * (`/api/shared-links/me`, `/api/albums/:id`, `/api/assets/:id/original`,
+ * `/api/assets/:id/thumbnail?size=preview`). A shape that is not the one
+ * below is "format changed", not "not supported".
+ * A configured password is confirmed on the host before any request. If it
+ * is missing, nothing is sent and the error is "authentication is required".
+ * Flow:
+ *   GET /api/server/version → { major, minor, patch }   (no share key, no secret)
+ *   a `/s/<slug>` link is `GET /api/shared-links/me?slug=` and the body must
+ *   include `key` (ASSUMPTION)
+ *   a password, when configured, is `POST /api/shared-links/me?key=` with
+ *   JSON `{ password }` (never an account API key, never a query value).
+ *   The body must include `token`. Later calls send `x-immich-share-token`
+ *   and only to this host (ASSUMPTION, verify live).
  *   GET /api/shared-links/me?key=<share key>
  *   when `album` is set, GET /api/albums/<id>?key= (else the `assets` on `me`)
  *   a page whose `assets` is `{ items, nextPage }` is followed with `page`
  *   GET /api/assets/<id>/original?key=          variant "full"
  *   GET /api/assets/<id>/thumbnail?size=preview&key=   variant "large"
- * An optional API key is sent only as the `x-api-key` header, and only to
- * the host of the share link. The share key stays in the query because that
- * is how this API names the link; it is never logged and never put in an
- * error. Originals are refused when `allowDownload` is false.
+ * The share key stays in the query because that is how this API names the
+ * link; it is never logged and never put in an error. Originals are refused
+ * when `allowDownload` is false. AUDIO and OTHER assets are skipped and
+ * still count toward `assetCount`.
  */
 
 import { Readable } from "node:stream";
-import { credentialPresent, readSecret } from "./credentials.js";
+import { credentialPresent, credentialRef, readSecret } from "./credentials.js";
 import { requireDeps } from "./deps.js";
 import { SourceError } from "./errors.js";
 import { readBody, safeFetch } from "./http.js";
@@ -28,7 +41,6 @@ const LABEL = "Immich";
 const JSON_CAP = 20 * 1024 * 1024;
 const PAGE_CAP = 100;
 const MIN_MINOR = 106;
-const MAX_MINOR = 250;
 
 /**
  * @typedef {object} ImmichItem
@@ -45,7 +57,7 @@ const MAX_MINOR = 250;
 /**
  * @typedef {object} ImmichConfig
  * @property {string} [link]
- * @property {import("./credentials.js").CredentialRef} [credential]
+ * @property {unknown} [credential] `{ name }` only; `env` and `file` are rejected
  */
 
 /** @type {{ id: string, label: string, matches: (link: unknown) => boolean, create: (config: ImmichConfig, deps: import("./deps.js").SourceDeps) => ImmichSource }} */
@@ -74,34 +86,56 @@ class ImmichSource {
     if (url.username !== "" || url.password !== "") {
       throw new SourceError(`${LABEL}: the link must not contain a password`, { code: "link" });
     }
-    const key = /^\/share\/([A-Za-z0-9_-]{8,128})\/?$/.exec(url.pathname)?.[1];
-    if (key == null) {
+    const key = /^\/share\/([A-Za-z0-9_-]{8,128})\/?$/.exec(url.pathname)?.[1] ?? null;
+    const slug = /^\/s\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname)?.[1] ?? null;
+    if (key == null && slug == null) {
       throw new SourceError(`${LABEL}: the link is not a shared link`, { code: "link" });
     }
     this.#deps = deps;
     this.#origin = url.origin;
+    this.#hostname = url.hostname;
     this.#loopback = url.protocol === "http:";
+    /** @type {string | null} */
     this.#shareKey = key;
-    this.#credential = config.credential;
+    /** @type {string | null} */
+    this.#slug = slug;
+    this.#credential = credentialRef(config.credential);
+    this.#credentialRejected = config.credential != null && this.#credential == null;
     this.#display = redactShareLink(link, "immich");
     this.#allowDownload = true;
     /** @type {{ major: number, minor: number } | null} */
     this.#version = null;
+    /** @type {string | null} */
+    this.#token = null;
+    /** @type {Record<string, unknown> | undefined} */
+    this.#unlocked = undefined;
     /** @type {Set<string>} */
     this.#known = new Set();
-    const configured = config.credential == null || credentialPresent(deps, config.credential);
+    const configured =
+      !this.#credentialRejected &&
+      (this.#credential == null || credentialPresent(deps, this.#credential, url.hostname));
     this.#status = configured ? "ready" : "auth-missing";
   }
 
   #deps;
   #origin;
+  #hostname;
   #loopback;
+  /** @type {string | null} */
   #shareKey;
+  /** @type {string | null} */
+  #slug;
+  /** @type {import("./credentials.js").CredentialRef | null} */
   #credential;
+  #credentialRejected;
   #display;
   #allowDownload;
   /** @type {{ major: number, minor: number } | null} */
   #version;
+  /** @type {string | null} */
+  #token;
+  /** @type {Record<string, unknown> | undefined} */
+  #unlocked;
   #known;
   #status;
 
@@ -111,16 +145,46 @@ class ImmichSource {
       label: LABEL,
       link: this.#display,
       status: this.#status,
+      ...(this.#credential == null
+        ? {}
+        : {
+            credential: {
+              name: this.#credential.name,
+              present: credentialPresent(this.#deps, this.#credential, this.#hostname),
+            },
+          }),
     };
   }
 
   /** @param {{ signal?: AbortSignal }} [options] */
   async list(options = {}) {
-    const secrets = [this.#shareKey];
+    /** @type {string[]} */
+    const secrets = [];
+    if (this.#shareKey != null) secrets.push(this.#shareKey);
+    if (this.#slug != null) secrets.push(this.#slug);
     try {
-      const headers = await this.#headers(secrets);
-      await this.#loadVersion(headers, secrets, options.signal);
-      const me = await this.#getJson("/api/shared-links/me", {}, headers, secrets, options.signal);
+      if (this.#credentialRejected) {
+        throw this.#problem(secrets, "authentication is required", "auth");
+      }
+      if (this.#credential != null) {
+        // Confirm the secret exists before any request. Do not keep it;
+        // the unlock request reads it again.
+        await readSecret(this.#deps, this.#credential, LABEL, this.#hostname);
+      }
+      await this.#loadVersion(secrets, options.signal);
+      const headers = await this.#authHeaders(secrets, options.signal);
+      const me =
+        this.#unlocked ??
+        (await this.#getJson(
+          "/api/shared-links/me",
+          this.#shareKey == null ? { slug: this.#slug ?? "" } : {},
+          headers,
+          secrets,
+          options.signal,
+          this.#shareKey != null,
+        ));
+      this.#unlocked = undefined;
+      if (this.#shareKey == null) this.#adoptKey(me, secrets);
       if (!isRecord(me)) throw this.#problem(secrets, "the shared link format changed", "format");
       this.#allowDownload = me.allowDownload !== false;
       /** @type {ImmichItem[]} */
@@ -152,7 +216,10 @@ class ImmichSource {
    * @param {{ signal?: AbortSignal, variant?: string }} options
    */
   async open(item, options) {
-    const secrets = [this.#shareKey];
+    /** @type {string[]} */
+    const secrets = [];
+    if (typeof this.#shareKey === "string") secrets.push(this.#shareKey);
+    if (this.#token != null) secrets.push(this.#token);
     try {
       const guid = typeof item?.guid === "string" ? item.guid : "";
       if (!this.#known.has(guid) || !assetId(guid)) {
@@ -168,8 +235,11 @@ class ImmichSource {
           "link",
         );
       }
-      const headers = await this.#headers(secrets);
-      if (this.#version == null) await this.#loadVersion(headers, secrets, options.signal);
+      const headers = this.#tokenHeaders();
+      if (this.#version == null) await this.#loadVersion(secrets, options.signal);
+      if (this.#shareKey == null) {
+        throw this.#problem(secrets, "the photo is not in the last listing", "link");
+      }
       const path =
         options.variant === "full"
           ? `/api/assets/${guid}/original`
@@ -195,28 +265,99 @@ class ImmichSource {
   }
 
   /**
+   * Password-protected shares: POST the password, keep the returned token.
+   * The password is not stored. No account API key is sent.
+   *
    * @param {string[]} secrets
+   * @param {AbortSignal | undefined} signal
    * @returns {Promise<Record<string, string>>}
    */
-  async #headers(secrets) {
+  async #authHeaders(secrets, signal) {
     if (this.#credential == null) return {};
-    const apiKey = await readSecret(this.#deps, this.#credential, LABEL);
-    secrets.push(apiKey);
-    return { "x-api-key": apiKey };
+    const password = await readSecret(this.#deps, this.#credential, LABEL, this.#hostname);
+    secrets.push(password);
+    /** @type {Record<string, string>} */
+    const query = {};
+    if (this.#shareKey != null) query.key = this.#shareKey;
+    else if (this.#slug != null) query.slug = this.#slug;
+    const url = new URL("/api/shared-links/me", this.#origin);
+    for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+    const { response } = await safeFetch(
+      this.#deps,
+      url.toString(),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ password }),
+        signal,
+      },
+      this.#policy(secrets, {}),
+    );
+    if (response.status === 401 || response.status === 403) {
+      await cancel(response);
+      throw this.#problem(secrets, "the server refused the credential", "auth");
+    }
+    if (response.status !== 200) {
+      await cancel(response);
+      throw this.#problem(
+        secrets,
+        `the shared link could not be read (HTTP ${String(response.status)})`,
+        "http",
+      );
+    }
+    const bytes = await readBody(response, JSON_CAP, this.#policy(secrets, {}));
+    let parsed;
+    try {
+      parsed = JSON.parse(bytes.toString("utf8"));
+    } catch {
+      throw this.#problem(secrets, "the shared link format changed", "format");
+    }
+    if (!isRecord(parsed) || typeof parsed.token !== "string" || parsed.token.length < 8 || parsed.token.length > 512) {
+      throw this.#problem(secrets, "the shared link format changed", "format");
+    }
+    secrets.push(parsed.token);
+    this.#token = parsed.token;
+    if (typeof parsed.key === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(parsed.key)) {
+      if (this.#shareKey == null) secrets.push(parsed.key);
+      this.#shareKey = parsed.key;
+    }
+    if (parsed.album != null || parsed.assets != null || parsed.allowDownload != null) {
+      this.#unlocked = parsed;
+    }
+    return { "x-immich-share-token": parsed.token };
+  }
+
+  /** @returns {Record<string, string>} */
+  #tokenHeaders() {
+    if (this.#token == null) return {};
+    return { "x-immich-share-token": this.#token };
   }
 
   /**
-   * @param {Record<string, string>} headers
+   * @param {unknown} me
+   * @param {string[]} secrets
+   */
+  #adoptKey(me, secrets) {
+    if (!isRecord(me) || typeof me.key !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(me.key)) {
+      throw this.#problem(secrets, "the shared link format changed", "format");
+    }
+    this.#shareKey = me.key;
+    secrets.push(me.key);
+  }
+
+  /**
    * @param {string[]} secrets
    * @param {AbortSignal | undefined} signal
    */
-  async #loadVersion(headers, secrets, signal) {
-    const body = await this.#getJson("/api/server/version", {}, headers, secrets, signal, false);
+  async #loadVersion(secrets, signal) {
+    const body = await this.#getJson("/api/server/version", {}, {}, secrets, signal, false);
     const version = parseVersion(body);
     if (version == null) {
       throw this.#problem(secrets, "the server version format changed", "format");
     }
-    if (version.major !== 1 || version.minor < MIN_MINOR || version.minor > MAX_MINOR) {
+    // No upper bound. 1.106+ and every later major are accepted; a server
+    // that does not speak the endpoints below fails as "format changed".
+    if (version.major < 1 || (version.major === 1 && version.minor < MIN_MINOR)) {
       throw this.#problem(
         secrets,
         `server version ${String(version.major)}.${String(version.minor)} is not supported`,
@@ -237,6 +378,7 @@ class ImmichSource {
     /** @type {ImmichItem[]} */
     const items = [];
     const seen = new Set();
+    let accounted = 0;
     /** @type {string | null} */
     let page = null;
     let guard = 0;
@@ -255,12 +397,13 @@ class ImmichSource {
       for (const raw of batch.raw) {
         const parsed = parseAsset(raw);
         if (parsed === "bad") throw this.#problem(secrets, "the shared link format changed", "format");
+        accounted += 1;
         if (parsed === "skip" || seen.has(parsed.guid)) continue;
         seen.add(parsed.guid);
         items.push(parsed);
       }
       if (batch.next == null) {
-        if (batch.count != null && batch.count > items.length) {
+        if (batch.count != null && batch.count > accounted) {
           throw this.#problem(secrets, "the shared link format changed", "format");
         }
         return items;
@@ -308,9 +451,14 @@ class ImmichSource {
    */
   async #request(path, query, headers, secrets, signal, includeKey = true) {
     const url = new URL(path, this.#origin);
-    if (includeKey) url.searchParams.set("key", this.#shareKey);
+    if (includeKey) {
+      if (this.#shareKey == null) {
+        throw this.#problem(secrets, "the shared link format changed", "format");
+      }
+      url.searchParams.set("key", this.#shareKey);
+    }
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
-    const sentCredential = headers["x-api-key"] != null;
+    const sentCredential = headers["x-immich-share-token"] != null;
     const { response } = await safeFetch(
       this.#deps,
       url.toString(),
@@ -336,7 +484,10 @@ class ImmichSource {
     return {
       label: LABEL,
       origin: this.#origin,
-      credentialHeaders: headers["x-api-key"] == null ? undefined : { "x-api-key": headers["x-api-key"] },
+      credentialHeaders:
+        headers["x-immich-share-token"] == null
+          ? undefined
+          : { "x-immich-share-token": headers["x-immich-share-token"] },
       secrets,
       allowLoopbackHttp: this.#loopback,
     };

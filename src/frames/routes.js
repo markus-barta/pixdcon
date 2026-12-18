@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf } from "./clients.js";
+import { pageSetsCredential } from "./sources/credentials.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -259,6 +260,11 @@ export function registerFrameRoutes(server, frames) {
     "/api/v2/frames/album",
     async (ctx) => {
       const body = await ctx.body();
+      // The link only. A credential reference is host config (PIXD-189): this
+      // route has no login, so it must not be able to name a secret.
+      if (pageSetsCredential(body)) {
+        throw new HttpError(400, "invalid_request", "credentials are set on the host, not from this page");
+      }
       await frames.setAlbum(body.url ?? null);
       return server.answer((await frames.overview()).album);
     },

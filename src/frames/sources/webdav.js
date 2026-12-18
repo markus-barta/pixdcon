@@ -1,11 +1,14 @@
 /**
  * WebDAV folder listing. PROPFIND Depth 1, then one PROPFIND per child
  * collection. There is no paging. Pixel size and EXIF come from a bounded
- * prefix GET (the properties do not carry them). ASSUMPTION, verify live:
- * a collection is an element with a `collection` child, or an href that
- * ends in `/`; files use `getcontentlength`, `getcontenttype`,
- * `getlastmodified` and `getetag`. Href values that leave the configured
- * collection, including `..` and any other origin, are ignored.
+ * prefix GET the first time a guid is seen; a later listing reuses that
+ * metadata when the path, size and mtime (the guid) are unchanged.
+ * ASSUMPTION, verify live: a collection is an element with a `collection`
+ * child, or an href that ends in `/`; files use `getcontentlength`,
+ * `getcontenttype`, `getlastmodified` and `getetag`. Href values that leave
+ * the configured collection, including `..` and a second decode of `%2e%2e`,
+ * are ignored. Request paths are built from encoded segments, never by
+ * handing a decoded path to the URL parser (`#`, `?` and `%` stay in the path).
  */
 
 import { Readable } from "node:stream";
@@ -19,9 +22,9 @@ import { safeText } from "./redact.js";
 const LABEL = "Ordner";
 const DIR_CAP = 2000;
 const FILE_CAP = 20000;
+const RESPONSE_CAP = 20001;
 const XML_CAP = 8_000_000;
 const PREFIX = 512 * 1024;
-const RESPONSE_RE = /<(?:[\w.-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?response>/gi;
 
 export const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:">
@@ -44,13 +47,39 @@ const IMAGE_EXT = new Set([".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"]);
  */
 
 /**
+ * Metadata remembered from the last prefix read. Keyed by guid.
+ * @typedef {object} CachedMeta
+ * @property {string | null} taken
+ * @property {number} width
+ * @property {number} height
+ * @property {string} mime
+ */
+
+/**
+ * NAS index, snapshot and recycle names, plus dotfiles. `..Urlaub` is a
+ * real folder name (it is not the parent segment) and is kept.
+ * @param {string} name
+ * @returns {boolean}
+ */
+export function isSkippedName(name) {
+  if (name === "" || name === "." || name === "..") return true;
+  if (name.startsWith("@") || name.startsWith("#")) return true;
+  if (name.startsWith(".")) {
+    if (/^\.\.[^./\\]/.test(name)) return false;
+    return true;
+  }
+  return false;
+}
+
+/**
  * @param {import("./deps.js").SourceDeps} deps
  * @param {URL} root collection URL, already https or loopback http
- * @param {{ username: string, credential: import("./credentials.js").CredentialRef | undefined }} auth
+ * @param {{ username: string, credential: import("./credentials.js").CredentialRef | null | undefined }} auth
  * @param {AbortSignal | undefined} signal
+ * @param {Map<string, CachedMeta>} [cache]
  */
-export async function listWebdav(deps, root, auth, signal) {
-  const { headers, secrets } = await basicAuth(deps, auth);
+export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
+  const { headers, secrets } = await basicAuth(deps, auth, root.hostname);
   const policy = {
     label: LABEL,
     origin: root.origin,
@@ -104,6 +133,7 @@ export async function listWebdav(deps, root, auth, signal) {
     if (entries == null) throw problem(secrets, "the WebDAV answer format changed", "format");
     for (const entry of entries) {
       if (entry.relation !== "inside") continue;
+      if (skippedPath(entry.path)) continue;
       if (entry.collection) {
         if (!seen.has(entry.path)) {
           seen.add(entry.path);
@@ -116,8 +146,10 @@ export async function listWebdav(deps, root, auth, signal) {
       if (relative == null || !acceptable(ext, entry.mime)) continue;
       if (files.has(relative)) continue;
       if (files.size >= FILE_CAP) throw problem(secrets, "the folder is too large", "http");
+      const hrefUrl = new URL(root.origin);
+      hrefUrl.pathname = requestPath(entry.path);
       files.set(relative, {
-        href: new URL(entry.path, root.origin).toString(),
+        href: hrefUrl.toString(),
         relative,
         size: entry.size,
         mtimeMs: entry.mtimeMs,
@@ -136,19 +168,25 @@ export async function listWebdav(deps, root, auth, signal) {
   for (const relative of relatives) {
     const file = files.get(relative);
     if (file == null) continue;
-    const details = await prefixMeta(deps, file.href, policy, signal).catch((error) => {
-      if (error instanceof SourceError && (error.code === "auth" || error.code === "redirect")) {
-        throw error;
-      }
-      detailsFailed = true;
-      return null;
-    });
-    const mime = details?.mime ?? file.headerMime ?? mimeFromExt(extensionOf(relative));
+    const guid = fileGuid(relative, file.size, file.mtimeMs);
+    const remembered = cache.get(guid);
+    /** @type {{ mime?: string, width?: number, height?: number, taken?: string | null } | null} */
+    let details = remembered ?? null;
+    if (remembered == null) {
+      details = await prefixMeta(deps, file.href, policy, signal).catch((error) => {
+        if (error instanceof SourceError && (error.code === "auth" || error.code === "redirect")) {
+          throw error;
+        }
+        detailsFailed = true;
+        return null;
+      });
+    }
+    const mime = chooseMime(details?.mime ?? null, file.headerMime, extensionOf(relative));
     if (mime == null || !mime.startsWith("image/")) continue;
     const mtimeTaken = isoMs(file.mtimeMs);
     /** @type {{ guid: string, taken: string | null, width: number, height: number, kind: "photo", mime: string, size?: number, etag?: string }} */
     const item = {
-      guid: fileGuid(relative, file.size, file.mtimeMs),
+      guid,
       taken: details?.taken ?? mtimeTaken,
       width: details?.width ?? 0,
       height: details?.height ?? 0,
@@ -158,10 +196,14 @@ export async function listWebdav(deps, root, auth, signal) {
     if (file.size > 0) item.size = file.size;
     if (file.etag != null) item.etag = file.etag;
     items.push(item);
+    cache.set(guid, { taken: item.taken, width: item.width, height: item.height, mime });
     /** @type {WebdavFile} */
     const stored = { href: file.href, mime };
     if (file.size > 0) stored.size = file.size;
     openable.set(item.guid, stored);
+  }
+  for (const key of cache.keys()) {
+    if (!items.some((item) => item.guid === key)) cache.delete(key);
   }
   if (detailsFailed) deps.log.warn("Ordner: some image details could not be read");
   return { items, openable };
@@ -170,7 +212,7 @@ export async function listWebdav(deps, root, auth, signal) {
 /**
  * @param {import("./deps.js").SourceDeps} deps
  * @param {URL} root
- * @param {{ username: string, credential: import("./credentials.js").CredentialRef | undefined }} auth
+ * @param {{ username: string, credential: import("./credentials.js").CredentialRef | null | undefined }} auth
  * @param {WebdavFile} file
  * @param {{ signal?: AbortSignal, variant?: string }} options
  */
@@ -178,7 +220,7 @@ export async function openWebdav(deps, root, auth, file, options) {
   if (options.variant !== "full" && options.variant !== "large") {
     throw new SourceError(`${LABEL}: the photo size is not known`, { code: "link" });
   }
-  const { headers, secrets } = await basicAuth(deps, auth);
+  const { headers, secrets } = await basicAuth(deps, auth, root.hostname);
   const policy = {
     label: LABEL,
     origin: root.origin,
@@ -218,9 +260,10 @@ export async function openWebdav(deps, root, auth, file, options) {
 
 /**
  * @param {import("./deps.js").SourceDeps} deps
- * @param {{ username: string, credential: import("./credentials.js").CredentialRef | undefined }} auth
+ * @param {{ username: string, credential: import("./credentials.js").CredentialRef | null | undefined }} auth
+ * @param {string} hostname
  */
-async function basicAuth(deps, auth) {
+async function basicAuth(deps, auth, hostname) {
   if (
     typeof auth.username !== "string" ||
     auth.username === "" ||
@@ -229,7 +272,7 @@ async function basicAuth(deps, auth) {
   ) {
     throw new SourceError(`${LABEL}: authentication is required`, { code: "auth" });
   }
-  const password = await readSecret(deps, auth.credential, LABEL);
+  const password = await readSecret(deps, auth.credential, LABEL, hostname);
   const token = Buffer.from(`${auth.username}:${password}`, "utf8").toString("base64");
   return {
     headers: { Authorization: `Basic ${token}` },
@@ -243,31 +286,22 @@ async function basicAuth(deps, auth) {
  * @returns {Array<{ path: string, relation: "self" | "inside" | "ignore", collection: boolean, size: number, mtimeMs: number, mime: string | null, etag: string | null }> | null}
  */
 export function parseMultistatus(xml, root) {
-  const blocks = [...xml.matchAll(RESPONSE_RE)];
-  if (blocks.length === 0) return null;
-  if (blocks.every((block) => textOf(block[1] ?? "", "href") == null)) return null;
+  const blocks = responseBlocks(xml);
+  if (blocks == null || blocks.length === 0) return null;
+  if (blocks.every((block) => textOf(block, "href") == null)) return null;
   const base = collectionPath(root);
   /** @type {Array<{ path: string, relation: "self" | "inside" | "ignore", collection: boolean, size: number, mtimeMs: number, mime: string | null, etag: string | null }>} */
   const entries = [];
-  for (const block of blocks) {
-    const body = block[1] ?? "";
+  for (const body of blocks) {
     const href = textOf(body, "href");
     if (href == null) continue;
     const located = locate(root, href);
     if (located == null) {
-      entries.push({
-        path: "",
-        relation: "ignore",
-        collection: false,
-        size: 0,
-        mtimeMs: 0,
-        mime: null,
-        etag: null,
-      });
+      entries.push(emptyEntry());
       continue;
     }
-    const relation =
-      located === base ? "self" : located.startsWith(`${base}/`) ? "inside" : "ignore";
+    const inside = base === "/" ? located !== "/" : located.startsWith(`${base}/`);
+    const relation = located === base ? "self" : inside ? "inside" : "ignore";
     const collection =
       /<(?:[\w.-]+:)?collection\b/i.test(body) || /\/\s*$/.test(decodeXml(href));
     const length = Number(textOf(body, "getcontentlength") ?? "NaN");
@@ -287,6 +321,39 @@ export function parseMultistatus(xml, root) {
   return entries;
 }
 
+/** @returns {{ path: string, relation: "ignore", collection: false, size: 0, mtimeMs: 0, mime: null, etag: null }} */
+function emptyEntry() {
+  return { path: "", relation: "ignore", collection: false, size: 0, mtimeMs: 0, mime: null, etag: null };
+}
+
+/**
+ * Linear scan. An unclosed `<response>` stops the scan. More than
+ * RESPONSE_CAP responses is refused (null) instead of spending quadratic
+ * time on a hostile body.
+ *
+ * @param {string} xml
+ * @returns {string[] | null}
+ */
+function responseBlocks(xml) {
+  /** @type {string[]} */
+  const blocks = [];
+  let from = 0;
+  while (from < xml.length) {
+    const open = findOpen(xml, "response", from);
+    if (open == null) break;
+    if (blocks.length >= RESPONSE_CAP) return null;
+    if (open.selfClosing) {
+      from = open.end;
+      continue;
+    }
+    const close = findClose(xml, "response", open.end);
+    if (close == null) break;
+    blocks.push(xml.slice(open.end, close.start));
+    from = close.end;
+  }
+  return blocks;
+}
+
 /**
  * @param {URL} root
  * @returns {string}
@@ -298,6 +365,10 @@ function collectionPath(root) {
 }
 
 /**
+ * Decoded path, or null when it would leave the collection. A segment that
+ * is still percent-encoded `..` (`%2e%2e` from `%252e%252e`) is rejected so
+ * the URL parser cannot treat it as a parent step later.
+ *
  * @param {string} pathname
  * @returns {string | null}
  */
@@ -313,10 +384,40 @@ function normalizePath(pathname) {
   const parts = [];
   for (const part of decoded.split("/")) {
     if (part === "" || part === ".") continue;
-    if (part === "..") return null;
+    if (part === ".." || decodesToDotDot(part)) return null;
     parts.push(part);
   }
   return `/${parts.join("/")}`;
+}
+
+/**
+ * @param {string} part
+ * @returns {boolean}
+ */
+function decodesToDotDot(part) {
+  if (!/%[0-9A-Fa-f]{2}/.test(part)) return false;
+  try {
+    const again = decodeURIComponent(part);
+    if (again === ".." || again === ".") return true;
+    return again.split("/").includes("..");
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * @param {string} decoded absolute decoded path (`/` or `/a/b`)
+ * @returns {string}
+ */
+function requestPath(decoded) {
+  if (decoded === "/") return "/";
+  const parts = decoded.split("/").filter((part) => part !== "");
+  return `/${parts.map((part) => encodeURIComponent(part)).join("/")}`;
+}
+
+/** @param {string} decoded */
+function skippedPath(decoded) {
+  return decoded.split("/").some((part) => part !== "" && isSkippedName(part));
 }
 
 /**
@@ -364,6 +465,23 @@ function acceptable(ext, mime) {
   if (!IMAGE_EXT.has(ext)) return false;
   if (mime == null || mime === "" || mime === "application/octet-stream") return true;
   return mime.startsWith("image/");
+}
+
+/**
+ * Bytes win. An `application/octet-stream` header does not beat the extension,
+ * or a JPEG is dropped from a listing that is still complete.
+ *
+ * @param {string | null} fromBytes
+ * @param {string | null} headerMime
+ * @param {string} ext
+ * @returns {string | null}
+ */
+function chooseMime(fromBytes, headerMime, ext) {
+  if (fromBytes != null && fromBytes.startsWith("image/")) return fromBytes;
+  const fromExt = mimeFromExt(ext);
+  if (headerMime == null || headerMime === "" || headerMime === "application/octet-stream") return fromExt;
+  if (headerMime.startsWith("image/")) return headerMime;
+  return fromExt;
 }
 
 /** @param {string} ext */
@@ -423,13 +541,76 @@ function isoMs(ms) {
  * @returns {string | null}
  */
 function textOf(block, name) {
-  const match = new RegExp(
-    `<(?:[\\w.-]+:)?${name}\\b[^>]*>([\\s\\S]*?)<\\/(?:[\\w.-]+:)?${name}>`,
-    "i",
-  ).exec(block);
-  if (match?.[1] == null) return null;
-  const text = decodeXml(match[1]).trim();
+  const open = findOpen(block, name, 0);
+  if (open == null || open.selfClosing) return null;
+  const close = findClose(block, name, open.end);
+  if (close == null) return null;
+  const text = decodeXml(block.slice(open.end, close.start)).trim();
   return text === "" ? null : text;
+}
+
+/**
+ * @param {string} xml
+ * @param {string} name
+ * @param {number} from
+ * @returns {{ end: number, selfClosing: boolean } | null}
+ */
+function findOpen(xml, name, from) {
+  const needle = name.toLowerCase();
+  let i = from;
+  while (i < xml.length) {
+    const lt = xml.indexOf("<", i);
+    if (lt < 0 || lt + 1 >= xml.length) return null;
+    const mark = xml[lt + 1];
+    if (mark === "/" || mark === "!" || mark === "?") {
+      i = lt + 2;
+      continue;
+    }
+    let j = lt + 1;
+    while (j < xml.length && /[A-Za-z0-9_.:-]/.test(xml[j] ?? "")) j += 1;
+    if (j === lt + 1) {
+      i = lt + 1;
+      continue;
+    }
+    let tag = xml.slice(lt + 1, j).toLowerCase();
+    const colon = tag.lastIndexOf(":");
+    if (colon >= 0) tag = tag.slice(colon + 1);
+    const boundary = xml[j] ?? "";
+    if (tag === needle && (boundary === ">" || boundary === "/" || /\s/.test(boundary))) {
+      const gt = xml.indexOf(">", j);
+      if (gt < 0) return null;
+      return { end: gt + 1, selfClosing: xml[gt - 1] === "/" };
+    }
+    i = j;
+  }
+  return null;
+}
+
+/**
+ * @param {string} xml
+ * @param {string} name
+ * @param {number} from
+ * @returns {{ start: number, end: number } | null}
+ */
+function findClose(xml, name, from) {
+  const needle = name.toLowerCase();
+  let i = from;
+  while (i < xml.length) {
+    const lt = xml.indexOf("</", i);
+    if (lt < 0) return null;
+    let j = lt + 2;
+    while (j < xml.length && /[A-Za-z0-9_.:-]/.test(xml[j] ?? "")) j += 1;
+    let tag = xml.slice(lt + 2, j).toLowerCase();
+    const colon = tag.lastIndexOf(":");
+    if (colon >= 0) tag = tag.slice(colon + 1);
+    if (tag === needle && ((xml[j] ?? "") === ">" || /\s/.test(xml[j] ?? ""))) {
+      const gt = xml.indexOf(">", j);
+      if (gt < 0) return null;
+      return { start: lt, end: gt + 1 };
+    }
+    i = j;
+  }
+  return null;
 }
 
 /** @param {string} value */
@@ -444,11 +625,12 @@ function decodeXml(value) {
 
 /**
  * @param {URL} root
- * @param {string} path
+ * @param {string} path decoded collection path
  */
 function directoryUrl(root, path) {
-  const url = new URL(path, root.origin);
-  if (!url.pathname.endsWith("/")) url.pathname = `${url.pathname}/`;
+  const url = new URL(root.origin);
+  const encoded = requestPath(path);
+  url.pathname = encoded === "/" ? "/" : `${encoded}/`;
   return url;
 }
 
@@ -460,5 +642,3 @@ async function cancel(response) {
     // The body is not shown.
   }
 }
-
-

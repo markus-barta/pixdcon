@@ -13,6 +13,7 @@ import {
   GOOGLE_TAKEN_MICROS,
   googleAlbum,
   googleBatch,
+  googleBatchChunked,
   googleItem,
   googlePage,
 } from "./fixtures.js";
@@ -77,6 +78,9 @@ test("lists every page, keeps guids, and builds derivative URLs", async () => {
       const body = String(init?.body ?? "");
       assert.equal(body.includes(GOOGLE_NEXT), true);
       assert.equal(body.includes(GOOGLE_KEY), true);
+      assert.equal(new URL(url).searchParams.get("rt"), null);
+      const posted = JSON.parse(new URLSearchParams(body).get("f.req") ?? "");
+      assert.deepEqual(JSON.parse(posted[0][0][1]), [GOOGLE_ALBUM, GOOGLE_NEXT, null, GOOGLE_KEY]);
       assert.equal(new URL(url).hostname, "photos.google.com");
       return new Response(googleBatch(second), { status: 200 });
     }
@@ -187,6 +191,32 @@ test("a changed page format fails clearly and an empty album does not", async ()
   const blank = googlePhotos.create({ link: SHARE }, second.bundle);
   const listed = await blank.list({ signal: new AbortController().signal });
   assert.deepEqual(listed.items, []);
+  assert.equal(listed.complete, true);
+});
+
+test("a length-prefixed paging response and the alternate album shape both list", async () => {
+  const chunked = googleAlbum(
+    [googleItem("PhotoChunk111", PHOTO_URL, 640, 480, null, "image/jpeg")],
+    null,
+  );
+  const loose = [
+    GOOGLE_ALBUM,
+    [["PhotoLoose2222", ["https://lh3.googleusercontent.com/pw/loose-one", 320, 200], 1_714_543_200, "image/jpeg"]],
+    GOOGLE_NEXT,
+  ];
+  const { bundle } = deps(async (input) => {
+    const url = String(input);
+    if (url.includes("batchexecute")) return new Response(googleBatchChunked(chunked), { status: 200 });
+    return new Response(googlePage(loose), { status: 200 });
+  });
+  const source = googlePhotos.create({ link: SHARE }, bundle);
+  const listed = await source.list({ signal: new AbortController().signal });
+  assert.deepEqual(
+    listed.items.map((item) => item.guid),
+    ["PhotoLoose2222", "PhotoChunk111"],
+  );
+  assert.equal(listed.items[0]?.width, 320);
+  assert.equal(listed.items[1]?.mime, "image/jpeg");
   assert.equal(listed.complete, true);
 });
 

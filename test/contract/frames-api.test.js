@@ -1211,6 +1211,11 @@ test("frames: the album link is accepted, shown to the page, never logged; clien
   assert.equal((await call("GET", "/api/v2/frames")).body.album.url, link);
   const bad = await call("PUT", "/api/v2/frames/album", { body: { url: "https://example.com/no-token" } });
   assert.deepEqual([bad.status, bad.body.code], [400, "invalid_album_link"]);
+  const planted = await call("PUT", "/api/v2/frames/album", {
+    body: { url: link, credential: { env: "SYNCBOX_BEARER_TOKEN" }, file: "/dev/zero" },
+  });
+  assert.deepEqual([planted.status, planted.body.code], [400, "invalid_request"]);
+  assert.equal((await call("GET", "/api/v2/frames")).body.album.url, link);
   await pair("inkplate6", "inkplate", TOKEN_A);
   await frames.clients.save();
   const stored = await readFile(join(dir, "clients.json"), "utf8");

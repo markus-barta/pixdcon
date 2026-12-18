@@ -10,7 +10,8 @@ export function redact(text, secrets) {
   let out = text
     .replace(/([?&#](?:amp;)?(?:key|password)=)[^&#\s'"]+/gi, "$1…")
     .replace(/\b(authorization:\s*basic\s+)\S+/gi, "$1…")
-    .replace(/\b(x-api-key:\s*)\S+/gi, "$1…");
+    .replace(/\b(x-api-key:\s*)\S+/gi, "$1…")
+    .replace(/\b(x-immich-share-token:\s*)\S+/gi, "$1…");
   for (const secret of secrets) {
     if (typeof secret !== "string" || secret.length < 8) continue;
     if (out.includes(secret)) out = out.split(secret).join("…");
@@ -37,7 +38,8 @@ export function safeText(label, message, secrets) {
     /[?&#](?:key|password)=/i.test(text) ||
     /https?:\/\//i.test(text) ||
     /\bauthorization\b/i.test(text) ||
-    /\bx-api-key\b/i.test(text)
+    /\bx-api-key\b/i.test(text) ||
+    /\bx-immich-share-token\b/i.test(text)
   ) {
     return `${label}: the request failed`;
   }

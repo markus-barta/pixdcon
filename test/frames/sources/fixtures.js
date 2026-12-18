@@ -56,6 +56,17 @@ export function googleBatch(album) {
   return `)]}'\n${JSON.stringify(envelope)}`;
 }
 
+/**
+ * Length-prefixed batchexecute chunks. A trailing chunk is not JSON, so a
+ * parser that JSON.parses the whole body fails.
+ * @param {unknown} album
+ */
+export function googleBatchChunked(album) {
+  const payload = googleBatch(album).replace(/^\)\]\}'\s*/, "");
+  const extra = "junk";
+  return `)]}'\n\n${String(payload.length)}\n${payload}\n${String(extra.length)}\n${extra}`;
+}
+
 export const IMMICH_SHARE = "sharekeypixd189abcd";
 export const IMMICH_API_KEY = "immich-api-key-pixd189-secret";
 

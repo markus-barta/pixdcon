@@ -39,6 +39,8 @@ export async function safeFetch(deps, urlString, options, policy) {
     delete headers.authorization;
     delete headers["X-Api-Key"];
     delete headers["x-api-key"];
+    delete headers["x-immich-share-token"];
+    delete headers["X-Immich-Share-Token"];
     if (current.origin === policy.origin && policy.credentialHeaders) {
       Object.assign(headers, policy.credentialHeaders);
     }
@@ -93,6 +95,11 @@ export async function safeFetch(deps, urlString, options, policy) {
 export async function readBody(response, maxBytes, policy) {
   const declared = Number(response.headers.get("content-length") ?? "NaN");
   if (Number.isFinite(declared) && declared > maxBytes) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // The oversized body is unused.
+    }
     throw fail(policy, `${policy.label}: the response was too large`, "http");
   }
   if (response.body == null) return Buffer.alloc(0);

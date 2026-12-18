@@ -3,15 +3,18 @@
  *
  * ASSUMPTION, verify live (the page is undocumented). The first response is
  * HTML. One `AF_initDataCallback({ ... data: <json>, sideChannel:` block
- * holds the album node:
+ * holds the album node. Two shapes are accepted (ASSUMPTION, verify live):
  *   [albumId, title, null, items, nextToken | null]
+ *   [albumId, items, nextToken | null]
  *   item = [guid, [lh3Url, width, height], takenUnix | null, _, _, _, [mime]]
+ *   or the same guid and lh3 triple with a mime string anywhere in the item.
  * `takenUnix` is microseconds when >= 1e14, milliseconds when >= 1e11,
  * otherwise seconds. A further page is POST
- * `/_/PhotosUi/data/batchexecute?rpcids=snAcKc` with `f.req` carrying the
- * next token, the share id and the `key` query. The answer is prefixed
- * with `)]}'` and contains the next album node as a JSON string. The `at`
- * value, when present, is the `"SNlM0e"` string in the first page.
+ * `/_/PhotosUi/data/batchexecute?rpcids=snAcKc` (no `rt=c`) with `f.req`
+ * `[albumId, nextToken, null, key]`. The answer is prefixed with `)]}'`
+ * and is either one JSON document or length-prefixed chunks. It contains
+ * the next album node as a JSON string. The `at` value, when present, is
+ * the `"SNlM0e"` string in the first page.
  * Full bytes are the lh3 URL before the first `=`, plus `=d`. Large is
  * the same base plus `=w2048-h2048`. Those URLs carry no share key.
  * Nothing here is logged with the key still in it.
@@ -225,8 +228,7 @@ class GoogleSource {
     page.searchParams.set("rpcids", "snAcKc");
     page.searchParams.set("source-path", `/share/${first.share.id}`);
     page.searchParams.set("hl", "en");
-    page.searchParams.set("rt", "c");
-    const inner = [null, null, token, null, 100, null, [first.share.id, first.share.key]];
+    const inner = [first.share.id, token, null, first.share.key];
     const envelope = [[["snAcKc", JSON.stringify(inner), null, "generic"]]];
     const form = new URLSearchParams();
     form.set("f.req", JSON.stringify(envelope));
@@ -344,25 +346,56 @@ function htmlAlbums(html) {
  */
 function batchAlbums(body) {
   const cleaned = body.replace(/^\)\]\}'\s*/, "");
-  const start = cleaned.indexOf("[");
-  if (start < 0) return [];
-  let value;
-  try {
-    value = JSON.parse(cleaned.slice(start));
-  } catch {
-    return [];
-  }
   /** @type {ParsedAlbum[]} */
   const found = [];
-  collectAlbums(value, 0, found);
-  for (const text of jsonStrings(value, 0)) {
+  for (const chunk of batchChunks(cleaned)) {
+    let value;
     try {
-      collectAlbums(JSON.parse(text), 0, found);
+      value = JSON.parse(chunk);
     } catch {
-      // A string in the envelope is not always JSON.
+      continue;
+    }
+    collectAlbums(value, 0, found);
+    for (const text of jsonStrings(value, 0)) {
+      try {
+        collectAlbums(JSON.parse(text), 0, found);
+      } catch {
+        // A string in the envelope is not always JSON.
+      }
     }
   }
   return found;
+}
+
+/**
+ * One JSON document, or `rt=c` length-prefixed chunks (`<len>\\n<body>`).
+ * A chunk that is not JSON is skipped so a tail cannot fail the first page.
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function batchChunks(text) {
+  let index = 0;
+  while (index < text.length && /\s/.test(text[index] ?? "")) index += 1;
+  if (index >= text.length || !/\d/.test(text[index] ?? "")) {
+    const start = text.indexOf("[");
+    return start < 0 ? [] : [text.slice(start)];
+  }
+  /** @type {string[]} */
+  const chunks = [];
+  while (index < text.length && chunks.length < 50) {
+    while (index < text.length && /\s/.test(text[index] ?? "")) index += 1;
+    if (index >= text.length || !/\d/.test(text[index] ?? "")) break;
+    let end = index;
+    while (end < text.length && /\d/.test(text[end] ?? "")) end += 1;
+    if (text[end] !== "\n") break;
+    const length = Number(text.slice(index, end));
+    const start = end + 1;
+    if (!Number.isInteger(length) || length < 2 || start + length > text.length) break;
+    chunks.push(text.slice(start, start + length));
+    index = start + length;
+  }
+  return chunks;
 }
 
 /**
@@ -420,19 +453,32 @@ function jsonStrings(value, depth) {
  * @returns {ParsedAlbum | null}
  */
 function asAlbum(value) {
-  if (!Array.isArray(value) || value.length < 5) return null;
+  return asAlbumAt(value, 3, 4, false) ?? asAlbumAt(value, 1, 2, true);
+}
+
+/**
+ * @param {unknown} value
+ * @param {number} itemsAt
+ * @param {number} nextAt
+ * @param {boolean} loose items may carry the mime somewhere other than `[6]`
+ * @returns {ParsedAlbum | null}
+ */
+function asAlbumAt(value, itemsAt, nextAt, loose) {
+  if (!Array.isArray(value) || value.length <= nextAt) return null;
   if (typeof value[0] !== "string" || value[0].length < 4) return null;
-  if (typeof value[1] !== "string") return null;
-  if (!Array.isArray(value[3])) return null;
-  if (!(value[4] === null || typeof value[4] === "string")) return null;
+  if (!loose && typeof value[1] !== "string") return null;
+  const rawItems = value[itemsAt];
+  const next = value[nextAt];
+  if (!Array.isArray(rawItems)) return null;
+  if (!(next === null || typeof next === "string")) return null;
   /** @type {GoogleItem[]} */
   const items = [];
-  for (const entry of value[3]) {
-    const item = asItem(entry);
+  for (const entry of rawItems) {
+    const item = asItem(entry) ?? (loose ? asItemLoose(entry) : null);
     if (item == null) return null;
     items.push(item);
   }
-  return { items, next: value[4] === "" ? null : value[4] };
+  return { items, next: next === "" ? null : next };
 }
 
 /**
@@ -460,6 +506,66 @@ function asItem(value) {
     height: media[2],
     kind: mime.startsWith("video/") ? "video" : "photo",
     mime,
+    base,
+  };
+}
+
+/**
+ * A guid plus an lh3 url, pixel size and a mime, without requiring mime at `[6]`.
+ * Used only for the `[albumId, items, next]` shape.
+ *
+ * @param {unknown} value
+ * @returns {(GoogleItem & { base: string }) | null}
+ */
+function asItemLoose(value) {
+  if (!Array.isArray(value) || typeof value[0] !== "string" || !/^[A-Za-z0-9_-]{4,128}$/.test(value[0])) {
+    return null;
+  }
+  /** @type {string | null} */
+  let base = null;
+  let width = 0;
+  let height = 0;
+  /** @type {string | null} */
+  let mime = null;
+  /** @type {number | null} */
+  let taken = null;
+  const visit = (/** @type {unknown} */ node, /** @type {number} */ depth) => {
+    if (depth > 6 || node == null) return;
+    if (typeof node === "string") {
+      if (base == null) {
+        const found = mediaBase(node);
+        if (found != null) base = found;
+      }
+      if (mime == null && (node.startsWith("image/") || node.startsWith("video/"))) mime = node;
+      return;
+    }
+    if (typeof node === "number" && taken == null && Number.isFinite(node) && node > 1e8) taken = node;
+    if (!Array.isArray(node)) return;
+    if (
+      base == null &&
+      typeof node[0] === "string" &&
+      positive(node[1]) &&
+      positive(node[2])
+    ) {
+      const found = mediaBase(node[0]);
+      if (found != null) {
+        base = found;
+        width = node[1];
+        height = node[2];
+      }
+    }
+    for (const entry of node) visit(entry, depth + 1);
+  };
+  visit(value, 0);
+  if (base == null || width < 1 || height < 1) return null;
+  const kind = String(mime ?? "").startsWith("video/") ? "video" : "photo";
+  return {
+    guid: value[0],
+    taken: taken == null ? null : takenFromUnix(taken),
+    width,
+    height,
+    kind,
+    mime: mime ?? (kind === "video" ? "video/mp4" : "image/jpeg"),
     base,
   };
 }

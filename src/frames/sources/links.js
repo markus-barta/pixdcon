@@ -7,6 +7,7 @@
 const GOOGLE_SHARE = /^\/share\/[A-Za-z0-9_-]{4,128}\/?$/;
 const GOOGLE_SHORT = /^\/[A-Za-z0-9_-]{4,128}\/?$/;
 const IMMICH_SHARE = /^\/share\/[A-Za-z0-9_-]{8,128}\/?$/;
+const IMMICH_SLUG = /^\/s\/[A-Za-z0-9_-]{1,128}\/?$/;
 
 /**
  * @param {unknown} link
@@ -57,7 +58,7 @@ export function matchesImmich(link) {
   const loopback = url.protocol === "http:" && isLoopbackHost(url.hostname);
   if (!https && !loopback) return false;
   if (isGoogleHost(url.hostname)) return false;
-  return IMMICH_SHARE.test(url.pathname);
+  return IMMICH_SHARE.test(url.pathname) || IMMICH_SLUG.test(url.pathname);
 }
 
 /** @param {unknown} link */
@@ -103,7 +104,7 @@ export function redactShareLink(link, kind) {
     return url.toString();
   }
   const parts = url.pathname.split("/").filter((part, index) => part !== "" || index === 0);
-  if (parts.length >= 3 && parts[1] === "share") parts[2] = "redacted";
+  if (parts.length >= 3 && (parts[1] === "share" || parts[1] === "s")) parts[2] = "redacted";
   url.pathname = parts.join("/") || "/";
   return url.toString();
 }
