@@ -4,6 +4,7 @@
  * prefix GET the first time a guid is seen; a later listing reuses that
  * metadata when the path, size and mtime (the guid) are unchanged. A prefix
  * read that fails is tried on the next three listings, then once a day.
+ * An aborted listing throws and does not store the probes it did not finish.
  * Hidden names are judged on the path relative to the collection, so a root
  * such as `/.photos/` still lists its children.
  * ASSUMPTION, verify live: a collection is an element with a `collection`
@@ -176,6 +177,7 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
   let detailsFailed = false;
   const relatives = [...files.keys()].sort();
   for (const relative of relatives) {
+    if (signal?.aborted) throw problem(secrets, "the request failed", "http");
     const file = files.get(relative);
     if (file == null) continue;
     const guid = fileGuid(relative, file.size, file.mtimeMs);
@@ -185,6 +187,11 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
     let details = !probe && remembered != null && (remembered.failures ?? 0) === 0 ? remembered : null;
     if (probe) {
       details = await prefixMeta(deps, file.href, policy, signal).catch((error) => {
+        if (signal?.aborted) {
+          throw error instanceof SourceError
+            ? error
+            : problem(secrets, "the request failed", "http");
+        }
         if (error instanceof SourceError && (error.code === "auth" || error.code === "redirect")) {
           throw error;
         }
@@ -209,9 +216,11 @@ export async function listWebdav(deps, root, auth, signal, cache = new Map()) {
     items.push(item);
     // A failed probe is remembered. The next three listings try again, then
     // once a day, so an unreadable file is not fetched on every sync.
+    // An aborted probe is not a failure.
     if (probe && details != null) {
       cache.set(guid, { taken: item.taken, width: item.width, height: item.height, mime });
     } else if (probe) {
+      if (signal?.aborted) throw problem(secrets, "the request failed", "http");
       const failures = (remembered?.failures ?? 0) + 1;
       const now = deps.clock.now();
       cache.set(guid, {

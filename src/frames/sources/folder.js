@@ -318,7 +318,13 @@ function webdavUrl(url) {
     throw new SourceError(`${LABEL}: WebDAV requires HTTPS`, { code: "link" });
   }
   const scheme = secure ? "https:" : "http:";
-  const copy = new URL(scheme + url.href.slice(url.protocol.length));
+  let copy;
+  try {
+    copy = new URL(scheme + url.href.slice(url.protocol.length));
+  } catch {
+    // An opaque host such as `a%00b` parses for webdavs and throws when rebuilt as https.
+    throw new SourceError(`${LABEL}: the folder path is not usable`, { code: "link" });
+  }
   if (copy.protocol !== scheme || (scheme === "http:" && !isLoopbackHost(copy.hostname))) {
     throw new SourceError(`${LABEL}: WebDAV requires HTTPS`, { code: "link" });
   }

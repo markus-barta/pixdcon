@@ -12,6 +12,7 @@ import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import { takenFromExif } from "../../../src/frames/sources/exif-date.js";
+import { SourceError } from "../../../src/frames/sources/errors.js";
 import folder from "../../../src/frames/sources/folder.js";
 import { fileGuid } from "../../../src/frames/sources/guid.js";
 import { readBody } from "../../../src/frames/sources/http.js";
@@ -735,6 +736,29 @@ test("an oversized response body is cancelled", async () => {
   assert.ok(error instanceof Error);
   assert.match(error.message, /too large/);
   assert.equal(cancelled, true);
+
+  let streamedCancel = false;
+  const endless = new ReadableStream({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(800));
+    },
+    cancel() {
+      streamedCancel = true;
+      throw new Error("cancel failed");
+    },
+  });
+  const streamedError = await readBody(new Response(endless), 1024, {
+    label: "Ordner",
+    origin: "https://nas.example",
+    secrets: [],
+  }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(streamedError instanceof Error);
+  assert.match(streamedError.message, /too large/);
+  assert.equal(streamedError.message.includes("cancel failed"), false);
+  assert.equal(streamedCancel, true);
 });
 
 test("a huge or unclosed WebDAV multistatus is refused quickly", () => {
@@ -1185,16 +1209,24 @@ test("a .. segment is refused the same way whether or not that directory exists"
     };
     const log = captureLog();
     const outsideName = outside.slice(outside.lastIndexOf("/") + 1);
+    const presentRoot = `${root}/../${outsideName}`;
+    const missingRoot = `${root}/../pixd189-no-such-dir`;
+    const fileRoot = `${root}/../${outsideName}/note.txt`;
+    const insideRoot = `${root}/sub/..`;
+    assert.match(presentRoot, /\/\.\.\//);
+    assert.match(missingRoot, /\/\.\.\//);
+    assert.match(fileRoot, /\/\.\.\//);
+    assert.match(insideRoot, /\/\.\.$/);
     const present = folder.create(
-      { root: join(root, "..", outsideName) },
+      { root: presentRoot },
       deps(log, {}, { localRoots: [root], fs: counting }),
     );
     const missing = folder.create(
-      { root: join(root, "..", "pixd189-no-such-dir") },
+      { root: missingRoot },
       deps(log, {}, { localRoots: [root], fs: counting }),
     );
     const asFile = folder.create(
-      { root: join(root, "..", outsideName, "note.txt") },
+      { root: fileRoot },
       deps(log, {}, { localRoots: [root], fs: counting }),
     );
     const presentError = await present.list({ signal: new AbortController().signal }).then(
@@ -1217,8 +1249,22 @@ test("a .. segment is refused the same way whether or not that directory exists"
     assert.match(presentError.message, /not allowed/);
     assert.equal(reads, 0);
 
+    const encodedLink = `file://${root}/..%2F..`;
+    assert.match(encodedLink, /%2F/);
+    const encoded = folder.create(
+      { link: encodedLink },
+      deps(log, {}, { localRoots: [root], fs: counting }),
+    );
+    const encodedError = await encoded.list({ signal: new AbortController().signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(encodedError instanceof Error);
+    assert.equal(encodedError.message, presentError.message);
+    assert.equal(reads, 0);
+
     const back = folder.create(
-      { root: join(root, "sub", "..") },
+      { root: insideRoot },
       deps(log, {}, { localRoots: [root] }),
     );
     const listed = await back.list({ signal: new AbortController().signal });
@@ -1278,6 +1324,140 @@ test("a WebDAV prefix that keeps failing is not fetched on every listing", async
   assert.equal(recovered.items[0]?.width, 5);
   await source.list({ signal: new AbortController().signal });
   assert.equal(gets, 5);
+});
+
+test("a webdavs or davs host that cannot become https is not usable", () => {
+  const log = captureLog();
+  for (const link of ["webdavs://a%00b/photos/", "davs://nas%20box/photos/"]) {
+    assert.equal(folder.matches(link), true);
+    assert.throws(
+      () => folder.create({ link }, deps(log, {})),
+      (error) => {
+        assert.ok(error instanceof SourceError);
+        assert.equal(error instanceof TypeError, false);
+        assert.equal(error.code, "link");
+        assert.match(error.message, /folder path is not usable/);
+        assert.equal(Object.hasOwn(error, "input"), false);
+        assert.equal(error.message.includes(link), false);
+        assert.equal(error.message.includes("%00"), false);
+        assert.equal(error.message.includes("%20"), false);
+        return true;
+      },
+    );
+  }
+  assert.equal(log.text(), "");
+});
+
+test("an aborted WebDAV listing does not count the remaining files as failed probes", async () => {
+  const jpeg = await sharp({
+    create: { width: 4, height: 2, channels: 3, background: "green" },
+  })
+    .jpeg()
+    .toBuffer();
+  const now = Date.UTC(2026, 4, 1, 10, 0, 0);
+  let gets = 0;
+  let abortGets = true;
+  /** @type {AbortController} */
+  let control = new AbortController();
+  const log = captureLog();
+  const source = folder.create(
+    { link: "https://nas.example/photos/", username: USER, credential: { name: "nas" } },
+    {
+      ...deps(log, { PIXDCON_SRC_NAS: PASSWORD }, { origin: "https://nas.example" }),
+      clock: { now: () => now },
+      fetch: async (_input, init) => {
+        if (init?.method === "PROPFIND") {
+          return new Response(
+            propfind([
+              entry("/photos/", { collection: true }),
+              entry("/photos/a.jpg", { length: jpeg.length, type: "image/jpeg" }),
+              entry("/photos/b.jpg", { length: jpeg.length, type: "image/jpeg" }),
+              entry("/photos/c.jpg", { length: jpeg.length, type: "image/jpeg" }),
+            ]),
+            { status: 207, headers: { "content-type": "application/xml" } },
+          );
+        }
+        if (init?.signal?.aborted) {
+          throw new DOMException("The operation was aborted", "AbortError");
+        }
+        gets += 1;
+        if (abortGets) {
+          control.abort();
+          throw new DOMException("The operation was aborted", "AbortError");
+        }
+        return new Response(jpeg, { status: 200, headers: { "content-type": "image/jpeg" } });
+      },
+    },
+  );
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    control = new AbortController();
+    const error = await source.list({ signal: control.signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(error instanceof SourceError);
+    assert.match(error.message, /request failed/);
+    assert.equal(gets, attempt);
+    assertClean(error.message, [PASSWORD, basic(USER, PASSWORD)]);
+  }
+  abortGets = false;
+  const recovered = await source.list({ signal: new AbortController().signal });
+  assert.equal(recovered.items.length, 3);
+  assert.equal(
+    recovered.items.every((item) => item.width === 4),
+    true,
+  );
+  assert.equal(gets, 7);
+  await source.list({ signal: new AbortController().signal });
+  assert.equal(gets, 7);
+  assertClean(log.text(), [PASSWORD, basic(USER, PASSWORD)]);
+});
+
+test("aborting a local open destroys the stream and closes the file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pixd189-abort-open-"));
+  try {
+    const jpeg = await sharp({
+      create: { width: 3, height: 3, channels: 3, background: "navy" },
+    })
+      .jpeg()
+      .toBuffer();
+    await writeFile(join(root, "a.jpg"), jpeg);
+    const log = captureLog();
+    const source = folder.create({ root }, deps(log, {}, { localRoots: [root] }));
+    const listed = await source.list({ signal: new AbortController().signal });
+    const item = listed.items[0];
+    assert.ok(item);
+
+    const early = new AbortController();
+    early.abort();
+    const refused = await source.open(item, { variant: "full", signal: early.signal }).then(
+      () => null,
+      (caught) => caught,
+    );
+    assert.ok(refused instanceof SourceError);
+    assert.match(refused.message, /could not be read/);
+
+    const control = new AbortController();
+    const opened = await source.open(item, { variant: "full", signal: control.signal });
+    assert.ok("stream" in opened);
+    const closed = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("stream did not close")), 1000);
+      opened.stream.once("close", () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      });
+    });
+    control.abort();
+    await closed;
+    assert.equal(opened.stream.destroyed, true);
+
+    const again = await source.open(item, { variant: "full", signal: new AbortController().signal });
+    assert.ok("stream" in again);
+    const bytes = await readStream(again.stream);
+    assert.equal(bytes.subarray(0, 2).toString("hex"), "ffd8");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 /**
