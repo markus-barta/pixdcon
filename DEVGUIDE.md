@@ -638,15 +638,19 @@ only loopback network and holds a hard deadline.
   web client; plus the async-site inventory (`npm run sites`)
 - **Smoke** (`test/smoke/`): the whole controller against fake displays and broker
 - **Scenes** (`test/scenes/`): scene rules and `lib/` on the real scene surface
-- **Photo frames** (`npm run test:frames`): five sequential runs, each with its
+- **Photo frames** (`npm run test:frames`): six sequential runs, each with its
   own 55 s deadline and loopback guard: `test:frames:core` (album, Inkplate/iPad,
   renderer, faces and page), `test:frames:spectra-golden` (Spectra goldens at every
   orientation), `test:frames:spectra-checks` (other Spectra rendering, colour
-  properties and OpenPaper page checks), and `test:frames:openpaper` (OpenPaper
+  properties and OpenPaper page checks), `test:frames:openpaper` (OpenPaper
   server and firmware contracts, then the legacy BMP and direction-card
-  regressions in a separate run). Complementary name filters partition the
-  Spectra and OpenPaper tests without changing their deadlines or omitting
-  tests. `npm test` and CI use the same five runs.
+  regressions in a separate run), and `test:frames:sources` (Google Fotos, Ordner
+  and Immich adapters). Complementary name filters partition the Spectra and
+  OpenPaper tests without changing their deadlines or omitting tests. `npm test`
+  and CI use the same six runs. The source run is its own `run.js` process, so
+  its tests do not share the core run's 55 s. The sources script creates one
+  FIFO before the guard; the secret-file test hard-links it, because the guard
+  starts no program but Node.
 - **Scripts** (`test/scripts/`): `version.json` validator, versioning bundle,
   `awtrix-rescue.sh` (plain `node --test`, they start programs)
 - Scenes in other repositories: `tools/render-scene.js` in the pinned image
