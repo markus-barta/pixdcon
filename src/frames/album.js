@@ -537,6 +537,8 @@ export class AlbumSync {
     /** @type {string|null} */
     this.lastError = null;
     this.started = false;
+    /** @type {(() => void) | undefined} */
+    this.afterMirror = undefined;
     /** @type {Omit<AlbumProgress, "rate"|"elapsedMs">|null} */
     this.progress = null;
     /** @type {{cancel: () => void}|null} */
@@ -565,6 +567,7 @@ export class AlbumSync {
     this.lastOkAt = null;
     this.lastError = null;
     this.setEntries([]);
+    this.afterMirror?.();
     try {
       rmSync(join(this.dir, "photos"), { recursive: true, force: true });
       rmSync(join(this.dir, "index.json"), { force: true });
@@ -618,9 +621,11 @@ export class AlbumSync {
     return run;
   }
 
-  /** First sync after startDelayMs, then every intervalMs. */
-  start() {
+  /** First sync after startDelayMs, then every intervalMs.
+   * @param {() => void} [afterMirror] After publishing a final index or clearing the source, never during downloads. */
+  start(afterMirror) {
     if (this.started) return;
+    this.afterMirror = afterMirror;
     this.started = true;
     this.ticker = this.clock.every(() => {
       this.tick();
@@ -631,6 +636,7 @@ export class AlbumSync {
   /** Cancel the timers. A running sync finishes and schedules nothing. */
   stop() {
     this.started = false;
+    this.afterMirror = undefined;
     this.ticker?.cancel();
     this.ticker = null;
     this.kick?.cancel();
@@ -983,6 +989,7 @@ export class AlbumSync {
     }
     this.mirrorAlbum = id;
     this.setEntries(entries);
+    this.afterMirror?.();
     return { failed, missing: missing.length };
   }
 

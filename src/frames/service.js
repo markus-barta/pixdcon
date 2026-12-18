@@ -49,6 +49,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 /** @typedef {import("../types.js").Logger} Logger */
 /** @typedef {{x: number, y: number, w: number, h: number}} Box */
 /** @typedef {import("./smart-crop.js").SmartInput} SmartInput */
+/** @typedef {import("./smart-crop.js").ReviewShape} ReviewShape */
 /** @typedef {import("./smart-crop.js").Decision} Decision */
 /** @typedef {{box: Box|null, faces: number, detections?: import("./faces.js").Face[], failed?: boolean, source?: string, decisions?: Record<string, Decision>}} FaceEntry */
 /** @typedef {{guid: string, taken: string, width: number, height: number, file: string, bytes: number}} AlbumPhoto */
@@ -58,7 +59,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {(url: string|null) => void|Promise<void>} setSource
  * @property {() => boolean} hasSource
  * @property {() => Promise<{ok: boolean, photos: number, added: number, removed: number, error?: string}>} syncNow
- * @property {() => void} start
+ * @property {(afterMirror?: () => void) => void} start
  * @property {() => void|Promise<void>} stop
  * @property {() => AlbumPhoto[]} photos
  * @property {(guid: string) => AlbumPhoto|undefined} photo
@@ -138,7 +139,7 @@ export class FramesService {
     this.previews = new Map();
     /** @type {Promise<void>} */
     this.facesSaving = Promise.resolve();
-    /** Failed face detections per source, in memory: retried, given up after 3. @type {Map<string, number>} */
+    /** Failed face detections per source, in memory: retried, given up after 3. @type {Map<string, {guid:string, count:number}>} */
     this.faceFailures = new Map();
   }
 
@@ -150,7 +151,7 @@ export class FramesService {
     } catch {
       this.faces = {};
     }
-    this.deps.album.start();
+    this.deps.album.start(() => this.#pruneCrops());
     for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
   }
 
@@ -478,10 +479,10 @@ export class FramesService {
     return work;
   }
 
-  /** @param {import("./clients.js").ClientRecord} client @param {AlbumPhoto|undefined} photo */
-  #smart(client, photo) {
+  /** @param {import("./clients.js").ClientRecord} client @param {AlbumPhoto|undefined} photo @param {ReviewShape} [review] */
+  #smart(client, photo, review) {
     return smartInput(client, photo, client.type === "openpaper"
-      ? openPaperOrientation(client).buffer : Number(client.settings.orientation ?? 90));
+      ? openPaperOrientation(client).buffer : Number(client.settings.orientation ?? 90), review);
   }
 
   /** @param {AlbumPhoto} photo @param {SmartInput} [smart] */
@@ -497,19 +498,27 @@ export class FramesService {
     return this.smartCrops.get(photo, input, entry);
   }
 
-  /** Keep old box-only faces.json entries for legacy renders until smart needs landmarks.
-   * @param {AlbumPhoto} photo @param {string} [required] */
-  async #faces(photo, required) {
+  /** Legacy renders can still use boxes or detections without quarter turns.
+   * @param {AlbumPhoto} photo @param {string} [required] @param {boolean} [retry] @returns {Promise<FaceEntry>} */
+  async #faces(photo, required, retry = true) {
     const known = this.faces[photo.guid];
     if (known && !required && !known.source) return known;
     const source = required ?? fingerprint(photo);
-    if (known?.source === source) return known;
+    if (known?.source === source && (!required || !known.detections?.some(f => f.turns === undefined))) return known;
     const pending = this.detecting.get(source);
-    if (pending) return pending;
-    const work = this.#detect(photo, source);
-    this.detecting.set(source, work);
-    try { return await work; }
-    finally { this.detecting.delete(source); }
+    const work = pending ?? this.#detect(photo, source);
+    if (!pending) this.detecting.set(source, work);
+    let entry;
+    try { entry = await work; }
+    finally { if (!pending) this.detecting.delete(source); }
+    // A smart inspection and a legacy render can share the same job. Only
+    // the former requires an exact source. Retry fill once on replacement.
+    if (entry.source !== source) {
+      if (required) throw new HttpError(409, "photo_changed", "Photo changed during analysis");
+      const fresh = this.deps.album.photo(photo.guid);
+      if (retry && fresh) return this.#faces(fresh, undefined, false);
+    }
+    return entry;
   }
 
   /** @param {AlbumPhoto} photo @param {string} source */
@@ -526,17 +535,43 @@ export class FramesService {
       // itself (or this job running too long) counts; after three, the photo
       // is rendered without faces for good.
       if (/** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE) throw error;
-      const failures = (this.faceFailures.get(source) ?? 0) + 1;
-      this.faceFailures.set(source, failures);
+      const failures = (this.faceFailures.get(source)?.count ?? 0) + 1;
+      this.faceFailures.set(source, { guid: photo.guid, count: failures });
       this.deps.logger.warn(`[Frames] face detection failed for ${photo.guid} (${failures}×): ${error instanceof Error ? error.message : String(error)}`);
       if (failures < 3) throw error;
       this.faceFailures.delete(source);
     }
-    if (source !== fingerprint(photo)) throw new HttpError(409, "photo_changed", "Photo changed during analysis");
+    // Never repopulate a pruned entry with an in-flight detection.
+    if (source !== fingerprint(this.deps.album.photo(photo.guid))) return entry;
     entry = { ...entry, source };
     this.faces[photo.guid] = entry;
     this.#saveFaces();
     return entry;
+  }
+
+  /** Use the full mirror, including hidden and orientation-filtered photos.
+   * One fingerprint per cached guid, one write per changed store. */
+  #pruneCrops() {
+    /** @type {Map<string,string>} */
+    const sources = new Map();
+    /** @param {string} guid @param {string} [source] */
+    const stale = (guid, source) => {
+      if (!sources.has(guid)) sources.set(guid, fingerprint(this.deps.album.photo(guid), true));
+      const current = sources.get(guid);
+      return current === "missing" || (current !== "unavailable" && source !== undefined && current !== source);
+    };
+    let changed = false;
+    for (const [guid, entry] of Object.entries(this.faces)) {
+      if (stale(guid, entry.source)) {
+        delete this.faces[guid];
+        changed = true;
+      }
+    }
+    if (changed) this.#saveFaces();
+    for (const [source, { guid }] of this.faceFailures) {
+      if (stale(guid, source)) this.faceFailures.delete(source);
+    }
+    this.clients.pruneCrops(stale);
   }
 
   #saveFaces() {
@@ -882,12 +917,12 @@ export class FramesService {
     if (url) void this.deps.album.syncNow();
   }
 
-  /** @param {string} name */
-  async availablePhotos(name) {
+  /** @param {string} name @param {ReviewShape} [review] */
+  async availablePhotos(name, review) {
     const client = this.clients.get(name);
     if (client.type === "openpaper") {
       await this.openpaper.refreshAspects(name);
-      return this.openpaper.photos(name);
+      return this.openpaper.selection(name, review).photos;
     }
     const hidden = this.#leftOut(name);
     return this.deps.album.photos().filter(p => !hidden(p.guid));
@@ -895,15 +930,15 @@ export class FramesService {
 
   /** One photo per request so a cold album cannot block a wake behind hundreds
    * of detections. Writes require the exact source and aspect the editor saw.
-   * @param {string} name @param {string} guid @param {Record<string,unknown>} [edit] */
-  async crop(name, guid, edit) {
+   * @param {string} name @param {string} guid @param {Record<string,unknown>} [edit] @param {ReviewShape} [review] */
+  async crop(name, guid, edit, review) {
     const client = this.clients.get(name);
     const photo = this.deps.album.photo(guid) ?? this.deps.album.photos().find(p => keyOfGuid(p.guid) === keyOfGuid(guid));
     if (!photo || this.#leftOut(name)(photo.guid))
       throw new HttpError(404, "unknown_photo", "No such photo for this frame");
-    const input = this.#smart(client, photo);
+    const input = this.#smart(client, photo, review);
     const decision = await this.#decision(photo, input);
-    const latest = this.#smart(this.clients.get(name), this.deps.album.photo(photo.guid));
+    const latest = this.#smart(this.clients.get(name), this.deps.album.photo(photo.guid), review);
     if (client !== this.clients.get(name) || this.#leftOut(name)(photo.guid) || latest.source !== input.source || latest.aspect !== input.aspect ||
         (edit && (edit.source !== input.source || edit.aspect !== input.aspect)))
       throw new HttpError(409, "photo_changed", "Photo or frame shape changed. Reopen Smart fill.");

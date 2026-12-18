@@ -26,7 +26,9 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import sharp from "sharp";
 import { manualClock } from "../../src/core/clock.js";
+import { FramesService } from "../../src/frames/service.js";
 import {
   AlbumSync,
   parseAlbumToken,
@@ -477,6 +479,69 @@ test("taken: the local date of dateCreated (process TZ), batchDateCreated when i
       ["GUID-LATE", "2024-07-01"],
     ],
   );
+});
+
+test("album sync prunes replaced and removed smart sources, preserving hidden photos and both shapes", async (t) => {
+  const clock = manualClock(Date.parse("2026-12-10T09:00:00Z"));
+  const { fake, album, dir, photosDir } = await setup(t, { clock });
+  const frames = new FramesService({
+    dir, clock, album, logger: captureLogger().logger,
+    render: {
+      focus: async () => ({ box: null, faces: 1, detections: [
+        { x: 0.4, y: 0.4, w: 0.2, h: 0.2, score: 0.95, turns: 1 },
+      ] }),
+      renderEink: async () => Buffer.alloc(0),
+      renderWedge: async () => Buffer.alloc(0),
+      thumbnail: async () => Buffer.alloc(0),
+    },
+  });
+  await frames.start();
+  try {
+    album.setSource(LINK);
+    const guids = ["KEEP", "REMOVE", "REPLACE"];
+    fake.state.items = guids.map((guid) => item(guid));
+    assert.ok((await album.syncNow()).ok);
+    const jpeg = await sharp({
+      create: { width: 320, height: 240, channels: 3, background: "blue" },
+    }).jpeg().toBuffer();
+    for (const guid of guids) await writeFile(join(photosDir, guid + ".jpg"), jpeg);
+    assert.ok((await album.syncNow()).ok);
+    for (const name of ["paper", "other"]) {
+      frames.clients.createOpenPaper(name);
+      for (const guid of guids) {
+        for (const shape of /** @type {const} */ (["portrait", "landscape"])) {
+          const d = await frames.crop(name, guid, undefined, shape);
+          assert.equal(d.mode, "crop");
+          await frames.crop(name, guid, d, shape);
+        }
+      }
+    }
+    frames.clients.hide("paper", "KEEP", "all");
+    const kept = structuredClone(frames.faces.KEEP);
+    const before = structuredClone(frames.clients.get("paper").crops);
+    fake.state.items = [];
+    assert.ok((await album.syncNow()).ok);
+    assert.deepEqual(frames.clients.get("paper").crops, before, "empty-list deletion guard");
+    fake.state.items = [item("KEEP"), item("REPLACE")];
+    await writeFile(join(photosDir, "REPLACE.jpg"), Buffer.concat([jpeg, Buffer.alloc(1)]));
+    assert.ok((await album.syncNow()).ok);
+    await frames.facesSaving;
+    await frames.clients.save();
+    const saved = JSON.parse(await readFile(join(dir, "faces.json"), "utf8"));
+    assert.deepEqual(saved, { KEEP: kept });
+    const { clients } = JSON.parse(await readFile(join(dir, "clients.json"), "utf8"));
+    for (const name of ["paper", "other"]) {
+      assert.deepEqual(clients[name].crops, {
+        "KEEP/3x4": before?.["KEEP/3x4"],
+        "KEEP/4x3": before?.["KEEP/4x3"],
+      });
+    }
+    album.setSource(null);
+    assert.deepEqual(frames.faces, {});
+    assert.deepEqual(frames.clients.get("paper").crops, {});
+  } finally {
+    await frames.stop();
+  }
 });
 
 test("incremental: only new photos are downloaded, removed ones are deleted", async (t) => {

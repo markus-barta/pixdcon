@@ -207,8 +207,8 @@ export class OpenPaperFrames {
       this.aspects.set(photo.guid, { fingerprint, aspect });
     }
   }
-  /** @param {string} name */
-  selection(name) {
+  /** @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
+  selection(name, review) {
     const left = this.deps.clients.hiddenFor(name);
     const skipped = new Set(this.skipped(name).map((p) => p.guid));
     const all = this.deps.album
@@ -216,7 +216,7 @@ export class OpenPaperFrames {
       .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
     const c = this.client(name);
     if (!c.settings.match_orientation) return { photos: all, fallback: false };
-    const landscape = openPaperOrientation(c).landscape;
+    const landscape = review ? review === "landscape" : openPaperOrientation(c).landscape;
     const matching = all.filter((p) => {
       const aspect = this.aspects.get(p.guid)?.aspect ?? p.width / p.height;
       return (

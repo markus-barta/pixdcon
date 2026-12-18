@@ -115,11 +115,17 @@ export async function inspectCrops(host, frame, refresh) {
   dialog.innerHTML = `<header><h3>Smart fill · ${esc(frame.displayName || frame.name)}</h3>
     <button class="btn" type="button">Close</button>
     <p>${active ? "" : available ? "Preview only. Select Smart fill in Fit to apply these crops. " : "Preview only. This frame hasn’t reported Smart fill support. "}Hover or focus a photo for guides. Gold marks faces, green protects them. Dashed faces are ignored.</p>
-    <label><input type="checkbox"> Exceptions only</label><span role="status">Loading photos…</span></header>
+    <div class="sc-controls"><label>Shape <select>
+      <option value="">Current</option>
+      <option value="portrait">Portrait</option>
+      <option value="landscape">Landscape</option>
+    </select></label>
+    <label><input type="checkbox"> Exceptions only</label></div><span role="status">Loading photos…</span></header>
     <div class="sc-list"></div>`;
   const status = dialog.querySelector('[role="status"]');
   const list = dialog.querySelector(".sc-list");
   const filter = dialog.querySelector("input");
+  const shape = dialog.querySelector("select");
   dialog
     .querySelector("button")
     .addEventListener("click", () => dialog.close());
@@ -127,32 +133,61 @@ export async function inspectCrops(host, frame, refresh) {
   filter.addEventListener("change", () =>
     list.classList.toggle("exceptions", filter.checked),
   );
+  shape.addEventListener("change", scan);
   host.append(dialog);
   dialog.showModal();
   const base = `/api/v2/frames/clients/${encodeURIComponent(frame.name)}`;
-  try {
-    const { photos } = await call("GET", base + "/photos");
-    let checked = 0,
-      exceptions = 0,
-      failed = 0;
-    if (!photos.length) status.textContent = "No available photos.";
-    for (const photo of photos) {
-      if (!dialog.open || !dialog.isConnected) return;
-      const url = base + "/crops/" + encodeURIComponent(photo.guid);
-      try {
-        const d = await call("GET", url);
-        if (!dialog.open || !dialog.isConnected) return;
-        if (d.exceptions.length) exceptions++;
-        list.append(makeRow(photo, d, url, refresh));
-      } catch (error) {
-        failed++;
-        const note = document.createElement("p");
-        note.textContent = photo.taken + " · " + reason(error);
-        list.append(note);
-      }
-      status.textContent = `${++checked}/${photos.length} checked · ${exceptions} exceptions${failed ? " · " + failed + " unavailable" : ""}`;
+  let generation = 0;
+  let running = false;
+  // Coalesce rapid switches. Finish the outstanding GET before starting
+  // another scan, but discard its answer as soon as the shape changes.
+  async function scan() {
+    generation++;
+    list.replaceChildren();
+    status.textContent = "Loading photos…";
+    if (running) return;
+    running = true;
+    try {
+      let id;
+      do {
+        id = generation;
+        const query = shape.value ? "?shape=" + shape.value : "";
+        await load(
+          query,
+          () => dialog.open && dialog.isConnected && id === generation,
+        );
+      } while (dialog.open && dialog.isConnected && id !== generation);
+    } finally {
+      running = false;
     }
-  } catch (error) {
-    status.textContent = reason(error);
   }
+  async function load(query, current) {
+    try {
+      const { photos } = await call("GET", base + "/photos" + query);
+      if (!current()) return;
+      let checked = 0,
+        exceptions = 0,
+        failed = 0;
+      if (!photos.length) status.textContent = "No available photos.";
+      for (const photo of photos) {
+        const url = base + "/crops/" + encodeURIComponent(photo.guid) + query;
+        try {
+          const d = await call("GET", url);
+          if (!current()) return;
+          if (d.exceptions.length) exceptions++;
+          list.append(makeRow(photo, d, url, refresh));
+        } catch (error) {
+          if (!current()) return;
+          failed++;
+          const note = document.createElement("p");
+          note.textContent = photo.taken + " · " + reason(error);
+          list.append(note);
+        }
+        status.textContent = `${++checked}/${photos.length} checked · ${exceptions} exceptions${failed ? " · " + failed + " unavailable" : ""}`;
+      }
+    } catch (error) {
+      if (current()) status.textContent = reason(error);
+    }
+  }
+  await scan();
 }

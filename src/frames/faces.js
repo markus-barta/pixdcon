@@ -83,7 +83,8 @@ const STRIDES = [8, 16, 32];
  * A face as detectFaces returns it. x, y, w, h: its box as fractions of the
  * upright photo, clipped to the photo. landmarks: right eye, left eye, nose
  * tip, right and left mouth corner, as [x, y] fractions (not clipped).
- * @typedef {{x: number, y: number, w: number, h: number, score: number, landmarks?: Array<[number, number]>}} Face
+ * turns: counter-clockwise quarter turns of the copy that won suppression.
+ * @typedef {{x: number, y: number, w: number, h: number, score: number, turns?: number, landmarks?: Array<[number, number]>}} Face
  */
 /** @typedef {{x: number, y: number, w: number, h: number}} Box */
 /**
@@ -93,7 +94,7 @@ const STRIDES = [8, 16, 32];
  */
 /**
  * A face turned back into the upright photo, in its pixels (left, top, right, bottom).
- * @typedef {{box: [number, number, number, number], marks: Array<[number, number]>, score: number}} UprightFace
+ * @typedef {{box: [number, number, number, number], marks: Array<[number, number]>, score: number, turns?: number}} UprightFace
  */
 
 /** @param {number} value */
@@ -252,7 +253,7 @@ export function turnedBack(face, turns, width, height) {
       turnPoint(face.landmarks[i], face.landmarks[i + 1], turns, width, height),
     );
   }
-  return { box: [left, top, right, bottom], marks, score: face.score };
+  return { box: [left, top, right, bottom], marks, score: face.score, turns };
 }
 
 /**
@@ -427,6 +428,7 @@ async function detectNow(input) {
       w: right - left,
       h: bottom - top,
       score: face.score,
+      turns: face.turns,
       landmarks: face.marks.map(([x, y]) => [x / width, y / height]),
     };
   });

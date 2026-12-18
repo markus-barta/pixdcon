@@ -14,19 +14,21 @@ import { fillCrop } from "./photo-layout.js";
 /** @typedef {import("./clients.js").ClientRecord} Client */
 /** @typedef {Awaited<ReturnType<typeof automatic>>} Decision */
 /** @typedef {ReturnType<typeof smartInput>} SmartInput */
+/** @typedef {"portrait"|"landscape"} ReviewShape */
 
-export const SMART_VERSION = 1;
+export const SMART_VERSION = 2;
 export const MIN_SHARE = 0.15;
 
 /** Same identity as the original OpenPaper renderer, including replacement at the same path and size.
- * @param {Photo|undefined} photo */
-export function fingerprint(photo) {
+ * @param {Photo|undefined} photo @param {boolean} [requireFile] During pruning, a failed stat is not proof of replacement. */
+export function fingerprint(photo, requireFile = false) {
   if (!photo) return "missing";
   let file = null;
   try {
     const s = statSync(photo.file);
     file = [s.size, s.mtimeMs, s.ctimeMs, s.ino];
   } catch {
+    if (requireFile) return "unavailable";
     // The renderer reports missing inputs.
   }
   return createHash("sha256")
@@ -43,8 +45,8 @@ export function aspectKey({ width, height }) {
 }
 
 /** Snapshot before any asynchronous work. Equal aspects share automatic decisions.
- * @param {Client} client @param {Photo|undefined} photo @param {number} degrees */
-export function smartInput(client, photo, degrees) {
+ * @param {Client} client @param {Photo|undefined} photo @param {number} degrees @param {ReviewShape} [review] */
+export function smartInput(client, photo, degrees, review) {
   const sideways = degrees === 90 || degrees === 270;
   const [w, h] =
     client.type === "inkplate"
@@ -52,9 +54,14 @@ export function smartInput(client, photo, degrees) {
       : client.type === "openpaper"
         ? [1200, 1600]
         : [768, 1024];
-  const shape =
+  const current =
     (client.type === "ipad" && client.reported?.viewport) ||
     (sideways ? { width: h, height: w } : { width: w, height: h });
+  const landscape = current.width > current.height;
+  const shape =
+    review && (review === "landscape") !== landscape
+      ? { width: current.height, height: current.width }
+      : current;
   const aspect = aspectKey(shape);
   const source = fingerprint(photo);
   const slot = `${photo?.guid}/${aspect}`;
@@ -99,17 +106,27 @@ function describe(face, { width: W, height: H }) {
   const eyes = marks.slice(0, 2);
   const xs = eyes.map((p) => p[0]),
     ys = eyes.map((p) => p[1]);
-  const left = Math.max(0, Math.floor(Math.min(x - 0.2 * w, ...xs)));
-  const top = Math.max(0, Math.floor(Math.min(y - 0.4 * h, ...ys)));
-  const right = Math.min(W, Math.ceil(Math.max(x + 1.2 * w, ...xs)));
-  const bottom = Math.min(H, Math.ceil(Math.max(y + 1.15 * h, ...ys)));
+  // Rotate the detector's left, forehead, right and chin margins back to
+  // photo axes. For turn 1 the forehead points towards the photo's right.
+  const turns = face.turns ?? 0;
+  const margins = [0.2, 0.4, 0.2, 0.15];
+  const [l, t, r, b] = margins.slice(-turns).concat(margins);
+  const left = Math.max(0, Math.floor(Math.min(x - l * w, ...xs)));
+  const top = Math.max(0, Math.floor(Math.min(y - t * h, ...ys)));
+  const right = Math.min(W, Math.ceil(Math.max(x + (1 + r) * w, ...xs)));
+  const bottom = Math.min(H, Math.ceil(Math.max(y + (1 + b) * h, ...ys)));
   const distance = Math.hypot(xs[0] - xs[1], ys[0] - ys[1]);
-  const yaw =
-    distance && marks[2] ? (marks[2][0] - (xs[0] + xs[1]) / 2) / distance : 0;
+  let yaw = 0;
+  if (distance && marks[2]) {
+    const dx = marks[2][0] - (xs[0] + xs[1]) / 2;
+    const dy = marks[2][1] - (ys[0] + ys[1]) / 2;
+    yaw = [dx, dy, -dx, -dy][turns] / distance;
+  }
   return {
     box: { left: x, top: y, width: w, height: h },
     eyes,
     score: face.score,
+    turns,
     yaw,
     zone: { left, top, width: right - left, height: bottom - top },
     eyeY: eyes.length === 2 ? (ys[0] + ys[1]) / 2 : y + h / 2,
@@ -127,7 +144,7 @@ async function content(input, image, crop) {
   const {
     data,
     info: { width, height },
-  } = await sharp(input)
+  } = await sharp(input, { failOn: "error" })
     .autoOrient()
     .resize(112, 112, { fit: "inside", withoutEnlargement: true })
     .removeAlpha()
@@ -183,7 +200,7 @@ async function content(input, image, crop) {
 export async function automatic(photo, shape, detections, failed = false) {
   let image = { width: photo.width, height: photo.height };
   try {
-    const meta = await sharp(photo.file).metadata();
+    const meta = await sharp(photo.file, { failOn: "error" }).metadata();
     image = {
       width: meta.autoOrient?.width ?? meta.width,
       height: meta.autoOrient?.height ?? meta.height,
@@ -206,18 +223,31 @@ export async function automatic(photo, shape, detections, failed = false) {
     fallback = null,
     eyesOnThird = false;
   if (failed) fallback = "analysis unavailable";
+  else if (!manualRect(fill, image, shape)) fallback = "aspect does not fit";
   else if (!kept.length) {
-    crop = await content(photo.file, image, fill);
+    try {
+      crop = await content(photo.file, image, fill);
+    } catch {
+      // Analysis is optional. Cache a normal fit decision so the renderer
+      // can display the source or count its own decode failure.
+      fallback = "analysis unavailable";
+    }
   } else {
     const left = Math.min(...kept.map((f) => f.zone.left));
     const top = Math.min(...kept.map((f) => f.zone.top));
     const right = Math.max(...kept.map((f) => f.zone.left + f.zone.width));
     const bottom = Math.max(...kept.map((f) => f.zone.top + f.zone.height));
     const group = kept.length > 1;
-    const { box, yaw } = kept[0];
+    const { box, turns } = kept[0];
+    const sideways = kept.every((f) => f.turns % 2 === 1);
+    const yaw = turns === 2 ? -kept[0].yaw : kept[0].yaw;
     const centre = group ? (left + right) / 2 : box.left + box.width / 2;
     const target =
-      group || Math.abs(yaw) <= 0.12 ? 0.5 : yaw > 0 ? 1 / 3 : 2 / 3;
+      group || sideways || Math.abs(yaw) <= 0.12
+        ? 0.5
+        : yaw > 0
+          ? 1 / 3
+          : 2 / 3;
     rule = group
       ? "group centred"
       : target === 0.5
@@ -226,6 +256,7 @@ export async function automatic(photo, shape, detections, failed = false) {
           ? "look right"
           : "look left";
     const line = kept.reduce((sum, f) => sum + f.eyeY, 0) / kept.length;
+    const middle = group ? (top + bottom) / 2 : box.top + box.height / 2;
     const { width, height } = fill;
     if (right - left > width || bottom - top > height)
       fallback = group ? "group does not fit" : "face does not fit";
@@ -239,12 +270,13 @@ export async function automatic(photo, shape, detections, failed = false) {
           Math.min(left, W - width),
         ),
         top: clamp(
-          Math.round(line - height / 3),
+          Math.round(sideways ? middle - height / 2 : line - height / 3),
           Math.max(0, bottom - height),
           Math.min(top, H - height),
         ),
       };
       eyesOnThird =
+        !sideways &&
         kept.every((f) => f.eyes.length === 2) &&
         Math.abs(line - crop.top - height / 3) <= 0.5;
     }

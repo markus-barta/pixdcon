@@ -27,6 +27,14 @@ function checkName(name) {
     throw new HttpError(404, "unknown_client", "No frame with that name");
 }
 
+/** @param {RequestContext} ctx */
+function reviewShape(ctx) {
+  const shape = ctx.query.get("shape");
+  if (shape === null) return undefined;
+  if (shape === "portrait" || shape === "landscape") return shape;
+  throw new HttpError(400, "invalid_shape", "Choose portrait or landscape");
+}
+
 /**
  * Write a picture with ETag and caching.
  *
@@ -127,9 +135,9 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames/clients/:name/photos", async (ctx) => {
     checkName(ctx.params.name);
-    const photos = await frames.availablePhotos(ctx.params.name);
+    const photos = await frames.availablePhotos(ctx.params.name, reviewShape(ctx));
     return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })) });
-  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback", ok: "{photos: [{guid, taken}]}" });
+  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape", ok: "{photos: [{guid, taken}]}", errors: "400 invalid_shape" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);
@@ -446,16 +454,16 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames/clients/:name/crops/:guid", async (ctx) => {
     checkName(ctx.params.name);
-    return server.answer(await frames.crop(ctx.params.name, ctx.params.guid));
-  }, { summary: "Inspect Smart fill, including kept and ignored faces, protected zones, eye points, crop and exceptions", ok: cropAnswer });
+    return server.answer(await frames.crop(ctx.params.name, ctx.params.guid, undefined, reviewShape(ctx)));
+  }, { summary: "Inspect Smart fill for the current shape or ?shape=portrait|landscape, including kept and ignored faces, detection turns, protected zones, eyes, crop and exceptions", ok: cropAnswer, errors: "400 invalid_shape, 404 unknown_photo, 409 photo_changed" });
 
   server.route("PUT", "/api/v2/frames/clients/:name/crops/:guid", async (ctx) => {
     checkName(ctx.params.name);
-    const result = await frames.crop(ctx.params.name, ctx.params.guid, await ctx.body());
+    const result = await frames.crop(ctx.params.name, ctx.params.guid, await ctx.body(), reviewShape(ctx));
     const client = clients.get(ctx.params.name);
     if (client.type === "openpaper" && client.settings.fit === "smart") frames.prewarm(ctx.params.name);
     return server.answer({ ...result, ...(await persisted()) });
-  }, { summary: "Save a manual Smart fill rectangle for one frame, photo and aspect, or reset to automatic with null",
+  }, { summary: "Save a manual Smart fill rectangle for this photo and current shape or ?shape=portrait|landscape, or reset to automatic with null",
     body: "{source, aspect, crop: {left, top, width, height} | null} from the inspection response, integer upright pixels",
-    ok: cropAnswer + " with optional persistence warning", errors: "400 invalid_crop, 404 unknown_photo, 409 photo_changed" });
+    ok: cropAnswer + " with optional persistence warning", errors: "400 invalid_shape | invalid_crop, 404 unknown_photo, 409 photo_changed" });
 }

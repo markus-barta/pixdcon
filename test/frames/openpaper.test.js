@@ -14,6 +14,7 @@ import { FramesService } from "../../src/frames/service.js";
 import { RenderPool } from "../../src/frames/render-pool.js";
 import {
   encodeBmp,
+  renderSpectra,
   spectraPreview,
   RENDERER_VERSION,
   CALIBRATION_HASH,
@@ -516,6 +517,34 @@ for (const [label, start, end] of [
     await s.device.wake();
     assert.equal(s.current()?.guid, "b");
   });
+
+test("OpenPaper: smart caches a JPEG with extraneous bytes before EOI and steps past it", async (t) => {
+  const s = await stack(t);
+  const jpeg = await sharp({
+    create: { width: 240, height: 120, channels: 3, background: "red" },
+  }).jpeg({ progressive: true }).toBuffer();
+  const noisy = Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(64, 42), jpeg.subarray(-2)]);
+  const [a, b] = s.photos;
+  a.file = join(s.dir, "warning.jpg");
+  b.file = join(s.dir, "clean.jpg");
+  await writeFile(a.file, noisy);
+  await writeFile(b.file, jpeg);
+  s.render.renderSpectra = renderSpectra;
+  await s.patch({ fit: "smart", order: "date" });
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "a");
+  const frames = s.frames();
+  assert.equal(Object.keys(frames.faces.a.decisions ?? {}).length, 1);
+  const decision = await frames.crop("paper", "a");
+  assert.equal(decision.rule, "content");
+  const key = `${decision.version}/${decision.aspect}`;
+  assert.equal(frames.faces.a.decisions?.[key].crop, decision.crop);
+  await frames.facesSaving;
+  const saved = JSON.parse(await readFile(join(s.dir, "faces.json"), "utf8"));
+  assert.deepEqual(saved.a.decisions[key].crop, decision.crop);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+  assert.equal(s.current()?.guid, "b");
+});
 
 test("OpenPaper: real render pool and in-process server deliver untouched BMP and measured-colour PNG without blocking the event loop", async (t) => {
   const s = await stack(t);
@@ -1970,6 +1999,9 @@ test(`OpenPaper fresh album records: choose, next/previous and matching in ${ord
   await s.patch({ match_orientation: true, orientation: 90 });
   const listed = (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.photos;
   assert.deepEqual(listed.map((/** @type {{guid: string}} */ p) => p.guid), ["a", "c", "d"]);
+  const portrait = (await s.call("GET", "/api/v2/frames/clients/paper/photos?shape=portrait")).body.photos;
+  assert.deepEqual(portrait.map((/** @type {{guid: string}} */ p) => p.guid), ["b", "c"]);
+  assert.equal(s.frames().clients.get("paper").settings.orientation, 90);
   for (const photo of listed) {
     const result = await choose({ photo: photo.guid.toUpperCase() });
     assert.equal(result.status, 200, `visible match ${photo.guid} is selectable by normalized guid`);

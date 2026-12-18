@@ -547,6 +547,8 @@
 .sc-review h3{margin:0;font:650 22px/1.1 var(--display)}
 .sc-review p{grid-column:1/-1;margin:0;color:var(--text-2)}
 .sc-review header button{justify-self:end}
+.sc-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px 18px}
+.sc-controls select{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
 .sc-review [role=status]{font-size:12px;color:var(--text-2)}
 .sc-review header span{text-align:right}
 .sc-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));align-items:start;gap:22px;padding:20px}

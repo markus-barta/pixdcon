@@ -11,7 +11,13 @@ import { renderEink } from "../../src/frames/eink.js";
 import { renderSpectra } from "../../src/frames/spectra.js";
 import { FramesService } from "../../src/frames/service.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
-import { automatic, manualRect } from "../../src/frames/smart-crop.js";
+import {
+  automatic,
+  manualRect,
+  SmartCropCache,
+  fingerprint,
+  SMART_VERSION,
+} from "../../src/frames/smart-crop.js";
 import {
   decisionLine,
   moveCrop,
@@ -34,6 +40,7 @@ function face(centre, y = 0.3, yaw = 0, w = 0.12, score = 0.96) {
     w,
     h: 0.2,
     score,
+    turns: 0,
     landmarks: [
       [centre - 0.025, y],
       [centre + 0.025, y],
@@ -141,6 +148,153 @@ test("smart geometry: thirds, look room, edge constraints, group and passer-by",
   ]);
   assert.equal(placed.crop.top, 390);
   assert.ok(placed.eyesOnThird);
+});
+
+test("smart geometry: a sideways face gets forehead room, local yaw and two-axis centring", async (t) => {
+  const { photo } = await fixture(t);
+  for (const turns of [1, 3]) {
+    const sign = turns === 1 ? 1 : -1;
+    const side = {
+      ...face(0.5, 0.48, 0, 0.1),
+      turns,
+      y: 0.4,
+      landmarks: /** @type {Array<[number,number]>} */ ([
+        [0.51, 0.45],
+        [0.51, 0.55],
+        [0.49, 0.5 + sign * 0.03],
+      ]),
+    };
+    const d = await automatic(photo, tall, [side]);
+    assert.equal(d.rule, "centred");
+    assert.equal(d.crop.left, 375);
+    assert.equal(d.faces[0].turns, turns);
+    assert.ok(Math.abs(d.faces[0].yaw - 0.3) < 1e-8);
+    assert.deepEqual(d.faces[0].zone, {
+      left: turns === 1 ? 522 : 492,
+      top: 216,
+      width: 186,
+      height: 168,
+    });
+    const short = await automatic(photo, { width: 4, height: 1 }, [side]);
+    assert.equal(short.crop.top, 150);
+    assert.ok(!short.eyesOnThird);
+  }
+});
+
+test("smart geometry: seeded EXIF, edges, turns, groups and extreme aspects", async (t) => {
+  const { photo } = await fixture(t);
+  let seed = 187;
+  const random = () =>
+    (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const size = () => 40 + Math.floor(random() * 760);
+  const position = (/** @type {number} */ span) => {
+    const edge = random();
+    return edge < 0.2 ? 0 : edge > 0.8 ? 1 - span : random() * (1 - span);
+  };
+  let croppedFaces = 0,
+    fitted = 0;
+  for (let i = 0; i < 48; i++) {
+    const width = size(),
+      height = size();
+    const orientation = [1, 6, 3, 8][i % 4];
+    await sharp({ create: { width, height, channels: 3, background: "grey" } })
+      .withMetadata({ orientation })
+      .png()
+      .toFile(photo.file);
+    const W = orientation >= 5 ? height : width;
+    const H = orientation >= 5 ? width : height;
+    for (let n = 0; n <= 6; n++) {
+      const shape = [
+        { width: 1, height: 16384 },
+        { width: 16384, height: 1 },
+        { width: 1, height: 8 },
+        { width: 8, height: 1 },
+        wide,
+        tall,
+        { width: W, height: H },
+        { width: size(), height: size() },
+      ][(i + n) % 8];
+      const faces = Array.from({ length: n }, () => {
+        const w = 0.01 + random() * 0.35,
+          h = 0.01 + random() * 0.35;
+        const x = position(w),
+          y = position(h);
+        const landmarks = Array.from(
+          { length: 5 },
+          () =>
+            /** @type {[number,number]} */ ([
+              x + w * (1.6 * random() - 0.3),
+              y + h * (1.6 * random() - 0.3),
+            ]),
+        );
+        return {
+          x,
+          y,
+          w,
+          h,
+          score: 0.75 + random() / 4,
+          turns: Math.floor(random() * 4),
+          landmarks,
+        };
+      });
+      const d = await automatic({ ...photo, width, height }, shape, faces);
+      assert.deepEqual(d.image, { width: W, height: H });
+      const c = d.crop;
+      assert.ok(Object.values(c).every(Number.isInteger));
+      assert.ok(c.left >= 0 && c.top >= 0 && c.width > 0 && c.height > 0);
+      assert.ok(c.left + c.width <= W && c.top + c.height <= H);
+      if (d.mode === "fit") {
+        fitted++;
+        assert.deepEqual(c, { left: 0, top: 0, width: W, height: H });
+        assert.ok(d.fallback);
+        continue;
+      }
+      assert.ok(
+        Math.abs(c.width * shape.height - c.height * shape.width) <=
+          Math.max(shape.width, shape.height) / 2,
+      );
+      const inside = (/** @type {number} */ x, /** @type {number} */ y) =>
+        assert.ok(
+          x >= c.left &&
+            x <= c.left + c.width &&
+            y >= c.top &&
+            y <= c.top + c.height,
+        );
+      for (const { used, zone, eyes } of d.faces) {
+        if (!used) continue;
+        croppedFaces++;
+        inside(zone.left, zone.top);
+        inside(zone.left + zone.width, zone.top + zone.height);
+        assert.equal(eyes.length, 2);
+        for (const [x, y] of eyes) inside(x, y);
+      }
+    }
+  }
+  assert.ok(croppedFaces > 100 && fitted > 100);
+});
+
+test("smart content: broken pixels after readable metadata cache one whole-photo exception", async (t) => {
+  const { photo } = await fixture(t);
+  const png = await sharp(photo.file).png().toBuffer();
+  await writeFile(photo.file, png.subarray(0, 100));
+  assert.equal((await sharp(photo.file).metadata()).width, photo.width);
+  let saves = 0;
+  const cache = new SmartCropCache(() => saves++);
+  const input = {
+    shape: tall,
+    version: SMART_VERSION,
+    aspect: "3x4",
+    source: fingerprint(photo),
+    slot: "sample/3x4",
+    manual: null,
+  };
+  const entry = { faces: 0, box: null };
+  const d = await cache.get(photo, input, entry);
+  assert.equal(d.mode, "fit");
+  assert.equal(d.share, 1);
+  assert.deepEqual(d.exceptions, ["analysis unavailable"]);
+  assert.equal(await cache.get(photo, input, entry), d);
+  assert.equal(saves, 1);
 });
 
 test("smart page: exception filter, guides and clamped move and resize", async (t) => {
@@ -366,6 +520,8 @@ test("smart API: three frame types, authenticated tablet, manual override, resta
   const padView = await json(tablet);
   assert.equal(padView.aspect, "8x5");
   assert.equal(padView.crop.width, 960);
+  assert.equal((await json(pad + crop + "?shape=portrait")).aspect, "5x8");
+  assert.equal((await json(tablet)).aspect, "8x5");
   await json(pad + crop, "PUT", { ...a, crop: override }, 409);
   await json(pad + crop, "PUT", {
     ...padView,
@@ -441,6 +597,16 @@ test("smart API: three frame types, authenticated tablet, manual override, resta
   const decision = await json(paper);
   assert.equal(decision.aspect, "3x4");
   assert.equal(decision.crop.left, 15);
+  const landscape = paper + "?shape=landscape";
+  const alternate = await json(landscape);
+  assert.deepEqual(alternate.shape, { width: 1600, height: 1200 });
+  await json(paper + "?shape=square", "GET", undefined, 400);
+  await json(landscape, "PUT", { ...decision, crop: null }, 409);
+  await json(landscape, "PUT", { ...alternate, crop: override });
+  assert.deepEqual((await json(landscape)).crop, override);
+  assert.deepEqual(await json(paper), decision);
+  await json(landscape, "PUT", { ...alternate, crop: null });
+  assert.deepEqual(await json(landscape), alternate);
   await json(paper, "PUT", {
     ...decision,
     crop: { left: 750, top: 0, width: 450, height: 600 },
@@ -464,7 +630,9 @@ test("smart API: three frame types, authenticated tablet, manual override, resta
   assert.equal(group.fallback, "group does not fit");
   // Portrait Auto has no matching sources. The landscape photo stays
   // selectable and its smart exception belongs to the portrait aspect.
-  await json(admin + "paper", "PATCH", { settings: { match_orientation: true } });
+  await json(admin + "paper", "PATCH", {
+    settings: { match_orientation: true },
+  });
   const { photos } = await json(admin + "paper/photos");
   assert.deepEqual(photos, [{ guid: photo.guid, taken: photo.taken }]);
   const choice = photos[0].guid.toUpperCase();

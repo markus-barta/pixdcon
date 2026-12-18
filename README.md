@@ -297,8 +297,11 @@ New OpenPaper frames start here. Inkplate still starts on **Fill the screen** an
 frames keep their saved setting. The iPad owns its settings and must advertise `smart`
 in `capabilities.settings.fit` before the page offers it.
 
-**Review smart crops** works on any frame, even before switching. Hover or focus a
-preview to see the crop, thirds, faces, eyes and protected zones. The percentage is the
+**Review smart crops** works on any frame, even before switching. **Shape** starts
+at **Current**. Select **Portrait** or **Landscape** to prepare the other crop without
+turning the frame or changing playback. OpenPaper’s orientation filter follows the
+selected shape during review. Hover or focus a preview to see the crop, thirds,
+faces, eyes and protected zones. The percentage is the
 share of the original photo kept. **Exceptions only** shows automatic fits, kept detections
 below 85% confidence and photos where the largest face covers less than 2% of the image.
 **Edit crop** lets you drag the frame and resize from its lower right corner. Arrow keys
@@ -309,17 +312,22 @@ photo and aspect, so portrait and landscape can differ. Only Smart fill uses the
 Smart fill ignores passers-by below 15% of the largest face area. It protects the eyes and
 adds room above the face (40% of its height), at the sides (20% of its width each) and below
 (15% of its height). Within these limits it aims for eyes on the upper third, centres a
-frontal face or group and leaves space in the direction a single person looks. If the
-protected region cannot fit, the frame shows the whole photo. With no detections, edge
+frontal face or group and leaves space in the direction a single person looks.
+The margins follow the head’s rotation. A sideways face is centred on both axes.
+If the protected region cannot fit, the frame shows the whole photo. With no detections, edge
 density, saturation, local contrast and a small preference for the centre guide the crop.
+If content analysis fails, the frame tries the whole photo and the review lists an exception.
 A missed face cannot be protected. YuNet results and automatic decisions are cached in
 `faces.json` by source fingerprint, with decisions split by aspect and algorithm version.
-Manual rectangles live in `clients.json`.
+Manual rectangles live in `clients.json`. Album sync clears detections, decisions and
+manual crops for removed or replaced photos. Hidden photos keep their crops.
 
 `GET /api/v2/frames/clients/<name>/photos` lists available photos. Append
 `/crops/<guid>` to `/api/v2/frames/clients/<name>` to inspect one decision with GET.
 PUT `{source, aspect, crop}` there using the returned source and aspect. A crop is
 `{left, top, width, height}` in whole EXIF-upright source pixels, or `null` to reset.
+For a specific shape append `?shape=portrait` or `?shape=landscape` to the admin
+photo list, decision GET and PUT. Omit it for the current shape.
 A changed photo or aspect returns 409. An iPad can GET the same decision with Bearer
 authentication at `/api/v2/clients/<name>/crops/<guid>`. It should report its rotated
 stage as `capabilities.viewport: {width, height}`. Without it the preview uses the

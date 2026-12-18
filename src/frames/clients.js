@@ -713,6 +713,21 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /** @param {(guid: string, source: string) => boolean} stale */
+  pruneCrops(stale) {
+    let changed = false;
+    for (const client of this.clients.values()) {
+      if (!client.crops) continue;
+      for (const [slot, saved] of Object.entries(client.crops)) {
+        if (stale(slot.split("/")[0], saved.source)) {
+          delete client.crops[slot];
+          changed = true;
+        }
+      }
+    }
+    if (changed) this.#dirty();
+  }
+
   // --- settings --------------------------------------------------------------
 
   /** @param {string} name @returns {ClientRecord} */
