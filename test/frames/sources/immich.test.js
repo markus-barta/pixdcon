@@ -1,0 +1,314 @@
+/**
+ * Immich adapter against synthetic API responses. No network.
+ */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import immich from "../../../src/frames/sources/immich.js";
+import {
+  IMMICH_API_KEY,
+  IMMICH_SHARE,
+  IMMICH_VERSION,
+  immichAsset,
+} from "./fixtures.js";
+import { assertClean, captureLog, clockAt, nodeFs, nodePath, readStream } from "./harness.js";
+
+const LINK = `https://photos.example/share/${IMMICH_SHARE}`;
+const SECRETS = [IMMICH_SHARE, IMMICH_API_KEY];
+const PHOTO = immichAsset();
+const VIDEO = immichAsset({
+  id: "22222222-2222-4222-8222-222222222222",
+  type: "VIDEO",
+  originalMimeType: "video/mp4",
+  checksum: "checksum-video-2",
+  exifInfo: { exifImageWidth: 1920, exifImageHeight: 1080, fileSizeInByte: 50 },
+});
+
+/**
+ * @param {(url: URL, init: RequestInit | undefined) => Response | Promise<Response>} handler
+ * @param {{ apiKey?: string, file?: string }} [credential]
+ */
+function create(handler, credential = {}) {
+  /** @type {string[]} */
+  const calls = [];
+  const log = captureLog();
+  /** @type {import("../../../src/frames/sources/deps.js").SourceDeps} */
+  const bundle = {
+    fetch(input, init) {
+      const url = new URL(String(input));
+      calls.push(`${init?.method ?? "GET"} ${url.pathname}${url.search}`);
+      return Promise.resolve(handler(url, init));
+    },
+    fs: nodeFs(),
+    path: nodePath,
+    log: log.log,
+    clock: clockAt(),
+    env: {
+      get(name) {
+        return name === "PIXDCON_IMMICH" ? credential.apiKey : undefined;
+      },
+    },
+  };
+  const config = {
+    link: LINK,
+    ...(credential.apiKey != null || credential.file != null
+      ? {
+          credential: credential.file
+            ? { file: credential.file }
+            : { env: "PIXDCON_IMMICH" },
+        }
+      : {}),
+  };
+  const before = JSON.stringify(config);
+  const source = immich.create(config, bundle);
+  return { source, calls, log, before, config };
+}
+
+test("matches an Immich share and not a Google or plain http link", () => {
+  assert.equal(immich.matches(LINK), true);
+  assert.equal(immich.matches(`http://127.0.0.1:9/share/${IMMICH_SHARE}`), true);
+  assert.equal(immich.matches("https://photos.google.com/share/abcdefghij?key=abc"), false);
+  assert.equal(immich.matches("http://photos.example/share/abcdefghij"), false);
+  assert.equal(immich.matches("https://photos.example/albums/abcdefghij"), false);
+  assert.equal(immich.id, "immich");
+  assert.equal(immich.label, "Immich");
+});
+
+test("detects the server version, pages an album, and streams original or preview", async () => {
+  const { source, calls, log, before, config } = create((url) => {
+    if (url.pathname === "/api/server/version") {
+      assert.equal(url.searchParams.has("key"), false);
+      return json(IMMICH_VERSION);
+    }
+    if (url.pathname === "/api/shared-links/me") {
+      assert.equal(url.searchParams.get("key"), IMMICH_SHARE);
+      return json({
+        id: "share-1",
+        album: { id: "album-1234-abcd", albumName: "Trip" },
+        allowDownload: true,
+        assets: [],
+      });
+    }
+    if (url.pathname === "/api/albums/album-1234-abcd") {
+      const page = url.searchParams.get("page");
+      if (page == null) {
+        return json({
+          id: "album-1234-abcd",
+          assetCount: 2,
+          assets: { items: [PHOTO], nextPage: "cursor-2" },
+        });
+      }
+      assert.equal(page, "cursor-2");
+      return json({
+        id: "album-1234-abcd",
+        assetCount: 2,
+        assets: { items: [VIDEO], nextPage: null },
+      });
+    }
+    if (url.pathname.endsWith("/original")) return new Response("full-bytes", { status: 200, headers: { "content-type": "image/jpeg" } });
+    if (url.pathname.endsWith("/thumbnail")) {
+      assert.equal(url.searchParams.get("size"), "preview");
+      return new Response("preview-bytes", { status: 200, headers: { "content-type": "image/jpeg" } });
+    }
+    return json({}, 404);
+  });
+  assert.equal(source.describe().link, "https://photos.example/share/redacted");
+  assert.equal(source.describe().status, "ready");
+  const listed = await source.list({ signal: new AbortController().signal });
+  assert.equal(listed.complete, true);
+  assert.deepEqual(
+    listed.items.map((item) => [item.guid, item.kind, item.taken, item.width]),
+    [
+      [PHOTO.id, "photo", "2024-05-01T10:00:00.000Z", 4000],
+      [VIDEO.id, "video", "2024-05-01T08:00:00.000Z", 1920],
+    ],
+  );
+  assert.equal(listed.items[0]?.etag, "checksum-photo-1");
+  const again = await source.list({ signal: new AbortController().signal });
+  assert.deepEqual(
+    again.items.map((item) => item.guid),
+    listed.items.map((item) => item.guid),
+  );
+  const full = await source.open(listed.items[0], { variant: "full" });
+  const large = await source.open(listed.items[0], { variant: "large" });
+  assert.ok("stream" in full && !("url" in full));
+  assert.equal((await readStream(/** @type {import("node:stream").Readable} */ (full.stream))).toString(), "full-bytes");
+  assert.equal((await readStream(/** @type {import("node:stream").Readable} */ (large.stream))).toString(), "preview-bytes");
+  assert.equal(JSON.stringify(config), before);
+  assertClean(`${JSON.stringify(source.describe())}\n${log.text()}`, SECRETS);
+  assert.equal(calls.some((call) => call.includes(`key=${IMMICH_SHARE}`)), true);
+  assert.equal(calls.some((call) => call.includes("x-api-key")), false);
+  assert.equal(calls.some((call) => call.includes("/api/server/version")), true);
+  assert.equal(calls.some((call) => call.includes("page=cursor-2")), true);
+});
+
+test("sends an API key only to the configured host and drops it on a redirect", async () => {
+  let other = 0;
+  const { source, log } = create((url, init) => {
+    if (url.hostname === "evil.example") {
+      other += 1;
+      const headers = headersOf(init);
+      if (headers.get("x-api-key") != null) other += 10;
+      return json({ ok: false }, 200);
+    }
+    if (url.pathname === "/api/server/version") {
+      assert.equal(headersOf(init).get("x-api-key"), IMMICH_API_KEY);
+      return new Response("", {
+        status: 302,
+        headers: { location: "https://evil.example/api/server/version?key=stolen" },
+      });
+    }
+    return json({}, 500);
+  }, { apiKey: IMMICH_API_KEY });
+  const error = await source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.equal(other, 0);
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /another host/);
+  assert.equal(source.describe().status, "error");
+  assertClean(`${error.message}\n${log.text()}`, SECRETS);
+});
+
+test("a missing credential is a clear error and is never requested", async () => {
+  let called = 0;
+  const log = captureLog();
+  const bare = immich.create(
+    { link: LINK, credential: { env: "PIXDCON_IMMICH_MISSING" } },
+    {
+      fetch() {
+        called += 1;
+        return Promise.resolve(json(IMMICH_VERSION));
+      },
+      fs: nodeFs(),
+      path: nodePath,
+      log: log.log,
+      clock: clockAt(),
+      env: {
+        get() {
+          return undefined;
+        },
+      },
+    },
+  );
+  assert.equal(bare.describe().status, "auth-missing");
+  const error = await bare.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.equal(called, 0);
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /authentication is required/);
+  assertClean(`${error.message}\n${log.text()}`, SECRETS);
+});
+
+test("401 without a credential asks for authentication; a refused key does not echo it", async () => {
+  const noKey = create((url) => json({}, url.pathname.endsWith("version") ? 401 : 200));
+  const missing = await noKey.source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(missing instanceof Error);
+  assert.match(missing.message, /authentication is required/);
+  assert.equal(noKey.source.describe().status, "auth-missing");
+
+  const refused = create(() => json({}, 401), { apiKey: IMMICH_API_KEY });
+  const error = await refused.source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /refused the credential/);
+  assertClean(`${error.message}\n${refused.log.text()}`, SECRETS);
+});
+
+test("a changed payload, an old server, and a thrown URL stay free of the share key", async () => {
+  const changed = create((url) =>
+    json(url.pathname.endsWith("version") ? IMMICH_VERSION : { unexpected: true }),
+  );
+  const format = await changed.source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(format instanceof Error);
+  assert.match(format.message, /format changed/);
+
+  const old = create((url) =>
+    json(url.pathname.endsWith("version") ? { major: 1, minor: 90, patch: 0 } : {}),
+  );
+  const unsupported = await old.source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(unsupported instanceof Error);
+  assert.match(unsupported.message, /not supported/);
+
+  const blown = create(() => {
+    throw new Error(`nope ${LINK}?key=${IMMICH_SHARE} ${IMMICH_API_KEY}`);
+  }, { apiKey: IMMICH_API_KEY });
+  const failed = await blown.source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(failed instanceof Error);
+  assert.match(failed.message, /request failed/);
+  assertClean(
+    `${format.message}\n${unsupported.message}\n${failed.message}\n${changed.log.text()}\n${old.log.text()}\n${blown.log.text()}`,
+    SECRETS,
+  );
+});
+
+test("originals are refused when the share disables download; previews still open", async () => {
+  const asset = immichAsset();
+  const { source } = create((url) => {
+    if (url.pathname === "/api/server/version") return json(IMMICH_VERSION);
+    if (url.pathname === "/api/shared-links/me") {
+      return json({ album: null, allowDownload: false, assets: [asset], assetCount: 1 });
+    }
+    if (url.pathname.endsWith("/thumbnail")) return new Response("preview", { status: 200 });
+    return new Response("no", { status: 403 });
+  });
+  const listed = await source.list({ signal: new AbortController().signal });
+  const blocked = await source.open(listed.items[0], { variant: "full" }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(blocked instanceof Error);
+  assert.match(blocked.message, /does not allow original downloads/);
+  const preview = await source.open(listed.items[0], { variant: "large" });
+  assert.equal((await readStream(/** @type {import("node:stream").Readable} */ (preview.stream))).toString(), "preview");
+});
+
+test("a truncated album without a next page is a format error", async () => {
+  const { source } = create((url) => {
+    if (url.pathname.endsWith("version")) return json(IMMICH_VERSION);
+    if (url.pathname.endsWith("/me")) {
+      return json({
+        album: null,
+        assets: [immichAsset()],
+        assetCount: 5,
+      });
+    }
+    return json({}, 404);
+  });
+  const error = await source.list({ signal: new AbortController().signal }).then(
+    () => null,
+    (caught) => caught,
+  );
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /format changed/);
+});
+
+/** @param {unknown} body @param {number} [status] */
+function json(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** @param {RequestInit | undefined} init */
+function headersOf(init) {
+  return new Headers(init?.headers);
+}
