@@ -48,7 +48,7 @@ port.on("message", async (/** @type {{id: number, op: string, args: any}} */ mes
       port.postMessage({
         id,
         ok: true,
-        value: { box: focusBox(faces, args.width, args.height), faces: faces.length },
+        value: { box: focusBox(faces, args.width, args.height), faces: faces.length, ...(faces.length ? { detections: faces } : {}) },
       });
     } else {
       port.postMessage({ id, ok: false, error: `unknown operation ${op}` });

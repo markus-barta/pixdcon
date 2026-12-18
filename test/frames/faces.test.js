@@ -332,6 +332,7 @@ test("inference: the drawn face is found, upright and turned, with its eyes wher
   const turned = await sharp(jpeg).rotate(90).jpeg({ quality: 90 }).toBuffer();
   const [side] = await detectFaces(turned);
   assert.ok(side, "found lying down");
+  assert.equal(side.turns, 1);
   // Upright (x, y) → turned (1 - y - h, x) in fractions.
   near(side.x, 1 - face.y - face.h, 0.03);
   near(side.y, face.x, 0.03);

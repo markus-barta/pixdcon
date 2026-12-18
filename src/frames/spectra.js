@@ -88,7 +88,7 @@ export const CALIBRATION_HASH = createHash("sha256")
 /** @typedef {{name: string, index: number, rgb: number[], mixLab?: number[]}} Ink */
 /** @typedef {{saturation?: number, contrast?: number}} Tone */
 /** @typedef {{method?: Dither, serpentine?: boolean}} Mixing */
-/** @typedef {{orientation?: 0|90|180|270, fit?: "fit"|"fill", focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
+/** @typedef {{orientation?: 0|90|180|270, fit?: "fit"|"fill"|"smart", crop?: import("./smart-crop.js").Rect|null, focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
 const KERNELS = Object.freeze({
   "jarvis-judice-ninke": {
     divisor: 48,
@@ -269,7 +269,7 @@ function settings(o) {
     throw new RangeError("invalid Spectra tone or inset");
   if (!Object.hasOwn(KERNELS, dither) || typeof serpentine !== "boolean")
     throw new RangeError("invalid Spectra mixing");
-  if (o.fit !== undefined && !["fit", "fill"].includes(o.fit))
+  if (o.fit !== undefined && !["fit", "fill", "smart"].includes(o.fit))
     throw new RangeError("invalid fit");
   return {
     orientation,
@@ -279,6 +279,7 @@ function settings(o) {
     dither,
     serpentine,
     fit: o.fit ?? "fill",
+    crop: o.crop,
     focus: cleanFocus(o.focus),
   };
 }
@@ -416,7 +417,7 @@ export function encodeBmp(pixels) {
 
 /** Decode errors alone count towards skipping; worker/caching failures do not.
  * @param {Buffer|string} input @param {number} w @param {number} h
- * @param {{fit: "fill"|"fit", focus: import('./photo-layout.js').Box|null}} s
+ * @param {{fit: "fill"|"fit"|"smart", crop?: import("./smart-crop.js").Rect|null, focus: import('./photo-layout.js').Box|null}} s
  */
 async function photoRaster(input, w, h, s) {
   try {

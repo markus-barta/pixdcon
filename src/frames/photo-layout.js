@@ -84,7 +84,7 @@ export function intoBuffer(picture, pw, ph, orientation, width, height) {
 
 /** Decode upright and apply the shared crop or fit geometry, before either renderer dithers.
  * @param {Buffer|string} input @param {number} pw @param {number} ph
- * @param {{fit: "fill"|"fit", focus: Box|null}} s
+ * @param {{fit: "fill"|"fit"|"smart", crop?: import("./smart-crop.js").Rect|null, focus: Box|null}} s
  */
 export async function preparePhoto(input, pw, ph, s) {
   const meta = await sharp(input, { failOn: "error" }).metadata();
@@ -92,10 +92,10 @@ export async function preparePhoto(input, pw, ph, s) {
   const ih = meta.autoOrient?.height ?? meta.height;
   if (!iw || !ih) throw new Error("photo has no size");
   const source = sharp(input, { failOn: "error" }).autoOrient();
-  if (s.fit === "fill")
+  if (s.fit === "fill" || (s.fit === "smart" && s.crop))
     return {
       pipeline: source
-        .extract(fillCrop(iw, ih, pw, ph, s.focus))
+        .extract(s.fit === "smart" && s.crop ? s.crop : fillCrop(iw, ih, pw, ph, s.focus))
         .resize(pw, ph, { fit: "fill", kernel: "lanczos3" }),
       width: pw,
       height: ph,

@@ -26,7 +26,7 @@
  * A lone probe expires without consuming anything; restart preserves it.
  * Render first, persist before answering; serialize requests per frame.
  */
-import { statSync } from "node:fs";
+import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
 import { RENDERER_VERSION, CALIBRATION_HASH } from "./spectra.js";
 import { createHash } from "node:crypto";
@@ -122,7 +122,7 @@ export function openPaperOrientation(client) {
 }
 
 export class OpenPaperFrames {
-  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string, focus: (photo: import('./service.js').AlbumPhoto) => Promise<import('./service.js').Box|null>}} deps */
+  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string, geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => Promise<object>}} deps */
   constructor(deps) {
     this.deps = deps;
     /** @type {Map<string, Promise<unknown>>} */
@@ -150,18 +150,7 @@ export class OpenPaperFrames {
    * @param {string} guid
    */
   fingerprint(guid) {
-    const photo = this.deps.album.photo(guid);
-    if (!photo) return "missing";
-    let file = null;
-    try {
-      const s = statSync(photo.file);
-      file = [s.size, s.mtimeMs, s.ctimeMs, s.ino];
-    } catch {
-      /* Missing input is reported by the decoder. */
-    }
-    return createHash("sha256")
-      .update(JSON.stringify([photo, file]))
-      .digest("hex");
+    return fingerprint(this.deps.album.photo(guid));
   }
   /** @param {string} name */
   skipped(name) {
@@ -218,8 +207,8 @@ export class OpenPaperFrames {
       this.aspects.set(photo.guid, { fingerprint, aspect });
     }
   }
-  /** @param {string} name */
-  selection(name) {
+  /** @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
+  selection(name, review) {
     const left = this.deps.clients.hiddenFor(name);
     const skipped = new Set(this.skipped(name).map((p) => p.guid));
     const all = this.deps.album
@@ -227,7 +216,7 @@ export class OpenPaperFrames {
       .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
     const c = this.client(name);
     if (!c.settings.match_orientation) return { photos: all, fallback: false };
-    const landscape = openPaperOrientation(c).landscape;
+    const landscape = review ? review === "landscape" : openPaperOrientation(c).landscape;
     const matching = all.filter((p) => {
       const aspect = this.aspects.get(p.guid)?.aspect ?? p.width / p.height;
       return (
@@ -395,6 +384,7 @@ export class OpenPaperFrames {
     const orientation = openPaperOrientation(c);
     return {
       ...settings,
+      ...(c.settings.fit === "smart" ? { smart: smartInput(c, this.deps.album.photo(guid), orientation.buffer) } : {}),
       orientation: orientation.buffer,
       orientation_label: orientation.label,
       number:
@@ -464,7 +454,7 @@ export class OpenPaperFrames {
               );
             bmp = await render.renderSpectraComparison(photo.file, {
               ...options,
-              focus: await this.deps.focus(photo),
+              ...await this.deps.geometry(photo, options.smart),
             });
           } else
             bmp = card
@@ -473,8 +463,8 @@ export class OpenPaperFrames {
                   /** @type {import('./service.js').AlbumPhoto} */ (photo).file,
                   {
                     ...options,
-                    focus: await this.deps.focus(
-                      /** @type {import('./service.js').AlbumPhoto} */ (photo),
+                    ...await this.deps.geometry(
+                      /** @type {import('./service.js').AlbumPhoto} */ (photo), options.smart,
                     ),
                   },
                 );

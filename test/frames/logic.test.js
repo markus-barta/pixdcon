@@ -168,6 +168,32 @@ async function service(t, render = {}) {
   return { frames, dir, clock, warnings, list };
 }
 
+test("shared detection on replacement: only smart rejects a stale fingerprint, fill retries", async (t) => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let calls = 0;
+  const { frames, list } = await service(t, {
+    focus: async () => {
+      if (++calls === 1) {
+        started.resolve(undefined);
+        await resume.promise;
+      }
+      return { faces: 0, box: null };
+    },
+  });
+  const { guid } = list[0];
+  const fill = frames.preview("inkplate6", guid);
+  await started.promise;
+  const smart = assert.rejects(frames.crop("inkplate6", guid), { statusCode: 409, code: "photo_changed" });
+  list[0].bytes++;
+  resume.resolve(undefined);
+  await smart;
+  assert.equal(JSON.parse((await fill).toString()).fit, "fill");
+  assert.equal(calls, 2);
+  assert.equal((await frames.crop("inkplate6", guid)).source, frames.faces[guid].source);
+  assert.equal(calls, 2);
+});
+
 test("render cache: a setting changed while faces are found does not put that picture under the old id", async (t) => {
   /** @type {(value: {box: null, faces: number}) => void} */
   let release = () => {};
