@@ -29,6 +29,20 @@ Scene paths in the config are relative to the config file: `./scenes/ulanzi/cloc
 > the whole hsb1 stack (PIXD-107 is open to separate `pixdcon2-edge` from it). There is no
 > `~/docker/docker-compose.yml`; the stack lives in nixcfg.
 
+## Album rollback
+
+Before switching from legacy to 2026ff, take one private, consistent backup of
+`/data/frames/album/` (including `source.json`, `index.json` and `photos/`) and
+`/data/frames/clients.json` together. Use **Photos → Change link** for a switch
+in either direction on the current release. **Remove link** clears the mirror.
+
+The legacy-only release cannot read the 2026ff link or its hidden IDs. For an
+image rollback, coordinate the outage with FUNK and OPS. With the controller
+stopped, restore **both the entire album directory and clients.json from the same
+pre-switch backup** before starting the old image. Preserve permissions. This
+also rolls back subsequent pairing and settings changes. Check the album count,
+a rendered picture and the global and per-frame hidden lists after startup.
+
 ## Which path
 
 | Changed | Path |

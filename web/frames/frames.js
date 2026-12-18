@@ -306,6 +306,9 @@ function paintAlbum(album, now) {
   const toggle = q(".fa-toggle");
   toggle.hidden = !album.set;
   setAttr(toggle, "aria-expanded", String(open));
+  const source = album.sourceLabel ?? "iCloud (legacy)";
+  q(".fa-kind").textContent = album.transitioning ? "Showing the previous album until the new photos are ready" : "Checked every 15 minutes";
+  q("#fx-h-album").textContent = album.set ? `Photo album · ${source}` : "Photo album";
   const photos = Number(album.photos) || 0;
   const total = Number(progress?.total) || 0;
   const done = Math.min(total, Number(progress?.done) || 0);
@@ -327,7 +330,7 @@ function paintAlbum(album, now) {
     figure,
     progress && total > 0
       ? `<b class="num">${grouped(done)}</b><span>of ${plural(total, "photo")} downloaded</span>`
-      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>${album.lastSyncAt ? `<span class="fa-fig-sync">· synced ${agoHtml(album.lastSyncAt)}</span>` : ""}`,
+      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>${album.lastSyncAt ? `<span class="fa-fig-sync">· ${album.lastError ? "failed" : "synced"} ${agoHtml(album.lastSyncAt)}</span>` : ""}`,
   );
 
   // The sync: bar, phase, steps and figures. The bar's element stays, so its width moves.
@@ -376,12 +379,12 @@ function paintAlbum(album, now) {
     if (typeof album.url === "string" && album.url) {
       // Short and whole: the album's token cut in the middle; the full link
       // is the target and the tooltip.
-      const token = album.url.replace(/^.*#/, "");
+      const token = album.url.replace(/^.*[#/]/, "");
       const shown = `icloud.com · ${token.length > 14 ? `${token.slice(0, 8)}…${token.slice(-4)}` : token}`;
       facts.push(["Album link", `<a class="fa-url" href="${esc(album.url)}" title="${esc(album.url)}" target="_blank" rel="noopener noreferrer">${esc(shown)}${icon("link")}</a>`]);
     }
     const listed = Number(progress?.albumPhotos) || 0;
-    if (progress && total > 0)
+    if (progress && total > 0 && !album.transitioning)
       facts.push(["Here so far", `<span class="num">${listed > 0 ? `${grouped(photos)} of ${plural(listed, "photo")}` : plural(photos, "photo")}</span>`]);
     facts.push(["Last sync", album.syncing ? "running now" : agoHtml(album.lastSyncAt)]);
     if (album.lastOkAt !== album.lastSyncAt || album.lastError) facts.push(["Last good sync", agoHtml(album.lastOkAt)]);
@@ -1112,7 +1115,8 @@ async function setAlbum(url) {
   ui.albumBusy = url ? "save" : "clear";
   ui.albumNote = null;
   try {
-    await call("PUT", "/api/v2/frames/album", { url });
+    const source = /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value;
+    await call("PUT", "/api/v2/frames/album", url ? { url, source } : { url });
     const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
     input.value = "";
     ui.linkOpen = false;
@@ -1215,7 +1219,10 @@ async function onClick(event) {
     ui.linkOpen = true;
     render();
     const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
-    if (!input.value && typeof data.album?.url === "string") input.value = data.album.url;
+    if (!input.value && typeof data.album?.url === "string") {
+      input.value = data.album.url;
+      /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value = data.album.source ?? "sharedstreams";
+    }
     input.focus();
   } else if (act === "album-clear") {
     ui.albumConfirm = true;
@@ -1264,10 +1271,28 @@ async function onSubmit(event) {
   await card.saver.flushNow();
 }
 
+/** Suggest the source on paste or typing. The server validates both fields on save.
+ * @param {string} text */
+function albumSourceForLink(text) {
+  if (!URL.canParse(text)) return null;
+  const url = new URL(text);
+  if (url.username || url.password) return null;
+  if (url.origin === "https://photos.icloud.com" && /^\/shared\/album\/[A-Za-z0-9_-]+\/?$/.test(url.pathname))
+    return "photos-shared-album";
+  if (/^https?:$/.test(url.protocol) && /^(www\.)?icloud\.com$/.test(url.hostname) && url.pathname.startsWith("/sharedalbum") && url.hash)
+    return "sharedstreams";
+  return null;
+}
+
 /** @param {Event} event */
 function onInput(event) {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
+  if (target instanceof HTMLInputElement && target.id === "fx-album-url") {
+    const source = albumSourceForLink(target.value);
+    if (source) /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value = source;
+    return;
+  }
   const form = target.closest("form.fs");
   const card = form instanceof HTMLElement ? cards.get(form.dataset.name ?? "") : undefined;
   if (!card) return;
@@ -1399,13 +1424,19 @@ function mount(target) {
           <span class="fx-confirm-b"><button class="btn" type="button" data-act="confirm-no">Cancel</button><button class="btn danger" type="button" data-act="album-clear-yes">${icon("trash")}Remove link</button></span>
         </div>
         <form class="fa-link" hidden>
+          <label class="fa-source" for="fx-album-source">Source
+            <select class="input" id="fx-album-source">
+              <option value="sharedstreams">iCloud (legacy)</option>
+              <option value="photos-shared-album">iCloud (2026ff)</option>
+            </select>
+          </label>
           <label class="fa-link-l" for="fx-album-url">Album link</label>
           <div class="fa-link-row">
-            <span class="fa-link-in"><input class="input mono" id="fx-album-url" type="url" required autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="https://www.icloud.com/sharedalbum/#…" aria-describedby="fx-album-hint"></span>
+            <span class="fa-link-in"><input class="input mono" id="fx-album-url" type="url" required autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" placeholder="Paste a public iCloud album link" aria-describedby="fx-album-hint"></span>
             <button class="btn primary" type="submit">${icon("check")}Save link</button>
             <button class="btn" type="button" data-act="album-cancel">Cancel</button>
           </div>
-          <p class="fa-hint" id="fx-album-hint">The web link of a public iCloud shared album. pixdcon keeps it and checks the album every 15 minutes.</p>
+          <p class="fa-hint" id="fx-album-hint">Pasting a link selects its source. Use www.icloud.com/sharedalbum for legacy or photos.icloud.com/shared/album for 2026ff.</p>
         </form>
         <p class="fa-note slot" role="status" aria-live="polite"></p>
         <p class="vh fa-live" aria-live="polite"></p>

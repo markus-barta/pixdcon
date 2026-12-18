@@ -930,7 +930,7 @@ test("source: persisted with mode 0600, survives a restart, the token is never l
   assert.ok(lines.length > 0);
 });
 
-test("setSource: another album or null clears the mirror; the same album changes nothing", async (t) => {
+test("setSource: stage another legacy album, keep the same album and clear only on null", async (t) => {
   const { fake, album, dir, photosDir } = await setup(t);
   fake.state.items = [item("GUID-OLD1"), item("GUID-OLD2")];
   fake.state.albums[OTHER_TOKEN] = [item("GUID-NEW1")];
@@ -942,14 +942,16 @@ test("setSource: another album or null clears the mirror; the same album changes
   assert.deepEqual(await files(photosDir), ["GUID-OLD1.jpg", "GUID-OLD2.jpg"]);
 
   album.setSource(`https://www.icloud.com/sharedalbum/#${OTHER_TOKEN}`);
-  assert.equal(album.photos().length, 0);
-  assert.deepEqual(await files(photosDir), []);
+  assert.equal(album.status().transitioning, true);
+  assert.equal(album.photos().length, 2);
+  assert.deepEqual(await files(photosDir), ["GUID-OLD1.jpg", "GUID-OLD2.jpg"]);
   assert.deepEqual(await album.syncNow(), {
     ok: true,
     photos: 1,
     added: 1,
-    removed: 0,
+    removed: 2,
   });
+  assert.equal(album.status().transitioning, false);
   assert.deepEqual(await files(photosDir), ["GUID-NEW1.jpg"]);
 
   album.setSource(null);

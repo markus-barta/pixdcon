@@ -242,7 +242,7 @@ export function registerFrameRoutes(server, frames) {
     },
     {
       summary: "How the frame stands, what was changed at it, which commands it carried out",
-      body: "{release|fw, playing, photo, position, battery, settings (frame-owned types: the truth), capabilities (iPad: viewport {width,height} after rotation, settings.fit includes smart only if supported), done, ignored (keys of the last set not taken), …}",
+      body: "{release|fw, playing, photo, position, battery, album_source (iPad: sharedstreams or photos-shared-album), settings (frame-owned types: the truth), capabilities (iPad: viewport {width,height} after rotation, settings.fit includes smart only if supported), done, ignored (keys of the last set not taken), …}",
       ok: "like sync, without images",
     },
   );
@@ -251,7 +251,7 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
     summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests, left-out photos",
-    ok: "{album: {set, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients, pairing, hidden: [{guid, scope, at, taken}]}",
+    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients, pairing, hidden: [{guid, scope, at, taken}]}",
   });
 
   server.route(
@@ -259,12 +259,12 @@ export function registerFrameRoutes(server, frames) {
     "/api/v2/frames/album",
     async (ctx) => {
       const body = await ctx.body();
-      await frames.setAlbum(body.url ?? null);
+      await frames.setAlbum(body.url, body.source);
       return server.answer((await frames.overview()).album);
     },
     {
-      summary: "Set (or with url null clear) the iCloud shared album link; it is never shown again",
-      body: '{url: "https://www.icloud.com/sharedalbum/#…" | null}',
+      summary: "Set a public iCloud album link and source, or clear with url null",
+      body: '{url: string | null, source?: "sharedstreams" | "photos-shared-album"}',
       ok: "album status",
     },
   );

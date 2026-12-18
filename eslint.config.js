@@ -11,6 +11,7 @@ export default [
       "generated-scenes/",
       ".devenv/",
       ".claude/",
+      ".agent-out/", // Local research artifacts, including upstream minified bundles.
       // Pinned upstream bundle, verified by digest (scripts/verify-versioning-bundle.mjs).
       "vendor/",
     ],

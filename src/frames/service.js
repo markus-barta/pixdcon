@@ -56,10 +56,10 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /**
  * @typedef {object} AlbumLike what album.js AlbumSync offers
- * @property {(url: string|null) => void|Promise<void>} setSource
+ * @property {(url: string|null, source?: unknown) => void|Promise<void>} setSource
  * @property {() => boolean} hasSource
  * @property {() => Promise<{ok: boolean, photos: number, added: number, removed: number, error?: string}>} syncNow
- * @property {(afterMirror?: () => void) => void} start
+ * @property {(afterMirror?: (matches?: Map<string,string>) => void) => void} start
  * @property {() => void|Promise<void>} stop
  * @property {() => AlbumPhoto[]} photos
  * @property {(guid: string) => AlbumPhoto|undefined} photo
@@ -151,7 +151,13 @@ export class FramesService {
     } catch {
       this.faces = {};
     }
-    this.deps.album.start(() => this.#pruneCrops());
+    this.deps.album.start((matches) => {
+      if (matches?.size) {
+        const forward = this.deps.album.status().source === "photos-shared-album";
+        this.clients.migrateHidden(forward ? matches : new Map([...matches].map(([a, b]) => [b, a])));
+      }
+      this.#pruneCrops();
+    });
     for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
   }
 
@@ -767,7 +773,8 @@ export class FramesService {
       pairing: this.clients.pendingPairing(),
       // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
       hidden: this.clients.hiddenEntries().map(({ key, ...row }) => {
-        const guid = this.#guidOfKey(key);
+        const legacy = this.clients.legacyGuids.get(key);
+        const guid = legacy && inAlbum.has(legacy) ? legacy : this.#guidOfKey(key);
         return { guid, ...row, taken: this.deps.album.photo(guid)?.taken ?? null };
       }),
     };
@@ -820,6 +827,7 @@ export class FramesService {
 
   /** @param {string} key a photo's key (photoKeyOf) @returns {string} the album's photoGuid for it, else the dashed form of 32 hex digits, else the key */
   #guidOfKey(key) {
+    if (this.clients.legacyGuids.has(key)) return key;
     const known = this.deps.album.photos().find((photo) => keyOfGuid(photo.guid) === key);
     if (known) return known.guid;
     return /^[0-9A-F]{32}$/.test(key) ? `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20)}` : key;
@@ -839,9 +847,15 @@ export class FramesService {
    * @returns {{hidden?: {rev: number, all: string[], device: string[]}}}
    */
   hiddenAnswer(name) {
-    if (CLIENT_TYPES[this.clients.get(name).type].settingsBy !== "frame") return {};
+    const client = this.clients.get(name);
+    if (CLIENT_TYPES[client.type].settingsBy !== "frame") return {};
     const lists = this.clients.hiddenLists(name);
-    return { hidden: { rev: lists.rev, all: lists.all.map((key) => this.#guidOfKey(key)), device: lists.device.map((key) => this.#guidOfKey(key)) } };
+    const guids = (/** @type {string} */ key) => {
+      const legacy = this.clients.legacyGuids.get(key);
+      return legacy && client.state?.albumSource !== "photos-shared-album"
+        ? [key, legacy] : [this.#guidOfKey(key)];
+    };
+    return { hidden: { rev: lists.rev, all: lists.all.flatMap(guids), device: lists.device.flatMap(guids) } };
   }
 
   /**
@@ -868,7 +882,7 @@ export class FramesService {
       // the page takes it back (its playlist goes on as before it, when it has not moved on yet).
       for (const other of scope === "all" ? this.clients.list().map((client) => client.name) : [name]) {
         const next = this.clients.get(other).playlist?.next;
-        if (next && keyOfGuid(next) === key) this.clients.chooseNext(other, null);
+        if (next && this.clients.hiddenKey(keyOfGuid(next)) === this.clients.hiddenKey(key)) this.clients.chooseNext(other, null);
       }
     }
     return { ok: true, photo: this.#guidOfKey(key), scope };
@@ -905,12 +919,12 @@ export class FramesService {
     this.deps.logger.info(`[Frames] ${who} ${this.#guidOfKey(key)} ${where} (rev ${this.clients.hidden.rev})`);
   }
 
-  /** @param {unknown} url */
-  async setAlbum(url) {
+  /** @param {unknown} url @param {unknown} [source] */
+  async setAlbum(url, source) {
     if (url !== null && typeof url !== "string")
       throw new HttpError(400, "invalid_request", "url is the album's web link or null");
     try {
-      await this.deps.album.setSource(url);
+      await this.deps.album.setSource(url, source);
     } catch (error) {
       throw new HttpError(400, "invalid_album_link", error instanceof Error ? error.message : String(error));
     }

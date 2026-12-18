@@ -247,11 +247,21 @@ playlist of rendered 800×600 pictures with 8 grey levels), OpenPaper L (fetches
 and the iPad slideshow (gets
 settings and commands). Open **Devices** in the page; the photo frames are listed under the pixel displays:
 
-- **Album:** paste the link of a public iCloud shared album. It is synced every 15 minutes into
-  `<data dir>/frames/album/`. The page shows the link (a public album link on the LAN); it is never
-  in git or in the logs. While a sync
-  runs the page shows its step, photos done of the total, failures, size, speed, time elapsed and
-  left, and the newest photos as they arrive.
+- **Album** — Open **Photos → Change link** and paste a public album link. The form selects
+  **iCloud (legacy)** for `www.icloud.com/sharedalbum/#…` or **iCloud (2026ff)** for
+  `photos.icloud.com/shared/album/…`. A mismatched source or unsupported link leaves the
+  existing setting intact. The page shows the link on the LAN, the source, progress and
+  last sync result. For 2026ff, choose **Alle mit dem Link** in Apple's sharing options.
+  Anyone with that link can view the album. Keep it out of git and logs.
+  pixdcon checks every 15 minutes and stores the mirror in `<data dir>/frames/album/`.
+  Use **Change link** in either direction. **Remove link** clears the mirror immediately.
+  The previous album stays visible across failed listings, interrupted downloads and restarts
+  until at least 90% of the replacement photos are ready. Hidden choices transfer only for
+  isolated capture times with matching proportions and image content. Check **Left out
+  of the frames** after switching and hide any missed photos again, especially bursts.
+  The iPad keeps its legacy IDs until it reports the new source. New files get fresh
+  face detection, crops and decode attempts. See [album rollback](docs/DEPLOY.md#album-rollback)
+  before switching.
 - **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
   top of the page with the code, accept it when the codes match. The frame made up its own token;
   pixdcon keeps only its hash.

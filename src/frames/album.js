@@ -2,40 +2,21 @@
  * Album mirror: the photos of one public iCloud shared album, kept as a
  * folder for the photo frames.
  *
- * SOURCE. A shared album with "Public Website" switched on can be read
- * without an Apple login through the web interface behind
- * https://www.icloud.com/sharedalbum/#<token>. Apple does not document that
- * interface and may change it. Ported from omarchy-picture-frame
- * tablet/frame-sync.py, with the script's behaviour:
- *   - listing: POST https://pNN-sharedstreams.icloud.com/<token>/sharedstreams/webstream
- *     with {"streamCtag": null}. NN is the album's partition, read from the
- *     token in base 62 (the 2nd character when the token starts with "A",
- *     else the 2nd and 3rd). When the album lives on another partition Apple
- *     answers 330 with {"X-Apple-MMe-Host": "<host>"} and the listing is asked
- *     there again; at most 3 hosts, then the sync fails.
- *   - per photo the largest derivative (width x height) that has a checksum.
- *     Videos (mediaAssetType "video") are skipped; so is an item without a
- *     usable photoGuid or derivative. dateCreated, else batchDateCreated, is
- *     the taken date; it also becomes the file's modification time.
- *   - links: POST <same host>/<token>/sharedstreams/webasseturls with
- *     {"photoGuids": [...]}, 25 photos per call. The answer maps derivative
- *     checksums to {url_location, url_path}; the image is
- *     https://<url_location><url_path>.
+ * Sources resolve a link and return a complete listing with temporary links.
  *   - limits: every call is tried 3 times, 2 s and then 6 s apart: API calls
  *     on network errors, timeouts, HTTP 5xx and an unreadable 2xx answer;
- *     downloads on any failure. An API call gets timeoutMs (40 s), a
+ *     downloads on failure. Signed 401/403/410 restart the listing once
+ *     with fresh credentials. An API call gets timeoutMs (40 s), a
  *     download 3 x timeoutMs (120 s). Only one sync runs at a time.
  *   - incremental: a photo is kept as photos/<guid>.<jpg|png> and never
  *     downloaded again while that file is there; only missing photos are
  *     asked for. Leftover *.part files are removed after every sync.
- *   - file type: the script keeps what the bytes say (JPEG or PNG) and fails
- *     anything else. The derivative metadata carries no type, so a HEIC is
- *     only seen once downloaded. Here the next smaller derivative is tried
- *     then, until one is a JPEG or PNG (the script fails the photo at once).
+ *   - file type: keep only JPEG or PNG. Try smaller candidates when the
+ *     bytes are unsupported. Sources may also require a Sharp decode.
  *     A missing link or a failed download is not a reason to take a smaller
  *     derivative: that photo fails this sync and is tried again in the next.
  *
- * DELETION GUARD (the script's rule). Only files named <guid>.jpg or
+ * DELETION GUARD. Only files named <guid>.jpg or
  * <guid>.png in photos/ are ever deleted, and only after a listing that
  * returned at least one usable photo. A failed listing, an error answer, an
  * answer without a photo list (reported as an error) or an album that lists
@@ -44,15 +25,10 @@
  * album (index.json names a different album, e.g. after source.json was
  * edited by hand) are not this album's and are replaced by its first sync.
  *
- * CHANGING THE SOURCE. setSource() with another album, or with null, removes
- * the mirror at once: that is the user's decision, not an album's answer, so
- * the guard does not apply, and the frames never show the old album under
- * the new link. The new album is downloaded by the next sync (soon, when
- * started). The same album again changes nothing. A sync that is running
- * when the source changes is abandoned at its next step and writes nothing
- * more.
+ * Every link change leaves the published index visible until its replacement
+ * is ready. Only explicit clearing wipes it. A generation fences abandoned syncs.
  *
- * STORAGE under deps.dir: source.json {url} (mode 0600), index.json (the
+ * STORAGE under deps.dir: source.json {url, source?, previous?} (0600), index.json (the
  * photo list, paths relative to dir, plus a hash that identifies the album)
  * and photos/<guid>.<jpg|png>. Every write is a temporary file in the same
  * folder, renamed into place.
@@ -80,16 +56,13 @@ import {
   rmSync,
   writeSync,
 } from "node:fs";
-import {
-  mkdir,
-  readdir,
-  rename,
-  rm,
-  stat,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import sharp from "sharp";
+import { ExpiredAccess, isObject, SyncError } from "./album-source.js";
+import { sharedstreams } from "./sharedstreams.js";
+import { photosSharedAlbum } from "./photos-shared-album.js";
+export { parseAlbumToken, partitionHost } from "./sharedstreams.js";
 import { systemClock } from "../core/clock.js";
 
 /** @typedef {import("../types.js").Clock} Clock */
@@ -97,9 +70,9 @@ import { systemClock } from "../core/clock.js";
 
 /**
  * @typedef {object} AlbumPhoto
- * @property {string} guid iCloud photoGuid
- * @property {string} taken YYYY-MM-DD, the local date (process TZ) of dateCreated
- * @property {number} width of the stored derivative, from the album's metadata
+ * @property {string} guid stable photo key
+ * @property {string} taken YYYY-MM-DD, the local date (process TZ) of capture
+ * @property {number} width of the stored derivative
  * @property {number} height
  * @property {string} file absolute path
  * @property {number} bytes
@@ -127,6 +100,9 @@ import { systemClock } from "../core/clock.js";
 /**
  * @typedef {object} AlbumStatus
  * @property {boolean} set an album link is set
+ * @property {string|null} source
+ * @property {string|null} sourceLabel
+ * @property {boolean} transitioning
  * @property {number|null} lastSyncAt epoch ms the last sync ended (ok or not)
  * @property {number|null} lastOkAt epoch ms of the last sync that was ok
  * @property {string|null} lastError
@@ -150,33 +126,38 @@ import { systemClock } from "../core/clock.js";
  * @property {number} [retryDelayMs] first wait before a retry, default 2 s (then x3)
  */
 
-/**
- * @typedef {object} Derivative
- * @property {string} checksum
- * @property {number} width
- * @property {number} height
- */
-
-/** @typedef {{candidates: Derivative[], created: number|null}} Wanted */
+/** @typedef {import("./album-source.js").Wanted} Wanted */
+/** @typedef {import("./album-source.js").Source} Source */
 /** @typedef {{name: string, bytes: number}} Present */
 
-const ALPHABET =
-  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-const TOKEN = /^[0-9A-Za-z_;-]{10,128}$/;
+const SOURCES = [sharedstreams, photosSharedAlbum];
+
+/** @param {unknown} url @param {unknown} [choice] @returns {Source} */
+function resolve(url, choice) {
+  for (const adapter of SOURCES) {
+    const source = adapter(url);
+    if (!source) continue;
+    if (choice !== undefined && choice !== source.source)
+      throw new Error(
+        `This link requires ${source.label}. Select that source or paste its matching link.`,
+      );
+    return source;
+  }
+  if (choice !== undefined || (typeof url === "string" && url.includes("://")))
+    throw new Error(
+      "Unsupported album link. Use www.icloud.com/sharedalbum/#… or photos.icloud.com/shared/album/…",
+    );
+  throw new Error("invalid album link");
+}
+
 const GUID = /^[A-Za-z0-9-]{1,64}$/;
 const PHOTO_FILE = /^([A-Za-z0-9-]{1,64})\.(jpg|png)$/;
 const ENTRY_FILE = /^photos\/([A-Za-z0-9-]{1,64})\.(jpg|png)$/;
-const HOST = /^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const HEADERS = {
-  "Content-Type": "text/plain",
-  Origin: "https://www.icloud.com",
-  "User-Agent": "Mozilla/5.0",
-};
 const BATCH = 25;
 const TRIES = 3;
-const HOSTS = 3;
 const MAX_PHOTO_BYTES = 64 * 1024 * 1024;
+const DECODE = /** @type {const} */ ({ limitInputPixels: 100_000_000, failOn: "error" });
 const INTERVAL_MS = 15 * 60 * 1000;
 const TIMEOUT_MS = 40_000;
 const DOWNLOAD_FACTOR = 3;
@@ -186,90 +167,14 @@ const TIMED_OUT = Symbol("timed out");
 /** mirrorAlbum after a mirror that could not be removed: equal to no album, so its files are foreign. */
 const UNKNOWN_ALBUM = "-";
 
-/** An expected failure; its message is safe to show. */
-class SyncError extends Error {}
 /** A photo larger than MAX_PHOTO_BYTES: not retried. */
 class TooLarge extends SyncError {}
 /** The source changed while the sync ran. */
 class Abandoned extends Error {}
 
-/**
- * The album token of a share link (https://www.icloud.com/sharedalbum/#<token>,
- * also with a locale in the path) or of a bare token.
- *
- * @param {unknown} url
- * @returns {string}
- */
-export function parseAlbumToken(url) {
-  const invalid = () => new Error("invalid album link");
-  if (typeof url !== "string") throw invalid();
-  const text = url.trim();
-  const hash = text.indexOf("#");
-  let token = text;
-  if (hash >= 0) {
-    token = text.slice(hash + 1);
-    const page = text.slice(0, hash);
-    if (page !== "" && !isAlbumPage(page)) throw invalid();
-  }
-  token = token.trim().replace(/^\/+|\/+$/g, "");
-  if (!TOKEN.test(token)) throw invalid();
-  if (![...partitionDigits(token)].every((char) => ALPHABET.includes(char)))
-    throw invalid();
-  return token;
-}
-
-/**
- * The sharedstreams host the album is asked on first.
- *
- * @param {string} token a token from parseAlbumToken
- * @returns {string}
- */
-export function partitionHost(token) {
-  let partition = 0;
-  for (const char of partitionDigits(token))
-    partition = partition * 62 + ALPHABET.indexOf(char);
-  return `p${String(partition).padStart(2, "0")}-sharedstreams.icloud.com`;
-}
-
-/** @param {string} token */
-function partitionDigits(token) {
-  return token[0] === "A" ? token.slice(1, 2) : token.slice(1, 3);
-}
-
-/** @param {string} page the part of a link before "#" */
-function isAlbumPage(page) {
-  let link;
-  try {
-    link = new URL(page);
-  } catch {
-    return false;
-  }
-  return (
-    (link.protocol === "https:" || link.protocol === "http:") &&
-    /^(www\.)?icloud\.com$/i.test(link.hostname) &&
-    link.username === "" &&
-    link.password === "" &&
-    link.pathname.startsWith("/sharedalbum")
-  );
-}
-
 /** A short hash that tells albums apart in index.json without storing the token there. @param {string} token */
 function albumId(token) {
   return createHash("sha256").update(token).digest("hex").slice(0, 16);
-}
-
-/** @param {unknown} value @returns {value is Record<string, unknown>} */
-function isObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** @param {unknown} value */
-function toInt(value) {
-  const number =
-    typeof value === "number"
-      ? value
-      : Number.parseInt(String(value ?? ""), 10);
-  return Number.isSafeInteger(number) && number > 0 ? number : 0;
 }
 
 /** @param {number} ms @returns {string} YYYY-MM-DD in the process time zone */
@@ -277,40 +182,6 @@ function localDate(ms) {
   const date = new Date(ms);
   const pad = (/** @type {number} */ n) => String(n).padStart(2, "0");
   return `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-/** @param {Record<string, unknown>} item @returns {number|null} epoch ms */
-function createdAt(item) {
-  for (const stamp of [item.dateCreated, item.batchDateCreated]) {
-    if (typeof stamp !== "string" || stamp === "") continue;
-    const ms = Date.parse(stamp);
-    if (Number.isFinite(ms)) return ms;
-  }
-  return null;
-}
-
-/**
- * The item's derivatives that have a checksum, largest area first; equal
- * areas keep the album's order (the script takes the first of those).
- *
- * @param {Record<string, unknown>} item
- * @returns {Derivative[]}
- */
-function candidatesOf(item) {
-  if (!isObject(item.derivatives)) return [];
-  /** @type {Derivative[]} */
-  const list = [];
-  for (const derivative of Object.values(item.derivatives)) {
-    if (!isObject(derivative)) continue;
-    const { checksum } = derivative;
-    if (typeof checksum !== "string" || checksum === "") continue;
-    list.push({
-      checksum,
-      width: toInt(derivative.width),
-      height: toInt(derivative.height),
-    });
-  }
-  return list.sort((a, b) => b.width * b.height - a.width * a.height);
 }
 
 /** @param {Uint8Array} bytes @returns {"jpg"|"png"|null} */
@@ -382,7 +253,7 @@ function describe(error) {
 
 /** @param {string} text @param {string} token */
 function redact(text, token) {
-  let out = text;
+  let out = text.replace(/https?:\/\/[^\s]+/gi, "<url>");
   for (const form of new Set([token, encodeURIComponent(token)]))
     out = out.split(form).join("<album>");
   return out;
@@ -404,12 +275,14 @@ async function readText(response) {
   return await response.text();
 }
 
-/** @param {Response} response @returns {Promise<Buffer>} */
-async function readPhoto(response) {
+/** @param {Response} response @param {boolean} [signed] @returns {Promise<Buffer>} */
+async function readPhoto(response, signed) {
   if (!response.ok) {
     try {
       await response.body?.cancel();
     } catch {}
+    if (signed && ExpiredAccess.matches(response.status))
+      throw new ExpiredAccess(`HTTP ${response.status}`);
     throw new SyncError(`HTTP ${response.status}`);
   }
   const length = Number(response.headers.get("content-length"));
@@ -440,13 +313,15 @@ async function readPhoto(response) {
  *
  * @param {string} dir @param {string} name @param {Uint8Array} data
  * @param {number|null} mtimeMs modification time to give it
+ * @param {() => void} check reject a source change before the atomic rename
  */
-async function writeAtomic(dir, name, data, mtimeMs) {
+async function writeAtomic(dir, name, data, mtimeMs, check) {
   const temp = join(dir, `.${name}.${randomBytes(6).toString("hex")}.part`);
   try {
     await writeFile(temp, data, { flag: "wx", mode: 0o644 });
     if (mtimeMs !== null) await utimes(temp, mtimeMs / 1000, mtimeMs / 1000);
-    await rename(temp, join(dir, name));
+    check();
+    renameSync(temp, join(dir, name));
   } catch (error) {
     await rm(temp, { force: true });
     throw error;
@@ -467,6 +342,78 @@ async function scanPhotos(dir) {
     } catch {}
   }
   return present;
+}
+
+/** @param {import("sharp").Sharp} image */
+async function uprightSize(image) {
+  const info = await image.metadata();
+  return info.autoOrient ?? info;
+}
+
+/** Compare small upright RGB samples, allowing modest JPEG/resampling noise.
+ * A local difference can matter even if the rest of the picture is identical.
+ * @param {string} left @param {string} right */
+async function samePicture(left, right) {
+  const sample = (/** @type {string} */ file) =>
+    sharp(file, DECODE).autoOrient().resize(32, 32, { fit: "fill" })
+      .removeAlpha().toColourspace("srgb").raw().toBuffer();
+  try {
+    const a = await sample(left);
+    const b = await sample(right);
+    if (a.length !== b.length) return false;
+    let squared = 0;
+    for (let i = 0; i < a.length; i++) {
+      const delta = a[i] - b[i];
+      if (Math.abs(delta) > 16) return false;
+      squared += delta * delta;
+    }
+    return squared <= 3 ** 2 * a.length;
+  } catch {
+    return false;
+  }
+}
+
+/** Require the same isolated capture second on both sides. Include the
+ * entire replacement listing: even a still-missing download can be a burst
+ * neighbour. The old mirror stores capture time as the file's mtime.
+ * @param {string} dir @param {IndexEntry[]} before @param {IndexEntry[]} after
+ * @param {Map<string,Wanted>} wanted @param {() => void} check */
+async function matchPhotos(dir, before, after, wanted, check) {
+  /** @type {Map<number, IndexEntry|null>} */
+  const old = new Map();
+  /** @type {Map<number, IndexEntry|null>} */
+  const next = new Map();
+  const ready = new Map(after.map(entry => [entry.guid, entry]));
+  for (const entry of before) {
+    check();
+    try {
+      const { mtimeMs } = await stat(join(dir, entry.file));
+      const key = Math.floor(mtimeMs / 1000);
+      old.set(key, old.has(key) ? null : entry);
+    } catch {
+      // The missing photo could have been a neighbour of any candidate.
+      return new Map();
+    }
+  }
+  for (const { guid, created } of wanted.values()) {
+    if (created === null) continue;
+    const key = Math.floor(created / 1000);
+    next.set(key, next.has(key) ? null : ready.get(guid) ?? null);
+  }
+  /** @type {Map<string,string>} */
+  const matches = new Map();
+  for (const [time, photo] of next) {
+    check();
+    const prior = old.get(time);
+    if (!prior || !photo || prior.guid === photo.guid || prior.taken !== photo.taken) continue;
+    if ([-2, -1, 1, 2].some(d => old.has(time + d) || next.has(time + d))) continue;
+    if (!prior.width || !prior.height || !photo.width || !photo.height) continue;
+    const ratio = (prior.width * photo.height) / (prior.height * photo.width);
+    if (Math.abs(1 - ratio) >= 0.002) continue;
+    if (await samePicture(join(dir, prior.file), join(dir, photo.file)))
+      matches.set(prior.guid, photo.guid);
+  }
+  return matches;
 }
 
 /** @param {string} dir */
@@ -515,8 +462,10 @@ export class AlbumSync {
     this.retryDelayMs = option(deps.retryDelayMs, RETRY_DELAY_MS, 0);
     this.originFor =
       deps.originFor ?? ((/** @type {string} */ host) => `https://${host}`);
-    /** @type {string|null} */
-    this.token = null;
+    /** @type {Source|null} */
+    this.source = null;
+    /** @type {string|null} Previous index hash during migration. */
+    this.previous = null;
     /** Counts source changes; a sync of an older generation is abandoned. */
     this.generation = 0;
     /** @type {IndexEntry[]} */
@@ -525,6 +474,8 @@ export class AlbumSync {
     this.byGuid = new Map();
     /** @type {string|null} the album (albumId) the files on disk belong to, null when unknown */
     this.mirrorAlbum = null;
+    /** @type {string|null} Adapter of the published index, independent of the pending link. */
+    this.mirrorSource = null;
     /** @type {Promise<SyncResult>|null} */
     this.running = null;
     /** @type {object|null} identifies the run in `running` */
@@ -537,7 +488,7 @@ export class AlbumSync {
     /** @type {string|null} */
     this.lastError = null;
     this.started = false;
-    /** @type {(() => void) | undefined} */
+    /** @type {((matches?: Map<string,string>) => void) | undefined} */
     this.afterMirror = undefined;
     /** @type {Omit<AlbumProgress, "rate"|"elapsedMs">|null} */
     this.progress = null;
@@ -550,23 +501,39 @@ export class AlbumSync {
   }
 
   /**
-   * Set the album, or clear it with null. Throws Error("invalid album link")
-   * for anything parseAlbumToken refuses, and leaves everything as it was.
-   * Another album (or null) removes the mirror at once; see the header.
-   *
-   * @param {string|null} url
+   * @param {string|null} url @param {unknown} [choice]
    */
-  setSource(url) {
-    const token = url === null ? null : parseAlbumToken(url);
-    if (token === this.token) return;
-    if (token === null) rmSync(join(this.dir, "source.json"), { force: true });
-    else this.writeSource(`https://www.icloud.com/sharedalbum/#${token}`);
-    this.token = token;
+  setSource(url, choice) {
+    const source = url === null ? null : resolve(url, choice);
+    const same = source?.identity === this.source?.identity;
+    const previous = source && this.entries.length && this.mirrorAlbum !== albumId(source.identity)
+      ? this.mirrorAlbum
+      : null;
+    if (same && (!source || choice === undefined)) return;
+    if (!source) rmSync(join(this.dir, "source.json"), { force: true });
+    else
+      this.writeSource(
+        source,
+        same ? this.previous : previous,
+        choice !== undefined,
+      );
+    if (same) return;
+    this.previous = previous;
+    this.source = source;
     this.generation += 1;
     this.lastSyncAt = null;
     this.lastOkAt = null;
     this.lastError = null;
+    this.progress = null;
+    if (source) {
+      this.deps.logger.info(
+        previous ? "[frames] album link set, keeping the previous mirror until ready" : "[frames] album link set",
+      );
+      if (this.started) this.kickSoon();
+      return;
+    }
     this.setEntries([]);
+    this.mirrorSource = null;
     this.afterMirror?.();
     try {
       rmSync(join(this.dir, "photos"), { recursive: true, force: true });
@@ -578,16 +545,11 @@ export class AlbumSync {
         `[frames] the previous album's photos could not be removed: ${describe(error)}`,
       );
     }
-    this.deps.logger.info(
-      token === null
-        ? "[frames] album link removed, mirror cleared"
-        : "[frames] album link set, mirror cleared",
-    );
-    if (this.started && token !== null) this.kickSoon();
+    this.deps.logger.info("[frames] album link removed, mirror cleared");
   }
 
   hasSource() {
-    return this.token !== null;
+    return this.source !== null;
   }
 
   /**
@@ -622,7 +584,7 @@ export class AlbumSync {
   }
 
   /** First sync after startDelayMs, then every intervalMs.
-   * @param {() => void} [afterMirror] After publishing a final index or clearing the source, never during downloads. */
+   * @param {(matches?: Map<string,string>) => void} [afterMirror] After publishing a final index or clearing the source, never during downloads. */
   start(afterMirror) {
     if (this.started) return;
     this.afterMirror = afterMirror;
@@ -630,7 +592,7 @@ export class AlbumSync {
     this.ticker = this.clock.every(() => {
       this.tick();
     }, this.intervalMs);
-    if (this.token !== null) this.kickSoon();
+    if (this.source !== null) this.kickSoon();
   }
 
   /** Cancel the timers. A running sync finishes and schedules nothing. */
@@ -661,14 +623,17 @@ export class AlbumSync {
   /** @returns {AlbumStatus} */
   status() {
     return {
-      set: this.token !== null,
+      set: this.source !== null,
       lastSyncAt: this.lastSyncAt,
       lastOkAt: this.lastOkAt,
       lastError: this.lastError,
       photos: this.entries.length,
       syncing: this.running !== null,
       progress: this.progressNow(),
-      url: this.token === null ? null : `https://www.icloud.com/sharedalbum/#${this.token}`,
+      url: this.source?.url ?? null,
+      source: this.source?.source ?? null,
+      sourceLabel: this.source?.label ?? null,
+      transitioning: this.previous !== null,
     };
   }
 
@@ -679,7 +644,10 @@ export class AlbumSync {
     return {
       ...this.progress,
       elapsedMs,
-      rate: elapsedMs > 0 ? Math.round((this.progress.bytes * 1000) / elapsedMs) : 0,
+      rate:
+        elapsedMs > 0
+          ? Math.round((this.progress.bytes * 1000) / elapsedMs)
+          : 0,
     };
   }
 
@@ -698,7 +666,7 @@ export class AlbumSync {
   }
 
   tick() {
-    if (this.started && this.token !== null) void this.syncNow();
+    if (this.started && this.source !== null) void this.syncNow();
   }
 
   // -------------------------------------------------------------------------
@@ -718,7 +686,16 @@ export class AlbumSync {
     }
     try {
       const parsed = JSON.parse(text);
-      this.token = parseAlbumToken(isObject(parsed) ? parsed.url : undefined);
+      if (!isObject(parsed)) throw new Error();
+      this.source = resolve(
+        parsed.url,
+        parsed.source === undefined ? "sharedstreams" : parsed.source,
+      );
+      if (
+        typeof parsed.previous === "string" &&
+        /^[a-f0-9]{16}$/.test(parsed.previous)
+      )
+        this.previous = parsed.previous;
     } catch {
       this.deps.logger.warn(
         "[frames] album source.json holds no valid album link; no album set",
@@ -740,14 +717,28 @@ export class AlbumSync {
     if (!isObject(parsed) || typeof parsed.album !== "string") return;
     this.mirrorAlbum = parsed.album;
     // Another album's index (or no album set): its photos are not shown.
-    if (this.token === null || parsed.album !== albumId(this.token)) return;
+    if (!this.source) return;
+    if (parsed.album === albumId(this.source.identity)) this.previous = null;
+    else if (parsed.album !== this.previous) return;
+    // Older indexes predate the source field. Only a legacy mirror could
+    // have been staged for replacement by the previous implementation.
+    this.mirrorSource = typeof parsed.source === "string" ? parsed.source :
+      this.previous ? "sharedstreams" : this.source.source;
     this.setEntries(
       Array.isArray(parsed.photos) ? parsed.photos.filter(isEntry) : [],
     );
   }
 
-  /** @param {string} url */
-  writeSource(url) {
+  /** @param {Source} source @param {string|null} previous @param {boolean} explicit */
+  writeSource(source, previous, explicit) {
+    const config = {
+      url: source.url,
+      source:
+        explicit || source.source !== "sharedstreams"
+          ? source.source
+          : undefined,
+      previous: previous ?? undefined,
+    };
     mkdirSync(this.dir, { recursive: true });
     const temp = join(
       this.dir,
@@ -757,7 +748,7 @@ export class AlbumSync {
     try {
       const fd = openSync(temp, "wx", 0o600);
       try {
-        writeSync(fd, `${JSON.stringify({ url })}\n`);
+        writeSync(fd, `${JSON.stringify(config)}\n`);
         fsyncSync(fd);
       } finally {
         closeSync(fd);
@@ -786,19 +777,41 @@ export class AlbumSync {
 
   /** @param {number} generation @returns {Promise<SyncResult>} */
   async syncOnce(generation) {
-    const token = this.token;
+    const source = this.source;
     const counts = { added: 0, removed: 0 };
-    if (token === null || this.generation !== generation) {
+    if (source === null || this.generation !== generation) {
       return {
         ok: false,
         photos: this.entries.length,
         ...counts,
-        error: token === null ? "no album link set" : "the album link changed",
+        error: source === null ? "no album link set" : "the album link changed",
       };
     }
-    this.progress = { phase: "listing", startedAt: this.now(), total: 0, done: 0, failed: 0, bytes: 0, albumPhotos: 0, videos: 0 };
+    this.progress = {
+      phase: "listing",
+      startedAt: this.now(),
+      total: 0,
+      done: 0,
+      failed: 0,
+      bytes: 0,
+      albumPhotos: 0,
+      videos: 0,
+    };
     try {
-      const { failed, missing } = await this.mirror(token, generation, counts);
+      let result;
+      try {
+        result = await this.mirror(source, generation, counts, true);
+      } catch (error) {
+        if (!(error instanceof ExpiredAccess)) throw error;
+        this.check(generation);
+        // Never mix pages or derivative URLs from two listings. Reuse
+        // completed files and keep a single refresh budget per sync.
+        this.progress.phase = "listing";
+        this.progress.failed = 0;
+        result = await this.mirror(source, generation, counts, false);
+      }
+      const { failed, missing } = result;
+      this.check(generation);
       this.lastSyncAt = this.now();
       if (failed === 0) {
         this.lastOkAt = this.lastSyncAt;
@@ -810,7 +823,7 @@ export class AlbumSync {
       this.deps.logger.warn(`[frames] album sync: ${error}`);
       return { ok: false, photos: this.entries.length, ...counts, error };
     } catch (caught) {
-      if (caught instanceof Abandoned) {
+      if (caught instanceof Abandoned || this.generation !== generation) {
         return {
           ok: false,
           photos: this.entries.length,
@@ -818,7 +831,10 @@ export class AlbumSync {
           error: "the album link changed during the sync",
         };
       }
-      const error = redact(`album sync failed: ${describe(caught)}`, token);
+      const error = redact(
+        `album sync failed: ${describe(caught)}`,
+        source.token,
+      );
       this.lastSyncAt = this.now();
       this.lastError = error;
       this.deps.logger.warn(`[frames] ${error}`);
@@ -831,14 +847,27 @@ export class AlbumSync {
   /**
    * One pass: list, download what is missing, remove what is gone, write the index.
    *
-   * @param {string} token @param {number} generation
+   * @param {Source} source @param {number} generation
    * @param {{added: number, removed: number}} counts updated as it goes
+   * @param {boolean} canRefresh
    * @returns {Promise<{failed: number, missing: number}>}
    */
-  async mirror(token, generation, counts) {
+  async mirror(source, generation, counts, canRefresh) {
     const { logger } = this.deps;
-    const id = albumId(token);
-    const { host, items } = await this.listAlbum(token);
+    const { token } = source;
+    const id = albumId(source.identity);
+    const warn = (/** @type {string} */ reason) =>
+      logger.warn(
+        `[frames] download links not available (${redact(reason, token)})`,
+      );
+    const { items, downloadUrls } = await source.list({
+      originFor: this.originFor,
+      warn,
+      post: (url, headers, payload) => {
+        this.check(generation);
+        return this.post(url, headers, payload, source.signedRequests);
+      },
+    });
     this.check(generation);
 
     /** @type {Map<string, Wanted>} */
@@ -846,16 +875,15 @@ export class AlbumSync {
     let videos = 0;
     let unusable = 0;
     for (const item of items) {
-      if (!isObject(item)) {
+      if (item === null) {
         unusable += 1;
         continue;
       }
-      if (item.mediaAssetType === "video") {
+      if (item === "video") {
         videos += 1;
         continue;
       }
-      const guid = item.photoGuid;
-      const candidates = candidatesOf(item);
+      const { guid, candidates } = item;
       if (
         typeof guid !== "string" ||
         !GUID.test(guid) ||
@@ -865,7 +893,7 @@ export class AlbumSync {
         unusable += 1;
         continue;
       }
-      wanted.set(guid, { candidates, created: createdAt(item) });
+      wanted.set(guid, item);
     }
     logger.info(
       `[frames] album: ${items.length} items, ${wanted.size} photos, ${videos} videos skipped, ${unusable} unusable`,
@@ -875,6 +903,11 @@ export class AlbumSync {
     await mkdir(photosDir, { recursive: true });
     const present = await scanPhotos(photosDir);
     const foreign = this.mirrorAlbum !== null && this.mirrorAlbum !== id;
+    const migrating = this.previous !== null;
+    if (migrating && !wanted.size)
+      throw new SyncError(
+        "the new album lists no usable photos, keeping the previous album",
+      );
     const guarded = wanted.size === 0 && !foreign;
     const missing = [...wanted.keys()].filter((guid) => !present.has(guid));
     const stale = guarded
@@ -887,8 +920,14 @@ export class AlbumSync {
     logger.info(
       `[frames] mirror: ${present.size} present, ${missing.length} to download, ${stale.length} to remove`,
     );
+    const total = counts.added + missing.length;
     if (this.progress)
-      Object.assign(this.progress, { phase: "downloading", total: missing.length, albumPhotos: wanted.size, videos });
+      Object.assign(this.progress, {
+        phase: "downloading",
+        total,
+        albumPhotos: wanted.size,
+        videos,
+      });
     // Photos join the index as they arrive, so the count and the page fill
     // while the sync runs; the final index below replaces this list.
     /** @type {Map<string, IndexEntry>} */
@@ -899,7 +938,14 @@ export class AlbumSync {
     const fresh = new Map();
     for (let start = 0; start < missing.length; start += BATCH) {
       const batch = missing.slice(start, start + BATCH);
-      const links = await this.assetUrls(host, token, batch);
+      let links;
+      try {
+        links = await downloadUrls(batch);
+      } catch (error) {
+        this.check(generation);
+        warn(describe(error));
+        links = new Map();
+      }
       for (const guid of batch) {
         this.check(generation);
         try {
@@ -909,6 +955,7 @@ export class AlbumSync {
             /** @type {Wanted} */ (wanted.get(guid)),
             links,
             generation,
+            source,
           );
           // setSource may have run while the file was written: publish nothing then.
           this.check(generation);
@@ -918,19 +965,26 @@ export class AlbumSync {
           const want = /** @type {Wanted} */ (wanted.get(guid));
           growing.set(guid, {
             guid,
-            taken: want.created !== null ? localDate(want.created) : localDate(this.now()),
+            taken:
+              want.created !== null
+                ? localDate(want.created)
+                : localDate(this.now()),
             width: saved.width,
             height: saved.height,
             file: `photos/${saved.name}`,
             bytes: saved.bytes,
           });
-          this.setEntries([...growing.values()]);
+          if (!migrating) this.setEntries([...growing.values()]);
           if (this.progress) {
             this.progress.done += 1;
             this.progress.bytes += saved.bytes;
           }
         } catch (error) {
-          if (error instanceof Abandoned) throw error;
+          if (
+            error instanceof Abandoned ||
+            (canRefresh && error instanceof ExpiredAccess)
+          )
+            throw error;
           failed += 1;
           if (this.progress) this.progress.failed += 1;
           logger.warn(
@@ -938,19 +992,11 @@ export class AlbumSync {
           );
         }
       }
-      logger.debug(`[frames] downloaded ${counts.added} of ${missing.length}`);
+      logger.debug(`[frames] downloaded ${counts.added} of ${total}`);
     }
 
     this.check(generation);
     if (this.progress) this.progress.phase = "finishing";
-    for (const guid of stale) {
-      const file = /** @type {Present} */ (present.get(guid));
-      try {
-        await rm(join(photosDir, file.name));
-        present.delete(guid);
-        counts.removed += 1;
-      } catch {}
-    }
     await removeParts(photosDir);
     await removeParts(this.dir);
     if (guarded) return { failed, missing: missing.length };
@@ -965,7 +1011,11 @@ export class AlbumSync {
       const old = before.get(guid);
       const size =
         fresh.get(guid) ??
-        (old && old.file === relative ? old : want.candidates[0]);
+        (old && old.file === relative
+          ? old
+          : source.verifyDecode
+            ? await uprightSize(sharp(join(photosDir, file.name), DECODE))
+            : want.candidates[0]);
       const taken =
         want.created !== null
           ? localDate(want.created)
@@ -980,96 +1030,78 @@ export class AlbumSync {
       });
     }
     this.check(generation);
-    const text = `${JSON.stringify({ version: 1, album: id, photos: sorted(entries) }, null, 1)}\n`;
-    await writeAtomic(this.dir, "index.json", Buffer.from(text), null);
-    if (this.generation !== generation) {
-      // setSource ran during the write: this index belongs to the old album.
-      await rm(join(this.dir, "index.json"), { force: true });
-      throw new Abandoned();
-    }
+    // Require 90% of usable photos. If most of a previously large album
+    // became unreadable, count those unknown items too, up to its old size.
+    const expected = Math.max(
+      wanted.size,
+      Math.min(this.entries.length, wanted.size + unusable),
+    );
+    if (migrating && entries.length < Math.ceil(expected * 0.9))
+      throw new SyncError(
+        `only ${entries.length} of ${expected} photos ready, keeping the previous album`,
+      );
+    const matches = migrating && this.mirrorSource !== source.source
+      ? await matchPhotos(this.dir, this.entries, entries, wanted, () => this.check(generation))
+      : undefined;
+    this.check(generation);
+    const text = `${JSON.stringify({ version: 1, album: id, source: source.source, photos: sorted(entries) }, null, 1)}\n`;
+    await writeAtomic(this.dir, "index.json", Buffer.from(text), null, () =>
+      this.check(generation),
+    );
+    this.check(generation);
     this.mirrorAlbum = id;
+    this.mirrorSource = source.source;
     this.setEntries(entries);
-    this.afterMirror?.();
+    this.previous = null;
+    this.afterMirror?.(matches);
+    for (const guid of stale) {
+      this.check(generation);
+      const file = /** @type {Present} */ (present.get(guid));
+      try {
+        await rm(join(photosDir, file.name));
+        present.delete(guid);
+        counts.removed += 1;
+      } catch {}
+    }
     return { failed, missing: missing.length };
-  }
-
-  /**
-   * The album's items, following Apple's move to another partition host.
-   *
-   * @param {string} token
-   * @returns {Promise<{host: string, items: unknown[]}>}
-   */
-  async listAlbum(token) {
-    let host = partitionHost(token);
-    for (let hop = 0; hop < HOSTS; hop++) {
-      const { status, body } = await this.post(host, token, "webstream", {
-        streamCtag: null,
-      });
-      if (status === 330) {
-        const next = body["X-Apple-MMe-Host"];
-        if (typeof next !== "string" || !HOST.test(next))
-          throw new SyncError("album listing moved to an unusable host");
-        host = next;
-        continue;
-      }
-      if (status !== 200) {
-        const hint =
-          status === 401 || status === 403 || status === 404
-            ? " (is the album shared as a public website?)"
-            : "";
-        throw new SyncError(`album listing answered HTTP ${status}${hint}`);
-      }
-      if (!Array.isArray(body.photos))
-        throw new SyncError("album listing has no photo list");
-      return { host, items: body.photos };
-    }
-    throw new SyncError("album listing kept moving to other hosts");
-  }
-
-  /**
-   * Download links for these photos, by derivative checksum; empty when the
-   * call fails (each photo then fails with "no download link").
-   *
-   * @param {string} host @param {string} token @param {string[]} guids
-   * @returns {Promise<Record<string, unknown>>}
-   */
-  async assetUrls(host, token, guids) {
-    try {
-      const { status, body } = await this.post(host, token, "webasseturls", {
-        photoGuids: guids,
-      });
-      if (status === 200 && isObject(body.items)) return body.items;
-      this.deps.logger.warn(
-        `[frames] download links not available (HTTP ${status})`,
-      );
-    } catch (error) {
-      this.deps.logger.warn(
-        `[frames] download links not available (${redact(describe(error), token)})`,
-      );
-    }
-    return {};
   }
 
   /**
    * Store one photo: the largest derivative that turns out to be a JPEG or PNG.
    *
    * @param {string} photosDir @param {string} guid @param {Wanted} want
-   * @param {Record<string, unknown>} links @param {number} generation
+   * @param {Map<string,string>} links @param {number} generation @param {Source} source
    * @returns {Promise<{name: string, bytes: number, width: number, height: number}>}
    */
-  async download(photosDir, guid, want, links, generation) {
+  async download(photosDir, guid, want, links, generation, source) {
     for (const derivative of want.candidates) {
-      const link = links[derivative.checksum];
-      const url = isObject(link)
-        ? this.assetUrl(link.url_location, link.url_path)
-        : null;
-      if (url === null) throw new SyncError("no download link");
-      const bytes = await this.fetchBytes(url);
+      const url = links.get(derivative.checksum);
+      if (!url) throw new SyncError("no download link");
+      let bytes;
+      try {
+        bytes = await this.fetchBytes(url, source.signedRequests);
+      } catch (error) {
+        if (!source.signedRequests || error instanceof SyncError) throw error;
+        throw new SyncError("image download failed");
+      }
       const kind = kindOf(bytes);
       if (kind === null) continue;
+      if (source.verifyDecode) {
+        try {
+          const image = sharp(bytes, DECODE);
+          const info = await uprightSize(image);
+          await image.resize(1, 1).raw().toBuffer();
+          derivative.width = info.width;
+          derivative.height = info.height;
+        } catch {
+          continue;
+        }
+      }
       this.check(generation);
       const name = `${guid}.${kind}`;
-      await writeAtomic(photosDir, name, bytes, want.created);
+      await writeAtomic(photosDir, name, bytes, want.created, () =>
+        this.check(generation),
+      );
       return {
         name,
         bytes: bytes.length,
@@ -1080,26 +1112,19 @@ export class AlbumSync {
     throw new SyncError("not a JPEG or PNG");
   }
 
-  /** @param {unknown} location @param {unknown} path @returns {string|null} */
-  assetUrl(location, path) {
-    if (typeof location !== "string" || !HOST.test(location)) return null;
-    if (typeof path !== "string" || !path.startsWith("/") || /\s/.test(path))
-      return null;
-    return `${this.originFor(location)}${path}`;
-  }
-
   /**
    * POST a JSON body to one of the album's endpoints. Returns the status and
    * the parsed answer for every status below 500; retries the rest.
    *
-   * @param {string} host @param {string} token @param {string} endpoint @param {unknown} payload
-   * @returns {Promise<{status: number, body: Record<string, unknown>}>}
+   * @param {string} url @param {Record<string,string>} headers @param {unknown} payload @param {boolean} [signed]
+   * @returns {Promise<import("./album-source.js").Answer>}
    */
-  async post(host, token, endpoint, payload) {
-    const url = `${this.originFor(host)}/${token}/sharedstreams/${endpoint}`;
+  async post(url, headers, payload, signed) {
+    /** @type {RequestInit} */
     const init = {
       method: "POST",
-      headers: HEADERS,
+      redirect: signed ? "error" : "follow",
+      headers,
       body: JSON.stringify(payload),
     };
     let wait = this.retryDelayMs;
@@ -1130,9 +1155,13 @@ export class AlbumSync {
     throw new SyncError(problem);
   }
 
-  /** @param {string} url @returns {Promise<Buffer>} */
-  async fetchBytes(url) {
-    const init = { headers: { "User-Agent": HEADERS["User-Agent"] } };
+  /** @param {string} url @param {boolean} [signed] @returns {Promise<Buffer>} */
+  async fetchBytes(url, signed) {
+    /** @type {RequestInit} */
+    const init = {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      redirect: signed ? "error" : "follow",
+    };
     let wait = this.retryDelayMs;
     for (let attempt = 1; ; attempt++) {
       try {
@@ -1140,11 +1169,16 @@ export class AlbumSync {
           url,
           init,
           this.timeoutMs * DOWNLOAD_FACTOR,
-          readPhoto,
+          (response) => readPhoto(response, signed),
         );
         return body;
       } catch (error) {
-        if (error instanceof TooLarge || attempt >= TRIES) throw error;
+        if (
+          error instanceof TooLarge ||
+          error instanceof ExpiredAccess ||
+          attempt >= TRIES
+        )
+          throw error;
       }
       await this.clock.sleep(wait);
       wait *= 3;
