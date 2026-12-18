@@ -313,7 +313,9 @@ their existing buffer turns, independent of the sensor; select Auto to enable se
 tracking. Auto maps sensors 0/2 to Landscape (the same buffer as explicit 90) and 1/3
 to Portrait (explicit 0). Keep **Auto Rotation enabled on the frame**: the firmware
 handles the 180° flip for sensor 2/3; pixdcon adds no compensation. This mapping is
-anchored to the measured upright picture at sensor 2 with explicit 90.
+anchored to the measured upright picture at sensor 2 with explicit 90. Sensor 0 also
+means “flat or unclear”: the firmware starts at 0 when neither axis passes its threshold,
+so Auto selects landscape in that case too.
 The card shows labels such as “Landscape (auto, sensor 2)”. Landscape content is composed at
 1600×1200, captions included, then turned into the fixed 1200×1600 transport buffer.
 Orientation changes invalidate picture keys and ETags without changing wake pairing.

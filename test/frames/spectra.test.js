@@ -534,6 +534,7 @@ test("OpenPaper page: Auto and named overrides, fit and matching switch, effecti
   const facts = factsHtml(frame);
   assert.match(facts, /Picture orientation[\s\S]*Landscape \(auto, sensor 2\)/);
   assert.doesNotMatch(html, /Clockwise/);
+  assert.match(html, /Sensor 0 also means flat or unclear and selects landscape/);
   assert.match(facts, /No matching photos; showing all available photos/);
   assert.doesNotMatch(
     factsHtml({ ...frame, orientationFallback: false }),

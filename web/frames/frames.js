@@ -621,7 +621,9 @@ function paintDevice(card, now) {
   // How it hangs: the e-paper case turns with its picture; the iPad's case
   // turns round a photo it keeps upright itself (frames.css). An iPad that
   // reports no orientation hangs across, as the old drawing did.
-  const turn = Number(frame.settings?.orientation);
+  const turn = frame.type === "openpaper" && frame.effectiveOrientation?.buffer != null
+    ? frame.effectiveOrientation.buffer
+    : Number(frame.settings?.orientation);
   setAttr(device, "data-rot", String([0, 90, 180, 270].includes(turn) ? turn : frame.capabilities.includes("images") ? 0 : 90));
   if (!frame.capabilities.includes("images")) setAttr(device, "data-fit", frame.settings?.fit === "fit" ? "fit" : "fill");
   const want = pictureOf(frame);

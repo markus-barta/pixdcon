@@ -68,7 +68,8 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
   }));
   let set = true;
   const album = {
-    photos: () => photos,
+    // The real album constructs fresh records on every call.
+    photos: () => photos.map((photo) => ({ ...photo })),
     photo: (/** @type {string} */ guid) => photos.find((p) => p.guid === guid),
     hasSource: () => set,
     setSource: (/** @type {string|null} */ url) => {
@@ -1954,6 +1955,35 @@ test("OpenPaper fit: real server fill crop versus white-border whole photo; EXIF
     assert.equal(exif.status, 200);
     assert.deepEqual(corners(exif.body), [6, 0, 6, 6], `${mode} honours EXIF: black top-left turns to top-right`);
   }
+});
+
+for (const order of ["date", "random"])
+test(`OpenPaper fresh album records: choose, next/previous and matching in ${order} order`, async (t) => {
+  const s = await stack(t);
+  assert.notStrictEqual(s.album.photos()[0], s.album.photos()[0]);
+  for (const [i, p] of s.photos.entries()) Object.assign(p, {
+    width: [200, 100, 100, 200][i], height: [100, 200, 100, 100][i],
+  });
+  await s.patch({ order, night: null });
+  const choose = (/** @type {{photo?: string, step?: number}} */ body) => s.call("POST", "/api/v2/frames/clients/paper/next", body);
+  assert.equal((await choose({ photo: "b" })).status, 200, "default matching-off choice accepts a fresh record");
+  await s.patch({ match_orientation: true, orientation: 90 });
+  const listed = (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.photos;
+  assert.deepEqual(listed.map((/** @type {{guid: string}} */ p) => p.guid), ["a", "c", "d"]);
+  for (const photo of listed) {
+    const result = await choose({ photo: photo.guid.toUpperCase() });
+    assert.equal(result.status, 200, `visible match ${photo.guid} is selectable by normalized guid`);
+    assert.equal(result.body.next.guid, photo.guid);
+  }
+  assert.equal((await choose({ photo: "b" })).status, 409, "wrong shape is still excluded");
+  assert.equal((await choose({ photo: "missing" })).status, 404);
+  s.frames().clients.hide("paper", "C", "device");
+  assert.equal((await choose({ photo: "c" })).status, 409, "hidden square is still excluded");
+  assert.equal((await choose({ photo: "d" })).body.next.guid, "d");
+  assert.equal((await choose({ step: 1 })).body.next.guid, "a", "next wraps past wrong shape and hidden photos");
+  assert.equal((await choose({ step: -1 })).body.next.guid, "d", "previous skips wrong shape and hidden photos");
+  await s.device.wake({ wake: "button" });
+  assert.equal(s.current()?.guid, "d", "chosen fresh record reaches the frame");
 });
 
 test("OpenPaper matching: chooser, date/random playback, steps, EXIF axes, near-square, empty fallback and restart", async (t) => {

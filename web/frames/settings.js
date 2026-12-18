@@ -345,7 +345,7 @@ export function formHtml(frame, uid, zone) {
     const body = control(id, key, spec, frame.settings?.[key], field, frame);
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
-    const hint = frame.type === "openpaper" && key === "orientation" ? "Auto follows the latest valid sensor reading. Keep Auto Rotation on in the frame settings." : field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
+    const hint = frame.type === "openpaper" && key === "orientation" ? "Auto follows the latest valid sensor reading. Sensor 0 also means flat or unclear and selects landscape. Keep Auto Rotation on in the frame settings." : field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
     groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)

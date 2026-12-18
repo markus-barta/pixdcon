@@ -317,7 +317,7 @@ export class OpenPaperFrames {
         .find((p) => keyOf(p.guid) === keyOf(String(body.photo)));
       if (!p)
         throw new HttpError(404, "unknown_photo", "No such photo in the album");
-      if (!photos.includes(p))
+      if (!photos.some((q) => q.guid === p.guid))
         throw new HttpError(
           409,
           "left_out",
