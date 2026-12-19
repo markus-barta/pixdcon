@@ -605,7 +605,8 @@ test("PIXD-192 r2 (1): the pool starts a research render again after an interrup
     return { mine, work };
   };
   const dispatched = async (/** @type {{dispatched: number}} */ mine) => {
-    for (let round = 0; round < 500 && mine.dispatched < 1; round++) await turn();
+    // Admission waits for the previous attempt's marker removal (real file I/O): bound by time, not by turns.
+    for (let round = 0; round < 500 && mine.dispatched < 1; round++) await new Promise((done) => setTimeout(done, 10));
     assert.deepEqual([mine.dispatched, await markers()], [1, [request.key + ".running"]]);
   };
   const request = { ...variant("a"), frame: "desk" };
