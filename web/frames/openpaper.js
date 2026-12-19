@@ -6,7 +6,7 @@ import { call } from "./api.js";
 import { icon } from "../js/dom.js";
 import { clockShort, duration, esc } from "../js/format.js";
 import { methodOf } from "./looks.js";
-import { agoHtml, plural, statusItem } from "./parts.js";
+import { agoHtml, plural, slideshow, slideshowItem, statusItem } from "./parts.js";
 import { labelOf } from "./settings.js";
 
 // PIXD-185: replace only after real-frame measurements, never inferred estimates.
@@ -167,7 +167,8 @@ export function openPaperTesting(frame, now) {
 /**
  * The status line of an OpenPaper frame (PIXD-186; what PIXD-185 said in
  * loose paragraphs): test mode with the time it has left, when the frame was
- * seen, when it fetches next, its battery, and whether what was changed in
+ * seen, when it fetches next, its battery, that its slideshow is paused
+ * (PIXD-193), and whether what was changed in
  * the page has reached it: what still waits for the frame, what went out
  * with its last fetch and is confirmed at the next one (PIXD-191), a line
  * each when there is both, the newest changes first; with neither, the last
@@ -200,6 +201,9 @@ export function openPaperStatusHtml(frame, now, view = {}) {
   }
   const next = nextPictureItem(frame.render);
   if (next) items.push(next);
+  // Paused (PIXD-193): said where the frame's state is said; it still fetches when "Next fetch" says.
+  const show = slideshowItem(frame);
+  if (show) items.push(show);
   const actions = /** @type {any[]} */ (frame.pictureActions ?? []);
   if (actions.length) {
     const { waiting, sent, sentAt } = pictureChanges(frame);
@@ -233,7 +237,7 @@ export function openPaperStatusHtml(frame, now, view = {}) {
 
 /**
  * What the screen reader hears of an OpenPaper frame's state: a sentence
- * that changes only with the mode, with what waits for the frame or with
+ * that changes only with the mode, with a pause, with what waits for the frame or with
  * what was sent to it (and when: a time that stands), never with a countdown.
  *
  * @param {any} frame @param {number} now @returns {string}
@@ -244,7 +248,7 @@ export function openPaperLiveText(frame, now) {
   const changes =
     (waiting.length ? ` ${plural(waiting.length, "change")} waiting for the frame.` : "") +
     (sent.length ? ` ${plural(sent.length, "change")} sent${sentAt === null ? "" : ` ${clockShort(sentAt)}`}, confirmed at the next fetch.` : "");
-  const mode = openPaperTesting(frame, now) ? "Test mode is on." : "Normal operation.";
+  const mode = `${openPaperTesting(frame, now) ? "Test mode is on." : "Normal operation."}${slideshow(frame).playing === false ? " The slideshow is paused." : ""}`;
   // How its next picture stands (PIXD-190), in a sentence per state: never a percentage.
   const next = /** @type {Record<string, string>} */ ({
     ready: " The next picture is ready.",

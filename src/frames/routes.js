@@ -268,7 +268,7 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
     summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests, left-out photos",
-    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients, pairing, hidden: [{guid, scope, at, taken}]}",
+    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken), pairing, hidden: [{guid, scope, at, taken}]}",
   });
 
   server.route(
@@ -350,12 +350,20 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       const body = await ctx.body();
+      // An e-paper frame's slideshow is pixdcon's (PIXD-193): pause and resume are carried out here, at once, and
+      // answered once clients.json holds them, like every change the page makes to a frame. Nothing is queued.
+      if ((body.name === "pause" || body.name === "resume") && clients.pausable(clients.get(ctx.params.name))) {
+        const paused = clients.pause(ctx.params.name, body.name === "pause");
+        const view = clients.view(ctx.params.name);
+        return server.answer({ name: body.name, paused, pauseTaken: view.pauseTaken === true, ...(await persisted()) });
+      }
       return { status: 201, body: clients.enqueue(ctx.params.name, body.name, body.args) };
     },
     {
-      summary: "Send a command to a frame (iPad: next, prev, pause, resume, set); dropped after 30 s",
+      summary: "Send a command to a frame. iPad (next, prev, pause, resume, set, …): queued for its poll, dropped after 30 s. Inkplate and OpenPaper take pause and resume alone, and pixdcon carries them out itself: while paused nothing advances on its own (OpenPaper: a timer wake keeps its picture and its validator, and sleeps a full interval; Inkplate: from its next sync the list is the one picture it shows), while Next, Previous, a chosen photo, a look, a setting and a button on the frame still change the picture as ever. Resume goes on where the show stood. Kept across a restart; saying the same again changes nothing",
       body: "{name, args?} (set: args = {setting: value, …})",
-      errors: "400 invalid_command, 409 no_commands",
+      ok: "201 {id, name, args?, at} queued (iPad) | 200 {name, paused, pauseTaken, warning?} carried out (Inkplate, OpenPaper; pauseTaken false: an Inkplate takes it at its next sync; warning: see PATCH)",
+      errors: "400 invalid_command, 409 no_commands (an e-paper frame takes pause and resume alone) | no_set",
     },
   );
 

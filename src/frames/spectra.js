@@ -255,10 +255,18 @@ export function colourMapper(inks = CALIBRATION.inks, tone = {}) {
   };
 }
 
-/** @param {Options} o */
+/** A look brings its method (looks.js preset; Natural's is Feedback since
+ * PIXD-193). A render that names neither a look nor a method gets the
+ * renderer's own base, as it always did: Natural's inks and tone with the
+ * classic method on the calibrated inks. A frame's render names all of it
+ * (openpaper.js options), so this is what a card, a tool or a test gets
+ * that asks for a picture without saying how.
+ * @param {Options} o */
 function settings(o) {
   const defaults = preset(o.look ?? "natural");
-  const dither = o.dither ?? /** @type {Dither} */ (defaults.dither);
+  const dither =
+    o.dither ??
+    /** @type {Dither} */ (o.look === undefined ? METHODS[0] : defaults.dither);
   const prepare =
     o.prepare ?? (RESEARCH.includes(dither) ? "mixtures" : "calibrated");
   o = { ...defaults, ...o, dither, prepare };

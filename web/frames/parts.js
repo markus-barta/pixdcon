@@ -68,6 +68,47 @@ export function presence(frame, now) {
     : { tone: "warn", label: "Overdue", word: "last seen", at };
 }
 
+/**
+ * A frame's slideshow, as its toggle, its chip and its status line need it (PIXD-193). An e-paper frame's is run by
+ * pixdcon: `paused` is what the page set, and `pauseTaken` whether the frame has it (OpenPaper at once; an Inkplate
+ * at its next sync). A frame that runs its own show (the iPad) reports `playing`.
+ *
+ * @param {any} frame
+ * @returns {{playing: boolean|undefined, own: boolean, waits: boolean}} `playing`: undefined when nothing says;
+ *   `own`: pixdcon runs it; `waits`: what the page set has yet to reach the frame
+ */
+export function slideshow(frame) {
+  if (typeof frame?.paused === "boolean") return { playing: !frame.paused, own: true, waits: frame.pauseTaken === false };
+  const playing = frame?.state?.playing;
+  return { playing: typeof playing === "boolean" ? playing : undefined, own: false, waits: false };
+}
+
+/**
+ * How Pause or Resume of an e-paper frame went, beside the group's name: it is done, or it is the frame's from its
+ * next sync (the answer's `pauseTaken`).
+ *
+ * @param {string} command "pause" or "resume" @param {any} answer of POST …/commands
+ * @returns {string}
+ */
+export function slideshowNote(command, answer) {
+  const paused = command === "pause";
+  if (answer?.pauseTaken === false) return paused ? "Paused from the frame's next sync" : "Resumes at the frame's next sync";
+  return paused ? "Paused" : "Resumed";
+}
+
+/**
+ * The status line's word on a slideshow pixdcon runs (PIXD-193): that it is paused, or that a pause or a resume has
+ * yet to reach the frame (an Inkplate takes either at its next sync). Running, and nothing on its way: nothing.
+ *
+ * @param {any} frame @returns {string} HTML of one item, "" when there is nothing to say
+ */
+export function slideshowItem(frame) {
+  const show = slideshow(frame);
+  if (!show.own) return "";
+  if (show.waits) return `<span class="fp-s fp-change wait">${icon("spinner")}<b>${show.playing ? "Resume" : "Pause"}</b><span>waiting for the sync</span></span>`;
+  return show.playing ? "" : `<span class="fp-s fp-change">${icon("pause")}<b>Paused</b><span>no change on its own</span></span>`;
+}
+
 /** @param {number} pct 0…100 @returns {string} a battery outline filled to pct, HTML */
 function gauge(pct) {
   const width = Math.max(1.5, (16 * pct) / 100);
@@ -138,6 +179,13 @@ export function chipsHtml(frame, rendering, now) {
             ? ["play", "Playing"]
             : ["pause", "Paused"];
     chips.push(`<span class="chip">${icon(mark)}${word}${where}</span>`);
+  } else {
+    // An e-paper frame (PIXD-193): the chip is there while its slideshow stands, the iPad's word for it. Running is
+    // its normal state and gets none. An Inkplate takes a pause and a resume at its next sync: until then the chip
+    // says from when it stands, or until when.
+    const show = slideshow(frame);
+    if (show.own && (!show.playing || show.waits))
+      chips.push(`<span class="chip">${icon("pause")}Paused${show.waits ? `<span class="chip-d">${show.playing ? "until" : "from"} the next sync</span>` : ""}</span>`);
   }
   // Rendering shows only while it runs: that all pictures are ready is the normal state (the facts say how many).
   const total = Number(rendering?.total) || 0;
@@ -166,7 +214,8 @@ export function statusItem(key, value, tone = "", title = "") {
  * (the Inkplate) or takes commands (the iPad); OpenPaper's is openpaper.js's.
  * One compact line in place of loose text: when the frame was seen, when it
  * syncs next, its battery, and what of the page's doing has yet to reach it
- * (a photo chosen to come, commands on their way).
+ * (a photo chosen to come, a pause or a resume, commands on their way), and
+ * that its slideshow is paused.
  *
  * @param {any} frame
  * @param {{next?: {handed?: boolean}|null}|undefined} [rendering] `render.frames[name]`
@@ -190,6 +239,8 @@ export function statusHtml(frame, rendering) {
         ? `<span class="fp-s fp-change ok">${icon("check")}<b>Chosen photo</b><span>handed to the frame</span></span>`
         : `<span class="fp-s fp-change wait">${icon("spinner")}<b>Chosen photo</b><span>waiting for the sync</span></span>`,
     );
+  const show = slideshowItem(frame);
+  if (show) items.push(show);
   const waiting = Number(frame.pendingCommands) || 0;
   if (waiting > 0) items.push(`<span class="fp-s fp-change wait">${icon("spinner")}<b>${plural(waiting, "command")}</b><span>waiting for the frame</span></span>`);
   return items.join("");
@@ -382,7 +433,7 @@ function paperEmptyHtml(frame, rendering, lines) {
   if (render.state === "queued") return lines("Queued", "This picture is rendered as soon as the renderer is free.");
   if (render.state === "missing") return lines("Not rendered yet", "pixdcon renders this picture before the frame gets it.");
   if (render.state === "failed")
-    return lines("Not rendered", `${render.error ?? "The render failed"}. ${render.fallback ? "The frame gets this photo with the method until now." : "The frame keeps the picture it shows; pixdcon tries again by itself."}`);
+    return lines("Not rendered", `${render.error ?? "The render failed"}. ${render.fallback ? "The frame gets this photo with Jarvis–Judice–Ninke instead." : "The frame keeps the picture it shows; pixdcon tries again by itself."}`);
   return null;
 }
 

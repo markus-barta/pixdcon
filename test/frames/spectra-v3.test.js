@@ -67,7 +67,10 @@ test("Spectra looks: allowed inks, flat poster and drawing, restricted searches,
             : [0, 1, 2, 3, 5, 6];
     assert.deepEqual([...new Set(pixels)].sort(), inks, look);
     const greys = new Set(pixels.filter((_, i) => i % 112 >= 96));
-    assert.equal(greys.size, look === "ink" || look === "poster" ? 1 : 2, look);
+    // Natural mixes with Feedback (PIXD-193), which places all six inks, in a grey too (as Feedback does wherever
+    // it is chosen); the classic looks make a grey of black and white alone.
+    if (look === "natural") assert.ok(greys.size > 2, `${look}: ${greys.size}`);
+    else assert.equal(greys.size, look === "ink" || look === "poster" ? 1 : 2, look);
   }
   for (const method of RESEARCH) {
     const dither = /** @type {import("../../src/frames/spectra.js").Dither} */ (
@@ -82,6 +85,15 @@ test("Spectra looks: allowed inks, flat poster and drawing, restricted searches,
     }
   }
   const base = renderPixels(rgb, width, height, {});
+  // The renderer's own base (a render that names neither a look nor a method) is the classic method on the
+  // calibrated inks, as it always was; a look that is named brings its method, and a method named with it wins.
+  const classic = /** @type {const} */ ({ dither: "jarvis-judice-ninke", prepare: "calibrated" });
+  assert.deepEqual(base, renderPixels(rgb, width, height, classic));
+  assert.deepEqual(renderPixels(rgb, width, height, { look: "natural" }), renderPixels(rgb, width, height, { dither: "feedback" }));
+  assert.deepEqual(renderPixels(rgb, width, height, { look: "natural" }), renderPixels(rgb, width, height, { look: "natural", dither: "feedback", prepare: "mixtures" }));
+  assert.notDeepEqual(renderPixels(rgb, width, height, { look: "natural" }), base);
+  assert.deepEqual(renderPixels(rgb, width, height, { look: "natural", ...classic }), base);
+  assert.deepEqual(renderPixels(rgb, width, height, { look: "vivid" }), renderPixels(rgb, width, height, { look: "vivid", ...classic }), "Vivid is as it was");
   for (const options of [
     { look: "vivid" },
     { brightness: 0.9 },

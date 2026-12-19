@@ -1,4 +1,4 @@
-import { LOOKS, METHODS, COLOURS } from "./looks.js";
+import { LOOKS, METHODS, COLOURS, preset } from "./looks.js";
 /**
  * Photo frame client types: their capabilities, commands and settings schema
  * (PIXD-136; contract: PAIMOS knowledge `guideline photo-frame-client-api`).
@@ -46,18 +46,26 @@ import { LOOKS, METHODS, COLOURS } from "./looks.js";
  * @typedef {object} ClientType
  * @property {string} label
  * @property {string[]} capabilities  "images" (gets a playlist), "commands" (long poll), "battery"
- * @property {string[]} commands      command names the type takes by default
+ * @property {string[]} commands      command names the type takes by default: queued for a frame with the "commands"
+ *                                    capability; for one without it, what pixdcon carries out itself (pause, resume)
  * @property {Record<string, SettingSpec>} settings
  * @property {string[]} renderKeys    settings the server's renderer reads (part of an image id)
  * @property {"server"|"frame"} settingsBy who owns the settings: the server (handed out with sync) or the frame (reported in state, changed by a `set` command)
  */
+
+/** A new OpenPaper frame is Natural as Natural sets it: the defaults of the two settings a look's method is made of
+ * are that preset's (looks.js), never a second list here. */
+const NATURAL = preset("natural");
+/** What an e-paper frame's slideshow takes from the page (PIXD-193). pixdcon runs that slideshow, so it carries
+ * these out itself: nothing is queued, and the type has no "commands" capability. */
+const SLIDESHOW = Object.freeze(["pause", "resume"]);
 
 /** @type {Readonly<Record<"inkplate"|"ipad"|"openpaper", ClientType>>} */
 export const CLIENT_TYPES = Object.freeze({
   inkplate: {
     label: "Inkplate 6 (e-paper)",
     capabilities: ["images", "battery"],
-    commands: [],
+    commands: [...SLIDESHOW],
     settings: {
       interval_min: {
         kind: "int",
@@ -111,7 +119,7 @@ export const CLIENT_TYPES = Object.freeze({
   openpaper: {
     label: "OpenPaper L (13.3\" colour e-paper)",
     capabilities: ["images", "battery"],
-    commands: [],
+    commands: [...SLIDESHOW],
     settingsBy: "server",
     settings: {
       interval_min: { kind: "int", min: 5, max: 1440, presets: [30, 60, 180, 720, 1440], default: 180 },
@@ -126,12 +134,12 @@ export const CLIENT_TYPES = Object.freeze({
       inks: { kind: "enum", values: ["calibrated","original","custom","bw","accent","warm"], default: "calibrated" },
       custom_inks: { kind: "set", values: COLOURS, default: COLOURS },
       accent: { kind: "enum", values: COLOURS, default: "red" },
-      prepare: { kind: "enum", values: ["mixtures","calibrated"], default: "calibrated" },
+      prepare: { kind: "enum", values: ["mixtures","calibrated"], default: NATURAL.prepare },
       optimize: { kind: "enum", values: [false, true], default: false },
       brightness: { kind: "range", from: 0.5, to: 1.5, step: 0.05, default: 1 },
       saturation: { kind: "range", from: 0, to: 2, step: 0.05, default: 1 },
       contrast: { kind: "range", from: 0.5, to: 1.5, step: 0.05, default: 1 },
-      dither: { kind: "enum", values: METHODS, default: "jarvis-judice-ninke" },
+      dither: { kind: "enum", values: METHODS, default: NATURAL.dither },
       serpentine: { kind: "enum", values: [false, true], default: true },
       caption_inset: { kind: "int", min: 0, max: 240, default: 36 },
     },

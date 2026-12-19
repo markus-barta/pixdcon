@@ -254,6 +254,14 @@ export class FramesService {
   /**
    * The playlist of an inkplate, from the photo after the one it showed last.
    *
+   * Paused (PIXD-193): the list is one picture, so the frame has nothing to
+   * step to until its next sync: the photo it shows now, or the photo chosen
+   * in the page (it comes at the frame's next change, as every choice), or,
+   * when the photo shown is left out or unknown, the next of its order. The
+   * round, and where the frame stands in it, are kept as they are; the sync
+   * after a resume goes on from there with a whole round again. The rendered
+   * pictures of that round are kept meanwhile.
+   *
    * @param {string} name
    */
   #playlist(name) {
@@ -289,16 +297,23 @@ export class FramesService {
     // A photo chosen in the page comes first and the photo shown now is
     // left out, so the frame's next change is the chosen one (playlist.js).
     const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
-    const { items, state } = buildPlaylist({
+    const paused = client.paused === true;
+    // Paused on the photo it shows: nothing is handed beyond it (count 0 gives the round it is in, untouched).
+    const stays = paused && chosen === null && shownGuid !== null && !left(shownGuid) ? all.find((photo) => photo.guid === shownGuid) : undefined;
+    const built = buildPlaylist({
       photos: all,
       leftOut: new Set(all.filter((photo) => left(photo.guid)).map((photo) => photo.guid)),
       order: client.settings.order === "random" ? "random" : "date",
       state: base,
       lastShown: shownGuid,
-      count,
+      count: stays ? 0 : count,
       elapsed,
       startAt: chosen,
     });
+    const items = stays ? [{ guid: stays.guid, taken: stays.taken }] : paused ? built.items.slice(0, 1) : built.items;
+    const state = !paused
+      ? built.state
+      : { ...built.state, handed: stays ? [{ guid: stays.guid, round: 0 }] : built.state.handed.slice(0, 1), paused: true };
     this.clients.rememberPlaylist(name, {
       ...state,
       // The choice holds until the frame shows it has moved on (clients.js
@@ -336,9 +351,11 @@ export class FramesService {
       const mode = /** @type {import("./caption-text.js").DateMode} */ (client.settings.date ?? "month");
       return { ...image, caption: captionText(mode, item.taken).slice(0, 40), index: numbering.get(item.guid) ?? 0 };
     });
-    void this.#prune(name, new Set(images.map((image) => image.id))).catch((error) =>
-      this.deps.logger.warn(`[Frames] pruning ${name}'s pictures failed: ${error instanceof Error ? error.message : String(error)}`),
-    );
+    // Paused, the list is one picture of a round that goes on after the resume: what is rendered of it stays.
+    if (!paused)
+      void this.#prune(name, new Set(images.map((image) => image.id))).catch((error) =>
+        this.deps.logger.warn(`[Frames] pruning ${name}'s pictures failed: ${error instanceof Error ? error.message : String(error)}`),
+      );
     this.warmQueue.set(name, images.slice(0, MAX_WARM_PER_FRAME).map((image) => image.id));
     void this.#warm();
     return images;
@@ -1046,6 +1063,13 @@ export class FramesService {
       steps = position.steps;
       nextChangeAt = position.nextAt;
       lost = position.nextAt === null;
+      // Paused (PIXD-193): the list is one picture. On it, the frame has nothing to step to; once it is there (it
+      // reported it, or a change was due since) no further change is due.
+      if (client.playlist.paused === true && handed.length === 1) {
+        const there = reported?.guid === handed[0].guid;
+        if (there || steps > 0) nextChangeAt = null;
+        if (there) steps = 0;
+      }
     }
     /** @type {AlbumPhoto|null} */
     let photo = steps === 0 ? reported : null;

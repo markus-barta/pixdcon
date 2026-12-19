@@ -61,7 +61,9 @@
  * Under a frame's picture sits its panel (PIXD-186): one status line (seen,
  * next fetch or sync, battery, what of the page's doing has yet to reach the
  * frame, test mode's time left), then what can be done, grouped by what it
- * is for: the picture (previous, choose a photo, next; the iPad's show),
+ * is for: the picture (previous, choose a photo, next; Pause or Resume of the
+ * slideshow, the iPad's own or, PIXD-193, an e-paper frame's, which pixdcon
+ * runs; for OpenPaper the drawn photo's own look),
  * trying things out (OpenPaper's comparison, test card, smart crops, its
  * test mode), and the device's own matters (a new password, which asks
  * first, in place). "Choose a photo" opens a grid of the album's thumbnails
@@ -99,7 +101,7 @@
 import { tabletStyle } from "./crop-preview.js";
 import { inspectCrops } from "./crops.js";
 import { openPaperCountdown, openPaperLiveText, openPaperModeHintHtml, openPaperPreview, openPaperStatusHtml, openPaperTesting, renewOpenPaperPassword } from "./openpaper.js";
-import { PAGE as PICKER_PAGE, columnsOf, notOfferedText, pageCount, pageText, pickerHtml, pickerPhotos, stepIndex, tileState, tilesHtml, waitingHtml } from "./picker.js";
+import { PAGE as PICKER_PAGE, columnsOf, lookFieldHtml, notOfferedText, pageCount, pageText, pickerHtml, pickerPhotos, stepIndex, tileState, tilesHtml, waitingHtml } from "./picker.js";
 import { dot, fromHtml, icon, setAttr, setClass, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
 import {
@@ -117,6 +119,8 @@ import {
   plural,
   remainingMs,
   remainingText,
+  slideshow,
+  slideshowNote,
   statsHtml,
   statusHtml,
   stepsHtml,
@@ -124,7 +128,7 @@ import {
   tileDate,
 } from "./parts.js";
 import { lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
-import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
+import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, drawnPhoto, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
 import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
@@ -196,9 +200,9 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  *   and whether a question is on its way; `pics`: the small pictures that could not be loaded, by address (how often,
  *   when the next try is due, the address of the try that runs or went through, "" between tries, and whether it went
  *   through); `again`: one of them just failed, so pixdcon is asked anew whether its render is still there
- * @property {Map<string, {want: string|null, dirty: boolean}>} looks the photos whose own look is being saved in the
- *   chooser, by guid: the look last chosen for it, and whether that choice has yet to be sent. One request at a time
- *   per photo; each photo's queue runs by itself, whichever photo is picked meanwhile
+ * @property {Map<string, {want: string|null, dirty: boolean}>} looks the photos whose own look is being saved (in the
+ *   chooser, or under the picture), by guid: the look last chosen for it, and whether that choice has yet to be sent.
+ *   One request at a time per photo; each photo's queue runs by itself, whichever photo is picked meanwhile
  * @property {string} imgRender how the drawn picture's render stood at the last paint (OpenPaper)
  */
 
@@ -649,6 +653,7 @@ function cardHtml(frame, uid) {
             <h4 class="fp-h" id="${uid}-g-pic">${images ? "Picture" : "Slideshow"}</h4>
             <div class="dv-cmds" role="group" aria-label="Slideshow"></div>
             <div class="fp-row fp-cmds2" role="group" aria-label="More for the frame" hidden></div>
+            ${paper ? `<div class="fp-look" hidden></div>` : ""}
             <p class="dv-note slot" role="status" aria-live="polite"></p>
           </section>
           <section class="fp-g fp-try" aria-labelledby="${uid}-g-try">
@@ -840,9 +845,10 @@ function paintNote(slot, note) {
 
 /**
  * The picture's row of a frame: for an e-paper frame Choose a photo, between Previous and Next (the photo to come)
- * when the album has more than one; for a frame that takes commands its transport, and under it what else it takes
- * (Night now, Fetch album). Never a button for `set`. A button's glyph gives way to a spinner while its request runs
- * and to a tick when it was sent.
+ * when the album has more than one, and under it Pause or Resume of its slideshow (PIXD-193: the iPad's toggle, its
+ * glyph and its words; Choose a photo stays the one primary action); for a frame that takes commands its transport,
+ * and under it what else it takes (Night now, Fetch album). Never a button for `set`. A button's glyph gives way to
+ * a spinner while its request runs and to a tick when it was sent.
  *
  * @param {Card} card
  */
@@ -851,7 +857,9 @@ function paintCommands(card) {
   const slot = cq(card, ".dv-cmds");
   const more = cq(card, ".fp-cmds2");
   const commands = /** @type {string[]} */ (frame.commands ?? []).filter((c) => c !== "set");
-  const playing = frame.state?.playing;
+  // Whether the show runs: the iPad says it of itself; an e-paper frame's is pixdcon's, paused or not by what the
+  // page set (`paused`, parts.js slideshow).
+  const playing = typeof frame.paused === "boolean" ? !frame.paused : frame.state?.playing;
   const toggle = commands.includes("pause") && commands.includes("resume") && typeof playing === "boolean";
   // An e-paper frame takes no commands; its next photo is chosen here and goes out with its next sync. Choose a photo
   // is there whenever the album has one (with a single photo too: it is the way back from a test card or a dither
@@ -859,7 +867,7 @@ function paintCommands(card) {
   const photos = Number(data.album?.photos) || 0;
   const picks = frame.capabilities.includes("images") && Boolean(data.album?.set) && photos > 0;
   const steps = picks && photos > 1;
-  const sig = picks ? `pick|${steps}` : `${commands.join(",")}|${toggle}`;
+  const sig = picks ? `pick|${steps}${toggle ? "|toggle" : ""}` : `${commands.join(",")}|${toggle}`;
   // The halves of the device do the same as the buttons, for the pointer (the buttons are the keyboard's).
   for (const half of card.el.querySelectorAll(".dv-half")) {
     const side = half.getAttribute("data-side") ?? "";
@@ -878,10 +886,14 @@ function paintCommands(card) {
     const glyph = (/** @type {string} */ inner) => `<span class="fb-i">${inner}<span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span>`;
     let row = "";
     let rest = "";
+    // Pause or Resume, one button that says what it does next; what it sends and its words are set in place below.
+    const toggleHtml = (/** @type {string} */ cls) =>
+      `<button class="btn ${cls}" type="button" data-act="cmd" data-toggle data-name="${name}">${glyph(`<span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span>`)}<span class="fb-t"></span></button>`;
     if (picks) {
       const step = (/** @type {string} */ by, /** @type {string} */ mark, /** @type {string} */ label) =>
         `<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="${by}" aria-label="${label}" title="${label}">${glyph(icon(mark, ""))}</button>`;
       row = `${steps ? step("-1", "left", "Previous photo to come") : ""}<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog">${icon("photo", "")}<span>Choose a photo</span></button>${steps ? step("1", "right", "Next photo to come") : ""}`;
+      if (toggle) rest = toggleHtml("fb");
     } else {
       const button = (/** @type {string} */ c) => {
         const known = Object.hasOwn(COMMANDS, c) ? COMMANDS[c] : null;
@@ -891,9 +903,7 @@ function paintCommands(card) {
           ? `<button class="btn fb" type="button" data-act="cmd" data-name="${name}" data-command="${c}" aria-label="${known.label}" title="${known.label}">${glyph(icon(known.icon, ""))}<span>${known.text}</span></button>`
           : `<button class="btn fb fb-sq" type="button" data-act="cmd" data-name="${name}" data-command="${c}" aria-label="${known.label}" title="${known.label}">${glyph(icon(known.icon, ""))}</button>`;
       };
-      const main = toggle
-        ? [`<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="${name}">${glyph(`<span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span>`)}<span class="fb-t"></span></button>`]
-        : ["pause", "resume"].filter((c) => commands.includes(c)).map(button);
+      const main = toggle ? [toggleHtml("primary fb fb-main")] : ["pause", "resume"].filter((c) => commands.includes(c)).map(button);
       row = [...(commands.includes("prev") ? [button("prev")] : []), ...main, ...(commands.includes("next") ? [button("next")] : [])].join("");
       rest = commands.filter((c) => !["prev", "next", "pause", "resume"].includes(c)).map(button).join("");
     }
@@ -907,7 +917,7 @@ function paintCommands(card) {
   cq(card, ".fp-pic").hidden = !picks && commands.length === 0;
   // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
   const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && ["next", "prev", "resume"].includes(command) ? " · wakes the frame" : "");
-  const button = slot.querySelector("[data-toggle]");
+  const button = slot.querySelector("[data-toggle]") ?? more.querySelector("[data-toggle]");
   if (button) {
     const command = playing ? "pause" : "resume";
     setAttr(button, "data-command", command);
@@ -1138,18 +1148,53 @@ function paintPickerTile(card, tile, photo, label) {
  */
 function paintPickerLook(card, can) {
   const select = card.picker?.dialog.querySelector("select.pp-look-s");
-  if (!(select instanceof HTMLSelectElement)) return;
+  if (select instanceof HTMLSelectElement) lookField(card, select, card.picker?.selected ?? "", can);
+}
+
+/**
+ * A "Look for this photo" field, set in place for a photo (the chooser's, and the one under the picture): its first
+ * choice names the frame's look, its value is the photo's own look or none.
+ *
+ * @param {Card} card @param {HTMLSelectElement} select @param {string} guid the photo, "" for none @param {boolean} can
+ */
+function lookField(card, select, guid, can) {
   const frame = card.frame;
   const first = select.options[0];
   const text = `As the frame: ${lookOf(frame.settings?.look).name}`;
   if (first && first.textContent !== text) first.textContent = text;
-  const picked = card.picker?.selected ?? "";
-  // The picked photo's own save runs: the field shows what was chosen for it last, and stays as it is (disabling it
+  // The photo's own save runs: the field shows what was chosen for it last, and stays as it is (disabling it
   // would take the keyboard away). Another photo's save says nothing here.
-  const saving = picked ? card.looks.get(picked) : undefined;
+  const saving = guid ? card.looks.get(guid) : undefined;
   if (!saving) select.disabled = !can;
-  const value = saving ? (saving.want ?? "") : (picked && frame.photoLooks?.[picked]) || "";
+  const value = saving ? (saving.want ?? "") : (guid && frame.photoLooks?.[guid]) || "";
   if (select.value !== value) select.value = value;
+}
+
+/**
+ * "Look for this photo" under an OpenPaper frame's picture (PIXD-193): the look of the photo drawn there (the one
+ * chosen to come, else the one offered to the frame), its own or the frame's. The chooser's field and request; the
+ * caption above says which it is, with the way back. Not while a test card or a comparison is up: no photo's look is
+ * in question then.
+ *
+ * The field is written once, while the frame's looks are what they were, and set in place afterwards (it may be
+ * open, or hold the keyboard); it carries the photo it stands for, so a choice made as the drawing changes is that
+ * photo's.
+ *
+ * @param {Card} card
+ */
+function paintLook(card) {
+  const frame = card.frame;
+  const slot = cq(card, ".fp-look");
+  const guid = drawnPhoto(frame, data?.render?.frames?.[frame.name]);
+  const field = guid ? lookFieldHtml(frame, "fp-look-s") : "";
+  slot.hidden = !field;
+  if (!field) return;
+  // (The same markup is not written again: setHtml.)
+  keepFocus(slot, () => setHtml(slot, field));
+  const select = slot.querySelector("select");
+  if (!(select instanceof HTMLSelectElement)) return;
+  setAttr(select, "data-guid", guid);
+  lookField(card, select, guid, !card.removing);
 }
 
 /**
@@ -1163,27 +1208,24 @@ function sendPhotoLook(name, guid, look) {
 }
 
 /**
- * The picked photo gets a look of its own, or the frame's again (`PATCH …/photos/<guid>/look`). The answer is shown
- * at once; which of the photo's renders fits the frame now is asked for quietly, without building the grid anew.
+ * A photo gets a look of its own on a frame, or the frame's again (`PATCH …/photos/<guid>/look`): the one way a
+ * single photo's look is saved, from the chooser and from under the picture alike.
  *
  * What is wanted is kept per photo (`card.looks`), and each photo's choices go out by themselves, one request at a
  * time: a choice made while that photo's request runs goes when it is through, and picking another photo meanwhile
  * neither drops it nor holds up the other photo's choice.
  *
- * @param {Card} card @param {HTMLSelectElement} select
+ * @param {Card} card @param {string} guid the photo @param {string|null} want its look, null for the frame's
+ * @returns {Promise<string|null>} "" when what is wanted is saved, else why not; null when the choice joined the
+ *   request that runs for this photo (that one's outcome is the one that is said)
  */
-async function setPhotoLook(card, select) {
-  const picker = card.picker;
-  const guid = picker?.selected ?? "";
-  if (!picker || !guid) return;
-  const want = select.value || null;
-  picker.error = "";
+async function savePhotoLook(card, guid, want) {
   const running = card.looks.get(guid);
   if (running) {
     // This photo's request runs: its queue sends the newest choice when that is through.
     running.want = want;
     running.dirty = true;
-    return;
+    return null;
   }
   const mine = { want, dirty: true };
   card.looks.set(guid, mine);
@@ -1206,8 +1248,25 @@ async function setPhotoLook(card, select) {
     }
   }
   card.looks.delete(guid);
+  return failed;
+}
+
+/**
+ * The picked photo gets a look of its own, or the frame's again, in the chooser. The answer is shown at once; which
+ * of the photo's renders fits the frame now is asked for quietly, without building the grid anew.
+ *
+ * @param {Card} card @param {HTMLSelectElement} select
+ */
+async function setPhotoLook(card, select) {
+  const picker = card.picker;
+  const guid = picker?.selected ?? "";
+  if (!picker || !guid) return;
+  picker.error = "";
+  const name = card.frame.name;
+  const failed = await savePhotoLook(card, guid, select.value || null);
+  if (failed === null) return;
   if (failed && card.picker) {
-    // The field shows what pixdcon has, not what did not go through (paintPickerLook); a photo that is no longer the
+    // The field shows what pixdcon has, not what did not go through (lookField); a photo that is no longer the
     // picked one is named.
     const photo = card.picker.photos.find((each) => each.guid === guid);
     const which = card.picker.selected === guid ? "The look" : `The look of the photo${taken(photo?.taken) ? ` taken ${taken(photo?.taken)}` : ""}`;
@@ -1222,6 +1281,25 @@ async function setPhotoLook(card, select) {
     }
   }
   paintPicker(card);
+  await refresh();
+}
+
+/**
+ * The drawn photo gets a look of its own, or the frame's again (PIXD-193): from "Look for this photo" under the
+ * picture, and from the caption's "Use the frame's look". How it went is the Picture group's note; that the change
+ * waits for the frame is the status line's, and which look the photo has now the caption's.
+ *
+ * @param {Card} card @param {string} guid the photo the control stood for @param {string|null} want
+ */
+async function setDrawnLook(card, guid, want) {
+  if (!guid || card.removing) return;
+  const failed = await savePhotoLook(card, guid, want);
+  if (failed === null) return;
+  card.cmdNote = failed
+    ? { text: `The look was not saved: ${failed}`, tone: "bad", until: Date.now() + 10_000 }
+    : { text: want ? "Own look saved" : "The frame's look again", tone: "ok", until: Date.now() + 4000 };
+  // The answer is shown at once (card.frame has it); the overview follows.
+  if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
   await refresh();
 }
 
@@ -1456,6 +1534,8 @@ function paintPaper(card, now) {
   const looks = looksOf();
   const caption = cq(card, ".dv-cap");
   keepFocus(caption, () => setHtml(caption, paperCaptionHtml(frame, data.render?.frames?.[frame.name], { looks, total: Number(data.album?.photos) || 0, now })));
+  // Under it, in the Picture group: the look of the photo the caption is about.
+  paintLook(card);
   const alert = cq(card, ".fc-ralert");
   const why = renderAlertHtml(frame, looks);
   keepFocus(alert, () => setHtml(alert, why));
@@ -1589,7 +1669,7 @@ function paintSamples(card) {
   const own = answer ? card.frame.photoLooks?.[answer.guid] : undefined;
   const day = taken(answer?.taken);
   const text = answer
-    ? `Samples: ${day ? `the photo taken ${day}` : "the frame's photo"}.${own ? ` It has a look of its own (${lookOf(own).name}); the frame's look applies to the other photos.` : ""}`
+    ? `Samples: ${day ? `the photo taken ${day}` : "the frame's photo"}.${own ? ` It has its own look (${lookOf(own).name}); the frame's look applies to the other photos.` : ""}`
     : error
       ? `No samples: ${error}`
       : "";
@@ -2362,11 +2442,14 @@ async function sendCommand(button, name) {
   button.removeAttribute("data-until");
   button.dataset.state = "busy";
   try {
-    await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/commands`, { name: command });
+    // An e-paper frame's slideshow is pixdcon's (PIXD-193): its Pause and Resume are carried out there, not sent on.
+    const own = slideshow(card.frame).own && (command === "pause" || command === "resume");
+    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/commands`, { name: command });
     button.dataset.state = "sent";
     const sent = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].sent : command;
+    if (own && typeof answer?.warning === "string") say(answer.warning, "bad"); // in effect, not on disk yet (PIXD-158)
     // Short: it is said beside the group's name. That the frame has yet to take it is the status line's.
-    card.cmdNote = { text: `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000 };
+    card.cmdNote = { text: own ? slideshowNote(command, answer) : `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000 };
   } catch (error) {
     button.removeAttribute("data-state");
     card.cmdNote = { text: `Not sent: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
@@ -2683,6 +2766,8 @@ async function onClick(event) {
   else if (act === "rq-show") showRendering(card);
   else if (act?.startsWith("rc-")) await cacheAction(act, card, button);
   else if (act === "ft-reset") await resetLook(card);
+  // The caption's way back from a photo's own look (PIXD-193).
+  else if (act === "look-frame") await setDrawnLook(card, button.dataset.guid ?? "", null);
   // The list of recent picture changes unfolds by itself (a <details>); the card keeps how it stands for the next paint.
   else if (act === "fp-changes") card.changesOpen = !(/** @type {HTMLDetailsElement|null} */ (button.closest("details"))?.open);
   // Remove frame asks first (its question takes back the password's), and not again while the removal runs.
@@ -2749,6 +2834,12 @@ function onInput(event) {
   if (target instanceof HTMLSelectElement && target.classList.contains("pp-look-s")) {
     const chooser = cards.get(target.dataset.name ?? "");
     if (chooser) void setPhotoLook(chooser, target);
+    return;
+  }
+  // The same field under an OpenPaper frame's picture (PIXD-193): the drawn photo's own look.
+  if (target instanceof HTMLSelectElement && target.classList.contains("fp-look-s")) {
+    const shown = cards.get(target.dataset.name ?? "");
+    if (shown) void setDrawnLook(shown, target.dataset.guid ?? "", target.value || null);
     return;
   }
   const form = target.closest("form.fs");

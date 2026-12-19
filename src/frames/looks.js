@@ -1,5 +1,10 @@
 /** OpenPaper presets. Selecting one resets only the picture controls.
  * Explicit controls in the same patch win. Black and white are anchors.
+ * Natural mixes with Feedback (Markus, 2026-12-19, PIXD-193): the first of
+ * the methods tuned to this panel, with the ink mixtures it works from.
+ * Jarvis–Judice–Ninke (METHODS[0]) is what the other photo looks mix with,
+ * what a photo falls back to after three failed renders, and the last
+ * quarter of a comparison whose photo has one of the three.
  */
 export const LOOKS = [
   "natural",
@@ -24,6 +29,10 @@ export const METHODS = [
   "blue-noise",
 ];
 export const COLOURS = ["blue", "green", "red", "yellow"];
+/** Raised when a preset changes what a stored frame that follows it must
+ * take (clients.js keeps the number a frame's settings were last brought to;
+ * followPresets below is the step). */
+export const PRESETS_REV = 2;
 
 /** The four quarters of a comparison as they lie on the panel: the three
  * research methods, then the photo's own. When that is one of the three,
@@ -39,6 +48,16 @@ export function comparisonMethods(current) {
 /** @param {string} look */
 export function preset(look) {
   if (!LOOKS.includes(look)) throw new RangeError("Invalid OpenPaper look");
+  const dither =
+    look === "poster" || look === "ink"
+      ? "none"
+      : look === "newspaper"
+        ? "bayer"
+        : look === "grain"
+          ? "blue-noise"
+          : look === "natural"
+            ? RESEARCH[0]
+            : METHODS[0];
   return {
     look,
     inks:
@@ -51,21 +70,36 @@ export function preset(look) {
             : "calibrated",
     accent: "red",
     custom_inks: [...COLOURS],
-    prepare: "calibrated",
+    // The preparation its method brings, as a change of the method alone would (picturePatch).
+    prepare: RESEARCH.includes(dither) ? "mixtures" : "calibrated",
     brightness: 1,
     contrast: look === "vivid" ? 1.1 : 1,
     saturation: look === "vivid" ? 1.3 : 1,
     optimize: false,
     serpentine: true,
-    dither:
-      look === "poster" || look === "ink"
-        ? "none"
-        : look === "newspaper"
-          ? "bayer"
-          : look === "grain"
-            ? "blue-noise"
-            : METHODS[0],
+    dither,
   };
+}
+
+/**
+ * Stored settings from before a preset changed, brought to it once
+ * (PRESETS_REV). PIXD-193: a frame on Natural that still mixes as Natural
+ * did until then (Jarvis–Judice–Ninke on the calibrated inks, also where an
+ * older file leaves either out) follows the look to Feedback. A frame whose
+ * method was chosen (any other method, or the ink mixtures with the classic
+ * one) keeps it, and so does every frame afterwards: Jarvis–Judice–Ninke
+ * picked in Fine-tune stays.
+ *
+ * @param {Record<string, unknown>} settings as clients.json holds them
+ * @returns {Record<string, unknown>} the same object when nothing follows
+ */
+export function followPresets(settings) {
+  const was = (/** @type {string} */ key, /** @type {unknown} */ value) =>
+    settings[key] === undefined || settings[key] === value;
+  if (!was("look", "natural") || !was("dither", METHODS[0]) || !was("prepare", "calibrated"))
+    return settings;
+  const { dither, prepare } = preset("natural");
+  return { ...settings, dither, prepare };
 }
 
 /** @param {Record<string,unknown>} values */

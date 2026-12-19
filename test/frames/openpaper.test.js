@@ -24,7 +24,8 @@ import {
   REAL_RETRY_WINDOW_MS,
   TRANSFER_DRAW_MS,
 } from "../../src/frames/openpaper.js";
-import { CLIENT_TYPES } from "../../src/frames/schema.js";
+import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
+import { PRESETS_REV, followPresets, preset } from "../../src/frames/looks.js";
 import { OPENPAPER_TEST_IDLE_MS, OPENPAPER_TEST_MIN_MILLIVOLTS } from "../../src/frames/clients.js";
 import {
   BODY_TRANSFER_MS,
@@ -179,7 +180,13 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
   ).body;
   // These schedule/auth/retry fixtures hold a fixed physical orientation.
   // Auto, changing headers and their geometry are exercised separately below.
-  await call("PATCH", "/api/v2/frames/clients/paper", { settings: { orientation: 0 } });
+  // They hold the classic method too. A new frame is Natural, which mixes with
+  // Feedback (PIXD-193), and a research method's cold first fetch starts with
+  // the calibrated picture and upgrades at a later wake: that path has its own
+  // tests ("OpenPaper v3", the research cache and fallback tests, and
+  // "OpenPaper preset" below), and the delivery contract here is the same for
+  // every method once its render is there.
+  await call("PATCH", "/api/v2/frames/clients/paper", { settings: { orientation: 0, dither: "jarvis-judice-ninke" } });
   const device = new FakeOpenPaper(
     base + credentials.path,
     credentials.user,
@@ -1308,9 +1315,13 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
   );
   // Pin the buffer turn for this wiring test so a changing probe sensor
   // doesn't start a second full comparison. Auto has separate geometry tests.
+  // And the classic method for the photo: a new frame's is Feedback
+  // (PIXD-193), whose cold first fetch is answered with the calibrated
+  // picture and upgraded at the next wake ("OpenPaper preset" below); here
+  // the comparison is the one research render through the real worker.
   const fixed = await api("/api/v2/frames/clients/paper", {
     method: "PATCH",
-    body: { settings: { orientation: 0 } },
+    body: { settings: { orientation: 0, dither: "jarvis-judice-ninke" } },
   });
   assert.equal(fixed.status, 200);
   const tags = new Set();
@@ -3414,4 +3425,311 @@ test("OpenPaper v3: a cold button with an evicted repeat source immediately offe
   assert.equal(s.current()?.renderKey, op.key("paper", "b"));
   assert.equal((await s.device.wake()).status, 304);
   assert.equal(s.current()?.guid, "b");
+});
+
+// --- PIXD-193: pause and resume of the slideshow, and Natural with Feedback ---------------------------------
+
+test("OpenPaper pause: a paused frame's timer wakes keep the picture and its validator, however late; Next, a setting and the frame's button still go out; Resume goes on where the show stood; a restart keeps the state (PIXD-193)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  const commands = "/api/v2/frames/clients/paper/commands";
+  const view = () => /** @type {any} */ (s.frames().clients.view("paper"));
+  const showing = async () => (await s.call("GET", "/api/v2/frames")).body.render.frames.paper.showing;
+  assert.deepEqual([view().commands, view().paused, view().pauseTaken], [["pause", "resume"], false, true]);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(typeof (await showing()).nextChangeAt, "number");
+
+  // Pause: pixdcon carries it out and has it on disk before it answers. Nothing is queued for the frame, and it is
+  // no change of the picture: nothing waits to be delivered.
+  const actions = view().pictureActions.length;
+  const paused = await s.call("POST", commands, { name: "pause" });
+  assert.deepEqual([paused.status, paused.body], [200, { name: "pause", paused: true, pauseTaken: true }]);
+  assert.equal((await s.disk()).clients.paper.paused, true);
+  assert.deepEqual([view().paused, view().pauseTaken, view().pendingCommands, view().pictureActions.length], [true, true, 0, actions]);
+  assert.deepEqual((await s.call("POST", commands, { name: "pause" })).body, paused.body, "said again: nothing changes");
+  assert.equal((await showing()).nextChangeAt, null, "no change is due while it is paused");
+
+  // A timer wake, due, overdue, hours and days late: the frame names its picture and gets 304, draws nothing, the
+  // pointer and its time stay, and it sleeps a full interval again (its wake cadence is the one it had).
+  const pointer = structuredClone(s.current());
+  const tag = s.device.etag;
+  const draws = s.device.draws;
+  for (const minutes of [5, 6, 60, 3 * 24 * 60]) {
+    await s.clock.advance(minutes * 60_000);
+    const before = s.device.requests.length;
+    assert.equal((await s.device.wake()).status, 304, `${minutes} min later`);
+    assert.deepEqual([s.device.etag, s.device.draws, s.device.sleep], [tag, draws, 300], `${minutes} min later`);
+    assert.deepEqual(s.current(), pointer, `${minutes} min later`);
+    // The validator path is the one every wake has: the probe unconditional, the real fetch with the tag it holds.
+    assert.deepEqual(s.device.requests.slice(before).map((r) => [r.headers["If-None-Match"] ?? null, r.status]), [[null, 200], [tag, 304]]);
+  }
+  const head = await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
+  assert.deepEqual([head.status, head.headers.get("x-openpaper-sleep-seconds"), head.headers.get("etag")], [200, "300", tag]);
+  assert.deepEqual(s.current(), pointer);
+  assert.equal(view().lastSeenAt, s.clock.now(), "it is seen at every wake, as before");
+
+  // A manual Next while paused is delivered at the frame's next wake; the new picture then stays.
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  assert.equal(view().pictureActions.at(-1).status, "pending");
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([s.current()?.guid, s.device.sleep, s.device.draws], ["b", 300, draws + 1]);
+  await s.clock.advance(20 * 60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(view().pictureActions.at(-1).status, "delivered", "its validator confirmed the delivery, paused or not");
+  // A setting made in the page goes out too: the same photo, rendered anew.
+  await s.patch({ dither: "sierra-2" });
+  await s.clock.advance(5 * 60_000);
+  const kept = s.device.etag;
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.notEqual(s.device.etag, kept);
+  // … and so does a photo's own look, and a photo chosen by name.
+  assert.equal((await s.call("PATCH", "/api/v2/frames/clients/paper/photos/b/look", { look: "bw" })).status, 200);
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" })).status, 200);
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "d");
+  // The button on the frame is a person's doing as well: it steps.
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+  assert.equal(s.current()?.guid, "a");
+
+  // A restart keeps the pause.
+  const held = structuredClone(s.current());
+  await s.restart();
+  assert.deepEqual([view().paused, (await s.disk()).clients.paper.paused], [true, true]);
+  await s.clock.advance(30 * 60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual(s.current(), held);
+
+  // Resume: the schedule goes on where it stood. This picture's time passed long ago, so the next timer wake changes
+  // it, once, and from there the interval counts as ever.
+  const resumed = await s.call("POST", commands, { name: "resume" });
+  assert.deepEqual([resumed.status, resumed.body], [200, { name: "resume", paused: false, pauseTaken: true }]);
+  assert.equal("paused" in (await s.disk()).clients.paper, false, "a frame that runs is stored as it always was");
+  assert.equal(view().paused, false);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304, "not due yet");
+  assert.equal(s.current()?.guid, "b");
+  await s.clock.advance(4 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "c");
+  assert.equal(typeof (await showing()).nextChangeAt, "number");
+  // Nothing of it was a command for the frame, and other commands are still not an e-paper frame's.
+  const other = await s.call("POST", commands, { name: "next" });
+  assert.deepEqual([other.status, other.body.code], [409, "no_commands"]);
+});
+
+test("OpenPaper pause: a pause shorter than the picture's time leaves the schedule as it was; a pause or a resume between a wake's probe and its fetch counts for that fetch; the night pause and test mode work as ever beside it; only `true` in the file is a pause (PIXD-193)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  const commands = "/api/v2/frames/clients/paper/commands";
+  const view = () => /** @type {any} */ (s.frames().clients.view("paper"));
+  assert.equal((await s.device.wake()).status, 200);
+  const due = /** @type {number} */ (s.frames().openpaper.nextAt("paper"));
+  // Paused and resumed before the picture's time: it changes when it would have.
+  await s.clock.advance(2 * 60_000);
+  await s.call("POST", commands, { name: "pause" });
+  assert.equal(s.frames().openpaper.nextAt("paper"), null);
+  await s.clock.advance(60_000);
+  await s.call("POST", commands, { name: "resume" });
+  assert.equal(s.frames().openpaper.nextAt("paper"), due);
+  await s.clock.advance(due - s.clock.now());
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+
+  // Paused between the probe and the real fetch of a due wake: the real fetch decides, and the picture stays (a probe
+  // commits nothing).
+  await s.clock.advance(5 * 60_000);
+  const tag = s.device.etag;
+  const between = await s.device.wake({ between: async () => void (await s.call("POST", commands, { name: "pause" })) });
+  assert.deepEqual([between.status, s.current()?.guid, s.device.etag, s.device.sleep], [304, "b", tag, 300]);
+  // Resumed between the two: the real fetch steps, once.
+  await s.clock.advance(5 * 60_000);
+  const after = await s.device.wake({ between: async () => void (await s.call("POST", commands, { name: "resume" })) });
+  assert.deepEqual([after.status, s.current()?.guid], [200, "c"]);
+
+  // The night pause is a setting of its own and works the same: a paused frame sleeps to the night's end, never
+  // into the night, and wakes at its interval by day.
+  await s.patch({ night: { start: "23:00", end: "07:00" } });
+  assert.equal((await s.device.wake()).status, 200, "the setting's new picture");
+  await s.call("POST", commands, { name: "pause" });
+  const morning = Date.parse("2026-12-11T06:00:00Z"); // 07:00 in Vienna
+  await s.clock.advance(Date.parse("2026-12-10T21:58:00Z") - s.clock.now());
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, (morning - s.clock.now()) / 1000, "22:58, five minutes on is in the night: until 07:00");
+  await s.clock.advance(4 * 3600_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, (morning - s.clock.now()) / 1000, "in the night: until its end, as for every frame");
+  await s.clock.advance(morning - s.clock.now());
+  assert.equal((await s.device.wake()).status, 304, "the night is over and it is still paused");
+  assert.deepEqual([s.current()?.guid, s.device.sleep], ["c", 300]);
+
+  // Test mode is a mode of its own: it sleeps 60 s and holds, paused or not, and leaving it leaves the pause.
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true })).status, 200);
+  assert.deepEqual([view().paused, view().testMode !== null], [true, true]);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 60);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false })).status, 200);
+  assert.deepEqual([view().paused, view().testMode], [true, null]);
+  await s.clock.advance(10 * 60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual([s.current()?.guid, s.device.sleep], ["c", 300]);
+
+  // In the file: exactly `true` is a pause. A file from before there was one, and anything else, is a frame that runs.
+  await s.frames().stop();
+  const file = join(s.dir, "clients.json");
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  assert.equal(stored.clients.paper.paused, true);
+  for (const value of [undefined, false, "true", 1, null, { on: true }]) {
+    if (value === undefined) delete stored.clients.paper.paused;
+    else stored.clients.paper.paused = value;
+    await writeFile(file, JSON.stringify(stored));
+    await s.restart();
+    assert.deepEqual([view().paused, s.frames().clients.get("paper").paused], [false, undefined], JSON.stringify(value));
+    await s.frames().stop();
+  }
+  await s.restart();
+  // Not paused: the schedule runs. (Leaving test mode anchored it afresh at the first wake after it, as ever: the
+  // picture's time is five minutes from that wake.)
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304, "not due yet");
+  await s.clock.advance(4 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "d");
+});
+
+test("OpenPaper preset: Natural mixes with Feedback on the ink mixtures, for a new frame and for a look reset; a cold first fetch starts with the calibrated picture and gets Feedback at the next wake; three failures fall back to Jarvis–Judice–Ninke (PIXD-193)", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  // The preset, and with it a new frame's settings: one source, the look.
+  assert.deepEqual([preset("natural").dither, preset("natural").prepare], ["feedback", "mixtures"]);
+  for (const look of CLIENT_TYPES.openpaper.settings.look.kind === "enum" ? CLIENT_TYPES.openpaper.settings.look.values : [])
+    if (look !== "natural") assert.equal(preset(String(look)).prepare, "calibrated", `${look} is as it was`);
+  assert.deepEqual([preset("vivid").dither, preset("bw").dither, preset("twotone").dither, preset("twotone-warm").dither, preset("poster").dither, preset("ink").dither, preset("newspaper").dither, preset("grain").dither], ["jarvis-judice-ninke", "jarvis-judice-ninke", "jarvis-judice-ninke", "jarvis-judice-ninke", "none", "none", "bayer", "blue-noise"]);
+  const defaults = /** @type {Record<string, unknown>} */ (defaultsOf(CLIENT_TYPES.openpaper.settings));
+  for (const [key, value] of Object.entries(preset("natural"))) assert.deepEqual(defaults[key], value, `a new frame's ${key} is Natural's`);
+  const added = await s.call("POST", "/api/v2/frames/openpaper", { name: "fresh" });
+  assert.equal(added.status, 201);
+  const fresh = /** @type {any} */ (s.frames().clients.view("fresh"));
+  assert.deepEqual([fresh.settings.look, fresh.settings.dither, fresh.settings.prepare, fresh.settingsRev, fresh.pictureActions], ["natural", "feedback", "mixtures", 1, []]);
+  assert.equal((await s.disk()).clients.fresh.presetsRev, PRESETS_REV);
+  // The stack's frame holds the classic method (its fixture); sending the look resets it to the preset.
+  await waitFor(() => !op.jobs.pending.size);
+  const reset = await s.patch({ look: "natural" });
+  assert.deepEqual([reset.body.settings.dither, reset.body.settings.prepare], ["feedback", "mixtures"]);
+  // … and a method chosen with the look, or after it, wins: the classic one stays selectable.
+  assert.deepEqual((await s.patch({ look: "natural", dither: "jarvis-judice-ninke" })).body.settings.prepare, "calibrated");
+  assert.equal((await s.patch({ dither: "feedback" })).body.settings.prepare, "mixtures");
+  assert.equal(op.options("paper", "a").dither, "feedback");
+  // A photo with Natural as its own look follows the preset too, whatever the frame's method is.
+  await s.patch({ look: "vivid" });
+  assert.equal((await s.call("PATCH", "/api/v2/frames/clients/paper/photos/c/look", { look: "natural" })).status, 200);
+  assert.deepEqual([op.options("paper", "c").dither, op.options("paper", "c").prepare, op.options("paper", "b").dither], ["feedback", "mixtures", "jarvis-judice-ninke"]);
+  await s.patch({ look: "natural" });
+
+  // The frame's first fetch, with nothing rendered: the calibrated picture at once, Feedback at the next wake.
+  await waitFor(() => !op.jobs.pending.size);
+  await op.jobs.clear();
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "feedback") await gate.promise;
+    return original(file, options);
+  };
+  try {
+    assert.equal((await s.device.wake()).status, 200);
+    assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key, "Jarvis–Judice–Ninke on the calibrated inks first");
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([s.current()?.guid, s.current()?.renderKey], ["a", op.key("paper", "a")]);
+  assert.equal(op.request("paper", "a").mixing, "feedback");
+  assert.equal((await s.device.wake()).status, 304);
+
+  // Three failed Feedback renders of a photo: it comes with Jarvis–Judice–Ninke, as before.
+  const wanted = op.request("paper", "b");
+  op.jobs.failures.set(wanted.key, { guid: "b", count: 3, last: s.clock.now(), kind: "photo" });
+  assert.equal(op.fallback(wanted), true);
+  const calibrated = op.request("paper", "b", false, true);
+  assert.deepEqual([calibrated.mixing, calibrated.calibrated], ["jarvis-judice-ninke", true]);
+});
+
+test("OpenPaper preset: a stored frame that follows Natural as it was takes Feedback once, as a change that waits for the frame; a method that was chosen stays, and so does Jarvis–Judice–Ninke picked afterwards (PIXD-193)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  assert.equal((await s.device.wake()).status, 200);
+  const view = (/** @type {string} */ name = "paper") => /** @type {any} */ (s.frames().clients.view(name));
+  for (const name of ["tuned", "balance", "vivid", "mixed", "bare"]) assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { name })).status, 201);
+  await waitFor(() => !s.frames().openpaper.jobs.pending.size);
+  await s.frames().stop();
+  const file = join(s.dir, "clients.json");
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  // The store as the release before wrote it: no presetsRev, and Natural's method Jarvis–Judice–Ninke.
+  const old = { look: "natural", dither: "jarvis-judice-ninke", prepare: "calibrated" };
+  for (const client of Object.values(stored.clients)) delete /** @type {any} */ (client).presetsRev;
+  assert.deepEqual([stored.clients.paper.settings.look, stored.clients.paper.settings.dither, stored.clients.paper.settings.prepare], Object.values(old));
+  Object.assign(stored.clients.tuned.settings, old, { brightness: 1.1 });
+  Object.assign(stored.clients.balance.settings, old, { dither: "balance", prepare: "mixtures" });
+  Object.assign(stored.clients.vivid.settings, preset("vivid"));
+  Object.assign(stored.clients.mixed.settings, old, { prepare: "mixtures" });
+  for (const key of ["look", "dither", "prepare"]) delete stored.clients.bare.settings[key];
+  const before = structuredClone(stored.clients);
+  await writeFile(file, JSON.stringify(stored));
+  await s.restart();
+  const loadedAt = s.clock.now();
+
+  // Followed Natural: Feedback and the ink mixtures now, a new revision, and one change of the picture on record.
+  const paper = view();
+  assert.deepEqual([paper.settings.look, paper.settings.dither, paper.settings.prepare], ["natural", "feedback", "mixtures"]);
+  assert.equal(paper.settingsRev, before.paper.rev + 1);
+  assert.deepEqual(paper.pictureActions.at(-1), { id: before.paper.pictureRevision + 1, kind: "Settings: dither, prepare", at: loadedAt, sentAt: null, deliveredAt: null, status: "pending" });
+  assert.equal(paper.pictureActions.length, before.paper.pictureActions.length + 1);
+  // Its tone was its own: that stays, the method follows the look.
+  const tuned = view("tuned");
+  assert.deepEqual([tuned.settings.dither, tuned.settings.prepare, tuned.settings.brightness, tuned.settingsRev], ["feedback", "mixtures", 1.1, before.tuned.rev + 1]);
+  // A method that was chosen, another look, and the mixtures chosen for the classic method: as they were.
+  for (const name of ["balance", "vivid", "mixed"]) {
+    const kept = view(name);
+    assert.deepEqual([kept.settings, kept.settingsRev, kept.pictureActions], [before[name].settings, before[name].rev, []], name);
+  }
+  // A file that never had the settings gets them as every added setting: the defaults, a new revision, no action.
+  const bare = view("bare");
+  assert.deepEqual([bare.settings.look, bare.settings.dither, bare.settings.prepare, bare.settingsRev, bare.pictureActions], ["natural", "feedback", "mixtures", before.bare.rev + 1, []]);
+  // Written with the number that says it was done.
+  await s.frames().clients.save();
+  const disk = await s.disk();
+  for (const name of Object.keys(before)) assert.equal(disk.clients[name].presetsRev, PRESETS_REV, name);
+  assert.deepEqual(followPresets(disk.clients.paper.settings), disk.clients.paper.settings, "nothing more follows");
+
+  // The frame gets the same photo in the new method at its next wake, without a step, and its validator confirms it.
+  const pointer = s.current();
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, pointer?.guid);
+  assert.equal(view().pictureActions.at(-1).status, "sent");
+  await waitFor(() => !s.frames().openpaper.jobs.pending.size);
+  await s.clock.advance(60_000);
+  await s.device.wake();
+  assert.equal(view().pictureActions.at(-1).status, "delivered");
+
+  // Jarvis–Judice–Ninke picked in Fine-tune afterwards stays across restarts: the step runs once.
+  await s.patch({ dither: "jarvis-judice-ninke" });
+  const chosen = view();
+  await s.restart();
+  assert.deepEqual([view().settings.dither, view().settings.prepare, view().settingsRev, view().pictureActions.length], ["jarvis-judice-ninke", "calibrated", chosen.settingsRev, chosen.pictureActions.length]);
 });

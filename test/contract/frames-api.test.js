@@ -9,7 +9,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -21,6 +21,9 @@ import { RenderPool } from "../../src/frames/render-pool.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FrameClients } from "../../src/frames/clients.js";
 import { FramesService } from "../../src/frames/service.js";
+import { PRESETS_REV, preset } from "../../src/frames/looks.js";
+import { looksView } from "../../src/frames/openpaper-admin.js";
+import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
 import { requireNetGuard } from "../helpers/harness.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -165,7 +168,8 @@ test("frames: OpenPaper test-mode action and view have strict shapes; other type
   await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { dither: "sierra-2" } } });
   const paper = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "paper");
   assert.deepEqual(paper.testMode, { startedAt: now, until: changedAt + 15 * 60_000 });
-  assert.deepEqual(paper.pictureActions, [{ id: 1, kind: "Settings: dither", at: changedAt, sentAt: null, deliveredAt: null, status: "pending" }]);
+  // (A new frame's method is Feedback on the ink mixtures, PIXD-193: a classic method brings the calibrated inks.)
+  assert.deepEqual(paper.pictureActions, [{ id: 1, kind: "Settings: dither, prepare", at: changedAt, sentAt: null, deliveredAt: null, status: "pending" }]);
   const normal = await call("POST", "/api/v2/frames/clients/paper/test-mode", { body: { enabled: false } });
   assert.equal(normal.status, 200);
   assert.equal(normal.body.testMode, null);
@@ -1247,6 +1251,187 @@ test("frames: commands reach a waiting iPad at once, are delivered until done, e
   assert.deepEqual((await call("GET", "/api/v2/clients/ipad-wz/commands?wait=0", { token: TOKEN_B })).body, { commands: [], hidden: { rev: 0, all: [], device: [] } });
 });
 
+// --- PIXD-193: pause and resume of an e-paper frame's slideshow, and what Natural sets ------------------------
+
+test("frames (PIXD-193): POST …/commands pauses and resumes an e-paper frame's slideshow, carried out by pixdcon and answered once it is on disk; the view says paused and pauseTaken; an iPad's pause is its own command as before", async (t) => {
+  const { call, pair, frames, dir } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
+  const clients = async () => Object.fromEntries((await call("GET", "/api/v2/frames")).body.clients.map((/** @type {any} */ c) => [c.name, c]));
+  const disk = async () => JSON.parse(await readFile(join(dir, "clients.json"), "utf8")).clients;
+  // The view: what the commands route takes for each frame, and for an e-paper frame whether it is paused.
+  let view = await clients();
+  for (const name of ["inkplate6", "paper"]) {
+    assert.deepEqual([view[name].commands, view[name].paused, view[name].pauseTaken, view[name].capabilities.includes("commands")], [["pause", "resume"], false, true, false], name);
+    assert.equal("paused" in (await disk())[name], false, `${name}: a frame that runs is stored as before`);
+  }
+  assert.deepEqual([view["ipad-wz"].commands, "paused" in view["ipad-wz"], "pauseTaken" in view["ipad-wz"]], [["next", "prev", "pause", "resume"], false, false], "the iPad says of itself whether it plays");
+  // Pause: 200 with what it is now, and on disk when it is answered. An Inkplate takes it at its next sync.
+  const paper = await call("POST", "/api/v2/frames/clients/paper/commands", { body: { name: "pause" } });
+  assert.deepEqual([paper.status, paper.body], [200, { name: "pause", paused: true, pauseTaken: true }]);
+  const ink = await call("POST", "/api/v2/frames/clients/inkplate6/commands", { body: { name: "pause" } });
+  assert.deepEqual([ink.status, ink.body], [200, { name: "pause", paused: true, pauseTaken: false }]);
+  assert.deepEqual([(await disk()).paper.paused, (await disk()).inkplate6.paused], [true, true]);
+  view = await clients();
+  assert.deepEqual([view.paper.paused, view.paper.pauseTaken, view.inkplate6.paused, view.inkplate6.pauseTaken], [true, true, true, false]);
+  assert.deepEqual([view.paper.pendingCommands, view.inkplate6.pendingCommands], [0, 0], "nothing is queued for the frame");
+  // The same again changes nothing; anything else is still no command of an e-paper frame; a frame nobody knows is 404.
+  assert.deepEqual((await call("POST", "/api/v2/frames/clients/paper/commands", { body: { name: "pause" } })).body, paper.body);
+  for (const name of ["next", "prev", "set", "stop"]) {
+    const other = await call("POST", "/api/v2/frames/clients/inkplate6/commands", { body: { name } });
+    assert.deepEqual([other.status, other.body.code], [409, "no_commands"], name);
+    assert.match(other.body.error, /takes no commands but pause and resume/);
+  }
+  assert.equal((await call("POST", "/api/v2/frames/clients/nobody/commands", { body: { name: "pause" } })).status, 404);
+  // A write that fails: the pause is in effect and the answer says it is not on disk yet (as every change, PIXD-158).
+  const save = frames.clients.save.bind(frames.clients);
+  frames.clients.save = async () => {
+    throw new Error("disk full");
+  };
+  const unsaved = await call("POST", "/api/v2/frames/clients/paper/commands", { body: { name: "resume" } });
+  frames.clients.save = save;
+  assert.deepEqual([unsaved.status, unsaved.body.paused, typeof unsaved.body.warning], [200, false, "string"]);
+  assert.equal((await clients()).paper.paused, false);
+  // The iPad's pause is the frame's own command: queued, 201, with its id, as before.
+  const pad = await call("POST", "/api/v2/frames/clients/ipad-wz/commands", { body: { name: "pause" } });
+  assert.deepEqual([pad.status, pad.body.id, pad.body.name, "paused" in pad.body], [201, "c1", "pause", false]);
+  assert.equal((await clients())["ipad-wz"].pendingCommands, 1);
+  // The route says all of it, and the README the shape.
+  const server = new HttpServer({ port: 0, webRoot, logger: quiet });
+  registerFrameRoutes(server, /** @type {any} */ ({ clients: {} }));
+  const route = server.routes().find(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/:name/commands");
+  assert.match(route?.meta.summary ?? "", /Inkplate and OpenPaper take pause and resume alone, and pixdcon carries them out itself: while paused nothing advances on its own/);
+  assert.match(route?.meta.ok ?? "", /200 \{name, paused, pauseTaken, warning\?\} carried out \(Inkplate, OpenPaper/);
+  const readme = await readFile(resolve(webRoot, "../README.md"), "utf8");
+  assert.match(readme, /\{"name": "pause"\}/);
+  assert.match(readme, /`\{name, paused, pauseTaken, warning\?\}`/);
+  assert.match(readme, /`paused` \(what the page set\) and\s+`pauseTaken` \(the frame\s+has it/);
+  assert.match(readme, /### Pause and resume \(PIXD-193\)/);
+});
+
+test("frames (PIXD-193): a paused inkplate gets one picture from its next sync on, the one it shows; a chosen photo still goes out; its rendered round is kept; the sync after Resume goes on in its round; a restart keeps the pause", async (t) => {
+  const { call, pair, clock, frames, dir, album, render } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const sync = async (/** @type {string} */ photo = "") => (await call("GET", `/api/v2/clients/inkplate6/sync${photo ? `?photo=${photo}` : ""}`, { token: TOKEN_A })).body;
+  const first = await sync();
+  /** @param {string} guid */
+  const idOf = (guid) => first.images.find((/** @type {any} */ i) => i.id.startsWith(guid.replaceAll("-", "").toUpperCase())).id;
+  const ids = (/** @type {any} */ answer) => answer.images.map((/** @type {any} */ i) => i.id);
+  // Oldest first: three photos of 2010, then 2021, 2023, 2024.
+  const order = ["00000000-DDDD-4000-8000-000000000000", "00000001-DDDD-4000-8000-000000000000", "00000002-DDDD-4000-8000-000000000000",
+    "22222222-BBBB-4000-8000-000000000002", "11111111-AAAA-4000-8000-000000000001", "33333333-CCCC-4000-8000-000000000003"];
+  assert.deepEqual(ids(first), order.map(idOf));
+  const report = (/** @type {string} */ guid) => call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: idOf(guid), shown_at: Math.floor(clock.now() / 1000) } });
+  await report(order[1]);
+  const frame = async () => (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "inkplate6");
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6;
+  const command = async (/** @type {string} */ name) => (await call("POST", "/api/v2/frames/clients/inkplate6/commands", { body: { name } })).body;
+  const rendered = async () => (await readdir(join(dir, "render", "inkplate6"))).filter((file) => file.endsWith(".png")).length;
+  for (let round = 0; round < 50 && frames.warmPending(); round++) await new Promise((done) => setImmediate(done));
+  for (let round = 0; round < 50 && (await rendered()) < 6; round++) await new Promise((done) => setImmediate(done));
+  assert.equal(await rendered(), 6, "its round is rendered");
+
+  // Paused in the page: the frame has its list until it syncs, so it still steps; the view says the pause waits.
+  assert.deepEqual(await command("pause"), { name: "pause", paused: true, pauseTaken: false });
+  assert.deepEqual([(await frame()).paused, (await frame()).pauseTaken], [true, false]);
+  assert.equal(typeof (await showing()).showing.nextChangeAt, "number", "until the sync it steps as it was told");
+  // Its next sync: one picture, the one it shows. Its settings are untouched (it wakes as often as before).
+  const held = await sync(idOf(order[1]));
+  assert.deepEqual(ids(held), [idOf(order[1])]);
+  assert.deepEqual([held.settings.interval_min, held.settings_rev, Object.keys(held).includes("paused")], [first.settings.interval_min, first.settings_rev, false], "the frame's contract is as it was: a list, here of one");
+  assert.deepEqual([(await frame()).paused, (await frame()).pauseTaken], [true, true]);
+  await report(order[1]);
+  // The page: that photo, confirmed, with no change due, however long it stands.
+  for (const hours of [0, 3, 30]) {
+    await clock.advance(hours * 3_600_000);
+    const now = (await showing()).showing;
+    assert.deepEqual([now.guid, now.nextChangeAt], [order[1], null], `${hours} h later`);
+  }
+  assert.equal((await showing()).showing.estimated, false);
+  // Every sync while paused hands the same one picture; what was rendered of its round is kept for the resume.
+  assert.deepEqual(ids(await sync(idOf(order[1]))), [idOf(order[1])]);
+  await report(order[1]);
+  assert.equal(await rendered(), 6, "nothing of its round was thrown away");
+  const drawn = render.calls.length;
+
+  // A photo chosen in the page while paused still goes out: the list is that photo, and the frame then stays on it.
+  const chosen = await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { step: 1 } });
+  assert.deepEqual([chosen.status, chosen.body.next.guid, chosen.body.next.handed], [200, order[2], false]);
+  assert.deepEqual(ids(await sync(idOf(order[1]))), [idOf(order[2])]);
+  assert.equal((await showing()).next.handed, true);
+  await report(order[2]);
+  assert.equal((await showing()).next, null, "the frame moved on to it");
+  assert.deepEqual([(await showing()).showing.guid, (await showing()).showing.nextChangeAt], [order[2], null]);
+  assert.deepEqual(ids(await sync(idOf(order[2]))), [idOf(order[2])]);
+  await report(order[2]);
+  // The photo it stands on is left out of the frame: it cannot stay there, so the one picture is the next of its order.
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: order[2], scope: "device" } })).status, 200);
+  assert.deepEqual(ids(await sync(idOf(order[2]))), [idOf(order[3])]);
+  await report(order[3]);
+  assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: order[2], scope: "device" } })).status, 200);
+  assert.deepEqual(ids(await sync(idOf(order[3]))), [idOf(order[3])]);
+  await report(order[3]);
+
+  // A restart keeps the pause, and the list.
+  await frames.clients.save();
+  const again = new FramesService({ dir, clock, logger: quiet, album, render, zone: "Europe/Vienna" });
+  await again.start();
+  t.after(() => again.stop());
+  const revived = /** @type {any} */ (again.clients.view("inkplate6"));
+  assert.deepEqual([revived.paused, revived.pauseTaken, again.clients.get("inkplate6").playlist.paused], [true, true, true]);
+  assert.deepEqual(/** @type {any} */ (again.sync("inkplate6", new URLSearchParams({ photo: idOf(order[3]) }))).images.map((/** @type {any} */ i) => i.id), [idOf(order[3])]);
+  await again.stop();
+
+  // Resume: the frame holds its one picture until it syncs; then it gets a whole round again, from the photo after
+  // the one it shows, in the order it had.
+  assert.deepEqual(await command("resume"), { name: "resume", paused: false, pauseTaken: false });
+  assert.deepEqual([(await frame()).paused, (await frame()).pauseTaken], [false, false]);
+  assert.equal((await showing()).showing.nextChangeAt, null, "until the sync it stays");
+  const round = await sync(idOf(order[3]));
+  assert.deepEqual(ids(round), [order[4], order[5], order[0], order[1], order[2], order[3]].map(idOf), "one whole round, after the photo it shows");
+  assert.deepEqual([(await frame()).paused, (await frame()).pauseTaken, frames.clients.get("inkplate6").playlist.paused], [false, true, undefined]);
+  await report(order[3]);
+  assert.equal(typeof (await showing()).showing.nextChangeAt, "number");
+  for (let turn = 0; turn < 50 && frames.warmPending(); turn++) await new Promise((done) => setImmediate(done));
+  assert.equal(render.calls.length, drawn, "its pictures were still there: nothing is rendered again");
+});
+
+test("frames (PIXD-193): a new OpenPaper frame is Natural as Natural sets it, with Feedback on the ink mixtures; the looks the page gets say so, and no other look changed", async (t) => {
+  const { call, frames, dir } = await stack(t);
+  // One source: the preset. The schema's defaults are it, and so is what the page is told each look sets.
+  const natural = preset("natural");
+  assert.deepEqual([natural.dither, natural.prepare, natural.inks, natural.brightness, natural.contrast, natural.saturation], ["feedback", "mixtures", "calibrated", 1, 1, 1]);
+  const defaults = /** @type {Record<string, unknown>} */ (defaultsOf(CLIENT_TYPES.openpaper.settings));
+  for (const [key, value] of Object.entries(natural)) assert.deepEqual(defaults[key], value, key);
+  const views = looksView();
+  assert.deepEqual([views.natural.dither, views.natural.prepare], ["feedback", "mixtures"]);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(views).filter(([look]) => look !== "natural").map(([look, sets]) => [look, [/** @type {any} */ (sets).dither, /** @type {any} */ (sets).prepare]])),
+    { vivid: ["jarvis-judice-ninke", "calibrated"], bw: ["jarvis-judice-ninke", "calibrated"], poster: ["none", "calibrated"], ink: ["none", "calibrated"], twotone: ["jarvis-judice-ninke", "calibrated"], "twotone-warm": ["jarvis-judice-ninke", "calibrated"], newspaper: ["bayer", "calibrated"], grain: ["blue-noise", "calibrated"] },
+  );
+  assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
+  const overview = (await call("GET", "/api/v2/frames")).body;
+  const paper = overview.clients.find((/** @type {any} */ c) => c.name === "paper");
+  assert.deepEqual([paper.settings.look, paper.settings.dither, paper.settings.prepare, paper.settingsRev, paper.pictureActions], ["natural", "feedback", "mixtures", 1, []]);
+  assert.deepEqual(overview.types.openpaper.looks.natural, views.natural);
+  assert.deepEqual([paper.schema.dither.default, paper.schema.prepare.default], ["feedback", "mixtures"]);
+  assert.equal(paper.render.mixing, "feedback", "the picture it gets next is Natural's");
+  assert.equal(JSON.parse(await readFile(join(dir, "clients.json"), "utf8")).clients.paper.presetsRev, PRESETS_REV);
+  // Jarvis–Judice–Ninke stays selectable in Fine-tune, and brings the calibrated inks.
+  const classic = await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { dither: "jarvis-judice-ninke" } } });
+  assert.deepEqual([classic.status, classic.body.settings.look, classic.body.settings.dither, classic.body.settings.prepare], [200, "natural", "jarvis-judice-ninke", "calibrated"]);
+  // The comparison's fourth quarter: with Feedback as the photo's method it is Jarvis–Judice–Ninke.
+  assert.equal((await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { look: "natural" } } })).status, 200);
+  assert.equal((await call("POST", "/api/v2/frames/clients/paper/comparison-card", { body: {} })).status, 200);
+  const comparison = frames.renders.comparison("paper");
+  assert.deepEqual([comparison?.current, comparison?.methods], ["feedback", ["feedback", "balance", "print", "jarvis-judice-ninke"]]);
+  // The README says what Natural is now.
+  const readme = await readFile(resolve(webRoot, "../README.md"), "utf8");
+  assert.match(readme, /Natural mixes with \*\*Feedback\*\* on the ink mixtures/);
+  assert.doesNotMatch(readme, /Natural preserves the previous\s+calibrated JJN rendering|Calibrated JJN remains the default|Jarvis–Judice–Ninke by default/);
+});
+
 test("frames: the album link is accepted, shown to the page, never logged; clients.json holds hashes only", async (t) => {
   const { call, pair, frames, dir } = await stack(t);
   const link = "https://www.icloud.com/sharedalbum/#B0aGWZuqDGKD9Ba";
@@ -1722,7 +1907,8 @@ test("frames: OpenPaper looks, mixing alias, render progress and cache managemen
   assert.equal(op.options("paper", guid).look, "vivid");
   const reset = (await patch({ look: "natural" })).body.settings;
   assert.equal(reset.brightness, 1);
-  assert.equal(reset.dither, "jarvis-judice-ninke");
+  // PIXD-193: Natural mixes with Feedback, on the ink mixtures that method works from.
+  assert.deepEqual([reset.dither, reset.prepare], ["feedback", "mixtures"]);
   for (const [name, type, token] of /** @type {const} */ ([
     ["ink", "inkplate", TOKEN_A],
     ["pad", "ipad", TOKEN_B],
@@ -1773,8 +1959,23 @@ async function paperStack(t, hooks = {}) {
   };
   s.frames.deps.render.renderSpectraComparison = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options) => Buffer.from(JSON.stringify(["comparison", file, options]));
   s.frames.deps.render.spectraPreview = async () => panel;
-  const created = await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } });
-  assert.equal(created.status, 201);
+  // A frame on the classic method, which is what these tests were written against: its own render is quick, and the
+  // three research methods are the samples and the comparison. (A new frame is Natural, which mixes with Feedback
+  // since PIXD-193; "frames: a new OpenPaper frame is Natural as Natural sets it" pins that.) The method is set in
+  // the store before the frame's first warm-up, so its revision, its picture actions and its renders are a new
+  // frame's: no settings change is on record.
+  const op = /** @type {any} */ (s.frames.openpaper);
+  /** Add such a frame: "paper", and a second one where a test needs two with the same settings. @param {string} name */
+  const addPaper = async (name) => {
+    op.prewarm = () => {};
+    const made = await s.call("POST", "/api/v2/frames/openpaper", { body: { name } });
+    assert.equal(made.status, 201);
+    Object.assign(s.frames.clients.get(name).settings, { dither: "jarvis-judice-ninke", prepare: "calibrated" });
+    delete op.prewarm;
+    op.prewarm(name);
+    return made;
+  };
+  const created = await addPaper("paper");
   const base = "/api/v2/frames";
   /** Every render that runs or waits is through. */
   const settled = async () => {
@@ -1791,7 +1992,7 @@ async function paperStack(t, hooks = {}) {
     await s.call("GET", created.body.path, { headers: wake });
     return s.call("GET", created.body.path, { headers: { ...wake, ...headers } });
   };
-  return { ...s, base, rendered, settled, paper, patch, fetchPicture };
+  return { ...s, base, rendered, settled, paper, patch, fetchPicture, addPaper };
 }
 
 test("PIXD-190 UI: the queue says what a render is for, outcomes and failures say what failed, and a failed render is tried again", async (t) => {
@@ -1923,7 +2124,10 @@ test("PIXD-190 UI: samples of the frame's photo in every look and method are the
   assert.equal((await s.patch({ dither: "feedback" })).status, 200);
   await s.settled();
   // (Vivid with Feedback is a new picture: the method samples were made under Natural.)
-  assert.equal((await s.patch({ look: "natural", accent: "red" })).status, 200);
+  // Back to the frame as it started: Natural with the classic method, set with the look (controls in the same
+  // request win over the preset, which is Feedback since PIXD-193).
+  const start = { look: "natural", accent: "red", dither: "jarvis-judice-ninke" };
+  assert.equal((await s.patch(start)).status, 200);
   assert.equal((await s.patch({ dither: "balance" })).status, 200);
   await s.settled();
   assert.equal((await s.paper()).render.id, methods.balance.id);
@@ -1933,7 +2137,7 @@ test("PIXD-190 UI: samples of the frame's photo in every look and method are the
 
   // A tone change is the frame's own picture alone: the selected look follows it, the methods stay the look's own
   // (compared on equal terms, and not rendered anew with every move of a slider).
-  await s.patch({ look: "natural", accent: "red" });
+  await s.patch(start);
   await s.settled();
   const calm = (await s.call("GET", `${route}?methods=1`)).body;
   assert.equal(calm.looks.natural.id, looks.natural.id);
@@ -2263,7 +2467,7 @@ test("PIXD-190 UI r2 (A3): ending a comparison stops its render, waiting or runn
 
 test("PIXD-192 (1): a comparison two frames share is rendered once, goes on while one of them needs it, and stops when the last one ends it, whichever started it", async (t) => {
   const s = await paperStack(t);
-  const second = await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper2" } });
+  const second = await s.addPaper("paper2");
   assert.equal(second.status, 201);
   await s.settled();
   const jobs = s.frames.openpaper.jobs;
@@ -2343,7 +2547,7 @@ test("PIXD-192 (1): a comparison two frames share is rendered once, goes on whil
 
 test("PIXD-192 r2 (1): a comparison asked for again while its stopped render is still on its way out, and taken back before that one is gone (the frame removed, the comparison ended, another photo chosen), is not rendered again", async (t) => {
   const s = await paperStack(t);
-  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper2" } })).status, 201);
+  assert.equal((await s.addPaper("paper2")).status, 201);
   await s.settled();
   const jobs = s.frames.openpaper.jobs;
   /** A comparison render the pool stops for good at once, and that is gone only when `gone()` is called: as while
@@ -2453,7 +2657,7 @@ test("PIXD-192 (1): sample renders the pages of two frames ask for are held by b
       await mine.done.promise;
     },
   });
-  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper2" } })).status, 201);
+  assert.equal((await s.addPaper("paper2")).status, 201);
   await s.settled();
   await s.clock.advance(121_000);
   const jobs = s.frames.openpaper.jobs;

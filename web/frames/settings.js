@@ -23,7 +23,7 @@
 
 import { icon } from "../js/dom.js";
 import { esc } from "../js/format.js";
-import { FINE_ROWS, LOOKS, METHODS, OWN_ROWS, isNew, methodRules, pictureHtml, tunedText } from "./looks.js";
+import { FINE_ROWS, LOOKS, METHODS, OWN_ROWS, methodRules, pictureHtml, preparationOf, tunedText } from "./looks.js";
 import { orientGlyph } from "./parts.js";
 
 /** The key the frame's name on this page has in the read values (no setting key can be this). */
@@ -201,7 +201,7 @@ function control(id, key, spec, value, field, frame) {
       ? ({ auto: "Auto", 0: "Portrait", 180: "Portrait 180", 90: "Landscape", 270: "Landscape 180" })[v]
       : valueText(key, v);
     const glyphs = key === "orientation" && !openpaper;
-    // OpenPaper's colour preparation: the one until now first, the one the new methods bring marked as new.
+    // OpenPaper's colour preparation: the calibrated inks first, the one the new methods bring marked as new.
     const prepare = key === "prepare" && frame.type === "openpaper";
     const options = (prepare ? [...values].sort((a, b) => Number(a === "mixtures") - Number(b === "mixtures")) : values)
       .map(
@@ -535,7 +535,7 @@ export function syncPicture(form, looks, key = "") {
   if (key === "accent") choose("look", "twotone");
   let values = /** @type {Record<string, any>} */ (readForm(form));
   if (key === "dither") {
-    choose("prepare", isNew(values.dither) ? "mixtures" : (looks?.[String(values.look)]?.prepare ?? "calibrated"));
+    choose("prepare", preparationOf(values.dither, looks?.[String(values.look)]));
     values = /** @type {Record<string, any>} */ (readForm(form));
   }
   for (const name of FINE_ROWS) {
