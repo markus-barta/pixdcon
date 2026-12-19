@@ -9579,7 +9579,17 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // real W1/W4"; pages/config-raw.js load `base`: the load's owner token,
   // defined once and synchronously on the load's own start record (the
   // config raw R4 kinds and the raw editor's load stories run it).
-  assert.equal(digest, "2bdbf9a5060063f0cdd11fd6c1ea0f68e1d4475ba2bf19a0d7ddb4ad8b40a6a4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 2bdbf9a5060063f0cdd11fd6c1ea0f68e1d4475ba2bf19a0d7ddb4ad8b40a6a4
+  // PIXD-190 B4 sidebar picture: 426 -> 436 writers; extractor and owner
+  // tags unchanged. displays.js paintList's img.src and img.hidden (-2) move
+  // into paintThumb (+8: state.want/fails/retry/pic on the row's own img
+  // dataset, img.src, img.hidden), and onThumb (+4: state.pic/shown/fails/
+  // retry), the img's own load/error listener. All state lives on that row's
+  // <img> element: it dies with the row when paintList rebuilds the sidebar,
+  // so no write outlives its owner; onThumb ignores an img without src.
+  // Witness: "admin sidebar (PIXD-190 B4) …" in test/frames/admin.test.js
+  // runs paintThumb/onThumb through load, error, backoff and a new address.
+  assert.equal(digest, "ec0552d428a5492637bc38e53dc176a3838c77ee2c6f560c55d75345bc0ec024", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
