@@ -60,6 +60,16 @@ test("frames page: OpenPaper mode, idle/fetch countdowns, sleeping hint and deli
   assert.match(html, /N \(to be measured\).*X \(to be measured\)/);
   assert.equal(openPaperCountdown(frame.testMode.until, now + 60_000), "14:00");
   assert.equal(openPaperCountdown(now, now + 1), "0:00");
+  for (const nextFetchAt of [null, undefined]) {
+    const unknown = openPaperModeHtml({ ...frame, nextFetchAt }, now);
+    assert.match(unknown, /Expected next fetch unknown/);
+    assert.match(unknown, /The frame sleeps — press reset once to take test mode now\./);
+    assert.doesNotMatch(unknown, /sleeps until/);
+  }
+  assert.match(openPaperModeHtml({ ...frame, lastSeenAt: now }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHtml({ ...frame, nextFetchAt: now + 60_000 }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000 }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: null }, now), /press reset/);
   assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: now + 60_000 }, now), /press reset/);
   assert.match(openPaperModeHtml({ ...frame, testMode: null }, now), /Normal operation/);
   assert.match(openPaperModeHtml(frame, frame.testMode.until), /Normal operation/);

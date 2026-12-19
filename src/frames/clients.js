@@ -89,7 +89,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {string|null} [comparisonPhoto] Fixed comparison source
  * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
  * @property {boolean} [testCard] OpenPaper calibration mode
- * @property {{startedAt: number, until: number}|null} [testMode] OpenPaper idle deadline; fetches never extend it
+ * @property {{startedAt: number, until: number, served: boolean}|null} [testMode] OpenPaper idle deadline; served only after a successful real GET; fetches never extend it
  * @property {number|null} [normalSince] Schedule anchor after leaving test mode
  * @property {boolean} [resumeNormal] First normal real GET must keep the pointer
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
@@ -266,7 +266,7 @@ export class FrameClients {
       ...(type === "openpaper" ? {
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
         testCard: raw.testCard === true,
-        testMode: raw.testMode && Number.isFinite(raw.testMode.startedAt) && Number.isFinite(raw.testMode.until) ? { startedAt: raw.testMode.startedAt, until: raw.testMode.until } : null,
+        testMode: raw.testMode && Number.isFinite(raw.testMode.startedAt) && Number.isFinite(raw.testMode.until) ? { startedAt: raw.testMode.startedAt, until: raw.testMode.until, served: raw.testMode.served === true } : null,
         normalSince: Number.isFinite(raw.normalSince) ? raw.normalSince : null,
         resumeNormal: raw.resumeNormal === true,
         nextFetchAt: Number.isFinite(raw.nextFetchAt) ? raw.nextFetchAt : null,
@@ -563,11 +563,13 @@ export class FrameClients {
     if (typeof enabled !== "boolean") throw new HttpError(400, "invalid_request", "enabled must be true or false");
     const now = this.deps.clock.now();
     if (enabled) {
-      client.testMode = { startedAt: now, until: now + OPENPAPER_TEST_IDLE_MS };
+      client.testMode = { startedAt: now, until: now + OPENPAPER_TEST_IDLE_MS, served: client.testMode?.served === true };
     } else if (client.testMode) {
+      if (client.testMode.served) {
+        client.normalSince = now;
+        client.resumeNormal = true;
+      }
       client.testMode = null;
-      client.normalSince = now;
-      client.resumeNormal = true;
     }
     this.#dirty();
   }
@@ -1215,7 +1217,7 @@ export class FrameClients {
       pendingCommands: client.commands.length,
       ...(client.type === "openpaper" ? {
         testCard: client.testCard === true,
-        testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { ...client.testMode } : null,
+        testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: client.nextFetchAt ?? null,
         pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, deliveredAt }) => ({ id, kind, at, deliveredAt, status: deliveredAt === null ? "pending" : "delivered" })),
       } : {}),

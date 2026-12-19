@@ -479,16 +479,23 @@ Mode ends at the deadline, manually, or when the same request reports USB discon
 and battery voltage below `OPENPAPER_TEST_MIN_MILLIVOLTS` (provisional 9000 mV,
 chosen above every reading seen so far: 6.756 V on USB, 2026-12-18). This makes
 any battery wake with fresh voltage end test mode until PIXD-185's real-frame
-measurement replaces it with the measured threshold. The first normal wake holds its
-photo and restarts the normal interval; night hours apply immediately again. Missing/malformed battery headers
+measurement replaces it with the measured threshold. After a real GET answered in test mode,
+the first normal wake holds its photo and restarts the normal interval. If the frame never
+fetched in test mode, its existing schedule stays due as before. Night hours apply
+immediately again. Missing/malformed battery headers
 cannot combine stale readings to end test mode.
 
 The card shows idle time left, last seen, expected next fetch with a countdown, voltage,
 USB/charging and each recent picture action's delivery status. “Change waiting for the frame”
-becomes “delivered” only when a real GET acknowledges that action's offered ETag; probes
+becomes “delivered” when a real GET acknowledges that action's offered ETag, including
+on the first 304 when the action leaves the picture unchanged; probes
 and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw.
-Enabling test mode cannot wake a sleeping frame: its existing expected fetch stays visible
-with a hint to press reset once. Actual wake timing and battery consumption remain marked
+The expected fetch includes a provisional 46-second transfer/draw allowance after a 200;
+a 304 adds only the requested sleep. Enabling test mode cannot wake a sleeping frame:
+until it connects, a long or unknown sleep shows a hint to press reset once, with the
+expected time when known. Picture errors carry the 60-second sleep header only while
+test mode is active; normal operation retains the firmware's error backoff.
+Actual wake timing and battery consumption remain marked
 “to be measured”, without numeric estimates.
 
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;

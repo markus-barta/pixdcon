@@ -22,6 +22,7 @@ import {
 import {
   WAKE_WINDOW_MS,
   REAL_RETRY_WINDOW_MS,
+  TRANSFER_DRAW_MS,
 } from "../../src/frames/openpaper.js";
 import { CLIENT_TYPES } from "../../src/frames/schema.js";
 import { OPENPAPER_TEST_IDLE_MS, OPENPAPER_TEST_MIN_MILLIVOLTS } from "../../src/frames/clients.js";
@@ -306,6 +307,51 @@ test("OpenPaper test mode: page next, previous, choose and render settings deliv
   }
 });
 
+test("OpenPaper test mode: unchanged page actions are delivered by the first real 304, never by HEAD or a probe", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  for (const photo of ["a", null]) {
+    await s.clock.advance(60_000);
+    assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo })).status, 200);
+    const pending = () => s.frames().clients.view("paper").pictureActions?.at(-1);
+    assert.equal(pending()?.status, "pending");
+    assert.equal((await s.call("HEAD", s.credentials.path, undefined, s.device.headers())).status, 200);
+    assert.equal(pending()?.status, "pending");
+    assert.equal((await s.device.wake({ between: async () => {
+      assert.equal(pending()?.status, "pending", "the body-dropping probe cannot confirm an action");
+    } })).status, 304);
+    assert.equal(pending()?.status, "delivered");
+    assert.equal(pending()?.deliveredAt, s.clock.now());
+    assert.equal((await s.disk()).clients.paper.pictureActions.at(-1).deliveredAt, s.clock.now());
+  }
+});
+
+test("OpenPaper expected fetch: 200 includes transfer/draw time; 304 adds only sleep; HEAD and probe preserve it", async (t) => {
+  const s = await stack(t);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  await s.device.probe();
+  assert.equal(s.frames().clients.view("paper").nextFetchAt, null);
+  const answeredAt = s.clock.now();
+  assert.equal((await s.device.real()).status, 200);
+  const expected = answeredAt + 60_000 + TRANSFER_DRAW_MS;
+  assert.equal(TRANSFER_DRAW_MS, 46_000);
+  assert.equal(s.frames().clients.view("paper").nextFetchAt, expected);
+  assert.equal((await s.disk()).clients.paper.nextFetchAt, expected);
+  await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
+  assert.equal(s.frames().clients.view("paper").nextFetchAt, expected);
+  // A validator-less request inside the wake window is a real-leg retry.
+  await s.clock.advance(REAL_RETRY_WINDOW_MS + 1);
+  await s.device.probe();
+  assert.equal(s.frames().clients.view("paper").nextFetchAt, expected);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.frames().clients.view("paper").nextFetchAt, s.clock.now() + 60_000);
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "a" });
+  assert.equal((await s.device.wake()).status, 304, "also cover the rendered, unchanged answer path");
+  assert.equal(s.frames().clients.view("paper").nextFetchAt, s.clock.now() + 60_000);
+});
+
 test("OpenPaper test mode: Smart fill edit/reset extend idle and deliver on the next timer; inspections do not", async (t) => {
   const s = await stack(t);
   await s.device.wake();
@@ -427,6 +473,11 @@ test("OpenPaper test mode: manual normal operation holds even a late first wake,
   await s.patch({ interval_min: 5, night: null });
   await s.device.wake();
   await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal((await s.disk()).clients.paper.testMode.served, true);
+  await s.restart();
+  assert.equal(s.frames().clients.get("paper").testMode?.served, true);
+  assert.deepEqual(Object.keys(s.frames().clients.view("paper").testMode ?? {}).sort(), ["startedAt", "until"], "served remains private");
   await s.clock.advance(8 * 60_000);
   await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false });
   await s.clock.advance(10 * 60_000);
@@ -440,6 +491,57 @@ test("OpenPaper test mode: manual normal operation holds even a late first wake,
   await s.clock.advance(5 * 60_000);
   assert.equal((await s.device.wake()).status, 200);
   assert.equal(s.current()?.guid, "b");
+});
+
+for (const end of ["manual", "idle"]) {
+  test(`OpenPaper test mode: ${end} exit without a test-mode wake preserves the due 180-minute timer across restart`, async (t) => {
+    const s = await stack(t, "2026-12-10T10:00:00Z"); // 11:00 local; due at 14:00.
+    await s.patch({ interval_min: 180, night: null });
+    await s.device.wake();
+    const since = s.current()?.since;
+    await s.clock.advance(Date.parse("2026-12-10T11:00:00Z") - s.clock.now());
+    await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+    assert.equal((await s.disk()).clients.paper.testMode.served, false);
+    await s.restart();
+    assert.equal(s.frames().clients.get("paper").testMode?.served, false);
+    if (end === "manual") {
+      await s.clock.advance(5 * 60_000);
+      await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false });
+      assert.equal(s.frames().clients.get("paper").resumeNormal, false);
+      assert.equal(s.frames().clients.get("paper").normalSince, null);
+    }
+    await s.clock.advance(Date.parse("2026-12-10T13:00:01Z") - s.clock.now());
+    assert.equal((await s.device.wake()).status, 200);
+    assert.equal(s.current()?.guid, "b", "the acknowledged due timer must advance once");
+    assert.notEqual(s.current()?.since, since);
+    assert.equal(s.device.sleep, 180 * 60);
+    assert.equal(s.frames().clients.get("paper").testMode, null);
+    assert.equal(s.frames().clients.get("paper").normalSince, null);
+  });
+}
+
+test("OpenPaper test mode: old or malformed served flags revive false; probes, HEAD and errors never set it", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  for (const served of [undefined, "true", 1, false]) {
+    await s.frames().clients.save();
+    const stored = await s.disk();
+    stored.clients.paper.testMode.served = served;
+    await writeFile(join(s.dir, "clients.json"), JSON.stringify(stored));
+    // Reload directly: stop() saves the in-memory record before a full restart.
+    await s.frames().clients.load();
+    assert.equal(s.frames().clients.get("paper").testMode?.served, false);
+  }
+  await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
+  await s.device.probe();
+  assert.equal(s.frames().clients.get("paper").testMode?.served, false);
+  await s.album.setSource(null);
+  assert.equal((await s.call("GET", s.credentials.path, undefined, s.device.headers())).status, 404);
+  assert.equal(s.frames().clients.get("paper").testMode?.served, false);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false });
+  assert.equal(s.frames().clients.get("paper").normalSince, null);
+  assert.equal(s.frames().clients.get("paper").resumeNormal, false);
 });
 
 test("OpenPaper test mode: restart keeps the deadline, pending choice and probe/real snapshot; buttons still step once", async (t) => {
@@ -498,7 +600,38 @@ test("OpenPaper test mode: cards use 60 s, refresh UI idle and remain pending th
   await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: null });
   const error = await s.call("GET", s.credentials.path, undefined, s.device.headers());
   assert.equal(error.status, 404);
+  assert.equal(error.body.code, "no_images");
   assert.equal(error.headers.get("x-openpaper-sleep-seconds"), "60");
+});
+
+test("OpenPaper errors: normal and expired test mode keep the original response without a sleep header", async (t) => {
+  const s = await stack(t);
+  await s.album.setSource(null);
+  const normal = await s.call("GET", s.credentials.path, undefined, s.device.headers());
+  assert.equal(normal.status, 404);
+  assert.equal(normal.headers.get("x-openpaper-sleep-seconds"), null);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const active = await s.call("GET", s.credentials.path, undefined, s.device.headers());
+  assert.equal(active.status, normal.status);
+  assert.deepEqual(active.body, normal.body);
+  assert.equal(active.headers.get("x-openpaper-sleep-seconds"), "60");
+  await s.clock.advance(OPENPAPER_TEST_IDLE_MS);
+  const expired = await s.call("GET", s.credentials.path, undefined, s.device.headers());
+  assert.equal(expired.status, normal.status);
+  assert.deepEqual(expired.body, normal.body);
+  assert.equal(expired.headers.get("x-openpaper-sleep-seconds"), null);
+});
+
+test("OpenPaper errors: removing the client during a failed request cannot mask the original error", async (t) => {
+  const s = await stack(t);
+  t.mock.method(s.frames().openpaper, "current", async () => {
+    s.frames().clients.remove("paper");
+    throw new HttpError(503, "render_pending", "Original picture error");
+  });
+  const reply = await s.call("GET", s.credentials.path, undefined, s.device.headers());
+  assert.equal(reply.status, 503);
+  assert.deepEqual(reply.body, { error: "Original picture error", code: "render_pending" });
+  assert.equal(reply.headers.get("x-openpaper-sleep-seconds"), null);
 });
 
 test("OpenPaper test mode: Inkplate and iPad reject the switch without changing their state", async (t) => {

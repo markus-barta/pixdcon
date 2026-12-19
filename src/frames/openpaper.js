@@ -27,8 +27,9 @@
  * Render first, persist before answering; serialize requests per frame.
  * Test mode (PIXD-185) retains the same pairing/acknowledgement contract:
  * 60 s sleeps, no timer advance, nights ignored. Only page picture actions
- * extend its persisted 15 min deadline. Idle/low battery/manual exit anchors
- * normal scheduling afresh and holds the first normal real wake (and retries).
+ * extend its persisted 15 min deadline. After a real GET in test mode,
+ * idle/low battery/manual exit anchors normal scheduling afresh and holds the
+ * first normal real wake (and retries). An unused mode keeps the old schedule.
  */
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
@@ -54,6 +55,8 @@ const tagOf = (bytes, identity) =>
 const keyOf = (guid) => guid.replaceAll("-", "").toUpperCase();
 export const WAKE_WINDOW_MS = 10_000;
 export const REAL_RETRY_WINDOW_MS = 30_000;
+/** Successful 200 transfer, conversion and draw allowance (~46 s above). */
+export const TRANSFER_DRAW_MS = 46_000;
 
 /** Valid telemetry only; absent/malformed headers leave the previous measurement.
  * @param {import('node:http').IncomingHttpHeaders} headers
@@ -755,8 +758,9 @@ export class OpenPaperFrames {
         lastPicture.hiddenRev === this.deps.clients.hidden.rev &&
         headers["if-none-match"] === lastPicture.etag &&
         lastModified !== undefined) {
-      const old = { wake: c.wake, nextFetchAt: c.nextFetchAt, pictureActions: c.pictureActions };
+      const old = { wake: c.wake, nextFetchAt: c.nextFetchAt, pictureActions: c.pictureActions, testMode: c.testMode };
       const now = this.deps.clock.now();
+      c.testMode = { ...c.testMode, served: true };
       c.pictureActions = (c.pictureActions ?? []).map(action => ({
         ...action,
         deliveredAt: action.deliveredAt ?? (action.etag === lastPicture.etag ? now : null),
@@ -888,6 +892,7 @@ export class OpenPaperFrames {
       nextFetchAt: c.nextFetchAt,
       pictureActions: c.pictureActions,
       lastPicture: c.lastPicture,
+      testMode: c.testMode,
     };
     // Firmware also compares Last-Modified with its stored validator (even
     // empty == empty). Keep an exact persisted ETag/date association, including
@@ -927,12 +932,13 @@ export class OpenPaperFrames {
       );
     }
     if (!head && !probe) {
+      if (c.testMode) c.testMode = { ...c.testMode, served: true };
       c.lastPicture = { etag, pictureRevision: c.pictureRevision ?? 0, hiddenRev };
       // Only a real GET's validator proves the previous offered change was
       // fetched. A body-dropping probe, HEAD or failed download proves nothing.
       c.pictureActions = (c.pictureActions ?? []).map((action) => ({
         ...action,
-        deliveredAt: action.deliveredAt ?? (action.etag !== null && action.etag === validator ? now : null),
+        deliveredAt: action.deliveredAt ?? (etag === validator || (action.etag !== null && action.etag === validator) ? now : null),
         etag: action.deliveredAt === null ? etag : action.etag,
       }));
       if (resuming && c.resumeNormal) {
@@ -941,7 +947,7 @@ export class OpenPaperFrames {
       }
     }
     const sleep = this.sleepSeconds(name, probe && (change || resuming) && !card ? now : undefined);
-    if (!head && !probe) c.nextFetchAt = now + sleep * 1000;
+    if (!head && !probe) c.nextFetchAt = now + sleep * 1000 + (etag === validator ? 0 : TRANSFER_DRAW_MS);
     if (!head && !probe && wake)
       c.wake = {
         ...wake,

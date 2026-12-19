@@ -26,13 +26,13 @@ export function openPaperModeHtml(frame, now) {
   const fetchText = typeof fetchAt === "number"
     ? `Expected next fetch ${esc(clockShort(fetchAt))} · ${fetchAt > now ? countdown(fetchAt) : "waiting for the frame"}`
     : "Expected next fetch unknown until the frame connects.";
-  const asleep = active && typeof fetchAt === "number" && fetchAt > now + 60_000 &&
+  const asleep = active && (typeof fetchAt !== "number" || fetchAt > now + 60_000) &&
     (frame.lastSeenAt ?? 0) <= frame.testMode.startedAt;
   const actions = (frame.pictureActions ?? []).map((/** @type {any} */ action) =>
     `<li>${esc(action.kind)} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`).join("");
   return `<p><b>${active ? "Test mode" : "Normal operation"}</b>${until === null ? "" : ` · idle end in ${countdown(until)}`}</p>
     <p>${fetchText}</p>
-    ${asleep ? `<p>The frame sleeps until ${esc(clockShort(fetchAt))} — press reset once to take test mode now.</p>` : ""}
+    ${asleep ? `<p>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</p>` : ""}
     ${actions ? `<ul aria-label="Picture changes">${actions}</ul>` : ""}
     <p>In test mode the frame wakes every ~${TEST_WAKE_MEASURED_SECONDS} s and uses ~${TEST_BATTERY_MEASURED_PERCENT_PER_HOUR} % battery per hour.</p>`;
 }

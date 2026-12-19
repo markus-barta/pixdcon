@@ -15,7 +15,7 @@
 import { createHash } from "node:crypto";
 import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
-import { NAME, bearerOf } from "./clients.js";
+import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -100,7 +100,11 @@ export function registerFrameRoutes(server, frames) {
     let result;
     try { result = await frames.openpaper.current(ctx.params.name, ctx.req.headers, ctx.req.method === "HEAD"); }
     catch (error) {
-      ctx.res.setHeader("X-OpenPaper-Sleep-Seconds", frames.openpaper.sleepSeconds(ctx.params.name));
+      try {
+        const mode = clients.get(ctx.params.name).testMode;
+        if (mode && mode.until > frames.deps.clock.now())
+          ctx.res.setHeader("X-OpenPaper-Sleep-Seconds", OPENPAPER_TEST_SLEEP_SECONDS);
+      } catch { /* A removed frame must not mask the original picture error. */ }
       throw error;
     }
     const unchanged = ctx.req.headers["if-none-match"] === result.etag;
