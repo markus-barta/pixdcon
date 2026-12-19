@@ -25,6 +25,10 @@
  * Indistinguishable validator-less wakes inside the window share one decision.
  * A lone probe expires without consuming anything; restart preserves it.
  * Render first, persist before answering; serialize requests per frame.
+ * Test mode (PIXD-185) retains the same pairing/acknowledgement contract:
+ * 60 s sleeps, no timer advance, nights ignored. Only page picture actions
+ * extend its persisted 15 min deadline. Idle/low battery/manual exit anchors
+ * normal scheduling afresh and holds the first normal real wake (and retries).
  */
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
@@ -34,6 +38,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
+import { OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 import {
   buildPlaylist,
   framePosition,
@@ -242,8 +247,11 @@ export class OpenPaperFrames {
       ? this.deps.clock.now()
       : this.client(name).current?.since,
   ) {
+    const c = this.client(name);
+    if (c.testMode && c.testMode.until > this.deps.clock.now()) return null;
     if (since === undefined) return null;
-    const s = this.client(name).settings;
+    since = Math.max(since, c.normalSince ?? since);
+    const s = c.settings;
     return framePosition({
       shownAt: since,
       now: since,
@@ -256,6 +264,7 @@ export class OpenPaperFrames {
   sleepSeconds(name, since = undefined) {
     const now = this.deps.clock.now();
     const c = this.client(name);
+    if (c.testMode && c.testMode.until > now) return OPENPAPER_TEST_SLEEP_SECONDS;
     const night = /** @type {{start: string, end: string}|null} */ (
       c.settings.night
     );
@@ -352,6 +361,7 @@ export class OpenPaperFrames {
       );
     this.deps.clients.chooseNext(name, guid);
     this.deps.clients.openPaperCard(name, false);
+    this.deps.clients.openPaperAction(name, body.step === 1 ? "Next photo" : body.step === -1 ? "Previous photo" : "Choose photo");
     this.prewarm(name);
     return guid ? this.photoView(name, guid) : null;
   }
@@ -591,6 +601,10 @@ export class OpenPaperFrames {
       p.next ?? null,
       c.testCard ?? false,
       c.comparisonPhoto ?? null,
+      c.testMode ?? null,
+      c.normalSince ?? null,
+      c.resumeNormal ?? false,
+      c.pictureRevision ?? 0,
       this.deps.clients.hidden.rev,
     ]);
   }
@@ -611,6 +625,7 @@ export class OpenPaperFrames {
               "Picture is warming; retry shortly",
             );
           const c = this.client(name);
+          this.deps.clients.refreshOpenPaperMode(name, head ? {} : openPaperTelemetry(headers));
           let probe = false;
           let wake = null;
           if (!head) {
@@ -660,6 +675,7 @@ export class OpenPaperFrames {
                   playlist: c.playlist,
                   testCard: c.testCard,
                   comparisonPhoto: c.comparisonPhoto,
+                  resumeNormal: c.resumeNormal,
                 }),
               };
             } else wake = pending;
@@ -717,7 +733,7 @@ export class OpenPaperFrames {
     const state = wake?.base ?? c;
     const telemetry = openPaperTelemetry(headers);
     if (!head) this.deps.clients.seenOpenPaper(name, telemetry);
-    await this.refreshAspects(name);
+    this.deps.clients.refreshOpenPaperMode(name, head ? {} : telemetry);
     if (telemetry.display === "epd7") {
       if (!head) await this.deps.clients.save();
       throw new HttpError(
@@ -726,6 +742,36 @@ export class OpenPaperFrames {
         "OpenPaper L needs display epd13",
       );
     }
+    // A matching timer with no page changes must keep the actual offered
+    // image, even if Auto's sensor or album metadata changed meanwhile.
+    // The unconditional probe remains speculative; only the real leg can
+    // acknowledge this offer. Old stores can use their photo pointer once.
+    const lastPicture = c.lastPicture ?? (!c.testCard && c.current && c.current.settingsRev === c.rev
+      ? { etag: c.current.etag, pictureRevision: 0, hiddenRev: this.deps.clients.hidden.rev }
+      : null);
+    const lastModified = lastPicture ? c.modified?.[lastPicture.etag] : undefined;
+    if (!head && !probe && c.testMode && telemetry.wakeup === "timer" && lastPicture &&
+        lastPicture.pictureRevision === (c.pictureRevision ?? 0) &&
+        lastPicture.hiddenRev === this.deps.clients.hidden.rev &&
+        headers["if-none-match"] === lastPicture.etag &&
+        lastModified !== undefined) {
+      const old = { wake: c.wake, nextFetchAt: c.nextFetchAt, pictureActions: c.pictureActions };
+      const now = this.deps.clock.now();
+      c.pictureActions = (c.pictureActions ?? []).map(action => ({
+        ...action,
+        deliveredAt: action.deliveredAt ?? (action.etag === lastPicture.etag ? now : null),
+      }));
+      c.nextFetchAt = now + OPENPAPER_TEST_SLEEP_SECONDS * 1000;
+      if (wake) c.wake = { ...wake, expected: this.wakeKey(c) };
+      try { await this.deps.clients.save(); }
+      catch (error) { Object.assign(c, old); throw error; }
+      return {
+        bmp: Buffer.alloc(0), etag: lastPicture.etag,
+        modified: new Date(lastModified * 1000).toUTCString(),
+        sleep: OPENPAPER_TEST_SLEEP_SECONDS,
+      };
+    }
+    await this.refreshAspects(name);
     // A button proposes leaving a held card; commit only on the real leg,
     // after rendering and persistence succeed.
     const card =
@@ -754,6 +800,9 @@ export class OpenPaperFrames {
       !head &&
       (telemetry.wakeup === "button" ||
         (telemetry.wakeup === "timer" &&
+          !c.testMode &&
+          !c.resumeNormal &&
+          !state.resumeNormal &&
           acknowledged &&
           state.current &&
           !atNight &&
@@ -788,6 +837,7 @@ export class OpenPaperFrames {
     const sourceKey = this.key(name, guid);
     const tokenHash = c.tokenSha256;
     const hiddenRev = this.deps.clients.hidden.rev;
+    const decisionKey = this.wakeKey(c);
     let bmp;
     try {
       bmp = await this.rendered(name, guid, card);
@@ -811,6 +861,7 @@ export class OpenPaperFrames {
       this.key(name, guid) !== sourceKey ||
       c.tokenSha256 !== tokenHash ||
       this.deps.clients.hidden.rev !== hiddenRev ||
+      this.wakeKey(c) !== decisionKey ||
       ((!card || comparisonPhoto) &&
         !this.photos(name).some((p) => p.guid === guid))
     )
@@ -819,6 +870,8 @@ export class OpenPaperFrames {
         "render_pending",
         "Frame changed while rendering; retry shortly",
       );
+    this.deps.clients.refreshOpenPaperMode(name);
+    const resuming = state.resumeNormal || c.resumeNormal;
     const etag = tagOf(
       bmp,
       `${card ? (comparisonPhoto ? "comparison" : "card") : "photo"}/${this.key(name, guid)}/${c.rev}`,
@@ -830,6 +883,11 @@ export class OpenPaperFrames {
       comparisonPhoto: c.comparisonPhoto,
       modified: c.modified,
       wake: c.wake,
+      resumeNormal: c.resumeNormal,
+      normalSince: c.normalSince,
+      nextFetchAt: c.nextFetchAt,
+      pictureActions: c.pictureActions,
+      lastPicture: c.lastPicture,
     };
     // Firmware also compares Last-Modified with its stored validator (even
     // empty == empty). Keep an exact persisted ETag/date association, including
@@ -851,7 +909,7 @@ export class OpenPaperFrames {
         {
           guid,
           since:
-            change ||
+            resuming || change ||
             (telemetry.wakeup === "timer" &&
               !acknowledged &&
               due !== null &&
@@ -868,6 +926,22 @@ export class OpenPaperFrames {
         change ? { ...plan.state, next: null } : state.playlist,
       );
     }
+    if (!head && !probe) {
+      c.lastPicture = { etag, pictureRevision: c.pictureRevision ?? 0, hiddenRev };
+      // Only a real GET's validator proves the previous offered change was
+      // fetched. A body-dropping probe, HEAD or failed download proves nothing.
+      c.pictureActions = (c.pictureActions ?? []).map((action) => ({
+        ...action,
+        deliveredAt: action.deliveredAt ?? (action.etag !== null && action.etag === validator ? now : null),
+        etag: action.deliveredAt === null ? etag : action.etag,
+      }));
+      if (resuming && c.resumeNormal) {
+        c.resumeNormal = false;
+        c.normalSince = card ? now : (c.current?.since ?? now);
+      }
+    }
+    const sleep = this.sleepSeconds(name, probe && (change || resuming) && !card ? now : undefined);
+    if (!head && !probe) c.nextFetchAt = now + sleep * 1000;
     if (!head && !probe && wake)
       c.wake = {
         ...wake,
@@ -885,10 +959,7 @@ export class OpenPaperFrames {
       bmp,
       etag,
       modified: new Date(modified[etag] * 1000).toUTCString(),
-      sleep: this.sleepSeconds(
-        name,
-        probe && change && !card ? now : undefined,
-      ),
+      sleep,
     };
   }
   async stop() {

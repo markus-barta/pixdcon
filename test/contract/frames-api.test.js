@@ -132,6 +132,44 @@ async function stack(t, options = {}) {
   return { dir, clock, frames, render, call, pair, base, album };
 }
 
+test("frames: OpenPaper test-mode action and view have strict shapes; other types reject it", async (t) => {
+  const { call, clock, frames, pair } = await stack(t);
+  const created = await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } });
+  assert.equal(created.status, 201);
+  const view = () => frames.clients.view("paper");
+  assert.deepEqual([view().testMode, view().nextFetchAt, view().pictureActions], [null, null, []]);
+  const now = clock.now();
+  const enabled = await call("POST", "/api/v2/frames/clients/paper/test-mode", { body: { enabled: true } });
+  assert.equal(enabled.status, 200);
+  assert.deepEqual(enabled.body.testMode, { startedAt: now, until: now + 15 * 60_000 });
+  assert.equal(enabled.body.nextFetchAt, null);
+  assert.deepEqual(enabled.body.pictureActions, []);
+  assert.equal(enabled.body.settingsRev, 1, "mode switches do not alter render revisions or ETags");
+  assert.equal("tokenSha256" in enabled.body, false);
+  for (const body of [{}, { enabled: "true" }, { enabled: 1 }, { enabled: null }]) {
+    const invalid = await call("POST", "/api/v2/frames/clients/paper/test-mode", { body });
+    assert.deepEqual([invalid.status, invalid.body.code], [400, "invalid_request"]);
+    assert.deepEqual(view().testMode, enabled.body.testMode);
+  }
+  await clock.advance(60_000);
+  const changedAt = clock.now();
+  await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { dither: "sierra-2" } } });
+  const paper = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "paper");
+  assert.deepEqual(paper.testMode, { startedAt: now, until: changedAt + 15 * 60_000 });
+  assert.deepEqual(paper.pictureActions, [{ id: 1, kind: "Settings: dither", at: changedAt, deliveredAt: null, status: "pending" }]);
+  const normal = await call("POST", "/api/v2/frames/clients/paper/test-mode", { body: { enabled: false } });
+  assert.equal(normal.status, 200);
+  assert.equal(normal.body.testMode, null);
+  for (const [name, type, token] of [["ink", "inkplate", TOKEN_A], ["pad", "ipad", TOKEN_B]]) {
+    await pair(name, /** @type {"inkplate"|"ipad"} */ (type), token);
+    const refused = await call("POST", `/api/v2/frames/clients/${name}/test-mode`, { body: { enabled: true } });
+    assert.deepEqual([refused.status, refused.body.code], [409, "wrong_type"]);
+    assert.match(refused.body.error, /OpenPaper/);
+    const other = frames.clients.view(name);
+    for (const key of ["testMode", "nextFetchAt", "pictureActions"]) assert.equal(key in other, false);
+  }
+});
+
 test("frames: pairing needs the frame's token, waits for the code in the page, and never stores the token", async (t) => {
   const { call } = await stack(t);
   const noToken = await call("POST", "/api/v2/clients/inkplate6/pair", { body: { type: "inkplate", code: "482913" } });

@@ -41,6 +41,36 @@ function declared() {
   }));
 }
 
+test("frames page: OpenPaper mode, idle/fetch countdowns, sleeping hint and delivery state; no switch for other types", async () => {
+  const { openPaperModeHtml, openPaperCountdown } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const frame = {
+    type: "openpaper", lastSeenAt: now - 60_000,
+    testMode: { startedAt: now, until: now + 15 * 60_000 },
+    nextFetchAt: now + 3 * 60 * 60_000,
+    pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Settings: dither", status: "delivered" }],
+  };
+  const html = openPaperModeHtml(frame, now);
+  assert.match(html, /Test mode/);
+  assert.match(html, /idle end in.*15:00/);
+  assert.match(html, /Expected next fetch.*180:00/);
+  assert.match(html, /The frame sleeps until \d\d:\d\d — press reset once to take test mode now\./);
+  assert.match(html, /Next photo · change waiting for the frame/);
+  assert.match(html, /Settings: dither · delivered/);
+  assert.match(html, /N \(to be measured\).*X \(to be measured\)/);
+  assert.equal(openPaperCountdown(frame.testMode.until, now + 60_000), "14:00");
+  assert.equal(openPaperCountdown(now, now + 1), "0:00");
+  assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: now + 60_000 }, now), /press reset/);
+  assert.match(openPaperModeHtml({ ...frame, testMode: null }, now), /Normal operation/);
+  assert.match(openPaperModeHtml(frame, frame.testMode.until), /Normal operation/);
+  for (const type of ["ipad", "inkplate"]) assert.equal(openPaperModeHtml({ ...frame, type }, now), "");
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(source, /frame\.type === "openpaper" \? `.*data-act="op-mode"/);
+  assert.match(source, /call\("POST", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/test-mode`/);
+  assert.match(source, /button\.textContent = active \? "Normal operation" : "Test mode"/);
+  assert.match(source, /querySelectorAll\("\[data-op-countdown\]"\)/);
+});
+
 test("frames page: every call(method, path) of the page is a declared frames route with that method", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const calls = [...source.matchAll(/call\("([A-Z]+)",\s*(?:`([^`]+)`|"([^"]+)")/g)].map(([, method, template, plain]) => ({
@@ -192,6 +222,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
       cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slots[selector] ??= slot(),
       pictureOf: () => ({ key: "sensor-2", src: "/api/v2/frames/clients/paper/preview.png?r=sensor-2" }),
       deviceEmptyHtml: blank, chipsHtml: blank, captionHtml: blank, factsHtml: blank,
+      openPaperModeHtml: blank,
       paintCommands: noop, paintRemove: noop, paintStatus: noop,
       typedField: () => false, sigOf: blank,
     },

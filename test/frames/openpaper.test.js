@@ -24,6 +24,7 @@ import {
   REAL_RETRY_WINDOW_MS,
 } from "../../src/frames/openpaper.js";
 import { CLIENT_TYPES } from "../../src/frames/schema.js";
+import { OPENPAPER_TEST_IDLE_MS, OPENPAPER_TEST_MIN_MILLIVOLTS } from "../../src/frames/clients.js";
 import {
   BODY_TRANSFER_MS,
   FakeOpenPaper,
@@ -181,6 +182,12 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
     credentials.password,
     (ms) => clock.advance(ms),
   );
+  // Test-mode scenarios stay USB-powered unless a wake explicitly tests battery use.
+  const deviceHeaders = device.headers.bind(device);
+  device.headers = (options = {}) => ({
+    ...deviceHeaders(options),
+    "X-OpenPaper-USB-Connected": options.headers?.["X-OpenPaper-USB-Connected"] ?? "1",
+  });
   const disk = async () =>
     JSON.parse(await readFile(join(dir, "clients.json"), "utf8"));
   const current = () => frames.clients.get("paper").current;
@@ -225,6 +232,288 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
     restart,
   };
 }
+
+test("OpenPaper test mode: 60 s timer polls hold the photo and ETag, including overdue timers and HEAD", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  const pointer = structuredClone(s.current());
+  const tag = s.device.etag;
+  const draws = s.device.draws;
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  await s.clock.advance(6 * 60_000);
+  const reply = await s.device.wake();
+  assert.equal(reply.status, 304);
+  assert.equal(s.device.sleep, 60);
+  assert.equal(s.device.etag, tag);
+  assert.equal(s.device.draws, draws);
+  assert.deepEqual(s.current(), pointer);
+  assert.ok(s.device.requests.slice(-2).every(r => r.response.get("x-openpaper-sleep-seconds") === "60"));
+  const head = await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
+  assert.equal(head.headers.get("x-openpaper-sleep-seconds"), "60");
+  assert.deepEqual(s.current(), pointer);
+});
+
+test("OpenPaper test mode: acknowledged timers do not redraw for sensor or album changes without a page action", async (t) => {
+  const s = await stack(t);
+  await s.patch({ orientation: "auto", night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const tag = s.device.etag;
+  const draws = s.device.draws;
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } })).status, 304);
+  assert.equal(s.frames().clients.get("paper").state?.orientation, 1, "fresh telemetry is still recorded");
+  s.photos[0].bytes++;
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.etag, tag);
+  assert.equal(s.device.draws, draws);
+  await s.patch({ dither: "sierra-2" });
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, tag);
+});
+
+test("OpenPaper test mode: page next, previous, choose and render settings deliver once; only a real validator confirms actions", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const actions = [
+    { path: "next", body: { step: 1 }, photo: "b" },
+    { path: "next", body: { step: -1 }, photo: "a" },
+    { path: "next", body: { photo: "d" }, photo: "d" },
+    { path: "", body: { settings: { dither: "sierra-2" } }, photo: "d" },
+  ];
+  for (const action of actions) {
+    await s.clock.advance(60_000);
+    const tag = s.device.etag;
+    const changed = await s.call(action.path ? "POST" : "PATCH", `/api/v2/frames/clients/paper${action.path ? `/${action.path}` : ""}`, action.body);
+    assert.equal(changed.status, 200);
+    const before = structuredClone(s.current());
+    const reply = await s.device.wake({ between: async () => {
+      assert.deepEqual(s.current(), before, "probe preserves the pointer");
+      assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending");
+    } });
+    assert.equal(reply.status, 200);
+    assert.equal(s.current()?.guid, action.photo);
+    assert.notEqual(s.device.etag, tag);
+    assert.equal(s.device.sleep, 60);
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending", "offering bytes alone cannot confirm receipt");
+    await s.clock.advance(60_000);
+    assert.equal((await s.device.wake()).status, 304);
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "delivered");
+  }
+});
+
+test("OpenPaper test mode: Smart fill edit/reset extend idle and deliver on the next timer; inspections do not", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const until = s.frames().clients.get("paper").testMode?.until;
+  await s.clock.advance(14 * 60_000);
+  const inspect = await s.call("GET", "/api/v2/frames/clients/paper/crops/a");
+  assert.equal(inspect.status, 200);
+  assert.equal(s.frames().clients.get("paper").testMode?.until, until);
+  for (const crop of [{ left: 0, top: 0, width: 15, height: 20 }, null]) {
+    const changedAt = s.clock.now();
+    const edit = await s.call("PUT", "/api/v2/frames/clients/paper/crops/a", {
+      source: inspect.body.source, aspect: inspect.body.aspect, crop,
+    });
+    assert.equal(edit.status, 200);
+    assert.equal(s.frames().clients.get("paper").testMode?.until, changedAt + OPENPAPER_TEST_IDLE_MS);
+    assert.equal((await s.device.wake()).status, 200);
+    assert.equal(s.current()?.guid, "a");
+    assert.equal(s.device.sleep, 60);
+    await s.clock.advance(60_000);
+    assert.equal((await s.device.wake()).status, 304);
+  }
+});
+
+test("OpenPaper test mode: night is ignored until the idle deadline, then night sleep resumes without a step", async (t) => {
+  const s = await stack(t, "2026-12-10T22:30:00Z");
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const until = s.frames().clients.get("paper").testMode?.until ?? 0;
+  const photo = s.current()?.guid;
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 60);
+  await s.clock.advance(until - s.clock.now());
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.frames().clients.get("paper").testMode, null);
+  assert.equal(s.current()?.guid, photo);
+  assert.equal(s.device.sleep, Math.ceil((Date.parse("2026-12-11T06:00:00Z") - s.clock.now()) / 1000));
+});
+
+test("OpenPaper test mode: idle is 15 min from the last page action, never from a fetch; action at 14 min extends it", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const started = s.clock.now();
+  await s.clock.advance(14 * 60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.frames().clients.get("paper").testMode?.until, started + OPENPAPER_TEST_IDLE_MS);
+  await s.patch({ fit: "fit" });
+  const until = s.clock.now() + OPENPAPER_TEST_IDLE_MS;
+  assert.equal(s.frames().clients.get("paper").testMode?.until, until);
+  await s.device.wake();
+  await s.clock.advance(until - s.clock.now() - 1);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 60);
+  await s.clock.advance(1);
+  const photo = s.current()?.guid;
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 300);
+  assert.equal(s.current()?.guid, photo);
+  assert.equal((await s.disk()).clients.paper.testMode, null);
+});
+
+test("OpenPaper test mode: fresh USB 0 and low battery end on that wake; USB 1, high or incomplete readings keep it", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  const low = String(OPENPAPER_TEST_MIN_MILLIVOLTS - 1);
+  for (const [usb, millivolts, ends] of [["1", low, false], ["0", String(OPENPAPER_TEST_MIN_MILLIVOLTS), false], ["0", String(OPENPAPER_TEST_MIN_MILLIVOLTS + 1), false], ["bad", low, false], ["0", "bad", false], ["0", low, true]]) {
+    await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+    await s.clock.advance(60_000);
+    const reply = await s.device.wake({ headers: {
+      "X-OpenPaper-USB-Connected": String(usb),
+      "X-OpenPaper-Battery-Millivolts": String(millivolts),
+    } });
+    assert.equal(reply.status, 304);
+    assert.equal(s.device.sleep, ends ? 300 : 60);
+    assert.equal(s.frames().clients.get("paper").testMode === null, ends);
+    assert.equal(s.current()?.guid, "a");
+  }
+});
+
+test("OpenPaper test mode: missing USB or voltage never combines stale battery measurements", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const low = String(OPENPAPER_TEST_MIN_MILLIVOLTS - 1);
+  for (const missing of ["X-OpenPaper-USB-Connected", "X-OpenPaper-Battery-Millivolts", "X-OpenPaper-USB-Connected"]) {
+    await s.clock.advance(60_000);
+    /** @type {Record<string, string>} */
+    const headers = {
+      ...s.device.headers({ headers: {
+        "X-OpenPaper-USB-Connected": "0",
+        "X-OpenPaper-Battery-Millivolts": low,
+      } }),
+      "If-None-Match": s.device.etag ?? "",
+    };
+    delete headers[missing];
+    const reply = await s.call("GET", s.credentials.path, undefined, headers);
+    assert.equal(reply.status, 304);
+    assert.equal(reply.headers.get("X-OpenPaper-Sleep-Seconds"), "60");
+    assert.ok(s.frames().clients.get("paper").testMode, `${missing} must be fresh`);
+    assert.equal(s.current()?.guid, "a");
+  }
+  assert.equal(s.frames().clients.get("paper").state?.usb, false);
+  assert.equal(s.frames().clients.get("paper").state?.volts, Number(low) / 1000);
+  const reply = await s.device.wake({ headers: {
+    "X-OpenPaper-USB-Connected": "0",
+    "X-OpenPaper-Battery-Millivolts": low,
+  } });
+  assert.equal(reply.status, 304);
+  assert.equal(s.device.sleep, 300, "only the complete fresh battery report ends test mode");
+  assert.equal(s.frames().clients.get("paper").testMode, null);
+});
+
+test("OpenPaper test mode: manual normal operation holds even a late first wake, then normal timers advance once", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  await s.clock.advance(8 * 60_000);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false });
+  await s.clock.advance(10 * 60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.device.sleep, 300);
+  const since = s.current()?.since;
+  await s.clock.advance(1000);
+  assert.equal((await s.device.real()).status, 304);
+  assert.equal(s.current()?.since, since, "a retry keeps the resumed schedule");
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+});
+
+test("OpenPaper test mode: restart keeps the deadline, pending choice and probe/real snapshot; buttons still step once", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  await s.clock.advance(5 * 60_000);
+  const mode = structuredClone(s.frames().clients.get("paper").testMode);
+  await s.restart();
+  assert.deepEqual(s.frames().clients.get("paper").testMode, mode);
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" });
+  const until = s.frames().clients.get("paper").testMode?.until ?? 0;
+  await s.device.wake({ between: async () => {
+    assert.equal(s.current()?.guid, "a");
+    assert.equal((await s.disk()).clients.paper.playlist.next, "c");
+    await s.restart();
+    assert.equal(s.frames().clients.get("paper").testMode?.until, until);
+  } });
+  assert.equal(s.current()?.guid, "c");
+  await s.clock.advance(60_000);
+  const button = await s.device.wake({ wake: "button", failDownload: 1, failAtMs: 8500 });
+  assert.equal(button.status, 200);
+  assert.equal(s.current()?.guid, "d");
+  assert.equal(s.device.sleep, 60);
+  assert.equal(s.frames().clients.get("paper").testMode?.until, until, "button and retry do not extend UI idle");
+  await s.clock.advance(until - s.clock.now());
+  await s.restart();
+  assert.equal(s.frames().clients.view("paper").testMode, null);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "d");
+  assert.equal(s.device.sleep, 300);
+});
+
+test("OpenPaper test mode: cards use 60 s, refresh UI idle and remain pending through probes and failed bodies", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  for (const card of ["test-card", "comparison-card"]) {
+    await s.clock.advance(60_000);
+    await s.call("POST", `/api/v2/frames/clients/paper/${card}`);
+    const until = s.clock.now() + OPENPAPER_TEST_IDLE_MS;
+    await s.device.probe();
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending");
+    await s.device.real({ failDownload: true });
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending");
+    await s.clock.advance(60_000);
+    await s.device.wake();
+    assert.equal(s.device.sleep, 60);
+    assert.equal(s.frames().clients.get("paper").testMode?.until, until);
+    await s.clock.advance(60_000);
+    assert.equal((await s.device.wake()).status, 304);
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "delivered");
+  }
+  await s.album.setSource(null);
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: null });
+  const error = await s.call("GET", s.credentials.path, undefined, s.device.headers());
+  assert.equal(error.status, 404);
+  assert.equal(error.headers.get("x-openpaper-sleep-seconds"), "60");
+});
+
+test("OpenPaper test mode: Inkplate and iPad reject the switch without changing their state", async (t) => {
+  const s = await stack(t);
+  for (const type of ["inkplate", "ipad"]) {
+    const token = `synthetic-${type}-pairing-token-185`;
+    await s.call("POST", `/api/v2/clients/${type}/pair`, { type, code: "123456" }, { Authorization: `Bearer ${token}` });
+    await s.call("POST", `/api/v2/frames/pairing/${type}/accept`, { code: "123456" });
+    const before = structuredClone(s.frames().clients.get(type));
+    const refused = await s.call("POST", `/api/v2/frames/clients/${type}/test-mode`, { enabled: true });
+    assert.deepEqual([refused.status, refused.body.code], [409, "wrong_type"]);
+    assert.match(refused.body.error, /OpenPaper/);
+    assert.deepEqual(s.frames().clients.get(type), before);
+  }
+});
 
 test("OpenPaper: schema and one-time Basic credentials, constant auth envelope, rotation, cross-type isolation and no credential disclosure", async (t) => {
   const s = await stack(t);

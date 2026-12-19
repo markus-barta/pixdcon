@@ -97,7 +97,12 @@ export function registerFrameRoutes(server, frames) {
   server.route("GET", "/api/v2/clients/:name/current.bmp", async (ctx) => {
     try { clients.authenticateBasic(ctx.params.name, ctx.req.headers.authorization); }
     catch (error) { ctx.res.setHeader("WWW-Authenticate", 'Basic realm="OpenPaper"'); throw error; }
-    const result = await frames.openpaper.current(ctx.params.name, ctx.req.headers, ctx.req.method === "HEAD");
+    let result;
+    try { result = await frames.openpaper.current(ctx.params.name, ctx.req.headers, ctx.req.method === "HEAD"); }
+    catch (error) {
+      ctx.res.setHeader("X-OpenPaper-Sleep-Seconds", frames.openpaper.sleepSeconds(ctx.params.name));
+      throw error;
+    }
     const unchanged = ctx.req.headers["if-none-match"] === result.etag;
     ctx.res.writeHead(unchanged ? 304 : 200, {
       ETag: result.etag, "Last-Modified": result.modified, "Cache-Control": "private, no-cache", "Content-Type": "image/bmp",
@@ -466,4 +471,17 @@ export function registerFrameRoutes(server, frames) {
   }, { summary: "Save a manual Smart fill rectangle for this photo and current shape or ?shape=portrait|landscape, or reset to automatic with null",
     body: "{source, aspect, crop: {left, top, width, height} | null} from the inspection response, integer upright pixels",
     ok: cropAnswer + " with optional persistence warning", errors: "400 invalid_shape | invalid_crop, 404 unknown_photo, 409 photo_changed" });
+
+  server.route("POST", "/api/v2/frames/clients/:name/test-mode", async (ctx) => {
+    checkName(ctx.params.name);
+    const body = await ctx.body();
+    clients.openPaperTestMode(ctx.params.name, body.enabled);
+    const view = structuredClone(clients.view(ctx.params.name));
+    return server.answer({ ...view, ...(await persisted()) });
+  }, {
+    summary: "OpenPaper test/normal operation. Test mode sleeps 60 s, ignores night hours and never advances on a timer. Ends after 15 min without a page picture action, on low battery without USB, or manually. First normal wake holds its picture. Mode/deadline persist across restart.",
+    body: "{enabled: boolean}",
+    ok: "frame view with testMode: {startedAt, until}|null, nextFetchAt: epoch ms|null, pictureActions: [{id, kind, at, deliveredAt, status: pending|delivered}], warning?",
+    errors: "400 invalid_request, 409 wrong_type (OpenPaper only)",
+  });
 }
