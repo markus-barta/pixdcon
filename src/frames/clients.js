@@ -53,6 +53,12 @@ const MAX_COMMANDS = 16;
 const logWord = (word) => (/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(word) ? word : "?");
 const STATE_SAVE_MS = 30_000;
 const SAVE_MS = 200;
+export const OPENPAPER_TEST_SLEEP_SECONDS = 60;
+export const OPENPAPER_TEST_IDLE_MS = 15 * 60_000;
+// Provisional: above every reading seen so far (6.756 V on USB, 2026-12-18),
+// so any battery wake with fresh voltage ends test mode until PIXD-185's
+// real-frame measurement replaces this with the measured threshold.
+export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
@@ -83,7 +89,14 @@ const SAVE_MS = 200;
  * @property {string|null} [comparisonPhoto] Fixed comparison source
  * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
  * @property {boolean} [testCard] OpenPaper calibration mode
- * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
+ * @property {{startedAt: number, until: number, served: boolean}|null} [testMode] OpenPaper idle deadline; served only after a successful real GET; fetches never extend it
+ * @property {number|null} [normalSince] Schedule anchor after leaving test mode
+ * @property {boolean} [resumeNormal] First normal real GET must keep the pointer
+ * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
+ * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
+ * @property {{etag: string, pictureRevision: number, hiddenRev: number}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
+ * @property {Array<{id: number, kind: string, at: number, etag: string|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; only a real validator acknowledges delivery
+ * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -253,6 +266,13 @@ export class FrameClients {
       ...(type === "openpaper" ? {
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
         testCard: raw.testCard === true,
+        testMode: raw.testMode && Number.isFinite(raw.testMode.startedAt) && Number.isFinite(raw.testMode.until) ? { startedAt: raw.testMode.startedAt, until: raw.testMode.until, served: raw.testMode.served === true } : null,
+        normalSince: Number.isFinite(raw.normalSince) ? raw.normalSince : null,
+        resumeNormal: raw.resumeNormal === true,
+        nextFetchAt: Number.isFinite(raw.nextFetchAt) ? raw.nextFetchAt : null,
+        pictureRevision: Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0,
+        lastPicture: raw.lastPicture && typeof raw.lastPicture.etag === "string" && Number.isSafeInteger(raw.lastPicture.pictureRevision) && Number.isSafeInteger(raw.lastPicture.hiddenRev) ? raw.lastPicture : null,
+        pictureActions: Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))).slice(-16) : [],
         comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
         wake: raw.wake && Number.isFinite(raw.wake.at) && typeof raw.wake.signature === "string" && typeof raw.wake.expected === "string" && raw.wake.base?.playlist && (!raw.wake.base.current || (typeof raw.wake.base.current.guid === "string" && Number.isFinite(raw.wake.base.current.since) && typeof raw.wake.base.current.etag === "string")) ? raw.wake : null,
         modified: raw.modified && typeof raw.modified === "object" ? Object.fromEntries(Object.entries(raw.modified).filter(([tag, second]) => /^"[a-f0-9]{64}"$/.test(tag) && Number.isSafeInteger(second) && Number.isFinite(new Date(Number(second) * 1000).getTime()))) : {},
@@ -506,6 +526,51 @@ export class FrameClients {
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Only OpenPaper has this test card");
     client.testCard = enabled;
     client.comparisonPhoto = enabled ? photo : null;
+    if (enabled) this.openPaperAction(name, photo ? "Comparison card" : "Test card");
+    this.#dirty();
+  }
+
+  /** Explicit page action, separate from a firmware wake or a preview fetch.
+   * @param {string} name @param {string} kind */
+  openPaperAction(name, kind) {
+    const client = this.get(name);
+    if (client.type !== "openpaper") return;
+    this.refreshOpenPaperMode(name);
+    const now = this.deps.clock.now();
+    if (client.testMode) client.testMode = { ...client.testMode, until: now + OPENPAPER_TEST_IDLE_MS };
+    client.pictureRevision = (client.pictureRevision ?? 0) + 1;
+    client.pictureActions = [...(client.pictureActions ?? []), {
+      id: client.pictureRevision, kind, at: now, etag: null, deliveredAt: null,
+    }].slice(-16);
+    this.#dirty();
+  }
+
+  /** Apply end conditions before pairing a wake. Only fresh, complete battery
+   * telemetry may end the mode; missing headers must not combine old readings.
+   * @param {string} name @param {Record<string, unknown>} [telemetry] */
+  refreshOpenPaperMode(name, telemetry = {}) {
+    const client = this.get(name);
+    if (client.type !== "openpaper" || !client.testMode) return;
+    if (this.deps.clock.now() >= client.testMode.until ||
+        (telemetry.usb === false && typeof telemetry.volts === "number" && telemetry.volts * 1000 < OPENPAPER_TEST_MIN_MILLIVOLTS))
+      this.openPaperTestMode(name, false);
+  }
+
+  /** @param {string} name @param {unknown} enabled */
+  openPaperTestMode(name, enabled) {
+    const client = this.get(name);
+    if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Test mode is only available for OpenPaper frames");
+    if (typeof enabled !== "boolean") throw new HttpError(400, "invalid_request", "enabled must be true or false");
+    const now = this.deps.clock.now();
+    if (enabled) {
+      client.testMode = { startedAt: now, until: now + OPENPAPER_TEST_IDLE_MS, served: client.testMode?.served === true };
+    } else if (client.testMode) {
+      if (client.testMode.served) {
+        client.normalSince = now;
+        client.resumeNormal = true;
+      }
+      client.testMode = null;
+    }
     this.#dirty();
   }
 
@@ -764,6 +829,7 @@ export class FrameClients {
     const crops = client.crops ??= {};
     if (crop) crops[input.slot] = { source: input.source, crop };
     else delete crops[input.slot];
+    if (client.type === "openpaper" && client.settings.fit === "smart") this.openPaperAction(name, "Smart fill");
     this.#dirty();
   }
 
@@ -832,6 +898,7 @@ export class FrameClients {
       if (changed.length) {
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
+        if (client.type === "openpaper") this.openPaperAction(name, `Settings: ${changed.join(", ")}`);
       }
     }
     this.#dirty();
@@ -1148,7 +1215,12 @@ export class FrameClients {
       lastSyncAt: client.lastSyncAt,
       pairedAt: client.pairedAt,
       pendingCommands: client.commands.length,
-      ...(client.type === "openpaper" ? { testCard: client.testCard === true } : {}),
+      ...(client.type === "openpaper" ? {
+        testCard: client.testCard === true,
+        testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
+        nextFetchAt: client.nextFetchAt ?? null,
+        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, deliveredAt }) => ({ id, kind, at, deliveredAt, status: deliveredAt === null ? "pending" : "delivered" })),
+      } : {}),
     };
   }
 

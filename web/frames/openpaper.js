@@ -3,7 +3,39 @@
  * never in shared state, storage, URLs or logs. Dismissal removes the values.
  */
 import { call } from "./api.js";
-import { esc } from "../js/format.js";
+import { clockShort, esc } from "../js/format.js";
+
+// PIXD-185: replace only after real-frame measurements, never inferred estimates.
+export const TEST_WAKE_MEASURED_SECONDS = "N (to be measured)";
+export const TEST_BATTERY_MEASURED_PERCENT_PER_HOUR = "X (to be measured)";
+
+/** @param {number} at @param {number} now */
+export function openPaperCountdown(at, now) {
+  const seconds = Math.max(0, Math.ceil((at - now) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** Status only: the action button stays mounted as the countdown ticks.
+ * @param {any} frame @param {number} now */
+export function openPaperModeHtml(frame, now) {
+  if (frame.type !== "openpaper") return "";
+  const active = frame.testMode?.until > now;
+  const until = active ? frame.testMode.until : null;
+  const countdown = (/** @type {number} */ at) => `<span class="num" data-op-countdown="${at}">${openPaperCountdown(at, now)}</span>`;
+  const fetchAt = frame.nextFetchAt;
+  const fetchText = typeof fetchAt === "number"
+    ? `Expected next fetch ${esc(clockShort(fetchAt))} · ${fetchAt > now ? countdown(fetchAt) : "waiting for the frame"}`
+    : "Expected next fetch unknown until the frame connects.";
+  const asleep = active && (typeof fetchAt !== "number" || fetchAt > now + 60_000) &&
+    (frame.lastSeenAt ?? 0) <= frame.testMode.startedAt;
+  const actions = (frame.pictureActions ?? []).map((/** @type {any} */ action) =>
+    `<li>${esc(action.kind)} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`).join("");
+  return `<p><b>${active ? "Test mode" : "Normal operation"}</b>${until === null ? "" : ` · idle end in ${countdown(until)}`}</p>
+    <p>${fetchText}</p>
+    ${asleep ? `<p>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</p>` : ""}
+    ${actions ? `<ul aria-label="Picture changes">${actions}</ul>` : ""}
+    <p>In test mode the frame wakes every ~${TEST_WAKE_MEASURED_SECONDS} s and uses ~${TEST_BATTERY_MEASURED_PERCENT_PER_HOUR} % battery per hour.</p>`;
+}
 
 /** @param {string} path @param {string} origin */
 export function openPaperUrl(path, origin) {

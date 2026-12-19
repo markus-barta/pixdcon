@@ -65,7 +65,7 @@
 
 import { tabletStyle } from "./crop-preview.js";
 import { inspectCrops } from "./crops.js";
-import { openPaperPreview, photoPickerHtml, renewOpenPaperPassword } from "./openpaper.js";
+import { openPaperCountdown, openPaperModeHtml, openPaperPreview, photoPickerHtml, renewOpenPaperPassword } from "./openpaper.js";
 import { dot, fromHtml, icon, setAttr, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
 import {
@@ -523,7 +523,7 @@ function cardHtml(frame, uid) {
         <p class="dv-note slot" role="status" aria-live="polite"></p>
         <button class="btn sc-open" type="button" data-act="crops" data-name="${esc(frame.name)}">Review smart crops</button>
         <dl class="fc-facts"></dl>
-        ${frame.type === "openpaper" ? `<div class="op-actions"><button class="btn" type="button" data-act="op-choose" data-name="${esc(frame.name)}">Choose a photo</button><button class="btn" type="button" data-act="op-card" data-name="${esc(frame.name)}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${esc(frame.name)}">Compare dithers</button><button class="btn" type="button" data-act="op-password" data-name="${esc(frame.name)}">New password</button></div><div class="op-picker-slot"></div><div class="op-credentials"></div>` : ""}
+        ${frame.type === "openpaper" ? `<div class="op-mode-status" role="status" aria-live="polite"></div><div class="op-actions"><button class="btn" type="button" data-act="op-mode" data-name="${esc(frame.name)}" aria-pressed="false">Test mode</button><button class="btn" type="button" data-act="op-choose" data-name="${esc(frame.name)}">Choose a photo</button><button class="btn" type="button" data-act="op-card" data-name="${esc(frame.name)}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${esc(frame.name)}">Compare dithers</button><button class="btn" type="button" data-act="op-password" data-name="${esc(frame.name)}">New password</button></div><div class="op-picker-slot"></div><div class="op-credentials"></div>` : ""}
         <div class="fc-remove"></div>
       </div>
       <div class="fc-settings" id="${uid}-more"></div>
@@ -863,6 +863,13 @@ function updateCard(card, frame, now) {
   );
   paintCommands(card);
   setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
+  if (frame.type === "openpaper") {
+    setHtml(cq(card, ".op-mode-status"), openPaperModeHtml(frame, now));
+    const active = frame.testMode?.until > now;
+    const button = cq(card, '[data-act="op-mode"]');
+    button.textContent = active ? "Normal operation" : "Test mode";
+    setAttr(button, "aria-pressed", String(active));
+  }
   paintRemove(card);
   const toggle = cq(card, ".fc-toggle");
   // In the Display Admin's pane (PIXD-138) a frame is always open: its settings are the pane's tabs.
@@ -949,6 +956,10 @@ function tickText(now) {
   if (!root) return;
   for (const element of root.querySelectorAll("[data-ago]")) {
     const text = ago(Number(element.getAttribute("data-ago")), now);
+    if (element.textContent !== text) element.textContent = text;
+  }
+  for (const element of root.querySelectorAll("[data-op-countdown]")) {
+    const text = openPaperCountdown(Number(element.getAttribute("data-op-countdown")), now);
     if (element.textContent !== text) element.textContent = text;
   }
   const elapsed = root.querySelector("[data-elapsed]");
@@ -1173,7 +1184,13 @@ async function openPaperAction(act, card) {
   for (const button of card.el.querySelectorAll(".op-actions button")) button.disabled = true;
   const name = card.frame.name;
   try {
-    if (act === "op-choose") {
+    if (act === "op-mode") {
+      const result = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-mode`, {
+        enabled: !(card.frame.testMode?.until > Date.now()),
+      });
+      if (result.warning) say(result.warning, "bad");
+      await refresh();
+    } else if (act === "op-choose") {
       const photos = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
       setHtml(cq(card, ".op-picker-slot"), photoPickerHtml(photos.photos, name));
     } else if (act === "op-card") { await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-card`); await refresh(); }

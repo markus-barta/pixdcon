@@ -268,6 +268,7 @@ export function factsHtml(frame, rendering) {
   const facts = [];
   if (frame.type === "openpaper") {
     facts.push(["Last seen", agoHtml(frame.lastSeenAt)]);
+    if (typeof state.volts === "number") facts.push(["Battery", `${state.volts.toFixed(2)} V · ${state.charging === true ? "Charging" : state.charging === false ? "Not charging" : "Charging unknown"}`]);
     if (typeof state.rssi === "number") facts.push(["Wi-Fi", `${state.rssi} dBm`]);
     if (state.usb !== undefined) facts.push(["USB", state.usb ? "Connected" : "Disconnected"]);
     if (state.orientation !== undefined) facts.push(["Sensor orientation", String(state.orientation)]);
