@@ -285,7 +285,7 @@ export function separate({ lab: [L, A, B], mono, allowed }) {
 }
 
 /** @typedef {{rgb: Uint8Array,width:number,height:number,saturation:number}} Raster */
-/** @typedef {{lab:Float32Array[],mask:Uint8Array,mono:boolean,allowed:number}} Target */
+/** @typedef {{lab:Float32Array[],mask:Uint8Array,mono:boolean,allowed:number,scratch:Float32Array[]}} Target */
 /** Scale Lab to paper contrast, gradually admitting the shadow cast.
  * @param {Raster} frame */
 function reference({ width, height, rgb, saturation }) {
@@ -328,8 +328,9 @@ export function tone(frame, mode, allowed) {
     mask,
     width,
   } = reference(frame);
-  const fine = blur(L, width, 2.1),
-    wide = blur(L, width, 15);
+  const scratch = planes(L.length);
+  const fine = blur(L, width, 2.1, scratch[0], scratch[1]),
+    wide = blur(L, width, 15, scratch[0], scratch[2]);
   const [K, W] = inks,
     span = W[0] - K[0];
   let neutral = 0;
@@ -358,5 +359,5 @@ export function tone(frame, mode, allowed) {
     const bias = W[2] + (K[2] - W[2]) * (1 - t) ** 3;
     B[i] = bias + (B[i] - bias) * gain;
   }
-  return { lab: [L, A, B], mask, mono, allowed: mono ? 3 : allowed };
+  return { lab: [L, A, B], mask, mono, allowed: mono ? 3 : allowed, scratch };
 }

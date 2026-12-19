@@ -128,3 +128,37 @@ test("render pool: interrupt speculative rendering, finish interactive work firs
   assert.equal((await work).length, 960118);
   assert.equal(events.filter((n) => n === 0).length, 2);
 });
+
+for (const reason of ["timeout", "worker OOM"]) {
+  test(`render pool: ${reason} rejects only the active job and drains the queue`, async (t) => {
+    const clock = manualClock();
+    const pool = new RenderPool({ clock, logger: quiet, timeoutMs: 1000 });
+    t.after(() => pool.stop());
+    const failed = assert.rejects(pool.renderWedge({}), {
+      code: reason === "timeout" ? "RENDER_TIMEOUT" : "ERR_WORKER_OUT_OF_MEMORY",
+    });
+    const first = pool.worker;
+    const queued = pool.renderWedge({});
+    if (reason === "timeout") await clock.advance(1001);
+    else first?.emit("error", Object.assign(new Error("synthetic"), { code: "ERR_WORKER_OUT_OF_MEMORY" }));
+    await failed;
+    assert.ok((await queued).length > 1000);
+    assert.notEqual(pool.worker, first);
+  });
+}
+
+test("render pool: focus and background work never interrupt, and halfway renders finish", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  const warm = pool.renderSpectra(file, {}, { background: true, progress() {} });
+  const first = pool.worker;
+  const focus = pool.focus(file, 1200, 900);
+  const next = pool.renderEink(file, {}, true);
+  assert.equal(pool.worker, first);
+  first?.emit("message", { id: pool.active, progress: 0.5 });
+  const wedge = pool.renderWedge({});
+  assert.equal(pool.worker, first);
+  await Promise.all([warm, focus, next, wedge]);
+  assert.equal(pool.worker, first);
+});

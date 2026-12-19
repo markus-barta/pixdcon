@@ -500,8 +500,8 @@ export function registerFrameRoutes(server, frames) {
     ok: "{bytes,limitBytes,entries,photos,queue,recent}",
   });
   server.route("DELETE", "/api/v2/frames/render-cache", async () =>
-    server.answer(await frames.openpaper.jobs.clear()), {
-    summary: "Clear the OpenPaper render cache without changing playback", ok: "{deleted}",
+    server.answer(await frames.openpaper.clearCache()), {
+    summary: "Clear the OpenPaper render cache and re-warm active frames without changing playback", ok: "{deleted}",
   });
   server.route("GET", "/api/v2/frames/photos/:guid/renders", (ctx) =>
     server.answer(frames.openpaper.variants(ctx.params.guid)), {
@@ -509,8 +509,8 @@ export function registerFrameRoutes(server, frames) {
     ok: "[{key,look,mixing,kind,bytes,at,frames}]",
   });
   server.route("DELETE", "/api/v2/frames/photos/:guid/renders", async (ctx) =>
-    server.answer(await frames.openpaper.jobs.clear(ctx.params.guid)), {
-    summary: "Clear one photo's OpenPaper renders across frames", ok: "{deleted}",
+    server.answer(await frames.openpaper.clearCache(ctx.params.guid)), {
+    summary: "Clear one photo's OpenPaper renders across frames and re-warm active frames", ok: "{deleted}",
   });
   server.route("PATCH", "/api/v2/frames/clients/:name/photos/:guid/look", async (ctx) => {
     const {look}=await ctx.body();

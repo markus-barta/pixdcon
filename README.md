@@ -421,7 +421,7 @@ neither request has a validator. The probe window covers the observed ~1-second 
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
 preserved across restart. This covers failures late in the ~9-second body transfer, a 15-second
 stall and the 1–3-second retry gaps. A new wake following a successful 200 needs about 46 seconds
-for transfer, conversion and drawing; buttons never get 304, and a new unconditional probe
+for transfer, conversion and drawing. A new unconditional probe
 cannot match a conditional real leg. Error backoff takes at least 5 minutes. A probe alone
 still expires after 10 seconds. The snapshot lasts the full probe window so an orphan probe
 followed by another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
@@ -461,14 +461,27 @@ from other tags for that frame, including same-second changes, cards and restart
 validator that decides whether a timer can advance; Last-Modified prevents the firmware's
 empty-validator comparison from suppressing a recovery draw.
 Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
-night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
-runs on one worker thread. A preview or device request promotes its job and interrupts
-unrelated speculative rendering. When a render needs another wake, the server holds the
-picture with 304 or repeats the previously offered BMP with its original validators.
-The frame sleeps **60 seconds** before retrying. A real button request is remembered
-across that retry, including in test mode. Pending responses leave the playlist, page
-choice, held card and delivered picture untouched. The outer 8 s deadline still covers
-the request queue and persistence. A stalled request can return 503 `render_pending`.
+night to its local end, including DST. Current and next pictures are warmed ahead.
+One worker runs CPU jobs serially. Interactive renders can interrupt unrelated
+background renders below 50% progress. Focus and PNG conversion wait their turn.
+
+When a render needs another wake, the server holds the picture with 304. A button or
+unconditional request can instead repeat the exact previous eligible BMP and validators.
+Without an eligible repeat, a cold research photo can be delivered in calibrated JJN
+first. A later timer upgrades that same photo, even in test mode. If bytes are still
+unavailable, even a button can get 304. A pending 304 without a known request validator
+uses a neutral warming tag and the epoch date. It cannot acknowledge an unseen picture.
+Pending replies preserve the playlist, choice, held card and delivery pointer. A real
+pending button survives restart. A timer retries its step, motion leaves it pending.
+The 8 s deadline covers queueing and persistence. A stall can return 503 `render_pending`.
+
+Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
+the scheduled sleep (one fresh interval if overdue), night end and the firmware's
+60 s minimum. Test mode keeps its 60 s poll. Failed keys also suppress early render
+attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
+for that photo, preserving crop, allowed inks, tone and captions. The chosen method
+stays configured. Failure history is in memory for up to 4096 keys. A changed render
+key, clearing its cache or restarting permits a fresh attempt.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
 contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
@@ -520,7 +533,8 @@ to reset. Geometry, captions and the slideshow schedule stay as configured.
   for this photo, using its selected accent. Send `null` for the frame default.
   Frame views expose the overrides as `photoLooks`, keyed by album guid.
 
-The preview decodes the very BMP used by delivery. Rendered variants share a
+The preview decodes the selected BMP, including a failure fallback. A cold panel
+may still be showing the interim JJN version. Rendered variants share a
 1 GiB least-recently-used cache in `frames/spectra/`. Each file contains a 512-byte
 metadata header followed by the BMP. Restart retains the cache. Source identity,
 renderer version, calibration, effective settings, caption and Smart fill inputs
@@ -539,8 +553,23 @@ Timestamps are epoch milliseconds. Progress is a fraction from 0 to 1. Unknown
 progress, start time and estimated remaining milliseconds are null. A frame’s
 `render` describes its expected next picture with `{guid,mixing,look,state,progress,etaMs,error}`
 or is null without a candidate. States are `queued`, `rendering`, `ready`, `failed`
-and `missing` (for example after clearing the cache). A later preview, fetch or
-warm-up may recreate cleared entries. Cache controls never move the playlist.
+and `missing`. A failure fallback reports `state: "failed"`, a safe `error` message
+and `fallback: true` for the requested method. Both DELETE routes schedule a fresh
+warm-up of the OpenPaper frames. Cache controls never move the playlist.
+
+**Memory and release checks.** Calibrated JJN remains the default. Only effective
+research settings or an explicit comparison select the expensive methods. Startup,
+sync and cache clearing defer their automatic research warm-up until two minutes
+after start. Explicit choices and requests can run immediately. The worker's
+`RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
+Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
+the queue. These limits exclude typed-array storage and native allocations.
+
+Before enabling research methods on a battery frame, the coordinator and owner
+must verify first pairing and cold button wakes on a real panel with no cached BMP.
+Check the initial draw, any bodyless 304, validator recovery and the next timer's
+upgrade without a skipped photo. On hsb1, check peak container memory and render
+time for Balance under normal display load before release.
 
 Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user, password}`;
 `POST /api/v2/frames/clients/<name>/password` → replacement credentials (both `no-store`);

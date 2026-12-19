@@ -45,14 +45,15 @@ export function diffuse(p, w, allowed, serpentine) {
 
 // Local crowding. Convolve six indicator planes before evaluating pair
 // terms. The spread radius is an assumption and can be varied independently.
-/** @typedef {{f: Float32Array[],mask:Float32Array,temp:Float32Array,out:Float32Array[]}} Scratch */
+/** @typedef {{f: Float32Array[],temp:Float32Array,out:Float32Array[]}} Scratch */
 /** @param {Uint8Array} dots @param {number} w @param {Scratch} scratch */
 function correction(dots, w, scratch, hedge = false) {
-  const { f, mask, temp, out } = scratch;
+  const { f, temp, out } = scratch;
   for (const channel of out) channel.fill(0);
   for (let k = 0; k < 6; k++) {
-    for (let i = 0; i < dots.length; i++) mask[i] = Number(dots[i] === k);
-    blur(mask, w, 1.35, temp, f[k]);
+    // The first transpose reads the entire input before writing back.
+    for (let i = 0; i < dots.length; i++) f[k][i] = Number(dots[i] === k);
+    blur(f[k], w, 1.35, temp, f[k]);
   }
 
   for (let a = 1; a < 6; a++)
@@ -249,14 +250,18 @@ export function search(dots, p, target, w, kind, progress) {
     }
   const balance = kind === "balance";
   const passes = balance ? 8 : 6;
-  // Reuse the same 14 planes across every sweep, including Balance.
+  // Balance consumes fractions only during diffusion. Reuse that storage
+  // for coverage. Feedback and Print still need p for single-dot penalties.
+  // All three need target.lab through the last residual calculation.
   const scratch = {
-    f: planes(n, 6),
-    mask: new Float32Array(n),
+    f: balance
+      ? Array.from({ length: 6 }, (_, i) => p.subarray(i * n, (i + 1) * n))
+      : planes(n, 6),
     temp: new Float32Array(n),
-    out: planes(n),
+    out: target.scratch,
   };
-  const [L, A, B] = planes(n);
+  // Coverage is dead as soon as correction has produced the residual.
+  const [L, A, B] = scratch.f;
   /** @param {number} i @param {number} dl @param {number} da @param {number} db */
   function edit(i, dl, da, db) {
     const x = i % w,

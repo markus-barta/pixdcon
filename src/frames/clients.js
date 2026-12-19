@@ -97,7 +97,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {boolean} [resumeNormal] First normal real GET must keep the pointer
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
- * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
+ * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
  * @property {Array<{id: number, kind: string, at: number, etag: string|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; only a real validator acknowledges delivery
  * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"retryButton">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag

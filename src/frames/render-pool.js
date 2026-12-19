@@ -9,7 +9,7 @@
  *  - a job that takes longer than `timeoutMs` fails, and the worker is
  *    ended and started again with the next job (a picture that hangs the
  *    renderer cannot block the others for ever)
- *  - a worker that dies fails its jobs; the next job starts a new one
+ *  - a worker that dies fails only its active job, queued jobs survive
  *  - stop() fails what waits and ends the worker
  *
  * Owner: frames worker.
@@ -21,8 +21,15 @@ import { Worker } from "node:worker_threads";
 /** @typedef {import("../types.js").Logger} Logger */
 
 /** Control stays on the controller. Only the options cross the thread boundary.
- * @typedef {{background:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:()=>void}} RenderControl */
+ * @typedef {{background:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void}} RenderControl */
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
+// Full-panel research renders sampled below 40 MiB of live JS heap.
+// Leave room for face detection and varied inputs. V8 limits exclude
+// ArrayBuffers and native allocations, so this is not a process RSS cap.
+export const RENDER_WORKER_LIMITS = Object.freeze({
+  maxOldGenerationSizeMb: 96,
+  maxYoungGenerationSizeMb: 16,
+});
 
 /**
  * The pool could not run the job (busy, stopped, or the job failed with a
@@ -50,6 +57,7 @@ export class RenderPool {
     this.pending = new Map();
     this.nextId = 1;
     this.active = 0;
+    this.progress = 0;
     /** @type {Promise<number>|null} */
     this.retiring = null;
     this.stopped = false;
@@ -68,7 +76,9 @@ export class RenderPool {
   /** @returns {Worker} */
   #start() {
     if (this.worker) return this.worker;
-    const worker = new Worker(WORKER_URL);
+    const worker = new Worker(WORKER_URL, {
+      resourceLimits: RENDER_WORKER_LIMITS,
+    });
     worker.unref();
     worker.on(
       "message",
@@ -79,6 +89,7 @@ export class RenderPool {
         if (!job || this.worker !== worker || message.id !== this.active)
           return;
         if (message.progress !== undefined) {
+          this.progress = message.progress;
           job.control?.progress(message.progress);
           return;
         }
@@ -103,24 +114,49 @@ export class RenderPool {
       // A worker that was already replaced (timeout) has no jobs any more;
       // its late error must not fail the jobs of its successor.
       if (this.worker !== worker) return;
-      this.worker = null;
-      this.#failAll(`render worker failed: ${error.message}`);
+      this.#failActive(error);
     });
     worker.on("exit", (code) => {
       if (this.worker !== worker) return;
-      this.worker = null;
-      if (!this.stopped)
-        this.#failAll(`render worker ended (exit code ${code})`);
+      this.#failActive(new Error(`render worker ended (exit code ${code})`));
     });
     this.worker = worker;
     return worker;
+  }
+
+  /** @param {Error} error */
+  #failActive(error) {
+    const job = this.pending.get(this.active);
+    this.pending.delete(this.active);
+    job?.timer.abort();
+    job?.reject(
+      Object.assign(error, {
+        code:
+          /** @type {NodeJS.ErrnoException} */ (error).code ??
+          "RENDER_WORKER_FAILED",
+      }),
+    );
+    void this.#interrupt();
+  }
+
+  /** Short focus and PNG conversion jobs can queue ahead of warm-ups,
+   * but don't discard a running render for them. @param {string} op */
+  #canPreempt(op) {
+    const active = this.pending.get(this.active);
+    return (
+      active?.control?.background &&
+      active.op !== "focus" &&
+      this.progress < 0.5 &&
+      op !== "focus" &&
+      op !== "spectra-preview"
+    );
   }
 
   // A CPU-bound JS sweep cannot receive a cancel message. Retire that
   // worker before starting another, keeping speculative work in the queue.
   async #interrupt() {
     const worker = this.worker;
-    if (!worker || !this.active) return;
+    if (!worker) return;
     const job = this.pending.get(this.active);
     job?.timer.abort();
     job?.control?.progress(null);
@@ -142,25 +178,29 @@ export class RenderPool {
       entries.find(([, j]) => !j.control?.background) ?? entries[0];
     if (this.active) {
       if (
-        !job.control?.background &&
-        this.pending.get(this.active)?.control?.background
+        entries.some(
+          ([, j]) => !j.control?.background && this.#canPreempt(j.op),
+        )
       )
         void this.#interrupt();
       return;
     }
     const worker = this.#start();
     this.active = id;
+    this.progress = 0;
     const timer = (job.timer = new AbortController());
     job.control?.progress(0);
     void this.deps.clock.sleep(this.timeoutMs, timer.signal).then((elapsed) => {
       if (!elapsed || this.active !== id || job.timer !== timer) return;
-      this.pending.delete(id);
-      job.reject(new Error(`rendering took longer than ${this.timeoutMs} ms`));
       this.deps.logger.warn(
         "[Frames] render worker restarted after a job ran too long",
       );
-      void this.#interrupt();
-      this.#failAll("render worker restarted");
+      this.#failActive(
+        Object.assign(
+          new Error(`rendering took longer than ${this.timeoutMs} ms`),
+          { code: "RENDER_TIMEOUT" },
+        ),
+      );
     });
     worker.postMessage({ id, op: job.op, args: job.args });
   }
@@ -172,8 +212,12 @@ export class RenderPool {
     // At capacity, shed the newest speculative job before refusing a
     // preview, card or device fetch. Prefer a job that hasn't started.
     if (this.pending.size >= this.maxPending && !control?.background) {
-      const candidates = [...this.pending].reverse().filter(([, job]) => job.control?.background);
-      const victim = candidates.find(([id]) => id !== this.active) ?? candidates[0];
+      const candidates = [...this.pending]
+        .reverse()
+        .filter(([, job]) => job.control?.background);
+      const victim =
+        candidates.find(([id]) => id !== this.active) ??
+        (this.#canPreempt(op) ? candidates[0] : undefined);
       victim?.[1].control?.cancel?.();
     }
     if (this.pending.size >= this.maxPending)
@@ -193,8 +237,9 @@ export class RenderPool {
           control.background = false;
           this.#pump();
         };
-        control.cancel = () => {
+        control.cancel = (stopping = false) => {
           if (!this.pending.has(id)) return;
+          if (!stopping && this.active === id && this.progress >= 0.5) return;
           if (this.active === id) void this.#interrupt();
           this.pending.delete(id);
           reject(unavailable("render cancelled"));
@@ -205,9 +250,13 @@ export class RenderPool {
     });
   }
 
-  /** @param {string} file JPEG/PNG path @param {Record<string, unknown>} options see eink.js @returns {Promise<Buffer>} */
-  renderEink(file, options) {
-    return this.#call("render", { file, options });
+  /** @param {string} file JPEG/PNG path @param {Record<string, unknown>} options see eink.js @param {boolean} [background] @returns {Promise<Buffer>} */
+  renderEink(file, options, background = false) {
+    return this.#call(
+      "render",
+      { file, options },
+      { background, progress() {} },
+    );
   }
 
   /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
@@ -235,11 +284,15 @@ export class RenderPool {
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).
    *
-   * @param {string} file @param {number} width @param {number} height
+   * @param {string} file @param {number} width @param {number} height @param {boolean} [background]
    * @returns {Promise<{box: {x: number, y: number, w: number, h: number}|null, faces: number, detections?: import("./faces.js").Face[]}>}
    */
-  focus(file, width, height) {
-    return this.#call("focus", { file, width, height });
+  focus(file, width, height, background = false) {
+    return this.#call(
+      "focus",
+      { file, width, height },
+      { background, progress() {} },
+    );
   }
 
   async stop() {

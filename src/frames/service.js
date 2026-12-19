@@ -68,9 +68,9 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /**
  * @typedef {object} RenderLike what render-pool.js offers (faces.js and eink.js in a worker thread)
- * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} renderEink
+ * @property {(input: string, options: Record<string, unknown>, background?: boolean) => Promise<Buffer>} renderEink
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} renderWedge
- * @property {(input: string, width: number, height: number) => Promise<FaceEntry>} focus
+ * @property {(input: string, width: number, height: number, background?: boolean) => Promise<FaceEntry>} focus
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectra]
  * @property {(options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraCard]
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraComparison]
@@ -119,7 +119,7 @@ export class FramesService {
     this.deps = deps;
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
-    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart) => this.#geometry(photo, smart) });
+    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart, background) => this.#geometry(photo, smart, background) });
     this.facesFile = join(deps.dir, "faces.json");
     /** @type {Map<string, Promise<FaceEntry>>} */
     this.detecting = new Map();
@@ -158,9 +158,9 @@ export class FramesService {
         this.clients.migrateHidden(forward ? matches : new Map([...matches].map(([a, b]) => [b, a])));
       }
       this.#pruneCrops();
-      for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
+      this.openpaper.prewarmAll();
     });
-    for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
+    this.openpaper.prewarmAll();
   }
 
   async stop() {
@@ -397,9 +397,10 @@ export class FramesService {
    *
    * @param {string} name
    * @param {string} file "<id>.png" or "wedge.png"
+   * @param {boolean} [background]
    * @returns {Promise<Buffer>}
    */
-  async image(name, file) {
+  async image(name, file, background = false) {
     const client = this.clients.get(name);
     if (client.type === "openpaper") throw new HttpError(404, "no_images", "OpenPaper uses current.bmp");
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
@@ -414,7 +415,7 @@ export class FramesService {
     if (!photo) throw new HttpError(404, "unknown_image", "This photo is no longer in the album");
     if (match[1] !== this.#idOf(name, photo.guid))
       throw new HttpError(404, "unknown_image", "This picture was made with other settings; sync again");
-    return this.#rendered(name, match[1], photo);
+    return this.#rendered(name, match[1], photo, background);
   }
 
   /** @param {string} name */
@@ -440,10 +441,10 @@ export class FramesService {
   }
 
   /**
-   * @param {string} name @param {string} id @param {AlbumPhoto} photo
+   * @param {string} name @param {string} id @param {AlbumPhoto} photo @param {boolean} [background]
    * @returns {Promise<Buffer>}
    */
-  #rendered(name, id, photo) {
+  #rendered(name, id, photo, background = false) {
     const key = `${name}/${id}`;
     const running = this.inflight.get(key);
     if (running) return running;
@@ -460,12 +461,12 @@ export class FramesService {
       } catch {
         // not rendered yet
       }
-      const geometry = await this.#geometry(photo, smart);
+      const geometry = await this.#geometry(photo, smart, background);
       const png = await this.deps.render.renderEink(photo.file, {
         ...options,
         ...geometry,
         taken: photo.taken,
-      });
+      }, background);
       // Shut down meanwhile: hand the picture back, write nothing.
       if (this.stopped) return png;
       const write = (async () => {
@@ -493,28 +494,28 @@ export class FramesService {
       ? openPaperOrientation(client).buffer : Number(client.settings.orientation ?? 90), review);
   }
 
-  /** @param {AlbumPhoto} photo @param {SmartInput} [smart] */
-  async #geometry(photo, smart) {
-    if (!smart) return { focus: (await this.#faces(photo)).box };
-    const decision = applyManual(await this.#decision(photo, smart), smart);
+  /** @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {boolean} [background] */
+  async #geometry(photo, smart, background = false) {
+    if (!smart) return { focus: (await this.#faces(photo, undefined, true, background)).box };
+    const decision = applyManual(await this.#decision(photo, smart, background), smart);
     return { crop: decision.mode === "fit" ? null : decision.crop };
   }
 
-  /** @param {AlbumPhoto} photo @param {SmartInput} input */
-  async #decision(photo, input) {
-    const entry = await this.#faces(photo, input.source);
+  /** @param {AlbumPhoto} photo @param {SmartInput} input @param {boolean} [background] */
+  async #decision(photo, input, background = false) {
+    const entry = await this.#faces(photo, input.source, true, background);
     return this.smartCrops.get(photo, input, entry);
   }
 
   /** Legacy renders can still use boxes or detections without quarter turns.
-   * @param {AlbumPhoto} photo @param {string} [required] @param {boolean} [retry] @returns {Promise<FaceEntry>} */
-  async #faces(photo, required, retry = true) {
+   * @param {AlbumPhoto} photo @param {string} [required] @param {boolean} [retry] @param {boolean} [background] @returns {Promise<FaceEntry>} */
+  async #faces(photo, required, retry = true, background = false) {
     const known = this.faces[photo.guid];
     if (known && !required && !known.source) return known;
     const source = required ?? fingerprint(photo);
     if (known?.source === source && (!required || !known.detections?.some(f => f.turns === undefined))) return known;
     const pending = this.detecting.get(source);
-    const work = pending ?? this.#detect(photo, source);
+    const work = pending ?? this.#detect(photo, source, background);
     if (!pending) this.detecting.set(source, work);
     let entry;
     try { entry = await work; }
@@ -524,17 +525,17 @@ export class FramesService {
     if (entry.source !== source) {
       if (required) throw new HttpError(409, "photo_changed", "Photo changed during analysis");
       const fresh = this.deps.album.photo(photo.guid);
-      if (retry && fresh) return this.#faces(fresh, undefined, false);
+      if (retry && fresh) return this.#faces(fresh, undefined, false, background);
     }
     return entry;
   }
 
-  /** @param {AlbumPhoto} photo @param {string} source */
-  async #detect(photo, source) {
+  /** @param {AlbumPhoto} photo @param {string} source @param {boolean} [background] */
+  async #detect(photo, source, background = false) {
     /** @type {FaceEntry} */
     let entry = { box: null, faces: 0, failed: true };
     try {
-      entry = await this.deps.render.focus(photo.file, photo.width, photo.height);
+      entry = await this.deps.render.focus(photo.file, photo.width, photo.height, background);
       this.faceFailures.delete(source);
     } catch (error) {
       // A render pool that could not run the job (busy, stopped, replaced for
@@ -622,7 +623,7 @@ export class FramesService {
           if (ids.length === 0 && this.warmQueue.get(client) === ids) this.warmQueue.delete(client);
           if (id === undefined || this.stopped) continue;
           try {
-            await this.image(client, `${id}.png`);
+            await this.image(client, `${id}.png`, true);
           } catch (error) {
             if (!(error instanceof HttpError))
               this.deps.logger.warn(`[Frames] rendering ${client}/${id} failed: ${error instanceof Error ? error.message : String(error)}`);

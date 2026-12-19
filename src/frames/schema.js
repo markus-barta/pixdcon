@@ -337,7 +337,7 @@ export function checkValue(spec, value) {
       if (!Array.isArray(value)) return { ok: false, reason: "a list" };
       const picked = [...new Set(value)];
       return picked.every((v) => spec.values.some((choice) => choice === v))
-        ? { ok: true, value: picked }
+        ? { ok: true, value: picked.every((v) => typeof v === "string") ? picked.sort() : picked }
         : { ok: false, reason: `a list of ${spec.values.join(", ")}` };
     }
     case "time":

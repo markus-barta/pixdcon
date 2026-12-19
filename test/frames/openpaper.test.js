@@ -34,6 +34,8 @@ import {
 import { requireNetGuard, startStack, waitFor } from "../helpers/harness.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+const photoTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(6));
+const cardTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(5));
 /** @param {import('node:test').TestContext} t @param {string} [start] */
 async function stack(t, start = "2026-12-10T09:00:00Z") {
   requireNetGuard();
@@ -107,17 +109,18 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
         throw Object.assign(new Error("synthetic decode failure"), {
           code: "PHOTO_DECODE_FAILED",
         });
-      const pixels = new Uint8Array(1200 * 1600).fill(6);
+      const bmp = Buffer.from(photoTemplate);
       const hash = createHash("sha256")
         .update(JSON.stringify([file, options]))
         .digest();
-      for (let i = 0; i < 256; i++)
-        pixels[2400 + i] = [0, 1, 2, 3, 5, 6][hash[i % 32] % 6];
-      return encodeBmp(pixels);
+      const ink = (/** @type {number} */ i) => [0, 1, 2, 3, 5, 6][hash[i % 32] % 6];
+      for (let i = 0; i < 256; i += 2)
+        bmp[118 + (2400 + i) / 2] = (ink(i) << 4) | ink(i + 1);
+      return bmp;
     },
     /** @param {Record<string, unknown>} [_options] @returns {Promise<Buffer>} */
     renderSpectraCard: async (_options = {}) =>
-      encodeBmp(new Uint8Array(1200 * 1600).fill(5)),
+      Buffer.from(cardTemplate),
     renderSpectraComparison: async (
       /** @type {string} */ file,
       /** @type {Record<string,unknown>} */ options,
@@ -1136,6 +1139,13 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
     added.body.user,
     added.body.password,
   );
+  // Pin the buffer turn for this wiring test so a changing probe sensor
+  // doesn't start a second full comparison. Auto has separate geometry tests.
+  const fixed = await api("/api/v2/frames/clients/paper", {
+    method: "PATCH",
+    body: { settings: { orientation: 0 } },
+  });
+  assert.equal(fixed.status, 200);
   const tags = new Set();
   for (const mode of ["photo", "test-card", "comparison-card"]) {
     if (mode !== "photo")
@@ -2352,7 +2362,7 @@ test("OpenPaper orientation: real server/BMP geometry for four sensor directions
     assert.deepEqual(corners(reply.body), expected[sensor], `sensor ${sensor}`);
     tags.add(reply.headers.get("etag"));
   }
-  assert.equal(tags.size, 4, "sensor label changes render identity even where photo bytes match");
+  assert.equal(tags.size, 2, "only the two physical photo orientations affect identity");
   const held = await get("3");
   for (const invalid of [undefined, "-1", "4", "bad", "2.5", ""]) {
     const reply = await get(invalid);
@@ -2789,4 +2799,235 @@ test("OpenPaper v3: a cold button preserves a held card and retries the step on 
   assert.equal(s.current()?.guid, "b");
   assert.equal(s.frames().openpaper.client("paper").testCard, false);
   assert.equal(s.device.sleep, 60);
+});
+
+test("OpenPaper v3: late failures back off, stop at three and serve the same photo in calibrated JJN", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  await waitFor(() => !op.jobs.pending.size);
+  op.prewarm = () => {};
+  await s.patch({ mixing: "balance", brightness: 1.1 });
+  await s.clock.advance(30 * 60_000);
+  const original = s.render.renderSpectra;
+  let attempts = 0;
+  let gate = Promise.withResolvers();
+  s.render.renderSpectra = async (file, options) => {
+    if (file !== "b") return original(file, options);
+    if (options.dither === "balance") {
+      attempts++;
+      await gate.promise;
+      throw Object.assign(new Error("late"), { code: "RENDER_TIMEOUT" });
+    }
+    assert.equal(file, "b");
+    assert.equal(options.dither, "jarvis-judice-ninke");
+    assert.equal(options.prepare, "calibrated");
+    assert.equal(options.brightness, 1.1);
+    return original(file, options);
+  };
+  const wanted = op.key("paper", "b");
+  for (const [i, seconds] of [60, 120, 240].entries()) {
+    gate = Promise.withResolvers();
+    try {
+      const wake = s.device.real();
+      await waitFor(() => attempts === i + 1);
+      await s.clock.advance(151);
+      assert.equal((await wake).status, 304);
+      assert.equal(s.device.sleep, seconds);
+      assert.equal(s.current()?.guid, "a");
+    } finally {
+      gate.resolve(undefined);
+    }
+    await waitFor(() => !op.jobs.pending.size);
+    assert.deepEqual(op.jobs.failures.get(wanted), {
+      guid: "b", count: i + 1, last: s.clock.now(), kind: "Render timed out",
+    });
+    if (i < 2) {
+      await op.warm("paper");
+      await waitFor(() => !op.jobs.pending.size);
+      assert.equal(attempts, i + 1, "warm-up cannot bypass the retry delay");
+      assert.equal((await s.device.real()).status, 304);
+      assert.equal(s.device.sleep, seconds * 2);
+    }
+    await s.clock.advance(seconds * 1000);
+  }
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 1800);
+  const fallback = op.request("paper", "b", false, true);
+  assert.equal(s.current()?.renderKey, fallback.key);
+  assert.equal(op.cache.entries.has(wanted), false);
+  assert.deepEqual(s.device.bmp, await op.rendered("paper", "b"));
+  const view = (await s.call("GET", "/api/v2/frames")).body.clients[0].render;
+  assert.equal(view.guid, "b");
+  assert.equal(view.state, "failed");
+  assert.equal(view.error, "Render timed out");
+  assert.equal(view.fallback, true);
+  assert.equal(attempts, 3);
+});
+
+test("OpenPaper v3: first pairing serves JJN, then upgrades the same photo even in test mode", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "print") await gate.promise;
+    return original(file, options);
+  };
+  await s.patch({ mixing: "print" });
+  try {
+    assert.equal((await s.device.wake()).status, 200);
+    assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key);
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  const initial = s.device.etag;
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, initial);
+  assert.equal(s.current()?.renderKey, op.key("paper", "a"));
+  assert.equal(s.current()?.guid, "a");
+});
+
+test("OpenPaper v3: a validator-less pending button never borrows a lost picture's validators", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  await waitFor(() => !op.jobs.pending.size);
+  await op.jobs.clear();
+  const gate = Promise.withResolvers();
+  const original = s.render.renderSpectra;
+  let started = false;
+  s.render.renderSpectra = async (file, options) => {
+    started = true;
+    await gate.promise;
+    return original(file, options);
+  };
+  try {
+    const wake = s.device.probe({ wake: "button" });
+    await waitFor(() => started);
+    await s.clock.advance(5501);
+    const pending = await wake;
+    assert.equal(pending.status, 304);
+    assert.notEqual(pending.headers.get("etag"), s.device.etag);
+    assert.equal(pending.headers.get("last-modified"), new Date(0).toUTCString());
+    assert.equal(s.current()?.guid, "a");
+  } finally {
+    gate.resolve(undefined);
+  }
+});
+
+test("OpenPaper v3: startup and DELETE defer research and respect the effective per-photo look", async (t) => {
+  const s = await stack(t);
+  await s.patch({ mixing: "feedback" });
+  await s.call("PATCH", "/api/v2/frames/clients/paper/photos/a/look", { look: "ink" });
+  const before = s.frames().openpaper;
+  await waitFor(() => !before.jobs.pending.size);
+  await before.jobs.clear();
+  const original = s.render.renderSpectra;
+  /** @type {string[]} */
+  const calls = [];
+  s.render.renderSpectra = async (file, options) => {
+    calls.push(file + "/" + options.dither);
+    return original(file, options);
+  };
+  await s.restart();
+  const op = s.frames().openpaper;
+  await waitFor(() => op.cache.entries.size === 1);
+  await s.call("DELETE", "/api/v2/frames/render-cache");
+  await waitFor(() => op.cache.entries.size === 1);
+  await s.clock.advance(119999);
+  assert.deepEqual(calls, ["a/none", "a/none"]);
+  await s.clock.advance(1);
+  await waitFor(() => op.cache.entries.size === 2);
+  assert.deepEqual(calls, ["a/none", "a/none", "b/feedback"]);
+  await s.call("DELETE", "/api/v2/frames/photos/b/renders");
+  await waitFor(() => op.cache.entries.size === 2);
+  assert.equal(calls.filter((v) => v === "b/feedback").length, 2);
+});
+
+test("OpenPaper v3: equivalent custom ink sets and sensor rotations share photo keys, labelled cards differ", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  await s.patch({ orientation: "auto", inks: "custom", custom_inks: ["red", "blue"] });
+  const c = op.client("paper");
+  c.state = { orientation: 0 };
+  const key = op.key("paper", "a");
+  const card = op.request("paper", "test-card", true).key;
+  const rev = c.rev;
+  await s.patch({ custom_inks: ["blue", "red", "blue"] });
+  c.state = { orientation: 2 };
+  assert.equal(c.rev, rev);
+  assert.equal(op.key("paper", "a"), key);
+  assert.notEqual(op.request("paper", "test-card", true).key, card);
+});
+
+test("OpenPaper v3: DELETE during a render re-warms only after the discarded result settles", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  s.render.renderSpectra = async (file, options) => {
+    if (file === "a" && ++calls === 1) await gate.promise;
+    return original(file, options);
+  };
+  await s.patch({ brightness: 1.15 });
+  const key = op.key("paper", "a");
+  try {
+    await waitFor(() => calls === 1);
+    const preview = op.rendered("paper", "a");
+    const result = await s.call("DELETE", "/api/v2/frames/photos/a/renders");
+    assert.equal(result.status, 200);
+    assert.equal(op.cache.entries.has(key), false);
+    gate.resolve(undefined);
+    await preview;
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => op.cache.entries.has(key));
+  assert.equal(calls, 2);
+});
+
+test("OpenPaper v3: retry sleeps respect night end, normal interval and test mode", async (t) => {
+  const s = await stack(t, "2026-12-10T05:58:30Z");
+  const op = s.frames().openpaper;
+  assert.equal(op.retrySeconds("paper", 2), 90);
+  await s.patch({ interval_min: 5, night: null });
+  assert.equal(op.retrySeconds("paper", 5), 300);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  assert.equal(op.retrySeconds("paper", 2), 60);
+});
+
+test("OpenPaper v3: a cold button with an evicted repeat source immediately offers JJN and upgrades once", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  await waitFor(() => !op.jobs.pending.size);
+  await op.jobs.clear();
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "feedback") await gate.promise;
+    return original(file, options);
+  };
+  await s.patch({ mixing: "feedback" });
+  try {
+    assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+    assert.equal(s.current()?.renderKey, op.request("paper", "b", false, true).key);
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.renderKey, op.key("paper", "b"));
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "b");
 });

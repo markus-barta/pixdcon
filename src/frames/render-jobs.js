@@ -2,13 +2,17 @@
  * interactive consumer promotes an existing job instead of starting a copy. */
 import { createHash } from "node:crypto";
 import { RenderCache } from "./render-cache.js";
+import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { HttpError } from "../core/errors.js";
 /** @typedef {import("./render-pool.js").RenderControl} Control */
 /** @typedef {(control:Control,geometry:object)=>Promise<Buffer>} Render */
 /** @typedef {()=>Promise<object>} Geometry */
-/** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string}} Request */
-/** @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean}} Job */
+/** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string,calibrated?:boolean}} Request */
+/** @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean,late?:boolean}} Job */
 /** @typedef {{guid:string,look:string,mixing:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
+/** @typedef {{guid:string,count:number,last:number,kind:string}} Failure */
+const MAX_FAILED_KEYS = 4096;
+export const FALLBACK_AFTER = 3;
 
 export class RenderJobs {
   /** @param {{dir:string,clock:import("../types.js").Clock,logger:import("../types.js").Logger}} deps @param {string} version */
@@ -19,6 +23,10 @@ export class RenderJobs {
     this.pending = new Map();
     /** @type {Map<string,Recent>} */
     this.recent = new Map();
+    // Independent of the short UI history. One busy frame must not reset
+    // another frame's retry budget by completing unrelated jobs.
+    /** @type {Map<string,Failure>} */
+    this.failures = new Map();
   }
   /** @param {Job} job */
   view(job) {
@@ -50,7 +58,8 @@ export class RenderJobs {
   status({ key, guid, look, mixing }) {
     const job = this.pending.get(key);
     const ready = this.cache.entries.has(key);
-    const error = this.recent.get(key)?.error ?? null;
+    const error =
+      this.failures.get(key)?.kind ?? this.recent.get(key)?.error ?? null;
     if (job && !ready) return { ...this.view(job), error: null };
     return {
       guid,
@@ -81,6 +90,12 @@ export class RenderJobs {
 
   /** @param {string} [guid] */
   clear(guid) {
+    for (const [key, failure] of this.failures)
+      if (guid === undefined || failure.guid === guid)
+        this.failures.delete(key);
+    for (const [key, outcome] of this.recent)
+      if (!outcome.ok && (guid === undefined || outcome.guid === guid))
+        this.recent.delete(key);
     for (const job of this.pending.values())
       if (guid === undefined || job.guid === guid) {
         // A caller may still need the result. Never repopulate deleted
@@ -144,6 +159,7 @@ export class RenderJobs {
       const cached = await this.cache.get(key, identity);
       if (cached) {
         hit = true;
+        this.failures.delete(key);
         resolve(cached);
         return;
       }
@@ -161,8 +177,42 @@ export class RenderJobs {
         }
       }
       ok = true;
+      this.failures.delete(key);
       resolve(bmp);
     } catch (error) {
+      const code = /** @type {{code?:string}} */ (error)?.code;
+      // An immediate error on the deployed JJN path already ends the
+      // firmware wake with HTTP 500 and its own backoff. Once a pending
+      // response was sent only the server can enforce a retry delay.
+      const immediate = job.calibrated && !job.late && !code;
+      if (
+        !immediate &&
+        !job.discard &&
+        !(error instanceof HttpError) &&
+        code !== POOL_UNAVAILABLE &&
+        code !== "PHOTO_DECODE_FAILED"
+      ) {
+        const count = (this.failures.get(key)?.count ?? 0) + 1;
+        const kind =
+          code === "RENDER_TIMEOUT"
+            ? "Render timed out"
+            : code === "ERR_WORKER_OUT_OF_MEMORY"
+              ? "Render worker out of memory"
+              : code === "RENDER_WORKER_FAILED"
+                ? "Render worker crashed"
+                : "Render failed";
+        this.failures.delete(key);
+        this.failures.set(key, {
+          guid,
+          count,
+          last: this.deps.clock.now(),
+          kind,
+        });
+        if (this.failures.size > MAX_FAILED_KEYS)
+          this.failures.delete(
+            /** @type {string} */ (this.failures.keys().next().value),
+          );
+      }
       reject(error);
     } finally {
       this.pending.delete(key);
@@ -176,7 +226,9 @@ export class RenderJobs {
           ms: at - (job.startedAt ?? start),
           at,
           ok,
-          ...(!ok ? { error: "Render failed" } : {}),
+          ...(!ok
+            ? { error: this.failures.get(key)?.kind ?? "Render failed" }
+            : {}),
         });
         if (this.recent.size > 32)
           this.recent.delete([...this.recent.keys()][0]);
