@@ -91,3 +91,40 @@ test("render pool: a late error of a worker replaced after a timeout does not fa
   retired.emit("error", new Error("late failure of the retired worker"));
   assert.ok((await next).length > 1000);
 });
+
+test("render pool: a full speculative queue cannot refuse an interactive request", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet, maxPending: 1 });
+  t.after(() => pool.stop());
+  const warm = assert.rejects(pool.renderSpectra(file, {}, { background: true, progress() {} }), /cancelled/);
+  const preview = pool.renderWedge({});
+  await warm;
+  assert.ok((await preview).length > 1000);
+});
+
+test("render pool: interrupt speculative rendering, finish interactive work first and resume", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  /** @type {Array<number|null>} */
+  const events = [];
+  const started = Promise.withResolvers();
+  const work = pool.renderSpectra(
+    file,
+    { dither: "atkinson" },
+    {
+      background: true,
+      progress(value) {
+        events.push(value);
+        if (value !== null && value > 0) started.resolve(undefined);
+      },
+    },
+  );
+  await started.promise;
+  const retired = pool.worker;
+  await pool.renderWedge({});
+  assert.notEqual(pool.worker, retired);
+  assert.ok(events.lastIndexOf(null) > 1);
+  assert.equal((await work).length, 960118);
+  assert.equal(events.filter((n) => n === 0).length, 2);
+});

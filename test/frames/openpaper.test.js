@@ -2613,3 +2613,180 @@ test("OpenPaper matching: Auto follows physical shape, inclusive square boundari
   assert.deepEqual(await list(), []);
   assert.equal((await s.frames().overview()).clients[0].orientationFallback, false);
 });
+
+test("OpenPaper v3: a cold due render holds the panel and playlist, retries and delivers once", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  const first = structuredClone(s.current());
+  const bmp = s.device.bmp;
+  const tag = s.device.etag;
+  const op = s.frames().openpaper;
+  const gate = Promise.withResolvers();
+  const original = s.render.renderSpectra;
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "balance") await gate.promise;
+    return original(file, options);
+  };
+  await s.clock.advance(300000);
+  await s.patch({ mixing: "balance" });
+  await op.warm("paper");
+  const previous = structuredClone(op.client("paper").playlist);
+  const rendered = op.rendered.bind(op);
+  let legs = 0;
+  op.rendered = async (name, guid, card, background) => {
+    legs++;
+    return rendered(name, guid, card, background);
+  };
+  try {
+    const start = s.clock.now();
+    const wake = s.device.wake();
+    for (let i = 1; i <= 2; i++) {
+      await waitFor(() => legs >= i);
+      await s.clock.advance(200);
+    }
+    const waiting = await wake;
+    assert.equal(waiting.status, 304);
+    assert.ok(s.clock.now() - start < 8000);
+    assert.equal(s.device.etag, tag);
+    assert.equal(s.device.sleep, 60);
+    assert.equal(s.device.bmp, bmp);
+    assert.deepEqual(s.current(), first);
+    assert.deepEqual(op.client("paper").playlist, previous);
+    assert.equal(op.renderStatus("paper")?.guid, "b");
+    assert.ok(
+      op.jobs
+        .stats()
+        .queue.some((q) => q.guid === "b" && q.mixing === "balance"),
+    );
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 300);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "b");
+  assert.deepEqual(
+    (await s.call("GET", "/api/v2/frames/clients/paper/preview.png?photo=b"))
+      .body,
+    await spectraPreview(/** @type {Buffer} */ (s.device.bmp)),
+  );
+});
+
+test("OpenPaper v3: test mode photo override survives restart, holds until ready and never advances", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const path = "/api/v2/frames/clients/paper";
+  await s.call("POST", path + "/test-mode", { enabled: true });
+  await s.call("PATCH", path + "/photos/a/look", { look: "ink" });
+  const tag = s.device.etag;
+  await s.restart();
+  assert.equal(s.frames().openpaper.options("paper", "a").dither, "none");
+  assert.equal(s.frames().openpaper.options("paper", "b").look, "natural");
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, tag);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.device.sleep, 60);
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "a");
+});
+
+test("OpenPaper v3: every pixel setting participates in identity, non-picture settings share the cache", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const client = op.client("paper");
+  const base = op.key("paper", "a");
+  for (const [key, value] of Object.entries({
+    look: "vivid",
+    dither: "feedback",
+    prepare: "mixtures",
+    inks: "custom",
+    custom_inks: ["blue"],
+    accent: "blue",
+    optimize: true,
+    saturation: 1.2,
+    contrast: 1.2,
+    brightness: 0.8,
+    serpentine: false,
+    caption_inset: 42,
+    orientation: 90,
+    date: "day",
+    number: "x",
+    fit: "fill",
+    interval_min: 5,
+    night: null,
+    order: "random",
+  })) {
+    const old = client.settings[key];
+    client.settings[key] = value;
+    assert.equal(
+      op.key("paper", "a") !== base,
+      CLIENT_TYPES.openpaper.renderKeys.includes(key),
+      key,
+    );
+    client.settings[key] = old;
+  }
+  const input = op.options("paper", "a").smart;
+  assert.ok(input);
+  client.crops ??= {};
+  client.crops[input.slot] = {
+    source: input.source,
+    crop: { left: 1, top: 2, width: 15, height: 20 },
+  };
+  assert.notEqual(op.key("paper", "a"), base);
+});
+
+test("OpenPaper v3: a cold button preserves a held card and retries the step on the next test timer", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", {
+    enabled: true,
+  });
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  await s.device.wake();
+  const previous = s.device.bmp;
+  const gate = Promise.withResolvers();
+  const render = s.render.renderSpectra;
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "feedback") await gate.promise;
+    return render(file, options);
+  };
+  await s.patch({ dither: "feedback" });
+  const op = s.frames().openpaper;
+  await op.warm("paper");
+  const rendered = op.rendered.bind(op);
+  let legs = 0;
+  op.rendered = async (name, guid, card, background) => {
+    legs++;
+    return rendered(name, guid, card, background);
+  };
+  try {
+    const wake = s.device.wake({ wake: "button" });
+    for (let i = 1; i <= 2; i++) {
+      await waitFor(() => legs >= i);
+      await s.clock.advance(200);
+    }
+    const waiting = await wake;
+    assert.equal(waiting.status, 200);
+    assert.deepEqual(waiting.body, previous);
+    assert.equal(s.current()?.guid, "a");
+    assert.equal(op.client("paper").testCard, true);
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.restart();
+  await s.device.wake({ wake: "motion" });
+  assert.equal(s.current()?.guid, "a", "motion does not consume the pending button");
+  assert.equal(s.frames().openpaper.client("paper").testCard, true);
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.frames().openpaper.client("paper").testCard, false);
+  assert.equal(s.device.sleep, 60);
+});

@@ -448,8 +448,9 @@ returns 404 `no_images`. The preview says **Offered to the frame**: the server c
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
 It works without an album or with all photos left out. **Compare dithers** holds one visible album
-photo in four labelled quarters with the same crop: Jarvis–Judice–Ninke and Sierra 2, each at
-saturation 1 and 1.3, using the current contrast, orientation, fit, focus and serpentine setting.
+photo in four labelled quarters. **Feedback**, **Balance**, **Print** and **Current**
+share the same crop, orientation, tone controls and scan setting. The first three use
+the measured mixture model and all six inks. Current uses that photo’s effective settings.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
 shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
@@ -461,7 +462,13 @@ validator that decides whether a timer can advance; Last-Modified prevents the f
 empty-validator comparison from suppressing a recovery draw.
 Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
 night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
-runs in the existing worker pool and a cold fetch waiting 8 s returns 503 `render_pending`.
+runs on one worker thread. A preview or device request promotes its job and interrupts
+unrelated speculative rendering. When a render needs another wake, the server holds the
+picture with 304 or repeats the previously offered BMP with its original validators.
+The frame sleeps **60 seconds** before retrying. A real button request is remembered
+across that retry, including in test mode. Pending responses leave the playlist, page
+choice, held card and delivered picture untouched. The outer 8 s deadline still covers
+the request queue and persistence. A stalled request can return 503 `render_pending`.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
 contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
@@ -470,12 +477,70 @@ especially in shadows, and compresses gradually near the panel's gamut limit. Pu
 use black and white. Each ink's coverage error diffuses separately to keep the dot mix
 stable across gradients. Binary black captions with a white ring follow dithering.
 Sierra 2 is the two-row, divisor-16 kernel. Serpentine applies to
-all four methods. Atkinson distributes six eighths of the error, giving a stronger
+the diffusion scan. Atkinson distributes six eighths of the error, giving a stronger
 tone change than the full-error kernels. Ink palette, mixing and tone are separate renderer
 inputs; renderer version, calibration hash and source identity invalidate every cached variant.
 The preview uses the six RGB values from epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
 Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-docs
 `1c0dc71` (2026-11-10). Actual colours depend on the panel and lighting.
+
+#### OpenPaper looks and render cache (PIXD-190)
+
+Choose a **Look** first, then adjust **Fine-tune**. Natural preserves the previous
+calibrated JJN rendering. Vivid raises contrast and saturation. Black and white
+diffuses grey into black and white dots. Poster and Ink drawing use solid areas of
+six inks or two respectively. Two-tone adds a selectable accent to black and white.
+Warm uses red and yellow. Newspaper uses an 8×8 Bayer screen, Grain a repeatable
+64×64 blue-noise screen. Captions always use black and white.
+
+`PATCH /api/v2/frames/clients/<name>` accepts the following keys inside `settings`
+for OpenPaper. Sending a look resets the picture controls below to its preset, then
+applies any other controls in the same request. Send `{"settings":{"look":"natural"}}`
+to reset. Geometry, captions and the slideshow schedule stay as configured.
+
+- `look` accepts `natural`, `vivid`, `bw`, `poster`, `ink`, `twotone`, `twotone-warm`,
+  `newspaper` or `grain`.
+- `dither` accepts `jarvis-judice-ninke`, `floyd-steinberg`, `atkinson`, `sierra-2`,
+  `feedback`, `balance`, `print`, `none`, `bayer` or `blue-noise`. PATCH also accepts
+  `mixing` as an alias. Responses and the form use `dither`. `serpentine` is boolean.
+- A method change selects `prepare: "mixtures"` for Feedback, Balance and Print,
+  `"calibrated"` for the others. Pass `prepare` explicitly to override. Mixtures
+  predicts colour from the measured panel solids and pair interactions. Feedback
+  refines individual dots and swaps neighbours, Balance alternates pair changes
+  with swaps and blends three panel predictions, Print adds stronger contrast,
+  sharpening and chroma to Feedback.
+- `inks` accepts `calibrated`, `original` (palette RGB in the calibrated mapper),
+  `custom`, `bw`, `accent` or `warm`. The `accent` colour and entries in the
+  `custom_inks` array are `blue`, `green`, `red` or `yellow`. Black and white
+  remain available. The BMP always uses the same legal six panel codes.
+- `brightness` and `contrast` range from 0.5 to 1.5, `saturation` from 0 to 2,
+  all in steps of 0.05. `optimize` applies automatic exposure and contrast.
+- `PATCH /api/v2/frames/clients/<name>/photos/<guid>/look` takes `{look}` and
+  returns `{guid,look,warning?}`. A preset overrides that frame’s fine-tuning
+  for this photo, using its selected accent. Send `null` for the frame default.
+  Frame views expose the overrides as `photoLooks`, keyed by album guid.
+
+The preview decodes the very BMP used by delivery. Rendered variants share a
+1 GiB least-recently-used cache in `frames/spectra/`. Each file contains a 512-byte
+metadata header followed by the BMP. Restart retains the cache. Source identity,
+renderer version, calibration, effective settings, caption and Smart fill inputs
+identify variants. The resolved focus or crop is checked again on lookup.
+
+| Admin route under `/api/v2/frames` | Response |
+| --- | --- |
+| `GET /render-cache` | `{bytes,limitBytes,entries,photos,queue,recent}` |
+| `GET /photos/<guid>/renders` | `[{key,look,mixing,kind,bytes,at,frames}]` with the names of matching frames |
+| `DELETE /photos/<guid>/renders` | `{deleted}` across all frames |
+| `DELETE /render-cache` | `{deleted}` for the whole OpenPaper cache |
+
+Queue entries carry `{id,frame,guid,mixing,look,state,progress,startedAt,etaMs}`.
+Recent outcomes keep the last 32 distinct render keys as `{guid,mixing,look,ms,at,ok,error?}`.
+Timestamps are epoch milliseconds. Progress is a fraction from 0 to 1. Unknown
+progress, start time and estimated remaining milliseconds are null. A frame’s
+`render` describes its expected next picture with `{guid,mixing,look,state,progress,etaMs,error}`
+or is null without a candidate. States are `queued`, `rendering`, `ready`, `failed`
+and `missing` (for example after clearing the cache). A later preview, fetch or
+warm-up may recreate cleared entries. Cache controls never move the playlist.
 
 Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user, password}`;
 `POST /api/v2/frames/clients/<name>/password` → replacement credentials (both `no-store`);

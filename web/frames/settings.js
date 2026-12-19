@@ -43,7 +43,7 @@ const nightSpan = (/** @type {unknown} */ v) => {
 /**
  * @typedef {object} Field
  * @property {string} label
- * @property {"show"|"picture"|"screen"|"frame"|"other"} group
+ * @property {"show"|"fine"|"picture"|"screen"|"frame"|"other"} group
  * @property {string} [hint]
  * @property {string} [unit]
  * @property {(value: any) => string} [text] how a value reads
@@ -103,9 +103,15 @@ const FIELDS = {
   number: { label: "Photo number", group: "screen", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
   mark_battery: { label: "Battery mark", group: "screen", hint: "Top right while the frame runs on its battery (or on USB once full); at 15 % or less it shows anyway." },
   mark_charging: { label: "Charging mark", group: "screen", hint: "Top right while it charges: the battery with “lädt” and the time to full." },
+  look: { label: "Look", group: "picture", hint: "Choosing a look resets the fine-tuning controls.", options: { natural: "Natural", vivid: "Vivid", bw: "Black and white", poster: "No dither (poster)", ink: "Ink drawing", twotone: "Two-tone", "twotone-warm": "Two-tone (warm)", newspaper: "Newspaper", grain: "Grain" } },
+  inks: { label: "Inks", group: "picture", options: { calibrated: "Calibrated", original: "Original", custom: "Custom", bw: "Black and white", accent: "One colour", warm: "Red and yellow" } },
+  accent: { label: "Two-tone colour", group: "picture", options: { red:"Red", blue:"Blue", yellow:"Yellow", green:"Green" } },
+  custom_inks: { label: "Custom inks", group: "picture", hint: "Black and white are always included." },
+  prepare: { label: "Colour preparation", group: "picture", options: { mixtures: "Ink mixtures", calibrated: "Calibrated" } },
+  optimize: { label: "Automatic tone", group: "picture" },
   saturation: { label: "Colour saturation", group: "picture", text: (v) => Number(v).toFixed(2) },
   contrast: { label: "Contrast", group: "picture", text: (v) => Number(v).toFixed(2) },
-  dither: { label: "Dither", group: "picture", options: { "jarvis-judice-ninke": "Jarvis–Judice–Ninke", "floyd-steinberg": "Floyd–Steinberg", atkinson: "Atkinson", "sierra-2": "Sierra 2" } },
+  dither: { label: "Dither", group: "picture", options: { "jarvis-judice-ninke": "Jarvis–Judice–Ninke", "floyd-steinberg": "Floyd–Steinberg", atkinson: "Atkinson", "sierra-2": "Sierra 2", feedback: "Feedback", balance: "Balance", print: "Print", none:"None", bayer:"Bayer", "blue-noise":"Blue noise" } },
   serpentine: { label: "Serpentine scan", group: "picture", hint: "Alternate the scan direction on each row." },
   caption_inset: { label: "Caption inset", group: "screen", unit: "px", hint: "Keeps date and number clear of the mat." },
   gamma: { label: "E-paper gamma", group: "picture", hint: "Lower lifts the shadows; 1 leaves the photo as it is.", text: (v) => Number(v).toFixed(2) },
@@ -120,6 +126,7 @@ const GROUPS = [
   ["show", "Slideshow"],
   ["night", "Night"],
   ["picture", "Picture"],
+  ["fine", "Fine-tune"],
   ["screen", "On the screen"],
   ["frame", "Frame"],
   ["other", "More"],
@@ -180,7 +187,7 @@ function control(id, key, spec, value, field, frame) {
   }
   if (spec.kind === "enum") {
     const values = /** @type {Array<string|number>} */ (spec.values ?? []);
-    if (values.length > 8) {
+    if (values.length > 8 || (key === "inks" && frame.type === "openpaper")) {
       const options = values
         .map((v) => `<option value="${esc(JSON.stringify(v))}"${v === value ? " selected" : ""}>${esc(valueText(key, v))}</option>`)
         .join("");
@@ -322,7 +329,7 @@ function row(id, key, kind, label, hint, body, ignored) {
  */
 export function formHtml(frame, uid, zone) {
   /** @type {Record<string, string[]>} */
-  const groups = { show: [], night: [], picture: [], screen: [], frame: [], other: [] };
+  const groups = { show: [], night: [], picture: [], fine: [], screen: [], frame: [], other: [] };
   groups.frame.push(
     row(`${uid}-name`, NAME_KEY, "text", "Name", "What pixdcon calls the frame.", {
       own: true,
@@ -346,7 +353,8 @@ export function formHtml(frame, uid, zone) {
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
     const hint = key === "fit" && frame.schema.fit.values?.includes("smart") ? "Smart fill protects faces and shows the whole photo when they don’t fit." : frame.type === "openpaper" && key === "orientation" ? "Auto follows the latest valid sensor reading. Sensor 0 also means flat or unclear and selects landscape. Keep Auto Rotation on in the frame settings." : field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
-    groups[field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
+    const fine = frame.type === "openpaper" && ["dither","serpentine","prepare","inks","accent","custom_inks","brightness","saturation","contrast","optimize"].includes(key);
+    groups[fine ? "fine" : field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
   }
   const sections = GROUPS.filter(([group]) => groups[group].length)
     .map(([group, title]) => `<fieldset class="fs-g" data-group="${group}"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)

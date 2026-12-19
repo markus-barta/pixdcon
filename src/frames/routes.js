@@ -67,6 +67,11 @@ function sendBinary(ctx, bytes, type, cache, identity = "") {
  */
 export function registerFrameRoutes(server, frames) {
   const clients = frames.clients;
+  /** @param {string} name */
+  const frameView = (name) => {
+    const view=clients.view(name);
+    return view.type==="openpaper" ? {...view,render:frames.openpaper.renderStatus(name)} : view;
+  };
 
   /**
    * Write clients.json before an admin change is answered (PIXD-158). The
@@ -107,7 +112,7 @@ export function registerFrameRoutes(server, frames) {
       } catch { /* A removed frame must not mask the original picture error. */ }
       throw error;
     }
-    const unchanged = ctx.req.headers["if-none-match"] === result.etag;
+    const unchanged = result.pending || (!result.repeat && ctx.req.headers["if-none-match"] === result.etag);
     ctx.res.writeHead(unchanged ? 304 : 200, {
       ETag: result.etag, "Last-Modified": result.modified, "Cache-Control": "private, no-cache", "Content-Type": "image/bmp",
       ...(unchanged ? {} : { "Content-Length": result.bmp.length }),
@@ -151,7 +156,7 @@ export function registerFrameRoutes(server, frames) {
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);
     await clients.save();
-    frames.openpaper.prewarm(ctx.params.name);
+    frames.openpaper.prewarm(ctx.params.name, true);
     return server.answer({ ok: true });
   }, { summary: "OpenPaper test card with this-way-up arrow and effective orientation, without an album on its next fetch; full sleep interval or night end; stays until Next, Choose or button", ok: "{ok: true}", errors: "409 wrong_type" });
 
@@ -164,9 +169,9 @@ export function registerFrameRoutes(server, frames) {
     if(!photo) throw new HttpError(404,"no_images","Choose an album photo for the comparison card");
     clients.openPaperCard(name,true,photo.guid);
     await clients.save();
-    frames.openpaper.prewarm(name);
+    frames.openpaper.prewarm(name, true);
     return server.answer({ok:true});
-  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, JJN/Sierra 2 at saturation 1/1.3; full sleep interval or night end, until Next, Choose or button",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
+  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, Feedback, Balance, Print and Current; full sleep interval or night end, until Next, Choose or button",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
 
   // --- the frame's side ------------------------------------------------------
 
@@ -293,7 +298,7 @@ export function registerFrameRoutes(server, frames) {
       const body = await ctx.body();
       clients.acceptPairing(ctx.params.name, String(body.code ?? ""), ctx.req.socket.remoteAddress ?? "");
       // This change's view, a copy taken before the write: a change that comes in meanwhile is its own request's (PIXD-158).
-      const view = structuredClone(clients.view(ctx.params.name));
+      const view = structuredClone(frameView(ctx.params.name));
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
@@ -325,7 +330,7 @@ export function registerFrameRoutes(server, frames) {
       // New render settings make new pictures: render them now, before the
       // frame's next sync asks for them (its download pass is short).
       frames.prewarm(ctx.params.name);
-      const view = structuredClone(clients.view(ctx.params.name)); // a copy, before the write (PIXD-158)
+      const view = structuredClone(frameView(ctx.params.name)); // a copy, before the write (PIXD-158)
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
@@ -480,12 +485,39 @@ export function registerFrameRoutes(server, frames) {
     checkName(ctx.params.name);
     const body = await ctx.body();
     clients.openPaperTestMode(ctx.params.name, body.enabled);
-    const view = structuredClone(clients.view(ctx.params.name));
+    const view = structuredClone(frameView(ctx.params.name));
     return server.answer({ ...view, ...(await persisted()) });
   }, {
     summary: "OpenPaper test/normal operation. Test mode sleeps 60 s, ignores night hours and never advances on a timer. Ends after 15 min without a page picture action, on low battery without USB, or manually. First normal wake holds its picture only if the frame fetched in test mode; otherwise its existing schedule stays due. Mode/deadline persist across restart.",
     body: "{enabled: boolean}",
     ok: "frame view with testMode: {startedAt, until}|null, nextFetchAt: epoch ms|null, pictureActions: [{id, kind, at, deliveredAt, status: pending|delivered}], warning?",
     errors: "400 invalid_request, 409 wrong_type (OpenPaper only)",
+  });
+
+  server.route("GET", "/api/v2/frames/render-cache", () =>
+    server.answer(frames.openpaper.jobs.stats()), {
+    summary: "OpenPaper BMP cache, render queue and last 32 render outcomes",
+    ok: "{bytes,limitBytes,entries,photos,queue,recent}",
+  });
+  server.route("DELETE", "/api/v2/frames/render-cache", async () =>
+    server.answer(await frames.openpaper.jobs.clear()), {
+    summary: "Clear the OpenPaper render cache without changing playback", ok: "{deleted}",
+  });
+  server.route("GET", "/api/v2/frames/photos/:guid/renders", (ctx) =>
+    server.answer(frames.openpaper.variants(ctx.params.guid)), {
+    summary: "Cached variants and frames matching this photo's current settings",
+    ok: "[{key,look,mixing,kind,bytes,at,frames}]",
+  });
+  server.route("DELETE", "/api/v2/frames/photos/:guid/renders", async (ctx) =>
+    server.answer(await frames.openpaper.jobs.clear(ctx.params.guid)), {
+    summary: "Clear one photo's OpenPaper renders across frames", ok: "{deleted}",
+  });
+  server.route("PATCH", "/api/v2/frames/clients/:name/photos/:guid/look", async (ctx) => {
+    const {look}=await ctx.body();
+    const result=frames.openpaper.setLook(ctx.params.name,ctx.params.guid,look);
+    return server.answer({...result,...await persisted()});
+  }, {
+    summary: "Override one OpenPaper photo's look or restore the frame default",
+    body: "{look: string|null}", ok: "{guid,look,warning?}", errors: "400 invalid_setting, 404 unknown_photo, 409 wrong_type",
   });
 }

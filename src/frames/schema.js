@@ -1,3 +1,4 @@
+import { LOOKS, METHODS, COLOURS } from "./looks.js";
 /**
  * Photo frame client types: their capabilities, commands and settings schema
  * (PIXD-136; contract: PAIMOS knowledge `guideline photo-frame-client-api`).
@@ -121,13 +122,20 @@ export const CLIENT_TYPES = Object.freeze({
       match_orientation: { kind: "enum", values: [false, true], default: false },
       date: { kind: "enum", values: ["off", "year", "month", "day"], default: "month" },
       number: { kind: "enum", values: ["off", "x", "x/y"], default: "off" },
+      look: { kind: "enum", values: LOOKS, default: "natural" },
+      inks: { kind: "enum", values: ["calibrated","original","custom","bw","accent","warm"], default: "calibrated" },
+      custom_inks: { kind: "set", values: COLOURS, default: COLOURS },
+      accent: { kind: "enum", values: COLOURS, default: "red" },
+      prepare: { kind: "enum", values: ["mixtures","calibrated"], default: "calibrated" },
+      optimize: { kind: "enum", values: [false, true], default: false },
+      brightness: { kind: "range", from: 0.5, to: 1.5, step: 0.05, default: 1 },
       saturation: { kind: "range", from: 0, to: 2, step: 0.05, default: 1 },
       contrast: { kind: "range", from: 0.5, to: 1.5, step: 0.05, default: 1 },
-      dither: { kind: "enum", values: ["jarvis-judice-ninke", "floyd-steinberg", "atkinson", "sierra-2"], default: "jarvis-judice-ninke" },
+      dither: { kind: "enum", values: METHODS, default: "jarvis-judice-ninke" },
       serpentine: { kind: "enum", values: [false, true], default: true },
       caption_inset: { kind: "int", min: 0, max: 240, default: 36 },
     },
-    renderKeys: ["fit", "orientation", "date", "number", "saturation", "contrast", "dither", "serpentine", "caption_inset"],
+    renderKeys: ["fit", "orientation", "date", "number", "look", "inks", "custom_inks", "accent", "prepare", "optimize", "brightness", "saturation", "contrast", "dither", "serpentine", "caption_inset"],
   },
   ipad: {
     label: "iPad frame",

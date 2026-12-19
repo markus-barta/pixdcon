@@ -20,6 +20,8 @@ import { Worker } from "node:worker_threads";
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
 
+/** Control stays on the controller. Only the options cross the thread boundary.
+ * @typedef {{background:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:()=>void}} RenderControl */
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
 
 /**
@@ -44,14 +46,18 @@ export class RenderPool {
     this.timeoutMs = deps.timeoutMs ?? 60_000;
     /** @type {Worker|null} */
     this.worker = null;
-    /** @type {Map<number, {resolve: (value: any) => void, reject: (error: Error) => void, timer: AbortController}>} */
+    /** @type {Map<number, {resolve: (value: any) => void, reject: (error: Error) => void, timer: AbortController, op:string, args:Record<string,unknown>, control?:RenderControl}>} */
     this.pending = new Map();
     this.nextId = 1;
+    this.active = 0;
+    /** @type {Promise<number>|null} */
+    this.retiring = null;
     this.stopped = false;
   }
 
   /** @param {string} reason */
   #failAll(reason) {
+    this.active = 0;
     for (const [id, job] of this.pending) {
       this.pending.delete(id);
       job.timer.abort();
@@ -64,14 +70,34 @@ export class RenderPool {
     if (this.worker) return this.worker;
     const worker = new Worker(WORKER_URL);
     worker.unref();
-    worker.on("message", (/** @type {{id: number, ok: boolean, bytes?: ArrayBuffer, value?: unknown, error?: string, code?: string}} */ message) => {
-      const job = this.pending.get(message.id);
-      if (!job) return; // timed out or failed already
-      this.pending.delete(message.id);
-      job.timer.abort();
-      if (!message.ok) job.reject(Object.assign(new Error(message.error ?? "render failed"), {code:message.code}));
-      else job.resolve(message.bytes ? Buffer.from(message.bytes) : message.value);
-    });
+    worker.on(
+      "message",
+      (
+        /** @type {{id: number, ok: boolean, progress?:number, bytes?: ArrayBuffer, value?: unknown, error?: string, code?: string}} */ message,
+      ) => {
+        const job = this.pending.get(message.id);
+        if (!job || this.worker !== worker || message.id !== this.active)
+          return;
+        if (message.progress !== undefined) {
+          job.control?.progress(message.progress);
+          return;
+        }
+        this.active = 0;
+        this.pending.delete(message.id);
+        job.timer.abort();
+        if (!message.ok)
+          job.reject(
+            Object.assign(new Error(message.error ?? "render failed"), {
+              code: message.code,
+            }),
+          );
+        else
+          job.resolve(
+            message.bytes ? Buffer.from(message.bytes) : message.value,
+          );
+        this.#pump();
+      },
+    );
     worker.on("error", (error) => {
       this.deps.logger.error(`[Frames] render worker failed: ${error.message}`);
       // A worker that was already replaced (timeout) has no jobs any more;
@@ -83,42 +109,99 @@ export class RenderPool {
     worker.on("exit", (code) => {
       if (this.worker !== worker) return;
       this.worker = null;
-      if (!this.stopped) this.#failAll(`render worker ended (exit code ${code})`);
+      if (!this.stopped)
+        this.#failAll(`render worker ended (exit code ${code})`);
     });
     this.worker = worker;
     return worker;
   }
 
-  /**
-   * @param {string} op @param {Record<string, unknown>} args
-   * @returns {Promise<any>}
-   */
-  #call(op, args) {
+  // A CPU-bound JS sweep cannot receive a cancel message. Retire that
+  // worker before starting another, keeping speculative work in the queue.
+  async #interrupt() {
+    const worker = this.worker;
+    if (!worker || !this.active) return;
+    const job = this.pending.get(this.active);
+    job?.timer.abort();
+    job?.control?.progress(null);
+    this.active = 0;
+    this.worker = null;
+    this.retiring = worker.terminate();
+    try {
+      await this.retiring;
+    } finally {
+      this.retiring = null;
+      this.#pump();
+    }
+  }
+
+  #pump() {
+    if (this.stopped || this.retiring || !this.pending.size) return;
+    const entries = [...this.pending];
+    const [id, job] =
+      entries.find(([, j]) => !j.control?.background) ?? entries[0];
+    if (this.active) {
+      if (
+        !job.control?.background &&
+        this.pending.get(this.active)?.control?.background
+      )
+        void this.#interrupt();
+      return;
+    }
+    const worker = this.#start();
+    this.active = id;
+    const timer = (job.timer = new AbortController());
+    job.control?.progress(0);
+    void this.deps.clock.sleep(this.timeoutMs, timer.signal).then((elapsed) => {
+      if (!elapsed || this.active !== id || job.timer !== timer) return;
+      this.pending.delete(id);
+      job.reject(new Error(`rendering took longer than ${this.timeoutMs} ms`));
+      this.deps.logger.warn(
+        "[Frames] render worker restarted after a job ran too long",
+      );
+      void this.#interrupt();
+      this.#failAll("render worker restarted");
+    });
+    worker.postMessage({ id, op: job.op, args: job.args });
+  }
+
+  /** @param {string} op @param {Record<string,unknown>} args
+   * @param {RenderControl} [control] @returns {Promise<any>} */
+  #call(op, args, control) {
     if (this.stopped) return Promise.reject(unavailable("render pool stopped"));
+    // At capacity, shed the newest speculative job before refusing a
+    // preview, card or device fetch. Prefer a job that hasn't started.
+    if (this.pending.size >= this.maxPending && !control?.background) {
+      const candidates = [...this.pending].reverse().filter(([, job]) => job.control?.background);
+      const victim = candidates.find(([id]) => id !== this.active) ?? candidates[0];
+      victim?.[1].control?.cancel?.();
+    }
     if (this.pending.size >= this.maxPending)
       return Promise.reject(unavailable("render pool busy"));
-    const worker = this.#start();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = new AbortController();
-      this.pending.set(id, { resolve, reject, timer });
-      void this.deps.clock.sleep(this.timeoutMs, timer.signal).then((elapsed) => {
-        if (!elapsed || !this.pending.has(id)) return;
-        this.pending.delete(id);
-        reject(new Error(`rendering took longer than ${this.timeoutMs} ms`));
-        this.deps.logger.warn("[Frames] render worker restarted after a job ran too long");
-        if (this.worker === worker) {
-          this.worker = null;
-          // Its other jobs fail with it; the next job starts a new worker.
-          for (const [other, job] of this.pending) {
-            this.pending.delete(other);
-            job.timer.abort();
-            job.reject(unavailable("render worker restarted"));
-          }
-          void worker.terminate();
-        }
+      this.pending.set(id, {
+        resolve,
+        reject,
+        op,
+        args,
+        control,
+        timer: new AbortController(),
       });
-      worker.postMessage({ id, op, args });
+      if (control) {
+        control.promote = () => {
+          control.background = false;
+          this.#pump();
+        };
+        control.cancel = () => {
+          if (!this.pending.has(id)) return;
+          if (this.active === id) void this.#interrupt();
+          this.pending.delete(id);
+          reject(unavailable("render cancelled"));
+        };
+        control.progress(null);
+      }
+      this.#pump();
     });
   }
 
@@ -132,14 +215,22 @@ export class RenderPool {
     return this.#call("wedge", { options });
   }
 
-  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
-  renderSpectra(file, options) { return this.#call("spectra", { file, options }); }
-  /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
-  renderSpectraCard(options) { return this.#call("spectra-card", { options }); }
-  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
-  renderSpectraComparison(file, options) { return this.#call("spectra-comparison", { file, options }); }
+  /** @param {string} file @param {Record<string, unknown>} options @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderSpectra(file, options, control) {
+    return this.#call("spectra", { file, options }, control);
+  }
+  /** @param {Record<string, unknown>} options @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderSpectraCard(options, control) {
+    return this.#call("spectra-card", { options }, control);
+  }
+  /** @param {string} file @param {Record<string, unknown>} options @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderSpectraComparison(file, options, control) {
+    return this.#call("spectra-comparison", { file, options }, control);
+  }
   /** @param {Buffer} bmp @returns {Promise<Buffer>} */
-  spectraPreview(bmp) { return this.#call("spectra-preview", { bmp }); }
+  spectraPreview(bmp) {
+    return this.#call("spectra-preview", { bmp });
+  }
 
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).
@@ -157,5 +248,6 @@ export class RenderPool {
     const worker = this.worker;
     this.worker = null;
     if (worker) await worker.terminate();
+    await this.retiring;
   }
 }

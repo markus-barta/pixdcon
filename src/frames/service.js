@@ -71,9 +71,9 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} renderEink
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} renderWedge
  * @property {(input: string, width: number, height: number) => Promise<FaceEntry>} focus
- * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} [renderSpectra]
- * @property {(options: Record<string, unknown>) => Promise<Buffer>} [renderSpectraCard]
- * @property {(input: string, options: Record<string, unknown>) => Promise<Buffer>} [renderSpectraComparison]
+ * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectra]
+ * @property {(options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraCard]
+ * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraComparison]
  * @property {(bmp: Buffer) => Promise<Buffer>} [spectraPreview]
  * @property {(input: string, width: number) => Promise<Buffer>} thumbnail JPEG for the page
  */
@@ -146,6 +146,7 @@ export class FramesService {
   async start() {
     await mkdir(join(this.deps.dir, "render"), { recursive: true });
     await this.clients.load();
+    await this.openpaper.cache.start();
     try {
       this.faces = JSON.parse(await readFile(this.facesFile, "utf8"));
     } catch {
@@ -157,6 +158,7 @@ export class FramesService {
         this.clients.migrateHidden(forward ? matches : new Map([...matches].map(([a, b]) => [b, a])));
       }
       this.#pruneCrops();
+      for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
     });
     for (const [name, client] of this.clients.clients) if (client.type === "openpaper") this.openpaper.prewarm(name);
   }
@@ -764,6 +766,7 @@ export class FramesService {
       ),
       clients: this.clients.list().map(client=>client.type==="openpaper" ? {
         ...client,
+        render: this.openpaper.renderStatus(client.name),
         effectiveOrientation: openPaperOrientation(this.clients.get(client.name)),
         orientationFallback: this.openpaper.selection(client.name).fallback,
         skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),

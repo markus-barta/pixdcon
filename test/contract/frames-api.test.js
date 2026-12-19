@@ -1607,3 +1607,137 @@ test("frames: every change of the left-out lists is one log line; a repeat says 
   ]);
   assert.ok(lines.every((line) => !line.includes(TOKEN_A) && !line.includes(TOKEN_B)), "no token in a line");
 });
+
+test("frames: OpenPaper looks, mixing alias, render progress and cache management", async (t) => {
+  const { call, frames, album, pair } = await stack(t);
+  const base = "/api/v2/frames";
+  const path = base + "/clients/paper";
+  const guid = album.photos()[1].guid;
+  const photo = base + "/photos/" + guid + "/renders";
+  const cache = base + "/render-cache";
+  const look = path + "/photos/" + guid + "/look";
+  const pause = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  frames.deps.render.renderSpectraCard = async () => Buffer.from("card");
+  frames.deps.render.renderSpectra = async (file, options, control) => {
+    if (options.dither === "feedback") {
+      control?.progress(0.5);
+      started.resolve(undefined);
+      await pause.promise;
+    }
+    return Buffer.from(file);
+  };
+  await call("POST", base + "/openpaper", { body: { name: "paper" } });
+  const patch = (/** @type {Record<string,unknown>} */ settings) =>
+    call("PATCH", path, { body: { settings } });
+  for (const settings of [
+    { look: "unknown" },
+    { mixing: "spectra35" },
+    { mixing: "print", dither: "feedback" },
+    { custom_inks: ["purple"] },
+    { brightness: 5 },
+  ])
+    assert.equal((await patch(settings)).status, 400);
+  const settings = (
+    await patch({ look: "vivid", mixing: "feedback", brightness: 1.1 })
+  ).body.settings;
+  assert.equal(settings.prepare, "mixtures");
+  assert.equal(settings.saturation, 1.3);
+  assert.equal(settings.brightness, 1.1);
+  assert.equal(settings.dither, "feedback");
+  const op = frames.openpaper;
+  try {
+    await started.promise;
+    const queue = (await call("GET", cache)).body.queue;
+    const job = queue.find(
+      (/** @type {any} */ q) => q.guid === guid && q.mixing === "feedback",
+    );
+    assert.equal(job.frame, "paper");
+    assert.equal(job.state, "rendering");
+    assert.equal(job.progress, 0.5);
+    assert.deepEqual(Object.keys(job).sort(), [
+      "etaMs",
+      "frame",
+      "guid",
+      "id",
+      "look",
+      "mixing",
+      "progress",
+      "startedAt",
+      "state",
+    ]);
+    const frame = (await call("GET", base)).body.clients[0];
+    assert.equal(frame.render.mixing, "feedback");
+    assert.equal(frame.render.progress, 0.5);
+    assert.equal(frame.render.error, null);
+  } finally {
+    pause.resolve(undefined);
+  }
+  await Promise.all([...op.jobs.pending.values()].map((job) => job.work));
+  const stats = (await call("GET", cache)).body;
+  assert.ok(
+    stats.entries >= 2 &&
+      stats.photos >= 2 &&
+      stats.bytes > 0 &&
+      stats.limitBytes >= stats.bytes,
+  );
+  assert.ok(
+    stats.recent.some(
+      (/** @type {any} */ r) =>
+        r.guid === guid && r.ok && r.mixing === "feedback" && r.ms >= 0,
+    ),
+  );
+  const row = (await call("GET", photo)).body.find(
+    (/** @type {any} */ v) => v.mixing === "feedback",
+  );
+  assert.equal(row.look, "vivid");
+  assert.equal(row.kind, "photo");
+  assert.deepEqual(row.frames, ["paper"]);
+  assert.match(row.key, /^[a-f0-9]{64}$/);
+  assert.ok(row.bytes > 0 && row.at > 0);
+  assert.equal((await call("GET", base)).body.clients[0].render.state, "ready");
+  assert.ok((await call("DELETE", photo)).body.deleted > 0);
+  assert.deepEqual((await call("GET", photo)).body, []);
+  assert.ok((await call("DELETE", cache)).body.deleted > 0);
+  assert.equal((await call("GET", cache)).body.bytes, 0);
+  assert.equal(
+    (await call("PATCH", look, { body: { look: "unknown" } })).status,
+    400,
+  );
+  assert.deepEqual((await call("PATCH", look, { body: { look: "bw" } })).body, {
+    guid,
+    look: "bw",
+  });
+  assert.equal(op.options("paper", guid).inks, "bw");
+  assert.deepEqual((await call("PATCH", look, { body: { look: null } })).body, {
+    guid,
+    look: null,
+  });
+  assert.equal(op.options("paper", guid).look, "vivid");
+  const reset = (await patch({ look: "natural" })).body.settings;
+  assert.equal(reset.brightness, 1);
+  assert.equal(reset.dither, "jarvis-judice-ninke");
+  for (const [name, type, token] of /** @type {const} */ ([
+    ["ink", "inkplate", TOKEN_A],
+    ["pad", "ipad", TOKEN_B],
+  ])) {
+    await pair(name, type, token);
+    assert.equal(
+      (
+        await call("PATCH", look.replace("/paper/", "/" + name + "/"), {
+          body: { look: "bw" },
+        })
+      ).status,
+      409,
+    );
+    assert.equal(
+      (
+        await call("PATCH", base + "/clients/" + name, {
+          body: { settings: { look: "bw" } },
+        })
+      ).status,
+      400,
+    );
+    assert.ok(!("photoLooks" in frames.clients.view(name)));
+  }
+});

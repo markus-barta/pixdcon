@@ -38,6 +38,7 @@ port.on("message", async (/** @type {{id: number, op: string, args: any}} */ mes
       const bytes = own(await renderWedge(args.options));
       port.postMessage({ id, ok: true, bytes }, [bytes]);
     } else if (["spectra", "spectra-card", "spectra-comparison", "spectra-preview"].includes(op)) {
+      if (args.options) args.options.progress = (/** @type {number} */ progress) => port.postMessage({id,progress});
       const result = op === "spectra" ? await renderSpectra(args.file, args.options)
         : op === "spectra-comparison" ? await renderSpectraComparison(args.file, args.options)
         : op === "spectra-card" ? await renderSpectraCard(args.options) : await spectraPreview(Buffer.from(args.bmp));

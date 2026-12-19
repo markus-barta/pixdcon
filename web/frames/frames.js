@@ -102,7 +102,7 @@ import {
   taken,
   tileDate,
 } from "./parts.js";
-import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncRow } from "./settings.js";
+import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncRow, valueText } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
 import { createPairingAnswers, seatPairing } from "./pairing.js";
@@ -312,7 +312,7 @@ async function refresh() {
 
 function pollEvery() {
   if (!data || loadError) return POLL_MS;
-  const waiting = (data.clients ?? []).some((/** @type {any} */ c) => c.lastSet?.status === "pending" || c.pendingCommands > 0);
+  const waiting = (data.clients ?? []).some((/** @type {any} */ c) => c.lastSet?.status === "pending" || c.pendingCommands > 0 || ["rendering","queued"].includes(c.render?.state));
   return data.album?.syncing || waiting ? POLL_BUSY_MS : POLL_MS;
 }
 
@@ -568,6 +568,7 @@ function cardHtml(frame, uid) {
           <button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("right", "")}</button>
         </div>
         <p class="dv-cap"></p>
+        ${paper ? '<p class="fp-render" role="status" hidden></p>' : ""}
         <div class="fp">
           <div class="fp-status" role="group" aria-label="How the frame stands" hidden></div>
           <p class="vh fp-live" aria-live="polite"></p>
@@ -1344,6 +1345,17 @@ function updateCard(card, frame, now) {
   alert.hidden = !frame.state?.error && !wrongDisplay && skipped.length===0;
   setHtml(alert, wrongDisplay ? "This frame reports epd7. OpenPaper L needs epd13." : frame.state?.error ? `${icon("alert")}<span><b>The frame reports an error.</b> ${esc(frame.state.error)}</span>` : skipped.length ? `Skipped after 3 failed decodes: ${skipped.map(p=>esc(p.taken||p.guid)).join(", ")}. Retried when album sync changes them.` : "");
   paintDevice(card, now);
+  if (frame.type === "openpaper") {
+    const slot = cq(card, ".fp-render");
+    const job = frame.render;
+    slot.hidden = !["queued", "rendering", "failed"].includes(job?.state);
+    if (!slot.hidden) {
+      const action = job.state === "failed" ? "Render failed" : job.state === "queued" ? "Queued" : "Rendering";
+      const percent = job.progress == null ? "" : ` · ${Math.round(job.progress * 100)}%`;
+      const eta = job.etaMs > 0 ? ` · about ${Math.ceil(job.etaMs / 1000)} s left` : "";
+      slot.textContent = `${action} · ${valueText("look", job.look)} · ${valueText("dither", job.mixing)}${percent}${eta}`;
+    }
+  }
   const chosen = data.render?.frames?.[frame.name]?.next;
   setHtml(
     cq(card, ".dv-cap"),
