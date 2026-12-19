@@ -274,11 +274,16 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   for the iPad the card says whether the frame took what was sent.
 - **Under the picture (PIXD-186):** one status line (seen, next fetch or sync, battery, and what
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
-  (Previous, **Choose a photo**, Next; the iPad's group is **Slideshow**: previous, pause or
-  resume, next, and under them Night now and Fetch album), **Try out** (Review smart crops; for
-  OpenPaper also Test card, Compare dithers and the Test mode switch) and **Device** (Remove
-  frame; for OpenPaper also New password). The Device group asks before it acts, in place, and
-  shows on the Display Admin's **Advanced** tab. How the last action on the picture went is said
+  (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
+  the way back from a test card or a dither comparison; the iPad's group is **Slideshow**:
+  previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
+  smart crops; for OpenPaper also Test card, Compare dithers and the Test mode switch) and
+  **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
+  acts, in place, one question at a time (opening one takes the other back, and each Cancel takes
+  back its own); its answer sends one request, however often it is clicked. It shows on the
+  Display Admin's **Advanced** tab. A frame's picture requests (Previous, Next, a choice, a try)
+  run one at a time, also when the chooser is closed and opened again while its choice is on its
+  way: it then waits for that choice. How the last action on the picture went is said
   beside the group's name (no line is kept for it); a failure gets a line of its own under the
   buttons.
 - **Choose a photo** (Inkplate and OpenPaper) opens a grid of the album's thumbnails, newest

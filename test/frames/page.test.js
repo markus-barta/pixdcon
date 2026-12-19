@@ -496,14 +496,52 @@ function fakeEl(extra = {}) {
 }
 
 /**
+ * Stands in for Element and HTMLElement in the VM, where the page's handlers ask `instanceof`: whatever has
+ * attributes is one (the fakes are plain objects).
+ */
+class Duck {
+  /** @param {any} value */
+  static [Symbol.hasInstance](value) {
+    return typeof value?.getAttribute === "function";
+  }
+}
+
+/**
+ * A button as the page wrote it: its attributes from the markup of a slot (data-act, data-name, aria-disabled…), so a
+ * click goes through the page's click handler with what the button carries, marks included. Null when the markup has
+ * no button with that action.
+ *
+ * @param {string} html @param {string} act @returns {any}
+ */
+function rendered(html, act) {
+  const tag = [...html.matchAll(/<button ([^>]*)>/g)].map(([, attrs]) => attrs).find((attrs) => attrs.includes(`data-act="${act}"`));
+  if (!tag) return null;
+  /** @type {any} */
+  const button = fakeEl({ dataset: {} });
+  for (const [, key, value = ""] of tag.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+    button.setAttribute(key, value);
+    if (key.startsWith("data-")) button.dataset[key.slice(5).replace(/-(\w)/g, (/** @type {string} */ _, /** @type {string} */ c) => c.toUpperCase())] = value;
+  }
+  button.closest = (/** @type {string} */ selector) => (selector === "[data-act]" ? button : null);
+  return button;
+}
+
+/**
  * The chooser's dialog for the VM: its slots by selector, and the tiles its grid's HTML holds (each with the row the
- * browser would lay it out in, six to a row), built anew when the grid is written anew.
+ * browser would lay it out in, six to a row), built anew when the grid is written anew. Its buttons (the tiles, the
+ * pages, Choose photo) carry their action and frame and find the dialog round them, as the page's click and key
+ * handlers look for them.
+ * @param {string} [name] the frame's
  * @returns {any}
  */
-function fakeChooser() {
+function fakeChooser(name = "paper") {
   const slots = new Map();
   /** @type {{html: string, tiles: any[]}} */
   const laid = { html: "", tiles: [] };
+  /** @type {any} */
+  let dialog = null;
+  /** What `closest` finds from an element of the dialog: the element as the control (and as `own`), the dialog. @param {any} el @param {string} own */
+  const within = (el, own) => (/** @type {string} */ selector) => (selector === own || selector === "[data-act]" ? el : selector === "dialog.pp" ? dialog : null);
   const grid = fakeEl({ querySelectorAll: () => tiles() });
   function tiles() {
     if (laid.html !== grid.innerHTML) {
@@ -511,8 +549,8 @@ function fakeChooser() {
       laid.tiles = [...grid.innerHTML.matchAll(/<button class="pp-tile"[^>]* data-guid="([^"]+)" data-i="(\d+)">/g)].map(([, guid, i], k) => {
         const badge = fakeEl();
         /** @type {any} */
-        const tile = fakeEl({ dataset: { act: "pp-pick", guid, i }, offsetTop: Math.floor(k / 6) * 180, querySelector: () => badge, badge });
-        tile.closest = (/** @type {string} */ selector) => (selector === ".pp-tile" ? tile : null);
+        const tile = fakeEl({ dataset: { act: "pp-pick", name, guid, i }, offsetTop: Math.floor(k / 6) * 180, querySelector: () => badge, badge });
+        tile.closest = within(tile, ".pp-tile");
         tile.setAttribute("data-i", i);
         return tile;
       });
@@ -520,11 +558,15 @@ function fakeChooser() {
     return laid.tiles;
   }
   const pages = [-1, 1].map((step) => {
-    const button = fakeEl({ dataset: { act: "pp-page", step: String(step) } });
+    const button = fakeEl({ dataset: { act: "pp-page", name, step: String(step) } });
     button.setAttribute("data-step", step);
+    button.closest = within(button, ".pp-page");
     return button;
   });
-  return fakeEl({
+  const go = fakeEl({ dataset: { act: "pp-choose", name } });
+  go.closest = within(go, ".pp-go");
+  slots.set(".pp-go", go);
+  dialog = fakeEl({
     open: false,
     closed: 0,
     removed: false,
@@ -548,55 +590,130 @@ function fakeChooser() {
     },
     querySelectorAll: (/** @type {string} */ selector) => (selector === "button.pp-tile" ? tiles() : selector === ".pp-page" ? pages : []),
   });
+  dialog.setAttribute("data-name", name);
+  dialog.closest = (/** @type {string} */ selector) => (selector === "dialog.pp" ? dialog : null);
+  return dialog;
 }
 
 /**
  * The page's own chooser functions (frames.js), run in a VM over a fake card: the real state, painter, requests and
- * key handling; only the DOM and the network are stand-ins.
+ * key handling; only the DOM and the network are stand-ins. The page's click and key handlers (onClick, onKeydown)
+ * run with them, with the real Previous / Next, the panel's actions, the card's questions (New password, Remove
+ * frame), the removal and the album's question: a test clicks what the page wrote and presses keys where the page
+ * hears them.
  *
- * @param {{frame?: any, data?: any, answer?: (method: string, path: string, body: unknown) => any}} [options]
+ * @param {{frame?: any, data?: any, answer?: (method: string, path: string, body: unknown) => any, renew?: Function}} [options]
  */
 async function chooserRig(options = {}) {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   /** @type {Array<[string, string, unknown]>} */
   const requests = [];
-  const chooseButton = fakeEl();
-  /** @type {any} */
-  const card = {
-    uid: "fx1",
-    frame: options.frame ?? { name: "paper", type: "openpaper", displayName: "Paper", capabilities: ["images"], settings: {} },
-    el: fakeEl({ appended: /** @type {any[]} */ ([]), append(/** @type {any} */ node) { this.appended.push(node); }, querySelector: (/** @type {string} */ selector) => (selector === '[data-act="choose"]' ? chooseButton : null) }),
-    picker: null,
-    cmdNote: null,
+  const frame = options.frame ?? { name: "paper", type: "openpaper", displayName: "Paper", capabilities: ["images"], settings: {} };
+  /** A card as newCard makes it; its slots by selector (cq), its element knows what is in it (closeOpen). @param {any} of @returns {any} */
+  const makeCard = (of) => {
+    const choose = fakeEl({ dataset: { act: "choose", name: of.name } });
+    choose.closest = (/** @type {string} */ selector) => (selector === "[data-act]" ? choose : null);
+    return {
+      uid: "fx1",
+      frame: of,
+      slots: {},
+      chooseButton: choose,
+      el: fakeEl({
+        appended: /** @type {any[]} */ ([]),
+        append(/** @type {any} */ node) { this.appended.push(node); },
+        querySelector: (/** @type {string} */ selector) => (selector === '[data-act="choose"]' ? choose : null),
+        contains: (/** @type {any} */ node) => node?.within === of.name,
+      }),
+      picker: null,
+      cmdNote: null,
+      picking: false,
+      choosing: "",
+      ask: "",
+      removing: false,
+      tryNote: null,
+      adminNote: null,
+    };
   };
+  const card = makeCard(frame);
+  const chooseButton = card.chooseButton;
+  const cards = new Map([[frame.name, card]]);
   const data = options.data ?? { album: { set: true, photos: 0 }, hidden: [], render: { frames: { [card.frame.name]: { showing: null, next: null } } } };
-  const seen = { updated: 0, refreshed: 0, dialogs: /** @type {any[]} */ ([]) };
-  const names = ["pickerMarks", "pickerWhy", "paintPicker", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "pickerClick", "pickerKey"];
+  const ui = { albumConfirm: false, linkOpen: false, albumBusy: "", albumNote: null };
+  /** Where the keyboard is: `{within: name}` is in that frame's card. @type {{activeElement: any}} */
+  const doc = { activeElement: null };
+  /** The page's own slots (q), by selector. @type {Record<string, any>} */
+  const page = {};
+  const hooks = { refresh: async () => {} };
+  const seen = { updated: 0, refreshed: 0, rendered: 0, dialogs: /** @type {any[]} */ ([]), wall: /** @type {string[]} */ ([]) };
+  const call = async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
+    // The body as it goes over the wire (and an object of this realm, not the VM's).
+    requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+    const answer = options.answer?.(method, path, body);
+    if (answer instanceof Error) throw answer;
+    return answer ?? {};
+  };
+  const names = [
+    "pickerMarks", "pickerWhy", "paintPicker", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "pickerClick", "pickerKey",
+    "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
+  ];
+  /** @type {any} */
   const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
     ...picker,
     PICKER_PAGE: picker.PAGE,
-    data,
+    data, ui, cards,
+    document: doc,
+    Element: Duck,
+    HTMLElement: Duck,
     esc, icon, setAttr, setClass, setHtml, taken,
     plural: parts.plural,
     reason,
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    cq: (/** @type {any} */ of, /** @type {string} */ selector) => (of.slots[selector] ??= fakeEl()),
+    q: (/** @type {string} */ selector) => (page[selector] ??= fakeEl()),
     fromHtml: (/** @type {string} */ html) => {
-      const dialog = fakeChooser();
+      const dialog = fakeChooser(/data-name="([^"]*)"/.exec(html)?.[1]);
       dialog.html = html;
       seen.dialogs.push(dialog);
       return dialog;
     },
-    call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
-      // The body as it goes over the wire (and an object of this realm, not the VM's).
-      requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
-      const answer = options.answer?.(method, path, body);
-      if (answer instanceof Error) throw answer;
-      return answer ?? {};
+    call,
+    // The real one ends with the panel's painter, which ends with the chooser's.
+    updateCard: (/** @type {any} */ of) => {
+      seen.updated += 1;
+      api.paintPicker(of);
     },
-    updateCard: () => void (seen.updated += 1),
-    refresh: async () => void (seen.refreshed += 1),
+    paintPanel: (/** @type {any} */ of) => api.paintPicker(of),
+    refresh: async () => {
+      seen.refreshed += 1;
+      await hooks.refresh();
+    },
+    render: () => void (seen.rendered += 1),
+    wallDone: (/** @type {string} */ text) => void seen.wall.push(text),
+    sayWall: (/** @type {string} */ text, /** @type {string} */ tone) => void seen.wall.push(`${tone}: ${text}`),
+    say() {},
+    window: { location: { origin: "http://127.0.0.1" } },
+    // New password's helper (openpaper.js): asks the page's question, then the one request.
+    renewOpenPaperPassword:
+      options.renew ??
+      (async (/** @type {unknown} */ _host, /** @type {string} */ name, /** @type {string} */ _origin, /** @type {(text: string) => boolean} */ confirm) => {
+        if (confirm("Create a new password?")) await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/password`, undefined);
+      }),
   });
-  return { api, card, data, requests, seen, chooseButton };
+  /** A click on a control, as the page's listener gets it. @param {any} target @param {number} [detail] */
+  const click = (target, detail = 1) => api.onClick({ target, detail });
+  /** A key, as the page's listener gets it. @param {string} key @param {any} target @param {Record<string, unknown>} [more] */
+  const press = (key, target, more = {}) => {
+    const event = { key, target, isComposing: false, keyCode: 0, ctrlKey: false, metaKey: false, prevented: 0, preventDefault() { this.prevented += 1; }, ...more };
+    api.onKeydown(event);
+    return event;
+  };
+  /** Another frame's card on the page. @param {any} of */
+  const addCard = (of) => {
+    const more = makeCard(of);
+    cards.set(of.name, more);
+    return more;
+  };
+  return { api, card, cards, data, ui, doc, page, hooks, requests, seen, chooseButton, click, press, addCard };
 }
 
 test("photo chooser: a page of the album's thumbnails, newest first; never a rendered preview or a full photo; lazy, in boxes of a fixed shape", async () => {
@@ -878,7 +995,7 @@ test("photo chooser: picking, the pages, and Choose: the existing request (POST 
   await api.pickerClick(card, fakeEl({ dataset: { act: "pp-choose" } }), 1);
   assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[7] }]);
   assert.equal(dialog.open, true);
-  assert.equal(chosen().busy, false);
+  assert.equal(card.picking, false);
   assert.match(dialog.slot(".pp-pick").innerHTML, /Not chosen: This photo is left out of this frame; show it again first/);
   assert.equal(dialog.slot(".pp-pick").className, "pp-pick slot bad");
   assert.equal(rig.seen.refreshed, 0);
@@ -918,7 +1035,7 @@ test("photo chooser: picking, the pages, and Choose: the existing request (POST 
   await slow.api.openPicker(slow.card);
   await slow.api.pickerClick(slow.card, slow.seen.dialogs[0].tiles()[1], 1);
   const first = slow.api.choosePhoto(slow.card);
-  assert.equal(slow.card.picker.busy, true);
+  assert.equal(slow.card.picking, true);
   assert.match(slow.seen.dialogs[0].slot(".pp-go").innerHTML, /Choosing…$/);
   assert.equal(slow.seen.dialogs[0].slot(".pp-go").getAttribute("aria-disabled"), "true");
   await slow.api.choosePhoto(slow.card);
@@ -1238,14 +1355,39 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     assert.equal(note.className.endsWith(" bad"), false);
     assert.equal(note.hasAttribute("title"), false);
   }
-  // Nothing to step through or choose from (no album, or one photo): no picture row, as before.
-  for (const album of [{ set: false, photos: 0 }, { set: true, photos: 1 }]) {
-    data.album = album;
+  // Nothing to choose from (no album, or an empty one): no picture row.
+  for (const album of [{ set: false, photos: 0 }, { set: true, photos: 0 }, { set: true }]) {
+    data.album = /** @type {any} */ (album);
     const card = panelCard(frames.openpaper);
     paintCommands(card);
-    assert.equal(card.slot(".fp-pic").hidden, true);
+    assert.equal(card.slot(".fp-pic").hidden, true, JSON.stringify(album));
     assert.ok(card.halves.every((/** @type {any} */ half) => half.hidden));
   }
+  // One photo (gate r1 on PIXD-186, 1): Choose a photo stays, alone, the primary action; it is the way back from a
+  // test card or a dither comparison (OpenPaper had it before for any album). Nothing to step through: no Previous or
+  // Next, and the picture's halves are hidden and carry nothing a click could send. A second photo brings them, and
+  // they go again with it.
+  for (const frame of [frames.openpaper, frames.inkplate]) {
+    data.album = { set: true, photos: 1 };
+    const card = panelCard(frame);
+    paintCommands(card);
+    const name = frame.name;
+    const alone = card.slot(".dv-cmds").innerHTML;
+    assert.equal(card.slot(".fp-pic").hidden, false, frame.type);
+    assert.deepEqual(acts(alone), ["choose"], frame.type);
+    assert.equal(alone, `<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose a photo</span></button>`);
+    const bare = () => card.halves.map((/** @type {any} */ half) => [half.hidden, ...["data-act", "data-step", "data-command", "title"].map((attr) => half.getAttribute(attr))]);
+    assert.deepEqual(bare(), [[true, null, null, null, null], [true, null, null, null, null]]);
+    data.album = { set: true, photos: 2 };
+    paintCommands(card);
+    assert.deepEqual(acts(card.slot(".dv-cmds").innerHTML), ["pick", "choose", "pick"]);
+    assert.deepEqual(bare(), [[false, "pick", "-1", null, "Previous photo to come"], [false, "pick", "1", null, "Next photo to come"]]);
+    data.album = { set: true, photos: 1 };
+    paintCommands(card);
+    assert.equal(card.slot(".dv-cmds").innerHTML, alone);
+    assert.deepEqual(bare(), [[true, null, null, null, null], [true, null, null, null, null]]);
+  }
+  data.album = { set: true, photos: 40 };
 
   // Every one of these actions is wired to what it was wired to before.
   const onClick = functionSource(source, "onClick");
@@ -1367,8 +1509,8 @@ test("frame panel: New password asks in the page first; only the open question s
     /** @type {string[]} */
     const marked = [];
     /** @type {any} */
-    const card = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], settingsRev: 1 }, ask: "", picking: false, tryNote: null, adminNote: null, el: fakeEl({ querySelectorAll: (/** @type {string} */ selector) => (selector === ".fp-try button, .fp-admin button" ? buttons : []) }) };
-    const action = runInNewContext(`${functionSource(source, "openPaperAction")}\nopenPaperAction`, {
+    const card = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], settingsRev: 1 }, ask: "", removing: false, picking: false, tryNote: null, adminNote: null, el: fakeEl({ querySelectorAll: (/** @type {string} */ selector) => (selector === ".fp-try button, .fp-admin button" ? buttons : []) }) };
+    const action = runInNewContext(`${functionSource(source, "openPaperAction")}\n${functionSource(source, "askOn")}\nopenPaperAction`, {
       call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
         requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
         marked.push(buttons.map((button) => button.getAttribute("aria-disabled")).join());
@@ -1380,6 +1522,7 @@ test("frame panel: New password asks in the page first; only the open question s
       say() {}, reason, data: {},
       refresh: async () => {},
       paintAdmin: (/** @type {any} */ c) => void asked.push(c.ask),
+      paintRemove() {},
       paintPanel() {},
       ...deps,
     });
@@ -1451,22 +1594,24 @@ test("frame panel: New password asks in the page first; only the open question s
   assert.equal(slots[".fp-pass"], undefined);
   assert.equal(slots[".fp-admin-note"].className, "fp-note fp-admin-note slot");
 
-  // Escape closes the question (before the question of a removal), and the keyboard goes back to its button.
-  const closing = /** @type {any} */ ({ ask: "password", confirm: true });
+  // Escape closes the question, and the keyboard goes back to the button that asked it.
+  /** @type {any} */
+  const closing = { ask: "password", el: fakeEl({ contains: () => false }) };
   /** @type {string[]} */
   const back = [];
-  const closeOpen = runInNewContext(`${functionSource(source, "closeOpen")}\ncloseOpen`, {
-    data: {}, ui: { albumConfirm: false, linkOpen: false }, cards: new Map([["paper", closing]]),
+  const closeOpen = runInNewContext(`${["closeOpen", "closeAlbumAsk", "closeLink", "askOn"].map((name) => functionSource(source, name)).join("\n")}\ncloseOpen`, {
+    data: {}, ui: { albumConfirm: false, linkOpen: false }, cards: new Map([["paper", closing]]), document: { activeElement: null },
     paintAdmin() {}, paintRemove() {}, render() {},
     cq: (/** @type {unknown} */ _card, /** @type {string} */ selector) => fakeEl({ focus: () => void back.push(selector) }),
     q: () => fakeEl(),
   });
   assert.equal(closeOpen(), true);
   assert.equal(closing.ask, "");
-  assert.equal(closing.confirm, true);
   assert.deepEqual(back, ['[data-act="op-password"]']);
+  closing.ask = "remove";
   assert.equal(closeOpen(), true);
-  assert.equal(closing.confirm, false);
+  assert.equal(closing.ask, "");
+  assert.deepEqual(back, ['[data-act="op-password"]', '[data-act="remove"]']);
   assert.equal(closeOpen(), false);
 
   // The tries: the same requests as before; while one runs the panel's buttons are marked, not disabled (the
@@ -1601,7 +1746,7 @@ test("frame panel in the Display Admin: the device's own matters are Advanced's,
   assert.match(css, /\.fx-card:not\(\[data-open\]\) :is\(\.fp-status,\.fp-h,\.fp-cmds2,\.fp-try,\.fp-admin\)\{display:none\}/);
   // Remove frame keeps its question and its request.
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  assert.match(functionSource(source, "paintRemove"), /data-act="confirm-no" data-name="\$\{name\}">Cancel<\/button><button class="btn danger" type="button" data-act="remove-yes"/);
+  assert.match(functionSource(source, "paintRemove"), /data-act="remove-no" data-name="\$\{name\}"\$\{off\}>Cancel<\/button><button class="btn danger" type="button" data-act="remove-yes" data-name="\$\{name\}"\$\{off\}>/);
   assert.match(functionSource(source, "paintRemove"), /<button class="btn fx-remove" type="button" data-act="remove" data-name="\$\{name\}">\$\{icon\("trash"\)\}Remove frame…<\/button>/);
 });
 
@@ -1785,4 +1930,337 @@ test("frame panel: a note with nothing to say takes no room, and what went throu
   assert.doesNotMatch(source, /It reaches the frame within seconds/);
   // The painter marks what went wrong on the slot itself (`bad`), which is what the stylesheet places it by.
   assert.match(functionSource(source, "paintNote"), /note\?\.tone === "bad" \? " bad" : ""/);
+});
+
+// --- PIXD-186, gate r1 (Codex): one photo, the chooser's guard, the card's questions, one removal -------------------
+
+test("photo chooser (gate r1, 1): with one photo in the album Choose a photo is on the card; its click opens the chooser, which chooses that photo, the way back from a test card", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
+  assert.ok(commandsSource);
+  const album = syntheticPhotos(1);
+  const guid = album[0].guid;
+  for (const type of ["openpaper", "inkplate"]) {
+    // A test card is up (OpenPaper) or the frame shows its photo (Inkplate): one photo, and the row has its button.
+    const frame = { name: "paper", type, displayName: "Paper", capabilities: ["images"], settings: {}, state: {}, testCard: type === "openpaper" };
+    const data = { album: { set: true, photos: 1 }, hidden: [], render: { frames: { paper: { showing: { guid }, next: null } } } };
+    const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+      data, esc, icon, setAttr, setClass, setHtml,
+      cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
+      keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    });
+    const panel = panelCard(frame);
+    paintCommands(panel);
+    const row = panel.slot(".dv-cmds").innerHTML;
+    assert.equal(rendered(row, "pick"), null, `${type}: nothing to step through`);
+    const choose = rendered(row, "choose");
+    assert.ok(choose, `${type}: Choose a photo`);
+    // The button as written, clicked through the page's handler: the chooser opens on the frame's own list.
+    const rig = await chooserRig({ frame, data, answer: (method, _path, /** @type {any} */ body) => (method === "GET" ? { photos: album } : { next: { guid: body.photo, previewKey: "k" } }) });
+    await rig.click(choose);
+    const dialog = rig.seen.dialogs[0];
+    assert.equal(dialog.open, true, type);
+    assert.deepEqual(rig.requests, [["GET", "/api/v2/frames/clients/paper/photos", undefined]]);
+    assert.equal(rig.card.picker.state, "ready");
+    assert.equal(dialog.tiles().length, 1);
+    // While a test card is up no photo is "Now": the one photo can be chosen to come back to it (a double click).
+    assert.equal(dialog.tiles()[0].getAttribute("data-mark"), type === "openpaper" ? null : "now");
+    await rig.click(dialog.tiles()[0], 2);
+    assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guid }]);
+    assert.equal(rig.card.picker, null);
+    assert.equal(rig.data.render.frames.paper.next.guid, guid);
+  }
+});
+
+test("photo chooser (gate r1, 2): the guard of a choice is the frame's: closed and opened anew while it runs, the chooser waits for it and sends none of its own; Previous and Next wait too; a late answer never overwrites a newer choice", async () => {
+  const album = syntheticPhotos(20);
+  /** @type {Array<{done: (value: unknown) => void, fail: (error: Error) => void}>} */
+  const pending = [];
+  const rig = await chooserRig({ answer: (method) => (method === "GET" ? { photos: album } : new Promise((done, fail) => pending.push({ done, fail }))) });
+  const { card, click, press } = rig;
+  const posts = () => rig.requests.filter(([method]) => method === "POST");
+  await click(rig.chooseButton);
+  const first = rig.seen.dialogs[0];
+  const guids = card.picker.photos.map((/** @type {any} */ photo) => photo.guid);
+  // Choose A; its answer is slow. Escape closes the chooser while it runs.
+  await click(first.tiles()[2]);
+  const a = click(first.slot(".pp-go"));
+  assert.equal(posts().length, 1);
+  assert.equal(card.picking, true);
+  assert.equal(card.choosing, guids[2]);
+  assert.equal(press("Escape", first.tiles()[2]).prevented, 1);
+  assert.equal(card.picker, null);
+  assert.equal(first.removed, true);
+  // Opened anew: A is its pick, its Choose is marked and says what runs; no click, double click or key sends B.
+  await click(rig.chooseButton);
+  const second = rig.seen.dialogs[1];
+  assert.equal(card.picker.selected, guids[2]);
+  assert.equal(card.picker.active, 2);
+  assert.equal(second.tiles()[2].getAttribute("aria-checked"), "true");
+  assert.equal(second.slot(".pp-go").getAttribute("aria-disabled"), "true");
+  assert.match(second.slot(".pp-go").innerHTML, /<use href="#i-spinner"\/><\/svg>Choosing…$/);
+  await click(second.tiles()[5]);
+  await click(second.tiles()[5], 2);
+  assert.equal(card.picker.selected, guids[2], "no pick while the choice runs");
+  press("Enter", second.tiles()[5]);
+  await click(second.slot(".pp-go"));
+  await rig.api.choosePhoto(card);
+  // Previous and Next on the card (the same request) wait as well.
+  for (const step of ["-1", "1"]) {
+    const button = fakeEl({ dataset: { act: "pick", name: "paper", step } });
+    button.closest = () => button;
+    await click(button);
+  }
+  assert.equal(posts().length, 1, "one request about the picture at a time");
+  // A answers: the frame's next is A; the chooser opened anew stays open, marks A as up next and takes a choice again.
+  pending[0].done({ next: { guid: guids[2], previewKey: "k" } });
+  await a;
+  assert.equal(rig.data.render.frames.paper.next.guid, guids[2]);
+  assert.equal(card.picker?.dialog, second);
+  assert.equal(second.open, true);
+  assert.equal(card.picking, false);
+  assert.equal(card.choosing, "");
+  assert.equal(second.tiles()[2].getAttribute("data-mark"), "next");
+  assert.equal(second.slot(".pp-go").getAttribute("aria-disabled"), null);
+  assert.equal(second.slot(".pp-go").innerHTML, "Choose photo");
+  // B now: its own request, after A's; its answer is the last word, and the chooser closes.
+  await click(second.tiles()[5]);
+  const b = click(second.slot(".pp-go"));
+  assert.deepEqual(posts().map(([, , body]) => body), [{ photo: guids[2] }, { photo: guids[5] }]);
+  pending[1].done({ next: { guid: guids[5], previewKey: "k" } });
+  await b;
+  assert.equal(rig.data.render.frames.paper.next.guid, guids[5]);
+  assert.equal(card.picker, null);
+
+  // A choice that fails while its chooser is closed: said on the card, as Previous and Next say theirs.
+  await click(rig.chooseButton);
+  await click(rig.seen.dialogs[2].tiles()[1]);
+  const c = click(rig.seen.dialogs[2].slot(".pp-go"));
+  press("Escape", rig.seen.dialogs[2].tiles()[1]);
+  card.cmdNote = null;
+  pending[2].fail(new Error("Not now"));
+  await c;
+  assert.equal(card.cmdNote?.text, "Not chosen: Not now");
+  assert.equal(card.cmdNote?.tone, "bad");
+  assert.equal(card.picking, false);
+  // … and while a chooser opened anew is open: said in it (it shows the same pick), which takes a choice again.
+  await click(rig.chooseButton);
+  await click(rig.seen.dialogs[3].tiles()[4]);
+  const d = click(rig.seen.dialogs[3].slot(".pp-go"));
+  press("Escape", rig.seen.dialogs[3].tiles()[4]);
+  await click(rig.chooseButton);
+  const fifth = rig.seen.dialogs[4];
+  card.cmdNote = null;
+  pending[3].fail(new Error("Not now"));
+  await d;
+  assert.equal(card.cmdNote, null);
+  assert.equal(card.picker?.dialog, fifth);
+  assert.equal(fifth.slot(".pp-pick").innerHTML, `<svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span>Not chosen: Not now</span>`);
+  assert.equal(fifth.slot(".pp-go").getAttribute("aria-disabled"), null);
+  assert.equal(posts().length, 4);
+});
+
+test("frame panel (gate r1, 3): a card asks one question at a time; each Cancel, and Escape, takes back the question in sight and no other", async () => {
+  const rig = await chooserRig();
+  const { api, card, click, press } = rig;
+  /** @param {any} of @param {string} selector @param {string} act */
+  const at = (of, selector, act) => rendered(of.slots[selector]?.innerHTML ?? "", act);
+  const asking = (/** @type {any} */ of) => /^<div class="fx-confirm"/.test(of.slots[".fc-remove"].innerHTML) ? "remove" : /^<div class="fx-confirm"/.test(of.slots[".fp-pass"]?.innerHTML ?? "") ? "password" : "";
+  api.paintAdmin(card);
+  api.paintRemove(card);
+  // New password asks; then Remove frame…: the password question gives way to the removal's.
+  await click(at(card, ".fp-pass", "op-password"));
+  assert.equal(card.ask, "password");
+  assert.equal(asking(card), "password");
+  await click(at(card, ".fc-remove", "remove"));
+  assert.equal(card.ask, "remove");
+  assert.equal(asking(card), "remove");
+  assert.equal(card.slots[".fp-pass"].innerHTML, '<button class="btn" type="button" data-act="op-password" data-name="paper">New password…</button>');
+  assert.equal(card.slots['[data-act="remove-no"]'].focused, 1, "the keyboard is on the removal's Cancel");
+  const armed = at(card, ".fc-remove", "remove-yes");
+  // Cancel inside Remove (the gate's case): the removal is taken back, nothing else was open, nothing armed is left.
+  await click(at(card, ".fc-remove", "remove-no"));
+  assert.equal(card.ask, "");
+  assert.equal(asking(card), "");
+  assert.equal(card.slots['[data-act="remove"]'].focused, 1);
+  await click(armed);
+  // The other way round: Remove frame… first, then New password; Cancel in the password question takes back that one.
+  await click(at(card, ".fc-remove", "remove"));
+  const armedAgain = at(card, ".fc-remove", "remove-yes");
+  await click(at(card, ".fp-pass", "op-password"));
+  assert.equal(card.ask, "password");
+  assert.equal(asking(card), "password");
+  await click(armedAgain);
+  await click(at(card, ".fp-pass", "op-password-no"));
+  assert.equal(card.ask, "");
+  assert.equal(asking(card), "");
+  // A Cancel of a question that is gone (a stale button) takes back nothing else.
+  await click(at(card, ".fc-remove", "remove"));
+  await click(rendered('<button class="btn" type="button" data-act="op-password-no" data-name="paper">', "op-password-no"));
+  assert.equal(card.ask, "remove");
+  await click(at(card, ".fc-remove", "remove-no"));
+  assert.deepEqual(rig.requests, [], "no question sent anything");
+
+  // With another card's question open too (that card comes first on the page): a Cancel takes back its own.
+  const ink = rig.addCard({ name: "ink", type: "inkplate", displayName: "Ink", capabilities: ["images"], settings: {} });
+  api.paintAdmin(ink);
+  api.paintRemove(ink);
+  await click(at(card, ".fc-remove", "remove"));
+  await click(at(ink, ".fc-remove", "remove"));
+  await click(at(ink, ".fc-remove", "remove-no"));
+  assert.equal(ink.ask, "");
+  assert.equal(card.ask, "remove");
+  await click(at(card, ".fc-remove", "remove-no"));
+  // Escape takes back the question of the card the keyboard is in, not the first one open; then the next one open.
+  await click(at(card, ".fp-pass", "op-password"));
+  await click(at(ink, ".fc-remove", "remove"));
+  rig.doc.activeElement = { within: "ink" };
+  assert.equal(press("Escape", fakeEl()).prevented, 1);
+  assert.equal(ink.ask, "");
+  assert.equal(card.ask, "password");
+  assert.equal(press("Escape", fakeEl()).prevented, 1);
+  assert.equal(card.ask, "");
+  assert.equal(press("Escape", fakeEl()).prevented, 0, "nothing left to take back");
+  rig.doc.activeElement = { within: "paper" };
+  // The album's Cancels take back their own, never a card's question; Escape in a card's question is that card's.
+  await click(at(card, ".fc-remove", "remove"));
+  rig.data.album.set = true;
+  rig.ui.linkOpen = true;
+  const cancel = (/** @type {string} */ act) => {
+    const button = fakeEl({ dataset: { act } });
+    button.closest = () => button;
+    return button;
+  };
+  await click(cancel("album-cancel"));
+  assert.equal(rig.ui.linkOpen, false);
+  assert.equal(card.ask, "remove");
+  rig.ui.albumConfirm = true;
+  await click(cancel("album-clear-no"));
+  assert.equal(rig.ui.albumConfirm, false);
+  assert.equal(card.ask, "remove");
+  rig.ui.albumConfirm = true;
+  press("Escape", fakeEl());
+  assert.equal(card.ask, "", "the keyboard is in the card's question");
+  assert.equal(rig.ui.albumConfirm, true);
+  rig.doc.activeElement = null;
+  press("Escape", fakeEl());
+  assert.equal(rig.ui.albumConfirm, false);
+  assert.deepEqual(rig.requests, []);
+  // The page writes the album's Cancel with its own action.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(source, /<button class="btn" type="button" data-act="album-clear-no">Cancel<\/button><button class="btn danger" type="button" data-act="album-clear-yes">/);
+  assert.doesNotMatch(source, /confirm-no/);
+});
+
+test("frame panel (gate r1, 4): Remove frame sends one DELETE however often it is confirmed; the question is used up, and the card takes no removal until the overview without the frame is in; New password and Remove link send once too", async () => {
+  /** @type {Array<(value: unknown) => void>} */
+  const deleting = [];
+  const rig = await chooserRig({ answer: (method) => (method === "DELETE" ? new Promise((done) => deleting.push(done)) : {}) });
+  const { api, card, click, press } = rig;
+  const slot = () => card.slots[".fc-remove"].innerHTML;
+  const deletes = () => rig.requests.filter(([method]) => method === "DELETE");
+  api.paintAdmin(card);
+  api.paintRemove(card);
+  const plain = rendered(slot(), "remove");
+  const password = rendered(card.slots[".fp-pass"].innerHTML, "op-password");
+  await click(plain);
+  const yes = rendered(slot(), "remove-yes");
+  assert.equal(yes.getAttribute("aria-disabled"), null);
+  const first = click(yes);
+  assert.deepEqual(deletes(), [["DELETE", "/api/v2/frames/clients/paper", undefined]]);
+  // Used up: the question stays in sight while it runs, its buttons marked (they take no click), and says so.
+  assert.equal(card.ask, "");
+  assert.equal(card.removing, true);
+  const marked = rendered(slot(), "remove-yes");
+  assert.equal(marked.getAttribute("aria-disabled"), "true");
+  assert.equal(rendered(slot(), "remove-no").getAttribute("aria-disabled"), "true");
+  assert.match(slot(), /<use href="#i-spinner"\/><\/svg>Removing…<\/button><\/span><\/div>$/);
+  // The second click of a double click, on the button as it was and as it is now; asking again; New password; Escape.
+  await click(yes);
+  await click(marked);
+  await click(plain);
+  assert.equal(card.ask, "");
+  await click(password);
+  assert.equal(card.ask, "");
+  assert.equal(press("Escape", fakeEl()).prevented, 0);
+  assert.equal(deletes().length, 1);
+  // It went through. Until the overview without the frame is in, the card still takes no removal.
+  /** @type {() => void} */
+  let overview = () => {};
+  rig.hooks.refresh = () => new Promise((done) => (overview = () => done(undefined)));
+  deleting[0]({});
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(rig.seen.wall, ["paper was removed."]);
+  assert.equal(card.removing, true);
+  await click(yes);
+  await click(plain);
+  await click(rendered(slot(), "remove-yes"));
+  rig.cards.delete("paper");
+  overview();
+  await first;
+  assert.equal(deletes().length, 1, "one DELETE: never a removal and then \"was not removed\"");
+  assert.deepEqual(rig.seen.wall, ["paper was removed."]);
+
+  // Not removed: said, the question gone and Remove frame… back; a stale confirmation sends nothing, a new question
+  // sends one request more.
+  const failing = await chooserRig({ answer: (method) => (method === "DELETE" ? new Error("Not now") : {}) });
+  const failed = () => failing.card.slots[".fc-remove"].innerHTML;
+  failing.api.paintRemove(failing.card);
+  await failing.click(rendered(failed(), "remove"));
+  const once = rendered(failed(), "remove-yes");
+  await failing.click(once);
+  assert.deepEqual(failing.seen.wall, ["bad: paper was not removed: Not now"]);
+  assert.equal(failing.card.removing, false);
+  assert.equal(failing.card.ask, "");
+  assert.match(failed(), /^<button class="btn fx-remove" type="button" data-act="remove" data-name="paper">/);
+  await failing.click(once);
+  assert.equal(failing.requests.filter(([method]) => method === "DELETE").length, 1);
+  await failing.click(rendered(failed(), "remove"));
+  await failing.click(rendered(failed(), "remove-yes"));
+  assert.equal(failing.requests.filter(([method]) => method === "DELETE").length, 2);
+
+  // New password, with the real helper: a double click on its confirmation is one POST. It failed: the question stays
+  // open to be asked again.
+  const { renewOpenPaperPassword } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const pw = await chooserRig({ renew: renewOpenPaperPassword });
+  pw.api.paintAdmin(pw.card);
+  let sent = 0;
+  /** @type {() => void} */
+  let answer = () => {};
+  await withFetch(
+    () => {
+      sent += 1;
+      return new Promise((done) => (answer = () => done(Response.json({ error: "Not now" }, { status: 503 }))));
+    },
+    async () => {
+      await pw.click(rendered(pw.card.slots[".fp-pass"].innerHTML, "op-password"));
+      const confirm = rendered(pw.card.slots[".fp-pass"].innerHTML, "op-password-yes");
+      const running = pw.click(confirm);
+      await new Promise((done) => setImmediate(done));
+      await pw.click(confirm);
+      assert.equal(sent, 1);
+      answer();
+      await running;
+      assert.equal(sent, 1);
+      assert.equal(pw.card.adminNote?.text, "Not now");
+      assert.equal(pw.card.ask, "password");
+      assert.equal(pw.card.picking, false);
+    },
+  );
+
+  // Remove link (the album's question): a double click is one PUT; after it, a stale confirmation sends nothing.
+  /** @type {() => void} */
+  let put = () => {};
+  const albumRig = await chooserRig({ answer: (method) => (method === "PUT" ? new Promise((done) => (put = () => done({})))  : {}) });
+  albumRig.ui.albumConfirm = true;
+  const removeLink = fakeEl({ dataset: { act: "album-clear-yes" } });
+  removeLink.closest = () => removeLink;
+  const clearing = albumRig.click(removeLink);
+  await albumRig.click(removeLink);
+  assert.deepEqual(albumRig.requests, [["PUT", "/api/v2/frames/album", { url: null }]]);
+  put();
+  await clearing;
+  assert.equal(albumRig.ui.albumConfirm, false);
+  await albumRig.click(removeLink);
+  assert.equal(albumRig.requests.length, 1);
 });

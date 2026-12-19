@@ -124,7 +124,6 @@ const TILES = 21;
  * @property {number} page the page of tiles on screen
  * @property {number} active the photo that is the grid's tab stop, in the whole list
  * @property {string} selected the photo picked so far, "" for none
- * @property {boolean} busy the choice is on its way
  * @property {string} error why the list or the choice did not go through
  */
 
@@ -139,10 +138,15 @@ const TILES = 21;
  * @property {boolean} hold keep the sent values on screen until the frame answered the set
  * @property {boolean} open the card shows its settings and facts
  * @property {Note|null} cmdNote outcome of the last command
- * @property {boolean} picking a choice of the next photo, or an action of the panel, is on its way
+ * @property {boolean} picking a request about the frame's picture is on its way: Previous or Next, a choice in the
+ *   photo chooser, a try of the panel, a new password. One at a time per frame; the guard is the card's, so it holds
+ *   when the chooser that asked was closed (and opened anew) meanwhile
+ * @property {string} choosing the photo whose choice in the chooser is on its way, "" for none
  * @property {string} cmdSig what the command buttons were built from
- * @property {boolean} confirm "Remove frame" asks
- * @property {""|"password"} ask "New password" asks
+ * @property {""|"password"|"remove"} ask the question the card asks before a destructive action: "New password"
+ *   or "Remove frame". One at a time (askOn): opening one takes the other back
+ * @property {boolean} removing the frame's DELETE is on its way, or went through and the overview without the frame
+ *   is still to come: the card takes no second removal
  * @property {Note|null} tryNote why a test card, a comparison or the mode switch did not go through
  * @property {Note|null} adminNote why the new password did not go through
  * @property {boolean} changesOpen the status line's list of recent picture changes is unfolded
@@ -630,8 +634,9 @@ function newCard(frame) {
     cmdNote: null,
     cmdSig: "",
     picking: false,
-    confirm: false,
+    choosing: "",
     ask: "",
+    removing: false,
     tryNote: null,
     adminNote: null,
     changesOpen: false,
@@ -735,9 +740,10 @@ function paintNote(slot, note) {
 }
 
 /**
- * The picture's row of a frame: for an e-paper frame Previous, Choose a photo and Next (the photo to come); for a
- * frame that takes commands its transport, and under it what else it takes (Night now, Fetch album). Never a button
- * for `set`. A button's glyph gives way to a spinner while its request runs and to a tick when it was sent.
+ * The picture's row of a frame: for an e-paper frame Choose a photo, between Previous and Next (the photo to come)
+ * when the album has more than one; for a frame that takes commands its transport, and under it what else it takes
+ * (Night now, Fetch album). Never a button for `set`. A button's glyph gives way to a spinner while its request runs
+ * and to a tick when it was sent.
  *
  * @param {Card} card
  */
@@ -748,20 +754,23 @@ function paintCommands(card) {
   const commands = /** @type {string[]} */ (frame.commands ?? []).filter((c) => c !== "set");
   const playing = frame.state?.playing;
   const toggle = commands.includes("pause") && commands.includes("resume") && typeof playing === "boolean";
-  // An e-paper frame takes no commands; its next photo is chosen here and
-  // goes out with its next sync (Previous and Next step through its order).
-  const picks = frame.capabilities.includes("images") && Boolean(data.album?.set) && Number(data.album?.photos) > 1;
-  const sig = picks ? "pick" : `${commands.join(",")}|${toggle}`;
+  // An e-paper frame takes no commands; its next photo is chosen here and goes out with its next sync. Choose a photo
+  // is there whenever the album has one (with a single photo too: it is the way back from a test card or a dither
+  // comparison); Previous and Next, which step through its order, only when there is more than one.
+  const photos = Number(data.album?.photos) || 0;
+  const picks = frame.capabilities.includes("images") && Boolean(data.album?.set) && photos > 0;
+  const steps = picks && photos > 1;
+  const sig = picks ? `pick|${steps}` : `${commands.join(",")}|${toggle}`;
   // The halves of the device do the same as the buttons, for the pointer (the buttons are the keyboard's).
   for (const half of card.el.querySelectorAll(".dv-half")) {
     const side = half.getAttribute("data-side") ?? "";
-    const can = picks || commands.includes(side);
+    const can = picks ? steps : commands.includes(side);
     /** @type {HTMLElement} */ (half).hidden = !can;
     setAttr(half, "data-act", can ? (picks ? "pick" : "cmd") : null);
     setAttr(half, "data-name", frame.name);
-    setAttr(half, "data-step", picks ? (side === "next" ? "1" : "-1") : null);
-    setAttr(half, "data-command", picks ? null : side);
-    setAttr(half, "title", picks ? (side === "next" ? "Next photo to come" : "Previous photo to come") : COMMANDS[side]?.label ?? null);
+    setAttr(half, "data-step", can && picks ? (side === "next" ? "1" : "-1") : null);
+    setAttr(half, "data-command", can && !picks ? side : null);
+    setAttr(half, "title", !can ? null : picks ? (side === "next" ? "Next photo to come" : "Previous photo to come") : COMMANDS[side]?.label ?? null);
   }
   if (sig !== card.cmdSig) {
     card.cmdSig = sig;
@@ -773,7 +782,7 @@ function paintCommands(card) {
     if (picks) {
       const step = (/** @type {string} */ by, /** @type {string} */ mark, /** @type {string} */ label) =>
         `<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="${by}" aria-label="${label}" title="${label}">${glyph(icon(mark, ""))}</button>`;
-      row = `${step("-1", "left", "Previous photo to come")}<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog">${icon("photo", "")}<span>Choose a photo</span></button>${step("1", "right", "Next photo to come")}`;
+      row = `${steps ? step("-1", "left", "Previous photo to come") : ""}<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog">${icon("photo", "")}<span>Choose a photo</span></button>${steps ? step("1", "right", "Next photo to come") : ""}`;
     } else {
       const button = (/** @type {string} */ c) => {
         const known = Object.hasOwn(COMMANDS, c) ? COMMANDS[c] : null;
@@ -928,6 +937,9 @@ function paintPicker(card) {
     return;
   }
   const frame = card.frame;
+  // A request about the frame's picture is on its way (this chooser's choice, one of a chooser closed meanwhile,
+  // Previous or Next, a try): the chooser waits for it.
+  const busy = card.picking;
   const part = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (dialog.querySelector(selector));
   setAttr(dialog, "data-state", state);
   const title = esc(frame.displayName || frame.name);
@@ -974,7 +986,7 @@ function paintPicker(card) {
   if (range.textContent !== text) range.textContent = text;
   for (const button of dialog.querySelectorAll(".pp-page")) {
     const to = picker.page + Number(button.getAttribute("data-step"));
-    setAttr(button, "aria-disabled", to < 0 || to >= pages || picker.busy ? "true" : null);
+    setAttr(button, "aria-disabled", to < 0 || to >= pages || busy ? "true" : null);
   }
   // What is picked, and what choosing it does; or why it did not go through.
   const chosen = photos.find((photo) => photo.guid === picker.selected);
@@ -995,8 +1007,8 @@ function paintPicker(card) {
           : "",
   );
   const go = part(".pp-go");
-  setAttr(go, "aria-disabled", chosen && !picker.busy ? null : "true");
-  setHtml(go, picker.busy ? `${icon("spinner")}Choosing…` : "Choose photo");
+  setAttr(go, "aria-disabled", chosen && !busy ? null : "true");
+  setHtml(go, busy ? `${icon("spinner")}${card.choosing ? "Choosing…" : "Choose photo"}` : "Choose photo");
 }
 
 /**
@@ -1026,8 +1038,10 @@ function closePicker(card, refocus = false) {
 
 /**
  * Ask which photos the frame may show and put them into the open chooser:
- * on the page of the photo chosen to come, else of the one on the frame.
- * An answer for a chooser that was closed (or opened anew) meanwhile is dropped.
+ * on the page of the photo whose choice is on its way (a chooser closed
+ * meanwhile asked for it), else of the one chosen to come, else of the one
+ * on the frame. An answer for a chooser that was closed (or opened anew)
+ * meanwhile is dropped.
  *
  * @param {Card} card
  */
@@ -1043,7 +1057,7 @@ async function loadPicker(card) {
     picker.photos = pickerPhotos(answer.photos);
     picker.state = picker.photos.length ? "ready" : "empty";
     const marks = pickerMarks(card);
-    picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === (marks.next || marks.now)));
+    picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === (picker.selected || marks.next || marks.now)));
     picker.page = Math.floor(picker.active / PICKER_PAGE);
   } catch (error) {
     if (card.picker !== picker) return;
@@ -1054,11 +1068,16 @@ async function loadPicker(card) {
   focusPicked(card);
 }
 
-/** @param {Card} card open the photo chooser of a frame: a dialog over the page, filled when the list is there */
+/**
+ * Open the photo chooser of a frame: a dialog over the page, filled when the list is there. When a choice is still on
+ * its way (from a chooser closed meanwhile), that photo is the new one's pick and the chooser waits for it.
+ *
+ * @param {Card} card
+ */
 async function openPicker(card) {
   closePicker(card);
   const dialog = /** @type {HTMLDialogElement} */ (fromHtml(pickerHtml(card.frame, card.uid)));
-  card.picker = { dialog, photos: [], state: "loading", page: 0, active: 0, selected: "", busy: false, error: "" };
+  card.picker = { dialog, photos: [], state: "loading", page: 0, active: 0, selected: card.choosing, error: "" };
   // Inside the card, so its clicks, keys and pictures come through the part's own listeners.
   card.el.append(dialog);
   dialog.showModal();
@@ -1071,15 +1090,23 @@ async function openPicker(card) {
  * closes when it went through, and the card says what comes; when not, it
  * stays open and says why.
  *
+ * One request about the frame's picture at a time, and the guard is the
+ * card's (`picking`): a chooser closed while its choice runs and opened
+ * anew waits for that choice and sends none of its own until it is answered,
+ * so a late answer never overwrites a newer choice. What went wrong is said
+ * in the chooser that is open then (it shows the same pick), else on the card.
+ *
  * @param {Card} card
  */
 async function choosePhoto(card) {
   const picker = card.picker;
-  if (!picker || picker.busy || !picker.selected) return;
+  if (!picker || card.picking || !picker.selected) return;
   const name = card.frame.name;
-  picker.busy = true;
+  card.picking = true;
+  card.choosing = picker.selected;
   picker.error = "";
   paintPicker(card);
+  let failed = "";
   try {
     const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: picker.selected });
     const entry = data?.render?.frames?.[name];
@@ -1087,12 +1114,22 @@ async function choosePhoto(card) {
     // No "next" in the answer: the photo is the one the frame shows, so nothing is to come.
     card.cmdNote = answer.next ? null : { text: "The frame shows that photo now.", tone: "ok", until: Date.now() + 6000 };
   } catch (error) {
-    picker.busy = false;
-    picker.error = `Not chosen: ${reason(error)}`;
-    if (card.picker === picker) paintPicker(card);
+    failed = `Not chosen: ${reason(error)}`;
+  }
+  card.picking = false;
+  card.choosing = "";
+  if (failed) {
+    if (card.picker && card.picker.state !== "failed") {
+      card.picker.error = failed;
+      paintPicker(card);
+    } else {
+      card.cmdNote = { text: failed, tone: "bad", until: Date.now() + 10_000 };
+      if (data) updateCard(card, card.frame, Date.now());
+    }
     return;
   }
   if (card.picker === picker) closePicker(card, true);
+  // A chooser opened anew meanwhile stays open: it takes a choice again now (updateCard paints it).
   if (data) updateCard(card, card.frame, Date.now());
   await refresh();
 }
@@ -1109,7 +1146,7 @@ async function pickerClick(card, button, clicks) {
   const act = button.dataset.act;
   if (act === "pp-close") closePicker(card, true);
   else if (act === "pp-retry") await loadPicker(card);
-  else if (picker.busy) return;
+  else if (card.picking) return;
   else if (act === "pp-page") {
     const page = Math.max(0, Math.min(pageCount(picker.photos.length) - 1, picker.page + Number(button.dataset.step)));
     if (page === picker.page) return;
@@ -1148,7 +1185,7 @@ function pickerKey(card, event) {
   const tile = /** @type {HTMLElement|null} */ (/** @type {any} */ (event.target)?.closest?.(".pp-tile") ?? null);
   // With nothing in focus (a click beside the photos) the moving keys still move, from the grid's tab stop.
   const loose = event.target === picker.dialog;
-  if ((!tile && !loose) || picker.busy || picker.state !== "ready") return;
+  if ((!tile && !loose) || card.picking || picker.state !== "ready") return;
   if (event.key === "Enter") {
     if (!tile) return;
     event.preventDefault();
@@ -1174,16 +1211,38 @@ function pickerKey(card, event) {
   focusPicked(card);
 }
 
-/** @param {Card} card "Remove frame", and the question it asks first */
+/**
+ * "Remove frame", and the question it asks first; its Cancel takes back this question and no other. While the
+ * removal runs the question stays in sight with its buttons marked: they take no click, and the keyboard stays where
+ * it was.
+ *
+ * @param {Card} card
+ */
 function paintRemove(card) {
   const name = esc(card.frame.name);
   const slot = cq(card, ".fc-remove");
-  setHtml(
-    slot,
-    card.confirm
-      ? `<div class="fx-confirm" role="group" aria-label="Remove ${name}"><span>Remove <b>${esc(card.frame.displayName || card.frame.name)}</b>? ${card.frame.type === "openpaper" ? "Its connection stops working." : "It stops working until it is paired again."}</span><span class="fx-confirm-b"><button class="btn" type="button" data-act="confirm-no" data-name="${name}">Cancel</button><button class="btn danger" type="button" data-act="remove-yes" data-name="${name}">${icon("trash")}Remove frame</button></span></div>`
-      : `<button class="btn fx-remove" type="button" data-act="remove" data-name="${name}">${icon("trash")}Remove frame…</button>`,
+  const off = card.removing ? ' aria-disabled="true"' : "";
+  keepFocus(slot, () =>
+    setHtml(
+      slot,
+      card.ask === "remove" || card.removing
+        ? `<div class="fx-confirm" role="group" aria-label="Remove ${name}"><span>Remove <b>${esc(card.frame.displayName || card.frame.name)}</b>? ${card.frame.type === "openpaper" ? "Its connection stops working." : "It stops working until it is paired again."}</span><span class="fx-confirm-b"><button class="btn" type="button" data-act="remove-no" data-name="${name}"${off}>Cancel</button><button class="btn danger" type="button" data-act="remove-yes" data-name="${name}"${off}>${card.removing ? `${icon("spinner")}Removing…` : `${icon("trash")}Remove frame`}</button></span></div>`
+        : `<button class="btn fx-remove" type="button" data-act="remove" data-name="${name}">${icon("trash")}Remove frame…</button>`,
+    ),
   );
+}
+
+/**
+ * Open or take back the question a card asks before a destructive action: "password" (New password), "remove"
+ * (Remove frame), "" for none. A card asks one at a time, so opening one takes the other back, and a Cancel or an
+ * Escape can only mean the question in sight.
+ *
+ * @param {Card} card @param {""|"password"|"remove"} what
+ */
+function askOn(card, what) {
+  card.ask = what;
+  paintAdmin(card);
+  paintRemove(card);
 }
 
 /**
@@ -1568,48 +1627,70 @@ async function setAlbum(url) {
   await refresh();
 }
 
-/** @param {string} name */
+/**
+ * Remove a frame: only from its open question, and once. The click that answers the question uses it up, and while
+ * the DELETE runs (and when it went through, until the overview without the frame is in) the card takes no second
+ * removal: a double click is one request, never a removal followed by "was not removed".
+ *
+ * @param {string} name
+ */
 async function removeFrame(name) {
+  const card = cards.get(name);
+  if (!card || card.ask !== "remove" || card.removing) return;
+  card.ask = "";
+  card.removing = true;
+  paintRemove(card);
+  let removed = false;
   try {
     wallDone(`${name} was removed.`, await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}`));
+    removed = true;
   } catch (error) {
     sayWall(`${name} was not removed: ${reason(error)}`, "bad");
-    const card = cards.get(name);
-    if (card) card.confirm = false;
   }
-  await refresh();
+  if (removed) await refresh();
+  // Not removed, or still listed (the overview could not be had): the card takes a removal again.
+  card.removing = false;
+  if (cards.get(name) === card) paintRemove(card);
+  if (!removed) await refresh();
 }
 
-/** Close whatever asks a question or waits for a link. @returns {boolean} true when something was open */
+/**
+ * Close whatever asks a question or waits for a link (Escape): the question the keyboard is in first, then the
+ * album's, then a card's (a card asks one at a time), then the link editor.
+ *
+ * @returns {boolean} true when something was open
+ */
 function closeOpen() {
   if (!data) return false;
-  if (ui.albumConfirm) {
-    ui.albumConfirm = false;
-    render();
-    q('[data-act="album-clear"]').focus();
+  const asking = [...cards.values()].filter((card) => card.ask);
+  const mine = asking.find((card) => card.el.contains(document.activeElement));
+  if (!mine && closeAlbumAsk()) return true;
+  const card = mine ?? asking[0];
+  if (card) {
+    const was = card.ask;
+    askOn(card, "");
+    cq(card, was === "password" ? '[data-act="op-password"]' : '[data-act="remove"]').focus();
     return true;
   }
-  for (const card of cards.values()) {
-    if (card.ask) {
-      card.ask = "";
-      paintAdmin(card);
-      cq(card, '[data-act="op-password"]').focus();
-      return true;
-    }
-    if (card.confirm) {
-      card.confirm = false;
-      paintRemove(card);
-      cq(card, '[data-act="remove"]').focus();
-      return true;
-    }
-  }
-  if (ui.linkOpen && data.album?.set) {
-    ui.linkOpen = false;
-    render();
-    q('[data-act="album-edit"]').focus();
-    return true;
-  }
-  return false;
+  return closeLink();
+}
+
+/** The album's question before its link is removed, taken back (its Cancel, or Escape). @returns {boolean} true when it was open */
+function closeAlbumAsk() {
+  if (!ui.albumConfirm) return false;
+  ui.albumConfirm = false;
+  render();
+  q('[data-act="album-clear"]').focus();
+  return true;
+}
+
+/** The editor of the album's link closed (its Cancel, or Escape). @returns {boolean} true when it was open */
+function closeLink() {
+  if (!ui.linkOpen || !data?.album?.set) return false;
+  ui.linkOpen = false;
+  render();
+  q('[data-act="album-edit"]').focus();
+  return true;
 }
 
 /**
@@ -1620,19 +1701,25 @@ function closeOpen() {
  *
  * A new password asks first, in the page ("op-password" opens the question,
  * "op-password-no" takes it back); only "op-password-yes" sends, and only
- * while the question is open.
+ * while the question is open. Its request is one of the frame's at a time
+ * (`picking`): a double click sends once. When it failed the question stays
+ * open, so it can be asked again.
  *
  * @param {string} act @param {Card} card
  */
 async function openPaperAction(act, card) {
   const name = card.frame.name;
+  // Not while the frame is being removed. Opening the question takes back Remove frame's; its Cancel takes back this
+  // question and no other.
+  if (card.removing) return;
   if (act === "op-password" || act === "op-password-no") {
-    card.ask = act === "op-password" ? "password" : "";
+    if (act === "op-password-no" && card.ask !== "password") return;
     card.adminNote = null;
-    paintAdmin(card);
+    askOn(card, act === "op-password" ? "password" : "");
     cq(card, card.ask ? '[data-act="op-password-no"]' : '[data-act="op-password"]')?.focus();
     return;
   }
+  if (act === "op-password-yes" && card.ask !== "password") return;
   if (card.picking) return;
   card.picking = true;
   const admin = act === "op-password-yes";
@@ -1648,7 +1735,7 @@ async function openPaperAction(act, card) {
     else if (act === "op-comparison") { await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`); await refresh(); }
     else if (admin) {
       await renewOpenPaperPassword(cq(card, ".op-credentials"), name, window.location.origin, () => card.ask === "password");
-      card.ask = "";
+      if (card.ask === "password") card.ask = "";
     }
     if (admin) card.adminNote = null;
     else card.tryNote = null;
@@ -1687,7 +1774,10 @@ async function onClick(event) {
   else if (act === "pick") await pickNext(button, name);
   else if (act === "album-sync") await syncAlbum();
   else if (act === "show-again") await showAgain(button);
-  else if (act === "album-clear-yes") await setAlbum(null);
+  // Only from the open question, and not while the link is being saved or removed (a double click removes once).
+  else if (act === "album-clear-yes") {
+    if (ui.albumConfirm && !ui.albumBusy) await setAlbum(null);
+  }
   else if (act === "album-toggle") {
     ui.albumOpen = button.getAttribute("aria-expanded") !== "true";
     if (!ui.albumOpen) [ui.linkOpen, ui.albumConfirm] = [false, false];
@@ -1704,18 +1794,26 @@ async function onClick(event) {
   } else if (act === "album-clear") {
     ui.albumConfirm = true;
     render();
-    q('.fa-confirm [data-act="confirm-no"]').focus();
-  } else if (act === "album-cancel" || act === "confirm-no") closeOpen();
+    q('.fa-confirm [data-act="album-clear-no"]').focus();
+  }
+  // Each Cancel takes back its own question or editor, never another one open meanwhile (gate r1 on PIXD-186, 3).
+  else if (act === "album-cancel") closeLink();
+  else if (act === "album-clear-no") closeAlbumAsk();
   else if (!card) return;
   else if (act?.startsWith("op-")) await openPaperAction(act, card);
   else if (act === "choose") await openPicker(card);
   else if (act?.startsWith("pp-")) await pickerClick(card, button, /** @type {MouseEvent} */ (event).detail);
   // The list of recent picture changes unfolds by itself (a <details>); the card keeps how it stands for the next paint.
   else if (act === "fp-changes") card.changesOpen = !(/** @type {HTMLDetailsElement|null} */ (button.closest("details"))?.open);
+  // Remove frame asks first (its question takes back the password's), and not again while the removal runs.
   else if (act === "remove") {
-    card.confirm = true;
-    paintRemove(card);
-    cq(card, '[data-act="confirm-no"]').focus();
+    if (!card.removing) {
+      askOn(card, "remove");
+      cq(card, '[data-act="remove-no"]').focus();
+    }
+  } else if (act === "remove-no") {
+    if (card.ask === "remove") askOn(card, "");
+    cq(card, '[data-act="remove"]')?.focus();
   } else if (act === "remove-yes") await removeFrame(name);
   else if (act === "toggle") {
     card.open = !card.open;
@@ -1901,7 +1999,7 @@ function mount(target) {
         </div>
         <div class="fa-confirm fx-confirm" role="group" aria-label="Remove the album link" hidden>
           <span>Remove the album link? The frames keep the pictures they have.</span>
-          <span class="fx-confirm-b"><button class="btn" type="button" data-act="confirm-no">Cancel</button><button class="btn danger" type="button" data-act="album-clear-yes">${icon("trash")}Remove link</button></span>
+          <span class="fx-confirm-b"><button class="btn" type="button" data-act="album-clear-no">Cancel</button><button class="btn danger" type="button" data-act="album-clear-yes">${icon("trash")}Remove link</button></span>
         </div>
         <form class="fa-link" hidden>
           <label class="fa-source" for="fx-album-source">Source
