@@ -483,7 +483,7 @@ export function registerFrameRoutes(server, frames) {
     const view = structuredClone(clients.view(ctx.params.name));
     return server.answer({ ...view, ...(await persisted()) });
   }, {
-    summary: "OpenPaper test/normal operation. Test mode sleeps 60 s, ignores night hours and never advances on a timer. Ends after 15 min without a page picture action, on low battery without USB, or manually. First normal wake holds its picture. Mode/deadline persist across restart.",
+    summary: "OpenPaper test/normal operation. Test mode sleeps 60 s, ignores night hours and never advances on a timer. Ends after 15 min without a page picture action, on low battery without USB, or manually. First normal wake holds its picture only if the frame fetched in test mode; otherwise its existing schedule stays due. Mode/deadline persist across restart.",
     body: "{enabled: boolean}",
     ok: "frame view with testMode: {startedAt, until}|null, nextFetchAt: epoch ms|null, pictureActions: [{id, kind, at, deliveredAt, status: pending|delivered}], warning?",
     errors: "400 invalid_request, 409 wrong_type (OpenPaper only)",

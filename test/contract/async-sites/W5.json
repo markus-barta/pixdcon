@@ -826,7 +826,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: failed first download and failed render"
     },
     {
-      "site": "web/frames/openpaper.js:220",
+      "site": "web/frames/openpaper.js:222",
       "id": "listener:row.querySelector().addEventListener(\"click\")#1",
       "input": "Copy or dismiss the once-only OpenPaper connection sheet",
       "metadata": "the temporary connection sheet and its input",
@@ -834,7 +834,7 @@
       "test": "test/frames/spectra.test.js: OpenPaper connection sheet:"
     },
     {
-      "site": "web/frames/openpaper.js:236",
+      "site": "web/frames/openpaper.js:238",
       "id": "listener:done.addEventListener(\"click\")#1",
       "input": "Copy or dismiss the once-only OpenPaper connection sheet",
       "metadata": "the temporary connection sheet and its input",

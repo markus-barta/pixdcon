@@ -767,8 +767,14 @@ export class OpenPaperFrames {
       }));
       c.nextFetchAt = now + OPENPAPER_TEST_SLEEP_SECONDS * 1000;
       if (wake) c.wake = { ...wake, expected: this.wakeKey(c) };
+      const savedTestMode = c.testMode;
       try { await this.deps.clients.save(); }
-      catch (error) { Object.assign(c, old); throw error; }
+      catch (error) {
+        const { testMode, ...playback } = old;
+        Object.assign(c, playback);
+        if (c.testMode === savedTestMode) c.testMode = testMode;
+        throw error;
+      }
       return {
         bmp: Buffer.alloc(0), etag: lastPicture.etag,
         modified: new Date(lastModified * 1000).toUTCString(),
@@ -954,10 +960,16 @@ export class OpenPaperFrames {
         expected: this.wakeKey(c),
         ...(!card && c.current ? { offered: c.current } : {}),
       };
+    const savedMode = { testMode: c.testMode, resumeNormal: c.resumeNormal, normalSince: c.normalSince };
     try {
       await this.deps.clients.save();
     } catch (error) {
-      Object.assign(c, old);
+      const { testMode, resumeNormal, normalSince, ...playback } = old;
+      Object.assign(c, playback);
+      // Page actions can end or extend the mode while this save is pending.
+      if (c.testMode === savedMode.testMode) c.testMode = testMode;
+      if (c.resumeNormal === savedMode.resumeNormal) c.resumeNormal = resumeNormal;
+      if (c.normalSince === savedMode.normalSince) c.normalSince = normalSince;
       throw error;
     }
     this.prewarm(name);

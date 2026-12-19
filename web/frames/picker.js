@@ -198,21 +198,21 @@ export function pageText(photos, page) {
  * server decides which photos those are; this only counts them.
  *
  * @param {{album: number, offered: number, leftOut?: number, unreadable?: number, matching?: boolean, fallback?: boolean}} counts
- *   `matching`: the frame offers only photos of its own format; `fallback`: none matched, so it offers all
- * @returns {string} "" when every photo of the album is offered
+ *   `matching`: the frame offers only photos of its own format; `fallback`: none matched, so it offers all otherwise eligible photos
+ * @returns {string} fallback explanation and exclusions, or "" when every album photo is offered without fallback
  */
 export function notOfferedText({ album, offered, leftOut = 0, unreadable = 0, matching = false, fallback = false }) {
-  if (fallback) return "No photo matches the frame's format, so every photo is offered.";
+  const explanation = fallback ? "No photo matches the frame's format, so all otherwise eligible photos are offered." : "";
   const missing = Math.max(0, album - offered);
-  if (!missing) return "";
+  if (!missing) return explanation;
   const left = Math.min(missing, Math.max(0, leftOut));
   const bad = Math.min(missing - left, Math.max(0, unreadable));
   const rest = missing - left - bad;
   const parts = [];
   if (left) parts.push(`${grouped(left)} left out of this frame`);
   if (bad) parts.push(`${grouped(bad)} not readable`);
-  if (rest) parts.push(matching ? `${grouped(rest)} in another format` : `${grouped(rest)} not available`);
-  return `Not offered: ${parts.join(" · ")}.`;
+  if (rest) parts.push(matching && !fallback ? `${grouped(rest)} in another format` : `${grouped(rest)} not available`);
+  return `${explanation ? `${explanation} ` : ""}Not offered: ${parts.join(" · ")}.`;
 }
 
 /**

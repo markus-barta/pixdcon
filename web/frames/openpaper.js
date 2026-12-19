@@ -12,6 +12,8 @@ import { labelOf } from "./settings.js";
 // Until each is a number the page says nothing of what test mode costs (openPaperCostText).
 export const TEST_WAKE_MEASURED_SECONDS = "N (to be measured)";
 export const TEST_BATTERY_MEASURED_PERCENT_PER_HOUR = "X (to be measured)";
+// Mirror of src/frames/openpaper.js TRANSFER_DRAW_MS after a successful 200.
+export const OPENPAPER_TRANSFER_DRAW_MS = 46_000;
 
 /**
  * What test mode costs, said only once it was measured on a real frame: a
@@ -185,7 +187,7 @@ export function openPaperLiveText(frame, now) {
 export function openPaperModeHintHtml(frame, now, cost = openPaperCostText()) {
   if (frame.type !== "openpaper") return "";
   const fetchAt = frame.nextFetchAt;
-  const asleep = openPaperTesting(frame, now) && (typeof fetchAt !== "number" || fetchAt > now + 60_000) &&
+  const asleep = openPaperTesting(frame, now) && (typeof fetchAt !== "number" || fetchAt > now + 60_000 + OPENPAPER_TRANSFER_DRAW_MS) &&
     (frame.lastSeenAt ?? 0) <= frame.testMode.startedAt;
   return `${asleep ? `<p class="fp-hint warn">${icon("info")}<span>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</span></p>` : ""}${cost ? `<p class="fp-hint">${esc(cost)}</p>` : ""}`;
 }
