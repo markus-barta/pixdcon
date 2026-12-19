@@ -12,6 +12,13 @@
  * failure backoff and the queue's limits, and behind whatever a frame or
  * the page waits for.
  *
+ * A frame's fetch comes first, always. A sample render runs only while a
+ * page asks for it: each page that shows a frame's samples holds a lease
+ * on the ones it asked for, renewed with every question; what no lease
+ * holds any more stops. A small picture is one decode in the frames' one
+ * render worker: few at a time, at background priority, a bounded number
+ * waiting; one more is refused and the page asks again.
+ *
  * A sample is not a small render: it is the full picture the frame would
  * get, in the cache under the key that picture has. Choosing the look or the
  * method a sample shows finds its render there. What the page gets of it is
@@ -23,17 +30,30 @@
 
 import sharp from "sharp";
 import { HttpError } from "../core/errors.js";
-import { LOOKS, METHODS, RESEARCH, picturePatch, preset } from "./looks.js";
+import { LOOKS, METHODS, RESEARCH, comparisonMethods, picturePatch, preset } from "./looks.js";
 import { openPaperOrientation } from "./openpaper.js";
+import { POOL_UNAVAILABLE } from "./render-pool.js";
 
 /** The long side of a sample's picture: two device pixels per pixel of a look card. */
 export const SAMPLE_LONG_SIDE = 640;
 /** The ink dots of a sample's crop, along each side. */
 export const SAMPLE_DOTS = 28;
-/** Where the crop is taken, as a share of the upright picture: the middle of what a look card shows of it. */
+/** Where the crop is taken when the picture has dots to show there, as a share of the upright picture: the middle of what a look card shows of it. */
 const DOTS_AT = { portrait: [0.5, 0.41], landscape: [0.5, 0.5] };
+/** What a look card shows of an upright picture: its width by this share of it, the rest cut at this share from the top (frames.css `.lk-img`). */
+const CARD_SHAPE = 3 / 4;
+const CARD_FROM_TOP = 0.3;
 /** Small pictures kept in memory: two pages of looks and methods. */
 const DERIVED_KEPT = 48;
+/** Small pictures made at once (each a decode in the one render worker), and how many more may wait their turn. */
+export const DERIVE_AT_ONCE = 2;
+export const DERIVE_WAITING = 32;
+/** How long a page's question for samples holds them: several of its questions while one renders (2 s apart). */
+export const SAMPLE_LEASE_MS = 15_000;
+/** Pages whose samples are held at once, over all frames; one more takes the place of the lease that ends first. */
+const SAMPLE_LEASES = 64;
+/** What a page may call itself (`?consumer=`). */
+export const CONSUMER = /^[A-Za-z0-9_-]{8,64}$/;
 /** Photos of the cache in one answer, at most. */
 export const CACHE_PAGE_MAX = 60;
 
@@ -52,6 +72,23 @@ export class OpenPaperAdmin {
     this.derived = new Map();
     /** @type {Map<string, Promise<{view: Buffer, dots: Buffer}>>} */
     this.deriving = new Map();
+    /** Decodes in the worker now, and the ones waiting for a turn. */
+    this.decoding = 0;
+    /** @type {Array<() => void>} */
+    this.turns = [];
+    /** Who asks for which sample renders, by "<frame>/<consumer>". @type {Map<string, {frame: string, keys: Set<string>, until: number}>} */
+    this.leases = new Map();
+    /** The sleep until the next lease ends, while there is one. @type {AbortController|null} */
+    this.sweeping = null;
+    this.stopped = false;
+  }
+
+  /** The service stops: no lease is waited for any more, and none is taken. */
+  stop() {
+    this.stopped = true;
+    this.sweeping?.abort();
+    this.sweeping = null;
+    this.leases.clear();
   }
 
   /** @param {string} guid @returns {string|null} the day a photo was taken; null for a card and for a photo that left the album */
@@ -130,9 +167,15 @@ export class OpenPaperAdmin {
 
   /**
    * How the comparison on a frame stands, null without one: its photo, its
-   * four methods in the quarters' order, its render, and whether the frame
-   * fetched it (`offered`: a real request was answered with it) and
-   * acknowledged it (`deliveredAt`: its next request named it).
+   * four methods in the quarters' order (none twice: looks.js
+   * comparisonMethods), the method the photo has now (`current`: its own
+   * look counts), its render, and whether the frame fetched it (`offered`:
+   * the last real request was answered with it) and acknowledged it
+   * (`deliveredAt`: a later request named that answer).
+   *
+   * Both are said of this comparison alone, the render under this key. A
+   * comparison sent anew with other settings is another render: until the
+   * frame fetched that one, neither holds, whatever was on the frame before.
    *
    * @param {string} name
    */
@@ -143,25 +186,31 @@ export class OpenPaperAdmin {
     const guid = c.comparisonPhoto;
     const request = op.request(name, guid, true);
     const { state, progress, etaMs, error } = op.jobs.status(request);
-    const action = (c.pictureActions ?? []).findLast((entry) => entry.kind === "Comparison card");
+    const last = c.lastPicture?.key === request.key ? c.lastPicture : null;
+    // The frame's validator named the answer that carried this render: the action that waited for it then says when.
+    const named = last ? (c.pictureActions ?? []).findLast((entry) => entry.deliveredAt !== null && entry.etag === last.etag) : undefined;
     return {
       id: request.key,
       guid,
       taken: this.#taken(guid),
-      methods: [...RESEARCH, request.mixing],
+      methods: comparisonMethods(request.mixing),
+      current: request.mixing,
       state,
       progress,
       etaMs,
       error,
-      offered: c.lastPicture?.key === request.key,
-      deliveredAt: action?.deliveredAt ?? null,
+      offered: last !== null,
+      deliveredAt: named?.deliveredAt ?? null,
     };
   }
 
   /**
    * "Back to the photos": the comparison ends and the frame gets its photo
    * again at its next fetch. Its pointer, its order and a photo chosen to
-   * come stay as they are. Nothing to end is no error.
+   * come stay as they are. Its render, when it still waits or runs, stops
+   * now: it was asked for here, and it holds the one worker for a long
+   * time (another frame that needs the same picture keeps it). Nothing to
+   * end is no error.
    *
    * @param {string} name
    * @returns {{ok: true, ended: boolean}}
@@ -170,7 +219,9 @@ export class OpenPaperAdmin {
     const op = this.op;
     const c = op.client(name);
     if (!c.testCard || !c.comparisonPhoto) return { ok: true, ended: false };
+    const { key } = op.request(name, c.comparisonPhoto, true);
     op.deps.clients.openPaperCard(name, false);
+    op.jobs.release(name, key);
     // A page picture action: the wake that follows decides afresh, in test mode too.
     op.deps.clients.openPaperAction(name, "Photo again");
     return { ok: true, ended: true };
@@ -200,10 +251,63 @@ export class OpenPaperAdmin {
   }
 
   /**
+   * A page's question holds the sample renders it names for a while
+   * (SAMPLE_LEASE_MS), in place of what the same page asked for before.
+   * A page that stops asking (closed, hidden, another tab of it open)
+   * lets go by saying nothing.
+   *
+   * @param {string} frame @param {string} consumer @param {Set<string>} keys
+   * @returns {Set<string>} what any page holds of this frame's samples now
+   */
+  #lease(frame, consumer, keys) {
+    const now = this.op.deps.clock.now();
+    const id = `${frame}/${consumer}`;
+    // The newest last: with too many, the one that ends first gives way.
+    this.leases.delete(id);
+    this.leases.set(id, { frame, keys, until: now + SAMPLE_LEASE_MS });
+    while (this.leases.size > SAMPLE_LEASES) this.leases.delete(/** @type {string} */ (this.leases.keys().next().value));
+    for (const [other, lease] of this.leases) if (lease.until <= now) this.leases.delete(other);
+    this.#sweepLater();
+    return this.#held(frame);
+  }
+
+  /** @param {string} frame @returns {Set<string>} the sample renders of a frame that a page holds */
+  #held(frame) {
+    const keys = new Set();
+    for (const lease of this.leases.values()) if (lease.frame === frame) for (const key of lease.keys) keys.add(key);
+    return keys;
+  }
+
+  /** One sleep until the next lease ends; then the renders nobody holds any more stop. */
+  #sweepLater() {
+    if (this.sweeping || this.leases.size === 0 || this.stopped || this.op.stopped) return;
+    const clock = this.op.deps.clock;
+    const first = Math.min(...[...this.leases.values()].map((lease) => lease.until));
+    const sweeping = (this.sweeping = new AbortController());
+    void clock.sleep(Math.max(1, first - clock.now()), sweeping.signal).then((elapsed) => {
+      if (this.sweeping !== sweeping) return;
+      this.sweeping = null;
+      if (!elapsed || this.stopped || this.op.stopped) return;
+      const now = clock.now();
+      const frames = new Set();
+      for (const [id, lease] of this.leases)
+        if (lease.until <= now) {
+          this.leases.delete(id);
+          frames.add(lease.frame);
+        }
+      for (const frame of frames) this.op.jobs.retainSamples(frame, this.#held(frame));
+      this.#sweepLater();
+    });
+  }
+
+  /**
    * The frame's photo in every look, and with `methods` in every mixing
    * method: for each the key of its render and how that render stands.
-   * Asking starts the renders that are missing, at background priority, and
-   * stops the frame's sample renders that are no longer asked for.
+   * Asking starts the renders that are missing, at background priority,
+   * and holds them for this page (`consumer`: what the page calls itself;
+   * pages that give no name share one). A sample render of the frame that
+   * no page holds any more stops: at the next question, or when the last
+   * lease on it ends.
    *
    * The photo is the one the frame's preview shows: a comparison's, the one
    * chosen to come, the one on the frame, else the first of its order. The
@@ -216,9 +320,9 @@ export class OpenPaperAdmin {
    * not apply: the samples answer what the frame's look would make of this
    * photo.
    *
-   * @param {string} name @param {boolean} [methods]
+   * @param {string} name @param {boolean} [methods] @param {string} [consumer]
    */
-  async samples(name, methods = false) {
+  async samples(name, methods = false, consumer = "") {
     const op = this.op;
     await op.refreshAspects(name);
     const c = op.client(name);
@@ -240,7 +344,7 @@ export class OpenPaperAdmin {
       ? METHODS.map((dither) => /** @type {const} */ ([dither, sample({ ...picturePatch({ look: settings.look, accent: settings.accent }), ...picturePatch({ dither }) })]))
       : [];
     const all = [...looks, ...mixing];
-    op.jobs.retainSamples(name, new Set(all.map(([, { request }]) => request.key)));
+    op.jobs.retainSamples(name, this.#lease(name, consumer, new Set(all.map(([, { request }]) => request.key))));
     // Like every warm-up nobody waits for: the expensive methods not in the first minutes after a start.
     const early = op.deps.clock.now() < op.warmAfter;
     const started = new Set();
@@ -287,7 +391,7 @@ export class OpenPaperAdmin {
       const running = this.deriving.get(id);
       if (running) made = await running;
       else {
-        const work = this.#derive(key, turn);
+        const work = this.#admitted(() => this.#derive(key, turn));
         this.deriving.set(id, work);
         try {
           made = await work;
@@ -301,6 +405,29 @@ export class OpenPaperAdmin {
     return dots ? made.dots : made.view;
   }
 
+  /**
+   * A small picture's turn: DERIVE_AT_ONCE are made at a time, DERIVE_WAITING
+   * more wait, and one more is refused (503: the page asks again). So the
+   * page's pictures, of however many tabs, are a few jobs in the render
+   * queue at most, never a queue of their own in front of a frame's fetch.
+   *
+   * @template T @param {() => Promise<T>} make @returns {Promise<T>}
+   */
+  async #admitted(make) {
+    if (this.decoding >= DERIVE_AT_ONCE) {
+      if (this.turns.length >= DERIVE_WAITING) throw new HttpError(503, "render_pending", "Too many small pictures are being made; try again shortly");
+      // The one that finishes hands its place on: the count stays.
+      await new Promise((turn) => this.turns.push(() => turn(undefined)));
+    } else this.decoding += 1;
+    try {
+      return await make();
+    } finally {
+      const next = this.turns.shift();
+      if (next) next();
+      else this.decoding -= 1;
+    }
+  }
+
   /** @param {string} key @param {number} turn */
   async #derive(key, turn) {
     const op = this.op;
@@ -308,25 +435,88 @@ export class OpenPaperAdmin {
     const bmp = row ? await op.cache.get(key, row.geometry) : null;
     if (!bmp) throw new HttpError(404, "unknown_render", "No such render in the cache");
     if (!op.deps.render.spectraPreview) throw new Error("Spectra preview unavailable");
-    // The panel's colours, in the worker; turning and scaling are sharp's own threads, never this event loop.
-    const png = await op.deps.render.spectraPreview(bmp);
+    // The panel's colours, in the worker, behind whatever a frame or the page waits for; turning and scaling are
+    // sharp's own threads, never this event loop.
+    let png;
+    try {
+      png = await op.deps.render.spectraPreview(bmp, { background: true, progress() {} });
+    } catch (error) {
+      // A full queue, or this decode gave way to a frame's fetch: nothing is wrong with the render. The page asks again.
+      if (/** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE) throw new HttpError(503, "render_pending", "The renderer is busy; try again shortly");
+      throw error;
+    }
     const { data, info } = await sharp(png).rotate(turn).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     const raw = { raw: { width: info.width, height: info.height, channels: info.channels } };
-    const landscape = info.width > info.height;
     const scale = SAMPLE_LONG_SIDE / Math.max(info.width, info.height);
     const size = Math.min(SAMPLE_DOTS, info.width, info.height);
-    const [cx, cy] = landscape ? DOTS_AT.landscape : DOTS_AT.portrait;
-    const clamp = (/** @type {number} */ at, /** @type {number} */ room) => Math.max(0, Math.min(room - size, Math.round(at - size / 2)));
     const [view, crop] = await Promise.all([
       sharp(data, raw)
         .resize({ width: Math.max(1, Math.round(info.width * scale)), height: Math.max(1, Math.round(info.height * scale)), fit: "fill" })
         .webp({ quality: 84 })
         .toBuffer(),
-      sharp(data, raw)
-        .extract({ left: clamp(info.width * cx, info.width), top: clamp(info.height * cy, info.height), width: size, height: size })
-        .png()
-        .toBuffer(),
+      dotsAt(data, info, size).then((at) => sharp(data, raw).extract({ ...at, width: size, height: size }).png().toBuffer()),
     ]);
     return { view, dots: crop };
   }
+}
+
+/**
+ * Where a render's dot crop is taken: at the middle of what a look card
+ * shows of the picture, when the picture has dots to show there; else at
+ * the nearest place in that part that has. A look with flat areas of one
+ * ink (No dither, Ink drawing) is one ink at most places, and a crop of one
+ * ink reads as an empty circle.
+ *
+ * "Dots to show": how much the inks change from dot to dot inside a crop.
+ * The part the card shows is laid out in crops, the middle one among them;
+ * the middle keeps the crop while it has at least half of what the liveliest
+ * one has, so the methods of one photo are mostly compared at one place.
+ * Measured by sharp, in its own threads: what is read here is a number per
+ * crop.
+ *
+ * @param {Buffer} data the upright picture, raw @param {{width: number, height: number, channels: 1|2|3|4}} info
+ * @param {number} size the crop's side
+ * @returns {Promise<{left: number, top: number}>}
+ */
+export async function dotsAt(data, info, size) {
+  const { width, height, channels } = info;
+  const [cx, cy] = width > height ? DOTS_AT.landscape : DOTS_AT.portrait;
+  const clamp = (/** @type {number} */ at, /** @type {number} */ room) => Math.max(0, Math.min(room - size, Math.round(at - size / 2)));
+  const middle = { left: clamp(width * cx, width), top: clamp(height * cy, height) };
+  const shown = Math.min(height, Math.round(width * CARD_SHAPE));
+  const from = Math.round((height - shown) * CARD_FROM_TOP);
+  // The crops, the middle one among them: whole ones only, inside what the card shows.
+  const left = middle.left % size;
+  const top = middle.top - Math.floor(Math.max(0, middle.top - from) / size) * size;
+  const cols = Math.floor((width - left) / size);
+  const rows = Math.floor((Math.min(height, from + shown) - top) / size);
+  if (cols < 2 && rows < 2) return middle;
+  const area = { left, top, width: cols * size, height: rows * size };
+  // How much each dot differs from its four neighbours (lighter than them: every change has a lighter side) …
+  const changes = await sharp(data, { raw: { width, height, channels } })
+    .extract(area)
+    .convolve({ width: 3, height: 3, kernel: [0, -1, 0, -1, 4, -1, 0, -1, 0] })
+    .raw()
+    .toBuffer();
+  // … and its mean over each crop.
+  const lively = await sharp(changes, { raw: { width: area.width, height: area.height, channels } })
+    .resize({ width: cols, height: rows, fit: "fill", kernel: "linear" })
+    .raw()
+    .toBuffer();
+  const of = (/** @type {number} */ col, /** @type {number} */ row) => {
+    let sum = 0;
+    for (let c = 0; c < channels; c++) sum += lively[(row * cols + col) * channels + c];
+    return sum;
+  };
+  const [midCol, midRow] = [(middle.left - left) / size, (middle.top - top) / size];
+  let most = 0;
+  for (let row = 0; row < rows; row++) for (let col = 0; col < cols; col++) most = Math.max(most, of(col, row));
+  if (most === 0) return middle;
+  let best = { col: midCol, row: midRow, far: Infinity };
+  for (let row = 0; row < rows; row++)
+    for (let col = 0; col < cols; col++) {
+      const far = (col - midCol) ** 2 + (row - midRow) ** 2;
+      if (of(col, row) * 2 >= most && far < best.far) best = { col, row, far };
+    }
+  return { left: left + best.col * size, top: top + best.row * size };
 }

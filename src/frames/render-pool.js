@@ -6,6 +6,9 @@
  *  - the worker starts with the first job and is reused
  *  - at most `maxPending` jobs wait; one more is refused at once ("busy"),
  *    so a frame that retries cannot pile up work
+ *  - the last `reserve` of those places are a frame's alone (its own fetch:
+ *    `delivery`, or an Inkplate GET): whatever the page asks for, and
+ *    however much of it, a frame that fetches finds room
  *  - a job that takes longer than `timeoutMs` fails, and the worker is
  *    ended and started again with the next job (a picture that hangs the
  *    renderer cannot block the others for ever)
@@ -21,7 +24,9 @@ import { Worker } from "node:worker_threads";
 /** @typedef {import("../types.js").Logger} Logger */
 
 /** Control stays on the controller. Only the options cross the thread boundary.
- * @typedef {{background:boolean, inkplate?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
+ * `delivery`: the job is for a frame that fetches its picture now (OpenPaper's
+ * current.bmp); with `inkplate` (an Inkplate GET) it may take a reserved place.
+ * @typedef {{background:boolean, inkplate?:boolean, delivery?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
 
 /** @param {RenderControl} control @param {boolean} [inkplate] */
 export function promote(control, inkplate = false) {
@@ -53,11 +58,14 @@ function unavailable(message) {
 
 export class RenderPool {
   /**
-   * @param {{clock: Clock, logger: Logger, maxPending?: number, timeoutMs?: number}} deps
+   * @param {{clock: Clock, logger: Logger, maxPending?: number, reserve?: number, timeoutMs?: number}} deps
    */
   constructor(deps) {
     this.deps = deps;
     this.maxPending = deps.maxPending ?? 64;
+    // An eighth of the queue, eight places at most: a few frames' fetches
+    // (one at a time per frame: a face job and a render each).
+    this.reserve = deps.reserve ?? Math.min(8, Math.floor(this.maxPending / 8));
     this.timeoutMs = deps.timeoutMs ?? 60_000;
     /** @type {Worker|null} */
     this.worker = null;
@@ -158,6 +166,8 @@ export class RenderPool {
     return (
       active?.control?.background &&
       active.op !== "focus" &&
+      // A decode is over sooner than a worker is replaced.
+      active.op !== "spectra-preview" &&
       this.progress < (op === "focus" ? 0.2 : 0.5) &&
       op !== "spectra-preview"
     );
@@ -188,9 +198,13 @@ export class RenderPool {
     if (this.stopped || this.retiring || this.preparing || !this.pending.size)
       return;
     const entries = [...this.pending];
+    // Of what nobody waits for, a small picture's decode goes before a
+    // render: it is short, bounded in number by who asks for it
+    // (openpaper-admin.js), and shows a render that is there already.
     const [id, job] =
       entries.find(([, j]) => j.control?.inkplate) ??
       entries.find(([, j]) => !j.control?.background) ??
+      entries.find(([, j]) => j.op === "spectra-preview") ??
       entries[0];
     if (this.active) {
       if (
@@ -262,9 +276,15 @@ export class RenderPool {
    * @param {RenderControl} [control] @returns {Promise<any>} */
   #call(op, args, control) {
     if (this.stopped) return Promise.reject(unavailable("render pool stopped"));
+    // The page's work and what is rendered ahead share the queue up to the
+    // reserve. Only a frame's own fetch takes the places beyond it.
+    const room =
+      control?.delivery || control?.inkplate
+        ? this.maxPending
+        : this.maxPending - this.reserve;
     // At capacity, shed the newest speculative job before refusing a
     // preview, card or device fetch. Prefer a job that hasn't started.
-    if (this.pending.size >= this.maxPending && !control?.background) {
+    if (this.pending.size >= room && !control?.background) {
       const candidates = [...this.pending]
         .reverse()
         .filter(([, job]) => job.control?.background);
@@ -273,7 +293,7 @@ export class RenderPool {
         (this.#canPreempt(op, control) ? candidates[0] : undefined);
       victim?.[1].control?.cancel?.();
     }
-    if (this.pending.size >= this.maxPending)
+    if (this.pending.size >= room)
       return Promise.reject(unavailable("render pool busy"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -325,9 +345,9 @@ export class RenderPool {
   renderSpectraComparison(file, options, control) {
     return this.#call("spectra-comparison", { file, options }, control);
   }
-  /** @param {Buffer} bmp @returns {Promise<Buffer>} */
-  spectraPreview(bmp) {
-    return this.#call("spectra-preview", { bmp });
+  /** @param {Buffer} bmp @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  spectraPreview(bmp, control) {
+    return this.#call("spectra-preview", { bmp }, control);
   }
 
   /**

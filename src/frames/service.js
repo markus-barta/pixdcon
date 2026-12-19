@@ -76,7 +76,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectra]
  * @property {(options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraCard]
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraComparison]
- * @property {(bmp: Buffer) => Promise<Buffer>} [spectraPreview]
+ * @property {(bmp: Buffer, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [spectraPreview]
  * @property {(input: string, width: number) => Promise<Buffer>} thumbnail JPEG for the page
  */
 
@@ -171,6 +171,7 @@ export class FramesService {
     this.stopped = true;
     this.warmQueue.clear();
     await this.deps.album.stop();
+    this.renders.stop();
     await this.openpaper.stop();
     await this.clients.stop();
     // Renders still running are not waited for: one that waits for its face
@@ -527,7 +528,7 @@ export class FramesService {
     // Detection can be shared across frames. Forward promotion while a
     // parent is waiting, but never let one parent cancel another's focus.
     const control = pending?.control ?? {
-      background: parent?.background ?? false, inkplate: parent?.inkplate, progress() {},
+      background: parent?.background ?? false, inkplate: parent?.inkplate, delivery: parent?.delivery, progress() {},
     };
     const work = pending?.work ?? this.#detect(photo, source, control);
     if (!pending) this.detecting.set(source, { work, control });

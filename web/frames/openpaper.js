@@ -107,7 +107,8 @@ export function openPaperCountdown(at, now) {
 /**
  * How the picture the frame gets next stands (PIXD-190; `frame.render`), as an item of its status line: ready; being
  * rendered, with how far it is when pixdcon knows; queued; not rendered yet; or not rendered, with what that means
- * for the frame (it keeps its picture; after three failures it gets the photo with the method until now).
+ * for the frame (it keeps its picture; after three failures it gets the photo with the method until now). A row of
+ * its own (`fp-next`): its name stays on one line, and what it says goes under the name where it has no room beside.
  *
  * @param {any} render `frame.render`
  * @returns {string} HTML of one item, "" without a candidate
@@ -115,7 +116,7 @@ export function openPaperCountdown(at, now) {
 export function nextPictureItem(render) {
   if (!render || typeof render !== "object") return "";
   const item = (/** @type {string} */ tone, /** @type {string} */ mark, /** @type {string} */ text, /** @type {string} */ more = "") =>
-    `<span class="fp-s fp-change ${tone}">${icon(mark)}<b>Next picture</b><span>${text}</span>${more}</span>`;
+    `<span class="fp-s fp-change fp-next ${tone}">${icon(mark)}<b>Next picture</b><span>${text}</span>${more}</span>`;
   if (render.state === "ready") return statusItem("Next picture", "ready");
   if (render.state === "rendering") {
     const pct = typeof render.progress === "number" ? Math.max(0, Math.min(100, Math.round(render.progress * 100))) : null;

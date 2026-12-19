@@ -25,6 +25,17 @@ export const METHODS = [
 ];
 export const COLOURS = ["blue", "green", "red", "yellow"];
 
+/** The four quarters of a comparison as they lie on the panel: the three
+ * research methods, then the photo's own. When that is one of the three,
+ * the last quarter is the method until now, so no method shows twice.
+ * @param {unknown} current the method the photo has now */
+export function comparisonMethods(current) {
+  return [
+    ...RESEARCH,
+    RESEARCH.includes(String(current)) ? METHODS[0] : String(current),
+  ];
+}
+
 /** @param {string} look */
 export function preset(look) {
   if (!LOOKS.includes(look)) throw new RangeError("Invalid OpenPaper look");

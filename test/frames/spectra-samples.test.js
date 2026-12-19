@@ -118,3 +118,73 @@ test("Spectra samples: a cached render's view is the panel from a distance, its 
   assert.equal(admin.derived.size, 2);
   assert.equal(admin.deriving.size, 0);
 });
+
+test("Spectra samples (B6): the dot crop is taken where the picture has dots to show, the middle while it has; a flat look's crop is never one flat ink while the card shows more", async () => {
+  const { dotsAt } = await import("../../src/frames/openpaper-admin.js");
+  const { encodeBmp } = await import("../../src/frames/spectra.js");
+  const ink = (/** @type {string} */ name) => /** @type {{index: number, rgb: number[]}} */ (CALIBRATION.inks.find((each) => each.name === name));
+  const [white, black, red] = [ink("white"), ink("black"), ink("red")];
+  /** A render made by hand: white, with what `paint` puts on it. @param {(x: number, y: number) => number|undefined} paint */
+  const panel = (paint) => {
+    const pixels = new Uint8Array(WIDTH * HEIGHT).fill(white.index);
+    for (let y = 0; y < HEIGHT; y++)
+      for (let x = 0; x < WIDTH; x++) {
+        const index = paint(x, y);
+        if (index !== undefined) pixels[y * WIDTH + x] = index;
+      }
+    return encodeBmp(pixels);
+  };
+  /** The crop the page gets of a render, as its ink colours, and where it was taken. @param {Buffer} bmp @param {0|90|180|270} [turn] */
+  const crop = async (bmp, turn = 0) => {
+    const key = "d".repeat(64);
+    const admin = new OpenPaperAdmin(/** @type {any} */ ({ cache: { entries: new Map([[key, { key, geometry: "g" }]]), get: async () => bmp }, deps: { render: { spectraPreview } } }));
+    const raw = await sharp(await admin.picture(key, true, turn)).removeAlpha().raw().toBuffer();
+    const colours = new Set();
+    for (let i = 0; i < raw.length; i += 3) colours.add(`${raw[i]},${raw[i + 1]},${raw[i + 2]}`);
+    const upright = await sharp(await spectraPreview(bmp)).rotate(turn).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const at = await dotsAt(upright.data, /** @type {any} */ (upright.info), SAMPLE_DOTS);
+    // It is the render's own dots at that place, exactly.
+    const expected = Buffer.alloc(raw.length);
+    for (let y = 0; y < SAMPLE_DOTS; y++) upright.data.copy(expected, y * SAMPLE_DOTS * 3, ((at.top + y) * upright.info.width + at.left) * 3, ((at.top + y) * upright.info.width + at.left + SAMPLE_DOTS) * 3);
+    assert.deepEqual(raw, expected);
+    return { colours, at, width: upright.info.width, height: upright.info.height };
+  };
+  const middle = { left: Math.round(WIDTH * 0.5 - SAMPLE_DOTS / 2), top: Math.round(HEIGHT * 0.41 - SAMPLE_DOTS / 2) };
+  const rgb = (/** @type {{rgb: number[]}} */ each) => each.rgb.join(",");
+
+  // One flat ink everywhere (a white wall, a blown sky): nothing to choose from, the middle as before.
+  const flat = await crop(panel(() => undefined));
+  assert.deepEqual([flat.at, [...flat.colours]], [middle, [rgb(white)]]);
+  // Flat at the middle, dots elsewhere in what the card shows (a look without mixing: areas of one ink each, and
+  // the middle falls into one). Round 1 took the middle: one flat ink, an empty circle. The crop goes to the dots.
+  const patch = { x0: 200, y0: 330, x1: 420, y1: 520 };
+  const flatMiddle = panel((x, y) => (x >= patch.x0 && x < patch.x1 && y >= patch.y0 && y < patch.y1 && (x + y) % 2 ? black.index : undefined));
+  const moved = await crop(flatMiddle);
+  assert.notDeepEqual(moved.at, middle);
+  assert.ok(moved.colours.size >= 2 && moved.colours.has(rgb(black)), [...moved.colours].join(" "));
+  assert.ok(moved.at.left >= patch.x0 - SAMPLE_DOTS && moved.at.left < patch.x1 && moved.at.top >= patch.y0 - SAMPLE_DOTS && moved.at.top < patch.y1, JSON.stringify(moved.at));
+  // Only an edge between two flat areas (a poster's horizon): the crop sits on it and shows both inks.
+  const edge = await crop(panel((_x, y) => (y >= 900 ? red.index : undefined)));
+  assert.deepEqual([...edge.colours].sort(), [rgb(red), rgb(white)].sort());
+  // Dots at the middle as lively as anywhere: the middle keeps the crop, although livelier places exist nearer the
+  // edge (so the methods of one photo are compared at one place).
+  const even = await crop(panel((x, y) => ((x + y) % 2 ? black.index : undefined)));
+  assert.deepEqual(even.at, middle);
+  const livelierElsewhere = await crop(panel((x, y) => (y < 400 ? ((x + y) % 2 ? black.index : undefined) : (x % 2 && y % 2 ? black.index : undefined))));
+  assert.deepEqual(livelierElsewhere.at, middle, "at least half as lively as the liveliest: it stays");
+  // What the card does not show of an upright picture (its top and bottom) is not where the crop goes: dots there
+  // alone leave the crop at the middle.
+  const outside = await crop(panel((x, y) => ((y < 150 || y > 1400) && (x + y) % 2 ? black.index : undefined)));
+  assert.deepEqual([outside.at, outside.colours.size], [middle, 1]);
+  // Hung across (a quarter turn): the card shows all of it, and the crop is found in the turned picture.
+  const across = await crop(flatMiddle, 90);
+  assert.deepEqual([across.width, across.height], [HEIGHT, WIDTH]);
+  assert.ok(across.colours.size >= 2, "the dots are found after the turn too");
+  // The real renderer, the two looks the visual check found empty: flat areas of the six inks, and black and white
+  // without greys. Their crops show more than one ink.
+  const source = await photo();
+  for (const look of ["poster", "ink"]) {
+    const { colours } = await crop(await renderSpectra(source, { fit: "fill", look, date: "off" }));
+    assert.ok(colours.size >= 2, `${look}: ${[...colours].join(" ")}`);
+  }
+});

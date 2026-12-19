@@ -31,6 +31,8 @@
  * known request validator or a neutral warming tag. Remember a real pending
  * button across restart. Its timer retries the step, motion does not.
  * Failed jobs back off per key. Three failures select JJN for that photo.
+ * A renderer with no room (pool or queue full, the job shed) is pending too,
+ * never an HTTP error: it says nothing about the photo and counts nothing.
  * Render first, persist before answering; serialize requests per frame.
  * Test mode (PIXD-185) retains the same pairing/acknowledgement contract:
  * 60 s sleeps, no timer advance, nights ignored. Only page picture actions
@@ -43,6 +45,7 @@ import sharp from "sharp";
 import { RENDERER_VERSION, CALIBRATION_HASH } from "./spectra.js";
 import { createHash } from "node:crypto";
 import { FALLBACK_AFTER, RenderJobs } from "./render-jobs.js";
+import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
@@ -61,6 +64,12 @@ import {
  * answer). `reason`: what the render is for, said in the queue.
  * @typedef {{patch?: Record<string, unknown>, numbering?: import('./service.js').AlbumPhoto[], reason?: import('./render-jobs.js').Reason}} As */
 
+/** The renderer could not take or keep the job: the pool or the queue is
+ * full, or the job gave way. Says nothing about the photo.
+ * @param {unknown} error */
+const noRoom = (error) =>
+  /** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE ||
+  (error instanceof HttpError && error.code === "render_pending");
 /** @param {Buffer} bytes @param {string} identity */
 const tagOf = (bytes, identity) =>
   `"${createHash("sha256").update(identity).update(bytes).digest("hex")}"`;
@@ -754,17 +763,25 @@ export class OpenPaperFrames {
       this.plan(name).items[0]?.guid;
     if (!wanted && !c.testCard)
       throw new HttpError(404, "no_images", "No photos for this frame");
-    const bmp = await this.rendered(
-      name,
-      wanted ?? "test-card",
-      !guid && c.testCard === true,
-      false,
-      false,
-      { reason: "preview" },
-    );
     if (!this.deps.render.spectraPreview)
       throw new Error("Spectra preview unavailable");
-    return this.deps.render.spectraPreview(bmp);
+    try {
+      const bmp = await this.rendered(
+        name,
+        wanted ?? "test-card",
+        !guid && c.testCard === true,
+        false,
+        false,
+        { reason: "preview" },
+      );
+      return await this.deps.render.spectraPreview(bmp);
+    } catch (error) {
+      // The page asks again: a full renderer, or a comparison taken back
+      // while its preview waited, is no server error.
+      if (/** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE)
+        throw new HttpError(503, "render_pending", "The renderer is busy; try again shortly");
+      throw error;
+    }
   }
   /** Relevant playback inputs only, normalised across clients.json revival.
    * An admin choice/settings/card/hidden change starts a fresh decision.
@@ -1109,8 +1126,10 @@ export class OpenPaperFrames {
         return this.deliver(name, headers, head, request, probe, wake);
       // Fast failures and rejections after the grace use the same policy.
       // Decode failures and ordinary fast-path errors retain their contracts.
+      // No room in the renderer is no failure of this photo: the frame
+      // keeps its picture and asks again, like for a render still running.
       const failure = this.jobs.failures.get(variant.key);
-      if (!failure) throw error;
+      if (!failure && !noRoom(error)) throw error;
       bmp = null;
     }
     if (

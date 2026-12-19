@@ -90,3 +90,58 @@ test("Spectra looks: allowed inks, flat poster and drawing, restricted searches,
   ])
     assert.notDeepEqual(renderPixels(rgb, width, height, options), base);
 });
+
+test("Spectra comparison (research, B1): Feedback, Balance and Print, then the method until now when the photo's own is one of the three; no quarter repeats a method", async () => {
+  const { default: sharp } = await import("sharp");
+  const { renderSpectraComparison, WIDTH, HEIGHT } = await import("../../src/frames/spectra.js");
+  const { comparisonMethods } = await import("../../src/frames/looks.js");
+  const { preparePhoto } = await import("../../src/frames/photo-layout.js");
+  const { readOpenPaperBmp } = await import("../helpers/openpaper-frame.js");
+  // The quarters by rule: the photo's own method last, unless it is one of the first three.
+  assert.deepEqual(comparisonMethods("atkinson"), ["feedback", "balance", "print", "atkinson"]);
+  for (const own of RESEARCH) assert.deepEqual(comparisonMethods(own), ["feedback", "balance", "print", "jarvis-judice-ninke"], own);
+  for (const own of METHODS) assert.equal(new Set(comparisonMethods(own)).size, 4, own);
+  // A synthetic photo with colour and tone to mix: the methods differ on it.
+  const [w, h] = [300, 400];
+  const raw = Buffer.alloc(w * h * 3);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      raw[(y * w + x) * 3] = Math.round(40 + (200 * x) / w);
+      raw[(y * w + x) * 3 + 1] = Math.round(60 + (150 * y) / h);
+      raw[(y * w + x) * 3 + 2] = Math.round(220 - (160 * x) / w);
+    }
+  const source = await sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+  const [qw, qh] = [WIDTH / 2, HEIGHT / 2];
+  const { pipeline, width, height } = await preparePhoto(source, qw, qh, { fit: "fill", focus: null });
+  const rgbQuarter = await pipeline.flatten({ background: "#ffffff" }).removeAlpha().toColourspace("srgb").raw().toBuffer();
+  assert.deepEqual([width, height], [qw, qh]);
+  // The frame's (and the photo's) method is Feedback.
+  const pixels = readOpenPaperBmp(await renderSpectraComparison(source, { comparison: "research", dither: "feedback", orientation: 0, date: "off" }));
+  const quarter = (/** @type {number} */ q) => {
+    const part = new Uint8Array(qw * qh);
+    for (let y = 0; y < qh; y++) part.set(pixels.subarray((y + Math.floor(q / 2) * qh) * WIDTH + (q % 2) * qw, (y + Math.floor(q / 2) * qh) * WIDTH + (q % 2) * qw + qw), y * qw);
+    return part;
+  };
+  const differing = (/** @type {Uint8Array} */ a, /** @type {Uint8Array} */ b) => {
+    let n = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++;
+    return n;
+  };
+  const feedback = renderPixels(rgbQuarter, qw, qh, { dither: "feedback" });
+  const until = renderPixels(rgbQuarter, qw, qh, { dither: "jarvis-judice-ninke", prepare: "calibrated" });
+  // The first quarter is Feedback, the last the method until now on the calibrated inks: the same pixels as a render
+  // of that alone, but for the label drawn over them.
+  const labelFirst = differing(quarter(0), feedback);
+  const labelLast = differing(quarter(3), until);
+  assert.ok(labelFirst > 300 && labelFirst < 20_000, `only the label differs in the first quarter: ${labelFirst}`);
+  assert.ok(labelLast > 300 && labelLast < 20_000, `only the label differs in the last quarter: ${labelLast}`);
+  // It is not Feedback a second time (round 1: the same pixels as the first quarter, labelled "Current").
+  assert.ok(differing(quarter(3), feedback) > 100_000, "the last quarter is another method's picture");
+  assert.ok(differing(quarter(3), quarter(0)) > 100_000);
+  // Its label names the method: a longer word than "Feedback", so more of the quarter is label. (Both words hold
+  // a "d", the glyph the caption font's data could not be read for: neither label was drawn at all before.)
+  assert.ok(labelLast > labelFirst * 1.4, `"Jarvis–Judice–Ninke" (${labelLast}) is a longer label than "Feedback" (${labelFirst})`);
+  // Every label is in the lower left of its quarter, where the quarters' labels go.
+  const q3 = quarter(3);
+  for (let i = 0; i < q3.length; i++) if (q3[i] !== until[i]) assert.ok(Math.floor(i / qw) > qh - 140 && i % qw < 440, `label pixel at ${i % qw}, ${Math.floor(i / qw)}`);
+});

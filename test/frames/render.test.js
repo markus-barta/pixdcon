@@ -453,6 +453,40 @@ test("the caption font file is what dev/caption-font.js makes of the TTF", async
   assert.match(stdout, /current/);
 });
 
+test("the caption font file can be read for every glyph: each outline command has its numbers, and a text with any glyph in it is drawn (PIXD-190)", async () => {
+  // The file's path data is compact: a negative number has no space before it. The font tool left the space out
+  // before a coordinate that rounds to zero from below too ("59" and "-0.5" became "590"), the rasteriser read one
+  // number too few, and no text with that glyph in it was drawn at all: "d" and "$". No date caption holds either
+  // (no German month has a small d), so it showed first in the comparison's labels "Feedback" and
+  // "Jarvis–Judice–Ninke".
+  const { readFile } = await import("node:fs/promises");
+  const { drawCoverage } = await import("../../src/frames/caption-font.js");
+  const font = JSON.parse(await readFile(resolve(here, "../../vendor/fonts/caption/caption.json"), "utf8"));
+  const need = /** @type {Record<string, number>} */ ({ M: 2, L: 2, Q: 4, Z: 0 });
+  const drawn = (/** @type {string} */ text) => {
+    const width = Math.ceil(measure(text, 48)) + 8;
+    const coverage = new Float32Array(width * 68);
+    drawCoverage(coverage, width, 68, text, 48, 4, 48);
+    let n = 0;
+    for (const value of coverage) {
+      assert.ok(Number.isFinite(value), `${text}: coverage is a number`);
+      if (value >= 0.25) n++;
+    }
+    return n;
+  };
+  const h = drawn("H");
+  for (const [char, glyph] of /** @type {Array<[string, {d: string}]>} */ (Object.entries(font.glyphs))) {
+    for (const [, command, numbers] of glyph.d.matchAll(/([A-Za-z])([^A-Za-z]*)/g)) {
+      assert.ok(command in need, `${JSON.stringify(char)}: command ${command}`);
+      assert.equal((numbers.match(/-?\d+(?:\.\d+)?/g) ?? []).length, need[command], `${JSON.stringify(char)}: ${command}${numbers}`);
+    }
+    // In a word: whatever else the glyph does, the letters around it are drawn.
+    assert.ok(drawn(`H${char}H`) >= 2 * h - 40, `a text with ${JSON.stringify(char)} in it is drawn`);
+    if (char.trim()) assert.ok(drawn(`H${char}H`) > 2 * h, `${JSON.stringify(char)} itself is drawn`);
+  }
+  for (const label of ["Feedback", "Balance", "Print", "Current", "Jarvis–Judice–Ninke", "Sierra 2 / 1.3"]) assert.ok(drawn(label) > 500, label);
+});
+
 test("caption metrics: Cormorant Garamond SemiBold Italic at 32 px, kerned", () => {
   assert.ok(Math.abs(capHeight(32) - 20) < 0.05, `cap ${capHeight(32)}`);
   // Kerning pulls "AV" together.

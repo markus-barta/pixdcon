@@ -216,7 +216,11 @@ function looksHtml(uid, frame) {
  * method says what it is good at; how long one picture takes and its two
  * small pictures are filled in by frames.js (from the last renders, and
  * from the samples: the photo in the frame's look as the look sets it, so
- * the methods are compared on equal terms; the row's hint says so). The little square beside a name says which quarter of
+ * the methods are compared on equal terms; the row's hint says so). While a
+ * method's sample is not there, the line under its sentence says how it
+ * stands (`mx-st`: queued, being rendered, not rendered with pixdcon's
+ * reason), as a look's card does; the two small boxes have no room for
+ * words. The little square beside a name says which quarter of
  * a comparison is that method's.
  *
  * @param {string} uid @param {any} frame
@@ -237,7 +241,7 @@ function methodsHtml(uid, frame) {
           ? ""
           : `<div class="mx-g"><span>${GROUPS[method.group]}</span>${group === "" ? `<span class="mx-cols" aria-hidden="true"><span>1 m</span><span>Dots</span></span>` : ""}</div>`;
       group = method.group;
-      return `${head}<label class="mx-o" data-m="${esc(value)}"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(value))}"${value === settings.dither ? " checked" : ""}><span class="mx-r"><span class="mx-rd" aria-hidden="true"></span><span class="mx-t"><span class="mx-n"><span>${esc(method.name)}</span>${method.group === "new" ? '<span class="tag-new">New</span>' : ""}<svg class="mx-q" data-m="${esc(value)}" viewBox="0 0 14 14" role="img" hidden><title></title><rect x=".75" y=".75" width="12.5" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="1.5" y="1.5" width="5.5" height="5.5" fill="currentColor"/></svg></span><span class="mx-d">${esc(method.desc)}</span></span><span class="mx-ms num" title="How long one picture takes to render here, from the last renders"></span><span class="mx-pv" data-sample="dither:${esc(value)}" data-keep="dither:${esc(value)}" aria-hidden="true"><span class="mx-view"><img alt="" decoding="async"></span><span class="mx-dots"><img alt="" decoding="async"></span></span></span></label>`;
+      return `${head}<label class="mx-o" data-m="${esc(value)}"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(value))}"${value === settings.dither ? " checked" : ""}><span class="mx-r"><span class="mx-rd" aria-hidden="true"></span><span class="mx-t"><span class="mx-n"><span>${esc(method.name)}</span>${method.group === "new" ? '<span class="tag-new">New</span>' : ""}<svg class="mx-q" data-m="${esc(value)}" viewBox="0 0 14 14" role="img" hidden><title></title><rect x=".75" y=".75" width="12.5" height="12.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="1.5" y="1.5" width="5.5" height="5.5" fill="currentColor"/></svg></span><span class="mx-d">${esc(method.desc)}</span><span class="mx-st"></span></span><span class="mx-ms num" title="How long one picture takes to render here, from the last renders"></span><span class="mx-pv" data-sample="dither:${esc(value)}" data-keep="dither:${esc(value)}" aria-hidden="true"><span class="mx-view"><img alt="" decoding="async"></span><span class="mx-dots"><img alt="" decoding="async"></span></span></span></label>`;
     })
     .join("");
   return `<div class="mx-row fs-row" data-key="dither" data-kind="enum">

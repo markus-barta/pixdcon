@@ -2692,6 +2692,90 @@ test("OpenPaper v3: a cold due render holds the panel and playlist, retries and 
   );
 });
 
+test("OpenPaper v3: a renderer with no room is pending for the frame, never an HTTP error; it counts nothing and the picture comes on a later wake (PIXD-190 A1)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  assert.equal((await s.device.wake()).status, 200);
+  const first = structuredClone(s.current());
+  const bmp = s.device.bmp;
+  const tag = s.device.etag;
+  const op = s.frames().openpaper;
+  op.prewarm = () => {};
+  const original = s.render.renderSpectra;
+  // The page's work filled the render pool: the pool refuses the frame's cold render at once. Nothing is wrong with
+  // the photo; before, this left the frame with HTTP 500 and nothing that would bring the picture later.
+  let refused = 0;
+  s.render.renderSpectra = async () => {
+    refused++;
+    throw Object.assign(new Error("render pool busy"), { code: "POOL_UNAVAILABLE" });
+  };
+  await s.clock.advance(300000);
+  // (Another method: nothing of it is rendered yet, the next photo's picture is cold.)
+  await s.patch({ dither: "atkinson" });
+  const previous = structuredClone(op.client("paper").playlist);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const waiting = await s.device.wake();
+    assert.equal(waiting.status, 304, `wake ${attempt}: the frame keeps its picture`);
+    assert.deepEqual([s.device.etag, s.device.sleep, s.device.bmp === bmp], [tag, 60, true], "its validators, and a retry in a minute: no growing pause, the photo did not fail");
+    assert.deepEqual(s.current(), first);
+    assert.deepEqual(op.client("paper").playlist, previous);
+    assert.equal(op.jobs.failures.size, 0, "no room says nothing about the photo: no failure, no fallback");
+    assert.equal(op.jobs.pending.size, 0);
+    await s.clock.advance(60000);
+  }
+  assert.ok(refused >= 3);
+  // The same when the jobs' own queue has no room left, which answered 503 before: 64 renders wait, the frame's is
+  // refused, and the frame is told to keep its picture and come back.
+  s.render.renderSpectra = original;
+  const hold = Promise.withResolvers();
+  const fillers = Array.from({ length: 64 }, (_, i) =>
+    op.jobs.run({ key: createHash("sha256").update(`filler ${i}`).digest("hex"), guid: "a", look: "natural", mixing: "atkinson", kind: "photo", frame: "other", reason: "preview" }, i < 56, async () => {
+      await hold.promise;
+      return Buffer.from("x");
+    }).catch(() => {}),
+  );
+  // (The page's own interactive renders stop at 60: the last four places are a frame's.)
+  assert.equal(op.jobs.pending.size, 60);
+  for (let i = 0; i < 4; i++)
+    void op.jobs.run({ key: createHash("sha256").update(`fetch ${i}`).digest("hex"), guid: "a", look: "natural", mixing: "atkinson", kind: "photo", frame: "other", reason: "fetch" }, false, async () => {
+      await hold.promise;
+      return Buffer.from("x");
+    }).catch(() => {});
+  assert.equal(op.jobs.pending.size, 64);
+  const full = await s.device.wake();
+  assert.deepEqual([full.status, s.device.sleep, op.jobs.failures.size], [304, 60, 0]);
+  assert.deepEqual(s.current(), first);
+  hold.resolve(undefined);
+  await Promise.all(fillers);
+  await waitFor(() => !op.jobs.pending.size);
+  // Room again: the next wake brings the picture that was due, once.
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 300);
+  assert.notEqual(s.device.etag, tag);
+  // A cold frame without any picture to keep (first pairing) is told the same: 304, a minute, no error.
+  const t2 = await stack(t);
+  const op2 = t2.frames().openpaper;
+  op2.prewarm = () => {};
+  await waitFor(() => !op2.jobs.pending.size);
+  await op2.jobs.clear();
+  t2.render.renderSpectra = async () => {
+    throw Object.assign(new Error("render pool busy"), { code: "POOL_UNAVAILABLE" });
+  };
+  // (Asked as the firmware asks, without its simulator: that one holds a 304 against a picture it has, and here there
+  // is none. What a physical frame does with a first bodyless 304 is the open hardware check of the backend rounds.)
+  const path = new URL(t2.device.url).pathname;
+  const cold = await t2.call("GET", path, undefined, t2.device.headers());
+  assert.deepEqual([cold.status, cold.headers.get("x-openpaper-sleep-seconds"), cold.body.length, t2.current() ?? null, op2.jobs.failures.size], [304, "60", 0, null, 0]);
+  // An error that is the renderer's own (not "no room") is still the frame's HTTP error, as before.
+  t2.render.renderSpectra = async () => {
+    throw new Error("synthetic render failure");
+  };
+  await t2.clock.advance(60000);
+  assert.equal((await t2.call("GET", path, undefined, t2.device.headers())).status, 500);
+});
+
 test("OpenPaper v3: test mode photo override survives restart, holds until ready and never advances", async (t) => {
   const s = await stack(t);
   await s.device.wake();

@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { runInNewContext } from "node:vm";
 
 /** @type {any} */
 const model = await import(new URL("../../web/js/view/displays-model.js", import.meta.url).href);
@@ -151,4 +152,90 @@ test("admin page (PIXD-141): a pixel display's Shows carries its content's optio
   assert.match(page, /const key = deviceSlot\("restore", view\);[\s\S]*?request\("DELETE", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene-overlay`/);
   assert.match(page, /else if \(act === "return"\) returnToChoice\(name\);/);
   assert.match(page, /\$\{nowHtml\(view, state\)\}<ul class="adm-choices"/);
+});
+
+test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and never as a broken image; one that could not be had is tried again after a pause that doubles", async () => {
+  const start = page.indexOf("export function paintThumb(");
+  const end = page.indexOf("// --- the sidebar ---", start);
+  assert.ok(start > 0 && end > start);
+  /** @type {any} */
+  const world = { now: 1_000_000 };
+  class Img {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.isImg === true;
+    }
+  }
+  class FakeDate extends Date {
+    static now() {
+      return world.now;
+    }
+  }
+  const attrs = (/** @type {Map<string, string>} */ map) => ({
+    getAttribute: (/** @type {string} */ name) => map.get(name) ?? null,
+    hasAttribute: (/** @type {string} */ name) => map.has(name),
+    setAttribute: (/** @type {string} */ name, /** @type {string} */ value) => void map.set(name, value),
+    removeAttribute: (/** @type {string} */ name) => void map.delete(name),
+  });
+  /** @type {any} */
+  const slot = attrs(new Map());
+  const own = new Map();
+  /** @type {any} */
+  const img = { isImg: true, dataset: {}, hidden: true, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
+  const setAttr = (/** @type {any} */ element, /** @type {string} */ name, /** @type {string|null} */ value) => (value === null ? element.removeAttribute(name) : element.setAttribute(name, value));
+  const { paintThumb, onThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr });
+  const shown = () => [img.hidden, slot.getAttribute("data-pic"), own.get("src") ?? null];
+  const src = "/api/v2/frames/clients/paper/preview.png?r=k1";
+  // No address yet (nothing rendered, no album): the drawn frame alone.
+  paintThumb(img, "", world.now);
+  assert.deepEqual(shown(), [true, "none", null]);
+  // Asked for: nothing of an image shows until it loaded.
+  paintThumb(img, src, world.now);
+  assert.deepEqual(shown(), [true, "none", src]);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(shown(), [false, "ready", src]);
+  // The next picture is not rendered: its preview cannot be had. The picture that loaded stays while its successor
+  // is asked for; when that fails, no image shows (the browser's broken-image mark with it), only the drawn frame.
+  const next = "/api/v2/frames/clients/paper/preview.png?r=k2";
+  paintThumb(img, next, world.now);
+  assert.deepEqual(shown(), [false, "ready", next]);
+  onThumb({ target: img, type: "error" });
+  assert.deepEqual(shown(), [true, "none", next]);
+  // Every paint of the list keeps it so (round 1 un-hid it with each paint: `img.hidden = !src`).
+  paintThumb(img, next, world.now + 1000);
+  assert.deepEqual(shown(), [true, "none", next]);
+  // After its pause it is asked for again, under an address of its own; the pause doubles, a minute at most.
+  paintThumb(img, next, world.now + 7999);
+  assert.equal(own.get("src"), next);
+  world.now += 8000;
+  paintThumb(img, next, world.now);
+  assert.deepEqual(shown(), [true, "none", `${next}&t=1`]);
+  onThumb({ target: img, type: "error" });
+  assert.equal(Number(img.dataset.retry) - world.now, 16_000);
+  for (let fails = 2; fails < 6; fails++) {
+    world.now += 64_000;
+    paintThumb(img, next, world.now);
+    onThumb({ target: img, type: "error" });
+  }
+  assert.equal(Number(img.dataset.retry) - world.now, 64_000);
+  // It is rendered: the try goes through and the picture shows.
+  world.now += 64_000;
+  paintThumb(img, next, world.now);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual([img.hidden, slot.getAttribute("data-pic")], [false, "ready"]);
+  // A new render has a new address: asked for at once, whatever was counted before.
+  onThumb({ target: img, type: "error" });
+  const third = "/api/v2/frames/clients/paper/preview.png?r=k3";
+  paintThumb(img, third, world.now);
+  assert.deepEqual([own.get("src"), img.dataset.fails, slot.getAttribute("data-pic")], [third, "0", "none"]);
+  // The frame went (or has no picture any more): no address, no image.
+  paintThumb(img, "", world.now);
+  assert.deepEqual(shown(), [true, "none", null]);
+  // The list's rows use it, each picture says its own load and error, and the drawn frame has its rule.
+  assert.match(page, /if \(img\) paintThumb\(img, frame \? frameThumb\(frame\) : "", Date\.now\(\)\);/);
+  assert.match(page, /for \(const img of host\.querySelectorAll\("\.adm-thumb img"\)\) \{\s*img\.addEventListener\("load", onThumb\);\s*img\.addEventListener\("error", onThumb\);\s*\}/);
+  assert.doesNotMatch(page, /img\.hidden = !src/);
+  const css = await readFile(new URL("../../web/admin.css", import.meta.url), "utf8");
+  assert.match(css, /\.adm-thumb\[data-pic="none"\]::before\{content:"";display:block;box-sizing:border-box;width:60px;height:44px;/);
+  assert.match(css, /\.adm-thumb\[data-look="paper"\]\[data-pic="none"\]::before\{width:58px;border:4px solid #1c1c1e;border-radius:4px\}/);
 });

@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
-import { CACHE_PAGE_MAX } from "./openpaper-admin.js";
+import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -174,7 +174,7 @@ export function registerFrameRoutes(server, frames) {
     await clients.save();
     frames.openpaper.prewarm(name, true);
     return server.answer({ok:true});
-  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, Feedback, Balance, Print and Current; full sleep interval or night end, until Next, Choose, button or DELETE",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
+  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, Feedback, Balance, Print and Current (the method until now, by name, when the photo's own is one of the three); full sleep interval or night end, until Next, Choose, button or DELETE",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
 
   // --- the frame's side ------------------------------------------------------
 
@@ -536,15 +536,17 @@ export function registerFrameRoutes(server, frames) {
       frames.openpaper.prewarm(ctx.params.name);
     }
     return server.answer(answer);
-  }, { summary: "Back to the photos: end an OpenPaper comparison. The frame gets its photo again at its next fetch; pointer, order and a chosen next photo stay. Idempotent", ok: "{ok: true, ended: boolean}", errors: "404 unknown_client, 409 wrong_type" });
+  }, { summary: "Back to the photos: end an OpenPaper comparison. The frame gets its photo again at its next fetch; pointer, order and a chosen next photo stay. A comparison render that still waits or runs stops. Idempotent", ok: "{ok: true, ended: boolean}", errors: "404 unknown_client, 409 wrong_type" });
 
   server.route("GET", "/api/v2/frames/clients/:name/samples", async (ctx) => {
     checkName(ctx.params.name);
     const methods = ctx.query.get("methods");
     if (methods !== null && methods !== "1") throw new HttpError(400, "invalid_request", "methods is 1 or absent");
-    for (const key of ctx.query.keys()) if (key !== "methods") throw new HttpError(400, "invalid_request", "Unknown query parameter");
-    return server.answer(await frames.renders.samples(ctx.params.name, methods === "1"));
-  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and stops this frame's sample renders that are no longer asked for. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, state, progress, etaMs, error}}, methods?: {<dither>: {…}}}", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
+    const consumer = ctx.query.get("consumer");
+    if (consumer !== null && !CONSUMER.test(consumer)) throw new HttpError(400, "invalid_request", "consumer is 8 to 64 letters, digits, dashes or underscores");
+    for (const key of ctx.query.keys()) if (key !== "methods" && key !== "consumer") throw new HttpError(400, "invalid_request", "Unknown query parameter");
+    return server.answer(await frames.renders.samples(ctx.params.name, methods === "1", consumer ?? ""));
+  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and holds them for the asking page (?consumer=<what the page calls itself>) for 15 s, renewed by asking again; a sample render of this frame that no page holds any more stops. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, state, progress, etaMs, error}}, methods?: {<dither>: {…}}}", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
 
   server.route("GET", "/api/v2/frames/renders/:file", async (ctx) => {
     const match = /^([a-f0-9]{64})\.(webp|png)$/.exec(ctx.params.file);
@@ -553,7 +555,7 @@ export function registerFrameRoutes(server, frames) {
     if (!["0", "90", "180", "270"].includes(turn)) throw new HttpError(400, "invalid_request", "turn is 0, 90, 180 or 270");
     const bytes = await frames.renders.picture(match[1], match[2] === "png", /** @type {0|90|180|270} */ (Number(turn)));
     return sendBinary(ctx, bytes, match[2] === "png" ? "image/png" : "image/webp", "private, max-age=31536000, immutable");
-  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots. The address says all of it: cacheable for good", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render" });
+  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots, taken where the picture has dots to show. The address says all of it: cacheable for good. Made a few at a time behind every frame's fetch: 503 while too many wait or the renderer is busy (ask again)", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render, 503 render_pending" });
 
   server.route("POST", "/api/v2/frames/renders/:key/retry", async (ctx) => {
     if (!/^[a-f0-9]{64}$/.test(ctx.params.key)) throw new HttpError(404, "unknown_render", "No failed render with that key");

@@ -719,6 +719,13 @@
 /* ---- the frame's status line and alert: the picture it gets next ---- */
 .p-frames .fp-change.bad,.p-frames .fp-change.bad b,.p-frames .fp-change.bad .i{color:var(--bad)}
 .p-frames .fp-change .chip-m{flex:none;margin-left:auto}
+/* Its name stays on one line; what it says goes under the name where the panel has no room beside it. */
+.p-frames .fp-next{flex-wrap:wrap;row-gap:0}
+.p-frames .fp-next b{flex:none;white-space:nowrap;overflow-wrap:normal}
+.p-frames .fp-next > span:not(.chip-m){min-width:0}
+/* A caption's action stands beside its words, apart by a gap: no separator that could end a line. */
+.p-frames .dv-cap > .cap-act{display:flex;flex-wrap:wrap;justify-content:center;gap:0 10px}
+.p-frames .fx-card:not([data-open]) .dv-cap > .cap-act{justify-content:flex-start}
 .p-frames .fc-alert > span{flex:1;min-width:0}
 .p-frames .fc-alert .link{display:inline;height:auto;padding:0;font-size:inherit}
 .p-frames .fc-ralert{grid-column:1 / -1;margin:0}
@@ -774,6 +781,8 @@
 .p-frames .lk-sw[data-loaded] .lk-wait{display:none}
 .p-frames :is(.lk-sw,.mx-pv > span):not([data-loaded]){background-image:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);background-size:300% 100%;background-repeat:no-repeat}
 .p-frames .lk-sw:is([data-state="wait"],[data-state="ready"],[data-state="queued"],[data-state="rendering"]):not([data-loaded]){animation:fx-shimmer 1.6s linear infinite}
+/* Not rendered, or its small picture not loaded: said in words, and nothing moves as if it were on its way. */
+.p-frames :is(.lk-sw,.mx-pv):is([data-state="failed"],[data-state="nopic"]):not([data-loaded]),.p-frames .mx-pv:is([data-state="failed"],[data-state="nopic"]) > span{background-image:none}
 .p-frames .lk-tick{position:absolute;left:6px;top:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--accent-text);opacity:0;transform:scale(.6);transition:opacity .12s ease,transform .12s ease}
 .p-frames .lk-tick .i{width:12px;height:12px;stroke-width:2.4}
 .p-frames .lk:has(.lk-pick input:checked) .lk-tick{opacity:1;transform:none}
@@ -832,6 +841,10 @@
 .p-frames .mx-pv .mx-dots img{inset:auto;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;image-rendering:pixelated}
 .p-frames .mx-pv[data-loaded] .mx-view img,.p-frames .mx-pv[data-dots] .mx-dots img{opacity:1}
 .p-frames .mx-pv:is([data-state="queued"],[data-state="rendering"]) > span{animation:fx-shimmer 1.6s linear infinite}
+/* How a method's sample stands while it is not there: a line under its sentence, as a look's card says it over its picture's place. */
+.p-frames .mx-st{font-size:11.5px;line-height:16px;font-weight:500;color:var(--text-3)}
+.p-frames .mx-st:empty{display:none}
+.p-frames .mx-o:is([data-sample-state="failed"],[data-sample-state="nopic"]) .mx-st{color:var(--bad)}
 /* which quarter of the comparison a method has, while one is on its way or on the frame */
 .p-frames .mx-q{flex:none;width:14px;height:14px;color:var(--text-2)}
 .p-frames .tag-new{display:inline-flex;align-items:center;flex:none;height:16px;padding:0 6px;border-radius:8px;background:var(--accent-tint);color:var(--accent);font-size:10.5px;line-height:16px;font-weight:600;letter-spacing:.02em}

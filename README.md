@@ -451,7 +451,9 @@ skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, C
 It works without an album or with all photos left out. **Compare on the frame** holds one visible album
 photo in four labelled quarters until Next, Choose a photo, a button wake or **Back to the photos**. **Feedback**, **Balance**, **Print** and **Current**
 share the same crop, orientation, tone controls and scan setting. The first three use
-the measured mixture model and all six inks. Current uses that photo’s effective settings.
+the measured mixture model and all six inks. Current uses that photo’s effective settings;
+when its method is one of the three, the last quarter shows **Jarvis–Judice–Ninke** on the
+calibrated inks instead, under that name, so no method is shown twice.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
 shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
@@ -520,20 +522,33 @@ across looks: the page sends it with every look, since a look alone resets it to
 A sample is not a small render: it is the full picture the frame would get, kept in the render
 cache under the key that picture has, so choosing what a sample shows finds its render there.
 Samples are rendered only while the looks are in sight (the methods' once Fine-tune is unfolded),
-at background priority and under the same guards as every render.
+at background priority and under the same guards as every render. Each open page holds the
+samples it asks for while it keeps asking: a page that is closed or hidden lets go of them, and
+two pages never take each other's. A sample that is not there says how it stands, on a look's
+card and in a method's row alike (queued, rendering with pixdcon's percent, not rendered with
+pixdcon's reason; a small picture that could not be loaded is said as that and tried again). The
+circle's crop is taken where the picture has dots to show: at the middle of what the card shows
+while it has, else at the nearest place that has (a look with flat areas of one ink would show an
+empty circle otherwise).
 
 Under the frame's picture, **Try out** begins with **Compare on the frame**: one block that sends
 the comparison, says where it is (rendering with pixdcon's own percent and time left, rendered and
 due at the next fetch, on the frame), and once the frame fetched it turns its four cells into the
-buttons that take the winner ("Use Feedback", "Keep JJN"). **Back to the photos** ends it. What
+buttons that take the winner ("Use Feedback", "Keep JJN"). No method lies in two quarters: when
+the photo's own method is one of the three new ones, the last quarter shows the method until now
+(Jarvis–Judice–Ninke) under its name, and "Current" marks the photo's own where it lies. Taking a
+method makes it the frame's and, for a photo with a look of its own (which sets that photo's
+method), takes that look off the photo; the block says so beforehand, asks pixdcon what the photo
+gets afterwards and reports only that. **Back to the photos** and Cancel end it, and stop its
+render when that still waits or runs. What
 the frame waits for is said where its state is said: the status line ("Next picture ready",
 "rendering… 40 % · ~12 s", "queued", "not rendered · the frame keeps its picture"), a chip in the
 header, the caption under the drawing, and the card's alert when the next picture was not
 rendered. After the picture's settings come two sections for all frames: **Rendering** (what
 failed, with Try again; what runs; what waits and what for; the last renders) and **Render
 cache** (how full, amber from 90 % with what the limit does; the photos by size with their
-renders as chips, a green dot on the render a frame shows; deletion of one photo's renders or of
-all, each asking in place). **Choose a photo** says on each tile which renders the photo has
+renders as chips, a green dot on a render that fits a frame's settings as they are now; deletion
+of one photo's renders or of all, each asking in place). **Choose a photo** says on each tile which renders the photo has
 (marked: rendered for this frame's look, so it comes without waiting) and offers a look of the
 photo's own.
 
@@ -587,9 +602,9 @@ in the key. The resolved focus or crop is checked again on lookup.
 | `DELETE /photos/<guid>/renders` | `{deleted}` across all frames |
 | `DELETE /render-cache` | `{deleted}` for the whole OpenPaper cache |
 | `POST /renders/<key>/retry` | `{ok:true}`: a failed render is tried again now; 404 `unknown_render` unless that key has a recorded failure |
-| `GET /clients/<name>/samples[?methods=1]` | `{guid,taken,turn,looks:{<look>:{id,state,progress,etaMs,error}},methods?}`: the frame's photo in every look, with `methods=1` in every mixing method too |
-| `GET /renders/<key>.webp?turn=` and `<key>.png?turn=` | a small picture of a cached render: the panel from a distance (long side 640 px), and 28 × 28 of its ink dots; `turn` (0, 90, 180, 270) is the frame's buffer turn |
-| `DELETE /clients/<name>/comparison-card` | `{ok:true,ended}`: Back to the photos |
+| `GET /clients/<name>/samples[?methods=1][&consumer=<id>]` | `{guid,taken,turn,looks:{<look>:{id,state,progress,etaMs,error}},methods?}`: the frame's photo in every look, with `methods=1` in every mixing method too; `consumer` (8 to 64 letters, digits, dashes, underscores) is what the asking page calls itself |
+| `GET /renders/<key>.webp?turn=` and `<key>.png?turn=` | a small picture of a cached render: the panel from a distance (long side 640 px), and 28 × 28 of its ink dots; `turn` (0, 90, 180, 270) is the frame's buffer turn; 503 `render_pending` while too many are being made (ask again) |
+| `DELETE /clients/<name>/comparison-card` | `{ok:true,ended}`: Back to the photos; a comparison render that waits or runs stops |
 
 Queue entries carry `{id,frame,guid,taken,mixing,look,kind,reason,state,progress,startedAt,etaMs}`.
 `kind` is `photo`, `comparison` or `card`; `reason` says what the render is for: `current` (the
@@ -625,23 +640,44 @@ playlist or schedule.
   is otherwise as the look sets it. A look of the photo's own does not apply. Asking starts the missing renders at background priority,
   through the same path as every render (joined by key, memory guard, failure backoff, queue
   limits; the research methods not in the first two minutes after a start; none for a key that
-  already fell back), and cancels only this frame's sample renders that are no longer asked for.
-  `turn` is the frame's buffer turn. 404 `no_images` without a photo, 409 `wrong_type` for
-  another frame type, 400 `invalid_request` for any other query.
+  already fell back). A question holds the sample renders it names for 15 s, in place of what
+  the same `consumer` asked for before; the page asks again every 2 s while one renders. A sample
+  render of the frame that no consumer holds any more is cancelled: at the next question, or when
+  the last lease on it ends (a closed or hidden page asks nothing and so lets go). Pages that give
+  no `consumer` share one lease. `turn` is the frame's buffer turn. 404 `no_images` without a
+  photo, 409 `wrong_type` for another frame type, 400 `invalid_request` for any other query.
 - **Small pictures.** `GET /renders/<key>.webp` and `.png` read one cache entry (the read counts
   as a use) and answer `Cache-Control: private, max-age=31536000, immutable`: key, turn and
-  extension say all of the picture. Unknown or evicted keys answer 404 `unknown_render`.
+  extension say all of the picture. Unknown or evicted keys answer 404 `unknown_render`. Each is
+  one decode in the frames' one render worker: two are made at a time, at background priority
+  (behind whatever a frame or the page waits for, before a render nobody waits for), 32 more wait
+  their turn, and one more answers 503 `render_pending`, as does a decode the renderer had to
+  shed. The page asks again after a pause. The dot crop is the 28 × 28 place nearest the middle
+  of what a look card shows that has at least half as much change from dot to dot as the
+  liveliest place there.
+- **A frame's fetch comes first.** The render pool keeps the last eighth of its queue (8 of 64
+  places) for a frame that fetches (`current.bmp`, an Inkplate GET), and the render jobs the last
+  4 of their 64; whatever the page asks for cannot take them. Should the renderer still have no
+  room (pool or queue full, the job shed), `current.bmp` answers as for a render that is still
+  running: the frame keeps its picture (304, or the last picture again) and comes back in 60 s.
+  No failure is counted, since nothing is wrong with the photo, and it is never an HTTP error.
 - **The cache by photo** and **the chooser.** `GET /render-cache/photos` pages through the cache
   grouped by photo. `GET /clients/<name>/photos` adds, for OpenPaper only, `renders:
   {<guid>: [{look,mixing,kind,fits}]}` for the listed photos that have any; `fits` marks the
   render this frame would show of the photo now. Other frame types answer `{photos}` as before.
 - **Comparison.** An OpenPaper frame view carries `comparison: null |
-  {id,guid,taken,methods,state,progress,etaMs,error,offered,deliveredAt}`: `methods` are the four
-  quarters in the card's order (Feedback, Balance, Print, then the frame's own), `state` is the
-  card's render, `offered` says a real fetch was answered with it, `deliveredAt` when the frame's
-  next request acknowledged it. `DELETE /clients/<name>/comparison-card` ends a comparison (a
-  plain test card stays) as a page picture action named `Photo again`, so the next wake decides
-  afresh, in test mode too; a photo chosen to come stays chosen. It is idempotent.
+  {id,guid,taken,methods,current,state,progress,etaMs,error,offered,deliveredAt}`: `methods` are
+  the four quarters in the card's order, none twice (Feedback, Balance, Print, then the photo's
+  own method; when that is one of the three, `jarvis-judice-ninke`, and the card is rendered so),
+  `current` is the method the photo has now (its own look counts), `state` is the card's render.
+  `offered` and `deliveredAt` are said of this render alone (`id`): the last real fetch was
+  answered with it, and a later request named that answer. A comparison whose settings changed
+  is another render; until the frame fetched that one, neither holds, whatever the panel shows.
+  `DELETE /clients/<name>/comparison-card` ends a comparison (a plain test card stays) as a page
+  picture action named `Photo again`, so the next wake decides afresh, in test mode too; a photo
+  chosen to come stays chosen. Its render stops if it still waits or runs, as it does when the
+  frame is given another picture or the comparison is sent anew with other settings (a render
+  another frame shares goes on). It is idempotent.
 - **Looks.** `GET /api/v2/frames` lists what each look sets once per type, in
   `types.openpaper.looks` (`{<look>: {dither, prepare, inks, accent, custom_inks, brightness,
   contrast, saturation, optimize, serpentine}}`), so the page says what was changed from a look
@@ -656,10 +692,19 @@ Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
 the queue. These limits exclude typed-array storage and native allocations.
 
 Before each research render or comparison, including resumed work, the server
-checks Linux `MemAvailable` in `/proc/meminfo`, falling back to `os.freemem()`
-elsewhere or if unavailable. Below `MIN_RESEARCH_MEMORY` (600 MiB, the measured
-334 MiB process peak plus 266 MiB headroom), the attempt fails with
-`Not enough memory`. Host availability can change during a render.
+checks what the process may still take: `process.availableMemory()` first, which
+knows a container's memory limit on Linux and counts reclaimable memory on macOS.
+Under a cgroup limit that figure is limit minus usage, and usage includes the
+page cache of every file the service read; the cgroup's `inactive_file` (cgroup
+v2 `memory.stat`) is added back, or a long-running container with a large album
+would refuse every render. On Linux the host's `MemAvailable` in `/proc/meminfo`
+counts as well when it is lower. A source that answers nothing is left out; with
+none, `os.freemem()`. Below `MIN_RESEARCH_MEMORY` (600 MiB, the measured 334 MiB
+process peak plus 266 MiB headroom), the attempt fails with `Not enough memory`.
+Availability can change during a render. The check and the marker write below
+may hold the renderer for 5 s at most: a volume that stalls longer fails the
+attempt as `Render could not start`, which counts like any failure, and every
+other job goes on.
 
 The server writes a small `<key>.running` marker in `frames/spectra/` before
 dispatch. Completion, failure, preemption and cancellation remove it. Startup

@@ -640,7 +640,7 @@ export async function createApp(env = process.env, overrides = {}) {
       renderSpectraCard: (options, control) => renderPool.renderSpectraCard(options, control),
       renderSpectraComparison: (file, options, control) =>
         renderPool.renderSpectraComparison(file, options, control),
-      spectraPreview: (bmp) => renderPool.spectraPreview(bmp),
+      spectraPreview: (bmp, control) => renderPool.spectraPreview(bmp, control),
       renderWedge: (options) => renderPool.renderWedge(options),
       focus: (file, width, height, control) => renderPool.focus(file, width, height, control),
       thumbnail: (input, width) =>

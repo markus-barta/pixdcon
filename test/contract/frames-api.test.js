@@ -15,7 +15,9 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { HttpServer } from "../../src/api/http-server.js";
-import { manualClock } from "../../src/core/clock.js";
+import { manualClock, systemClock } from "../../src/core/clock.js";
+import { DERIVE_AT_ONCE, DERIVE_WAITING } from "../../src/frames/openpaper-admin.js";
+import { RenderPool } from "../../src/frames/render-pool.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FrameClients } from "../../src/frames/clients.js";
 import { FramesService } from "../../src/frames/service.js";
@@ -1901,7 +1903,9 @@ test("PIXD-190 UI: samples of the frame's photo in every look and method are the
   const held = (await s.call("GET", `${route}?methods=1`)).body.methods;
   assert.deepEqual(["feedback", "balance", "print"].map((m) => held[m].state), ["missing", "missing", "missing"]);
   assert.ok(["floyd-steinberg", "atkinson", "sierra-2", "none", "bayer", "blue-noise"].every((m) => held[m].state === "ready"));
-  s.clock.advance(121_000);
+  // (Awaited: a page's question holds its samples for a while, so a timer is due inside these two minutes, and the
+  // manual clock is only where it was sent once its timers ran.)
+  await s.clock.advance(121_000);
   await s.call("GET", `${route}?methods=1`);
   await s.settled();
   const methods = (await s.call("GET", `${route}?methods=1`)).body.methods;
@@ -2040,9 +2044,9 @@ test("PIXD-190 UI: a comparison on the frame says how it stands, and Back to the
   assert.equal((await s.call("POST", `${s.base}/clients/paper/comparison-card`)).status, 200);
   await s.settled();
   const sent = (await s.paper()).comparison;
-  assert.deepEqual(Object.keys(sent).sort(), ["deliveredAt", "error", "etaMs", "guid", "id", "methods", "offered", "progress", "state", "taken"]);
+  assert.deepEqual(Object.keys(sent).sort(), ["current", "deliveredAt", "error", "etaMs", "guid", "id", "methods", "offered", "progress", "state", "taken"]);
   assert.equal(sent.guid, chosen);
-  assert.deepEqual(sent.methods, ["feedback", "balance", "print", "atkinson"], "the quarters' order, the last one the frame's own method");
+  assert.deepEqual([sent.methods, sent.current], [["feedback", "balance", "print", "atkinson"], "atkinson"], "the quarters' order, the last one the photo's own method");
   assert.deepEqual([sent.state, sent.offered, sent.deliveredAt, sent.error], ["ready", false, null, null]);
   assert.match(sent.id, /^[a-f0-9]{64}$/);
   // The frame fetches it: offered. Its next request names it: delivered.
@@ -2073,4 +2077,325 @@ test("PIXD-190 UI: a comparison on the frame says how it stands, and Back to the
   // The answer of a change carries the comparison too.
   await s.call("POST", `${s.base}/clients/paper/comparison-card`);
   assert.equal((await s.patch({ contrast: 1.05 })).body.comparison.guid, chosen);
+});
+
+test("PIXD-190 UI r2 (A4, B1): a comparison's fetch and acknowledgement are its own render's; its quarters never show a method twice", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  assert.equal((await s.fetchPicture()).status, 200);
+  await s.patch({ dither: "atkinson" });
+  await s.call("POST", `${s.base}/clients/paper/comparison-card`);
+  await s.settled();
+  // The frame fetches the comparison and names it at its next request: on the frame.
+  s.clock.advance(60_000);
+  const offered = await s.fetchPicture();
+  assert.equal(offered.status, 200);
+  s.clock.advance(60_000);
+  assert.equal((await s.fetchPicture({ "If-None-Match": /** @type {string} */ (offered.headers.get("etag")) })).status, 304);
+  const shown = (await s.paper()).comparison;
+  assert.deepEqual([shown.state, shown.offered, typeof shown.deliveredAt], ["ready", true, "number"]);
+  // A setting that changes its pixels makes it another render. Nothing the frame did with the earlier one is said of
+  // this one: not fetched, not acknowledged, whatever is on the panel (A4: an old acknowledgement read as "on the frame").
+  let held = Promise.withResolvers();
+  s.frames.deps.render.renderSpectraComparison = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options) => {
+    await held.promise;
+    return Buffer.from(JSON.stringify(["comparison", file, options]));
+  };
+  await s.patch({ contrast: 1.1 });
+  const anew = (await s.paper()).comparison;
+  assert.notEqual(anew.id, shown.id);
+  assert.deepEqual([anew.offered, anew.deliveredAt, ["queued", "rendering"].includes(anew.state)], [false, null, true], JSON.stringify(anew));
+  held.resolve(undefined);
+  await s.settled();
+  assert.deepEqual([(await s.paper()).comparison.state, (await s.paper()).comparison.offered, (await s.paper()).comparison.deliveredAt], ["ready", false, null], "rendered, and still to be fetched");
+  // The frame fetches the new one: offered. Its next request names it: delivered, with that moment.
+  s.clock.advance(60_000);
+  const second = await s.fetchPicture({ "If-None-Match": /** @type {string} */ (offered.headers.get("etag")) });
+  assert.equal(second.status, 200);
+  assert.notEqual(second.headers.get("etag"), offered.headers.get("etag"));
+  assert.deepEqual([(await s.paper()).comparison.offered, (await s.paper()).comparison.deliveredAt], [true, null]);
+  s.clock.advance(60_000);
+  const before = s.clock.now();
+  assert.equal((await s.fetchPicture({ "If-None-Match": /** @type {string} */ (second.headers.get("etag")) })).status, 304);
+  const again = (await s.paper()).comparison;
+  assert.equal(again.id, anew.id);
+  assert.ok(again.offered && again.deliveredAt >= before, JSON.stringify(again));
+
+  // B1: with one of the three research methods as the photo's own, the last quarter is the method until now, and
+  // `current` says which quarter is the photo's. Rendered so, too (test/frames/spectra-v3.test.js).
+  for (const [dither, methods] of /** @type {Array<[string, string[]]>} */ ([
+    ["feedback", ["feedback", "balance", "print", "jarvis-judice-ninke"]],
+    ["balance", ["feedback", "balance", "print", "jarvis-judice-ninke"]],
+    ["print", ["feedback", "balance", "print", "jarvis-judice-ninke"]],
+    ["jarvis-judice-ninke", ["feedback", "balance", "print", "jarvis-judice-ninke"]],
+    ["bayer", ["feedback", "balance", "print", "bayer"]],
+  ])) {
+    const view = (await s.patch({ dither })).body.comparison;
+    assert.deepEqual([view.methods, view.current], [methods, dither], dither);
+    assert.equal(new Set(view.methods).size, 4, dither);
+  }
+  // A look of the photo's own sets its method: that is the one compared as "current", whatever the frame's is.
+  await s.patch({ dither: "feedback" });
+  const guid = (await s.paper()).comparison.guid;
+  assert.equal((await s.call("PATCH", `${s.base}/clients/paper/photos/${guid}/look`, { body: { look: "newspaper" } })).status, 200);
+  const own = (await s.paper()).comparison;
+  assert.deepEqual([own.methods, own.current], [["feedback", "balance", "print", "bayer"], "bayer"]);
+  await s.settled();
+});
+
+test("PIXD-190 UI r2 (A3): ending a comparison stops its render, waiting or running; so does anything else that gives the frame another picture; a render another frame shares stays", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  const jobs = s.frames.openpaper.jobs;
+  /** A comparison render that runs until it is let go or cancelled, as the pool cancels one. @type {Array<{options: Record<string, any>, cancelled: boolean[], done: PromiseWithResolvers<void>}>} */
+  const running = [];
+  s.frames.deps.render.renderSpectraComparison = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options, /** @type {any} */ control) => {
+    const mine = { options, cancelled: /** @type {boolean[]} */ ([]), done: /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers()) };
+    running.push(mine);
+    control.progress(0.6);
+    control.cancel = (/** @type {boolean} */ stopping = false) => {
+      mine.cancelled.push(stopping);
+      // The pool keeps a render that is past halfway, unless it is told to stop for good.
+      if (stopping) mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+    };
+    await mine.done.promise;
+    return Buffer.from(JSON.stringify(["comparison", file, options]));
+  };
+  const comparisons = () => [...jobs.pending.values()].filter((job) => job.kind === "comparison");
+  const started = async (/** @type {number} */ n) => {
+    for (let round = 0; round < 50 && running.length < n; round++) await new Promise((done) => setImmediate(done));
+    assert.equal(running.length, n);
+  };
+
+  // Cancel from the page while the four quarters render (asked for interactively: nothing else may stop it).
+  assert.equal((await s.call("POST", `${s.base}/clients/paper/comparison-card`)).status, 200);
+  await started(1);
+  assert.deepEqual([comparisons().length, comparisons()[0].control.background, (await s.paper()).comparison.state], [1, false, "rendering"]);
+  const ended = await s.call("DELETE", `${s.base}/clients/paper/comparison-card`);
+  assert.deepEqual(ended.body, { ok: true, ended: true });
+  await s.settled();
+  assert.deepEqual([running[0].cancelled.includes(true), comparisons().length], [true, 0], "stopped for good, past halfway too: it held the one worker for a picture nobody gets");
+  assert.equal(jobs.failures.size, 0, "a render taken back is no failure");
+  assert.equal((await s.call("GET", `${s.base}/render-cache`)).body.recent.some((/** @type {any} */ row) => row.kind === "comparison"), false);
+  assert.equal((await s.paper()).comparison, null);
+
+  // A comparison that only waits (not in the renderer yet) stops as well: it never starts.
+  let enter = Promise.withResolvers();
+  const geometry = s.frames.openpaper.deps.geometry;
+  s.frames.openpaper.deps.geometry = async (...args) => {
+    await enter.promise;
+    return geometry(...args);
+  };
+  await s.call("POST", `${s.base}/clients/paper/comparison-card`);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(comparisons().length, 1);
+  await s.call("DELETE", `${s.base}/clients/paper/comparison-card`);
+  enter.resolve(undefined);
+  await s.settled();
+  assert.deepEqual([running.length, comparisons().length, jobs.failures.size], [1, 0, 0], "it was never rendered");
+  s.frames.openpaper.deps.geometry = geometry;
+
+  // Another photo chosen while the comparison renders: the frame is to get that photo, the comparison's render stops.
+  await s.call("POST", `${s.base}/clients/paper/comparison-card`);
+  await started(2);
+  assert.equal((await s.call("POST", `${s.base}/clients/paper/next`, { body: { step: 1 } })).status, 200);
+  await s.settled();
+  assert.deepEqual([running[1].cancelled.includes(true), comparisons().length], [true, 0]);
+  // Sent anew with other settings: the earlier render is of a picture nobody gets any more; the new one runs.
+  await s.call("POST", `${s.base}/clients/paper/comparison-card`);
+  await started(3);
+  await s.patch({ contrast: 1.2 });
+  await started(4);
+  for (let round = 0; round < 50 && comparisons().length > 1; round++) await new Promise((done) => setImmediate(done));
+  assert.deepEqual([running[2].cancelled.includes(true), running[3].cancelled, comparisons().length], [true, [], 1]);
+  assert.equal(comparisons()[0].key, (await s.paper()).comparison.id);
+  // A second frame with the same settings needs the same picture: ending the comparison on the first leaves it running.
+  comparisons()[0].shared = true;
+  await s.call("DELETE", `${s.base}/clients/paper/comparison-card`);
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual([running[3].cancelled, comparisons().length], [[], 1], "shared: kept");
+  running[3].done.resolve();
+  await s.settled();
+  assert.equal(jobs.failures.size, 0);
+});
+
+test("PIXD-190 UI r2 (A2): a page's sample renders are held while that page asks; another page does not take them; a page that stops asking lets go of them", async (t) => {
+  /** Every render that runs until it is let go or cancelled, by "<look>/<method>" (the frame's own two share a name). @type {Array<{name: string, cancelled: boolean, done: PromiseWithResolvers<void>}>} */
+  const held = [];
+  const running = {
+    /** @param {string} name @returns {boolean|undefined} whether every render of that name was cancelled; undefined without one */
+    cancelled: (name) => (held.some((job) => job.name === name) ? held.filter((job) => job.name === name).every((job) => job.cancelled) : undefined),
+    release: () => {
+      for (const job of held.splice(0)) job.done.resolve();
+    },
+  };
+  let hold = false;
+  const s = await paperStack(t, {
+    gate: async (options, control) => {
+      if (!hold) return;
+      const mine = { name: `${options.look}/${options.dither}`, cancelled: false, done: /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers()) };
+      held.push(mine);
+      if (control)
+        control.cancel = () => {
+          mine.cancelled = true;
+          mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+        };
+      await mine.done.promise;
+    },
+  });
+  await s.settled();
+  await s.clock.advance(121_000);
+  const route = `${s.base}/clients/paper/samples`;
+  for (const bad of ["short", "has space1", "x".repeat(65), "semi;colon1"]) assert.equal((await s.call("GET", `${route}?consumer=${encodeURIComponent(bad)}`)).status, 400, bad);
+  const jobs = s.frames.openpaper.jobs;
+  const samples = () => [...jobs.pending.values()].filter((job) => job.reason === "sample").map((job) => `${job.look}/${job.mixing}`).sort();
+  const turn = () => new Promise((done) => setImmediate(done));
+  /** Wait until it is so (a render reaches the renderer after its cache lookup, which is disk work). @param {() => boolean} check */
+  const until = async (check) => {
+    for (let round = 0; round < 2000 && !check(); round++) await turn();
+  };
+  hold = true;
+  // Page A has Fine-tune unfolded: the looks and the methods. Its renders start (here: all at once, each held).
+  const a = (await s.call("GET", `${route}?methods=1&consumer=page-aaaaaaaa`)).body;
+  await until(() => held.length === 17);
+  const methodsOnly = ["natural/atkinson", "natural/balance", "natural/bayer", "natural/blue-noise", "natural/feedback", "natural/floyd-steinberg", "natural/none", "natural/print", "natural/sierra-2"];
+  const looksOnly = ["bw/jarvis-judice-ninke", "grain/blue-noise", "ink/none", "newspaper/bayer", "poster/none", "twotone-warm/jarvis-judice-ninke", "twotone/jarvis-judice-ninke", "vivid/jarvis-judice-ninke"];
+  assert.deepEqual(samples(), [...looksOnly, ...methodsOnly].sort());
+  assert.equal(Object.keys(a.methods).length, 10);
+  // Page B shows the same frame with Fine-tune folded: the looks alone. Round 1 stopped A's nine method renders here.
+  await s.call("GET", `${route}?consumer=page-bbbbbbbb`);
+  await turn();
+  assert.deepEqual(samples(), [...looksOnly, ...methodsOnly].sort(), "B asks for less: A's are A's");
+  assert.equal(held.some((job) => job.cancelled), false);
+  // A is closed (or hidden, or on another tab): it asks no more. B keeps asking. When A's lease ends (15 s after its
+  // last question) what only A held stops; what B holds goes on.
+  for (let second = 0; second < 14; second += 2) {
+    await s.clock.advance(2000);
+    await s.call("GET", `${route}?consumer=page-bbbbbbbb`);
+  }
+  await turn();
+  assert.deepEqual(samples(), [...looksOnly, ...methodsOnly].sort(), "14 s: A's lease still holds");
+  await s.clock.advance(2000);
+  await until(() => samples().length === looksOnly.length);
+  assert.deepEqual(samples(), looksOnly, "A's lease ended: the renders only A asked for stopped");
+  assert.deepEqual(methodsOnly.map((name) => running.cancelled(name)), methodsOnly.map(() => true));
+  assert.deepEqual(looksOnly.map((name) => running.cancelled(name)), looksOnly.map(() => false));
+  // B folds nothing, asks nothing: the page is gone. Its lease ends by itself and the last sample renders stop;
+  // nobody had to ask for anything (round 1 left them running until another question came).
+  await s.clock.advance(15_000);
+  await until(() => samples().length === 0);
+  assert.deepEqual(samples(), []);
+  assert.deepEqual(looksOnly.map((name) => running.cancelled(name)), looksOnly.map(() => true));
+  assert.equal(jobs.failures.size, 0, "a render nobody asks for any more is no failure");
+  // A page that comes back asks again and its renders start again; one that asks for less than before lets go of the rest at once.
+  held.length = 0;
+  await s.call("GET", `${route}?methods=1&consumer=page-aaaaaaaa`);
+  await until(() => held.length === 17);
+  assert.equal(samples().length, 17);
+  await s.call("GET", `${route}?consumer=page-aaaaaaaa`);
+  await until(() => samples().length === looksOnly.length);
+  assert.deepEqual(samples(), looksOnly, "Fine-tune folded again: its own method renders stop");
+  // The frame's own renders are never a page's to stop: its next picture, asked for by its look-ahead, stays.
+  await s.patch({ contrast: 1.15 });
+  await until(() => held.filter((job) => !job.cancelled).length === looksOnly.length + 2);
+  const own = [...jobs.pending.values()].filter((job) => job.reason !== "sample").map((job) => job.reason);
+  assert.deepEqual(own.map(String).sort(), ["current", "next"], JSON.stringify(own));
+  await s.clock.advance(16_000);
+  await until(() => samples().length === 0);
+  assert.deepEqual(samples(), []);
+  assert.deepEqual([...jobs.pending.values()].map((job) => String(job.reason)).sort(), ["current", "next"], "the frame's own two go on");
+  // Pages that say no name share one lease (an older copy of the page): held, and let go in the same way.
+  hold = false;
+  running.release();
+  await s.settled();
+  await s.frames.openpaper.clearCache();
+  await s.settled();
+  await until(() => jobs.pending.size === 0);
+  hold = true;
+  await s.call("GET", route);
+  await until(() => held.length === 8);
+  assert.equal(samples().length, 8);
+  await s.clock.advance(15_000);
+  await until(() => samples().length === 0);
+  assert.deepEqual(samples(), []);
+  assert.equal(held.every((job) => job.cancelled), true);
+  // The service stops with a lease open: nothing waits for it.
+  await s.call("GET", `${route}?consumer=page-cccccccc`);
+  hold = false;
+  running.release();
+});
+
+test("PIXD-190 UI r2 (A1): small pictures are made a few at a time behind every frame's fetch; however many pages ask, a frame that fetches gets its picture", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  // The renderer as main.js wires it: one pool, one worker, 64 places. Every small picture's decode is a job of it,
+  // and so is the render a frame waits for.
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  const render = s.frames.deps.render;
+  const panel = await pool.renderSpectraCard({});
+  render.renderSpectra = async () => panel; // every photo's render: a real panel picture, at once
+  const seen = { atOnce: 0, most: 0, queue: 0, controls: /** @type {any[]} */ ([]) };
+  render.spectraPreview = async (/** @type {Buffer} */ bmp, /** @type {any} */ control) => {
+    seen.controls.push(control);
+    seen.atOnce += 1;
+    seen.most = Math.max(seen.most, seen.atOnce);
+    try {
+      const work = pool.spectraPreview(bmp, control);
+      seen.queue = Math.max(seen.queue, pool.pending.size);
+      return await work;
+    } finally {
+      seen.atOnce -= 1;
+    }
+  };
+  await s.frames.openpaper.clearCache();
+  await s.settled();
+  assert.equal((await s.fetchPicture()).status, 200);
+  await s.clock.advance(121_000);
+  // A page with Fine-tune unfolded: nine looks and ten methods of the frame's photo, 18 renders.
+  const route = `${s.base}/clients/paper/samples?methods=1&consumer=page-aaaaaaaa`;
+  await s.call("GET", route);
+  await s.settled();
+  const answer = (await s.call("GET", route)).body;
+  const keys = [...new Set([...Object.values(answer.looks), ...Object.values(answer.methods)].map((/** @type {any} */ sample) => sample.id))];
+  assert.equal(keys.length, 18);
+  assert.ok([...Object.values(answer.looks), ...Object.values(answer.methods)].every((/** @type {any} */ sample) => sample.state === "ready"));
+  // Four such sets at once (four frames' pages, or one hung four ways): 72 small pictures, each another decode. In
+  // round 1 these were 72 interactive jobs for a pool of 64: the pool was full, a frame's cold render was refused,
+  // and the frame got HTTP 500.
+  const flood = [0, 90, 180, 270].flatMap((turn) => keys.map((key) => s.call("GET", `${s.base}/renders/${key}.webp?turn=${turn}`)));
+  // Meanwhile the frame's picture changes (a setting no render exists for yet) and the frame fetches. Its render is
+  // a job of the same pool.
+  render.renderSpectra = (/** @type {string} */ _file, /** @type {Record<string, any>} */ _options, /** @type {any} */ control) => pool.renderSpectraCard({}, control);
+  assert.equal((await s.patch({ contrast: 1.25 })).status, 200);
+  await s.clock.advance(60_000);
+  const fetched = await s.fetchPicture();
+  assert.equal(fetched.status, 200, "the frame gets its picture while the page's pictures are made");
+  assert.deepEqual(fetched.body, panel);
+  assert.equal(s.frames.openpaper.jobs.failures.size, 0);
+  const answers = await Promise.all(flood);
+  const by = (/** @type {number} */ status) => answers.filter((each) => each.status === status).length;
+  // A few at a time, a bounded number waiting, the rest told to ask again; none of it an error of the server's.
+  assert.deepEqual([by(200), by(503), by(500)], [DERIVE_AT_ONCE + DERIVE_WAITING, 72 - DERIVE_AT_ONCE - DERIVE_WAITING, 0]);
+  assert.equal(answers.find((each) => each.status === 503)?.body.code, "render_pending");
+  assert.ok(seen.most <= DERIVE_AT_ONCE, `${seen.most} decodes in the renderer at once`);
+  assert.ok(seen.queue <= DERIVE_AT_ONCE + 4, `the render queue held ${seen.queue} jobs at most, of 64`);
+  assert.equal(seen.controls.length, DERIVE_AT_ONCE + DERIVE_WAITING);
+  assert.ok(seen.controls.every((control) => control?.background === true && typeof control.progress === "function"), "each decode is work nobody's frame waits for");
+  // What was refused is there when asked again (the page does, after a pause): nothing was lost, only put off.
+  const refused = flood[answers.findIndex((each) => each.status === 503)];
+  assert.ok(refused);
+  const turn = [0, 90, 180, 270][Math.floor(answers.findIndex((each) => each.status === 503) / keys.length)];
+  const again = await s.call("GET", `${s.base}/renders/${keys[answers.findIndex((each) => each.status === 503) % keys.length]}.webp?turn=${turn}`);
+  assert.deepEqual([again.status, again.headers.get("content-type")], [200, "image/webp"]);
+  // A decode the pool sheds for a frame's sake, or cannot take, is "ask again" too, never a server error.
+  render.spectraPreview = async () => {
+    throw Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" });
+  };
+  s.frames.renders.derived.clear();
+  const shed = await s.call("GET", `${s.base}/renders/${keys[0]}.png?turn=0`);
+  assert.deepEqual([shed.status, shed.body.code], [503, "render_pending"]);
+  // … and so is the page's own preview of the frame's picture when the renderer has no room for it.
+  const preview = await s.call("GET", `${s.base}/clients/paper/preview.png`);
+  assert.deepEqual([preview.status, preview.body.code], [503, "render_pending"]);
 });

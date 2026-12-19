@@ -23,7 +23,7 @@ import {
   separate,
 } from "./mixtures.js";
 import { diffuse, search } from "./placement.js";
-import { METHODS, RESEARCH, preset } from "./looks.js";
+import { METHODS, RESEARCH, comparisonMethods, preset } from "./looks.js";
 import { threshold } from "./thresholds.js";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
@@ -89,7 +89,8 @@ const linear = (/** @type {number} */ v) =>
 const LUT = Float32Array.from({ length: 256 }, (_, i) => linear(i / 255));
 const INKS = CALIBRATION.inks;
 
-export const RENDERER_VERSION = 5;
+// 6: a comparison whose photo has a research method shows the method until now in its last quarter.
+export const RENDERER_VERSION = 6;
 export const CALIBRATION_HASH = createHash("sha256")
   .update(JSON.stringify([CALIBRATION, solids, interaction]))
   .digest("hex");
@@ -762,6 +763,10 @@ export async function renderSpectraCard(options = {}) {
 
 /** Same face-focused crop in every quarter; labels use binary caption inks.
  * Comparison uses current contrast/scan and fixed JJN/Sierra 2 × saturation 1/1.3.
+ * The research comparison shows Feedback, Balance and Print on the measured
+ * mixtures, then the photo as it is set ("Current"). When that is one of the
+ * three, the last quarter is the method until now on the calibrated inks,
+ * under its name: no method shows twice (looks.js comparisonMethods).
  * @param {Buffer|string} input @param {Options} [options]
  */
 export async function renderSpectraComparison(input, options = {}) {
@@ -778,6 +783,7 @@ export async function renderSpectraComparison(input, options = {}) {
     const saturation = quarter % 2 ? 1.3 : 1;
     const modern = options.comparison === "research";
     const methodName = RESEARCH[quarter];
+    const until = !methodName && comparisonMethods(s.dither)[3] !== s.dither;
     const photo = modern
       ? renderPixels(rgb, width, height, {
           ...s,
@@ -787,7 +793,9 @@ export async function renderSpectraComparison(input, options = {}) {
                 prepare: "mixtures",
                 inks: "calibrated",
               }
-            : {}),
+            : until
+              ? { dither: /** @type {Dither} */ (METHODS[0]), prepare: "calibrated" }
+              : {}),
           progress: (value) => s.progress?.((quarter + value) / 4),
         })
       : ditherSpectra(rgb, width, height, {
@@ -804,7 +812,7 @@ export async function renderSpectraComparison(input, options = {}) {
       qw,
       qh,
       modern
-        ? ["Feedback", "Balance", "Print", "Current"][quarter]
+        ? ["Feedback", "Balance", "Print", until ? "Jarvis–Judice–Ninke" : "Current"][quarter]
         : `${quarter < 2 ? "Jarvis–Judice–Ninke" : "Sierra 2"} / ${saturation}`,
       s.inset,
       false,

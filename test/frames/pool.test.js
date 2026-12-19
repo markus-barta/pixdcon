@@ -203,3 +203,61 @@ test("render pool: an Inkplate GET jumps queued research and interrupts even adv
   await Promise.all([a, b, png]);
   assert.deepEqual(order, ["a", "inkplate", "a", "b"]);
 });
+
+test("render pool: the last places are a frame's alone; the page's work, however much, leaves a frame's fetch its room (PIXD-190 A1)", async (t) => {
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet, maxPending: 16 });
+  t.after(() => pool.stop());
+  assert.equal(pool.reserve, 2, "an eighth of the queue");
+  assert.equal(new RenderPool({ clock: systemClock(), logger: quiet }).reserve, 8, "eight places of the default 64");
+  // The page fills what it may: interactive work (previews, wedges), none of it to be shed.
+  const page = Array.from({ length: 14 }, () => pool.renderWedge({}));
+  await assert.rejects(pool.renderWedge({}), { code: "POOL_UNAVAILABLE" }, "the page's fifteenth is refused: two places are kept");
+  await assert.rejects(pool.spectraPreview(Buffer.alloc(8), { background: true, progress() {} }), { code: "POOL_UNAVAILABLE" }, "what nobody waits for is refused too");
+  // A frame that fetches finds room, and so does an Inkplate GET; then the queue is full for everyone.
+  const fetch = pool.renderSpectraCard({}, { background: false, delivery: true, progress() {} });
+  const ink = pool.renderSpectraCard({}, { background: false, inkplate: true, progress() {} });
+  assert.equal(pool.pending.size, 16);
+  await assert.rejects(pool.renderSpectraCard({}, { background: false, delivery: true, progress() {} }), { code: "POOL_UNAVAILABLE" });
+  // … and they are served before the page's queue, which is all interactive too: the Inkplate first, then in order.
+  assert.equal((await ink).length, 960118);
+  await Promise.all(page);
+  assert.equal((await fetch).length, 960118);
+});
+
+test("render pool: a small picture's decode waits behind what a frame or the page waits for, goes before a render nobody waits for, and is never interrupted (PIXD-190 A1)", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  const card = await pool.renderSpectraCard({});
+  /** @type {string[]} */
+  const order = [];
+  const mark = (/** @type {string} */ name) => ({ background: name !== "fetch", delivery: name === "fetch", progress(/** @type {number|null} */ value) {
+    if (value === 0) order.push(name);
+  } });
+  // A warm-up runs; then, in this order: another warm-up, a small picture, a frame's fetch.
+  const running = pool.renderSpectra(file, {}, mark("warm-1"));
+  const first = pool.worker;
+  const queued = pool.renderSpectra(file, {}, mark("warm-2"));
+  const small = pool.spectraPreview(card, mark("small"));
+  first?.emit("message", { id: pool.active, progress: 0.6 });
+  const fetch = pool.renderSpectraCard({}, mark("fetch"));
+  await Promise.all([running, queued, small, fetch]);
+  assert.deepEqual(order, ["warm-1", "fetch", "small", "warm-2"]);
+  assert.equal(pool.worker, first, "nothing was interrupted");
+  // While a decode runs, a frame's fetch waits for it (it is over sooner than a worker is replaced) and goes next.
+  order.length = 0;
+  const decode = pool.spectraPreview(card, mark("small"));
+  const urgent = pool.renderSpectraCard({}, mark("fetch"));
+  assert.equal(pool.worker, first);
+  await Promise.all([decode, urgent]);
+  assert.deepEqual(order, ["small", "fetch"]);
+  assert.equal(pool.worker, first);
+  // A full queue sheds a waiting decode for a frame's fetch, like any work nobody waits for.
+  const tight = new RenderPool({ clock: systemClock(), logger: quiet, maxPending: 2, reserve: 0 });
+  t.after(() => tight.stop());
+  const busy = tight.renderWedge({});
+  const shed = assert.rejects(tight.spectraPreview(card, { background: true, progress() {} }), /cancelled/);
+  const served = tight.renderSpectraCard({}, { background: false, delivery: true, progress() {} });
+  await shed;
+  await Promise.all([busy, served]);
+});

@@ -149,6 +149,27 @@ function gposKerning(bytes) {
   };
 }
 
+/**
+ * An outline as compact path data, whole font units. opentype.js's
+ * `toPathData` sets no space before a negative number (its sign parts it
+ * from the number before) and decides so before it rounds: a coordinate
+ * from -0.5 to just below 0 was written as "0" with no space, and "59" and
+ * "-0.5" became "590". The rasteriser then read one number too few and drew
+ * nothing of any text with that glyph in it ("d" and "$" of this font;
+ * PIXD-190). Such a coordinate is set to zero before the path is written;
+ * every other one is left as the font has it, so every other glyph's data
+ * stays what it was.
+ *
+ * @param {{commands: Array<Record<string, any>>, toPathData: (options: object) => string}} path
+ * @returns {string}
+ */
+function pathData(path) {
+  for (const command of path.commands)
+    for (const key of ["x", "y", "x1", "y1"])
+      if (typeof command[key] === "number" && command[key] < 0 && Math.round(command[key]) === 0) command[key] = 0;
+  return path.toPathData({ decimalPlaces: 0, flipY: false });
+}
+
 /** @param {Buffer} bytes */
 function build(bytes) {
   const font = opentype.parse(
@@ -164,7 +185,7 @@ function build(bytes) {
     for (const command of path.commands) {
       if (command.type === "C") throw new Error(`${char}: cubic outline`);
     }
-    glyphs[char] = { a: Math.round(glyph.advanceWidth ?? 0), d: path.toPathData({ decimalPlaces: 0, flipY: false }) };
+    glyphs[char] = { a: Math.round(glyph.advanceWidth ?? 0), d: pathData(path) };
   }
   const pairKerning = gposKerning(bytes);
   /** @type {Record<string, number>} */

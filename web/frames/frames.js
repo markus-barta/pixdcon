@@ -78,7 +78,11 @@
  * own picture would have: the page asks which they are while the looks are
  * in sight (`GET …/clients/<name>/samples`, with the methods once Fine-tune
  * is unfolded), again while one is still being rendered, and shows the small
- * pictures of those that are ready. Under the picture, Try out begins with
+ * pictures of those that are ready. Each open page says who it is when it
+ * asks (`consumer`): pixdcon holds a page's sample renders only while that
+ * page keeps asking, so a closed or hidden page lets go of them, and two
+ * pages do not take each other's. A small picture that could not be loaded
+ * is said as that, and tried again while in sight. Under the picture, Try out begins with
  * "Compare on the frame": one block that sends the comparison, says where it
  * is, and once the frame has it takes the winner. After the picture's
  * settings come two sections for all frames, Rendering and Render cache
@@ -120,7 +124,7 @@ import {
   tileDate,
 } from "./parts.js";
 import { lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
-import { CACHE_FEW, CACHE_MANY, cacheHtml, compareHtml, compareLiveText, comparePointerHtml, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
+import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
 import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
@@ -132,6 +136,14 @@ const POLL_MS = 5000;
 const POLL_BUSY_MS = 2000;
 /** Tiles the mosaic has room for at its widest. */
 const TILES = 21;
+/** A sample's small picture that could not be loaded is tried again after this long, doubled with each failure, a minute at most. */
+const SAMPLE_PIC_RETRY_MS = 2000;
+const SAMPLE_PIC_RETRY_MAX_MS = 60_000;
+/**
+ * What this open page calls itself when it asks for samples (PIXD-190): pixdcon holds a page's sample renders while
+ * that page keeps asking, apart from every other page's. Made once per page load; it names nobody.
+ */
+const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /** @typedef {{text: string, tone: "ok"|"bad"|"", until: number}} Note */
 
@@ -179,10 +191,15 @@ const TILES = 21;
  * @property {number} retryAt
  * @property {Note|null} cpNote how the last step of "Compare on the frame" went (the method chosen, or why not)
  * @property {string|null} cpSaid what the screen reader was last told of the comparison; null before the first paint
- * @property {{sig: string, answer: any, asking: boolean, askedAt: number, error: string}} samples the samples of the
- *   frame's photo in every look and method (OpenPaper): what they were asked for, pixdcon's answer, and whether a
- *   question is on its way
- * @property {string} looking the photo whose own look is being saved in the chooser, "" for none
+ * @property {{sig: string, answer: any, asking: boolean, askedAt: number, error: string, again: boolean, pics: Map<string, {fails: number, retryAt: number, trying: string, ok: boolean}>}} samples
+ *   the samples of the frame's photo in every look and method (OpenPaper): what they were asked for, pixdcon's answer,
+ *   and whether a question is on its way; `pics`: the small pictures that could not be loaded, by address (how often,
+ *   when the next try is due, the address of the try that runs or went through, "" between tries, and whether it went
+ *   through); `again`: one of them just failed, so pixdcon is asked anew whether its render is still there
+ * @property {Map<string, {want: string|null, dirty: boolean}>} looks the photos whose own look is being saved in the
+ *   chooser, by guid: the look last chosen for it, and whether that choice has yet to be sent. One request at a time
+ *   per photo; each photo's queue runs by itself, whichever photo is picked meanwhile
+ * @property {string} imgRender how the drawn picture's render stood at the last paint (OpenPaper)
  */
 
 /** @type {HTMLElement|null} */
@@ -703,8 +720,9 @@ function newCard(frame) {
     retryAt: 0,
     cpNote: null,
     cpSaid: null,
-    samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "" },
-    looking: "",
+    samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "", again: false, pics: new Map() },
+    looks: new Map(),
+    imgRender: "",
   };
   return card;
 }
@@ -787,6 +805,10 @@ function paintDevice(card, now) {
     setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
   }
   const want = pictureOf(frame);
+  // OpenPaper: a preview that could not be had is asked for again as soon as its render is there, not only after the pause.
+  const renderNow = frame.type === "openpaper" ? String(frame.render?.state ?? "") : "";
+  if (renderNow === "ready" && card.imgRender !== "ready" && card.imgState === "failed") card.retryAt = 0;
+  card.imgRender = renderNow;
   if (!want) {
     if (card.imgKey) img.removeAttribute("src");
     img.hidden = true;
@@ -802,7 +824,7 @@ function paintDevice(card, now) {
   }
   setAttr(device, "data-state", card.imgState);
   setAttr(img, "alt", frame.capabilities.includes("images") ? `What ${frame.displayName || frame.name} shows` : `The photo ${frame.displayName || frame.name} shows`);
-  setHtml(cq(card, ".dv-empty"), deviceEmptyHtml(frame, data.album, card.imgState));
+  setHtml(cq(card, ".dv-empty"), deviceEmptyHtml(frame, data.album, card.imgState, data.render?.frames?.[frame.name]));
 }
 
 /** @param {HTMLElement} slot @param {Note|null} note how something went: a line with its mark, or nothing */
@@ -1116,46 +1138,84 @@ function paintPickerLook(card, can) {
   const first = select.options[0];
   const text = `As the frame: ${lookOf(frame.settings?.look).name}`;
   if (first && first.textContent !== text) first.textContent = text;
-  // While its own save runs it stays as it is: disabling it would take the keyboard away.
-  if (!card.looking) select.disabled = !can;
-  const value = (card.picker?.selected && frame.photoLooks?.[card.picker.selected]) || "";
-  if (!card.looking && select.value !== value) select.value = value;
+  const picked = card.picker?.selected ?? "";
+  // The picked photo's own save runs: the field shows what was chosen for it last, and stays as it is (disabling it
+  // would take the keyboard away). Another photo's save says nothing here.
+  const saving = picked ? card.looks.get(picked) : undefined;
+  if (!saving) select.disabled = !can;
+  const value = saving ? (saving.want ?? "") : (picked && frame.photoLooks?.[picked]) || "";
+  if (select.value !== value) select.value = value;
+}
+
+/**
+ * A photo's own look on a frame, or the frame's again (null): the one place that sends it.
+ *
+ * @param {string} name the frame @param {string} guid the photo @param {string|null} look
+ * @returns {Promise<any>} `{guid, look, warning?}`
+ */
+function sendPhotoLook(name, guid, look) {
+  return call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos/${encodeURIComponent(guid)}/look`, { look });
 }
 
 /**
  * The picked photo gets a look of its own, or the frame's again (`PATCH …/photos/<guid>/look`). The answer is shown
  * at once; which of the photo's renders fits the frame now is asked for quietly, without building the grid anew.
  *
+ * What is wanted is kept per photo (`card.looks`), and each photo's choices go out by themselves, one request at a
+ * time: a choice made while that photo's request runs goes when it is through, and picking another photo meanwhile
+ * neither drops it nor holds up the other photo's choice.
+ *
  * @param {Card} card @param {HTMLSelectElement} select
  */
 async function setPhotoLook(card, select) {
   const picker = card.picker;
   const guid = picker?.selected ?? "";
-  if (!picker || !guid || card.looking) return;
-  const name = card.frame.name;
-  card.looking = guid;
+  if (!picker || !guid) return;
+  const want = select.value || null;
   picker.error = "";
+  const running = card.looks.get(guid);
+  if (running) {
+    // This photo's request runs: its queue sends the newest choice when that is through.
+    running.want = want;
+    running.dirty = true;
+    return;
+  }
+  const mine = { want, dirty: true };
+  card.looks.set(guid, mine);
+  const name = card.frame.name;
   paintPicker(card);
-  try {
-    // One request at a time; a choice made while one runs goes when it is through (the field keeps the keyboard).
-    for (;;) {
-      const want = select.value || null;
-      const answer = await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos/${encodeURIComponent(guid)}/look`, { look: want });
+  let failed = "";
+  while (mine.dirty) {
+    mine.dirty = false;
+    try {
+      const answer = await sendPhotoLook(name, guid, mine.want);
       const looks = { ...(card.frame.photoLooks ?? {}) };
       if (typeof answer.look === "string") looks[guid] = answer.look;
       else delete looks[guid];
       card.frame = { ...card.frame, photoLooks: looks };
       if (typeof answer.warning === "string") say(answer.warning, "bad");
-      if (card.picker !== picker || picker.selected !== guid || (select.value || null) === want) break;
+      failed = "";
+    } catch (error) {
+      // A newer choice for this photo waits: it is what counts, and it is sent next.
+      failed = reason(error);
     }
-    const list = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
-    if (card.picker === picker) for (const photo of picker.photos) if (Array.isArray(photo.renders)) photo.renders = list.renders?.[photo.guid] ?? [];
-  } catch (error) {
-    if (card.picker === picker) picker.error = `The look was not saved: ${reason(error)}`;
-    // The field shows what pixdcon has, not what did not go through.
-    if (card.picker === picker && picker.selected === guid) select.value = card.frame.photoLooks?.[guid] ?? "";
   }
-  card.looking = "";
+  card.looks.delete(guid);
+  if (failed && card.picker) {
+    // The field shows what pixdcon has, not what did not go through (paintPickerLook); a photo that is no longer the
+    // picked one is named.
+    const photo = card.picker.photos.find((each) => each.guid === guid);
+    const which = card.picker.selected === guid ? "The look" : `The look of the photo${taken(photo?.taken) ? ` taken ${taken(photo?.taken)}` : ""}`;
+    card.picker.error = `${which} was not saved: ${failed}`;
+  }
+  if (!failed) {
+    try {
+      const list = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
+      if (card.picker) for (const photo of card.picker.photos) if (Array.isArray(photo.renders)) photo.renders = list.renders?.[photo.guid] ?? [];
+    } catch {
+      // The marks on the tiles stay as they were; the next list has them.
+    }
+  }
   paintPicker(card);
   await refresh();
 }
@@ -1399,7 +1459,11 @@ function paintPaper(card, now) {
   // new comparison is up.
   const note = card.cpNote && (card.cpNote.tone === "bad" || !frame.comparison) ? card.cpNote : null;
   const block = cq(card, ".cp");
-  keepFocus(block, () => setHtml(block, compareHtml(frame, now, { note })));
+  // The photo a comparison would be of (the one chosen to come, else the one offered to the frame) may have a look of
+  // its own, which sets its method: that is the one marked "Current" before a comparison is sent.
+  const drawn = data.render?.frames?.[frame.name];
+  const ownLook = frame.photoLooks?.[drawn?.next?.guid ?? drawn?.showing?.guid];
+  keepFocus(block, () => setHtml(block, compareHtml(frame, now, { note, current: ownLook ? looks?.[ownLook]?.dither : undefined })));
   // For the screen reader: the comparison's state, said when it changes (not the state the card appears with).
   const heard = compareLiveText(frame, note);
   if (card.cpSaid !== null && card.cpSaid !== heard) cq(card, ".cp-live").textContent = heard;
@@ -1433,48 +1497,80 @@ function paintPaper(card, now) {
   if (card.el.hasAttribute("data-go-rendering") && inSight(card, '[data-group="rendering"]')) showRendering(card);
 }
 
-/** @param {any} sample a sample of the answer, or nothing @param {string} error why the answer could not be had @returns {[string, string]} the word on a sample without its picture, and what the pointer is told */
-function sampleWord(sample, error) {
+/**
+ * @param {any} sample a sample of the answer, or nothing @param {string} error why the answer could not be had
+ * @param {boolean} [nopic] its render is there, but its small picture could not be loaded
+ * @returns {[string, string]} the words on a sample without its picture, and what the pointer is told
+ */
+function sampleWord(sample, error, nopic = false) {
   if (!sample) return error ? ["No sample", error] : ["", ""];
   if (sample.state === "rendering") return [`Rendering…${typeof sample.progress === "number" ? ` ${Math.round(sample.progress * 100)} %` : ""}`, ""];
   if (sample.state === "queued") return ["Queued", "It is rendered when the renderer is free"];
   if (sample.state === "missing") return ["Waiting", "Not rendered yet"];
-  if (sample.state === "failed") return ["No sample", String(sample.error ?? "The render failed")];
+  if (sample.state === "failed") return [`Not rendered: ${String(sample.error ?? "the render failed")}`, "pixdcon tries again by itself after a pause"];
+  if (nopic) return ["Picture not loaded", "Its small picture could not be loaded; it is tried again"];
   return ["", ""];
 }
 
 /**
  * The samples' pictures, from pixdcon's answer: a sample whose render is ready gets its two small pictures (they
  * show once they loaded: onPicture); one that is not says how it stands, and shows no picture of another setting.
- * Under the looks' hint: whose photo the samples are of.
+ * A look's card says it over its picture's place, a mixing method in its row, where the two small boxes have no room
+ * for words. Under the looks' hint: whose photo the samples are of.
+ *
+ * A small picture that could not be loaded (`card.samples.pics`) has no address between its tries, so nothing broken
+ * shows; its sample says "Picture not loaded", and it is asked for again when its pause is over.
  *
  * @param {Card} card
  */
 function paintSamples(card) {
   const form = card.form;
   if (!form) return;
-  const { answer, error } = card.samples;
+  const { answer, error, pics } = card.samples;
   const turn = Number(answer?.turn) || 0;
+  const now = Date.now();
+  /** @type {Set<string>} */
+  const wanted = new Set();
   for (const box of form.querySelectorAll("[data-sample]")) {
     const [kind, id] = (box.getAttribute("data-sample") ?? "").split(":");
     const sample = kind === "look" ? answer?.looks?.[id] : answer?.methods?.[id];
     const ready = sample?.state === "ready" && typeof sample.id === "string";
     const [view, dots] = box.querySelectorAll("img");
-    for (const [img, mark, src] of /** @type {Array<[Element|undefined, string, string|null]>} */ ([
+    let nopic = false;
+    for (const [img, mark, own] of /** @type {Array<[Element|undefined, string, string|null]>} */ ([
       [view, "data-loaded", ready ? sampleSrc(sample.id, turn) : null],
       [dots, "data-dots", ready ? sampleSrc(sample.id, turn, true) : null],
     ])) {
-      if (!img || img.getAttribute("src") === src) continue;
+      if (!img) continue;
+      let src = own;
+      const bad = own ? pics.get(own) : undefined;
+      if (own) wanted.add(own);
+      if (own && bad) {
+        // Its pause is over: one more try, under an address of its own (the failed one is not asked for from memory).
+        // A try that went through stays the picture's address: it is on screen, and nothing is loaded anew.
+        if (!bad.ok && !bad.trying && now >= bad.retryAt) bad.trying = `${own}&t=${bad.fails}`;
+        src = bad.trying || null;
+        if (!bad.ok && mark === "data-loaded") nopic = true;
+      }
+      if (img.getAttribute("src") === src) continue;
       // Another render, or none: what is on screen is of a setting that no longer applies.
       box.removeAttribute(mark);
       setAttr(img, "src", src);
     }
-    setAttr(box, "data-state", sample ? sample.state : error ? "failed" : "wait");
-    const [word, title] = sampleWord(sample, error);
+    const state = sample ? (nopic ? "nopic" : sample.state) : error ? "failed" : "wait";
+    setAttr(box, "data-state", state);
+    const [word, title] = sampleWord(sample, error, nopic);
     const wait = box.querySelector(".lk-wait");
     if (wait && wait.textContent !== word) wait.textContent = word;
+    // A method's row: the same words under its name.
+    const row = kind === "dither" ? box.closest(".mx-o") : null;
+    const said = row?.querySelector(".mx-st");
+    if (said && said.textContent !== word) said.textContent = word;
+    if (row) setAttr(row, "data-sample-state", word ? state : null);
     setAttr(box, "title", title || null);
   }
+  // A picture that is no longer asked for (another render, another photo) is not tried again.
+  for (const address of pics.keys()) if (!wanted.has(address)) pics.delete(address);
   const line = form.querySelector(".lk-of");
   if (!line) return;
   const own = answer ? card.frame.photoLooks?.[answer.guid] : undefined;
@@ -1504,8 +1600,9 @@ function sampleSig(card) {
 
 /**
  * Whether a card's samples are to be asked for now: only while its looks are in sight; when what they are asked for
- * changed; while one is on its way, with the overview's busy rhythm; and after a while when one failed or the
- * answer could not be had.
+ * changed; while one is on its way, with the overview's busy rhythm; when a small picture could not be loaded (at
+ * once: its render may be gone, and pixdcon says so; and again for each new try); and after a while when one failed
+ * or the answer could not be had.
  *
  * @param {Card} card @param {number} now
  */
@@ -1513,6 +1610,7 @@ function samplesDue(card, now) {
   const state = card.samples;
   if (card.frame.type !== "openpaper" || state.asking || !inSight(card, ".lk-grid")) return false;
   if (sampleSig(card) !== state.sig) return true;
+  if (state.again || [...state.pics.values()].some((bad) => !bad.ok && !bad.trying && now >= bad.retryAt)) return true;
   const all = state.answer ? [...Object.values(state.answer.looks ?? {}), ...Object.values(state.answer.methods ?? {})] : [];
   if (all.some((/** @type {any} */ sample) => ["queued", "rendering", "missing"].includes(sample.state))) return now - state.askedAt >= POLL_BUSY_MS;
   return (!state.answer || all.some((/** @type {any} */ sample) => sample.state === "failed")) && now - state.askedAt >= 60_000;
@@ -1520,8 +1618,8 @@ function samplesDue(card, now) {
 
 /**
  * Ask pixdcon which renders a card's samples are (`GET …/samples`; with the methods once Fine-tune is unfolded).
- * Asking starts the renders that are missing. One question per card at a time; the answer is shown as the answer
- * to what was asked.
+ * Asking starts the renders that are missing and holds them for this page (`consumer`) until a while after its last
+ * question. One question per card at a time; the answer is shown as the answer to what was asked.
  *
  * @param {Card} card
  */
@@ -1530,11 +1628,12 @@ async function askSamples(card) {
   const sig = sampleSig(card);
   const name = card.frame.name;
   state.asking = true;
+  state.again = false;
   state.askedAt = Date.now();
   try {
     state.answer = JSON.parse(sig).at(-1)
-      ? await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/samples?methods=1`)
-      : await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/samples`);
+      ? await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/samples?consumer=${CONSUMER}&methods=1`)
+      : await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/samples?consumer=${CONSUMER}`);
     state.error = "";
   } catch (error) {
     state.error = reason(error);
@@ -1544,6 +1643,40 @@ async function askSamples(card) {
   state.sig = sig;
   state.asking = false;
   if (data && root?.isConnected && cards.get(name) === card) paintSamples(card);
+}
+
+/**
+ * A sample's small picture arrived or could not be had (onPicture). Loaded: it shows, and what was counted against
+ * its address is forgotten. Not loaded: nothing of it shows; it is counted, its next try is put off (2 s, doubled
+ * each time, a minute at most), and pixdcon is asked at once whether the render is still there: a render that left
+ * the cache meanwhile comes back as "not rendered yet" and is rendered again, instead of a picture that never comes.
+ *
+ * @param {HTMLImageElement} img @param {boolean} failed
+ */
+function samplePicture(img, failed) {
+  const box = /** @type {Element} */ (img.closest("[data-sample]"));
+  const mark = box.querySelector("img") === img ? "data-loaded" : "data-dots";
+  const src = img.getAttribute("src");
+  if (!src) {
+    box.removeAttribute(mark);
+    return;
+  }
+  const card = cards.get(img.closest("[data-frame]")?.getAttribute("data-frame") ?? "");
+  const address = src.replace(/&t=\d+$/, "");
+  setAttr(box, mark, failed ? null : "");
+  if (!card) return;
+  const pics = card.samples.pics;
+  const bad = pics.get(address);
+  if (!failed) {
+    // Under its own address: nothing is counted any more. Under a try's: that address stays the picture's.
+    if (bad && src !== address) bad.ok = true;
+    else pics.delete(address);
+  } else {
+    const fails = (bad?.fails ?? 0) + 1;
+    pics.set(address, { fails, retryAt: Date.now() + Math.min(SAMPLE_PIC_RETRY_MAX_MS, SAMPLE_PIC_RETRY_MS * 2 ** (fails - 1)), trying: "", ok: false });
+    card.samples.again = true;
+  }
+  if (data && root?.isConnected) paintSamples(card);
 }
 
 /** @param {number} now whether the renders of all frames are to be asked for: only while a card shows them */
@@ -1588,7 +1721,10 @@ function paintAllRenders() {
 }
 
 /**
- * The Rendering and Render cache sections of a card's form. "Last renders" stays unfolded as the person left it.
+ * The Rendering and Render cache sections of a card's form. The queue's slot is written anew whenever it changed,
+ * which is every answer while a render runs. "Last renders" is not part of it: its element stays (settings.js wrote
+ * it once), only its list's rows and its count change, so the keyboard stays on its summary and it stays folded or
+ * unfolded as the person left it.
  *
  * @param {Card} card
  */
@@ -1603,8 +1739,15 @@ function paintRenders(card) {
     const sum = queue.querySelector(".rg-sum");
     const text = queueSummary(renders.stats);
     if (sum && sum.textContent !== text) sum.textContent = text;
-    const recent = slot.querySelector("details.rq-recent");
-    keepFocus(slot, () => setHtml(slot, queueHtml(renders.stats, { ...view, recentOpen: recent instanceof HTMLDetailsElement && recent.open })));
+    keepFocus(slot, () => setHtml(slot, queueHtml(renders.stats, view)));
+    const recent = queue.querySelector("details.rq-recent");
+    if (recent) {
+      const last = recentHtml(renders.stats, view);
+      setHtml(recent.querySelector("ul"), last.rows);
+      const count = recent.querySelector(".rq-recent-n");
+      if (count && count.textContent !== String(last.count)) count.textContent = String(last.count);
+      setAttr(recent, "hidden", last.count ? null : "");
+    }
   }
   const cache = form.querySelector('[data-group="cache"]');
   const list = cache?.querySelector(".rc-slot");
@@ -1712,9 +1855,15 @@ async function sendSettings(card, settings) {
 
 /**
  * "Compare on the frame", once a comparison is up: Cancel and "Back to the photos" end it (`DELETE
- * …/comparison-card`); a quarter's button takes its method as the frame's (its `dither`, through the save queue,
- * unless it is the frame's already) and ends the comparison. One request about the frame's picture at a time, like
- * every try.
+ * …/comparison-card`); a quarter's button takes its method and ends the comparison. One request about the frame's
+ * picture at a time, like every try.
+ *
+ * Taking a method means the compared photo gets it. The method becomes the frame's (its `dither`, through the save
+ * queue). A photo with a look of its own takes its method from that look, whatever the frame's is, so the look is
+ * taken off the photo (`PATCH …/photos/<guid>/look` with null; the block said so before the click). Then pixdcon is
+ * asked what the photo gets now, and only when that is the method taken does the block say so and the comparison
+ * end. Anything else is said as what it is, and the comparison stays up. The quarter marked "Current" changes
+ * nothing.
  *
  * @param {string} act "cp-back" or "cp-use" @param {Card} card @param {HTMLElement} button
  */
@@ -1722,17 +1871,40 @@ async function compareAction(act, card, button) {
   if (card.picking || card.removing) return;
   const name = card.frame.name;
   const method = button.dataset.method ?? "";
-  const kept = method === String(card.frame.comparison?.methods?.[3] ?? card.frame.settings?.dither);
   if (act === "cp-use" && !method) return;
+  const kept = method === compareCurrent(card.frame);
+  const guid = typeof card.frame.comparison?.guid === "string" ? card.frame.comparison.guid : "";
+  const own = guid ? card.frame.photoLooks?.[guid] : undefined;
+  const word = methodOf(method).name;
   card.picking = true;
   card.cpNote = null;
   for (const each of card.el.querySelectorAll(".fp-try button")) each.setAttribute("aria-disabled", "true");
   try {
-    const failed = act === "cp-use" && !kept ? await sendSettings(card, { dither: method }) : "";
-    if (failed) throw new Error(`${methodOf(method).name} was not set: ${failed}`);
+    let text = `${word} it is. The photo returns on the frame's next fetch.`;
+    if (act === "cp-use" && !kept) {
+      if (card.frame.settings?.dither !== method) {
+        const failed = await sendSettings(card, { dither: method });
+        if (failed) throw new Error(`${word} was not set: ${failed}`);
+      }
+      if (own) {
+        try {
+          await sendPhotoLook(name, guid, null);
+        } catch (error) {
+          throw new Error(`${word} is the frame's method now, but this photo keeps its own look (${lookOf(own).name}) and the method that sets: ${reason(error)}`, { cause: error });
+        }
+      }
+      // pixdcon's word for what the photo gets now, before anything is said of it.
+      const frames = await call("GET", "/api/v2/frames");
+      const view = (frames?.clients ?? []).find((/** @type {any} */ client) => client.name === name);
+      const got = guid && view?.comparison?.guid === guid ? view.comparison.current : guid && view?.render?.guid === guid ? view.render.mixing : undefined;
+      if (got !== undefined && got !== method) throw new Error(`${word} was not taken for this photo: pixdcon renders it with ${methodOf(got).name}.`);
+      text =
+        got === method
+          ? `${word} it is. The photo returns in it on the frame's next fetch.${own ? ` Its own look (${lookOf(own).name}) was removed.` : ""}`
+          : `${word} is the frame's method now.`;
+    }
     await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`);
-    if (act === "cp-use")
-      card.cpNote = { text: `${methodOf(method).name} it is. The photo returns ${kept ? "" : "in it "}on the frame's next fetch.`, tone: "ok", until: Date.now() + 12_000 };
+    if (act === "cp-use") card.cpNote = { text, tone: "ok", until: Date.now() + 12_000 };
   } catch (error) {
     card.cpNote = { text: reason(error), tone: "bad", until: Date.now() + 12_000 };
   } finally {
@@ -2559,11 +2731,9 @@ function onPicture(event) {
     if (data && root?.isConnected) paintDevice(card, Date.now());
   } else if (img.parentElement?.classList.contains("mz") || img.parentElement?.classList.contains("pp-img"))
     img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
-  else if (img.closest("[data-sample]")) {
-    // A sample's picture (PIXD-190): it shows once it is there. The first of a sample's two is the panel's view, the second its dots.
-    const box = /** @type {Element} */ (img.closest("[data-sample]"));
-    setAttr(box, box.querySelector("img") === img ? "data-loaded" : "data-dots", failed || !img.hasAttribute("src") ? null : "");
-  } else if (failed) img.hidden = true;
+  // A sample's picture (PIXD-190): it shows once it is there; one that could not be had is counted and tried again.
+  else if (img.closest("[data-sample]")) samplePicture(img, failed);
+  else if (failed) img.hidden = true;
 }
 
 /** @param {HTMLElement} target */

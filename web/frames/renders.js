@@ -23,7 +23,7 @@
 import { icon } from "../js/dom.js";
 import { clockShort, esc, grouped } from "../js/format.js";
 import { taken } from "./dates.js";
-import { methodOf, renderName } from "./looks.js";
+import { isNew, lookOf, methodOf, renderName } from "./looks.js";
 import { openPaperCountdown } from "./openpaper.js";
 import { bytes, plural, whenText } from "./parts.js";
 import { thumbSrc } from "./picker.js";
@@ -150,25 +150,47 @@ export function compareState(frame) {
   return c.state === "failed" ? "failed" : "rendering";
 }
 
-/** @param {any} frame @returns {string[]} the four methods of the quarters: the comparison's, or what one sent now would have */
-function quarters(frame) {
+/** The method until now: what the last quarter shows when the photo's own method is one of the first three. */
+const UNTIL_NOW = "jarvis-judice-ninke";
+
+/**
+ * The method the compared photo has now: pixdcon's word while a comparison
+ * is up (`comparison.current`: the photo's own look counts), else what the
+ * page reckons for the photo a comparison would be of (`reckoned`), else
+ * the frame's setting.
+ *
+ * @param {any} frame @param {unknown} [reckoned] @returns {string}
+ */
+export function compareCurrent(frame, reckoned) {
+  return String(frame?.comparison?.current ?? reckoned ?? frame?.settings?.dither ?? "");
+}
+
+/**
+ * The four methods of the quarters, none twice: the comparison's as pixdcon
+ * says them, or what one sent now would have (Feedback, Balance, Print, then
+ * the photo's own method; when that is one of the three, the method until
+ * now, as pixdcon renders it: src/frames/looks.js comparisonMethods).
+ *
+ * @param {any} frame @param {unknown} [reckoned] see compareCurrent @returns {string[]}
+ */
+function quarters(frame, reckoned) {
   const methods = frame?.comparison?.methods;
-  return Array.isArray(methods) && methods.length === 4 ? methods : ["feedback", "balance", "print", String(frame?.settings?.dither ?? "")];
+  if (Array.isArray(methods) && methods.length === 4) return methods;
+  const current = compareCurrent(frame, reckoned);
+  return ["feedback", "balance", "print", isNew(current) ? UNTIL_NOW : current];
 }
 
 /**
  * Which quarter of the comparison is a method's own, while one is on its
  * way or on the frame: Feedback, Balance and Print have the first three;
- * the last is the frame's own method when it is none of those.
+ * the last is the photo's own method, or the method until now.
  *
  * @param {any} frame @param {string} method @returns {number} 0…3, -1 for none
  */
 export function quarterOf(frame, method) {
   const state = compareState(frame);
   if (state !== "waiting" && state !== "shown") return -1;
-  const methods = quarters(frame);
-  const first = methods.slice(0, 3).indexOf(method);
-  return first >= 0 ? first : methods[3] === method ? 3 : -1;
+  return quarters(frame).indexOf(method);
 }
 
 /** @param {number} quarter @returns {string} "the top left quarter of the comparison" */
@@ -184,28 +206,38 @@ export function quarterText(quarter) {
  * step did not go through). The line is not a live region: its figures move
  * with every answer; what is announced is compareLiveText.
  *
+ * A method is in one quarter only. "Current" marks the one the photo has
+ * now, wherever it lies: taking it keeps what is set. A photo with a look
+ * of its own says so before a winner is taken: the look sets the method
+ * for that photo, so taking another method takes the look away.
+ *
  * @param {any} frame @param {number} now
- * @param {{busy?: boolean, note?: {text: string, tone: string}|null}} [view]
+ * @param {{busy?: boolean, note?: {text: string, tone: string}|null, current?: unknown}} [view] `current`: the method of
+ *   the photo a comparison would be of, as the page reckons it (compareCurrent)
  * @returns {string} HTML
  */
 export function compareHtml(frame, now, view = {}) {
   const name = esc(frame.name);
   const state = compareState(frame);
-  const methods = quarters(frame);
+  const methods = quarters(frame, view.current);
+  const mine = compareCurrent(frame, view.current);
   const shown = state === "shown";
   const off = view.busy ? ' aria-disabled="true"' : "";
   const cells = methods
     .map((id, q) => {
       const method = methodOf(id);
-      const current = q === 3;
+      const current = id === mine;
       const tag = current ? "<small>Current</small>" : method.group === "new" ? "<small>New</small>" : "";
       return shown
         ? `<button class="cp-c" type="button" data-act="cp-use" data-name="${name}" data-method="${esc(id)}" data-q="${q}"${off} aria-label="${current ? "Keep" : "Use"} ${esc(method.name)}, the ${QUARTER_WORDS[q]} quarter"><span>${current ? "Keep" : "Use"} ${esc(method.short)}</span>${tag}</button>`
         : `<span class="cp-c"><span>${esc(method.short)}</span>${tag}</span>`;
     })
     .join("");
+  const own = shown ? frame.photoLooks?.[frame.comparison?.guid] : undefined;
   const text = shown
-    ? "On the frame now. Judge from across the room, then look at faces and sky up close. Which quarter wins?"
+    ? `On the frame now. Judge from across the room, then look at faces and sky up close. Which quarter wins?${
+        own ? ` This photo has a look of its own (${esc(lookOf(own).name)}), which sets its method: taking another method removes that look.` : ""
+      }`
     : "The photo on the frame in four quarters, each labelled with its method.";
   const back = (/** @type {string} */ word) => `<button class="btn" type="button" data-act="cp-back" data-name="${name}"${off}>${word}</button>`;
   let button = `<button class="btn primary" type="button" data-act="op-comparison" data-name="${name}"${off}>Send the comparison</button>`;
@@ -306,7 +338,9 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
     const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(view.total) > 0 ? `/${Number(view.total)}` : ""}</span>` : "";
     const when = render?.state === "failed" ? "not rendered" : pending ? "rendered first, then it comes" : "comes on the frame's next fetch";
     const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
-    return `<span><b>Up next</b>${day ? ` · taken ${esc(day)}` : ""}${place}</span><span>${name ? `${esc(name)} · ` : ""}${when} · ${back}</span>`;
+    // The way back is an item of its own beside the words, apart by a gap: a separator before it would end the line
+    // above it whenever it wraps.
+    return `<span><b>Up next</b>${day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}</span>`;
   }
   const showing = rendering?.showing;
   if (showing && typeof showing === "object") {
@@ -363,10 +397,11 @@ export function queueSummary(stats) {
 /**
  * The Rendering section of an OpenPaper frame's settings, for all frames:
  * failures first (each with what it means and Try again), the render that
- * runs with its bar, what waits, and folded away the last ones.
+ * runs with its bar, and what waits. The last ones are a list of their own
+ * under it (recentHtml).
  *
  * @param {any} stats `GET /render-cache`; null before the first answer
- * @param {{name: string, clients?: any[], looks?: Record<string, any>, recentOpen?: boolean, busy?: boolean, error?: string}} view
+ * @param {{name: string, clients?: any[], looks?: Record<string, any>, busy?: boolean, error?: string}} view
  *   `name`: the frame whose card this is (its buttons carry it); `error`: why the answer could not be had
  * @returns {string} HTML
  */
@@ -379,7 +414,6 @@ export function queueHtml(stats, view) {
   const clients = view.clients ?? [];
   const queue = Array.isArray(stats.queue) ? stats.queue : [];
   const failures = Array.isArray(stats.failures) ? stats.failures : [];
-  const recent = Array.isArray(stats.recent) ? stats.recent : [];
   const comparisonOf = (/** @type {any} */ row) => clients.find((client) => client.name === row.frame)?.comparison;
   const off = view.busy ? ' aria-disabled="true"' : "";
   let html = "";
@@ -412,19 +446,38 @@ export function queueHtml(stats, view) {
     const ready = papers.length > 0 && papers.every((client) => client.render.state === "ready");
     html += `<p class="rq-idle">${icon("check", "")}<span>Nothing to render.${ready ? ` The next picture of ${papers.length === 1 ? "the frame" : "every frame"} is ready.` : ""}</span></p>`;
   }
-  if (recent.length)
-    html += `<details class="rq-recent"${view.recentOpen ? " open" : ""}><summary><span>Last renders</span><span class="t3 num">${recent.length}</span>${icon("down")}</summary><ul>${recent
+  return html;
+}
+
+/**
+ * "Last renders", folded under the queue: an element of the section that
+ * stays (settings.js writes it once), so the keyboard stays on its summary
+ * and it stays folded or unfolded as the person left it while the queue
+ * above it is written anew with every answer. This is what goes into it.
+ *
+ * @param {any} stats `GET /render-cache`; null before the first answer
+ * @param {{looks?: Record<string, any>}} [view]
+ * @returns {{count: number, rows: string}} how many pixdcon remembers, and the newest eight as the list's items
+ */
+export function recentHtml(stats, view = {}) {
+  const recent = Array.isArray(stats?.recent) ? stats.recent : [];
+  return {
+    count: recent.length,
+    rows: recent
       .slice(0, 8)
       .map((/** @type {any} */ row) => `<li${row.ok ? "" : ' class="bad"'}>${icon(row.ok ? "check" : "alert")}<span>${esc(renderTitle(row))}${row.ok ? "" : ` · ${esc(row.error ?? "Render failed")}`}</span><span class="rk">${esc(renderName(row.look, row.mixing, view.looks, row.kind))}</span><span class="num">${seconds(Number(row.ms) || 0)}</span><span class="num">${esc(clockShort(row.at))}</span></li>`)
-      .join("")}</ul></details>`;
-  return html;
+      .join(""),
+  };
 }
 
 // --- Render cache: how full, which photo has which renders, and the two ways to delete --------------------
 
 /**
- * A photo's renders by name, the ones a frame shows first: "Natural",
- * "Natural · Feedback ×3" where several differ only in tone, crop or caption.
+ * A photo's renders by name, first the ones that fit a frame's settings as
+ * they are now (`frames`: pixdcon lists the frames whose settings give that
+ * render for this photo; whether a frame ever showed the photo it does not
+ * say, and neither does this page): "Natural", "Natural · Feedback ×3"
+ * where several differ only in tone, crop or caption.
  *
  * @param {any[]} renders `[{look, mixing, kind, frames?, fits?}]` @param {Record<string, any>|undefined} looks
  * @returns {Array<{name: string, n: number, frames: string[], fits: boolean}>}
@@ -447,17 +500,18 @@ export function renderGroups(renders, looks) {
 function cacheChip(group, clients) {
   const names = group.frames.map((frame) => frameTitle(clients, frame));
   const title = names.length
-    ? `${names.join(" and ")} ${names.length > 1 ? "show" : "shows"} this render`
+    ? `Fits the settings of ${names.join(" and ")}: the render ${names.length > 1 ? "they get" : "it gets"} of this photo`
     : group.n > 1
       ? `${group.n} renders that differ in tone, crop or caption`
-      : "Kept, not shown by a frame now";
+      : "Kept; fits no frame's settings now";
   return `<span class="rk${names.length ? " use" : ""}" title="${esc(title)}">${esc(group.name)}${group.n > 1 ? ` ×${group.n}` : ""}</span>`;
 }
 
 /**
  * The Render cache section: one figure and a meter (neutral until the
  * share where the limit matters, then amber with what the limit does), the
- * photos by size with their renders as chips, and deletion that asks in
+ * photos by size with their renders as chips (marked: it fits a frame's
+ * settings as they are now), and deletion that asks in
  * place: of one photo's renders, or of all. How a deletion went is one
  * line in the foot; the section's own live line (settings.js, frames.js)
  * announces it, since this markup is written anew with every answer.
@@ -495,11 +549,11 @@ export function cacheHtml(stats, list, view) {
       const size = bytes(Number(photo.bytes) || 0);
       const renders = Array.isArray(photo.renders) ? photo.renders : [];
       const groups = renderGroups(renders, view.looks);
-      const shownBy = [...new Set(groups.flatMap((group) => group.frames))].map((frame) => frameTitle(clients, frame));
+      const fits = [...new Set(groups.flatMap((group) => group.frames))].map((frame) => frameTitle(clients, frame));
       const guid = esc(photo.guid);
       if (view.ask === photo.guid || deleting === photo.guid)
-        return `<li class="rc-row ask">${thumbHtml(photo, "rc-th")}<div class="fx-confirm" role="group" aria-label="Delete the renders of ${esc(of)}"><span>Delete the <b>${plural(renders.length, "render")}</b> of ${esc(of)} (${size})? ${shownBy.length ? "The frame keeps the picture it shows; this photo is rendered again." : "It is rendered again when a frame needs it."}</span><span class="fx-confirm-b"><button class="btn" type="button" data-act="rc-no" data-name="${name}"${off}>Cancel</button><button class="btn danger" type="button" data-act="rc-yes" data-name="${name}" data-guid="${guid}"${off}>${deleting === photo.guid ? `${icon("spinner")}Deleting…` : `${icon("trash")}Delete renders`}</button></span></div></li>`;
-      return `<li class="rc-row">${thumbHtml(photo, "rc-th")}<div class="rc-t"><span class="rc-d">${esc(title)}${shownBy.length ? `<small>${esc(shownBy.join(", "))}</small>` : ""}</span><span class="rc-k">${groups.map((group) => cacheChip(group, clients)).join("")}</span></div><span class="rc-sz num">${size}</span><button class="btn fb-sq rc-del" type="button" data-act="rc-ask" data-name="${name}" data-guid="${guid}"${off} aria-label="Delete the renders of ${esc(of)}" title="Delete this photo's renders"><span class="fb-i">${icon("trash", "")}</span></button></li>`;
+        return `<li class="rc-row ask">${thumbHtml(photo, "rc-th")}<div class="fx-confirm" role="group" aria-label="Delete the renders of ${esc(of)}"><span>Delete the <b>${plural(renders.length, "render")}</b> of ${esc(of)} (${size})? ${fits.length ? "A frame keeps the picture it shows; this photo is rendered again when a frame needs it." : "It is rendered again when a frame needs it."}</span><span class="fx-confirm-b"><button class="btn" type="button" data-act="rc-no" data-name="${name}"${off}>Cancel</button><button class="btn danger" type="button" data-act="rc-yes" data-name="${name}" data-guid="${guid}"${off}>${deleting === photo.guid ? `${icon("spinner")}Deleting…` : `${icon("trash")}Delete renders`}</button></span></div></li>`;
+      return `<li class="rc-row">${thumbHtml(photo, "rc-th")}<div class="rc-t"><span class="rc-d">${esc(title)}${fits.length ? `<small>fits ${esc(fits.join(", "))}</small>` : ""}</span><span class="rc-k">${groups.map((group) => cacheChip(group, clients)).join("")}</span></div><span class="rc-sz num">${size}</span><button class="btn fb-sq rc-del" type="button" data-act="rc-ask" data-name="${name}" data-guid="${guid}"${off} aria-label="Delete the renders of ${esc(of)}" title="Delete this photo's renders"><span class="fb-i">${icon("trash", "")}</span></button></li>`;
     })
     .join("");
   const note = view.note ? `${icon(view.note.tone === "bad" ? "alert" : "check")}<span>${esc(view.note.text)}</span>` : "";
@@ -522,7 +576,7 @@ export function cacheHtml(stats, list, view) {
     ${
       entries
         ? list
-          ? `<div class="rc-lh"><span>${heading}</span><span class="rc-key">a frame shows this render</span></div><ul class="rc-list">${rows}</ul>`
+          ? `<div class="rc-lh"><span>${heading}</span><span class="rc-key">fits a frame's settings now</span></div><ul class="rc-list">${rows}</ul>`
           : ""
         : `<p class="rc-empty"><b>No renders.</b>The picture each frame gets next is rendered ahead and kept here, so the frame never waits for it.</p>`
     }

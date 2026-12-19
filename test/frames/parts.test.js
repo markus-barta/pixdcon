@@ -168,8 +168,11 @@ test("frames settings: the night's choices: a list of minutes and 'morning' read
 test("a photo chosen to come next: which one, when it comes, and the way back to its own order", () => {
   const ink = { name: "inkplate6", settings: { sync_at: "03:30" } };
   const chosen = nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: false }, 196);
-  assert.equal(text(chosen), "Up next · taken 5 Dec 2023 · 57/196 Comes after the next sync (03:30), or at once with a long press on the frame · Keep its own order");
+  assert.equal(text(chosen), "Up next · taken 5 Dec 2023 · 57/196 Comes after the next sync (03:30), or at once with a long press on the frame Keep its own order");
   assert.match(chosen, /data-act="pick" data-step="clear" data-name="inkplate6"/);
+  // The way back stands beside the words as an item of its own, apart by a gap: no separator that ends a line when it wraps (PIXD-190 B5).
+  assert.match(chosen, /<span class="cap-act"><span>Comes after the next sync \(03:30\), or at once with a long press on the frame<\/span><button class="link"/);
+  assert.doesNotMatch(chosen, /·\s*<button|·\s*<\/span>/);
   // Handed with a sync: the frame has it.
   assert.match(text(nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: true }, 196)), /The frame has it; it comes at its next change/);
 });

@@ -13,7 +13,9 @@ import { HttpError } from "../core/errors.js";
  * frame that is fetching ("fetch"), the page's preview ("preview") or a sample for the look cards ("sample").
  * @typedef {"current"|"next"|"fetch"|"preview"|"sample"} Reason */
 /** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string,calibrated?:boolean,reason?:Reason}} Request */
-/** @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean,late?:boolean}} Job */
+/** `released`: the page took back what it asked for (a comparison that ended): the job stops although it is not
+ * rendered ahead, and whoever still waited for it has moved on with the frame.
+ * @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean,late?:boolean,released?:boolean}} Job */
 /** @typedef {{id:string,guid:string,look:string,mixing:string,kind:string,frame:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
 /** @typedef {{guid:string,count:number,last:number,kind:string}} Failure */
 const MAX_FAILED_KEYS = 4096;
@@ -23,6 +25,7 @@ const FAILURE_KINDS = new Map([
   ["ERR_WORKER_OUT_OF_MEMORY", "Render worker out of memory"],
   ["RENDER_WORKER_FAILED", "Render worker crashed"],
   ["RENDER_LOW_MEMORY", "Not enough memory"],
+  ["RENDER_GUARD_TIMEOUT", "Render could not start"],
   ["RENDER_STORAGE_FAILED", "Cannot store render"],
 ]);
 
@@ -136,24 +139,46 @@ export class RenderJobs {
   }
   /** A slider or photo choice may supersede many speculative variants.
    * Keep the two useful keys per frame and any shared or promoted work.
+   * A comparison is its frame's alone and asked for at the page's word:
+   * once the frame is to get another picture, nobody waits for it, however
+   * it was asked for and however far it is.
    * @param {string} frame @param {Set<string>} wanted */
   retain(frame, wanted) {
     for (const job of this.pending.values()) {
       if (
         job.frame !== frame ||
-        !job.control.background ||
         job.shared ||
         // A sample is the page's, not the frame's look-ahead: samples() keeps its own set.
         job.reason === "sample" ||
         wanted.has(job.key)
       )
         continue;
-      job.discard = true;
-      job.control.cancel?.();
+      if (job.kind === "comparison") this.#release(job);
+      else if (job.control.background) {
+        job.discard = true;
+        job.control.cancel?.();
+      }
     }
   }
-  /** The page asked for the samples of another photo or of other settings: the frame's sample renders that are no
-   * longer among them stop, unless something else took them over meanwhile.
+  /** @param {Job} job */
+  #release(job) {
+    job.discard = true;
+    job.released = true;
+    // Past halfway too: the four quarters hold the one worker for a long time, for a picture nobody gets.
+    job.control.cancel?.(true);
+  }
+  /** The page took back a render it asked for (a comparison ended there): it stops now, whether it waits or
+   * runs, unless another frame needs the same picture.
+   * @param {string} frame @param {string} key @returns {boolean} true when a render was stopped */
+  release(frame, key) {
+    const job = this.pending.get(key);
+    if (!job || job.frame !== frame || job.shared) return false;
+    this.#release(job);
+    return true;
+  }
+  /** Of the frame's sample renders only those stay that someone still asks for (`wanted`: what every page that
+   * shows this frame's samples asked for, openpaper-admin.js); the others stop, unless something else took them
+   * over meanwhile.
    * @param {string} frame @param {Set<string>} wanted */
   retainSamples(frame, wanted) {
     for (const job of this.pending.values()) {
@@ -208,6 +233,7 @@ export class RenderJobs {
     const existing = this.pending.get(key);
     if (existing) {
       if (existing.frame !== request.frame) existing.shared = true;
+      if (request.reason === "fetch") existing.control.delivery = true;
       if (!background) {
         promote(existing.control);
         // Promoted work is said to be for whoever waits for it now.
@@ -217,8 +243,10 @@ export class RenderJobs {
         existing.reason = request.reason;
       return existing.work;
     }
-    // Reserve room for interactive requests even during a large album sync.
-    if (this.pending.size >= (background ? 56 : 64))
+    // Reserve room for interactive requests even during a large album sync,
+    // and the last places for a frame that fetches: the page cannot take them.
+    const room = request.reason === "fetch" ? 64 : background ? 56 : 60;
+    if (this.pending.size >= room)
       throw new HttpError(503, "render_pending", "Render queue full");
     const { promise, resolve, reject } =
       /** @type {PromiseWithResolvers<Buffer>} */ (Promise.withResolvers());
@@ -231,6 +259,8 @@ export class RenderJobs {
       startedAt: null,
       control: {
         background,
+        // A frame that fetches now may take a place the pool keeps for frames.
+        ...(request.reason === "fetch" ? { delivery: true } : {}),
         progress: (value) => {
           job.progress = value;
           job.startedAt =
@@ -262,7 +292,10 @@ export class RenderJobs {
         resolve(cached);
         return;
       }
-      if (job.discard && job.control.background) throw new Error("Cancelled");
+      // Like a job the pool cancelled: it says nothing about the photo, and a
+      // frame that waited for it keeps its picture (openpaper.js noRoom).
+      if (job.discard && (job.control.background || job.released))
+        throw Object.assign(new Error("Cancelled"), { code: POOL_UNAVAILABLE });
       const run = () => render(job.control, geometry);
       const bmp =
         kind === "comparison" || RESEARCH.includes(mixing)
