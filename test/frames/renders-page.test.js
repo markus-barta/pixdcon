@@ -286,7 +286,7 @@ test("settings form (OpenPaper): Picture opens with nine look cards and Fine-tun
   assert.equal(look.split('data-look="twotone"')[1].split('data-look="twotone-warm"')[0].includes("lk-ink"), true, "on the Two-tone card, and only there");
   assert.equal((look.match(/lk-ink fs-row/g) ?? []).length, 1);
   // The sections after the picture: slots the page fills, kept across a rebuild; the heading takes the focus when jumped to.
-  assert.match(html, /<\/fieldset><section class="fs-g rg" data-group="rendering" data-keep="rendering" aria-labelledby="fx1-rq-h"><div class="rg-h"><h5 id="fx1-rq-h" tabindex="-1">Rendering<\/h5><span class="rg-sum"><\/span><\/div><div class="rq"><\/div><details class="rq-recent" hidden><summary><span>Last renders<\/span><span class="t3 num rq-recent-n"><\/span><svg class="i sm" aria-hidden="true"><use href="#i-down"\/><\/svg><\/summary><ul><\/ul><\/details><\/section>\s*<section class="fs-g rg" data-group="cache" data-keep="cache" aria-labelledby="fx1-rc-h"><div class="rg-h"><h5 id="fx1-rc-h">Render cache<\/h5><span class="rg-sum"><\/span><\/div><div class="rc-slot"><\/div><p class="vh rg-live" aria-live="polite"><\/p><\/section><fieldset class="fs-g" data-group="night">/);
+  assert.match(html, /<\/fieldset><section class="fs-g rg" data-group="rendering" data-keep="rendering" aria-labelledby="fx1-rq-h"><div class="rg-h"><h5 id="fx1-rq-h" tabindex="-1">Rendering<\/h5><span class="rg-sum"><\/span><\/div><div class="rq"><\/div><details class="rq-recent" hidden><summary id="fx1-rq-recent"><span>Last renders<\/span><span class="t3 num rq-recent-n"><\/span><svg class="i sm" aria-hidden="true"><use href="#i-down"\/><\/svg><\/summary><ul><\/ul><\/details><\/section>\s*<section class="fs-g rg" data-group="cache" data-keep="cache" aria-labelledby="fx1-rc-h"><div class="rg-h"><h5 id="fx1-rc-h">Render cache<\/h5><span class="rg-sum"><\/span><\/div><div class="rc-slot"><\/div><p class="vh rg-live" aria-live="polite"><\/p><\/section><fieldset class="fs-g" data-group="night">/);
   // Other frames' forms are as they were: no looks, no sections, their groups in their order.
   const ink6 = settings.formHtml({ name: "inkplate6", type: "inkplate", capabilities: ["images"], schema: CLIENT_TYPES.inkplate.settings, settings: defaultsOf(CLIENT_TYPES.inkplate.settings) }, "fx2", "Europe/Vienna", { looks: PRESETS });
   assert.doesNotMatch(ink6, /lk-|mx-|data-keep|class="ft"|data-group="rendering"/);
@@ -297,12 +297,12 @@ test("settings form (OpenPaper): Picture opens with nine look cards and Fine-tun
 test("settings form (OpenPaper): Fine-tune folds while it is as the look sets it, lists the methods in three groups with the new ones first, and says what does not apply", () => {
   const plain = settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS });
   const fine = (/** @type {string} */ html) => html.slice(html.indexOf("<details"), html.indexOf("</details>"));
-  assert.match(fine(plain), /^<details class="ft">\s*<summary><span class="ft-t">Fine-tune<\/span><span class="ft-sum">As Natural sets it<\/span>/);
+  assert.match(fine(plain), /^<details class="ft">\s*<summary id="fx1-ft-sum"><span class="ft-t">Fine-tune<\/span><span class="ft-sum">As Natural sets it<\/span>/);
   assert.match(fine(plain), /<button class="link" type="button" data-act="ft-reset" data-name="living-room" disabled>.*Reset to Natural<\/button>/);
   // Changed: unfolded, and its line says what; as the person left it wins either way.
   const frame = paper({ settings: { ...defaultsOf(CLIENT_TYPES.openpaper.settings), ...preset("vivid"), dither: "feedback", prepare: "mixtures", brightness: 1.1 } });
   const changed = settings.formHtml(frame, "fx1", undefined, { looks: PRESETS });
-  assert.match(fine(changed), /^<details class="ft" open>\s*<summary><span class="ft-t">Fine-tune<\/span><span class="ft-sum chg">2 changes to Vivid<\/span>/);
+  assert.match(fine(changed), /^<details class="ft" open>\s*<summary id="fx1-ft-sum"><span class="ft-t">Fine-tune<\/span><span class="ft-sum chg">2 changes to Vivid<\/span>/);
   assert.match(fine(changed), /data-act="ft-reset" data-name="living-room">.*Reset to Vivid<\/button>/);
   assert.match(settings.formHtml(frame, "fx1", undefined, { looks: PRESETS, fineOpen: false }), /<details class="ft">/);
   assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS, fineOpen: true }), /<details class="ft" open>/);
@@ -898,7 +898,8 @@ function sampleRig(source) {
   }
   /** @type {Array<[string, string]>} */
   const requests = [];
-  const world = { answer: /** @type {any} */ ({}), now: NOW };
+  /** `hidden`: the tab is in the background (the page's `document.hidden`); `fail`: a part of the address pixdcon answers 500 to. */
+  const world = { answer: /** @type {any} */ ({}), now: NOW, hidden: false, fail: "" };
   const fine = { details: true, open: false };
   const grid = fakeEl();
   const line = fakeEl();
@@ -922,24 +923,29 @@ function sampleRig(source) {
     boxes.push(box);
     return box;
   };
-  const names = ["inSight", "sampleWord", "paintSamples", "sampleSig", "samplesDue", "askSamples", "samplePicture"];
+  const names = ["inSight", "sampleWord", "paintSamples", "sampleSig", "samplesDue", "askSamples", "samplePicture", "retryRender"];
+  /** @type {string[]} */
+  const said = [];
   class FakeDate extends Date {
     static now() {
       return world.now;
     }
   }
   const api = runInNewContext(`const POLL_BUSY_MS = 2000; const SAMPLE_PIC_RETRY_MS = 2000; const SAMPLE_PIC_RETRY_MAX_MS = 60000; const CONSUMER = "page-0123abcd";\n${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
-    data, cards: new Map([["living-room", card]]), root: { isConnected: true }, Date: FakeDate,
+    data, cards: new Map([["living-room", card]]), root: { isConnected: true }, Date: FakeDate, document: world,
+    say: (/** @type {string} */ words, /** @type {string} */ tone) => void said.push(`${tone}: ${words}`), askRenders: async () => {}, refresh: async () => {},
     HTMLElement: class { static [Symbol.hasInstance](/** @type {any} */ v) { return typeof v?.getAttribute === "function"; } }, HTMLDetailsElement: Details,
     setAttr, taken: parts.taken, lookOf: looks.lookOf, sampleSrc: looks.sampleSrc, reason: (/** @type {Error} */ error) => error.message,
     call: async (/** @type {string} */ method, /** @type {string} */ path) => {
       requests.push([method, path]);
+      if (world.fail && path.includes(world.fail)) throw new Error("pixdcon answered 500");
+      if (method === "POST") return { ok: true };
       if (world.answer instanceof Error) throw world.answer;
       return world.answer;
     },
   });
   const sample = (/** @type {string} */ id, /** @type {string} */ state, /** @type {Record<string, unknown>} */ more = {}) => ({ id: KEY(id), state, progress: state === "ready" ? 1 : null, etaMs: null, error: null, ...more });
-  return { api, card, world, requests, fine, grid, line, slot, sample, boxes };
+  return { api, card, world, requests, said, fine, grid, line, slot, sample, boxes };
 }
 
 test("page wiring (OpenPaper): samples are asked for while the looks are in sight, shown when their render is ready, and never shown for another setting", async () => {
@@ -1139,7 +1145,7 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
     const opener = fakeEl();
     const cancel = fakeEl();
     /** @type {any} */
-    const renderState = { stats: { bytes: 64 * 960_630, entries: 64 }, list: cacheList(), listSig: "x", error: "", asking: false, askedAt: 0, many: false, ask: "", askOn: "", busy: "", note: null };
+    const renderState = { stats: { bytes: 64 * 960_630, entries: 64 }, list: cacheList(), listSig: "x", error: "", asking: false, askedAt: 0, many: false, ask: "", askOn: "", pin: null, busy: "", note: null };
     /** What pixdcon holds, as far as these steps go: the frame's method, the compared photo's own look, and whether a
      * comparison is up. What the photo gets is the look's method while it has one (every look here sets JJN). */
     const world = { dither: "jarvis-judice-ninke", own: /** @type {string|null} */ (null), up: true, render: /** @type {any} */ (null) };
@@ -1147,6 +1153,7 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
     const card = {
       frame: comparing({ state: "ready", offered: true, current: "jarvis-judice-ninke" }),
       picking: false, removing: false, cpNote: null,
+      samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "", again: false, pics: new Map() },
       el: fakeEl({ querySelectorAll: () => buttons, querySelector: () => opener, contains: () => false }),
       form: { querySelector: (/** @type {string} */ selector) => (selector === '[data-act="rc-no"]' ? cancel : opener) },
       saver: { busy: false, note: /** @type {string|null} */ (null), flushNow: async () => {}, resend: async (/** @type {any} */ body) => {
@@ -1155,7 +1162,7 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
       } },
     };
     let fail = /** @type {string} */ ("");
-    const seen = { refreshed: 0, asked: 0, painted: 0 };
+    const seen = { refreshed: 0, asked: 0, painted: 0, samples: 0 };
     const names = ["sendSettings", "sendPhotoLook", "compareAction", "retryRender", "resetLook", "closeCacheAsk", "cacheAction"];
     const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
       renders: renderState, cards: new Map([["living-room", card]]), document: { activeElement: null }, CSS: { escape: (/** @type {string} */ value) => value },
@@ -1164,6 +1171,8 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
       refresh: async () => void (seen.refreshed += 1),
       askRenders: async () => void (seen.asked += 1),
       paintAllRenders: () => void (seen.painted += 1),
+      samplesDue: () => true,
+      askSamples: async () => void (seen.samples += 1),
       call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
         requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
         if (fail && path.includes(fail)) throw new Error("pixdcon answered 500");
@@ -1287,6 +1296,7 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
   assert.deepEqual(retry.requests, [["POST", `/api/v2/frames/renders/${KEY("4")}/retry`, undefined]]);
   assert.ok(declared(retry.requests));
   assert.deepEqual([retry.seen.asked, retry.seen.refreshed, retry.said, retry.card.picking], [1, 1, [], false]);
+  assert.equal(retry.seen.samples, 0, "no sample of this card: its samples are not asked for (PIXD-192 item 4 has its own test)");
   retry.failOn("retry");
   await retry.api.retryRender(retry.card, KEY("4"));
   assert.deepEqual(retry.said, ["bad: Not tried again: pixdcon answered 500"]);
@@ -1361,7 +1371,8 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
   assert.match(due, /return now - renders\.askedAt >= \(busy \? POLL_BUSY_MS : POLL_MS\);/);
   const ask = functionSource(source, "askRenders");
   assert.match(ask, /const stats = await call\("GET", "\/api\/v2\/frames\/render-cache"\);/);
-  assert.match(ask, /if \(sig !== renders\.listSig \|\| !renders\.list\) \{\s*renders\.list = renders\.many\s*\? await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_MANY\}`\)\s*: await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_FEW\}`\);/);
+  // PIXD-192 r2 (2): the answer is held back until the kept row is there for it; the two are shown together.
+  assert.match(ask, /if \(sig !== renders\.listSig \|\| !renders\.list\) \{\s*const list = renders\.many\s*\? await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_MANY\}`\)\s*: await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_FEW\}`\);\s*const pin = await repin\(list\);\s*renders\.list = list;\s*renders\.pin = pin;\s*renders\.listSig = sig;\s*\}/);
   assert.match(functionSource(source, "tick"), /if \(!document\.hidden && rendersDue\(now\)\) void askRenders\(\);/);
   // The frames are polled faster while a comparison is on its way, like a picture that is being rendered.
   assert.match(functionSource(source, "pollEvery"), /\["rendering","queued"\]\.includes\(c\.comparison\?\.state\)/);
@@ -1722,7 +1733,7 @@ test("page wiring (OpenPaper): the two sections are painted from what the page k
   // A card without its form has nothing to paint.
   assert.doesNotThrow(() => paintRenders({ frame: paper(), form: null }));
   // The section's element is carried over when the form is built anew (data-keep), "Last renders" with it.
-  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS }), /data-group="rendering" data-keep="rendering"[^>]*>.*?<div class="rq"><\/div><details class="rq-recent" hidden><summary>/);
+  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS }), /data-group="rendering" data-keep="rendering"[^>]*>.*?<div class="rq"><\/div><details class="rq-recent" hidden><summary id="fx1-rq-recent">/);
 });
 
 test("frame drawing (OpenPaper, B7): without a picture it says how that picture's render stands, never \"rendering\" of one that failed or has not begun", async () => {
@@ -1766,4 +1777,525 @@ test("frame drawing (OpenPaper, B7): without a picture it says how that picture'
   const paint = functionSource(page, "paintDevice");
   assert.match(paint, /setHtml\(cq\(card, "\.dv-empty"\), deviceEmptyHtml\(frame, data\.album, card\.imgState, data\.render\?\.frames\?\.\[frame\.name\]\)\);/);
   assert.match(paint, /if \(renderNow === "ready" && card\.imgRender !== "ready" && card\.imgState === "failed"\) card\.retryAt = 0;/);
+});
+
+/**
+ * A document that reads the page's own markup (PIXD-192): what is written to an element's `innerHTML` becomes its
+ * elements, with their attributes; they are found by the selectors the page's form code uses (a tag, classes, an
+ * id and attributes, in one compound); what is written over leaves the document, and the focus goes with it, as
+ * in a browser; an element put back (`replaceWith`) is in the document again, without the focus.
+ */
+function parsedDom() {
+  /** @type {{activeElement: any}} */
+  const document = { activeElement: null };
+  const VOID = new Set(["input", "img", "br", "hr", "use", "rect", "path", "circle", "line", "polyline", "polygon", "ellipse"]);
+  /** @param {any} element */
+  const blurWithin = (element) => {
+    if (document.activeElement && element.contains(document.activeElement)) document.activeElement = null;
+  };
+  /** @param {string} selector one compound: tag, .class, #id, [attr], [attr="value"] */
+  const matcher = (selector) => {
+    const parts = [...selector.matchAll(/^[a-zA-Z][\w-]*|\.[\w-]+|#[\w-]+|\[[\w-]+(?:="[^"]*")?\]/g)].map(([part]) => part);
+    assert.equal(parts.join(""), selector, `a selector this document reads: ${selector}`);
+    return (/** @type {any} */ el) =>
+      parts.every((part) => {
+        if (part.startsWith(".")) return (el.getAttribute("class") ?? "").split(/\s+/).includes(part.slice(1));
+        if (part.startsWith("#")) return el.getAttribute("id") === part.slice(1);
+        if (part.startsWith("[")) {
+          const [, name, value] = /** @type {RegExpExecArray} */ (/^\[([\w-]+)(?:="([^"]*)")?\]$/.exec(part));
+          return value === undefined ? el.hasAttribute(name) : el.getAttribute(name) === value;
+        }
+        return el.tagName === part;
+      });
+  };
+  /** @param {string} tagName @param {Map<string, string>} [attrs] @returns {any} */
+  const element = (tagName, attrs = new Map()) => {
+    /** @type {any} */
+    const self = {
+      tagName,
+      isElement: true,
+      parent: null,
+      root: false,
+      children: /** @type {any[]} */ ([]),
+      focused: 0,
+      get id() {
+        return attrs.get("id") ?? "";
+      },
+      get dataset() {
+        return Object.fromEntries([...attrs].filter(([name]) => name.startsWith("data-")).map(([name, value]) => [name.slice(5), value]));
+      },
+      get open() {
+        return attrs.has("open");
+      },
+      set open(value) {
+        if (value) attrs.set("open", "");
+        else attrs.delete("open");
+      },
+      get isConnected() {
+        for (let at = self; at; at = at.parent) if (at.root) return true;
+        return false;
+      },
+      getAttribute: (/** @type {string} */ name) => attrs.get(name) ?? null,
+      hasAttribute: (/** @type {string} */ name) => attrs.has(name),
+      setAttribute: (/** @type {string} */ name, /** @type {unknown} */ value) => void attrs.set(name, String(value)),
+      removeAttribute: (/** @type {string} */ name) => void attrs.delete(name),
+      contains: (/** @type {any} */ other) => {
+        for (let at = other; at; at = at.parent) if (at === self) return true;
+        return false;
+      },
+      querySelectorAll: (/** @type {string} */ selector) => {
+        const matches = matcher(selector);
+        /** @type {any[]} */
+        const found = [];
+        const walk = (/** @type {any} */ at) => {
+          for (const child of at.children) {
+            if (matches(child)) found.push(child);
+            walk(child);
+          }
+        };
+        walk(self);
+        return found;
+      },
+      querySelector: (/** @type {string} */ selector) => self.querySelectorAll(selector)[0] ?? null,
+      set innerHTML(/** @type {string} */ html) {
+        blurWithin(self);
+        for (const child of self.children) child.parent = null;
+        self.children = [];
+        /** @type {any[]} */
+        const open = [self];
+        for (const [, closing, tag, rest] of String(html).matchAll(/<\/([a-zA-Z][\w-]*)\s*>|<([a-zA-Z][\w-]*)((?:\s+[^\s=>/]+(?:="[^"]*")?)*)\s*\/?>|[^<]+/g)) {
+          if (closing) {
+            assert.equal(open.at(-1).tagName, closing, "well-formed markup");
+            open.pop();
+          } else if (tag) {
+            const child = element(tag, new Map([...rest.matchAll(/([^\s=>/]+)(?:="([^"]*)")?/g)].map(([, name, value]) => [name, value ?? ""])));
+            child.parent = open.at(-1);
+            open.at(-1).children.push(child);
+            if (!VOID.has(tag)) open.push(child);
+          }
+        }
+        assert.equal(open.length, 1, "every element was closed");
+      },
+      replaceWith(/** @type {any} */ other) {
+        const at = self.parent.children.indexOf(self);
+        blurWithin(self);
+        other.parent = self.parent;
+        self.parent.children[at] = other;
+        self.parent = null;
+      },
+      focus() {
+        self.focused += 1;
+        if (self.isConnected) document.activeElement = self;
+      },
+    };
+    return self;
+  };
+  class Html {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.isElement === true;
+    }
+  }
+  class Details {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.isElement === true && value.tagName === "details";
+    }
+  }
+  return { document, element, HTMLElement: Html, HTMLDetailsElement: Details };
+}
+
+test("PIXD-192 (2): a full rebuild of the settings form keeps the keyboard on \"Fine-tune\" and on \"Last renders\"", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const dom = parsedDom();
+  const body = dom.element("body");
+  body.root = true;
+  body.innerHTML = '<div class="fc" data-frame="living-room"><div class="fc-settings"></div></div>';
+  /** @type {any} */
+  const card = { frame: paper(), uid: "fx1", el: body.querySelector(".fc"), form: null, sig: "", saver: { rebased: 0, rebase() { this.rebased += 1; } } };
+  const data = { zone: "Europe/Vienna", types: { openpaper: { looks: PRESETS } } };
+  // The page's own form builder, focus keeper and markup; nothing stands in for them.
+  const buildForm = runInNewContext(`${functionSource(source, "cq")}\n${functionSource(source, "keepFocus")}\n${functionSource(source, "buildForm")}\nbuildForm`, {
+    data, document: dom.document, HTMLElement: dom.HTMLElement, HTMLDetailsElement: dom.HTMLDetailsElement, CSS: { escape: (/** @type {string} */ value) => value },
+    formHtml: settings.formHtml, readForm: () => ({}), sigOf: (/** @type {any} */ frame) => JSON.stringify(frame.settings),
+  });
+  const host = card.el.querySelector(".fc-settings");
+  buildForm(card);
+  assert.equal(card.form, host.querySelector("form"));
+  // Both summaries have a name of their own, one per card: what the keyboard stands on can be found again.
+  const fineSummary = host.querySelector("#fx1-ft-sum");
+  const recentSummary = host.querySelector("#fx1-rq-recent");
+  assert.deepEqual([fineSummary?.tagName, fineSummary?.parent.getAttribute("class"), recentSummary?.tagName, recentSummary?.parent.getAttribute("class")], ["summary", "ft", "summary", "rq-recent"]);
+  assert.equal(host.querySelectorAll("summary").filter((/** @type {any} */ summary) => !summary.id && !summary.dataset.act).length, 0, "no summary of the form without a name");
+
+  // A setting was changed and its save is on its way; the keyboard moves on to "Fine-tune" (unfolded by the person).
+  // The answer arrives: the frame's settings differ, and the whole form is built anew.
+  fineSummary.parent.open = true;
+  fineSummary.focus();
+  card.frame = paper({ settings: { ...paper().settings, contrast: 1.2 }, settingsRev: 8 });
+  buildForm(card);
+  const fineAfter = host.querySelector("#fx1-ft-sum");
+  assert.deepEqual([fineSummary.isConnected, fineAfter !== fineSummary, fineAfter.isConnected], [false, true, true], "Fine-tune is written anew with the form");
+  assert.equal(dom.document.activeElement, fineAfter, "the keyboard is on the new \"Fine-tune\"");
+  assert.deepEqual([fineAfter.parent.open, fineAfter.parent.querySelector(".ft-sum").getAttribute("class")], [true, "ft-sum chg"], "unfolded as it was left, and it says the change");
+
+  // The same with the keyboard on "Last renders" (unfolded). Its section is carried over into the new form: the same
+  // element, taken out of the page and put back, which took its focus. It has the focus again, and stays unfolded.
+  const recent = recentSummary.parent;
+  recent.removeAttribute("hidden");
+  recent.open = true;
+  recentSummary.focus();
+  const before = recentSummary.focused;
+  card.frame = paper({ settings: { ...paper().settings, contrast: 1.3 }, settingsRev: 9 });
+  buildForm(card);
+  assert.equal(host.querySelector("#fx1-rq-recent"), recentSummary, "the same element: nothing in it is loaded or written anew");
+  assert.deepEqual([recentSummary.isConnected, dom.document.activeElement === recentSummary, recentSummary.focused - before, recent.open], [true, true, 1, true]);
+  // An element that was carried over needs no name to be given the focus back: it is there. (A summary without an
+  // id, as both were, lost the keyboard here: keepFocus stopped where it had nothing to search by.)
+  recentSummary.removeAttribute("id");
+  card.frame = paper({ settings: { ...paper().settings, contrast: 1.4 }, settingsRev: 10 });
+  buildForm(card);
+  assert.deepEqual([recentSummary.isConnected, dom.document.activeElement === recentSummary], [true, true], "moved, nameless, focused again");
+  // And the other way: what was written anew and has no successor loses the focus quietly; nothing else is given it.
+  const lost = host.querySelector(".ft-b");
+  lost.focus();
+  card.frame = paper({ settings: { ...paper().settings, contrast: 1.5 }, settingsRev: 11 });
+  buildForm(card);
+  assert.equal(dom.document.activeElement, null);
+  assert.equal(card.saver.rebased, 5);
+});
+
+test("PIXD-192 (3): an open question to delete one photo's renders stays when the cache's ranking moves that photo off the list", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const render = (/** @type {string} */ key, /** @type {number} */ size) => ({ key, look: "natural", mixing: "feedback", kind: "photo", bytes: size, at: NOW, frames: [] });
+  /** The cache as pixdcon has it: photos with their renders. The list's answer is its six largest. @type {Array<{guid: string, taken: string, renders: any[]}>} */
+  let cache = [9, 8, 7, 6, 5, 4, 3, 2].map((n) => ({ guid: `P-${n}`, taken: `2026-08-0${n}`, renders: [render(`a${n}`, n * 100_000), render(`b${n}`, n * 100_000)] }));
+  const sized = () => cache.map((photo) => ({ ...photo, bytes: photo.renders.reduce((sum, row) => sum + row.bytes, 0) })).sort((a, b) => b.bytes - a.bytes);
+  /** @type {Array<[string, string]>} */
+  const requests = [];
+  /** @type {{fail: string, hold: PromiseWithResolvers<void>|null}} */
+  const world = { fail: "", hold: null };
+  /** @type {any} */
+  const state = { stats: null, list: null, listSig: "", error: "", asking: false, askedAt: 0, many: false, ask: "", askOn: "", pin: null, busy: "", note: null };
+  const cancel = fakeEl();
+  const opener = fakeEl();
+  /** @type {any} */
+  const card = { frame: paper(), form: { querySelector: (/** @type {string} */ selector) => (selector === '[data-act="rc-no"]' ? cancel : opener) } };
+  const names = ["askRenders", "askedPhoto", "repin", "closeCacheAsk", "cacheAction"];
+  const api = runInNewContext(`const CACHE_FEW = ${renders.CACHE_FEW}; const CACHE_MANY = ${renders.CACHE_MANY};\n${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
+    renders: state, data: { clients: CLIENTS }, cards: new Map([["living-room", card]]), CSS: { escape: (/** @type {string} */ value) => value },
+    plural: parts.plural, bytes: parts.bytes, reason: (/** @type {Error} */ error) => error.message, paintAllRenders: () => {}, refresh: async () => {},
+    call: async (/** @type {string} */ method, /** @type {string} */ path) => {
+      requests.push([method, path]);
+      if (world.fail && path.includes(world.fail)) throw new Error("pixdcon answered 500");
+      const all = sized();
+      if (path === "/api/v2/frames/render-cache") return { bytes: all.reduce((sum, photo) => sum + photo.bytes, 0), limitBytes: 1024 ** 3, entries: cache.reduce((sum, photo) => sum + photo.renders.length, 0), photos: cache.length };
+      if (path.startsWith("/api/v2/frames/render-cache/photos")) {
+        if (world.hold) await world.hold.promise;
+        return { total: all.length, offset: 0, limit: 6, photos: all.slice(0, Number(/limit=(\d+)/.exec(path)?.[1])) };
+      }
+      const guid = decodeURIComponent(/\/photos\/([^/]+)\/renders$/.exec(path)?.[1] ?? "");
+      if (method === "DELETE") {
+        const gone = cache.find((photo) => photo.guid === guid)?.renders.length ?? 0;
+        cache = cache.filter((photo) => photo.guid !== guid);
+        return { deleted: gone };
+      }
+      return cache.find((photo) => photo.guid === guid)?.renders ?? [];
+    },
+  });
+  /** The section as the card shows it now (frames.js paintRenders hands these on). */
+  const html = () => renders.cacheHtml(state.stats, state.list, { name: "living-room", clients: CLIENTS, looks: PRESETS, ask: state.askOn === "living-room" ? state.ask : "", many: state.many, busy: state.busy, note: state.note, pin: state.pin });
+  const rows = () => [...html().matchAll(/<li class="rc-row( ask)?">.*?<\/li>/gs)].map(([row, ask]) => `${/data-guid="([^"]+)"/.exec(row)?.[1]}${ask ? "?" : ""}`);
+  const question = () => /<li class="rc-row ask">.*?<\/li>/s.exec(html())?.[0] ?? "";
+  const button = (/** @type {string} */ guid) => /** @type {any} */ ({ dataset: { guid } });
+  /** The six largest as pixdcon ranks them now: what the list's answer holds. */
+  const six = () => sized().slice(0, 6).map((photo) => photo.guid);
+
+  await api.askRenders();
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4"]);
+  // The question for the sixth-largest photo: in its row, with Cancel and the button that deletes.
+  await api.cacheAction("rc-ask", card, button("P-4"));
+  assert.deepEqual([rows(), cancel.focused], [["P-9", "P-8", "P-7", "P-6", "P-5", "P-4?"], 1]);
+  assert.match(text(question()), /^Delete the 2 renders of the photo taken 4 Aug 2026 \(781 kB\)\? It is rendered again when a frame needs it\. Cancel Delete renders$/);
+  // Meanwhile another photo gains renders and is larger now: the six largest no longer have the asked photo.
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-3")).renders.push(render("c3", 900_000));
+  await api.askRenders();
+  assert.equal(state.list.photos.some((/** @type {any} */ photo) => photo.guid === "P-4"), false, "the list as answered: without it");
+  // The question is still there, on its photo, after the list's own six; and the heading counts the list's.
+  assert.deepEqual([six(), rows()], [["P-9", "P-8", "P-3", "P-7", "P-6", "P-5"], ["P-9", "P-8", "P-3", "P-7", "P-6", "P-5", "P-4?"]]);
+  assert.match(question(), /<button class="btn" type="button" data-act="rc-no" data-name="living-room">Cancel<\/button><button class="btn danger" type="button" data-act="rc-yes" data-name="living-room" data-guid="P-4">/);
+  assert.match(html(), /<span>The 6 largest of 8 photos<\/span>/);
+  assert.deepEqual([state.ask, state.askOn, state.pin?.guid], ["P-4", "living-room", "P-4"]);
+  // It names what would be deleted now: the photo got a third render since the question was asked.
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-4")).renders.push(render("c4", 50_000));
+  await api.askRenders();
+  assert.match(text(question()), /^Delete the 3 renders of the photo taken 4 Aug 2026 \(830 kB\)\?/);
+  // Answered with yes: that photo's renders are deleted, once, and the outcome says what was freed.
+  requests.length = 0;
+  await api.cacheAction("rc-yes", card, button("P-4"));
+  assert.deepEqual(requests.filter(([method]) => method === "DELETE"), [["DELETE", "/api/v2/frames/photos/P-4/renders"]]);
+  assert.deepEqual([state.ask, state.busy, state.pin, state.note?.text, rows()], ["", "", null, "Deleted 3 renders · 830 kB freed", ["P-9", "P-8", "P-3", "P-7", "P-6", "P-5"]]);
+
+  // Taken back instead: the row goes with the question, and the list is the six largest again.
+  await api.cacheAction("rc-ask", card, button("P-5"));
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-2")).renders.push(render("c2", 900_000));
+  await api.askRenders();
+  assert.deepEqual([six().includes("P-5"), rows()], [false, [...six(), "P-5?"]]);
+  assert.equal(api.closeCacheAsk(), true);
+  assert.deepEqual([state.ask, state.pin, rows()], ["", null, six()]);
+  // While it is being deleted the row stays as well ("Deleting…"), whatever the list says.
+  state.busy = "P-5";
+  state.pin = { guid: "P-5", taken: "2026-08-05", bytes: 1_000_000, renders: [render("a5", 500_000), render("b5", 500_000)] };
+  assert.match(question(), /Deleting…/);
+  state.busy = "";
+  state.pin = null;
+
+  // A list that was on its way when the question was asked, and comes back without the photo: the question stays.
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-5")).renders.push(render("c5", 900_000));
+  world.hold = Promise.withResolvers();
+  const asking = api.askRenders();
+  await new Promise((done) => setImmediate(done));
+  await api.cacheAction("rc-ask", card, button("P-6"));
+  world.hold.resolve();
+  world.hold = null;
+  await asking;
+  assert.deepEqual([six().includes("P-6"), rows(), state.pin?.guid], [false, [...six(), "P-6?"], "P-6"]);
+  // Its renders cannot be asked for (pixdcon does not answer): the row stays as it was known; the question is not lost.
+  world.fail = "/photos/P-6/renders";
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-7")).renders.push(render("c7", 10_000));
+  await api.askRenders();
+  assert.deepEqual([rows().at(-1), state.error], ["P-6?", ""]);
+  world.fail = "";
+  // The photo has no renders any more (the limit took them): there is nothing to ask about. The question closes, and
+  // the section says why; it is not left open on a row that is not there.
+  cache = cache.filter((photo) => photo.guid !== "P-6");
+  await api.askRenders();
+  assert.deepEqual([state.ask, state.askOn, state.pin, state.note?.text], ["", "", null, "Nothing to delete: that photo has no renders any more"]);
+  assert.deepEqual([rows(), question()], [six(), ""]);
+  // "Delete all" has no row to keep.
+  await api.cacheAction("rc-all-ask", card, button(""));
+  assert.deepEqual([state.ask, state.pin], ["all", null]);
+});
+
+test("PIXD-192 r2 (2): a question asked on a row of the list still shown, while the kept row of another question is brought up to date for a new list, keeps its row: the list and the kept row change together", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const render = (/** @type {string} */ key, /** @type {number} */ size) => ({ key, look: "natural", mixing: "feedback", kind: "photo", bytes: size, at: NOW, frames: [] });
+  /** The cache as pixdcon has it: photos with their renders. The list's answer is its six largest. @type {Array<{guid: string, taken: string, renders: any[]}>} */
+  let cache = [9, 8, 7, 6, 5, 4, 3, 2].map((n) => ({ guid: `P-${n}`, taken: `2026-08-0${n}`, renders: [render(`a${n}`, n * 100_000), render(`b${n}`, n * 100_000)] }));
+  const sized = () => cache.map((photo) => ({ ...photo, bytes: photo.renders.reduce((sum, row) => sum + row.bytes, 0) })).sort((a, b) => b.bytes - a.bytes);
+  /** @type {Array<[string, string]>} */
+  const requests = [];
+  /** Answers pixdcon holds back, by a part of their address. @type {Map<string, PromiseWithResolvers<void>>} */
+  const held = new Map();
+  /** @type {any} */
+  const state = { stats: null, list: null, listSig: "", error: "", asking: false, askedAt: 0, many: false, ask: "", askOn: "", pin: null, busy: "", note: null };
+  const cancel = fakeEl();
+  /** @type {any} */
+  const card = { frame: paper(), form: { querySelector: () => cancel } };
+  const html = () => renders.cacheHtml(state.stats, state.list, { name: "living-room", clients: CLIENTS, looks: PRESETS, ask: state.askOn === "living-room" ? state.ask : "", many: state.many, busy: state.busy, note: state.note, pin: state.pin });
+  // The section as it stands on the page: written when the page paints, not whenever its state changes.
+  let shown = "";
+  let paints = 0;
+  const names = ["askRenders", "askedPhoto", "repin", "closeCacheAsk", "cacheAction"];
+  const api = runInNewContext(`const CACHE_FEW = ${renders.CACHE_FEW}; const CACHE_MANY = ${renders.CACHE_MANY};\n${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
+    renders: state, data: { clients: CLIENTS }, cards: new Map([["living-room", card]]), CSS: { escape: (/** @type {string} */ value) => value },
+    plural: parts.plural, bytes: parts.bytes, reason: (/** @type {Error} */ error) => error.message, refresh: async () => {},
+    paintAllRenders: () => {
+      paints += 1;
+      shown = html();
+    },
+    call: async (/** @type {string} */ method, /** @type {string} */ path) => {
+      requests.push([method, path]);
+      for (const [part, hold] of held) if (path.includes(part)) await hold.promise;
+      const all = sized();
+      if (path === "/api/v2/frames/render-cache") return { bytes: all.reduce((sum, photo) => sum + photo.bytes, 0), limitBytes: 1024 ** 3, entries: cache.reduce((sum, photo) => sum + photo.renders.length, 0), photos: cache.length };
+      if (path.startsWith("/api/v2/frames/render-cache/photos")) return { total: all.length, offset: 0, limit: 6, photos: all.slice(0, Number(/limit=(\d+)/.exec(path)?.[1])) };
+      const guid = decodeURIComponent(/\/photos\/([^/]+)\/renders$/.exec(path)?.[1] ?? "");
+      if (method === "DELETE") {
+        const gone = cache.find((photo) => photo.guid === guid)?.renders.length ?? 0;
+        cache = cache.filter((photo) => photo.guid !== guid);
+        return { deleted: gone };
+      }
+      return cache.find((photo) => photo.guid === guid)?.renders ?? [];
+    },
+  });
+  const rows = () => [...shown.matchAll(/<li class="rc-row( ask)?">.*?<\/li>/gs)].map(([row, ask]) => `${/data-guid="([^"]+)"/.exec(row)?.[1]}${ask ? "?" : ""}`);
+  const question = () => /<li class="rc-row ask">.*?<\/li>/s.exec(shown)?.[0] ?? "";
+  /** A button of the section as it is shown: one that is not there cannot be pressed. @param {string} act @param {string} guid */
+  const press = (act, guid) => {
+    assert.match(shown, new RegExp(`data-act="${act}" data-name="living-room" data-guid="${guid}"`), `${act} of ${guid} is on the page`);
+    return api.cacheAction(act, card, /** @type {any} */ ({ dataset: { guid } }));
+  };
+  const turn = () => new Promise((done) => setImmediate(done));
+  const asked = async (/** @type {string} */ part) => {
+    for (let round = 0; round < 200 && !requests.some(([, path]) => path.includes(part)); round++) await turn();
+    assert.ok(requests.some(([, path]) => path.includes(part)), `${part} was asked for`);
+  };
+  const listed = () => state.list.photos.map((/** @type {any} */ photo) => photo.guid);
+
+  await api.askRenders();
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4"]);
+  // B: the question for the sixth-largest photo.
+  await press("rc-ask", "P-4");
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4?"]);
+  // Two other photos grow past the fifth and the sixth: the six largest have neither P-4 (B) nor P-5 (A) any more.
+  for (const guid of ["P-3", "P-2"]) /** @type {any} */ (cache.find((photo) => photo.guid === guid)).renders.push(render(`c${guid}`, 900_000));
+  assert.deepEqual(sized().slice(0, 6).map((photo) => photo.guid), ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]);
+  // The page asks again. The new list is there; B's row is being brought up to date for it, and pixdcon takes its time.
+  held.set("/photos/P-4/renders", Promise.withResolvers());
+  requests.length = 0;
+  const painted = paints;
+  const asking = api.askRenders();
+  await asked("/photos/P-4/renders");
+  // Nothing was painted meanwhile: the page still shows the list it showed, and that is the list the page goes by.
+  assert.deepEqual([paints - painted, rows(), listed()], [0, ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4?"], ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4"]], "shown and known are the same list");
+  // A: the delete button of a row that is on the page, and not on the new list.
+  await press("rc-ask", "P-5");
+  assert.deepEqual([state.ask, state.askOn, state.pin?.guid, rows(), cancel.focused], ["P-5", "living-room", "P-5", ["P-9", "P-8", "P-7", "P-6", "P-5?", "P-4"], 2], "A's question is open in its row");
+  assert.match(question(), /<button class="btn" type="button" data-act="rc-no" data-name="living-room">Cancel<\/button><button class="btn danger" type="button" data-act="rc-yes" data-name="living-room" data-guid="P-5">/);
+  // B's answer arrives. It is not A's row: A's is worked out against the new list, and the two are shown together.
+  /** @type {PromiseWithResolvers<void>} */ (held.get("/photos/P-4/renders")).resolve();
+  held.clear();
+  await asking;
+  assert.deepEqual(requests.map(([method, path]) => `${method} ${path.replace("/api/v2/frames", "")}`), ["GET /render-cache", "GET /render-cache/photos?limit=6", "GET /photos/P-4/renders", "GET /photos/P-5/renders"]);
+  assert.deepEqual([state.ask, state.askOn, state.pin?.guid, listed()], ["P-5", "living-room", "P-5", ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]]);
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6", "P-5?"], "the new list, and A's question after it");
+  assert.match(text(question()), /^Delete the 2 renders of the photo taken 5 Aug 2026 \(977 kB\)\? It is rendered again when a frame needs it\. Cancel Delete renders$/);
+  // Answered with yes: A's renders are deleted, once; B's are not.
+  requests.length = 0;
+  await press("rc-yes", "P-5");
+  assert.deepEqual(requests.filter(([method]) => method === "DELETE"), [["DELETE", "/api/v2/frames/photos/P-5/renders"]]);
+  assert.deepEqual([state.ask, state.busy, state.pin, state.note?.text, cache.some((photo) => photo.guid === "P-4"), rows()], ["", "", null, "Deleted 2 renders · 977 kB freed", true, ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]]);
+
+  // The question changes while its own answer is on its way, and back: the row is the last question's.
+  await press("rc-ask", "P-6");
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-4")).renders.push(render("d4", 2_000_000));
+  held.set("/photos/P-6/renders", Promise.withResolvers());
+  const again = api.askRenders();
+  await asked("/photos/P-6/renders");
+  assert.equal(api.closeCacheAsk(), true);
+  assert.deepEqual([state.ask, state.pin, rows()], ["", null, ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]], "taken back while the new list waits");
+  /** @type {PromiseWithResolvers<void>} */ (held.get("/photos/P-6/renders")).resolve();
+  held.clear();
+  await again;
+  assert.deepEqual([state.ask, state.pin, rows()], ["", null, ["P-4", "P-9", "P-8", "P-3", "P-7", "P-2"]], "no row is kept for a question that was taken back");
+
+  // A question never opens without its row (the page and its state apart, however that came): the section is
+  // written anew and nothing is asked.
+  const before = paints;
+  await api.cacheAction("rc-ask", card, /** @type {any} */ ({ dataset: { guid: "P-0" } }));
+  assert.deepEqual([state.ask, state.askOn, state.pin, paints - before, question()], ["", "", null, 1, ""]);
+});
+
+test("PIXD-192 (4): \"Try again\" on a failed sample asks for that card's samples anew at once; a render that is no sample of the card does not", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const { api, card, world, requests, said, fine, grid, slot, sample } = sampleRig(source);
+  // The frame is on Jarvis–Judice–Ninke; Fine-tune is unfolded and Balance's sample was not rendered.
+  fine.open = true;
+  const [, balance] = [slot("look:natural"), slot("dither:balance")];
+  const answer = (/** @type {any} */ of) => ({ guid: "AAAA-1", taken: "2026-08-14", turn: 0, looks: { natural: sample("a", "ready") }, methods: { balance: of } });
+  world.answer = answer(sample("g", "failed", { error: "Render failed" }));
+  await api.askSamples(card);
+  assert.deepEqual([balance.said.textContent, balance.getAttribute("data-state")], ["Not rendered: Render failed", "failed"]);
+  card.samples.askedAt = world.now;
+  assert.equal(api.samplesDue(card, world.now + 59_000), false, "a failed sample is asked about again after a minute");
+  // "Try again" in the Rendering section, on that render. pixdcon starts it; the sample's answer is asked for at once
+  // and says how the sample stands now. (It said "Not rendered" for up to a minute more.)
+  world.answer = answer(sample("g", "queued"));
+  requests.length = 0;
+  await api.retryRender(card, KEY("g"));
+  assert.deepEqual(requests, [["POST", `/api/v2/frames/renders/${KEY("g")}/retry`], ["GET", "/api/v2/frames/clients/living-room/samples?consumer=page-0123abcd&methods=1"]]);
+  assert.deepEqual([balance.said.textContent, balance.getAttribute("data-state"), card.samples.again, card.picking, said], ["Queued", "queued", false, false, []]);
+  card.samples.askedAt = world.now;
+  assert.equal(api.samplesDue(card, world.now + 2000), true, "on its way: asked with the busy rhythm from here on");
+  // A render that is no sample of this card (a frame's own picture): the samples are not asked for.
+  requests.length = 0;
+  await api.retryRender(card, KEY("9"));
+  assert.deepEqual([requests, card.samples.again], [[["POST", `/api/v2/frames/renders/${KEY("9")}/retry`]], false]);
+  // pixdcon refused the retry: nothing changed for the sample, nothing is asked anew.
+  world.fail = "/retry";
+  requests.length = 0;
+  await api.retryRender(card, KEY("g"));
+  assert.deepEqual([requests.length, card.samples.again, said], [1, false, ["bad: Not tried again: pixdcon answered 500"]]);
+  world.fail = "";
+  // The looks are out of sight (the card is closed, another tab of it): asked as soon as they are in sight again.
+  grid.offsetParent = null;
+  requests.length = 0;
+  await api.retryRender(card, KEY("g"));
+  assert.deepEqual([requests.length, card.samples.again, api.samplesDue(card, world.now)], [1, true, false]);
+  grid.offsetParent = {};
+  assert.equal(api.samplesDue(card, world.now), true);
+  // A question for the samples is on its way (sent before the retry): not asked twice; asked again right after it.
+  card.samples.again = false;
+  card.samples.asking = true;
+  requests.length = 0;
+  await api.retryRender(card, KEY("g"));
+  assert.deepEqual([requests.length, card.samples.again], [1, true]);
+  card.samples.asking = false;
+  assert.equal(api.samplesDue(card, world.now), true);
+  // The page is in the background: like every question of the page, it waits until the page is looked at.
+  world.hidden = true;
+  requests.length = 0;
+  await api.retryRender(card, KEY("g"));
+  assert.equal(requests.length, 1);
+});
+
+test("PIXD-192 (5): a sample's small picture that failed is not tried again while its card's looks are out of sight", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const { api, card, world, grid, slot, sample } = sampleRig(source);
+  const natural = slot("look:natural");
+  const [view] = natural.imgs;
+  const address = `/api/v2/frames/renders/${KEY("a")}.webp?turn=0`;
+  world.answer = { guid: "AAAA-1", taken: "2026-08-14", turn: 0, looks: { natural: sample("a", "ready") } };
+  await api.askSamples(card);
+  api.samplePicture(view, true);
+  assert.equal(view.getAttribute("src"), null);
+  // The person switches away from this frame's settings. The overview is still refreshed, and every refresh paints
+  // every card's samples (paintPaper). The pause runs out: nothing is asked of pixdcon, however often it is painted.
+  grid.offsetParent = null;
+  for (const later of [2000, 4000, 60_000, 600_000]) {
+    world.now += later;
+    api.paintSamples(card);
+    assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).trying, api.samplesDue(card, world.now)], [null, "", false], `${later} ms on, out of sight`);
+  }
+  assert.deepEqual([natural.getAttribute("data-state"), natural.wait.textContent], ["nopic", "Picture not loaded"], "what it says stays true");
+  // In sight again: the try that was due starts with the next paint, under its own address.
+  grid.offsetParent = {};
+  assert.equal(api.samplesDue(card, world.now), true);
+  api.paintSamples(card);
+  assert.equal(view.getAttribute("src"), `${address}&t=1`);
+  // A try that runs when the looks go out of sight is not taken back (its picture may be on its way), and no new one starts.
+  grid.offsetParent = null;
+  api.samplePicture(view, true);
+  world.now += 600_000;
+  api.paintSamples(card);
+  assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).fails], [null, 2]);
+  // The overview's painter is where this runs with every answer.
+  assert.match(functionSource(source, "paintPaper"), /\n {2}paintSamples\(card\);\n/);
+});
+
+test("PIXD-192 (7): a comparison cell shows its method in full, its mark under it, whichever method is the photo's", async () => {
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  // The cell is a column: the method, then "New" or "Current" under it. Nothing is cut with an ellipsis; a name wider
+  // than its cell wraps. (Beside each other, "Keep Feedback" and "Current" did not fit a 320 px panel's cell.)
+  const cell = /\.p-frames \.cp-c\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(cell, /display:flex;flex-direction:column;align-items:flex-start;justify-content:center;/);
+  assert.match(cell, /min-height:44px;padding:5px 8px;/);
+  const label = /\.p-frames \.cp-c > span\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.equal(label, "max-width:100%;overflow-wrap:anywhere");
+  for (const rule of css.matchAll(/\.p-frames [^{}]*\.cp-c[^{}]*\{([^}]*)\}/g))
+    assert.doesNotMatch(rule[1], /text-overflow|white-space:nowrap|overflow:hidden|min-height:(?:32|40)px/, `no rule cuts a cell's words or makes it too low for two lines: ${rule[0]}`);
+  // Two lines of 16 px and the padding fit the cell's least height, so cells with and without a mark are one row.
+  assert.ok(16 + 16 + 5 + 5 <= 44);
+  // The markup the rule is written for: the words, then the mark, both the cell's own children, in every state and
+  // for every method a photo can have (the fourth quarter is the photo's own, or the method until now).
+  for (const method of looks.METHODS) {
+    const frame = paper({ settings: { ...paper().settings, dither: method.id } });
+    const shown = { ...frame, testCard: true, comparison: { ...comparing().comparison, methods: SERVER_COMPARISON(method.id), current: method.id, state: "ready", offered: true } };
+    const idle = [...renders.compareHtml(frame, NOW).matchAll(/<span class="cp-c"><span>([^<]+)<\/span>(?:<small>(New|Current)<\/small>)?<\/span>/g)];
+    const winners = [...renders.compareHtml(shown, NOW).matchAll(/<button class="cp-c"[^>]*><span>((?:Use|Keep) [^<]+)<\/span>(?:<small>(New|Current)<\/small>)?<\/button>/g)];
+    assert.deepEqual([idle.length, winners.length], [4, 4], method.id);
+    assert.deepEqual(winners.filter(([, , mark]) => mark === "Current").map(([, words]) => words), [`Keep ${method.short}`], method.id);
+    assert.deepEqual(idle.filter(([, , mark]) => mark === "Current").map(([, words]) => words), [method.short], method.id);
+  }
 });

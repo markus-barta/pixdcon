@@ -599,7 +599,7 @@ export class OpenPaperFrames {
     calibrated ||= this.fallback(wanted);
     const request = calibrated ? this.request(name, guid, false, true, as) : wanted;
     const failure = this.jobs.failures.get(request.key);
-    if (failure && !this.jobs.pending.has(request.key) &&
+    if (failure && !this.jobs.active(request.key) &&
         this.deps.clock.now() - failure.last < 1000 * this.retrySeconds(name, failure.count - 1))
       throw new HttpError(503, "render_pending", "Render retry deferred");
     const source = this.fingerprint(guid);
@@ -680,7 +680,7 @@ export class OpenPaperFrames {
   async #rewarm() {
     // An interactive or nearly finished render can outlive DELETE. Joining
     // that discarded job would satisfy the caller but leave the cache empty.
-    const discarded = [...this.jobs.pending.values()].filter((job) => job.discard);
+    const discarded = [...this.jobs.pending.values()].filter((job) => job.cleared);
     await Promise.allSettled(discarded.map((job) => job.work));
     this.prewarmAll();
   }

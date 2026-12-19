@@ -1,5 +1,49 @@
 /** Shared work for the preview, delivery and look-ahead paths. An
- * interactive consumer promotes an existing job instead of starting a copy. */
+ * interactive consumer promotes an existing job instead of starting a copy.
+ *
+ * Who needs a render (PIXD-192). A render is one picture under one key, and
+ * it is nobody's: any number of frames and pages may need the same one. Who
+ * needs it holds a claim on its key, in one of three ways:
+ *
+ *  - by saying what it needs (`hold`): a frame its picture now and next, or
+ *    its card or comparison (`retain`); a page the samples it shows, for as
+ *    long as its lease lasts (openpaper-admin.js). What a holder says
+ *    replaces what it said before.
+ *  - by a request (`run`): the frame it is made for claims that picture
+ *    until the frame next says what it needs. A frame's fetch, the page's
+ *    preview and the look-ahead come this way. A sample request claims
+ *    nothing: the pages' leases do.
+ *  - by a caller that waits for the picture at once (`run`, not in the
+ *    background: a frame's fetch, the page's preview): for that frame, until
+ *    the render ends or the frame is removed. What the frame says it needs
+ *    meanwhile does not end it, the caller still waits. A comparison is not
+ *    kept by a caller alone.
+ *
+ * These are all there is: every claim is on a holder or on the job in
+ * `pending`, where `retain`, `release` and `forget` reach it. No request
+ * waits outside a job.
+ *
+ * A render that waits or runs is let go when the last claim on its key is
+ * gone, whoever started it and for whichever frame (`#sweep`): a comparison
+ * stops for good; anything else stops as the pool allows (not past
+ * halfway). A claim that is there keeps it, also one that came after the
+ * render started, from another frame or another page.
+ *
+ * No render starts, or starts again, without a claim (`#admit`): asked
+ * before every step that takes work. Those are its start, the render
+ * itself, and each time the pool dispatches a research render (the pool may
+ * interrupt one for a frame that fetches, and then starts it from nothing).
+ *
+ * Whether a render's result is kept is asked when it ends, of the claims as
+ * they are then: so a render that could not be stopped any more and is
+ * needed again meanwhile is not thrown away. A render the pool did stop is
+ * on its way out (`stopped`: its promise rejects; its marker is cleared by
+ * then, or its removal is owed to the guard). Whoever needs that picture
+ * then gets a render in its place at once (`run`): a job like any other,
+ * with its requests' claims, that starts when the stopped one is gone. One
+ * render per key at a time.
+ *
+ * A job's `frame` and `reason` are what the queue says of it, nothing more. */
 import { createHash } from "node:crypto";
 import { RenderCache } from "./render-cache.js";
 import { POOL_UNAVAILABLE, promote } from "./render-pool.js";
@@ -13,11 +57,17 @@ import { HttpError } from "../core/errors.js";
  * frame that is fetching ("fetch"), the page's preview ("preview") or a sample for the look cards ("sample").
  * @typedef {"current"|"next"|"fetch"|"preview"|"sample"} Reason */
 /** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string,calibrated?:boolean,reason?:Reason}} Request */
-/** `released`: the page took back what it asked for (a comparison that ended): the job stops although it is not
- * rendered ahead, and whoever still waited for it has moved on with the frame.
- * @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean,late?:boolean,released?:boolean}} Job */
+/** `waits`: the frames a request claimed this render for. `callers`: the frames a caller waits for it at once for.
+ * `cleared`: the cache was cleared under it, its result is never stored. `stopped`: let go and stopped by the pool,
+ * on its way out.
+ * @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, waits:Set<string>, callers:Set<string>, cleared?:boolean, stopped?:boolean, late?:boolean}} Job */
+/** Who says what it needs: a frame (`page` false) or a page that shows a frame's samples.
+ * @typedef {{frame:string, page:boolean, keys:Set<string>}} Holder */
 /** @typedef {{id:string,guid:string,look:string,mixing:string,kind:string,frame:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
 /** @typedef {{guid:string,count:number,last:number,kind:string}} Failure */
+/** A frame's own holder. A frame's name has no slash (clients.js NAME), so no page's holder is taken for it.
+ * @param {string} frame */
+export const frameHolder = (frame) => `frame/${frame}`;
 const MAX_FAILED_KEYS = 4096;
 export const FALLBACK_AFTER = 3;
 const FAILURE_KINDS = new Map([
@@ -47,6 +97,9 @@ export class RenderJobs {
     // failure of this process, not for one recovered from an interrupted-render marker; it goes with the record.
     /** @type {Map<string,{look:string,mixing:string,frame:string,kind:string}>} */
     this.failed = new Map();
+    // Who said what it needs, by holder: the frames, and the pages' leases (a bounded number: openpaper-admin.js).
+    /** @type {Map<string,Holder>} */
+    this.holders = new Map();
   }
 
   async start() {
@@ -101,7 +154,10 @@ export class RenderJobs {
   stats() {
     return {
       ...this.cache.stats(),
-      queue: [...this.pending.values()].map((job) => this.view(job)),
+      // A render on its way out is nobody's any more.
+      queue: [...this.pending.values()]
+        .filter((job) => !job.stopped)
+        .map((job) => this.view(job)),
       recent: [...this.recent.values()].reverse(),
       // What a retry is held back for, and what the frames fall back from: newest first.
       failures: [...this.failures]
@@ -121,7 +177,7 @@ export class RenderJobs {
   }
   /** @param {Request} request */
   status({ key, guid, look, mixing }) {
-    const job = this.pending.get(key);
+    const job = this.active(key);
     const ready = this.cache.entries.has(key);
     const error =
       this.failures.get(key)?.kind ?? this.recent.get(key)?.error ?? null;
@@ -137,62 +193,153 @@ export class RenderJobs {
       error: ready ? null : error,
     };
   }
-  /** A slider or photo choice may supersede many speculative variants.
-   * Keep the two useful keys per frame and any shared or promoted work.
-   * A comparison is its frame's alone and asked for at the page's word:
-   * once the frame is to get another picture, nobody waits for it, however
-   * it was asked for and however far it is.
+  /** The render of a key that waits or runs for someone: also the one that took a stopped render's place and waits
+   * for it to be gone. None while a stopped one, on its way out, is all there is.
+   * @param {string} key @returns {Job|undefined} */
+  active(key) {
+    const job = this.pending.get(key);
+    return job?.stopped ? undefined : job;
+  }
+
+  /** Who needs the picture of a key: every holder that named it, the frames a request claimed it for, and the
+   * frames a caller waits for it (#callers). A render on its way out is nobody's: its claims are not said.
+   * @param {string} key @returns {Array<{id:string, frame:string, page:boolean}>} */
+  claims(key) {
+    const claims = [];
+    for (const [id, { frame, page, keys }] of this.holders)
+      if (keys.has(key)) claims.push({ id, frame, page });
+    const job = this.active(key);
+    for (const frame of job ? [...job.waits, ...this.#callers(job)] : [])
+      if (!claims.some((claim) => claim.id === frameHolder(frame)))
+        claims.push({ id: frameHolder(frame), frame, page: false });
+    return claims;
+  }
+
+  /** The frames a caller's wait keeps this render for. A comparison is asked for at the page's word and holds the
+   * one worker for a long time: a caller alone does not keep it, however it was asked for.
+   * @param {Job} job @returns {Set<string>} */
+  #callers(job) {
+    return job.kind === "comparison" ? new Set() : job.callers;
+  }
+
+  /** @param {Job} job */
+  #claimed(job) {
+    if (job.waits.size || this.#callers(job).size) return true;
+    for (const holder of this.holders.values())
+      if (holder.keys.has(job.key)) return true;
+    return false;
+  }
+
+  /** Nobody is to get this picture and nobody waits for it: it may stop, and its result is not kept.
+   * @param {Job} job */
+  #unwanted(job) {
+    return !this.#claimed(job);
+  }
+
+  /** Asked before every step of a render that takes work: its start, the render itself, and each dispatch of a
+   * research render. One nobody is to get does not take that step. It ends like a job the pool cancelled: that says
+   * nothing about the photo, and a frame that waited for it keeps its picture (openpaper.js noRoom).
+   * @param {Job} job */
+  #admit(job) {
+    if (job.stopped || this.#unwanted(job) || (job.cleared && !job.callers.size))
+      throw Object.assign(new Error("Cancelled"), { code: POOL_UNAVAILABLE });
+  }
+
+  /** The pool asks a research render's `start` at every dispatch: the first, and each one after it interrupted the
+   * render for a frame that fetches. It starts from nothing then, a render past halfway too, which the pool had
+   * kept when its last claim went: so it is asked here whether anyone still needs it.
+   * @param {Job} job */
+  #atDispatch(job) {
+    const research = job.control.research;
+    if (!research) return;
+    job.control.research = {
+      start: async () => {
+        this.#admit(job);
+        await research.start();
+      },
+      pause: research.pause,
+    };
+  }
+
+  /** Asked once, when a render ends: is its result thrown away, and does how it ended say nothing? So it is when
+   * the cache was cleared under it, when it was stopped, and when nobody is to get it. A render that ends so is
+   * on its way out from here on: nobody joins it for a picture that is not kept.
+   * @param {Job} job */
+  #discarded(job) {
+    if (!job.stopped && this.#unwanted(job)) job.stopped = true;
+    return !!job.cleared || !!job.stopped;
+  }
+
+  /** Every render nobody is to get any more is let go. Asked of all of them each time a claim went: a claim knows
+   * no job, and a render the pool could not stop then (past halfway) may be stoppable now (it started anew).
+   * A render that stays is said to be of someone who still needs it. */
+  #sweep() {
+    for (const job of this.pending.values()) {
+      if (job.stopped) continue;
+      if (!this.#unwanted(job)) {
+        this.#relabel(job);
+        continue;
+      }
+      // A comparison past halfway too: the four quarters hold the one worker for a long time, for a picture
+      // nobody gets. The pool says whether it stopped the job; one that has not reached the pool yet ends at
+      // its next step (#execute), unless it is needed again by then.
+      if (job.control.cancel?.(job.kind === "comparison") === true)
+        job.stopped = true;
+    }
+  }
+
+  /** @param {Job} job */
+  #relabel(job) {
+    const claims = this.claims(job.key);
+    if (!claims.length) return;
+    if (!claims.some((claim) => claim.frame === job.frame))
+      job.frame = claims[0].frame;
+    if (claims.every((claim) => claim.page)) job.reason = "sample";
+  }
+
+  /** A holder says what it needs: exactly these renders, in place of what it said before. What nobody needs any
+   * more stops.
+   * @param {string} id the holder: `frameHolder(frame)`, or a page's own name for itself
+   * @param {string} frame the frame it is about @param {Iterable<string>} keys render keys; none: the holder is gone
+   * @param {boolean} [page] a page's lease on samples, not the frame's own need */
+  hold(id, frame, keys, page = false) {
+    const wanted = new Set(keys);
+    if (wanted.size) this.holders.set(id, { frame, page, keys: wanted });
+    else this.holders.delete(id);
+    this.#sweep();
+  }
+
+  /** A frame says what it is to get: these pictures, and nothing else that was asked for in its name. A slider
+   * or a photo choice may supersede many speculative variants; what another frame or a page needs as well stays.
    * @param {string} frame @param {Set<string>} wanted */
   retain(frame, wanted) {
-    for (const job of this.pending.values()) {
-      if (
-        job.frame !== frame ||
-        job.shared ||
-        // A sample is the page's, not the frame's look-ahead: samples() keeps its own set.
-        job.reason === "sample" ||
-        wanted.has(job.key)
-      )
-        continue;
-      if (job.kind === "comparison") this.#release(job);
-      else if (job.control.background) {
-        job.discard = true;
-        job.control.cancel?.();
-      }
-    }
+    for (const job of this.pending.values())
+      if (!wanted.has(job.key)) job.waits.delete(frame);
+    this.hold(frameHolder(frame), frame, wanted);
   }
-  /** @param {Job} job */
-  #release(job) {
-    job.discard = true;
-    job.released = true;
-    // Past halfway too: the four quarters hold the one worker for a long time, for a picture nobody gets.
-    job.control.cancel?.(true);
-  }
-  /** The page took back a render it asked for (a comparison ended there): it stops now, whether it waits or
-   * runs, unless another frame needs the same picture.
-   * @param {string} frame @param {string} key @returns {boolean} true when a render was stopped */
+
+  /** A frame takes back one render it needed (its comparison ended): the render stops now, whether it waits or
+   * runs, unless someone else needs the same picture.
+   * @param {string} frame @param {string} key */
   release(frame, key) {
-    const job = this.pending.get(key);
-    if (!job || job.frame !== frame || job.shared) return false;
-    this.#release(job);
-    return true;
+    this.pending.get(key)?.waits.delete(frame);
+    const own = this.holders.get(frameHolder(frame));
+    if (own?.keys.delete(key) && !own.keys.size)
+      this.holders.delete(frameHolder(frame));
+    this.#sweep();
   }
-  /** Of the frame's sample renders only those stay that someone still asks for (`wanted`: what every page that
-   * shows this frame's samples asked for, openpaper-admin.js); the others stop, unless something else took them
-   * over meanwhile.
-   * @param {string} frame @param {Set<string>} wanted */
-  retainSamples(frame, wanted) {
+
+  /** A frame is gone: so is everything that was needed in its name, by itself, by the pages that showed it and by
+   * a caller that still waits for its picture (that one is answered as for a job the pool cancelled).
+   * @param {string} frame */
+  forget(frame) {
+    for (const [id, holder] of this.holders)
+      if (holder.frame === frame) this.holders.delete(id);
     for (const job of this.pending.values()) {
-      if (
-        job.frame !== frame ||
-        job.reason !== "sample" ||
-        !job.control.background ||
-        job.shared ||
-        wanted.has(job.key)
-      )
-        continue;
-      job.discard = true;
-      job.control.cancel?.();
+      job.waits.delete(frame);
+      job.callers.delete(frame);
     }
+    this.#sweep();
   }
 
   /** The owner asks again for a render that failed: its failure history and its failed outcome go, so the next
@@ -219,22 +366,31 @@ export class RenderJobs {
       if (guid === undefined || job.guid === guid) {
         // A caller may still need the result. Never repopulate deleted
         // variants when a render predating DELETE finishes.
-        job.discard = true;
-        if (job.control.background) job.control.cancel?.();
+        job.cleared = true;
+        if (!job.callers.size && job.control.cancel?.() === true)
+          job.stopped = true;
       }
     const result = await this.cache.clear(guid);
     await Promise.all(cleanup);
     return result;
   }
 
-  /** @param {Request} request @param {boolean} background @param {Render} render @param {Geometry} [prepare] */
+  /** @param {Request} request @param {boolean} background @param {Render} render @param {Geometry} [prepare]
+   * @returns {Promise<Buffer>} */
   async run(request, background, render, prepare) {
     const { key } = request;
     const existing = this.pending.get(key);
-    if (existing) {
-      if (existing.frame !== request.frame) existing.shared = true;
+    // Stopped and on its way out: the picture is needed after all, so a render takes its place in the queue now and
+    // starts when that one is gone (#execute). Nothing is awaited here: the request's claims are on a job from its
+    // first moment, where `retain`, `release` and `forget` find them.
+    const leaving = existing?.stopped ? existing : undefined;
+    // The frame this is asked for needs the picture, until it next says what it needs. A sample is the pages'.
+    const waits = request.reason === "sample" ? [] : [request.frame];
+    if (existing && !leaving) {
+      for (const frame of waits) existing.waits.add(frame);
       if (request.reason === "fetch") existing.control.delivery = true;
       if (!background) {
+        existing.callers.add(request.frame);
         promote(existing.control);
         // Promoted work is said to be for whoever waits for it now.
         if (request.reason) existing.reason = request.reason;
@@ -246,7 +402,8 @@ export class RenderJobs {
     // Reserve room for interactive requests even during a large album sync,
     // and the last places for a frame that fetches: the page cannot take them.
     const room = request.reason === "fetch" ? 64 : background ? 56 : 60;
-    if (this.pending.size >= room)
+    // The one on its way out gives its place to this one.
+    if (this.pending.size - (leaving ? 1 : 0) >= room)
       throw new HttpError(503, "render_pending", "Render queue full");
     const { promise, resolve, reject } =
       /** @type {PromiseWithResolvers<Buffer>} */ (Promise.withResolvers());
@@ -254,7 +411,10 @@ export class RenderJobs {
     const job = {
       ...request,
       work: promise,
-      discard: false,
+      waits: new Set(waits),
+      callers: new Set(background ? [] : [request.frame]),
+      // What was said of the one that went holds for the one in its place: a frame was told to wait for it.
+      ...(leaving?.late ? { late: true } : {}),
       progress: null,
       startedAt: null,
       control: {
@@ -270,17 +430,29 @@ export class RenderJobs {
     };
     this.pending.set(key, job);
     // Keep the shared promise observed even if this caller is speculative.
-    void this.#execute(job, render, resolve, reject, prepare);
+    void this.#execute(job, render, resolve, reject, prepare, leaving);
     return promise;
   }
 
-  /** @param {Job} job @param {Render} render @param {(bmp:Buffer)=>void} resolve @param {(e:unknown)=>void} reject @param {Geometry} [prepare] */
-  async #execute(job, render, resolve, reject, prepare) {
+  /** @param {Job} job @param {Render} render @param {(bmp:Buffer)=>void} resolve @param {(e:unknown)=>void} reject @param {Geometry} [prepare]
+   * @param {Job} [after] the stopped render of the same key that is still on its way out */
+  async #execute(job, render, resolve, reject, prepare, after) {
     const { key, look, mixing, guid, kind } = job;
-    const start = this.deps.clock.now();
+    let start = this.deps.clock.now();
     let hit = false,
       ok = false;
+    // Whether the result is thrown away: decided once, when the render ends (#discarded).
+    /** @type {boolean|undefined} */
+    let discarded;
     try {
+      if (after) {
+        // One render per key at a time. The stopped one has settled then: its marker is removed, or the removal is
+        // owed to the guard (a volume that stalled), which a research attempt's own admission waits for.
+        await after.work.catch(() => {});
+        start = this.deps.clock.now();
+      }
+      // It waited as a job: what was said meanwhile (`retain`, `release`, `forget`, `clear`) was said of it.
+      this.#admit(job);
       const geometry = prepare ? await prepare(job.control) : {};
       const identity = createHash("sha256")
         .update(JSON.stringify(geometry))
@@ -292,10 +464,8 @@ export class RenderJobs {
         resolve(cached);
         return;
       }
-      // Like a job the pool cancelled: it says nothing about the photo, and a
-      // frame that waited for it keeps its picture (openpaper.js noRoom).
-      if (job.discard && (job.control.background || job.released))
-        throw Object.assign(new Error("Cancelled"), { code: POOL_UNAVAILABLE });
+      // The geometry and the cache were asked meanwhile.
+      this.#admit(job);
       const run = () => render(job.control, geometry);
       const bmp =
         kind === "comparison" || RESEARCH.includes(mixing)
@@ -307,10 +477,14 @@ export class RenderJobs {
                 started: this.deps.clock.now(),
                 count: (this.failures.get(key)?.count ?? 0) + 1,
               }),
-              run,
+              () => {
+                this.#atDispatch(job);
+                return run();
+              },
             )
           : await run();
-      if (!job.discard) {
+      discarded = this.#discarded(job);
+      if (!discarded) {
         try {
           await this.cache.put(
             { key, look, mixing, guid, kind, at: this.deps.clock.now() },
@@ -336,9 +510,10 @@ export class RenderJobs {
       // firmware wake with HTTP 500 and its own backoff. Once a pending
       // response was sent only the server can enforce a retry delay.
       const immediate = job.calibrated && !job.late && !code;
+      discarded ??= this.#discarded(job);
       if (
         !immediate &&
-        !job.discard &&
+        !discarded &&
         !(error instanceof HttpError) &&
         code !== POOL_UNAVAILABLE &&
         code !== "PHOTO_DECODE_FAILED"
@@ -354,8 +529,9 @@ export class RenderJobs {
       }
       reject(error);
     } finally {
-      this.pending.delete(key);
-      if (!hit && !job.discard) {
+      // Unless a render took its place already (it was stopped, and the picture was needed after all).
+      if (this.pending.get(key) === job) this.pending.delete(key);
+      if (!hit && !discarded) {
         const at = this.deps.clock.now();
         this.recent.delete(key);
         this.recent.set(key, {

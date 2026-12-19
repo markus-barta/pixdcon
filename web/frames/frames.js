@@ -238,6 +238,8 @@ const renders = {
   /** The long list of photos is shown. */ many: false,
   /** The guid whose deletion is asked, "all" for every render, "" for none; and the frame whose card asks. */ ask: "",
   askOn: "",
+  /** The row of the photo a deletion is asked about or that is being deleted, kept until the question is answered:
+   * shown when the list as last answered does not have that photo (other photos grew past it). @type {any} */ pin: null,
   /** What is being deleted: a guid or "all", "" for nothing. */ busy: "",
   /** @type {Note|null} */ note: null,
 };
@@ -288,9 +290,12 @@ function cq(card, selector) {
 }
 
 /**
- * Repaint a part of the page and keep the keyboard where it was: when the
- * focused control was replaced, its successor (same id, or same action on
- * the same frame) gets the focus.
+ * Repaint a part of the page and keep the keyboard where it was. An element
+ * that is still in the page afterwards has the focus again, whatever it is:
+ * one that was carried over into what was built anew (buildForm: data-keep)
+ * is the same element, but being moved took its focus, and it needs no name
+ * to be found by. When the focused control was replaced, its successor (same
+ * id, or same action on the same frame) gets the focus.
  *
  * @param {Element} scope @param {() => void} paint
  */
@@ -305,10 +310,10 @@ function keepFocus(scope, paint) {
     key = `[data-act="${CSS.escape(inside.dataset.act)}"]${inside.dataset.name ? `[data-name="${CSS.escape(inside.dataset.name)}"]` : ""}${more}`;
   }
   paint();
-  if (!inside || !key) return;
-  if (!inside.isConnected) /** @type {HTMLElement|null} */ (scope.querySelector(key))?.focus();
-  // Carried over into what was built anew (buildForm: data-keep): it is the same element, but being moved took its focus.
-  else if (document.activeElement !== inside) inside.focus();
+  if (!inside) return;
+  if (inside.isConnected) {
+    if (document.activeElement !== inside) inside.focus();
+  } else if (key) /** @type {HTMLElement|null} */ (scope.querySelector(key))?.focus();
 }
 
 /** @param {string} text @param {"ok"|"bad"} [tone] the page's own line: outcomes that have no place of their own */
@@ -1519,7 +1524,8 @@ function sampleWord(sample, error, nopic = false) {
  * for words. Under the looks' hint: whose photo the samples are of.
  *
  * A small picture that could not be loaded (`card.samples.pics`) has no address between its tries, so nothing broken
- * shows; its sample says "Picture not loaded", and it is asked for again when its pause is over.
+ * shows; its sample says "Picture not loaded", and it is asked for again when its pause is over, while the looks
+ * are in sight.
  *
  * @param {Card} card
  */
@@ -1529,6 +1535,9 @@ function paintSamples(card) {
   const { answer, error, pics } = card.samples;
   const turn = Number(answer?.turn) || 0;
   const now = Date.now();
+  // Out of sight (another tab, a closed card) nothing is tried again: this runs with every answer of the overview,
+  // for every card. A try that was due starts when the looks are in sight again.
+  const shown = inSight(card, ".lk-grid") !== null;
   /** @type {Set<string>} */
   const wanted = new Set();
   for (const box of form.querySelectorAll("[data-sample]")) {
@@ -1548,7 +1557,7 @@ function paintSamples(card) {
       if (own && bad) {
         // Its pause is over: one more try, under an address of its own (the failed one is not asked for from memory).
         // A try that went through stays the picture's address: it is on screen, and nothing is loaded anew.
-        if (!bad.ok && !bad.trying && now >= bad.retryAt) bad.trying = `${own}&t=${bad.fails}`;
+        if (shown && !bad.ok && !bad.trying && now >= bad.retryAt) bad.trying = `${own}&t=${bad.fails}`;
         src = bad.trying || null;
         if (!bad.ok && mark === "data-loaded") nopic = true;
       }
@@ -1690,6 +1699,12 @@ function rendersDue(now) {
 /**
  * Ask pixdcon how the renders stand (`GET /render-cache`), and the cache by photo when its totals, the frames'
  * pictures or the list's length changed (`GET /render-cache/photos`). One question at a time.
+ *
+ * `renders.list` and `renders.pin` are what the section shows. The list changes only here at the end, together
+ * with the kept row and in the turn that paints them (the row changes also where a question opens or closes, and
+ * is painted there). A new list is held back while the kept row is brought up to date for it (repin asks pixdcon):
+ * until then the section shows the list it showed, and a button on it finds its own row in `renders.list`
+ * (cacheAction). Were the list to change first, a question asked on a row of the list still shown would find no row.
  */
 async function askRenders() {
   if (renders.asking) return;
@@ -1699,9 +1714,12 @@ async function askRenders() {
     const stats = await call("GET", "/api/v2/frames/render-cache");
     const sig = JSON.stringify([stats.entries, stats.bytes, renders.many, (data?.clients ?? []).map((/** @type {any} */ c) => c.render?.id ?? "")]);
     if (sig !== renders.listSig || !renders.list) {
-      renders.list = renders.many
+      const list = renders.many
         ? await call("GET", `/api/v2/frames/render-cache/photos?limit=${CACHE_MANY}`)
         : await call("GET", `/api/v2/frames/render-cache/photos?limit=${CACHE_FEW}`);
+      const pin = await repin(list);
+      renders.list = list;
+      renders.pin = pin;
       renders.listSig = sig;
     }
     renders.stats = stats;
@@ -1711,6 +1729,60 @@ async function askRenders() {
   }
   renders.asking = false;
   paintAllRenders();
+}
+
+/** @returns {string} the photo whose deletion is asked or runs; "" for none and for "all" */
+function askedPhoto() {
+  const guid = renders.busy || renders.ask;
+  return guid === "all" ? "" : guid;
+}
+
+/**
+ * The list is a page of the cache, the largest photos first, asked anew whenever the cache changed. A photo whose
+ * deletion is asked may have left that page meanwhile (another photo's renders grew past it): its question, its
+ * Cancel and its button must not go with it. So the asked photo's row is kept beside the list from the moment of
+ * the question (`renders.pin`, cacheAction) and shown whenever the list does not have it (cacheHtml), until the
+ * question is answered or taken back.
+ *
+ * Here, for a new list that is not shown yet: the kept row as it is to be shown with that list. From the list
+ * while the photo is on it; else from the photo's renders as they are now (`GET /photos/<guid>/renders`), so the
+ * question names what would be deleted. When that cannot be had the row stays as it was known. A photo that has no
+ * renders any more has nothing to delete: its question closes, and the section says why.
+ *
+ * The question may change while the renders are asked for (answered, taken back, or asked of another row of the
+ * list still shown): the row is then worked out for the question as it is now, against the same new list.
+ *
+ * @param {any} list the cache by photo as pixdcon just answered it
+ * @returns {Promise<any>} the row to keep beside that list; null for none
+ */
+async function repin(list) {
+  for (let round = 0; round < 4; round++) {
+    const guid = askedPhoto();
+    if (!guid) return null;
+    const listed = (list?.photos ?? []).find((/** @type {any} */ photo) => photo.guid === guid);
+    if (listed) return listed;
+    /** @type {any} */
+    let rows = null;
+    try {
+      rows = await call("GET", `/api/v2/frames/photos/${encodeURIComponent(guid)}/renders`);
+    } catch {
+      // pixdcon does not answer: the row stays as it was known (below).
+    }
+    // Another question meanwhile: this answer is not its row.
+    if (askedPhoto() !== guid) continue;
+    if (!Array.isArray(rows)) break;
+    if (rows.length === 0) {
+      if (renders.ask === guid) {
+        renders.ask = "";
+        renders.askOn = "";
+        renders.note = { text: "Nothing to delete: that photo has no renders any more", tone: "ok", until: Date.now() + 12_000 };
+      }
+      return null;
+    }
+    return { guid, taken: renders.pin?.guid === guid ? renders.pin.taken : null, bytes: rows.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + (Number(row.bytes) || 0), 0), renders: rows };
+  }
+  // As it was known when its question was asked (cacheAction took it from what was shown).
+  return renders.pin?.guid === askedPhoto() ? renders.pin : null;
 }
 
 /** What the page knows of the renders changed: every OpenPaper card says it anew (slots that show the same stay). */
@@ -1754,7 +1826,7 @@ function paintRenders(card) {
   if (cache && list) {
     const sum = cache.querySelector(".rg-sum");
     if (sum && sum.textContent !== "Shared by all frames") sum.textContent = "Shared by all frames";
-    keepFocus(list, () => setHtml(list, cacheHtml(renders.stats, renders.list, { ...view, ask: renders.askOn === name ? renders.ask : "", many: renders.many, busy: renders.busy, note: renders.note })));
+    keepFocus(list, () => setHtml(list, cacheHtml(renders.stats, renders.list, { ...view, ask: renders.askOn === name ? renders.ask : "", many: renders.many, busy: renders.busy, note: renders.note, pin: renders.pin })));
     // How a deletion went, for the screen reader: a line that stays, its text changes (the list is written anew).
     const live = cache.querySelector(".rg-live");
     const heard = renders.note?.text ?? "";
@@ -1785,6 +1857,7 @@ function closeCacheAsk() {
   const card = cards.get(renders.askOn);
   renders.ask = "";
   renders.askOn = "";
+  renders.pin = null;
   paintAllRenders();
   /** @type {HTMLElement|null|undefined} */ (card?.form?.querySelector(was === "all" ? '[data-act="rc-all-ask"]' : `[data-act="rc-ask"][data-guid="${CSS.escape(was)}"]`))?.focus();
   return true;
@@ -1806,8 +1879,18 @@ async function cacheAction(act, card, button) {
     return;
   }
   if (act === "rc-ask" || act === "rc-all-ask") {
-    renders.ask = act === "rc-ask" ? (button.dataset.guid ?? "") : "all";
+    const what = act === "rc-ask" ? (button.dataset.guid ?? "") : "all";
+    // The row of the button, as the section shows it: `renders.list` and `renders.pin` are what is shown (askRenders).
+    const row = what === "all" ? null : [renders.pin, ...(renders.list?.photos ?? [])].find((/** @type {any} */ photo) => photo?.guid === what);
+    // No question without its row: it would have no Cancel and no button. The section is written anew instead.
+    if (what !== "all" && !row) {
+      paintAllRenders();
+      return;
+    }
+    renders.ask = what;
     renders.askOn = name;
+    // The asked photo's row is kept from here on: a list that no longer has it does not take the question away.
+    renders.pin = row ?? null;
     renders.note = null;
     paintAllRenders();
     /** @type {HTMLElement|null|undefined} */ (card.form?.querySelector('[data-act="rc-no"]'))?.focus();
@@ -1820,7 +1903,7 @@ async function cacheAction(act, card, button) {
   if (act !== "rc-yes" && act !== "rc-all-yes") return;
   const what = act === "rc-yes" ? (button.dataset.guid ?? "") : "all";
   if (!what || renders.askOn !== name || renders.ask !== what) return;
-  const freed = what === "all" ? Number(renders.stats?.bytes) || 0 : Number((renders.list?.photos ?? []).find((/** @type {any} */ photo) => photo.guid === what)?.bytes) || 0;
+  const freed = what === "all" ? Number(renders.stats?.bytes) || 0 : Number([renders.pin, ...(renders.list?.photos ?? [])].find((/** @type {any} */ photo) => photo?.guid === what)?.bytes) || 0;
   renders.busy = what;
   renders.ask = "";
   paintAllRenders();
@@ -1833,6 +1916,7 @@ async function cacheAction(act, card, button) {
   }
   renders.busy = "";
   renders.askOn = "";
+  renders.pin = null;
   renders.listSig = "";
   await askRenders();
   await refresh();
@@ -1918,20 +2002,36 @@ async function compareAction(act, card, button) {
 
 /**
  * "Try again" of a render that failed (`POST /renders/<key>/retry`): pixdcon forgets its failures and renders what
- * the frames need now. Why it did not go through is the page's line.
+ * the frames need now, and a sample that a page holds. Why it did not go through is the page's line.
+ *
+ * The render may be a sample (a look or a method that is not the frame's own): every card that shows it asks for
+ * its samples anew at once, so the sample says how it stands now and not what it said before, and is started when
+ * this page's hold on it had run out. A card whose looks are out of sight asks when they come into sight.
  *
  * @param {Card} card @param {string} id the render's key
  */
 async function retryRender(card, id) {
   if (!id || card.picking) return;
   card.picking = true;
+  let tried = true;
   try {
     await call("POST", `/api/v2/frames/renders/${encodeURIComponent(id)}/retry`);
   } catch (error) {
+    tried = false;
     say(`Not tried again: ${reason(error)}`, "bad");
   }
   card.picking = false;
-  await Promise.all([askRenders(), refresh()]);
+  const now = Date.now();
+  /** @type {Array<Promise<void>>} */
+  const samples = [];
+  if (tried)
+    for (const other of cards.values()) {
+      const answer = other.samples.answer;
+      if (![...Object.values(answer?.looks ?? {}), ...Object.values(answer?.methods ?? {})].some((/** @type {any} */ sample) => sample.id === id)) continue;
+      other.samples.again = true;
+      if (!document.hidden && samplesDue(other, now)) samples.push(askSamples(other));
+    }
+  await Promise.all([askRenders(), refresh(), ...samples]);
 }
 
 /**

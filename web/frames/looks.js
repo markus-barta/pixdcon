@@ -276,7 +276,7 @@ export function pictureHtml(uid, frame, view) {
   const look = lookOf(settings.look).name;
   return `${frame.schema?.look ? looksHtml(uid, frame) : ""}
     <details class="ft"${open ? " open" : ""}>
-      <summary><span class="ft-t">Fine-tune</span><span class="ft-sum${summary.changed ? " chg" : ""}">${esc(summary.text)}</span>${icon("down", "")}</summary>
+      <summary id="${uid}-ft-sum"><span class="ft-t">Fine-tune</span><span class="ft-sum${summary.changed ? " chg" : ""}">${esc(summary.text)}</span>${icon("down", "")}</summary>
       <div class="ft-b">
         ${frame.schema?.dither ? methodsHtml(uid, frame) : ""}
         ${rows}

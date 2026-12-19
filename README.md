@@ -545,10 +545,12 @@ the frame waits for is said where its state is said: the status line ("Next pict
 "rendering… 40 % · ~12 s", "queued", "not rendered · the frame keeps its picture"), a chip in the
 header, the caption under the drawing, and the card's alert when the next picture was not
 rendered. After the picture's settings come two sections for all frames: **Rendering** (what
-failed, with Try again; what runs; what waits and what for; the last renders) and **Render
+failed, with Try again, after which a sample of that render says at once how it stands; what
+runs; what waits and what for; the last renders) and **Render
 cache** (how full, amber from 90 % with what the limit does; the photos by size with their
 renders as chips, a green dot on a render that fits a frame's settings as they are now; deletion
-of one photo's renders or of all, each asking in place). **Choose a photo** says on each tile which renders the photo has
+of one photo's renders or of all, each asking in place; the photo a question is about keeps its
+row until the question is answered, also when the list no longer has it). **Choose a photo** says on each tile which renders the photo has
 (marked: rendered for this frame's look, so it comes without waiting) and offers a look of the
 photo's own.
 
@@ -626,10 +628,28 @@ warm-up of the OpenPaper frames. Cache controls never move the playlist.
 **What the page asks beyond that (PIXD-190 UI).** None of these routes moves a frame's pointer,
 playlist or schedule.
 
+- **Who needs a render.** A render is one picture under one key, and frames or pages with the same
+  settings and photo need the same one. Each of them holds a claim on that key: a frame on its
+  picture now and next, or on its card or comparison, and on what its fetch or the page's
+  preview asks for until it next says what it needs; a page on the samples it shows, for as long
+  as its lease lasts; and a caller that waits for the picture at once (a frame's fetch, the
+  page's preview), for its frame, until the render ends. A render that waits or runs stops when
+  the last claim on its key is gone, whichever frame or page started it: a comparison for good
+  (a waiting caller alone does not keep one), anything else unless it is past halfway. A claim
+  that came later, from another frame or page, keeps it; a render that could not be stopped any
+  more and is needed again before it ends is kept, not rendered twice. Removing a frame takes
+  its claims, those of the pages that showed it, and those of callers that still wait for its
+  picture (they are answered `503 render_pending`).
+  No render starts, or starts again, without a claim. A picture asked for while its stopped
+  render is still on its way out is `queued` at once, with its claims, and starts when that one
+  is gone; taken back before then, it is not rendered. A research render the renderer
+  interrupts for a frame that fetches is started again only while someone still needs it.
 - **Retry.** `POST /renders/<key>/retry` forgets the key's failure history (the retry delay, and
   the fallback to the calibrated method after three failures) and its failed outcome, then warms
-  every OpenPaper frame as a settings change does. A render nobody needs any more is simply
-  forgotten.
+  every OpenPaper frame as a settings change does, and starts the render again at once when a
+  page still holds it as a sample (a look or a method that is not the frame's own), as that page
+  asked for it. A render nobody needs any more is simply forgotten; the page asks for its
+  samples anew right after a retry, which starts one whose lease had ended.
 - **Samples.** `GET /clients/<name>/samples` answers for the photo the frame's preview shows (a
   comparison's, the one chosen to come, the one on the frame, else the first of its order). The
   selected look is the frame's settings as they are, fine-tuning included; every other look is
@@ -642,9 +662,10 @@ playlist or schedule.
   limits; the research methods not in the first two minutes after a start; none for a key that
   already fell back). A question holds the sample renders it names for 15 s, in place of what
   the same `consumer` asked for before; the page asks again every 2 s while one renders. A sample
-  render of the frame that no consumer holds any more is cancelled: at the next question, or when
-  the last lease on it ends (a closed or hidden page asks nothing and so lets go). Pages that give
-  no `consumer` share one lease. `turn` is the frame's buffer turn. 404 `no_images` without a
+  render that nobody holds any more is cancelled, at the next question or when the last lease on
+  it ends (a closed or hidden page asks nothing and so lets go): a lease of another frame's page
+  on the same picture, or a frame that is to get that very picture, keeps it. Pages that give
+  no `consumer` share one lease per frame. `turn` is the frame's buffer turn. 404 `no_images` without a
   photo, 409 `wrong_type` for another frame type, 400 `invalid_request` for any other query.
 - **Small pictures.** `GET /renders/<key>.webp` and `.png` read one cache entry (the read counts
   as a use) and answer `Cache-Control: private, max-age=31536000, immutable`: key, turn and
@@ -676,8 +697,9 @@ playlist or schedule.
   `DELETE /clients/<name>/comparison-card` ends a comparison (a plain test card stays) as a page
   picture action named `Photo again`, so the next wake decides afresh, in test mode too; a photo
   chosen to come stays chosen. Its render stops if it still waits or runs, as it does when the
-  frame is given another picture or the comparison is sent anew with other settings (a render
-  another frame shares goes on). It is idempotent.
+  frame is given another picture or the comparison is sent anew with other settings. A render
+  another frame shares goes on for that frame and stops when the last of them lets go. It is
+  idempotent.
 - **Looks.** `GET /api/v2/frames` lists what each look sets once per type, in
   `types.openpaper.looks` (`{<look>: {dither, prepare, inks, accent, custom_inks, brightness,
   contrast, saturation, optimize, serpentine}}`), so the page says what was changed from a look
