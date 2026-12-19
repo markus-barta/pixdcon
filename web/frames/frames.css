@@ -118,7 +118,7 @@
   .fx-card:not([data-open]) .dv-cap{grid-area:cap;align-self:start;margin:4px 0 0;min-height:0;text-align:left}
   /* closed: the panel dissolves into the card's line and only the picture's row shows; the rest is in the opened card */
   .fx-card:not([data-open]) :is(.fp,.fp-pic){display:contents}
-  .fx-card:not([data-open]) :is(.fp-status,.fp-h,.fp-cmds2,.fp-try,.fp-admin){display:none}
+  .fx-card:not([data-open]) :is(.fp-status,.fp-h,.fp-cmds2,.fp-look,.fp-try,.fp-admin){display:none}
   .fx-card:not([data-open]) .dv-cmds{grid-area:cmds;margin:0}
   .fx-card:not([data-open]) .fb-main{flex:none}
   .fx-card:not([data-open]) .dv-note{grid-area:note;justify-content:flex-start;margin-top:6px}
@@ -242,6 +242,15 @@
   .fp-more summary .i:last-child{margin-left:auto;transition:transform .2s cubic-bezier(.2,.7,.2,1)}
   .fp-more[open] summary .i:last-child{transform:rotate(180deg)}
   .fp-more ul{list-style:none;margin:6px 0 2px;padding:6px 0 0;border-top:1px solid var(--line-strong);display:grid;gap:1px;font-size:12px;line-height:18px}
+  /* A picture change's line (PIXD-191): its name stays whole; what is said of it stands beside the name or, where the
+     panel has no room ("sent 15:21, confirmed at the next fetch" in 320 px), under it, in line with the name: the
+     glyph hangs in the line's 19 px margin (14 px and the gap). What waits and what was sent are a line each (fp-ls),
+     the list's chevron beside them. */
+  .fp-ls{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0}
+  .fp-l{display:flex;flex-wrap:wrap;align-items:center;gap:0 5px;min-width:0;padding-left:19px}
+  .fp-l > .i{margin-left:-19px}
+  .fp-l > b{flex:none;max-width:100%}
+  .fp-l > span{min-width:0}
 
   .fp-g{display:grid;gap:8px;min-width:0;width:100%}
   .fp-h{font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
@@ -342,13 +351,12 @@
   .ch-o span:hover{background:var(--tint);color:var(--text)}
   .ch-o input:checked + span{border-color:var(--accent);background:var(--accent);color:var(--accent-text)}
   .ch-o input:focus-visible + span{outline:2px solid var(--accent);outline-offset:2px}
-  /* the approved frame-settings design (PIXD-138): a few choices as one segmented control */
+  /* the approved frame-settings design (PIXD-138): a few choices as one segmented control. Its pill is the app's
+     (app.css --seg-pill and --seg-shadow, the same in .seg and in the Display Admin's tabs, in either theme). */
   .ch.fs-seg{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:10px;background:var(--tint)}
   .ch.fs-seg .ch-o span{height:30px;border:0;border-radius:8px;background:none}
   .ch.fs-seg .ch-o span:hover{background:none;color:var(--text)}
-  .ch.fs-seg .ch-o input:checked + span{background:var(--raised);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.16),0 0 0 1px var(--line)}
-  @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) & .ch.fs-seg .ch-o input:checked + span{background:var(--tint-2)}}
-  :root[data-theme="dark"] & .ch.fs-seg .ch-o input:checked + span{background:var(--tint-2)}
+  .ch.fs-seg .ch-o input:checked + span{background:var(--seg-pill);color:var(--text);box-shadow:var(--seg-shadow)}
   /* … and the frame's presets as dots on a line, the picked one large */
   .ch.line{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:0;position:relative;width:100%;max-width:460px}
   .ch.line::before{content:"";position:absolute;left:calc(50% / var(--n));right:calc(50% / var(--n));top:9px;height:2px;border-radius:1px;background:var(--line-strong)}
@@ -708,11 +716,24 @@
    the frame and its panel sit side by side above, the settings take the pane's width. */
 @media (min-width:901px) and (max-width:1320px){
   .adm-fslot .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fc-body{grid-template-columns:minmax(0,1fr)}
-  .adm-fslot .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fc-device{display:grid;grid-template-columns:184px minmax(0,360px);column-gap:32px;justify-content:start;align-items:start}
+  .adm-fslot .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fc-device{display:grid;grid-template-columns:184px minmax(0,360px);column-gap:32px;justify-content:start;align-items:start;grid-template-rows:auto 1fr}
   .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"]{grid-column:1;grid-row:1}
   .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"] ~ .dv-cap{grid-column:1;grid-row:2}
   .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"] ~ .fp{grid-column:2;grid-row:1 / span 2;margin-top:0}
   .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"] ~ :is(.fc-facts,.fp-admin){grid-column:1 / -1}
+}
+/* (The second row takes what the panel is taller than the drawing: shared by both rows, it put the caption far
+   below the drawing it belongs to.) */
+/* The other frames (PIXD-191). Their settings column beside the 320 px drawing is the window less 832 px: about
+   150 px at a 980 px window, where a scale's words ran into each other and every choice stood one option to a line.
+   Up to 1199 px they take the arrangement above: the frame beside its panel, the settings across the pane. */
+@media (min-width:901px) and (max-width:1199px){
+  .adm-fslot .p-frames .fx-card:not(:has(.dv[data-kind="openpaper"])) .fc-body{grid-template-columns:minmax(0,1fr)}
+  .adm-fslot .p-frames .fx-card:not(:has(.dv[data-kind="openpaper"])) .fc-device{display:grid;grid-template-columns:184px minmax(0,360px);grid-template-rows:auto 1fr;column-gap:32px;justify-content:start;align-items:start}
+  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]){grid-column:1;grid-row:1}
+  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]) ~ .dv-cap{grid-column:1;grid-row:2}
+  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]) ~ .fp{grid-column:2;grid-row:1 / span 2;margin-top:0}
+  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]) ~ :is(.fc-facts,.fp-admin){grid-column:1 / -1}
 }
 .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fs{max-width:680px}
 
@@ -970,4 +991,7 @@
 .pp-look{display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:18px;color:var(--text-2);white-space:nowrap}
 .pp-look .select{width:184px}
 .pp-look select:disabled{background:var(--tint);color:var(--text-3);cursor:not-allowed}
+/* The same field under an OpenPaper frame's picture (PIXD-193), a row of the Picture group: its name, then the
+   choice as far as the panel goes. */
+.p-frames .fp-look .select{flex:1 1 0;width:auto;min-width:0}
 @media (max-width:560px){.pp-look{flex-basis:100%}.pp-look .select{flex:1;width:auto}.pp-look select{height:40px}}

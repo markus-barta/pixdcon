@@ -27,10 +27,20 @@
  * ignored keys with it), expired, or dropped from a full queue; a set's
  * setting keys, never its values.
  *
+ * Pause (PIXD-193): an e-paper frame's slideshow is pixdcon's, so the page
+ * pauses it here (`paused`, in clients.json: a restart keeps it; a file
+ * without it is not paused). While it is on nothing advances on its own:
+ * OpenPaper's timer wakes keep their picture (openpaper.js), an Inkplate's
+ * sync hands only the picture it shows (service.js). What a person does
+ * (Next, Previous, a choice, a look, a setting, a button on the frame) goes
+ * out as ever, and the frame wakes as often as before. It is no night pause
+ * and no test mode: those are settings and a mode of their own, and each
+ * works the same with it on.
+ *
  * Owner: frames worker.
  */
 
-import { LOOKS, picturePatch } from "./looks.js";
+import { LOOKS, PRESETS_REV, followPresets, picturePatch } from "./looks.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -74,6 +84,8 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} pairedAt
  * @property {Record<string, unknown>} settings
  * @property {number} rev
+ * @property {boolean} [paused] the page paused the slideshow (e-paper types; absent: it runs)
+ * @property {number} [presetsRev] OpenPaper: the looks.js PRESETS_REV these settings were last brought to
  * @property {number} [etagRev] OpenPaper revision before the latest ink-colour-only changes
  * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
  * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
@@ -99,7 +111,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
  * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
- * @property {Array<{id: number, kind: string, at: number, etag: string|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; only a real validator acknowledges delivery
+ * @property {Array<{id: number, kind: string, at: number, etag: string|null, sentAt?: number|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; `etag` and `sentAt` say the real answer that carried one and when it went out (the newest, while unconfirmed); only a real validator acknowledges delivery
  * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"retryButton">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
@@ -252,8 +264,12 @@ export class FrameClients {
     const type = /** @type {ClientTypeName} */ (raw.type);
     const schema = schemaFor(type, raw.reported?.settings);
     const serverOwned = CLIENT_TYPES[type].settingsBy === "server";
+    // A look's preset changed since the file was written (PIXD-193, Natural): a frame that followed it follows it
+    // on, once. The number kept with the frame says it was done, so what is chosen afterwards stays.
+    const stored = raw.settings ?? {};
+    const followed = type === "openpaper" && raw.presetsRev !== PRESETS_REV ? followPresets(stored) : stored;
     const settings = serverOwned
-      ? conform(schema, type === "openpaper" ? { fit: "fill", ...raw.settings } : raw.settings ?? {})
+      ? conform(schema, type === "openpaper" ? { fit: "fill", ...followed } : followed)
       : Object.fromEntries(
           Object.entries(raw.settings ?? {}).filter(([key, value]) => checkValue(schema[key], value).ok),
         );
@@ -265,9 +281,17 @@ export class FrameClients {
       Object.keys(settings).some((key) => JSON.stringify(settings[key]) !== JSON.stringify(raw.settings?.[key]));
     if (changed) this.revived = true;
     const rev = Number.isInteger(raw.rev) ? raw.rev : 1;
+    // What the preset step changed of the values the file had is a change of the picture like one made in the page:
+    // it gets a picture action, so the next real fetch decides afresh (in test mode too) and the page says that it
+    // waits for the frame. (A value the file never had is a setting added, as ever: a new revision, nothing more.)
+    const preset = followed !== stored ? ["dither", "prepare"].filter((key) => stored[key] !== undefined && settings[key] !== stored[key]) : [];
+    const pictureRevision = (Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0) + (preset.length ? 1 : 0);
     return {
       type,
+      // Paused by the page (e-paper types): exactly true, or the slideshow runs.
+      ...(serverOwned && raw.paused === true ? { paused: true } : {}),
       ...(type === "openpaper" ? {
+        presetsRev: PRESETS_REV,
         etagRev: !changed && Number.isSafeInteger(raw.etagRev) && raw.etagRev >= 0 && raw.etagRev <= rev ? raw.etagRev : undefined,
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
         photoLooks: Object.fromEntries(Object.entries(raw.photoLooks ?? {}).filter(([,look])=>typeof look==="string" && LOOKS.includes(look))),
@@ -277,9 +301,12 @@ export class FrameClients {
         normalSince: Number.isFinite(raw.normalSince) ? raw.normalSince : null,
         resumeNormal: raw.resumeNormal === true,
         nextFetchAt: Number.isFinite(raw.nextFetchAt) ? raw.nextFetchAt : null,
-        pictureRevision: Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0,
+        pictureRevision,
         lastPicture: raw.lastPicture && typeof raw.lastPicture.etag === "string" && Number.isSafeInteger(raw.lastPicture.pictureRevision) && Number.isSafeInteger(raw.lastPicture.hiddenRev) ? raw.lastPicture : null,
-        pictureActions: Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))).slice(-16) : [],
+        pictureActions: [
+          ...(Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.sentAt === undefined || a.sentAt === null || Number.isFinite(a.sentAt)) && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))) : []),
+          ...(preset.length ? [{ id: pictureRevision, kind: `Settings: ${preset.join(", ")}`, at: this.deps.clock.now(), etag: null, sentAt: null, deliveredAt: null }] : []),
+        ].slice(-16),
         comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
         wake: raw.wake && Number.isFinite(raw.wake.at) && typeof raw.wake.signature === "string" && typeof raw.wake.expected === "string" && raw.wake.base?.playlist && (!raw.wake.base.current || (typeof raw.wake.base.current.guid === "string" && Number.isFinite(raw.wake.base.current.since) && typeof raw.wake.base.current.etag === "string")) ? raw.wake : null,
         modified: raw.modified && typeof raw.modified === "object" ? Object.fromEntries(Object.entries(raw.modified).filter(([tag, second]) => /^"[a-f0-9]{64}"$/.test(tag) && Number.isSafeInteger(second) && Number.isFinite(new Date(Number(second) * 1000).getTime()))) : {},
@@ -324,6 +351,8 @@ export class FrameClients {
         schedule: scheduleOf(raw.playlist?.schedule),
         next: typeof raw.playlist?.next === "string" ? raw.playlist.next : null,
         nextHanded: raw.playlist?.nextHanded === true,
+        // The list the frame holds was handed while paused: the one picture it stays on (service.js).
+        ...(raw.playlist?.paused === true ? { paused: true } : {}),
         nextFrom: typeof raw.playlist?.nextFrom === "string" ? raw.playlist.nextFrom : null,
         nextHandedAt: Number(raw.playlist?.nextHandedAt) || null,
         beforeChoice: storedPlaylist(raw.playlist?.beforeChoice),
@@ -553,7 +582,7 @@ export class FrameClients {
     client.retryButton = false;
     client.pictureRevision = (client.pictureRevision ?? 0) + 1;
     client.pictureActions = [...(client.pictureActions ?? []), {
-      id: client.pictureRevision, kind, at: now, etag: null, deliveredAt: null,
+      id: client.pictureRevision, kind, at: now, etag: null, sentAt: null, deliveredAt: null,
     }].slice(-16);
     this.#dirty();
   }
@@ -1086,6 +1115,38 @@ export class FrameClients {
     return client;
   }
 
+  // --- the slideshow of an e-paper frame (PIXD-193) ----------------------------
+
+  /** @param {ClientRecord} client @returns {boolean} pixdcon runs this frame's slideshow, so the page can pause it here */
+  pausable(client) {
+    const type = CLIENT_TYPES[client.type];
+    return !type.capabilities.includes("commands") && type.commands.includes("pause");
+  }
+
+  /**
+   * Pause or resume an e-paper frame's slideshow. Nothing else changes: its
+   * pointer, its order, its schedule and what waits for it stay, so a resume
+   * goes on where the show stood (a picture whose time passed meanwhile
+   * changes at the frame's next timer wake or sync). Saying the same again
+   * changes nothing.
+   *
+   * @param {string} name @param {boolean} paused
+   * @returns {boolean} whether it is paused now
+   * @throws {HttpError} 409 no_commands for a frame that runs its own show
+   */
+  pause(name, paused) {
+    const client = this.get(name);
+    if (!this.pausable(client))
+      throw new HttpError(409, "no_commands", `A ${client.type} runs its own slideshow; send it the command`);
+    if ((client.paused === true) !== paused) {
+      if (paused) client.paused = true;
+      else delete client.paused;
+      this.deps.logger.info(`[Frames] ${name} slideshow ${paused ? "paused" : "resumed"} from the page`);
+      this.#dirty();
+    }
+    return client.paused === true;
+  }
+
   // --- commands --------------------------------------------------------------
 
   /** @param {ClientRecord} client @returns {string[]} */
@@ -1104,7 +1165,7 @@ export class FrameClients {
   enqueue(name, command, args) {
     const client = this.get(name);
     if (!CLIENT_TYPES[client.type].capabilities.includes("commands"))
-      throw new HttpError(409, "no_commands", `A ${client.type} takes no commands`);
+      throw new HttpError(409, "no_commands", `A ${client.type} takes no commands${this.pausable(client) ? " but pause and resume" : ""}`);
     if (typeof command !== "string" || !this.commandsOf(client).includes(command))
       throw new HttpError(400, "invalid_command", `Commands: ${this.commandsOf(client).join(", ")}`);
     /** @type {Record<string, unknown>|undefined} */
@@ -1231,7 +1292,8 @@ export class FrameClients {
       displayName: client.displayName,
       room: client.room,
       capabilities: type.capabilities,
-      commands: type.capabilities.includes("commands") ? this.commandsOf(client) : [],
+      // What POST …/commands takes for it: a frame's own commands, or pause and resume of a slideshow pixdcon runs.
+      commands: type.capabilities.includes("commands") ? this.commandsOf(client) : [...type.commands],
       schema: this.schemaOf(client),
       settingsBy: type.settingsBy,
       settings: client.settings,
@@ -1243,12 +1305,20 @@ export class FrameClients {
       lastSyncAt: client.lastSyncAt,
       pairedAt: client.pairedAt,
       pendingCommands: client.commands.length,
+      // PIXD-193. `paused`: what the page set. `pauseTaken`: the frame has it. OpenPaper always (pixdcon decides at
+      // each fetch); an Inkplate once a sync handed it the list that goes with it (one picture, or its round again).
+      ...(this.pausable(client) ? {
+        paused: client.paused === true,
+        pauseTaken: client.type === "openpaper" || (client.playlist.paused === true) === (client.paused === true),
+      } : {}),
       ...(client.type === "openpaper" ? {
         photoLooks: client.photoLooks ?? {},
         testCard: client.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: client.nextFetchAt ?? null,
-        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, deliveredAt }) => ({ id, kind, at, deliveredAt, status: deliveredAt === null ? "pending" : "delivered" })),
+        // Three states (PIXD-191): not in any answer yet; in a real answer that went out (`sentAt`, null for one stamped
+        // before that time was kept) and waits for the validator that names it; named by one.
+        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, etag, sentAt, deliveredAt }) => ({ id, kind, at, sentAt: sentAt ?? null, deliveredAt, status: deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending" })),
       } : {}),
     };
   }

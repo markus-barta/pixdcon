@@ -39,6 +39,15 @@
  * extend its persisted 15 min deadline. After a real GET in test mode,
  * idle/low battery/manual exit anchors normal scheduling afresh and holds the
  * first normal real wake (and retries). An unused mode keeps the old schedule.
+ * Paused (PIXD-193; clients.js `paused`): no timer advances, however late.
+ * Everything else is as without it: the validator still acknowledges, a page
+ * choice, a look, a setting and a button still change the picture at that
+ * wake, the frame sleeps a full interval (or to the night's end) and wakes
+ * as often as before. The pointer and its `since` stay, so after Resume a
+ * picture whose time has passed changes at the next timer wake, and one
+ * whose time has not keeps its time. The real GET decides by the pause as
+ * it stands then (a probe commits nothing): paused between a wake's probe
+ * and its real GET, the picture stays; resumed there, a due timer steps.
  */
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
@@ -285,6 +294,8 @@ export class OpenPaperFrames {
   ) {
     const c = this.client(name);
     if (c.testMode && c.testMode.until > this.deps.clock.now()) return null;
+    // Paused: no change is due. (Its sleep is a full interval from the request, as for any pointer without one.)
+    if (c.paused) return null;
     if (since === undefined) return null;
     since = Math.max(since, c.normalSince ?? since);
     const s = c.settings;
@@ -306,11 +317,15 @@ export class OpenPaperFrames {
       c.settings.night
     );
     const p = localParts(now, this.deps.zone);
+    const interval = Number(c.settings.interval_min);
+    // Paused, the frame wakes as it would after a change now: an interval on, and never inside the night.
+    const idle = c.paused
+      ? framePosition({ shownAt: now, now, intervalMin: interval, night, tz: this.deps.zone }).nextAt
+      : null;
     const at =
       inNight(p.hour * 60 + p.minute, night) && night
         ? nextLocalTime(now, night.end, this.deps.zone, 0)
-        : (this.nextAt(name, since) ??
-          now + Number(c.settings.interval_min) * 60_000);
+        : (this.nextAt(name, since) ?? idle ?? now + interval * 60_000);
     return Math.max(60, Math.min(86400, Math.ceil((at - now) / 1000)));
   }
   /** @param {string} name @param {string|null} [chosen] @param {Pick<import('./clients.js').ClientRecord, 'current'|'playlist'>} [c] */
@@ -1040,6 +1055,7 @@ export class OpenPaperFrames {
       !head &&
       (button ||
         (telemetry.wakeup === "timer" &&
+          !c.paused &&
           !c.testMode &&
           !c.resumeNormal &&
           !state.resumeNormal &&
@@ -1282,16 +1298,24 @@ export class OpenPaperFrames {
       };
       // Only a real GET's validator proves the previous offered change was
       // fetched. A body-dropping probe, HEAD or failed download proves nothing.
-      c.pictureActions = (c.pictureActions ?? []).map((action) => ({
-        ...action,
-        deliveredAt:
+      // Until one does, a change this answer carries is sent (PIXD-191), at
+      // the time of this answer: the newest when it went out more than once.
+      // A change confirmed here keeps the time it went out before, none when
+      // the frame already held the picture (the first 304).
+      c.pictureActions = (c.pictureActions ?? []).map((action) => {
+        const deliveredAt =
           action.deliveredAt ??
           (etag === validator ||
           (action.etag !== null && action.etag === validator)
             ? now
-            : null),
-        etag: action.deliveredAt === null ? etag : action.etag,
-      }));
+            : null);
+        return {
+          ...action,
+          deliveredAt,
+          etag: action.deliveredAt === null ? etag : action.etag,
+          sentAt: deliveredAt === null ? now : (action.sentAt ?? null),
+        };
+      });
       if (resuming && c.resumeNormal) {
         c.resumeNormal = false;
         c.normalSince = card ? now : (c.current?.since ?? now);
@@ -1326,6 +1350,26 @@ export class OpenPaperFrames {
         c.resumeNormal = resumeNormal;
       if (c.normalSince === savedMode.normalSince) c.normalSince = normalSince;
       throw error;
+    }
+    // The 8 s cover this write too: when it outlasted them, the frame was
+    // told 503 and no picture went out with this answer. So nothing was
+    // sent: every change it stamped gets back the etag and time it had
+    // before (none, or those of an earlier answer, which a validator can
+    // still name), and that is written down. `deliveredAt` stays as set
+    // above: a validator that named an earlier answer is the frame's word,
+    // whatever became of this answer. A change made on the page during the
+    // write is not in `old` and carries no stamp.
+    if (!request.active && !head && !probe) {
+      const before = new Map(
+        (old.pictureActions ?? []).map((action) => [action.id, action]),
+      );
+      c.pictureActions = (c.pictureActions ?? []).map((action) => {
+        const prior = before.get(action.id);
+        return prior && prior.deliveredAt === null
+          ? { ...action, etag: prior.etag, sentAt: prior.sentAt ?? null }
+          : action;
+      });
+      await this.deps.clients.save();
     }
     this.prewarm(name);
     return {

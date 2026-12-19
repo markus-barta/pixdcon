@@ -150,7 +150,8 @@ export function compareState(frame) {
   return c.state === "failed" ? "failed" : "rendering";
 }
 
-/** The method until now: what the last quarter shows when the photo's own method is one of the first three. */
+/** Jarvis–Judice–Ninke: what the last quarter shows when the photo's own method is one of the first three (as it is
+ * for Natural since PIXD-193). */
 const UNTIL_NOW = "jarvis-judice-ninke";
 
 /**
@@ -236,7 +237,7 @@ export function compareHtml(frame, now, view = {}) {
   const own = shown ? frame.photoLooks?.[frame.comparison?.guid] : undefined;
   const text = shown
     ? `On the frame now. Judge from across the room, then look at faces and sky up close. Which quarter wins?${
-        own ? ` This photo has a look of its own (${esc(lookOf(own).name)}), which sets its method: taking another method removes that look.` : ""
+        own ? ` This photo has its own look (${esc(lookOf(own).name)}), which sets its method: taking another method removes that look.` : ""
       }`
     : "The photo on the frame in four quarters, each labelled with its method.";
   const back = (/** @type {string} */ word) => `<button class="btn" type="button" data-act="cp-back" data-name="${name}"${off}>${word}</button>`;
@@ -309,10 +310,42 @@ export function comparePointerHtml(frame, busy = false) {
 }
 
 /**
+ * Whose look a photo gets on a frame (PIXD-193): the frame's, which every
+ * photo gets ("as the frame · Natural · JJN": the look, and the method where
+ * it is not the look's own), or its own ("own look · Vivid": a look set for
+ * this photo alone, which brings its method).
+ *
+ * @param {any} frame @param {unknown} guid the photo @param {Record<string, any>|undefined} looks what each look sets
+ * @returns {{own: boolean, text: string}|null} null for no photo (a test card), and for a frame without a look
+ */
+export function photoLook(frame, guid, looks) {
+  if (typeof guid !== "string" || !guid || guid === "test-card") return null;
+  const own = frame?.photoLooks?.[guid];
+  if (typeof own === "string") return { own: true, text: `own look · ${renderName(own, looks?.[own]?.dither, looks)}` };
+  const look = frame?.settings?.look;
+  return typeof look === "string" ? { own: false, text: `as the frame · ${renderName(look, frame.settings.dither, looks)}` } : null;
+}
+
+/**
+ * The photo an OpenPaper frame's drawing is of, when it is one: the one
+ * chosen to come, else the one offered to the frame; none while a test card
+ * or a comparison is up. "Look for this photo" under the picture is for it.
+ *
+ * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
+ * @returns {string} its guid, "" for none
+ */
+export function drawnPhoto(frame, rendering) {
+  if (!frame || frame.testCard || frame.comparison) return "";
+  const guid = rendering?.next?.guid ?? rendering?.showing?.guid;
+  return typeof guid === "string" ? guid : "";
+}
+
+/**
  * The lines under an OpenPaper frame's picture: what the drawing shows (the
  * photo offered to the frame, the one chosen to come, a comparison or a
- * test card), and in which look. While its next picture is being rendered
- * the frame keeps what it has, and the line says so.
+ * test card), and in whose look: the frame's or the photo's own, the latter
+ * with the way back to the frame's (PIXD-193). While its next picture is
+ * being rendered the frame keeps what it has, and the line says so.
  *
  * @param {any} frame
  * @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
@@ -338,23 +371,37 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
     const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(view.total) > 0 ? `/${Number(view.total)}` : ""}</span>` : "";
     const when = render?.state === "failed" ? "not rendered" : pending ? "rendered first, then it comes" : "comes on the frame's next fetch";
     const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
+    const look = photoLook(frame, next.guid, view.looks);
     // The way back is an item of its own beside the words, apart by a gap: a separator before it would end the line
     // above it whenever it wraps.
-    return `<span><b>Up next</b>${day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}</span>`;
+    return `<span><b>Up next</b>${day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}</span>`;
   }
   const showing = rendering?.showing;
   if (showing && typeof showing === "object") {
     const day = taken(showing.taken);
     const due = typeof showing.nextChangeAt === "number" && typeof view.now === "number" && showing.nextChangeAt > view.now;
+    const look = photoLook(frame, showing.guid, view.looks);
     const second = [
-      name ? esc(name) : "",
+      look ? esc(look.text) : name ? esc(name) : "",
       pending ? "kept until the new picture is ready" : due ? `next change <span class="num">${esc(whenText(showing.nextChangeAt, /** @type {number} */ (view.now)))}</span>` : "",
     ]
       .filter(Boolean)
       .join(" · ");
-    return `<span><b>Offered to the frame</b>${day ? ` · taken ${esc(day)}` : ""}</span>${second ? `<span>${second}</span>` : ""}`;
+    const back = frameLookHtml(frame, showing.guid, look);
+    return `<span><b>Offered to the frame</b>${day ? ` · taken ${esc(day)}` : ""}</span>${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
   }
   return "";
+}
+
+/**
+ * The way back from a photo's own look, beside the caption's words: "Use the frame's look". Nothing for a photo that
+ * has the frame's.
+ *
+ * @param {any} frame @param {unknown} guid @param {{own: boolean}|null} look photoLook's answer
+ * @returns {string} HTML
+ */
+function frameLookHtml(frame, guid, look) {
+  return look?.own ? `<button class="link" type="button" data-act="look-frame" data-name="${esc(frame.name)}" data-guid="${esc(String(guid))}">Use the frame's look</button>` : "";
 }
 
 /**

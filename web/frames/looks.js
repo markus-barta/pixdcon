@@ -26,7 +26,7 @@ import { esc } from "../js/format.js";
 
 /** The looks, in the order pixdcon lists them: what each is called and what it does, in a few words. */
 export const LOOKS = /** @type {ReadonlyArray<{id: string, name: string, desc: string}>} */ ([
-  { id: "natural", name: "Natural", desc: "Calibrated colours" },
+  { id: "natural", name: "Natural", desc: "Calibrated colours, Feedback" },
   { id: "vivid", name: "Vivid", desc: "More colour and contrast" },
   { id: "bw", name: "Black and white", desc: "Two inks, mixed to greys" },
   { id: "poster", name: "No dither", desc: "Flat areas of the six inks" },
@@ -45,7 +45,7 @@ export const METHODS = /** @type {ReadonlyArray<{id: string, name: string, short
   { id: "feedback", name: "Feedback", short: "Feedback", group: "new", desc: "Believable faces, neutral whites, green trees. First in the research." },
   { id: "balance", name: "Balance", short: "Balance", group: "new", desc: "Smoothest skin up close. A little less exact from across the room." },
   { id: "print", name: "Print", short: "Print", group: "new", desc: "More contrast and colour, like a print. Livelier, less exact." },
-  { id: "jarvis-judice-ninke", name: "Jarvis–Judice–Ninke", short: "JJN", group: "classic", desc: "Soft, even grain. The method until now." },
+  { id: "jarvis-judice-ninke", name: "Jarvis–Judice–Ninke", short: "JJN", group: "classic", desc: "Soft, even grain. The fallback when a render fails." },
   { id: "floyd-steinberg", name: "Floyd–Steinberg", short: "Floyd–Steinberg", group: "classic", desc: "Finer, tighter grain." },
   { id: "atkinson", name: "Atkinson", short: "Atkinson", group: "classic", desc: "Crisp, with more contrast. Bright and dark areas lose detail." },
   { id: "sierra-2", name: "Sierra 2", short: "Sierra 2", group: "classic", desc: "Close to Jarvis–Judice–Ninke, with a little more texture in skies." },
@@ -85,6 +85,19 @@ export const isNew = (dither) => methodOf(dither).group === "new";
 /** @param {unknown} dither @returns {boolean} one of the four that scan row by row */
 export const isClassic = (dither) => methodOf(dither).group === "classic";
 
+/**
+ * The colour preparation a method brings (pixdcon selects it with the method, src/frames/looks.js picturePatch):
+ * the ink mixtures for the three new methods, the calibrated inks for every other. The look's own method brings
+ * what the look sets.
+ *
+ * @param {unknown} dither the method @param {Record<string, any>|undefined} sets what the look sets
+ * @returns {string}
+ */
+export function preparationOf(dither, sets) {
+  if (isNew(dither)) return "mixtures";
+  return dither === sets?.dither ? (sets?.prepare ?? "calibrated") : "calibrated";
+}
+
 /** What Fine-tune holds, and how each setting is called when it differs from the look. */
 const TUNE = /** @type {Record<string, string>} */ ({
   dither: "Mixing method",
@@ -99,11 +112,12 @@ const TUNE = /** @type {Record<string, string>} */ ({
 });
 
 /**
- * Which fine-tune settings differ from what the look set. A method that
- * works from the ink mixtures brings that preparation with it (pixdcon
- * selects it), so it is no change of its own; the custom inks count only
- * while they are in use; the two-tone colour is kept across looks and is
- * never a change.
+ * Which fine-tune settings differ from what the look set. A method brings
+ * its colour preparation with it (preparationOf), so the preparation is a
+ * change only where it is not the one the chosen method brings: Natural
+ * with Jarvis–Judice–Ninke on the calibrated inks is one change, the method.
+ * The custom inks count only while they are in use; the two-tone colour is
+ * kept across looks and is never a change.
  *
  * @param {Record<string, any>} settings the frame's, or the form's
  * @param {Record<string, any>|undefined} sets what the look sets (`types.openpaper.looks[look]`)
@@ -111,7 +125,7 @@ const TUNE = /** @type {Record<string, string>} */ ({
  */
 export function tuned(settings, sets) {
   if (!sets || !settings) return [];
-  const expected = { ...sets, prepare: isNew(settings.dither) ? "mixtures" : sets.prepare };
+  const expected = { ...sets, prepare: preparationOf(settings.dither, sets) };
   const same = (/** @type {unknown} */ a, /** @type {unknown} */ b) =>
     Array.isArray(a) && Array.isArray(b) ? JSON.stringify([...a].sort()) === JSON.stringify([...b].sort()) : a === b;
   return Object.keys(TUNE).filter(
@@ -177,7 +191,9 @@ function sampleHtml(name) {
 }
 
 /**
- * The look's row: nine cards, one choice. The two-tone card carries its
+ * The look's row: nine cards, one choice. It is the frame's look, for all
+ * its photos (PIXD-193: the heading and its first line say so, and where a
+ * single photo gets its own). The two-tone card carries its
  * colour, a row of its own inside the card (its change is the colour's, and
  * picks the look: frames.js).
  *
@@ -206,7 +222,7 @@ function looksHtml(uid, frame) {
     })
     .join("");
   return `<div class="lk-row fs-row" data-key="look" data-kind="enum" data-radio="${id}">
-    <div class="lk-top"><span class="lk-h"><span class="fs-label" id="${id}-l">Look</span><span class="fs-mark" role="status"></span></span><span class="fs-hint">A look sets the inks, the mixing and the tone in one step. Each sample is the photo on the frame as the panel shows it from a distance; the circle shows its ink dots.</span><span class="fs-hint lk-of"></span></div>
+    <div class="lk-top"><span class="lk-h"><span class="fs-label" id="${id}-l">Look for all photos</span><span class="fs-mark" role="status"></span></span><span class="fs-hint">The frame's look: every photo gets it, unless it has its own (Look for this photo, under the picture or in Choose a photo).</span><span class="fs-hint">A look sets the inks, the mixing and the tone in one step. Each sample is the photo on the frame as the panel shows it from a distance; the circle shows its ink dots.</span><span class="fs-hint lk-of"></span></div>
     <div class="lk-grid" role="radiogroup" aria-labelledby="${id}-l">${cards}</div>
   </div>`;
 }
@@ -302,6 +318,6 @@ export function methodRules(dither, prepare) {
       : { off: true, hint: "Only the four classic methods scan row by row." },
     prepare: fixed
       ? { off: true, hint: `${methodOf(dither).name} always uses the ink mixtures.` }
-      : { off: false, hint: prepare === "mixtures" ? "Colours are chosen from the ink mixtures measured on this panel." : "Each ink by its measured colour, as until now." },
+      : { off: false, hint: prepare === "mixtures" ? "Colours are chosen from the ink mixtures measured on this panel." : "Each ink by its measured colour." },
   };
 }

@@ -278,6 +278,8 @@ export function seededShuffle(items, seed) {
  * @property {PlaylistState|null} [beforeChoice] the playlist as it was before a chosen list went out
  * @property {PlaylistState|null} [resume] a choice taken back before the frame moved on: the next sync goes on from
  *   this (the playlist before it), while the page still estimates with the list the frame holds
+ * @property {boolean} [paused]      the last list was handed while the slideshow was paused (PIXD-193): one picture,
+ *   which the frame stays on until a sync hands it a round again
  * @property {string|null} [next]    a photo chosen in the page to come next: the next list starts with it
  * @property {boolean} [nextHanded]  a list that starts with it was handed out
  * @property {string|null} [nextFrom] the photo the frame showed when that list went out

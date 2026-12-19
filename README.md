@@ -268,14 +268,16 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
 - **Per frame:** a card like a display's row: the device with what it shows (Inkplate: the
   rendered picture, turned as the frame hangs; iPad: the current photo), status (last seen,
   battery and time left, release, rendered pictures) and commands (iPad: previous, pause or
-  resume, next). **Settings** opens the card: settings from the frame's schema, the calibration
+  resume, next; Inkplate and OpenPaper: pause or resume of the slideshow pixdcon runs for them,
+  PIXD-193). **Settings** opens the card: settings from the frame's schema, the calibration
   wedge (Inkplate), and Remove frame. A setting saves when it is changed (typing and sliding
   settle 600 ms first); there is no Save button. The Inkplate takes a change at its next sync;
   for the iPad the card says whether the frame took what was sent.
 - **Under the picture (PIXD-186):** one status line (seen, next fetch or sync, battery, and what
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
   (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
-  the way back from a test card or a comparison; the iPad's group is **Slideshow**:
+  the way back from a test card or a comparison; under them **Pause** or **Resume** of an Inkplate's
+  or an OpenPaper frame's slideshow, and for OpenPaper **Look for this photo**; the iPad's group is **Slideshow**:
   previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
   smart crops; for OpenPaper also **Compare on the frame**, Test card and the Test mode switch) and
   **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
@@ -321,6 +323,43 @@ the lists in its answers. The Display Admin's **House** row lists the left-out p
 **Show again**. Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
+
+### Pause and resume (PIXD-193)
+
+**Pause** under a frame's picture stops its slideshow; **Resume** lets it go on. The iPad runs its
+own show and takes both as commands, as before. An Inkplate's and an OpenPaper frame's slideshow
+is pixdcon's, so pixdcon carries the pause out itself and keeps it in `clients.json` (`paused`: a
+restart keeps it, and a file without it is not paused). While paused nothing advances on its own,
+however long: not by the interval, not with a new day. What a person does still happens as ever:
+Previous, Next, **Choose a photo**, a look, a setting, a button on the frame. The frame wakes as
+often as before, so all of that reaches it as soon as before.
+
+- **OpenPaper:** it takes effect at once. A timer wake keeps its picture: the frame names it
+  (`If-None-Match`), gets 304 and sleeps a full interval, to the night's end when that would fall
+  into the night. The pointer and its time stay, so after Resume a picture whose time has passed
+  changes at the next timer wake, and one whose time has not changes when it would have. The real
+  fetch decides by the pause as it stands then: paused between a wake's probe and its real fetch,
+  the picture stays; resumed there, a due timer steps.
+- **Inkplate:** it steps through its list by itself between two syncs, so a pause reaches it with
+  its next sync (03:30, or at once with a long press). From then on its list is one picture: the
+  one it shows, or the photo chosen in the page, or the next of its order when the one it shows is
+  left out. The pictures rendered for its round are kept. The sync after Resume hands a whole round
+  again, from the photo after the one it shows. Until that sync the page says that the pause, or
+  the resume, waits for it. The firmware and the frame's settings are untouched: the list is the
+  contract's list, here of one.
+
+The night pause and OpenPaper's test mode are a setting and a mode of their own; each works the
+same with the slideshow paused. The page shows a **Paused** chip (for an Inkplate with "from the
+next sync" or "until the next sync" while that waits), says it in the status line under the
+picture, and the button says what it does next.
+
+`POST /api/v2/frames/clients/<name>/commands` with `{"name": "pause"}` or `{"name": "resume"}`:
+for an Inkplate or an OpenPaper frame it answers 200 `{name, paused, pauseTaken, warning?}` once
+`clients.json` holds it (nothing is queued, and any other command stays 409 `no_commands`); for
+the iPad 201 with the queued command, as before. The views of the two e-paper types list
+`commands: ["pause", "resume"]` and add `paused` (what the page set) and `pauseTaken` (the frame
+has it: OpenPaper always, an Inkplate once a sync handed it the list that goes with it). The
+iPad's view is as it was; it reports `playing` itself.
 
 ### Smart fill (PIXD-187)
 
@@ -380,8 +419,9 @@ report state or poll commands. Inkplate and iPad cannot use this route. Missing,
 unknown credentials all get the same 401 with `WWW-Authenticate: Basic`.
 
 pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 180), night
-pause, date or shuffled order, Smart fill, Fill or Whole photo, orientation, date and photo number, saturation,
-contrast, dither (Jarvis–Judice–Ninke by default, Floyd–Steinberg, Atkinson or Sierra 2), serpentine
+pause, date or shuffled order, Smart fill, Fill or Whole photo, orientation, date and photo number, the look
+with its mixing method (`dither`: Feedback for a new frame, as the look Natural sets it; the nine others are
+listed below), saturation, contrast, serpentine
 scan (on by default), and caption inset (default 36 px for the mat). New frames default to
 Auto (latest valid `X-OpenPaper-Orientation`; absent, −1 and malformed readings retain the
 last valid reading, initially portrait). Overrides: Portrait (0), Portrait 180 (180),
@@ -433,7 +473,8 @@ or an error cleared the validator. Only transport failures or incomplete bodies 
 retries; an HTTP error such as 404, 500 or 503 ends that wake.
 
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
-it never advances early across the night pause. Days late still advances once. A button or
+it never advances early across the night pause. Days late still advances once. While the
+slideshow is paused (PIXD-193, above) no timer advances; the rest of this paragraph holds. A button or
 **Next** / **Choose a photo** requests a change; page choices apply on the next fetch.
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
@@ -510,7 +551,9 @@ Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-
 #### OpenPaper looks and render cache (PIXD-190)
 
 In the page a frame's settings open with the nine looks as cards, each with a sample of the
-photo on the frame: the panel seen from a distance, and in a circle a crop of its ink dots.
+photo on the frame: the panel seen from a distance, and in a circle a crop of its ink dots. Their
+heading is **Look for all photos**: it is the frame's look, which every photo gets unless it has
+its own (below).
 **Fine-tune** under them holds what the look set: the **mixing method** (a list in three groups,
 the three methods tuned to this panel first, each with what it is good at, how long one picture
 took here lately and two small pictures), the serpentine scan (the four classic methods only),
@@ -554,8 +597,25 @@ row until the question is answered, also when the list no longer has it). **Choo
 (marked: rendered for this frame's look, so it comes without waiting) and offers a look of the
 photo's own.
 
-Choose a **Look** first, then adjust **Fine-tune**. Natural preserves the previous
-calibrated JJN rendering. Vivid raises contrast and saturation. Black and white
+**One photo's own look (PIXD-193).** The frame's look is the default for all its photos. A single
+photo can have its own, set with **Look for this photo**: in **Choose a photo** for the picked
+photo, and under the frame's picture (the Picture group) for the photo drawn there. Both are the
+same field and the same request; its first choice, "As the frame: Natural", is the way back. The
+caption under the drawing says whose look the photo has: "as the frame · Natural" (with the
+method where it is not the look's own: "as the frame · Natural · JJN"), or "own look · Vivid" with
+**Use the frame's look** beside it. Taking a comparison's winner removes the compared photo's own
+look, as said above.
+
+Choose a **Look** first, then adjust **Fine-tune**. Natural mixes with **Feedback** on the ink mixtures
+(Markus's decision of 2026-12-19, PIXD-193): calibrated colours, placed by the first of the three
+methods tuned to this panel. It is what a new frame starts with. A frame stored before that
+change, on Natural with Jarvis–Judice–Ninke on the calibrated inks as Natural set it then, follows
+the look to Feedback once, at the first start after the update (`presetsRev` in `clients.json`
+says it was done; the page shows it as a settings change that waits for the frame). A method that
+was chosen stays, and so does Jarvis–Judice–Ninke picked in Fine-tune afterwards. It also stays
+the fallback after three failed renders of a photo, and the last quarter of a comparison whose
+photo has one of the three new methods. The other looks are as they were: Vivid, Black and white
+and the two-tone looks mix with Jarvis–Judice–Ninke. Vivid raises contrast and saturation. Black and white
 diffuses grey into black and white dots. Poster and Ink drawing use solid areas of
 six inks or two respectively. Two-tone adds a selectable accent to black and white.
 Warm uses red and yellow. Newspaper uses an 8×8 Bayer screen, Grain a repeatable
@@ -705,8 +765,9 @@ playlist or schedule.
   contrast, saturation, optimize, serpentine}}`), so the page says what was changed from a look
   without a copy of that table.
 
-**Memory and release checks.** Calibrated JJN remains the default. Only effective
-research settings or an explicit comparison select the expensive methods. Startup,
+**Memory and release checks.** The three research methods are the expensive ones. Feedback is
+Natural's and so a new frame's (PIXD-193); they run only where a frame's effective settings or an
+explicit comparison select them. Startup,
 sync and cache clearing defer their automatic research warm-up until two minutes
 after start. Explicit choices and requests can run immediately. The worker's
 `RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
@@ -772,13 +833,22 @@ immediately again. Missing/malformed battery headers
 cannot combine stale readings to end test mode.
 
 The card's status line shows idle time left, last seen, expected next fetch with a countdown, voltage,
-USB/charging and what waits for the frame; its last item unfolds to each recent picture action's
+USB/charging and what has not reached the frame; its last item unfolds to each recent picture action's
 delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
 Settings changed, Smart fill, Test card, Comparison, Photo again), whatever spelling the `kind` has; a kind
-it has no name for is shown in its own words, capitalised. “Change waiting for the frame”
-becomes “delivered” when a real GET acknowledges that action's offered ETag, including
-on the first 304 when the action leaves the picture unchanged; probes
-and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw.
+it has no name for is shown in its own words, capitalised. An action has three states (PIXD-191).
+“Waiting for the frame” (`pending`): no answer has carried it yet. “Sent 15:21, confirmed at the next
+fetch” (`sent`): a real GET was answered with it, and `sentAt` is the time of that answer, the newest one
+when it went out more than once; a probe, a HEAD and a fetch answered with an error send nothing. That
+includes the 503 of an answer that was ready but could not be written down within the 8 s deadline: once
+the write is through, each action gets back the answer and the time it went out with before (none, when it
+never did), and that is saved; a delivery the request's validator confirmed stays confirmed. pixdcon
+cannot see a download the frame loses, so such an action stays sent and goes out again at the next fetch.
+It becomes “delivered” only when a later real GET acknowledges that action's offered ETag, including
+on the first 304 when the action leaves the picture unchanged (then without ever being sent); probes
+and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw. When some actions
+wait and others were sent, the line says both, the newest first: “3 changes · waiting for the frame”,
+“4 changes · sent 15:21, confirmed at the next fetch”.
 The expected fetch includes a provisional 46-second transfer/draw allowance after a 200;
 a 304 adds only the requested sleep. Enabling test mode cannot wake a sleeping frame:
 until it connects, a sleep longer than 60 seconds plus that allowance, or an unknown sleep,
@@ -792,7 +862,8 @@ test mode costs only once both are real numbers.
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;
 non-OpenPaper clients receive 409 `wrong_type`, non-boolean input 400 `invalid_request`.
 OpenPaper page views add `testMode: {startedAt, until}|null`, `nextFetchAt: epoch ms|null`
-and `pictureActions: [{id, kind, at, deliveredAt, status: "pending"|"delivered"}]` (latest 16).
+and `pictureActions: [{id, kind, at, sentAt, deliveredAt, status: "pending"|"sent"|"delivered"}]` (latest 16).
+`sentAt` is null until a real answer carried the action, and for one stamped before pixdcon kept that time.
 Times are epoch milliseconds; `nextFetchAt` estimates from the last real answer's sleep,
 not an assurance that an offline frame will connect. Existing Inkplate/iPad shapes stay unchanged.
 

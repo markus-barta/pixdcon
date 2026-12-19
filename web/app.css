@@ -4,7 +4,10 @@
  * mockups (PIXD-81, -v1-approved-2026-11-16): the shared block first, then
  * each page's own rules, nested under the page class that pages put on <main>
  * (p-devices, p-device, p-overlays, p-config, p-raw, p-health) so that rules
- * of the same name on two pages (.sec, .sec-h, .kv) keep their page's values.
+ * of the same name on two pages (.kv; .sec and .sec-h in Overlays, whose
+ * sections are not cards) keep their page's values. What the card pages
+ * share (the way back, a section's card and heading line, a group's label)
+ * is written once, before the page blocks (PIXD-191).
  * The build additions are what the mockups do not draw: canvas previews, the
  * four states Tick decided (tick-states-0030.md) and the overlay records that
  * are not confirmed (interfaces entry, section 13, items 11 and 12).
@@ -27,9 +30,9 @@
 @font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:100 800;font-display:swap;src:url(/fonts/jetbrains-mono.woff2) format("woff2")}
 
 /* ---- shared (every mockup) ---- */
-:root{color-scheme:light;--bg:#f4f2ee;--surface:#ffffff;--raised:#ffffff;--tint:#f1efea;--tint-2:#e7e4dd;--line:#e6e2da;--line-strong:#cbc6bb;--ctl-line:#8d887d;--text:#1b1a18;--text-2:#55514a;--text-3:#6d6960;--accent:#1c5fd0;--accent-hover:#164eae;--accent-text:#ffffff;--accent-tint:#e8f0fc;--ok:#1a7f37;--warn:#8a5a00;--bad:#c42b2b;--ovr:#6b3fc4;--bad-tint:#fcecec;--ovr-tint:#f3effb;--pv-line:#000000;--shadow:0 12px 32px rgba(40,30,10,.16), 0 0 0 1px rgba(40,30,10,.06);--code-bg:#f8f7f3;--card-shadow:0 1px 2px rgba(40,30,10,.05);--card-lift:0 14px 30px -16px rgba(40,30,10,.28);--grain:rgba(40,30,10,.055);--wash-1:rgba(28,95,208,.07);--wash-2:rgba(240,160,40,.08);--bar:rgba(244,242,238,.82);--sans:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;--display:"Bricolage Grotesque","Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--r:14px;--r-ctl:8px}
-@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0d0f12;--surface:#15181d;--raised:#1c2026;--tint:#1d2127;--tint-2:#282d35;--line:#252a31;--line-strong:#3a414b;--ctl-line:#636c78;--text:#eceef1;--text-2:#adb5bf;--text-3:#8a939f;--accent:#6fb1ff;--accent-hover:#97c7ff;--accent-text:#07121f;--accent-tint:#16273b;--ok:#4fd273;--warn:#e7a73a;--bad:#ff6f64;--ovr:#b9a0f7;--bad-tint:#2f1a19;--ovr-tint:#241e35;--pv-line:#000000;--shadow:0 12px 32px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#0a0c0f;--card-shadow:inset 0 1px 0 rgba(255,255,255,.03), 0 1px 2px rgba(0,0,0,.4);--card-lift:inset 0 1px 0 rgba(255,255,255,.04), 0 16px 32px -18px rgba(0,0,0,.9);--grain:rgba(255,255,255,.04);--wash-1:rgba(111,177,255,.10);--wash-2:rgba(185,160,247,.07);--bar:rgba(13,15,18,.78)}}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#0d0f12;--surface:#15181d;--raised:#1c2026;--tint:#1d2127;--tint-2:#282d35;--line:#252a31;--line-strong:#3a414b;--ctl-line:#636c78;--text:#eceef1;--text-2:#adb5bf;--text-3:#8a939f;--accent:#6fb1ff;--accent-hover:#97c7ff;--accent-text:#07121f;--accent-tint:#16273b;--ok:#4fd273;--warn:#e7a73a;--bad:#ff6f64;--ovr:#b9a0f7;--bad-tint:#2f1a19;--ovr-tint:#241e35;--pv-line:#000000;--shadow:0 12px 32px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#0a0c0f;--card-shadow:inset 0 1px 0 rgba(255,255,255,.03), 0 1px 2px rgba(0,0,0,.4);--card-lift:inset 0 1px 0 rgba(255,255,255,.04), 0 16px 32px -18px rgba(0,0,0,.9);--grain:rgba(255,255,255,.04);--wash-1:rgba(111,177,255,.10);--wash-2:rgba(185,160,247,.07);--bar:rgba(13,15,18,.78)}
+:root{color-scheme:light;--bg:#f4f2ee;--surface:#ffffff;--raised:#ffffff;--tint:#f1efea;--tint-2:#e7e4dd;--line:#e6e2da;--line-strong:#cbc6bb;--ctl-line:#8d887d;--text:#1b1a18;--text-2:#55514a;--text-3:#6d6960;--accent:#1c5fd0;--accent-hover:#164eae;--accent-text:#ffffff;--accent-tint:#e8f0fc;--ok:#1a7f37;--warn:#8a5a00;--bad:#c42b2b;--ovr:#6b3fc4;--bad-tint:#fcecec;--ovr-tint:#f3effb;--pv-line:#000000;--shadow:0 12px 32px rgba(40,30,10,.16), 0 0 0 1px rgba(40,30,10,.06);--code-bg:#f8f7f3;--card-shadow:0 1px 2px rgba(40,30,10,.05);--card-lift:0 14px 30px -16px rgba(40,30,10,.28);--grain:rgba(40,30,10,.055);--wash-1:rgba(28,95,208,.07);--wash-2:rgba(240,160,40,.08);--bar:rgba(244,242,238,.82);--sans:"Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;--display:"Bricolage Grotesque","Instrument Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--mono:"JetBrains Mono",ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;--r:14px;--r-ctl:8px;--seg-pill:#ffffff;--seg-shadow:0 1px 2px rgba(0,0,0,.16),0 0 0 1px var(--line)}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#0d0f12;--surface:#15181d;--raised:#1c2026;--tint:#1d2127;--tint-2:#282d35;--line:#252a31;--line-strong:#3a414b;--ctl-line:#636c78;--text:#eceef1;--text-2:#adb5bf;--text-3:#8a939f;--accent:#6fb1ff;--accent-hover:#97c7ff;--accent-text:#07121f;--accent-tint:#16273b;--ok:#4fd273;--warn:#e7a73a;--bad:#ff6f64;--ovr:#b9a0f7;--bad-tint:#2f1a19;--ovr-tint:#241e35;--pv-line:#000000;--shadow:0 12px 32px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#0a0c0f;--card-shadow:inset 0 1px 0 rgba(255,255,255,.03), 0 1px 2px rgba(0,0,0,.4);--card-lift:inset 0 1px 0 rgba(255,255,255,.04), 0 16px 32px -18px rgba(0,0,0,.9);--grain:rgba(255,255,255,.04);--wash-1:rgba(111,177,255,.10);--wash-2:rgba(185,160,247,.07);--bar:rgba(13,15,18,.78);--seg-pill:#282d35}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#0d0f12;--surface:#15181d;--raised:#1c2026;--tint:#1d2127;--tint-2:#282d35;--line:#252a31;--line-strong:#3a414b;--ctl-line:#636c78;--text:#eceef1;--text-2:#adb5bf;--text-3:#8a939f;--accent:#6fb1ff;--accent-hover:#97c7ff;--accent-text:#07121f;--accent-tint:#16273b;--ok:#4fd273;--warn:#e7a73a;--bad:#ff6f64;--ovr:#b9a0f7;--bad-tint:#2f1a19;--ovr-tint:#241e35;--pv-line:#000000;--shadow:0 12px 32px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.06);--code-bg:#0a0c0f;--card-shadow:inset 0 1px 0 rgba(255,255,255,.03), 0 1px 2px rgba(0,0,0,.4);--card-lift:inset 0 1px 0 rgba(255,255,255,.04), 0 16px 32px -18px rgba(0,0,0,.9);--grain:rgba(255,255,255,.04);--wash-1:rgba(111,177,255,.10);--wash-2:rgba(185,160,247,.07);--bar:rgba(13,15,18,.78);--seg-pill:#282d35}
 *{box-sizing:border-box}
 /* The scrollbar's room is always kept: a tab without a scrollbar does not move the page sideways (PIXD-146). */
 html{-webkit-text-size-adjust:100%;scrollbar-gutter:stable}
@@ -84,7 +87,10 @@ h2{font:650 18px/24px var(--display);margin:0;letter-spacing:-.01em}
 h3{font-size:13px;line-height:20px;font-weight:600;margin:0}
 h4{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .head{display:flex;align-items:baseline;gap:16px;margin:0 0 20px;min-height:36px}
-.head .sub{color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;display:flex;align-items:center;gap:6px}
+/* The sentence stands on the title's baseline whether or not an icon or a dot leads it: those are centred on its line
+   and take no part in the baseline (an icon's own baseline is its lower edge, which lifted the sentence by 2 px). */
+.head .sub{color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;display:flex;align-items:baseline;gap:6px}
+.head .sub > :is(.i,.dot){align-self:center}
 .head .sub.warn{color:var(--warn)}.head .sub.bad{color:var(--bad)}
 .head .right{margin-left:auto;display:flex;gap:8px;align-items:center}
 
@@ -102,6 +108,8 @@ h4{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .link:hover{text-decoration:underline}
 .link.ovr{color:var(--ovr)}
 .link:disabled{color:var(--text-3);cursor:not-allowed;text-decoration:none}
+/* A link inside a sentence is a word of it: no box of its own, the sentence's size, its full stop right after it. */
+:is(.t3,.slot > span) > a.link{display:inline;height:auto;padding:0;font-size:inherit}
 .ibtn{width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--surface);color:var(--text-2);cursor:pointer;padding:0}
 .ibtn:hover{color:var(--text);background:var(--tint)}
 
@@ -117,16 +125,16 @@ h4{font-size:13px;line-height:20px;font-weight:600;margin:0}
 .check{display:inline-flex;align-items:center;gap:8px;height:32px;cursor:pointer}
 .check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 
-/* segmented control */
-.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;height:32px;border:1px solid var(--ctl-line);border-radius:var(--r-ctl);overflow:hidden;background:var(--surface)}
-.seg button{border:0;border-left:1px solid var(--ctl-line);background:transparent;color:var(--text-2);font-weight:500;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;padding:0 8px;white-space:nowrap}
-.seg button:first-child{border-left:0}
-.seg button:hover{background:var(--tint);color:var(--text)}
-.seg button[aria-pressed="true"]{background:var(--accent);color:var(--accent-text)}
-.seg button[aria-pressed="true"]:hover{background:var(--accent-hover);color:var(--accent-text)}
-.seg button[aria-pressed="true"]:disabled{background:var(--accent);color:var(--accent-text);opacity:.6}
-.seg button:disabled{color:var(--text-3);cursor:not-allowed;background:transparent}
-.seg.off{background:var(--tint)}
+/* segmented control: one of a few, chosen in place. A tinted track, the chosen one a raised pill (PIXD-191: one look
+   for .seg, the Display Admin's tabs in admin.css and the frames' .ch.fs-seg in frames.css; the pill is --seg-pill
+   and --seg-shadow in all three). Equal parts across the width it is given. */
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;height:32px;padding:3px;border-radius:10px;background:var(--tint)}
+.seg button{min-width:0;border:0;border-radius:8px;background:none;color:var(--text-2);font-weight:500;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;padding:0 10px;white-space:nowrap;transition:background-color .12s ease,color .12s ease}
+.seg button:hover{color:var(--text)}
+.seg button:focus-visible{outline-offset:1px}
+.seg button[aria-pressed="true"]{background:var(--seg-pill);color:var(--text);box-shadow:var(--seg-shadow)}
+.seg button:disabled{color:var(--text-3);cursor:not-allowed}
+.seg button[aria-pressed="true"]:disabled{color:var(--text-2)}
 
 /* range */
 .range{display:grid;grid-template-columns:minmax(0,1fr) 64px;gap:12px;align-items:center}
@@ -184,13 +192,29 @@ input[type=range]:disabled{opacity:.5}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 @keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
 
+/* ---- shared by the pages made of cards (Device, Config, Health, Raw config.json) ----
+   The way back, a section's card with its heading line, and a group's label inside a card: one rule each (PIXD-191;
+   they were written once per page and had begun to differ). A page's own block below adds only what is its own.
+   Before the page blocks, so their rules of equal weight still win, and before .p-overlays, whose sections are not cards. */
+:is(.p-device,.p-config,.p-raw) .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
+:is(.p-device,.p-config,.p-raw) .crumb:hover{color:var(--text);background:var(--tint)}
+:is(.p-device,.p-config,.p-health) .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
+:is(.p-device,.p-config,.p-health) .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+:is(.p-device,.p-config,.p-health) .sec-h .t3{font-size:12px;margin-left:auto;text-align:right}
+@media (max-width:760px){:is(.p-device,.p-config,.p-health) .sec{padding:16px}}
+/* A table in a card ends with the card: its last row draws no line into the card's own edge (as the frames' rows). */
+:is(.p-config,.p-health) :is(.ct-row,.st-row,.ht-row):last-child{border-bottom:0}
+/* A group's label inside a card is the frames' (frames.css .fs-g legend, .fp-h): small, strong, grey. The scene
+   settings' groups, and the Control page's Mode, Brightness, Scenes and Built-in modes. */
+:is(.p-device,.adm-opts) :is(.grp h3,.blk h3,.og-h){font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
+
 /* ---- Device (pixd-device-*) ---- */
 /* The scene settings form (components/settings-form.js): on a Device page and under a pixel display's Shows
    in the Display Admin (PIXD-141). Before .p-device, so the Device page's narrow-width rules below still win
    (Codex on #79). */
 :is(.p-device, .adm-opts) {
-  .grp{margin-top:20px}
-  .grp h3{padding:0 0 4px}
+  .grp{margin-top:18px}
+  .grp h3{padding:0 0 2px}
   .set-h{display:grid;grid-template-columns:minmax(0,1fr) 384px;column-gap:24px;align-items:start;padding-bottom:8px;border-bottom:1px solid var(--line)}
   .set-desc{margin:4px 0 0;font-size:12px;line-height:18px;color:var(--text-3);max-width:520px}
   .set-acts{display:flex;align-items:center;justify-content:flex-end;gap:8px}
@@ -217,12 +241,20 @@ input[type=range]:disabled{opacity:.5}
   .fr.changed{background:var(--accent-tint)}
   .fr.changed .rng,.fr.changed .hint2{color:var(--text-2)}
   .fr.tall{align-items:start}
-  .fr label{font-size:13px;line-height:18px}
+  .fr label{font-size:13px;line-height:18px;font-weight:500}
   .fr .rng{display:block;font:11.5px/16px var(--mono);color:var(--text-3)}
-  .fr .hint2{display:block;font-size:12px;line-height:16px;color:var(--text-3)}
+  .fr .hint2{display:block;font-size:12px;line-height:16px;font-weight:400;color:var(--text-3)}
   .fr .ctl{display:flex;align-items:center;gap:8px;min-width:0}
   .fr .input.n{width:128px}
   .fr input[type=color]{width:44px;height:32px;padding:2px;border:1px solid var(--ctl-line);border-radius:6px;background:var(--surface)}
+  /* A setting that is on or off is the frames' switch (frames.css .sw-t), drawn on the checkbox itself: the same
+     36 by 20 px track and 16 px knob, the knob a gradient that moves with the state. It stays a checkbox for the
+     keyboard and a screen reader; where the system draws its own colours it is the plain checkbox again. */
+  .fr .check input{appearance:none;-webkit-appearance:none;flex:none;width:36px;height:20px;border-radius:10px;background:var(--ctl-line) radial-gradient(circle at 10px 50%,var(--surface) 0 8px,transparent 8.5px) no-repeat;cursor:pointer;transition:background-color .15s ease,background-position .15s ease}
+  .fr .check input:checked{background-color:var(--accent);background-position:16px 0}
+  .fr .check input:disabled{opacity:.5;cursor:not-allowed}
+  @media (forced-colors:active){.fr .check input{appearance:auto;-webkit-appearance:auto;width:16px;height:16px;background:none}}
+  @media (prefers-reduced-motion:reduce){.fr .check input{transition:none}}
   .jbox{width:100%;display:flex;flex-direction:column;gap:4px}
   .input.json{height:auto;min-height:76px;padding:6px 10px;line-height:18px;resize:vertical;white-space:pre}
   .jerr{min-height:18px;display:flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--bad)}
@@ -244,8 +276,6 @@ input[type=range]:disabled{opacity:.5}
   @media (max-width:380px){.set-acts{flex-wrap:wrap}.slot-clear{flex-basis:100%;min-height:44px}}
 }
 .p-device {
-  .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
-  .crumb:hover{color:var(--text);background:var(--tint)}
   .dev-head{display:flex;align-items:flex-start;gap:24px;margin-bottom:16px}
   .dev-head .meta{font-size:13px;line-height:20px;color:var(--text-2);margin-top:2px}
   .dev-head .st{margin-left:auto;margin-top:4px;font-size:14px}
@@ -284,11 +314,8 @@ input[type=range]:disabled{opacity:.5}
   .dlg-f{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--line)}
   .lasterr{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:14px;font-size:13px;line-height:20px}
   .lasterr .mono{color:var(--bad);font-size:12.5px}
-  .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-  .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
-  .sec-h .t3{font-size:12px;margin-left:auto;text-align:right}
   .opts{display:grid;grid-template-columns:1fr 1fr;column-gap:32px;padding-top:12px}
-  .og-h{font-size:12px;line-height:18px;color:var(--text-3);font-weight:500;margin:0 0 4px 12px}
+  .og-h{margin:0 0 4px 12px}
   .opt{display:grid;grid-template-columns:16px minmax(0,1fr) 96px;align-items:center;column-gap:10px;width:100%;height:36px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--text);text-align:left;cursor:pointer;font-size:13px}
   .opt:hover{background:var(--tint)}
   .opt[aria-checked="true"]{background:var(--accent-tint);box-shadow:inset 0 0 0 1px var(--accent)}
@@ -316,7 +343,7 @@ input[type=range]:disabled{opacity:.5}
   .cmd{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code-bg);font:12px var(--mono);color:var(--text);max-width:560px}
   .cmd span{flex:1;overflow-x:auto;white-space:nowrap}
   @media (max-width:1100px){.dev-grid{grid-template-columns:340px minmax(0,1fr);column-gap:16px}.opts{grid-template-columns:1fr}.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
-  @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.sec,.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
+  @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
 }
 /* The Display Admin's options: the Device page's narrow-width form rules, for the pane's width. */
 .adm-opts {
@@ -363,9 +390,10 @@ input[type=range]:disabled{opacity:.5}
 @media (max-width:1100px){.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
 @media (max-width:760px){.p-device .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
 .p-device .dev-edit{margin-left:16px;flex:none}
-/* A scene without settings has nothing to save: its card is its title and that sentence, no Save. */
-.p-device .settings-host:not(:has(.fr)) .set-acts{display:none}
-.p-device .settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}
+/* A scene without settings has nothing to save: its card is its title and that sentence, no Save. The same where
+   the form stands under a pixel display's Shows in the Display Admin (it kept a disabled Save and a line under it). */
+.settings-host:not(:has(.fr)) .set-acts{display:none}
+.settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}
 /* A scene's description and its file wrap, and a long path or topic breaks, at any width. */
 .p-device .below{flex-wrap:wrap}
 .p-device .below .mono,.p-device .why code{overflow-wrap:anywhere;min-width:0}
@@ -382,17 +410,11 @@ input[type=range]:disabled{opacity:.5}
   .p-device .sec-h{flex-wrap:wrap;gap:2px 16px}
   .p-device .sec-h .t3{margin-left:0;text-align:left}
 }
-.p-config .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
-.p-config .crumb:hover{color:var(--text);background:var(--tint)}
 /* The edit page of one display opens with the editor open: the row's own Edit is not offered a second time. */
 .p-config.one .ct-row .act [data-act="edit"]{display:none}
 
 /* ---- Config (pixd-config-default, -edit) ---- */
 .p-config {
-  .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-  @media (max-width:760px){.sec{padding:16px}}
-  .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
-  .sec-h .t3{font-size:12px;margin-left:auto;text-align:right}
   .ct-head,.ct-row{display:grid;grid-template-columns:minmax(110px,.8fr) minmax(150px,1.2fr) 120px 130px minmax(160px,1.2fr) 88px;column-gap:20px;align-items:center}
   .ct-head{font-size:12px;line-height:18px;color:var(--text-3);padding:10px 0 8px;border-bottom:1px solid var(--line)}
   .ct-row{min-height:48px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
@@ -423,8 +445,6 @@ input[type=range]:disabled{opacity:.5}
 
 /* ---- Raw config.json (pixd-config-raw, -error) ---- */
 .p-raw {
-  .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
-  .crumb:hover{color:var(--text);background:var(--tint)}
   .edbar{display:flex;align-items:center;gap:8px;min-height:44px;padding:6px 0}
   .edbar .state{margin-right:auto;display:flex;align-items:center;gap:8px;font-size:13px;min-width:0}
   .edbar .state.ok{color:var(--ok)}.edbar .state.bad{color:var(--bad)}
@@ -440,15 +460,15 @@ input[type=range]:disabled{opacity:.5}
 /* ---- Health (pixd-health-*) ---- */
 .p-health {
   .cols{display:grid;grid-template-columns:1fr 1fr;column-gap:16px}
-  .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-  @media (max-width:760px){.sec{padding:16px}}
-  .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
-  .sec-h .t3{font-size:12px;margin-left:auto}
-  .kv{display:grid;grid-template-columns:120px minmax(0,1fr);row-gap:0;column-gap:20px;font-size:13px;line-height:20px}
+  /* A row's line runs unbroken under its label and its value: the room between the two is the label's own, not a
+     gap of the grid (a gap cut every line in two). The last row draws none into the card's empty end. */
+  .kv{display:grid;grid-template-columns:140px minmax(0,1fr);gap:0;font-size:13px;line-height:20px}
   .kv dt,.kv dd{margin:0;padding:8px 0;border-bottom:1px solid var(--line);min-height:37px;display:flex;align-items:center;gap:8px;min-width:0}
-  .kv dt{color:var(--text-3)}
-  .kv dd .seg{height:28px;width:180px}
-  .kv dd .seg button{font-size:12px}
+  .kv dt{padding-right:20px;color:var(--text-3)}
+  .kv dt:last-of-type,.kv dd:last-of-type{border-bottom:0}
+  /* A control in a row is the app's 32 px one; its row gives it the room, so the rows stay one height. */
+  .kv dd .seg{width:180px}
+  .kv dd:has(> .seg){padding-block:2px}
   .ht-head,.ht-row{display:grid;grid-template-columns:minmax(160px,1.2fr) 110px 110px 110px minmax(160px,1.2fr) 110px 100px;column-gap:20px;align-items:center}
   .ht-head{font-size:12px;line-height:18px;color:var(--text-3);padding:10px 0 8px;border-bottom:1px solid var(--line)}
   .ht-row{min-height:44px;padding:4px 0;border-bottom:1px solid var(--line);font-size:13px}
@@ -458,7 +478,9 @@ input[type=range]:disabled{opacity:.5}
   .ht-none:empty{display:none}
   .ht-none .link{margin-left:6px;font-size:13px}
   .logbar{display:flex;align-items:center;gap:12px;padding:10px 0}
-  .logbar .seg{width:280px}
+  /* as wide as its words: "All" beside "Warnings and errors" are not two equal halves */
+  .logbar .seg{display:inline-grid;grid-auto-columns:auto}
+  .logbar .seg button{min-width:48px;padding:0 12px}
   .logbar .t3{font-size:12px;margin-left:auto}
   .log{margin:0;height:360px;overflow:auto;padding:10px 14px;border:1px solid var(--line);border-radius:10px;background:var(--code-bg);font:12px/20px var(--mono);color:var(--text-2);white-space:pre}
   .log .w{color:var(--warn)}.log .e{color:var(--bad)}.log .ts{color:var(--text-3)}
@@ -711,11 +733,12 @@ h1[tabindex="-1"]:focus {
   .p-config .pref{grid-template-columns:minmax(0,1fr);row-gap:8px}
   .p-config .pref .seg{max-width:320px}
   /* Health */
-  .p-health .kv{grid-template-columns:96px minmax(0,1fr);column-gap:12px}
+  .p-health .kv{grid-template-columns:108px minmax(0,1fr)}
+  .p-health .kv dt{padding-right:12px}
   .p-health .kv dd{flex-wrap:wrap;row-gap:2px;overflow-wrap:anywhere}
   .p-health .kv dd .mono{overflow-wrap:anywhere;min-width:0}
   .p-health .sec-h{flex-wrap:wrap;gap:2px 16px}
-  .p-health .sec-h .t3{margin-left:0}
+  .p-health .sec-h .t3{margin-left:0;text-align:left}
   .p-health .ht-head{display:none}
   .p-health .ht-row{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
   .p-health .ht-row > :nth-child(n+3){grid-column:1 / -1}

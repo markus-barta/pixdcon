@@ -228,6 +228,23 @@ export function notOfferedText({ album, offered, leftOut = 0, unreadable = 0, ma
 }
 
 /**
+ * "Look for this photo": the field that gives one photo its own look, or the frame's again (its first choice;
+ * frames.js names the frame's look on it and sets what is chosen). One control and one request
+ * (`PATCH …/photos/<guid>/look`) wherever a single photo's look is set: in the chooser's foot for the picked photo,
+ * and under an OpenPaper frame's picture for the photo drawn there (PIXD-193). It takes a choice once frames.js
+ * says for which photo.
+ *
+ * @param {any} frame @param {string} cls the select's class, which says whose photo it is for
+ * @returns {string} HTML, "" for a frame without looks
+ */
+export function lookFieldHtml(frame, cls) {
+  if (frame.type !== "openpaper" || !Array.isArray(frame.schema?.look?.values)) return "";
+  return `<label class="pp-look"><span>Look for this photo</span><span class="select"><select class="${cls}" data-name="${esc(frame.name)}" disabled><option value="">As the frame</option>${frame.schema.look.values
+    .map((/** @type {string} */ look) => `<option value="${esc(look)}">${esc(lookOf(look).name)}</option>`)
+    .join("")}</select>${icon("down", "")}</span></label>`;
+}
+
+/**
  * The chooser's dialog: a head that says whose photos these are, the grid,
  * and a foot with the pages, what is selected and the two buttons. Its
  * slots are filled by frames.js.
@@ -252,13 +269,7 @@ export function pickerHtml(frame, uid) {
         <span class="pp-range num" aria-live="polite"></span>
         <button class="btn pp-page" type="button" data-act="pp-page" data-step="1" data-name="${name}" aria-label="Older photos" title="Older photos">${icon("right", "")}</button>
       </div>
-      ${
-        frame.type === "openpaper" && Array.isArray(frame.schema?.look?.values)
-          ? `<label class="pp-look"><span>Look for this photo</span><span class="select"><select class="pp-look-s" data-name="${name}" disabled><option value="">As the frame</option>${frame.schema.look.values
-              .map((/** @type {string} */ look) => `<option value="${esc(look)}">${esc(lookOf(look).name)}</option>`)
-              .join("")}</select>${icon("down", "")}</span></label>`
-          : ""
-      }
+      ${lookFieldHtml(frame, "pp-look-s")}
       <p class="pp-pick slot" role="status" aria-live="polite"></p>
       <div class="pp-acts">
         <button class="btn" type="button" data-act="pp-close" data-name="${name}">Cancel</button>

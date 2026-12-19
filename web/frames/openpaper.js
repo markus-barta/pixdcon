@@ -6,7 +6,7 @@ import { call } from "./api.js";
 import { icon } from "../js/dom.js";
 import { clockShort, duration, esc } from "../js/format.js";
 import { methodOf } from "./looks.js";
-import { agoHtml, plural, statusItem } from "./parts.js";
+import { agoHtml, plural, slideshow, slideshowItem, statusItem } from "./parts.js";
 import { labelOf } from "./settings.js";
 
 // PIXD-185: replace only after real-frame measurements, never inferred estimates.
@@ -134,6 +134,31 @@ export function nextPictureItem(render) {
   return "";
 }
 
+/**
+ * The picture changes that have not reached the frame, as two groups (PIXD-191). `waiting`: no answer carried them
+ * yet (`status: "pending"`). `sent`: a real fetch was answered with them (`status: "sent"`), and `sentAt` says when
+ * the newest of those answers went out; the frame confirms them at its next fetch, so until then nothing says they
+ * arrived. A status this page does not know waits: nothing is called sent or delivered that pixdcon did not call so.
+ *
+ * @param {any} frame
+ * @returns {{waiting: any[], sent: any[], sentAt: number|null}} `sentAt` null without a known time
+ */
+export function pictureChanges(frame) {
+  const actions = /** @type {any[]} */ (frame?.pictureActions ?? []);
+  const sent = actions.filter((action) => action.status === "sent");
+  const times = sent.map((action) => action.sentAt).filter((at) => typeof at === "number" && Number.isFinite(at));
+  return {
+    waiting: actions.filter((action) => action.status !== "sent" && action.status !== "delivered"),
+    sent,
+    sentAt: times.length ? Math.max(...times) : null,
+  };
+}
+
+/** @param {unknown} at epoch ms @returns {string} HTML: "sent 15:21", "sent" without a known time */
+function sentHtml(at) {
+  return `sent${typeof at === "number" && Number.isFinite(at) ? ` <span class="num">${esc(clockShort(at))}</span>` : ""}`;
+}
+
 /** @param {any} frame @param {number} now @returns {boolean} the frame is in test mode */
 export function openPaperTesting(frame, now) {
   return frame.type === "openpaper" && frame.testMode?.until > now;
@@ -142,8 +167,12 @@ export function openPaperTesting(frame, now) {
 /**
  * The status line of an OpenPaper frame (PIXD-186; what PIXD-185 said in
  * loose paragraphs): test mode with the time it has left, when the frame was
- * seen, when it fetches next, its battery, and whether what was changed in
- * the page has reached it. Times that tick are left to the page's ticker
+ * seen, when it fetches next, its battery, that its slideshow is paused
+ * (PIXD-193), and whether what was changed in
+ * the page has reached it: what still waits for the frame, what went out
+ * with its last fetch and is confirmed at the next one (PIXD-191), a line
+ * each when there is both, the newest changes first; with neither, the last
+ * change that was delivered. Times that tick are left to the page's ticker
  * (`data-ago`, `data-op-countdown`), so the line is written anew only when
  * something changed.
  *
@@ -172,24 +201,34 @@ export function openPaperStatusHtml(frame, now, view = {}) {
   }
   const next = nextPictureItem(frame.render);
   if (next) items.push(next);
+  // Paused (PIXD-193): said where the frame's state is said; it still fetches when "Next fetch" says.
+  const show = slideshowItem(frame);
+  if (show) items.push(show);
   const actions = /** @type {any[]} */ (frame.pictureActions ?? []);
   if (actions.length) {
-    const pending = actions.filter((action) => action.status !== "delivered");
+    const { waiting, sent, sentAt } = pictureChanges(frame);
     const latest = actions[actions.length - 1];
-    const summary =
-      pending.length === 1
-        ? `${icon("spinner")}<b>${esc(pictureActionLabel(pending[0].kind))}</b><span>waiting for the frame</span>`
-        : pending.length > 1
-          ? `${icon("spinner")}<b>${plural(pending.length, "change")}</b><span>waiting for the frame</span>`
-          : `${icon("check")}<b>${esc(pictureActionLabel(latest.kind))}</b><span>delivered${typeof latest.deliveredAt === "number" ? ` ${agoHtml(latest.deliveredAt)}` : ""}</span>`;
-    const tone = pending.length ? "wait" : "ok";
+    // One change is called by its name, more by their number.
+    const named = (/** @type {any[]} */ group) => (group.length === 1 ? esc(pictureActionLabel(group[0].kind)) : plural(group.length, "change"));
+    // Newest first, as the list: what waits was changed after the answer that carried what was sent.
+    const lines = [
+      ...(waiting.length ? [`${icon("spinner")}<b>${named(waiting)}</b><span>waiting for the frame</span>`] : []),
+      ...(sent.length ? [`${icon("arrowr")}<b>${named(sent)}</b><span>${sentHtml(sentAt)}, confirmed at the next fetch</span>`] : []),
+    ];
+    const tone = lines.length ? "wait" : "ok";
+    if (!lines.length)
+      lines.push(`${icon("check")}<b>${esc(pictureActionLabel(latest.kind))}</b><span>delivered${typeof latest.deliveredAt === "number" ? ` ${agoHtml(latest.deliveredAt)}` : ""}</span>`);
+    // A line (`fp-l`) keeps its name whole: what is said of it stands beside the name or, without room, under it.
+    const summary = lines.map((line) => `<span class="fp-l">${line}</span>`).join("");
+    const how = (/** @type {any} */ action) =>
+      action.status === "delivered" ? "delivered" : action.status === "sent" ? `${sentHtml(action.sentAt)} · confirmed at next fetch` : "waiting for the frame";
     // One change says it all in its line; more of them unfold, newest first.
     items.push(
       actions.length === 1
         ? `<span class="fp-s fp-change ${tone}">${summary}</span>`
-        : `<details class="fp-s fp-change fp-more ${tone}"${view.changesOpen ? " open" : ""}><summary data-act="fp-changes" data-name="${esc(frame.name)}">${summary}${icon("down")}</summary><ul aria-label="Picture changes">${[...actions]
+        : `<details class="fp-s fp-change fp-more ${tone}"${view.changesOpen ? " open" : ""}><summary data-act="fp-changes" data-name="${esc(frame.name)}"><span class="fp-ls">${summary}</span>${icon("down")}</summary><ul aria-label="Picture changes">${[...actions]
             .reverse()
-            .map((action) => `<li>${esc(pictureActionText(action.kind))} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`)
+            .map((action) => `<li>${esc(pictureActionText(action.kind))} · ${how(action)}</li>`)
             .join("")}</ul></details>`,
     );
   }
@@ -198,15 +237,18 @@ export function openPaperStatusHtml(frame, now, view = {}) {
 
 /**
  * What the screen reader hears of an OpenPaper frame's state: a sentence
- * that changes only with the mode or with what waits for the frame, never
- * with a countdown.
+ * that changes only with the mode, with a pause, with what waits for the frame or with
+ * what was sent to it (and when: a time that stands), never with a countdown.
  *
  * @param {any} frame @param {number} now @returns {string}
  */
 export function openPaperLiveText(frame, now) {
   if (frame.type !== "openpaper") return "";
-  const pending = /** @type {any[]} */ (frame.pictureActions ?? []).filter((action) => action.status !== "delivered").length;
-  const mode = openPaperTesting(frame, now) ? "Test mode is on." : "Normal operation.";
+  const { waiting, sent, sentAt } = pictureChanges(frame);
+  const changes =
+    (waiting.length ? ` ${plural(waiting.length, "change")} waiting for the frame.` : "") +
+    (sent.length ? ` ${plural(sent.length, "change")} sent${sentAt === null ? "" : ` ${clockShort(sentAt)}`}, confirmed at the next fetch.` : "");
+  const mode = `${openPaperTesting(frame, now) ? "Test mode is on." : "Normal operation."}${slideshow(frame).playing === false ? " The slideshow is paused." : ""}`;
   // How its next picture stands (PIXD-190), in a sentence per state: never a percentage.
   const next = /** @type {Record<string, string>} */ ({
     ready: " The next picture is ready.",
@@ -215,7 +257,7 @@ export function openPaperLiveText(frame, now) {
     missing: " The next picture is not rendered yet.",
     failed: " The next picture was not rendered.",
   })[String(frame.render?.state)] ?? "";
-  return `${mode}${pending ? ` ${plural(pending, "change")} waiting for the frame.` : ""}${next}`;
+  return `${mode}${changes}${next}`;
 }
 
 /**
