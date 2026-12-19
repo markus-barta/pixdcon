@@ -58,6 +58,16 @@
  * the render settings too), and the caption says whether the frame
  * confirmed that picture or pixdcon reckons it.
  *
+ * Under a frame's picture sits its panel (PIXD-186): one status line (seen,
+ * next fetch or sync, battery, what of the page's doing has yet to reach the
+ * frame, test mode's time left), then what can be done, grouped by what it
+ * is for: the picture (previous, choose a photo, next; the iPad's show),
+ * trying things out (test card, dither comparison, smart crops, OpenPaper's
+ * test mode), and the device's own matters (a new password, which asks
+ * first, in place). "Choose a photo" opens a grid of the album's thumbnails
+ * (picker.js) for every frame that gets its pictures from pixdcon; its
+ * clicks and keys come through this part's own listeners.
+ *
  * Contract of the frames: PAIMOS knowledge `guideline photo-frame-client-api`.
  *
  * Owner: UI worker.
@@ -65,8 +75,9 @@
 
 import { tabletStyle } from "./crop-preview.js";
 import { inspectCrops } from "./crops.js";
-import { openPaperCountdown, openPaperModeHtml, openPaperPreview, photoPickerHtml, renewOpenPaperPassword } from "./openpaper.js";
-import { dot, fromHtml, icon, setAttr, setHtml, setStatusLine } from "../js/dom.js";
+import { openPaperCountdown, openPaperLiveText, openPaperModeHintHtml, openPaperPreview, openPaperStatusHtml, openPaperTesting, renewOpenPaperPassword } from "./openpaper.js";
+import { PAGE as PICKER_PAGE, columnsOf, notOfferedText, pageCount, pageText, pickerHtml, pickerPhotos, stepIndex, tileState, tilesHtml, waitingHtml } from "./picker.js";
+import { dot, fromHtml, icon, setAttr, setClass, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
 import {
   GUID,
@@ -83,6 +94,7 @@ import {
   remainingMs,
   remainingText,
   statsHtml,
+  statusHtml,
   stepsHtml,
   taken,
   tileDate,
@@ -102,6 +114,18 @@ const TILES = 21;
 /** @typedef {{text: string, tone: "ok"|"bad"|"", until: number}} Note */
 
 /**
+ * @typedef {object} Picker the open photo chooser of a frame (picker.js)
+ * @property {HTMLDialogElement} dialog
+ * @property {Array<{guid: string, taken: string}>} photos what the frame may show, newest first
+ * @property {"loading"|"ready"|"empty"|"failed"} state
+ * @property {number} page the page of tiles on screen
+ * @property {number} active the photo that is the grid's tab stop, in the whole list
+ * @property {string} selected the photo picked so far, "" for none
+ * @property {boolean} busy the choice is on its way
+ * @property {string} error why the list or the choice did not go through
+ */
+
+/**
  * @typedef {object} Card what the page keeps of one frame
  * @property {string} uid prefix of the card's element ids
  * @property {HTMLElement} el
@@ -112,9 +136,15 @@ const TILES = 21;
  * @property {boolean} hold keep the sent values on screen until the frame answered the set
  * @property {boolean} open the card shows its settings and facts
  * @property {Note|null} cmdNote outcome of the last command
- * @property {boolean} picking a choice of the next photo is on its way
+ * @property {boolean} picking a choice of the next photo, or an action of the panel, is on its way
  * @property {string} cmdSig what the command buttons were built from
  * @property {boolean} confirm "Remove frame" asks
+ * @property {""|"password"} ask "New password" asks
+ * @property {Note|null} tryNote why a test card, a comparison or the mode switch did not go through
+ * @property {Note|null} adminNote why the new password did not go through
+ * @property {boolean} changesOpen the status line's list of recent picture changes is unfolded
+ * @property {string|null} said what the screen reader was last told of the frame's mode and of what waits for it; null before the first paint
+ * @property {Picker|null} picker the photo chooser, while it is open
  * @property {string} imgKey the picture asked for
  * @property {"empty"|"loading"|"ready"|"failed"} imgState
  * @property {boolean} imgShown a picture is on screen (it stays until the next one loaded)
@@ -163,15 +193,19 @@ const ui = {
   elapsed: { ms: 0, at: 0 },
 };
 
-/** How a command reads: its icon, what its button is called, what was sent. */
-const COMMANDS = /** @type {Record<string, {icon: string, label: string, sent: string}>} */ ({
-  prev: { icon: "prev", label: "Previous photo", sent: "Previous" },
-  next: { icon: "next", label: "Next photo", sent: "Next" },
-  pause: { icon: "pause", label: "Pause the slideshow", sent: "Pause" },
-  resume: { icon: "play", label: "Resume the slideshow", sent: "Resume" },
+/**
+ * How a command reads: its icon, what its button is called, what was sent, and the word on its button. Previous and
+ * Next have no word: a chevron alone in a square button, whose strokes balance round the button's middle (PIXD-186;
+ * the skip glyphs they had sat off centre, each to its own side).
+ */
+const COMMANDS = /** @type {Record<string, {icon: string, label: string, sent: string, text?: string}>} */ ({
+  prev: { icon: "left", label: "Previous photo", sent: "Previous" },
+  next: { icon: "right", label: "Next photo", sent: "Next" },
+  pause: { icon: "pause", label: "Pause the slideshow", sent: "Pause", text: "Pause" },
+  resume: { icon: "play", label: "Resume the slideshow", sent: "Resume", text: "Resume" },
   // iPad settings v2: dark until morning now (the frame's moon), and fetch the album now.
-  night_now: { icon: "moon", label: "Night now: dark until morning", sent: "Night now" },
-  sync: { icon: "reload", label: "Fetch the album now", sent: "Sync" },
+  night_now: { icon: "moon", label: "Night now: dark until morning", sent: "Night now", text: "Night now" },
+  sync: { icon: "reload", label: "Fetch the album now", sent: "Sync", text: "Fetch album" },
 });
 
 /** @param {string} selector @returns {HTMLElement} an element of the page's skeleton */
@@ -500,31 +534,57 @@ function paintWall() {
 
 // --- frames --------------------------------------------------------------------
 
-/** @param {any} frame @param {string} uid @returns {string} the card's skeleton; its slots are filled by updateCard */
+/**
+ * The card's skeleton; its slots are filled by updateCard. Under the picture: the panel (`.fp`), a status line and
+ * what can be done in groups by what it is for (PIXD-186). The device's own matters (a new password, removing the
+ * frame: what cannot be taken back) come last, after the facts, apart from the rest.
+ *
+ * @param {any} frame @param {string} uid @returns {string}
+ */
 function cardHtml(frame, uid) {
   const images = frame.capabilities.includes("images");
-  return `<article class="fx-card" data-frame="${esc(frame.name)}" aria-labelledby="${uid}-h">
+  const paper = frame.type === "openpaper";
+  const name = esc(frame.name);
+  return `<article class="fx-card" data-frame="${name}" aria-labelledby="${uid}-h">
     <header class="fc-head">
       <div class="fc-title"><div><h3 id="${uid}-h"></h3><p class="fc-sub"></p></div></div>
       <div class="fc-chips" role="group" aria-label="Status"></div>
     </header>
-    <button class="btn fc-toggle" type="button" data-act="toggle" data-name="${esc(frame.name)}" aria-expanded="false" aria-controls="${uid}-more"><span>Settings</span>${icon("down", "")}</button>
+    <button class="btn fc-toggle" type="button" data-act="toggle" data-name="${name}" aria-expanded="false" aria-controls="${uid}-more"><span>Settings</span>${icon("down", "")}</button>
     <p class="fc-alert" role="alert" hidden></p>
     <div class="fc-body">
       <div class="fc-device">
-        <div class="dv" data-kind="${frame.type === "openpaper" ? "openpaper" : images ? "paper" : "pad"}" data-rot="0" data-state="empty">
+        <div class="dv" data-kind="${paper ? "openpaper" : images ? "paper" : "pad"}" data-rot="0" data-state="empty">
           <div class="dv-body"><div class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden></div></div>
           <div class="dv-empty"></div>
-          <button class="dv-half" type="button" data-side="prev" tabindex="-1" aria-hidden="true" hidden>${icon("prev", "")}</button>
-          <button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("next", "")}</button>
+          <button class="dv-half" type="button" data-side="prev" tabindex="-1" aria-hidden="true" hidden>${icon("left", "")}</button>
+          <button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("right", "")}</button>
         </div>
         <p class="dv-cap"></p>
-        <div class="dv-cmds" role="group" aria-label="Slideshow" hidden></div>
-        <p class="dv-note slot" role="status" aria-live="polite"></p>
-        <button class="btn sc-open" type="button" data-act="crops" data-name="${esc(frame.name)}">Review smart crops</button>
+        <div class="fp">
+          <div class="fp-status" role="group" aria-label="How the frame stands" hidden></div>
+          <p class="vh fp-live" aria-live="polite"></p>
+          <section class="fp-g fp-pic" aria-labelledby="${uid}-g-pic" hidden>
+            <h4 class="fp-h" id="${uid}-g-pic">${images ? "Picture" : "Slideshow"}</h4>
+            <div class="dv-cmds" role="group" aria-label="Slideshow"></div>
+            <div class="fp-row fp-cmds2" role="group" aria-label="More for the frame" hidden></div>
+            <p class="dv-note slot" role="status" aria-live="polite"></p>
+          </section>
+          <section class="fp-g fp-try" aria-labelledby="${uid}-g-try">
+            <h4 class="fp-h" id="${uid}-g-try">Try out</h4>
+            ${paper ? `<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="${name}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${name}">Compare dithers</button></div>` : ""}
+            <button class="btn sc-open" type="button" data-act="crops" data-name="${name}">Review smart crops</button>
+            ${paper ? `<div class="fp-mode"><button class="fp-sw" type="button" role="switch" aria-checked="false" data-act="op-mode" data-name="${name}"><span class="sw-t" aria-hidden="true"></span><span>Test mode</span></button><div class="fp-mode-hint"></div></div>` : ""}
+            <p class="fp-note fp-try-note slot" role="status" aria-live="polite"></p>
+          </section>
+        </div>
         <dl class="fc-facts"></dl>
-        ${frame.type === "openpaper" ? `<div class="op-mode-status" role="status" aria-live="polite"></div><div class="op-actions"><button class="btn" type="button" data-act="op-mode" data-name="${esc(frame.name)}" aria-pressed="false">Test mode</button><button class="btn" type="button" data-act="op-choose" data-name="${esc(frame.name)}">Choose a photo</button><button class="btn" type="button" data-act="op-card" data-name="${esc(frame.name)}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${esc(frame.name)}">Compare dithers</button><button class="btn" type="button" data-act="op-password" data-name="${esc(frame.name)}">New password</button></div><div class="op-picker-slot"></div><div class="op-credentials"></div>` : ""}
-        <div class="fc-remove"></div>
+        <section class="fp-g fp-admin" aria-labelledby="${uid}-g-dev">
+          <h4 class="fp-h" id="${uid}-g-dev">Device</h4>
+          <div class="fp-admin-row">${paper ? `<div class="fp-pass"></div>` : ""}<div class="fc-remove"></div></div>
+          <p class="fp-note fp-admin-note slot" role="status" aria-live="polite"></p>
+          ${paper ? `<div class="op-credentials"></div>` : ""}
+        </section>
       </div>
       <div class="fc-settings" id="${uid}-more"></div>
     </div>
@@ -568,6 +628,12 @@ function newCard(frame) {
     cmdSig: "",
     picking: false,
     confirm: false,
+    ask: "",
+    tryNote: null,
+    adminNote: null,
+    changesOpen: false,
+    said: null,
+    picker: null,
     imgKey: "",
     imgState: "empty",
     imgShown: false,
@@ -659,10 +725,23 @@ function paintDevice(card, now) {
   setHtml(cq(card, ".dv-empty"), deviceEmptyHtml(frame, data.album, card.imgState));
 }
 
-/** @param {Card} card the transport buttons of a frame that takes commands; never one for `set` */
+/** @param {HTMLElement} slot @param {Note|null} note how something went: a line with its mark, or nothing */
+function paintNote(slot, note) {
+  setClass(slot, `${slot.className.replace(/ bad$/, "")}${note?.tone === "bad" ? " bad" : ""}`);
+  setHtml(slot, note ? `${icon(note.tone === "bad" ? "alert" : "check")}<span>${esc(note.text)}</span>` : "");
+}
+
+/**
+ * The picture's row of a frame: for an e-paper frame Previous, Choose a photo and Next (the photo to come); for a
+ * frame that takes commands its transport, and under it what else it takes (Night now, Fetch album). Never a button
+ * for `set`. A button's glyph gives way to a spinner while its request runs and to a tick when it was sent.
+ *
+ * @param {Card} card
+ */
 function paintCommands(card) {
   const frame = card.frame;
   const slot = cq(card, ".dv-cmds");
+  const more = cq(card, ".fp-cmds2");
   const commands = /** @type {string[]} */ (frame.commands ?? []).filter((c) => c !== "set");
   const playing = frame.state?.playing;
   const toggle = commands.includes("pause") && commands.includes("resume") && typeof playing === "boolean";
@@ -681,40 +760,40 @@ function paintCommands(card) {
     setAttr(half, "data-command", picks ? null : side);
     setAttr(half, "title", picks ? (side === "next" ? "Next photo to come" : "Previous photo to come") : COMMANDS[side]?.label ?? null);
   }
-  if (picks) {
-    if (sig !== card.cmdSig) {
-      card.cmdSig = sig;
-      const marks = `<span class="cmd-busy">${icon("spinner", "")}</span>`;
-      keepFocus(slot, () => {
-        slot.innerHTML = [
-          ["-1", "prev", "Previous photo to come"],
-          ["1", "next", "Next photo to come"],
-        ]
-          .map(([step, glyph, label]) => `<button class="cmd" type="button" data-act="pick" data-name="${esc(frame.name)}" data-step="${step}" aria-label="${label}" title="${label}"><span class="cmd-i">${icon(glyph, "")}</span>${marks}</button>`)
-          .join("");
-      });
-      setAttr(slot, "aria-label", "Choose the photo it shows next");
-    }
-  } else if (sig !== card.cmdSig) {
+  if (sig !== card.cmdSig) {
     card.cmdSig = sig;
-    const order = ["prev", ...(toggle ? ["toggle"] : ["pause", "resume"]), "next", "night_now", "sync"];
-    const shown = [...order.filter((c) => c === "toggle" || commands.includes(c)), ...commands.filter((c) => !Object.hasOwn(COMMANDS, c))];
-    const marks = `<span class="cmd-busy">${icon("spinner", "")}</span><span class="cmd-ok">${icon("check", "")}</span>`;
-    keepFocus(slot, () => {
-      slot.innerHTML = shown
-        .map((c) => {
-          if (c === "toggle")
-            return `<button class="cmd main" type="button" data-act="cmd" data-toggle data-name="${esc(frame.name)}"><span class="cmd-i i-pause">${icon("pause", "")}</span><span class="cmd-i i-play">${icon("play", "")}</span>${marks}</button>`;
-          const known = Object.hasOwn(COMMANDS, c) ? COMMANDS[c] : null;
-          return known
-            ? `<button class="cmd" type="button" data-act="cmd" data-name="${esc(frame.name)}" data-command="${c}" aria-label="${known.label}" title="${known.label}"><span class="cmd-i">${icon(known.icon, "")}</span>${marks}</button>`
-            : `<button class="cmd text" type="button" data-act="cmd" data-name="${esc(frame.name)}" data-command="${esc(c)}"><span class="cmd-i">${esc(c)}</span>${marks}</button>`;
-        })
-        .join("");
+    const name = esc(frame.name);
+    // A button's glyph box: the glyph, and over it what the button's request is doing.
+    const glyph = (/** @type {string} */ inner) => `<span class="fb-i">${inner}<span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span>`;
+    let row = "";
+    let rest = "";
+    if (picks) {
+      const step = (/** @type {string} */ by, /** @type {string} */ mark, /** @type {string} */ label) =>
+        `<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="${by}" aria-label="${label}" title="${label}">${glyph(icon(mark, ""))}</button>`;
+      row = `${step("-1", "left", "Previous photo to come")}<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog">${icon("photo", "")}<span>Choose a photo</span></button>${step("1", "right", "Next photo to come")}`;
+    } else {
+      const button = (/** @type {string} */ c) => {
+        const known = Object.hasOwn(COMMANDS, c) ? COMMANDS[c] : null;
+        // A command this page has no glyph for: its name alone; the glyph's box shows only while its request runs.
+        if (!known) return `<button class="btn fb fb-bare" type="button" data-act="cmd" data-name="${name}" data-command="${esc(c)}">${glyph("")}<span>${esc(c)}</span></button>`;
+        return known.text
+          ? `<button class="btn fb" type="button" data-act="cmd" data-name="${name}" data-command="${c}" aria-label="${known.label}" title="${known.label}">${glyph(icon(known.icon, ""))}<span>${known.text}</span></button>`
+          : `<button class="btn fb fb-sq" type="button" data-act="cmd" data-name="${name}" data-command="${c}" aria-label="${known.label}" title="${known.label}">${glyph(icon(known.icon, ""))}</button>`;
+      };
+      const main = toggle
+        ? [`<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="${name}">${glyph(`<span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span>`)}<span class="fb-t"></span></button>`]
+        : ["pause", "resume"].filter((c) => commands.includes(c)).map(button);
+      row = [...(commands.includes("prev") ? [button("prev")] : []), ...main, ...(commands.includes("next") ? [button("next")] : [])].join("");
+      rest = commands.filter((c) => !["prev", "next", "pause", "resume"].includes(c)).map(button).join("");
+    }
+    keepFocus(/** @type {HTMLElement} */ (slot.parentElement), () => {
+      slot.innerHTML = row;
+      more.innerHTML = rest;
     });
+    setAttr(slot, "aria-label", picks ? "Choose the photo it shows next" : "Slideshow");
+    more.hidden = !rest;
   }
-  slot.hidden = !picks && commands.length === 0;
-  if (!picks) setAttr(slot, "aria-label", "Slideshow");
+  cq(card, ".fp-pic").hidden = !picks && commands.length === 0;
   // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
   const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && ["next", "prev", "resume"].includes(command) ? " · wakes the frame" : "");
   const button = slot.querySelector("[data-toggle]");
@@ -723,24 +802,358 @@ function paintCommands(card) {
     setAttr(button, "data-command", command);
     setAttr(button, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
     setAttr(button, "title", `${COMMANDS[command].label}${wakes(command)}`);
+    const word = /** @type {HTMLElement} */ (button.querySelector(".fb-t"));
+    if (word.textContent !== COMMANDS[command].text) word.textContent = COMMANDS[command].text ?? "";
   }
-  for (const each of slot.querySelectorAll("[data-command]:not([data-toggle])")) {
+  for (const each of card.el.querySelectorAll(".fp-pic [data-command]:not([data-toggle])")) {
     const command = each.getAttribute("data-command") ?? "";
     if (!Object.hasOwn(COMMANDS, command)) continue;
     setAttr(each, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
     setAttr(each, "title", `${COMMANDS[command].label}${wakes(command)}`);
   }
-  const waiting = Number(frame.pendingCommands) || 0;
-  const note = cq(card, ".dv-note");
-  note.className = `dv-note slot${card.cmdNote?.tone === "bad" ? " bad" : ""}`;
+  // How the last one went. That commands are still on their way is the status line's.
+  paintNote(cq(card, ".dv-note"), card.cmdNote);
+}
+
+/**
+ * The panel under a frame's picture, apart from its picture row (paintCommands): the status line, how a try went,
+ * OpenPaper's test mode switch with what it has to say, the device's own matters, and the photo chooser while it is
+ * open.
+ *
+ * @param {Card} card @param {number} now
+ */
+function paintPanel(card, now) {
+  const frame = card.frame;
+  const paper = frame.type === "openpaper";
+  const status = cq(card, ".fp-status");
+  const html = paper ? openPaperStatusHtml(frame, now, { changesOpen: card.changesOpen }) : statusHtml(frame, data.render?.frames?.[frame.name]);
+  // The line's times tick in place (tickText); it is written anew only when something else changed.
+  keepFocus(status, () => setHtml(status, html));
+  status.hidden = !html;
+  paintNote(cq(card, ".fp-try-note"), card.tryNote);
+  if (paper) {
+    // For the screen reader: said when it changes. How the frame stands when its card appears is not news.
+    const said = openPaperLiveText(frame, now);
+    if (card.said !== null && card.said !== said) cq(card, ".fp-live").textContent = said;
+    card.said = said;
+    // A switch, not a button that changes its name: it says "Test mode", and whether that is on.
+    setAttr(cq(card, '[data-act="op-mode"]'), "aria-checked", String(openPaperTesting(frame, now)));
+    setHtml(cq(card, ".fp-mode-hint"), openPaperModeHintHtml(frame, now));
+  }
+  paintAdmin(card);
+  paintPicker(card);
+}
+
+/**
+ * The device's own matters (OpenPaper): "New password…", and the question it asks first. A new password voids the
+ * old one at once and the frame stops connecting until it is entered there, so the page asks in place, as it does
+ * before a frame is removed, and the dangerous button is not the one in focus.
+ *
+ * @param {Card} card
+ */
+function paintAdmin(card) {
+  const name = esc(card.frame.name);
+  if (card.frame.type === "openpaper") {
+    const slot = cq(card, ".fp-pass");
+    keepFocus(slot, () =>
+      setHtml(
+        slot,
+        card.ask === "password"
+          ? `<div class="fx-confirm" role="group" aria-label="New password for ${name}"><span>Create a new password? The frame stops connecting until you enter the new password on it.</span><span class="fx-confirm-b"><button class="btn" type="button" data-act="op-password-no" data-name="${name}">Cancel</button><button class="btn danger" type="button" data-act="op-password-yes" data-name="${name}">New password</button></span></div>`
+          : `<button class="btn" type="button" data-act="op-password" data-name="${name}">New password…</button>`,
+      ),
+    );
+  }
+  paintNote(cq(card, ".fp-admin-note"), card.adminNote);
+}
+
+// --- the photo chooser (picker.js): its dialog, its state, its two requests ----------------
+
+/** @param {Card} card @returns {{now: string, next: string}} the photo on the frame and the one chosen to come, "" for none */
+function pickerMarks(card) {
+  const rendering = data?.render?.frames?.[card.frame.name];
+  return {
+    // While a test card is up, no photo is.
+    now: !card.frame.testCard && typeof rendering?.showing?.guid === "string" ? rendering.showing.guid : "",
+    next: typeof rendering?.next?.guid === "string" ? rendering.next.guid : "",
+  };
+}
+
+/**
+ * Why the chooser's grid holds fewer photos than the album. The server
+ * decides which ones (`…/photos` leaves them out); this counts them for the
+ * line that says so: left out of this frame (of it alone, or of every
+ * frame), not readable (OpenPaper skips a photo after three failed decodes),
+ * the rest in another format (OpenPaper's orientation match).
+ *
+ * @param {Card} card @param {number} offered
+ */
+function pickerWhy(card, offered) {
+  const frame = card.frame;
+  const left = new Set();
+  for (const row of Array.isArray(data?.hidden) ? data.hidden : [])
+    if (row.taken !== null && (row.scope === "all" || row.frame === frame.name)) left.add(row.guid);
+  return notOfferedText({
+    album: Number(data?.album?.photos) || 0,
+    offered,
+    leftOut: left.size,
+    unreadable: (frame.skippedPhotos ?? []).length,
+    matching: frame.settings?.match_orientation === true,
+    fallback: frame.orientationFallback === true,
+  });
+}
+
+/**
+ * The open chooser of a frame, from its state. The page's tiles are written
+ * once (they hold the pictures); selection, tab stop and the marks "Now"
+ * and "Up next" are set on them, so a poll or a key loads nothing anew.
+ *
+ * @param {Card} card
+ */
+function paintPicker(card) {
+  const picker = card.picker;
+  if (!picker) return;
+  const { dialog, photos, state } = picker;
+  // Closed by the browser itself (its own Escape with nothing in focus, a back gesture): its state goes with it.
+  if (!dialog.open) {
+    closePicker(card);
+    return;
+  }
+  const frame = card.frame;
+  const part = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (dialog.querySelector(selector));
+  setAttr(dialog, "data-state", state);
+  const title = esc(frame.displayName || frame.name);
+  const why = state === "ready" || state === "empty" ? pickerWhy(card, photos.length) : "";
   setHtml(
-    note,
-    card.cmdNote
-      ? `${icon(card.cmdNote.tone === "bad" ? "alert" : "check")}<span>${esc(card.cmdNote.text)}</span>`
-      : waiting > 0
-        ? `${icon("spinner")}<span>${plural(waiting, "command")} waiting for the frame</span>`
-        : "",
+    part(".pp-sub"),
+    state === "loading"
+      ? `<span>${title} · loading its photos…</span>`
+      : `<span>${title}${state === "ready" ? ` · ${plural(photos.length, "photo")}, newest first` : ""}</span>${why ? `<span class="pp-why">${esc(why)}</span>` : ""}`,
   );
+  const grid = part(".pp-grid");
+  setAttr(grid, "aria-busy", state === "loading" ? "true" : null);
+  grid.hidden = state === "empty" || state === "failed";
+  setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, frame.name) : "");
+  const marks = pickerMarks(card);
+  for (const tile of grid.querySelectorAll("button.pp-tile")) {
+    const index = Number(tile.getAttribute("data-i"));
+    if (!photos[index]) continue;
+    const mine = tileState(photos[index], index, { ...marks, selected: picker.selected, active: picker.active });
+    setAttr(tile, "aria-checked", String(mine.checked));
+    setAttr(tile, "tabindex", mine.tabindex);
+    setAttr(tile, "data-mark", mine.mark || null);
+    setAttr(tile, "aria-label", mine.label);
+    const badge = tile.querySelector(".pp-badge");
+    if (badge && badge.textContent !== mine.badge) badge.textContent = mine.badge;
+  }
+  const none = part(".pp-none");
+  none.hidden = !grid.hidden;
+  keepFocus(none, () =>
+    setHtml(
+      none,
+      state === "failed"
+        ? `${icon("alert")}<span>The photos could not be loaded: ${esc(picker.error)}</span><button class="btn" type="button" data-act="pp-retry" data-name="${esc(frame.name)}">${icon("reload")}Try again</button>`
+        : state === "empty"
+          ? `<span>This frame has no photo to choose from.</span>`
+          : "",
+    ),
+  );
+  // The pages: only when there is more than one. Its ends are marked, not removed, so the focus stays where it is.
+  const pages = pageCount(photos.length);
+  part(".pp-pager").hidden = state !== "ready" || pages < 2;
+  const range = part(".pp-range");
+  const text = state === "ready" ? pageText(photos, picker.page) : "";
+  if (range.textContent !== text) range.textContent = text;
+  for (const button of dialog.querySelectorAll(".pp-page")) {
+    const to = picker.page + Number(button.getAttribute("data-step"));
+    setAttr(button, "aria-disabled", to < 0 || to >= pages || picker.busy ? "true" : null);
+  }
+  // What is picked, and what choosing it does; or why it did not go through.
+  const chosen = photos.find((photo) => photo.guid === picker.selected);
+  const when =
+    frame.type === "openpaper"
+      ? "comes with the frame's next fetch"
+      : `comes with the frame's next sync${typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : ""}`;
+  const pick = part(".pp-pick");
+  setClass(pick, `pp-pick slot${picker.error && state === "ready" ? " bad" : ""}`);
+  setHtml(
+    pick,
+    state !== "ready"
+      ? ""
+      : picker.error
+        ? `${icon("alert")}<span>${esc(picker.error)}</span>`
+        : chosen
+          ? `<span><b>${esc(taken(chosen.taken) || chosen.taken || "This photo")}</b> ${when}</span>`
+          : "",
+  );
+  const go = part(".pp-go");
+  setAttr(go, "aria-disabled", chosen && !picker.busy ? null : "true");
+  setHtml(go, picker.busy ? `${icon("spinner")}Choosing…` : "Choose photo");
+}
+
+/** @param {Card} card put the keyboard on the grid's tab stop (the browser scrolls it into view) */
+function focusPicked(card) {
+  /** @type {HTMLElement|null} */ (card.picker?.dialog.querySelector('.pp-tile[tabindex="0"]'))?.focus();
+}
+
+/** @param {Card} card @param {boolean} [refocus] close the chooser; the keyboard goes back to the button that opened it */
+function closePicker(card, refocus = false) {
+  const picker = card.picker;
+  if (!picker) return;
+  card.picker = null;
+  if (picker.dialog.open) picker.dialog.close();
+  picker.dialog.remove();
+  if (refocus) /** @type {HTMLElement|null} */ (card.el.querySelector('[data-act="choose"]'))?.focus();
+}
+
+/**
+ * Ask which photos the frame may show and put them into the open chooser:
+ * on the page of the photo chosen to come, else of the one on the frame.
+ * An answer for a chooser that was closed (or opened anew) meanwhile is dropped.
+ *
+ * @param {Card} card
+ */
+async function loadPicker(card) {
+  const picker = card.picker;
+  if (!picker) return;
+  picker.state = "loading";
+  picker.error = "";
+  paintPicker(card);
+  try {
+    const answer = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos`);
+    if (card.picker !== picker) return;
+    picker.photos = pickerPhotos(answer.photos);
+    picker.state = picker.photos.length ? "ready" : "empty";
+    const marks = pickerMarks(card);
+    picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === (marks.next || marks.now)));
+    picker.page = Math.floor(picker.active / PICKER_PAGE);
+  } catch (error) {
+    if (card.picker !== picker) return;
+    picker.state = "failed";
+    picker.error = reason(error);
+  }
+  paintPicker(card);
+  focusPicked(card);
+}
+
+/** @param {Card} card open the photo chooser of a frame: a dialog over the page, filled when the list is there */
+async function openPicker(card) {
+  closePicker(card);
+  const dialog = /** @type {HTMLDialogElement} */ (fromHtml(pickerHtml(card.frame, card.uid)));
+  card.picker = { dialog, photos: [], state: "loading", page: 0, active: 0, selected: "", busy: false, error: "" };
+  // Inside the card, so its clicks, keys and pictures come through the part's own listeners.
+  card.el.append(dialog);
+  dialog.showModal();
+  await loadPicker(card);
+}
+
+/**
+ * Choose the picked photo as the one the frame shows next: the same request
+ * as Previous and Next make, with the photo instead of a step. The chooser
+ * closes when it went through, and the card says what comes; when not, it
+ * stays open and says why.
+ *
+ * @param {Card} card
+ */
+async function choosePhoto(card) {
+  const picker = card.picker;
+  if (!picker || picker.busy || !picker.selected) return;
+  const name = card.frame.name;
+  picker.busy = true;
+  picker.error = "";
+  paintPicker(card);
+  try {
+    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: picker.selected });
+    const entry = data?.render?.frames?.[name];
+    if (entry) entry.next = answer.next ?? null;
+    // No "next" in the answer: the photo is the one the frame shows, so nothing is to come.
+    card.cmdNote = answer.next ? null : { text: "The frame shows that photo now.", tone: "ok", until: Date.now() + 6000 };
+  } catch (error) {
+    picker.busy = false;
+    picker.error = `Not chosen: ${reason(error)}`;
+    if (card.picker === picker) paintPicker(card);
+    return;
+  }
+  if (card.picker === picker) closePicker(card, true);
+  if (data) updateCard(card, card.frame, Date.now());
+  await refresh();
+}
+
+/**
+ * A click in the open chooser: a photo is picked (a double click chooses
+ * it), a page is turned, the choice is made, or the chooser is closed.
+ *
+ * @param {Card} card @param {HTMLElement} button @param {number} clicks the click's count (2: a double click)
+ */
+async function pickerClick(card, button, clicks) {
+  const picker = card.picker;
+  if (!picker) return;
+  const act = button.dataset.act;
+  if (act === "pp-close") closePicker(card, true);
+  else if (act === "pp-retry") await loadPicker(card);
+  else if (picker.busy) return;
+  else if (act === "pp-page") {
+    const page = Math.max(0, Math.min(pageCount(picker.photos.length) - 1, picker.page + Number(button.dataset.step)));
+    if (page === picker.page) return;
+    picker.page = page;
+    picker.active = page * PICKER_PAGE;
+    paintPicker(card);
+    /** @type {HTMLElement} */ (picker.dialog.querySelector(".pp-body")).scrollTop = 0;
+  } else if (act === "pp-pick") {
+    const index = Number(button.dataset.i);
+    if (!picker.photos[index]) return;
+    picker.active = index;
+    picker.selected = picker.photos[index].guid;
+    picker.error = "";
+    paintPicker(card);
+    // The keyboard goes where the pointer picked (a browser that does not focus a clicked button leaves it behind).
+    focusPicked(card);
+    if (clicks >= 2) await choosePhoto(card);
+  } else if (act === "pp-choose") await choosePhoto(card);
+}
+
+/**
+ * A key in the open chooser. Escape closes it. On a photo: the arrow keys,
+ * Home, End, Page Up and Page Down move (and pick, as in a group of radio
+ * buttons), turning the page where the move leads to another; Enter chooses.
+ *
+ * @param {Card} card @param {KeyboardEvent} event
+ */
+function pickerKey(card, event) {
+  const picker = card.picker;
+  if (!picker) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closePicker(card, true);
+    return;
+  }
+  const tile = /** @type {HTMLElement|null} */ (/** @type {any} */ (event.target)?.closest?.(".pp-tile") ?? null);
+  // With nothing in focus (a click beside the photos) the moving keys still move, from the grid's tab stop.
+  const loose = event.target === picker.dialog;
+  if ((!tile && !loose) || picker.busy || picker.state !== "ready") return;
+  if (event.key === "Enter") {
+    if (!tile) return;
+    event.preventDefault();
+    const index = Number(tile.dataset.i);
+    if (!picker.photos[index]) return;
+    picker.active = index;
+    picker.selected = picker.photos[index].guid;
+    void choosePhoto(card);
+    return;
+  }
+  const to = stepIndex(picker.active, event.key, {
+    columns: columnsOf(/** @type {any} */ (picker.dialog.querySelectorAll("button.pp-tile"))),
+    total: picker.photos.length,
+    ctrl: event.ctrlKey || event.metaKey,
+  });
+  if (to === null) return;
+  event.preventDefault();
+  picker.active = to;
+  picker.selected = picker.photos[to].guid;
+  picker.error = "";
+  picker.page = Math.floor(to / PICKER_PAGE);
+  paintPicker(card);
+  focusPicked(card);
 }
 
 /** @param {Card} card "Remove frame", and the question it asks first */
@@ -751,7 +1164,7 @@ function paintRemove(card) {
     slot,
     card.confirm
       ? `<div class="fx-confirm" role="group" aria-label="Remove ${name}"><span>Remove <b>${esc(card.frame.displayName || card.frame.name)}</b>? ${card.frame.type === "openpaper" ? "Its connection stops working." : "It stops working until it is paired again."}</span><span class="fx-confirm-b"><button class="btn" type="button" data-act="confirm-no" data-name="${name}">Cancel</button><button class="btn danger" type="button" data-act="remove-yes" data-name="${name}">${icon("trash")}Remove frame</button></span></div>`
-      : `<button class="link fx-remove" type="button" data-act="remove" data-name="${name}">${icon("trash")}Remove frame…</button>`,
+      : `<button class="btn fx-remove" type="button" data-act="remove" data-name="${name}">${icon("trash")}Remove frame…</button>`,
   );
 }
 
@@ -863,13 +1276,7 @@ function updateCard(card, frame, now) {
   );
   paintCommands(card);
   setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
-  if (frame.type === "openpaper") {
-    setHtml(cq(card, ".op-mode-status"), openPaperModeHtml(frame, now));
-    const active = frame.testMode?.until > now;
-    const button = cq(card, '[data-act="op-mode"]');
-    button.textContent = active ? "Normal operation" : "Test mode";
-    setAttr(button, "aria-pressed", String(active));
-  }
+  paintPanel(card, now);
   paintRemove(card);
   const toggle = cq(card, ".fc-toggle");
   // In the Display Admin's pane (PIXD-138) a frame is always open: its settings are the pane's tabs.
@@ -990,6 +1397,8 @@ function tick() {
   for (const card of cards.values()) {
     if (card.saver.expire(now)) stale = true;
     if (card.cmdNote && now >= card.cmdNote.until) [card.cmdNote, stale] = [null, true];
+    if (card.tryNote && now >= card.tryNote.until) [card.tryNote, stale] = [null, true];
+    if (card.adminNote && now >= card.adminNote.until) [card.adminNote, stale] = [null, true];
     if (card.imgState === "failed" && now >= card.retryAt) stale = true;
   }
   for (const button of root.querySelectorAll("[data-until]"))
@@ -1161,13 +1570,20 @@ function closeOpen() {
     q('[data-act="album-clear"]').focus();
     return true;
   }
-  for (const card of cards.values())
+  for (const card of cards.values()) {
+    if (card.ask) {
+      card.ask = "";
+      paintAdmin(card);
+      cq(card, '[data-act="op-password"]').focus();
+      return true;
+    }
     if (card.confirm) {
       card.confirm = false;
       paintRemove(card);
       cq(card, '[data-act="remove"]').focus();
       return true;
     }
+  }
   if (ui.linkOpen && data.album?.set) {
     ui.linkOpen = false;
     render();
@@ -1177,12 +1593,31 @@ function closeOpen() {
   return false;
 }
 
-/** @param {string} act @param {Card} card */
+/**
+ * OpenPaper's own actions: the test mode switch, the test card, the dither
+ * comparison, and a new password. One at a time per frame; while one runs
+ * the panel's buttons take no click (marked, not disabled: the keyboard
+ * stays where it is). How a try went wrong is said in its group.
+ *
+ * A new password asks first, in the page ("op-password" opens the question,
+ * "op-password-no" takes it back); only "op-password-yes" sends, and only
+ * while the question is open.
+ *
+ * @param {string} act @param {Card} card
+ */
 async function openPaperAction(act, card) {
+  const name = card.frame.name;
+  if (act === "op-password" || act === "op-password-no") {
+    card.ask = act === "op-password" ? "password" : "";
+    card.adminNote = null;
+    paintAdmin(card);
+    cq(card, card.ask ? '[data-act="op-password-no"]' : '[data-act="op-password"]')?.focus();
+    return;
+  }
   if (card.picking) return;
   card.picking = true;
-  for (const button of card.el.querySelectorAll(".op-actions button")) button.disabled = true;
-  const name = card.frame.name;
+  const admin = act === "op-password-yes";
+  for (const button of card.el.querySelectorAll(".fp-try button, .fp-admin button")) button.setAttribute("aria-disabled", "true");
   try {
     if (act === "op-mode") {
       const result = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-mode`, {
@@ -1190,16 +1625,22 @@ async function openPaperAction(act, card) {
       });
       if (result.warning) say(result.warning, "bad");
       await refresh();
-    } else if (act === "op-choose") {
-      const photos = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
-      setHtml(cq(card, ".op-picker-slot"), photoPickerHtml(photos.photos, name));
     } else if (act === "op-card") { await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-card`); await refresh(); }
     else if (act === "op-comparison") { await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`); await refresh(); }
-    else if (act === "op-password") await renewOpenPaperPassword(cq(card, ".op-credentials"),name,window.location.origin,window.confirm.bind(window));
-  } catch (error) { say(reason(error), "bad"); }
-  finally {
+    else if (admin) {
+      await renewOpenPaperPassword(cq(card, ".op-credentials"), name, window.location.origin, () => card.ask === "password");
+      card.ask = "";
+    }
+    if (admin) card.adminNote = null;
+    else card.tryNote = null;
+  } catch (error) {
+    const note = /** @type {Note} */ ({ text: reason(error), tone: "bad", until: Date.now() + 10_000 });
+    if (admin) card.adminNote = note;
+    else card.tryNote = note;
+  } finally {
     card.picking = false;
-    for (const button of card.el.querySelectorAll(".op-actions button")) button.disabled = false;
+    for (const button of card.el.querySelectorAll(".fp-try button, .fp-admin button")) button.removeAttribute("aria-disabled");
+    if (data) paintPanel(card, Date.now());
   }
 }
 
@@ -1248,6 +1689,10 @@ async function onClick(event) {
   } else if (act === "album-cancel" || act === "confirm-no") closeOpen();
   else if (!card) return;
   else if (act?.startsWith("op-")) await openPaperAction(act, card);
+  else if (act === "choose") await openPicker(card);
+  else if (act?.startsWith("pp-")) await pickerClick(card, button, /** @type {MouseEvent} */ (event).detail);
+  // The list of recent picture changes unfolds by itself (a <details>); the card keeps how it stands for the next paint.
+  else if (act === "fp-changes") card.changesOpen = !(/** @type {HTMLDetailsElement|null} */ (button.closest("details"))?.open);
   else if (act === "remove") {
     card.confirm = true;
     paintRemove(card);
@@ -1265,13 +1710,6 @@ async function onSubmit(event) {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
   event.preventDefault();
-  if (form.classList.contains("op-picker")) {
-    try {
-      await call("POST", `/api/v2/frames/clients/${encodeURIComponent(form.dataset.name ?? "")}/next`, { photo: new FormData(form).get("photo") });
-      form.remove(); await refresh();
-    } catch (error) { say(reason(error), "bad"); }
-    return;
-  }
   if (form.classList.contains("fa-link")) {
     const url = /** @type {HTMLInputElement} */ (q("#fx-album-url")).value.trim();
     if (url && !ui.albumBusy) await setAlbum(url);
@@ -1362,7 +1800,12 @@ function onKeydown(event) {
   const key = keyboard.key;
   // Enter that confirms an input method's composition (Japanese, Chinese…) is part of typing (Codex round 5 on #83).
   const composing = keyboard.isComposing || keyboard.keyCode === 229;
-  if (key === "Escape" && closeOpen()) event.preventDefault();
+  // In the photo chooser every key is the chooser's: Escape closes it and nothing behind it.
+  const chooser = event.target instanceof Element ? event.target.closest("dialog.pp") : null;
+  if (chooser) {
+    const card = cards.get(chooser.getAttribute("data-name") ?? "");
+    if (card) pickerKey(card, keyboard);
+  } else if (key === "Escape" && closeOpen()) event.preventDefault();
   // Enter in a typed field of a settings form: what was typed goes now.
   else if (key === "Enter" && !composing && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
     event.preventDefault();
@@ -1386,7 +1829,8 @@ function onPicture(event) {
       card.retryAt = Date.now() + Math.min(60_000, 4000 * 2 ** (card.imgFails - 1));
     }
     if (data && root?.isConnected) paintDevice(card, Date.now());
-  } else if (img.parentElement?.classList.contains("mz")) img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
+  } else if (img.parentElement?.classList.contains("mz") || img.parentElement?.classList.contains("pp-img"))
+    img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
   else if (failed) img.hidden = true;
 }
 
@@ -1493,6 +1937,8 @@ function mount(target) {
 function place() {
   // The page changed: what was being typed is committed now; the field may be gone without a change event (PIXD-146).
   for (const card of cards.values()) void card.saver.commitDrafts();
+  // … and an open photo chooser closes: its dialog would not survive the part's move.
+  for (const card of cards.values()) closePicker(card);
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !pairing || !slot) return;
   // Already in its slot: the Display Admin may have switched it between frames and tabs (attributes on the slot,

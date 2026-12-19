@@ -131,6 +131,10 @@
 .adm-fslot[data-admin-tab="settings"] .p-frames .fs-g[data-group="show"],
 .adm-fslot[data-admin-tab="advanced"] .p-frames .fc-settings,
 .adm-fslot:not([data-admin-tab="advanced"]) .p-frames :is(.fc-facts,.fc-remove){display:none}
+/* The device's own matters (a new password, removing the frame) are Advanced's too (PIXD-186). What is open stays in
+   sight on every tab: the question before a new password, and the connection sheet that shows it once. Its own rule:
+   a browser without :has() drops only this one and shows the group on every tab. */
+.adm-fslot:not([data-admin-tab="advanced"]) .p-frames .fp-admin:not(:has(.fp-pass .fx-confirm,.op-connection)){display:none}
 .adm-fhead{padding-bottom:16px}
 
 /* ---- narrow: the sidebar is the first screen; a display opens full width with a way back ---- */

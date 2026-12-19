@@ -22,11 +22,16 @@ import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
 import { tabletStyle } from "../../web/frames/crop-preview.js";
-import { tileDate } from "../../web/frames/dates.js";
+import { taken, tileDate } from "../../web/frames/dates.js";
+import { esc } from "../../web/js/format.js";
 
 // Browser helpers use DOM types; load them without pulling those into Node's typecheck.
 /** @type {any} */
-const { setAttr, setHtml } = await import(new URL("../../web/js/dom.js", import.meta.url).href);
+const { icon, setAttr, setClass, setHtml } = await import(new URL("../../web/js/dom.js", import.meta.url).href);
+/** @type {any} */
+const picker = await import(new URL("../../web/frames/picker.js", import.meta.url).href);
+/** @type {any} */
+const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -41,43 +46,81 @@ function declared() {
   }));
 }
 
-test("frames page: OpenPaper mode, idle/fetch countdowns, sleeping hint and delivery state; no switch for other types", async () => {
-  const { openPaperModeHtml, openPaperCountdown } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+test("frames page: OpenPaper status line (test mode's time left, fetch countdown, delivery state), the switch's sleeping hint; none of it for other types", async () => {
+  const { openPaperStatusHtml, openPaperModeHintHtml, openPaperLiveText, openPaperTesting, openPaperCountdown } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
   const now = Date.parse("2026-12-18T12:00:00Z");
   const frame = {
-    type: "openpaper", lastSeenAt: now - 60_000,
+    name: "paper", type: "openpaper", lastSeenAt: now - 60_000,
     testMode: { startedAt: now, until: now + 15 * 60_000 },
     nextFetchAt: now + 3 * 60 * 60_000,
-    pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Settings: dither", status: "delivered" }],
+    state: { volts: 4.05, usb: true, charging: false },
+    pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Settings: dither", status: "delivered", deliveredAt: now - 5000 }],
   };
-  const html = openPaperModeHtml(frame, now);
-  assert.match(html, /Test mode/);
-  assert.match(html, /idle end in.*15:00/);
-  assert.match(html, /Expected next fetch.*180:00/);
-  assert.match(html, /The frame sleeps until \d\d:\d\d — press reset once to take test mode now\./);
-  assert.match(html, /Next photo · change waiting for the frame/);
-  assert.match(html, /Settings: dither · delivered/);
-  assert.match(html, /N \(to be measured\).*X \(to be measured\)/);
+  // One line of items (PIXD-186), not paragraphs: test mode with its time left, seen, next fetch, battery, changes.
+  const html = openPaperStatusHtml(frame, now);
+  assert.doesNotMatch(html, /<p[ >]/, "a line of items, no loose paragraphs");
+  assert.match(html, /class="fp-s on"[^>]*>.*<b>Test mode<\/b><span>ends in <span class="num" data-op-countdown="\d+">15:00<\/span>/);
+  assert.match(html, /<span class="fp-k">Seen<\/span><span class="fp-v"><span class="num" data-ago="\d+"><\/span>/);
+  // Beyond the hour a countdown reads as a length of time, not as "180:00".
+  assert.match(html, /<span class="fp-k">Next fetch<\/span><span class="fp-v"><span class="num">\d\d:\d\d<\/span> · in <span class="num" data-op-countdown="\d+">3 h<\/span>/);
+  assert.match(html, /<span class="fp-k">Battery<\/span><span class="fp-v"><span class="num">4\.05 V<\/span> · low · USB<\/span>/);
+  // What waits for the frame leads; every recent change with how it stands unfolds from it, newest first.
+  assert.match(html, /<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper">.*<b>Next photo<\/b><span>waiting for the frame<\/span>/);
+  assert.match(html, /<li>Settings: dither · delivered<\/li><li>Next photo · change waiting for the frame<\/li>/);
+  assert.match(openPaperStatusHtml(frame, now, { changesOpen: true }), /<details class="fp-s fp-change fp-more wait" open>/);
+  const two = { ...frame, pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Test card", status: "pending" }] };
+  assert.match(openPaperStatusHtml(two, now), /<b>2 changes<\/b><span>waiting for the frame<\/span>/);
+  const done = { ...frame, pictureActions: [{ kind: "Choose photo", status: "delivered", deliveredAt: now - 5000 }] };
+  assert.match(openPaperStatusHtml(done, now), /<span class="fp-s fp-change ok">.*<b>Choose photo<\/b><span>delivered <span class="num" data-ago="\d+"><\/span><\/span><\/span>$/);
+  assert.doesNotMatch(openPaperStatusHtml(done, now), /<details/, "one change needs no list");
+  assert.doesNotMatch(openPaperStatusHtml({ ...frame, pictureActions: [] }, now), /fp-change/);
+  assert.doesNotMatch(openPaperStatusHtml({ ...frame, state: {} }, now), /Battery/);
+  assert.match(openPaperStatusHtml({ ...frame, nextFetchAt: now - 1000 }, now), /Next fetch<\/span><span class="fp-v">due since <span class="num">\d\d:\d\d<\/span>/);
+  assert.match(openPaperStatusHtml({ ...frame, lastSeenAt: null }, now), /Seen<\/span><span class="fp-v">not yet</);
   assert.equal(openPaperCountdown(frame.testMode.until, now + 60_000), "14:00");
   assert.equal(openPaperCountdown(now, now + 1), "0:00");
+  assert.equal(openPaperCountdown(now + 59 * 60_000 + 59_000, now), "59:59");
+  assert.equal(openPaperCountdown(now + 3 * 3600_000 + 12 * 60_000, now), "3 h 12 min");
+  // The hint under the switch: a sleeping frame takes test mode only when it wakes; and what the mode costs.
+  const hint = openPaperModeHintHtml(frame, now);
+  assert.match(hint, /The frame sleeps until \d\d:\d\d — press reset once to take test mode now\./);
+  assert.match(hint, /N \(to be measured\).*X \(to be measured\)/);
   for (const nextFetchAt of [null, undefined]) {
-    const unknown = openPaperModeHtml({ ...frame, nextFetchAt }, now);
-    assert.match(unknown, /Expected next fetch unknown/);
+    assert.match(openPaperStatusHtml({ ...frame, nextFetchAt }, now), /title="Known once the frame has fetched a picture"><span class="fp-k">Next fetch<\/span><span class="fp-v">unknown</);
+    const unknown = openPaperModeHintHtml({ ...frame, nextFetchAt }, now);
     assert.match(unknown, /The frame sleeps — press reset once to take test mode now\./);
     assert.doesNotMatch(unknown, /sleeps until/);
   }
-  assert.match(openPaperModeHtml({ ...frame, lastSeenAt: now }, now), /press reset/);
-  assert.doesNotMatch(openPaperModeHtml({ ...frame, nextFetchAt: now + 60_000 }, now), /press reset/);
-  assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000 }, now), /press reset/);
-  assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: null }, now), /press reset/);
-  assert.doesNotMatch(openPaperModeHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: now + 60_000 }, now), /press reset/);
-  assert.match(openPaperModeHtml({ ...frame, testMode: null }, now), /Normal operation/);
-  assert.match(openPaperModeHtml(frame, frame.testMode.until), /Normal operation/);
-  for (const type of ["ipad", "inkplate"]) assert.equal(openPaperModeHtml({ ...frame, type }, now), "");
+  assert.match(openPaperModeHintHtml({ ...frame, lastSeenAt: now }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHintHtml({ ...frame, nextFetchAt: now + 60_000 }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHintHtml({ ...frame, lastSeenAt: now + 1000 }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHintHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: null }, now), /press reset/);
+  assert.doesNotMatch(openPaperModeHintHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: now + 60_000 }, now), /press reset/);
+  // Normal operation: the switch is off and the line has no test mode item; a mode that ran out is off too.
+  for (const [normal, at] of /** @type {Array<[any, number]>} */ ([[{ ...frame, testMode: null }, now], [frame, frame.testMode.until]])) {
+    assert.equal(openPaperTesting(normal, at), false);
+    assert.doesNotMatch(openPaperStatusHtml(normal, at), /Test mode/);
+    assert.doesNotMatch(openPaperModeHintHtml(normal, at), /press reset/);
+    assert.match(openPaperLiveText(normal, at), /^Normal operation\. 1 change waiting for the frame\.$/);
+  }
+  assert.equal(openPaperTesting(frame, now), true);
+  // What a screen reader hears changes with the mode and with what waits, never with a countdown.
+  assert.equal(openPaperLiveText(frame, now), "Test mode is on. 1 change waiting for the frame.");
+  assert.equal(openPaperLiveText(frame, now + 1000), openPaperLiveText(frame, now));
+  assert.equal(openPaperLiveText(done, now), "Test mode is on.");
+  for (const type of ["ipad", "inkplate"]) {
+    assert.equal(openPaperStatusHtml({ ...frame, type }, now), "");
+    assert.equal(openPaperModeHintHtml({ ...frame, type }, now), "");
+    assert.equal(openPaperLiveText({ ...frame, type }, now), "");
+    assert.equal(openPaperTesting({ ...frame, type }, now), false);
+  }
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  assert.match(source, /frame\.type === "openpaper" \? `.*data-act="op-mode"/);
+  // The switch is OpenPaper's alone, says "Test mode" and whether it is on, and sends the same request as before.
+  const card = functionSource(source, "cardHtml");
+  assert.match(card, /\$\{paper \? `<div class="fp-mode"><button class="fp-sw" type="button" role="switch" aria-checked="false" data-act="op-mode" data-name="\$\{name\}"><span class="sw-t" aria-hidden="true"><\/span><span>Test mode<\/span><\/button>/);
+  assert.match(functionSource(source, "paintPanel"), /setAttr\(cq\(card, '\[data-act="op-mode"\]'\), "aria-checked", String\(openPaperTesting\(frame, now\)\)\);/);
   assert.match(source, /call\("POST", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/test-mode`/);
-  assert.match(source, /button\.textContent = active \? "Normal operation" : "Test mode"/);
+  assert.match(source, /enabled: !\(card\.frame\.testMode\?\.until > Date\.now\(\)\),/);
   assert.match(source, /querySelectorAll\("\[data-op-countdown\]"\)/);
 });
 
@@ -89,6 +132,11 @@ test("frames page: every call(method, path) of the page is a declared frames rou
     path: (template ?? plain).replace(/\$\{[^}]+\}/g, "x"),
   }));
   assert.ok(calls.length >= 8, `found ${calls.length} calls`);
+  // The photo chooser's two requests are the page's: what the frame may show, and the choice (the route Previous and
+  // Next use). Its view (picker.js) asks for nothing but thumbnails.
+  assert.ok(calls.some(({ method, path }) => method === "GET" && path === "/api/v2/frames/clients/x/photos"));
+  assert.ok(calls.some(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/x/next"));
+  assert.doesNotMatch(await readFile(resolve(webRoot, "frames/picker.js"), "utf8"), /\bcall\(|\bfetch\(|addEventListener/);
   const routes = declared();
   for (const { method, path } of calls)
     assert.ok(
@@ -232,8 +280,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
       cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slots[selector] ??= slot(),
       pictureOf: () => ({ key: "sensor-2", src: "/api/v2/frames/clients/paper/preview.png?r=sensor-2" }),
       deviceEmptyHtml: blank, chipsHtml: blank, captionHtml: blank, factsHtml: blank,
-      openPaperModeHtml: blank,
-      paintCommands: noop, paintRemove: noop, paintStatus: noop,
+      paintCommands: noop, paintPanel: noop, paintRemove: noop, paintStatus: noop,
       typedField: () => false, sigOf: blank,
     },
   );
@@ -403,4 +450,1051 @@ test("album link form selects the matching source on input and sends the chosen 
     await setAlbum(input.value);
     assert.deepEqual(requests.at(-1),["PUT","/api/v2/frames/album",JSON.stringify({url,source})]);
   }
+});
+
+// --- PIXD-186: the photo chooser (a grid of thumbnails) and the panel under a frame's picture ----------------
+
+/** Synthetic album photos as the server lists them: by the date taken, oldest first. @param {number} n */
+function syntheticPhotos(n) {
+  return Array.from({ length: n }, (_, i) => ({
+    guid: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+    taken: new Date(Date.UTC(2020, 0, 1) + i * 7 * 86_400_000).toISOString().slice(0, 10),
+  }));
+}
+
+/** The least of an element the page's painters use. @param {Record<string, any>} [extra] @returns {any} */
+function fakeEl(extra = {}) {
+  const attrs = new Map();
+  return {
+    attrs,
+    hidden: false,
+    innerHTML: "",
+    textContent: "",
+    className: "",
+    dataset: {},
+    focused: 0,
+    getAttribute: (/** @type {string} */ name) => attrs.get(name) ?? null,
+    hasAttribute: (/** @type {string} */ name) => attrs.has(name),
+    setAttribute: (/** @type {string} */ name, /** @type {unknown} */ value) => void attrs.set(name, String(value)),
+    removeAttribute: (/** @type {string} */ name) => void attrs.delete(name),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    focus() {
+      this.focused += 1;
+    },
+    ...extra,
+  };
+}
+
+/**
+ * The chooser's dialog for the VM: its slots by selector, and the tiles its grid's HTML holds (each with the row the
+ * browser would lay it out in, six to a row), built anew when the grid is written anew.
+ * @returns {any}
+ */
+function fakeChooser() {
+  const slots = new Map();
+  /** @type {{html: string, tiles: any[]}} */
+  const laid = { html: "", tiles: [] };
+  const grid = fakeEl({ querySelectorAll: () => tiles() });
+  function tiles() {
+    if (laid.html !== grid.innerHTML) {
+      laid.html = grid.innerHTML;
+      laid.tiles = [...grid.innerHTML.matchAll(/<button class="pp-tile"[^>]* data-guid="([^"]+)" data-i="(\d+)">/g)].map(([, guid, i], k) => {
+        const badge = fakeEl();
+        /** @type {any} */
+        const tile = fakeEl({ dataset: { act: "pp-pick", guid, i }, offsetTop: Math.floor(k / 6) * 180, querySelector: () => badge, badge });
+        tile.closest = (/** @type {string} */ selector) => (selector === ".pp-tile" ? tile : null);
+        tile.setAttribute("data-i", i);
+        return tile;
+      });
+    }
+    return laid.tiles;
+  }
+  const pages = [-1, 1].map((step) => {
+    const button = fakeEl({ dataset: { act: "pp-page", step: String(step) } });
+    button.setAttribute("data-step", step);
+    return button;
+  });
+  return fakeEl({
+    open: false,
+    closed: 0,
+    removed: false,
+    tiles,
+    pages,
+    slot: (/** @type {string} */ selector) => slots.get(selector),
+    showModal() {
+      this.open = true;
+    },
+    close() {
+      this.open = false;
+      this.closed += 1;
+    },
+    remove() {
+      this.removed = true;
+    },
+    querySelector(/** @type {string} */ selector) {
+      if (selector === '.pp-tile[tabindex="0"]') return tiles().find((tile) => tile.getAttribute("tabindex") === "0") ?? null;
+      if (!slots.has(selector)) slots.set(selector, selector === ".pp-grid" ? grid : fakeEl());
+      return slots.get(selector);
+    },
+    querySelectorAll: (/** @type {string} */ selector) => (selector === "button.pp-tile" ? tiles() : selector === ".pp-page" ? pages : []),
+  });
+}
+
+/**
+ * The page's own chooser functions (frames.js), run in a VM over a fake card: the real state, painter, requests and
+ * key handling; only the DOM and the network are stand-ins.
+ *
+ * @param {{frame?: any, data?: any, answer?: (method: string, path: string, body: unknown) => any}} [options]
+ */
+async function chooserRig(options = {}) {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  /** @type {Array<[string, string, unknown]>} */
+  const requests = [];
+  const chooseButton = fakeEl();
+  /** @type {any} */
+  const card = {
+    uid: "fx1",
+    frame: options.frame ?? { name: "paper", type: "openpaper", displayName: "Paper", capabilities: ["images"], settings: {} },
+    el: fakeEl({ appended: /** @type {any[]} */ ([]), append(/** @type {any} */ node) { this.appended.push(node); }, querySelector: (/** @type {string} */ selector) => (selector === '[data-act="choose"]' ? chooseButton : null) }),
+    picker: null,
+    cmdNote: null,
+  };
+  const data = options.data ?? { album: { set: true, photos: 0 }, hidden: [], render: { frames: { [card.frame.name]: { showing: null, next: null } } } };
+  const seen = { updated: 0, refreshed: 0, dialogs: /** @type {any[]} */ ([]) };
+  const names = ["pickerMarks", "pickerWhy", "paintPicker", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "pickerClick", "pickerKey"];
+  const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
+    ...picker,
+    PICKER_PAGE: picker.PAGE,
+    data,
+    esc, icon, setAttr, setClass, setHtml, taken,
+    plural: parts.plural,
+    reason,
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    fromHtml: (/** @type {string} */ html) => {
+      const dialog = fakeChooser();
+      dialog.html = html;
+      seen.dialogs.push(dialog);
+      return dialog;
+    },
+    call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
+      // The body as it goes over the wire (and an object of this realm, not the VM's).
+      requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+      const answer = options.answer?.(method, path, body);
+      if (answer instanceof Error) throw answer;
+      return answer ?? {};
+    },
+    updateCard: () => void (seen.updated += 1),
+    refresh: async () => void (seen.refreshed += 1),
+  });
+  return { api, card, data, requests, seen, chooseButton };
+}
+
+test("photo chooser: a page of the album's thumbnails, newest first; never a rendered preview or a full photo; lazy, in boxes of a fixed shape", async () => {
+  const { PAGE, pickerPhotos, tilesHtml, thumbSrc, pageCount, pageText, waitingHtml } = picker;
+  /** @type {Array<{guid: string, taken: string}>} */
+  const photos = pickerPhotos(syntheticPhotos(250));
+  assert.equal(photos.length, 250);
+  assert.ok(photos.every((photo, i) => i === 0 || photos[i - 1].taken >= photo.taken), "newest first");
+  assert.equal(pageCount(250), 5);
+  assert.equal(pageCount(0), 1);
+  // One page is in the document at a time: an album of 250 is 60 pictures to ask for, never 250.
+  const routes = declared();
+  for (const page of [0, 1, 4]) {
+    const html = tilesHtml(photos, page, "paper");
+    const imgs = [...html.matchAll(/<img ([^>]*)>/g)].map(([, attrs]) => attrs);
+    assert.equal(imgs.length, page === 4 ? 10 : PAGE, `page ${page}`);
+    assert.ok(imgs.length <= PAGE);
+    for (const attrs of imgs) {
+      assert.match(attrs, /^alt="" loading="lazy" decoding="async" src="\/api\/v2\/frames\/photos\/[A-Za-z0-9-]+\.jpg"$/);
+      const src = /src="([^"]+)"/.exec(attrs)?.[1] ?? "";
+      // The thumbnail route (a 320 px JPEG), not a frame's rendered preview and not the photo itself.
+      assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(src)), src);
+    }
+    assert.doesNotMatch(html, /preview\.png|\/images\/|\.heic|\/album\//);
+    // Every tile is a button of the frame's chooser with its photo and its place in the whole list.
+    const tiles = [...html.matchAll(/<button class="pp-tile" type="button" role="radio" aria-checked="false" tabindex="-1" data-act="pp-pick" data-name="paper" data-guid="([^"]+)" data-i="(\d+)">/g)];
+    assert.equal(tiles.length, imgs.length);
+    assert.deepEqual(tiles.map(([, guid]) => guid), photos.slice(page * PAGE, (page + 1) * PAGE).map((photo) => photo.guid));
+    assert.deepEqual(tiles.map(([, , i]) => Number(i)), photos.slice(page * PAGE, (page + 1) * PAGE).map((_, k) => page * PAGE + k));
+  }
+  assert.equal(thumbSrc("a b"), "/api/v2/frames/photos/a%20b.jpg");
+  // The date taken is the caption; what cannot be read as a date is shown as it came, escaped.
+  assert.match(tilesHtml(pickerPhotos([{ guid: "a", taken: "2023-08-05" }]), 0, "paper"), /<span class="pp-date">5 Aug 2023<\/span>/);
+  const odd = tilesHtml(pickerPhotos([{ guid: 'a"b', taken: "<synthetic>" }, { guid: "c", taken: "" }]), 0, "<frame>");
+  assert.match(odd, /<span class="pp-date">&lt;synthetic&gt;<\/span>/);
+  assert.match(odd, /data-name="&lt;frame&gt;" data-guid="a&quot;b"/);
+  assert.match(odd, /<span class="pp-date">No date<\/span>/);
+  assert.doesNotMatch(odd, /<synthetic>|<frame>/);
+  // What is not a photo, and a photo named twice, are not tiles.
+  assert.deepEqual(pickerPhotos([{ guid: "a", taken: "2024-01-01" }, null, { taken: "2024-01-02" }, { guid: "a", taken: "2024-01-03" }, { guid: "b" }, "x"]).map((/** @type {any} */ photo) => photo.guid), ["a", "b"]);
+  assert.deepEqual(pickerPhotos(undefined), []);
+  // The pager says which photos the page holds and from when they are.
+  assert.equal(pageText(photos, 0), `1–60 of 250 · ${taken(photos[0].taken)} – ${taken(photos[59].taken)}`);
+  assert.equal(pageText(photos, 4), `241–250 of 250 · ${taken(photos[240].taken)} – ${taken(photos[249].taken)}`);
+  assert.equal(pageText(pickerPhotos(syntheticPhotos(1)), 0), "1 photo · 1 Jan 2020");
+  assert.equal(pageText([], 0), "");
+  // While the list is on its way the same boxes wait; nothing in them asks for a picture.
+  assert.doesNotMatch(waitingHtml(), /<img|<button/);
+  assert.equal((waitingHtml(12).match(/class="pp-tile ph"/g) ?? []).length, 12);
+  // The boxes keep their shape before a picture arrives (a square and a caption line), and every column count
+  // divides the page, so a page ends on a full row.
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /\.pp-img\{display:block;aspect-ratio:1;/);
+  assert.match(css, /\.pp-cap\{display:block;min-height:18px;/);
+  assert.match(css, /\.pp\{[^}]*height:min\(880px,90dvh\)/, "the dialog's size does not follow its content");
+  const columns = [...css.matchAll(/\.pp-grid\{[^}]*grid-template-columns:repeat\((\d+),minmax\(0,1fr\)\)/g)].map(([, n]) => Number(n));
+  assert.deepEqual(columns, [6, 5, 4, 3]);
+  for (const n of columns) assert.equal(PAGE % n, 0, `${n} columns`);
+});
+
+test("photo chooser: the photo on the frame and the one chosen to come are marked; one photo is the tab stop; the picked one is checked", () => {
+  const { pickerPhotos, tileState } = picker;
+  /** @type {Array<{guid: string, taken: string}>} */
+  const photos = pickerPhotos(syntheticPhotos(5));
+  const view = { now: photos[1].guid, next: photos[3].guid, selected: photos[2].guid, active: 2 };
+  /** @type {Array<{mark: string, badge: string, label: string, checked: boolean, tabindex: string}>} */
+  const states = photos.map((photo, i) => tileState(photo, i, view));
+  assert.deepEqual(states.map((state) => state.mark), ["", "now", "", "next", ""]);
+  assert.deepEqual(states.map((state) => state.badge), ["", "Now", "", "Up next", ""]);
+  assert.deepEqual(states.map((state) => state.checked), [false, false, true, false, false]);
+  assert.deepEqual(states.map((state) => state.tabindex), ["-1", "-1", "0", "-1", "-1"]);
+  assert.equal(states[1].label, `Photo taken ${taken(photos[1].taken)}, on the frame now`);
+  assert.equal(states[3].label, `Photo taken ${taken(photos[3].taken)}, up next`);
+  assert.equal(states[0].label, `Photo taken ${taken(photos[0].taken)}`);
+  // A photo that is both is the one to come; nothing picked yet checks nothing; no date, no date in the name.
+  assert.equal(tileState(photos[0], 0, { now: photos[0].guid, next: photos[0].guid }).mark, "next");
+  assert.equal(tileState(photos[0], 0, { now: "", next: "", selected: "", active: 0 }).checked, false);
+  assert.equal(tileState({ guid: "x", taken: "" }, 0, {}).label, "Photo");
+});
+
+test("photo chooser keyboard: the arrow keys move through the photos and across pages; Home, End and the page keys; other keys move nothing", () => {
+  const { PAGE, stepIndex, columnsOf } = picker;
+  const grid = { columns: 6, total: 130 };
+  assert.equal(stepIndex(0, "ArrowRight", grid), 1);
+  assert.equal(stepIndex(1, "ArrowLeft", grid), 0);
+  assert.equal(stepIndex(0, "ArrowLeft", grid), 0, "the first photo: nowhere to go, and the key is still the grid's");
+  assert.equal(stepIndex(129, "ArrowRight", grid), 129);
+  assert.equal(stepIndex(7, "ArrowDown", grid), 13);
+  assert.equal(stepIndex(7, "ArrowUp", grid), 1);
+  assert.equal(stepIndex(1, "ArrowUp", grid), 1, "the first row of the first page");
+  // Across pages: right from a page's last photo, down from its last row, up from its first row.
+  assert.equal(stepIndex(PAGE - 1, "ArrowRight", grid), PAGE);
+  assert.equal(stepIndex(PAGE, "ArrowLeft", grid), PAGE - 1);
+  assert.equal(stepIndex(PAGE - 4, "ArrowDown", grid), PAGE + 2, "the same column of the next page's first row");
+  assert.equal(stepIndex(PAGE + 2, "ArrowUp", grid), PAGE - 4, "and back");
+  // The last page is short (130 = 2 × 60 + 10: a row of six, then four): down lands on what is there.
+  assert.equal(stepIndex(120, "ArrowDown", grid), 126);
+  assert.equal(stepIndex(125, "ArrowDown", grid), 129, "no photo below: the last one");
+  assert.equal(stepIndex(127, "ArrowDown", grid), 127, "the last row of the last page");
+  assert.equal(stepIndex(118, "ArrowDown", grid), 124);
+  assert.equal(stepIndex(119, "ArrowDown", grid), 125);
+  assert.equal(stepIndex(65, "Home", grid), 60);
+  assert.equal(stepIndex(65, "End", grid), 119);
+  assert.equal(stepIndex(125, "End", grid), 129);
+  assert.equal(stepIndex(65, "Home", { ...grid, ctrl: true }), 0);
+  assert.equal(stepIndex(65, "End", { ...grid, ctrl: true }), 129);
+  assert.equal(stepIndex(5, "PageDown", grid), 65);
+  assert.equal(stepIndex(125, "PageDown", grid), 129);
+  assert.equal(stepIndex(65, "PageUp", grid), 5);
+  assert.equal(stepIndex(5, "PageUp", grid), 0);
+  for (const key of ["a", "Tab", "Enter", " ", "Escape", "Shift"]) assert.equal(stepIndex(5, key, grid), null, key);
+  assert.equal(stepIndex(0, "ArrowRight", { columns: 6, total: 0 }), null);
+  // Whatever the column count (a count that does not divide the page too), every move stays inside the list.
+  for (const columns of [1, 3, 4, 5, 6, 7])
+    for (const total of [1, 7, 60, 61, 130])
+      for (let i = 0; i < total; i += 1)
+        for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]) {
+          const to = stepIndex(i, key, { columns, total });
+          assert.ok(Number.isInteger(to) && to >= 0 && to < total, `${key} from ${i} of ${total} in ${columns} columns: ${to}`);
+        }
+  // The columns come from where the browser laid the tiles out.
+  assert.equal(columnsOf([0, 0, 0, 0, 180, 180].map((offsetTop) => ({ offsetTop }))), 4);
+  assert.equal(columnsOf([{ offsetTop: 0 }]), 1);
+  assert.equal(columnsOf([]), 1);
+});
+
+test("photo chooser: opens from the card as a dialog, lists what the frame's own route answers (left-out and other-format photos are not in it), and says how many are not offered", async () => {
+  const album = syntheticPhotos(200);
+  // What the server answers for this frame: without the photos it leaves out and the ones in another format.
+  const hidden = [album[10], album[11], album[12]];
+  const otherFormat = album.filter((_, i) => i % 10 === 5);
+  const unreadable = [album[20]];
+  const gone = new Set([...hidden, ...otherFormat, ...unreadable].map((photo) => photo.guid));
+  const offered = album.filter((photo) => !gone.has(photo.guid));
+  const showing = offered[100];
+  const frame = { name: "paper", type: "openpaper", displayName: "Paper <L>", capabilities: ["images"], settings: { match_orientation: true }, skippedPhotos: unreadable };
+  const data = {
+    album: { set: true, photos: album.length },
+    hidden: [
+      { guid: hidden[0].guid, scope: "all", frame: null, taken: hidden[0].taken },
+      { guid: hidden[1].guid, scope: "frame", frame: "paper", taken: hidden[1].taken },
+      { guid: hidden[2].guid, scope: "frame", frame: "paper", taken: hidden[2].taken },
+      // Another frame's own list, and a photo no longer in the album: neither is missing from this grid.
+      { guid: album[30].guid, scope: "frame", frame: "inkplate6", taken: album[30].taken },
+      { guid: "99999999-0000-4000-8000-000000000000", scope: "all", frame: null, taken: null },
+    ],
+    render: { frames: { paper: { showing: { guid: showing.guid }, next: null } } },
+  };
+  const rig = await chooserRig({ frame, data, answer: () => ({ photos: offered }) });
+  await rig.api.openPicker(rig.card);
+  const dialog = rig.seen.dialogs[0];
+  // A modal dialog inside the card, so its clicks, keys and pictures come through the part's own listeners.
+  assert.equal(rig.seen.dialogs.length, 1);
+  assert.equal(dialog.open, true);
+  assert.deepEqual(rig.card.el.appended, [dialog]);
+  assert.match(dialog.html, /^<dialog class="pp" aria-labelledby="fx1-pp-h" data-name="paper" data-state="loading">/);
+  assert.match(dialog.html, /<div class="pp-grid" role="radiogroup" aria-label="Photos, newest first"><\/div>/);
+  // One request: the frame's own list, the route that leaves out what the frame would not show.
+  assert.deepEqual(rig.requests, [["GET", "/api/v2/frames/clients/paper/photos", undefined]]);
+  assert.equal(dialog.getAttribute("data-state"), "ready");
+  const picked = rig.card.picker;
+  assert.equal(picked.photos.length, offered.length);
+  const grid = dialog.slot(".pp-grid").innerHTML;
+  for (const photo of [...hidden, ...otherFormat, ...unreadable]) assert.ok(!grid.includes(photo.guid), `${photo.guid} is not offered`);
+  assert.ok(!rig.card.picker.photos.some((/** @type {any} */ photo) => gone.has(photo.guid)));
+  // It opens on the page of the photo the frame shows, that photo marked and in focus.
+  const at = picked.photos.findIndex((/** @type {any} */ photo) => photo.guid === showing.guid);
+  assert.equal(picked.active, at);
+  assert.equal(picked.page, Math.floor(at / picker.PAGE));
+  assert.equal(picked.selected, "", "nothing is picked by opening");
+  const tiles = dialog.tiles();
+  assert.equal(tiles.length, picker.PAGE);
+  const now = tiles.filter((/** @type {any} */ tile) => tile.getAttribute("data-mark") === "now");
+  assert.equal(now.length, 1);
+  assert.equal(now[0].dataset.guid, showing.guid);
+  assert.equal(now[0].badge.textContent, "Now");
+  assert.match(now[0].getAttribute("aria-label"), /, on the frame now$/);
+  assert.equal(now[0].getAttribute("tabindex"), "0");
+  assert.equal(now[0].focused, 1, "the keyboard starts on it");
+  assert.equal(tiles.filter((/** @type {any} */ tile) => tile.getAttribute("tabindex") === "0").length, 1, "one tab stop");
+  assert.ok(tiles.every((/** @type {any} */ tile) => tile.getAttribute("aria-checked") === "false"));
+  // The head says whose photos, how many, and why the album has more.
+  const sub = dialog.slot(".pp-sub").innerHTML;
+  assert.match(sub, new RegExp(`^<span>Paper &lt;L&gt; · ${offered.length} photos, newest first</span>`));
+  assert.match(sub, /<span class="pp-why">Not offered: 3 left out of this frame · 1 not readable · 20 in another format\.<\/span>$/);
+  assert.equal(album.length - offered.length, 24);
+  // More than one page: the pager shows, with the newer end marked as the end on the first page only.
+  assert.equal(dialog.slot(".pp-pager").hidden, false);
+  assert.equal(dialog.slot(".pp-range").textContent, picker.pageText(picked.photos, picked.page));
+  assert.deepEqual(dialog.pages.map((/** @type {any} */ button) => button.getAttribute("aria-disabled")), [null, null]);
+  // Nothing picked: the button that chooses takes no click yet.
+  assert.equal(dialog.slot(".pp-go").getAttribute("aria-disabled"), "true");
+  assert.equal(dialog.slot(".pp-go").innerHTML, "Choose photo");
+  assert.equal(dialog.slot(".pp-pick").innerHTML, "");
+
+  // The counting itself.
+  const { notOfferedText } = picker;
+  assert.equal(notOfferedText({ album: 200, offered: 200 }), "");
+  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 10 }), "Not offered: 10 left out of this frame.");
+  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4, matching: true }), "Not offered: 4 left out of this frame · 6 in another format.");
+  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4 }), "Not offered: 4 left out of this frame · 6 not available.");
+  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2 }), "Not offered: 1 left out of this frame.", "never more than are missing");
+  assert.equal(notOfferedText({ album: 200, offered: 210 }), "", "an album that grew since the overview");
+  assert.equal(notOfferedText({ album: 200, offered: 197, fallback: true, matching: true }), "No photo matches the frame's format, so every photo is offered.");
+
+  // A frame with no photo to offer, and a list that could not be had: said in the dialog, with a way to try again.
+  const empty = await chooserRig({ answer: () => ({ photos: [] }) });
+  await empty.api.openPicker(empty.card);
+  assert.equal(empty.card.picker.state, "empty");
+  assert.equal(empty.seen.dialogs[0].slot(".pp-grid").hidden, true);
+  assert.match(empty.seen.dialogs[0].slot(".pp-none").innerHTML, /This frame has no photo to choose from\./);
+  let fail = true;
+  const failing = await chooserRig({ answer: () => (fail ? new Error("pixdcon answered 502") : { photos: syntheticPhotos(3) }) });
+  await failing.api.openPicker(failing.card);
+  assert.equal(failing.card.picker.state, "failed");
+  assert.match(failing.seen.dialogs[0].slot(".pp-none").innerHTML, /The photos could not be loaded: pixdcon answered 502<\/span><button class="btn" type="button" data-act="pp-retry" data-name="paper">/);
+  fail = false;
+  await failing.api.pickerClick(failing.card, fakeEl({ dataset: { act: "pp-retry" } }), 1);
+  assert.equal(failing.card.picker.state, "ready");
+  assert.equal(failing.seen.dialogs[0].tiles().length, 3);
+  // A list that arrives for a chooser closed meanwhile is dropped.
+  /** @type {(value: unknown) => void} */
+  let release = () => {};
+  const slow = await chooserRig({ answer: () => new Promise((done) => (release = done)) });
+  const opening = slow.api.openPicker(slow.card);
+  slow.api.closePicker(slow.card);
+  release({ photos: syntheticPhotos(3) });
+  await opening;
+  assert.equal(slow.card.picker, null);
+  assert.equal(slow.seen.dialogs[0].removed, true);
+});
+
+test("photo chooser: picking, the pages, and Choose: the existing request (POST …/next with the photo), then the card says what comes; a failure stays in the dialog", async () => {
+  const album = syntheticPhotos(130);
+  /** @type {any} */
+  let answer = (/** @type {string} */ method, /** @type {string} */ _path, /** @type {any} */ body) => (method === "GET" ? { photos: album } : { next: { guid: body.photo, previewKey: "k", taken: "2022-01-01", index: 3, handed: false } });
+  const rig = await chooserRig({ answer: (method, path, body) => answer(method, path, body) });
+  const { api, card } = rig;
+  await api.openPicker(card);
+  const dialog = rig.seen.dialogs[0];
+  const chosen = () => card.picker;
+  const guids = chosen().photos.map((/** @type {any} */ photo) => photo.guid);
+  // A click picks: the tile is checked, the foot says what choosing it does, and the button takes a click.
+  await api.pickerClick(card, dialog.tiles()[4], 1);
+  assert.equal(chosen().selected, guids[4]);
+  assert.equal(chosen().active, 4);
+  assert.equal(dialog.tiles().filter((/** @type {any} */ tile) => tile.getAttribute("aria-checked") === "true").length, 1);
+  assert.equal(dialog.tiles()[4].getAttribute("aria-checked"), "true");
+  assert.equal(dialog.tiles()[4].getAttribute("tabindex"), "0");
+  assert.equal(dialog.slot(".pp-pick").innerHTML, `<span><b>${taken(chosen().photos[4].taken)}</b> comes with the frame's next fetch</span>`);
+  assert.equal(dialog.slot(".pp-go").getAttribute("aria-disabled"), null);
+  assert.equal(rig.requests.length, 1, "picking sends nothing");
+  // Picking writes no tile anew: the pictures stay as they are.
+  const written = dialog.slot(".pp-grid").innerHTML;
+  await api.pickerClick(card, dialog.tiles()[7], 1);
+  assert.equal(dialog.slot(".pp-grid").innerHTML, written);
+  assert.equal(dialog.tiles()[4].getAttribute("aria-checked"), "false");
+  assert.equal(dialog.tiles()[7].getAttribute("aria-checked"), "true");
+  // The pages: older photos, and back; at an end the button is marked and does nothing.
+  const [newer, older] = dialog.pages;
+  assert.equal(newer.getAttribute("aria-disabled"), "true");
+  await api.pickerClick(card, older, 1);
+  assert.equal(chosen().page, 1);
+  assert.equal(chosen().active, picker.PAGE, "the tab stop moves to the page");
+  assert.equal(dialog.tiles()[0].dataset.guid, guids[picker.PAGE]);
+  assert.equal(dialog.slot(".pp-range").textContent, picker.pageText(chosen().photos, 1));
+  assert.equal(chosen().selected, guids[7], "what was picked stays picked on another page");
+  await api.pickerClick(card, older, 1);
+  assert.equal(chosen().page, 2);
+  assert.equal(dialog.tiles().length, 10);
+  assert.equal(older.getAttribute("aria-disabled"), "true");
+  await api.pickerClick(card, older, 1);
+  assert.equal(chosen().page, 2);
+  await api.pickerClick(card, newer, 1);
+  assert.equal(chosen().page, 1);
+
+  // Choose: a failure is said in the dialog, which stays open with the pick.
+  answer = () => new Error("This photo is left out of this frame; show it again first");
+  await api.pickerClick(card, fakeEl({ dataset: { act: "pp-choose" } }), 1);
+  assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[7] }]);
+  assert.equal(dialog.open, true);
+  assert.equal(chosen().busy, false);
+  assert.match(dialog.slot(".pp-pick").innerHTML, /Not chosen: This photo is left out of this frame; show it again first/);
+  assert.equal(dialog.slot(".pp-pick").className, "pp-pick slot bad");
+  assert.equal(rig.seen.refreshed, 0);
+  // Choose, and it goes through: the one request the dropdown made, the answer's `next` on the card, the dialog gone.
+  answer = (/** @type {string} */ _method, /** @type {string} */ _path, /** @type {any} */ body) => ({ next: { guid: body.photo, previewKey: "k" } });
+  const before = rig.requests.length;
+  await api.pickerClick(card, fakeEl({ dataset: { act: "pp-choose" } }), 1);
+  assert.equal(rig.requests.length, before + 1);
+  assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[7] }]);
+  assert.equal(rig.data.render.frames.paper.next.guid, guids[7]);
+  assert.equal(card.picker, null);
+  assert.equal(dialog.open, false);
+  assert.equal(dialog.removed, true);
+  assert.equal(rig.chooseButton.focused, 1, "the keyboard is back on Choose a photo");
+  assert.equal(card.cmdNote, null);
+  assert.equal(rig.seen.updated, 1);
+  assert.equal(rig.seen.refreshed, 1);
+
+  // A double click picks and chooses. An Inkplate takes the same request; choosing the photo it shows answers no
+  // `next`, and the card says so instead of leaving nothing changed without a word.
+  const ink = await chooserRig({
+    frame: { name: "inkplate6", type: "inkplate", capabilities: ["images"], settings: { sync_at: "03:30" } },
+    answer: (method) => (method === "GET" ? { photos: album } : { next: null }),
+  });
+  await ink.api.openPicker(ink.card);
+  const inkDialog = ink.seen.dialogs[0];
+  await ink.api.pickerClick(ink.card, inkDialog.tiles()[2], 1);
+  assert.match(inkDialog.slot(".pp-pick").innerHTML, /comes with the frame's next sync \(03:30\)<\/span>$/);
+  await ink.api.pickerClick(ink.card, inkDialog.tiles()[2], 2);
+  assert.deepEqual(ink.requests.at(-1), ["POST", "/api/v2/frames/clients/inkplate6/next", { photo: guids[2] }]);
+  assert.equal(ink.card.picker, null);
+  assert.equal(ink.card.cmdNote.text, "The frame shows that photo now.");
+  // While a choice is on its way a second one is not sent.
+  /** @type {(value: unknown) => void} */
+  let release = () => {};
+  const slow = await chooserRig({ answer: (method) => (method === "GET" ? { photos: album } : new Promise((done) => (release = done))) });
+  await slow.api.openPicker(slow.card);
+  await slow.api.pickerClick(slow.card, slow.seen.dialogs[0].tiles()[1], 1);
+  const first = slow.api.choosePhoto(slow.card);
+  assert.equal(slow.card.picker.busy, true);
+  assert.match(slow.seen.dialogs[0].slot(".pp-go").innerHTML, /Choosing…$/);
+  assert.equal(slow.seen.dialogs[0].slot(".pp-go").getAttribute("aria-disabled"), "true");
+  await slow.api.choosePhoto(slow.card);
+  await slow.api.pickerClick(slow.card, slow.seen.dialogs[0].tiles()[3], 2);
+  release({ next: { guid: "x" } });
+  await first;
+  assert.equal(slow.requests.filter(([method]) => method === "POST").length, 1);
+});
+
+test("photo chooser keyboard in the page: arrows move and pick (turning the page), Enter chooses, Escape closes and sends nothing", async () => {
+  const album = syntheticPhotos(130);
+  const rig = await chooserRig({ answer: (method, _path, /** @type {any} */ body) => (method === "GET" ? { photos: album } : { next: { guid: body.photo } }) });
+  const { api, card } = rig;
+  await api.openPicker(card);
+  const dialog = rig.seen.dialogs[0];
+  const guids = card.picker.photos.map((/** @type {any} */ photo) => photo.guid);
+  /** @param {string} key @param {any} target @param {Record<string, unknown>} [more] */
+  const press = (key, target, more = {}) => {
+    const event = { key, target, prevented: 0, preventDefault() { this.prevented += 1; }, ...more };
+    api.pickerKey(card, event);
+    return event;
+  };
+  const focused = () => dialog.tiles().find((/** @type {any} */ tile) => tile.getAttribute("tabindex") === "0");
+  // Right, then down a row (six to a row, as laid out): the photo in focus is the picked one, as in a radio group.
+  assert.equal(press("ArrowRight", focused()).prevented, 1);
+  assert.equal(card.picker.active, 1);
+  assert.equal(card.picker.selected, guids[1]);
+  press("ArrowDown", focused());
+  assert.equal(card.picker.active, 7);
+  assert.equal(focused().dataset.guid, guids[7]);
+  assert.equal(focused().getAttribute("aria-checked"), "true");
+  assert.ok(focused().focused >= 1, "the keyboard follows");
+  // At the list's start a key moves nothing but is still taken (the page behind does not scroll).
+  press("Home", focused());
+  assert.equal(press("ArrowLeft", focused()).prevented, 1);
+  assert.equal(card.picker.active, 0);
+  // Past the page's last photo: the next page is written and the focus is on its first.
+  press("End", focused());
+  assert.equal(card.picker.active, picker.PAGE - 1);
+  press("ArrowRight", focused());
+  assert.equal(card.picker.page, 1);
+  assert.equal(card.picker.active, picker.PAGE);
+  assert.equal(dialog.tiles()[0].dataset.guid, guids[picker.PAGE]);
+  assert.equal(focused().dataset.guid, guids[picker.PAGE]);
+  press("PageDown", focused());
+  assert.equal(card.picker.page, 2);
+  press("End", focused(), { ctrlKey: true });
+  assert.equal(card.picker.active, 129);
+  press("Home", focused(), { metaKey: true });
+  assert.equal(card.picker.page, 0);
+  // A key that is not the grid's is left alone (Tab leaves the grid; a letter does nothing).
+  for (const key of ["Tab", "a", " "]) assert.equal(press(key, focused()).prevented, 0, key);
+  // Outside the photos the arrow keys are the control's own (the pager, the buttons).
+  const before = card.picker.active;
+  assert.equal(press("ArrowRight", fakeEl()).prevented, 0);
+  assert.equal(card.picker.active, before);
+  assert.equal(rig.requests.length, 1, "no key so far sent anything");
+  // Enter on a photo chooses it: the same request.
+  press("ArrowRight", focused());
+  press("ArrowRight", focused());
+  const enter = press("Enter", focused());
+  assert.equal(enter.prevented, 1);
+  await Promise.resolve();
+  await new Promise((done) => setImmediate(done));
+  assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[2] }]);
+  assert.equal(card.picker, null);
+  assert.equal(dialog.removed, true);
+
+  // Escape: closed, nothing sent, the keyboard back on the button that opened it; also while the list loads.
+  const other = await chooserRig({ answer: () => ({ photos: album }) });
+  await other.api.openPicker(other.card);
+  await other.api.pickerClick(other.card, other.seen.dialogs[0].tiles()[3], 1);
+  const escape = { key: "Escape", target: other.seen.dialogs[0].tiles()[3], prevented: 0, preventDefault() { this.prevented += 1; } };
+  other.api.pickerKey(other.card, escape);
+  assert.equal(escape.prevented, 1);
+  assert.equal(other.card.picker, null);
+  assert.equal(other.seen.dialogs[0].open, false);
+  assert.equal(other.seen.dialogs[0].closed, 1);
+  assert.equal(other.seen.dialogs[0].removed, true);
+  assert.equal(other.chooseButton.focused, 1);
+  assert.deepEqual(other.requests.map(([method]) => method), ["GET"]);
+  // With nothing in focus (a click beside the photos) the moving keys move from the tab stop; Enter chooses nothing.
+  const loose = await chooserRig({ answer: () => ({ photos: album }) });
+  await loose.api.openPicker(loose.card);
+  const looseDialog = loose.seen.dialogs[0];
+  const moved = { key: "ArrowRight", target: looseDialog, prevented: 0, preventDefault() { this.prevented += 1; } };
+  loose.api.pickerKey(loose.card, moved);
+  assert.equal(moved.prevented, 1);
+  assert.equal(loose.card.picker.active, 1);
+  loose.api.pickerKey(loose.card, { key: "Enter", target: looseDialog, preventDefault() {} });
+  assert.deepEqual(loose.requests.map(([method]) => method), ["GET"]);
+  // A click puts the keyboard on the photo it picked (a browser that does not focus a clicked button would leave it).
+  await loose.api.pickerClick(loose.card, looseDialog.tiles()[5], 1);
+  assert.equal(looseDialog.tiles()[5].focused, 1);
+  // Closed by the browser itself (its own Escape, a back gesture): the next paint drops the chooser's state.
+  looseDialog.open = false;
+  loose.api.paintPicker(loose.card);
+  assert.equal(loose.card.picker, null);
+  assert.equal(looseDialog.removed, true);
+  // The page hands every key in the chooser to it, and to nothing behind it; a page change closes it.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const onKeydown = functionSource(source, "onKeydown");
+  assert.match(onKeydown, /const chooser = event\.target instanceof Element \? event\.target\.closest\("dialog\.pp"\) : null;\s*if \(chooser\) \{\s*const card = cards\.get\(chooser\.getAttribute\("data-name"\) \?\? ""\);\s*if \(card\) pickerKey\(card, keyboard\);\s*\} else if \(key === "Escape" && closeOpen\(\)\) event\.preventDefault\(\);/);
+  assert.match(functionSource(source, "place"), /for \(const card of cards\.values\(\)\) closePicker\(card\);/);
+  // Its pictures fade in, or give way to a drawn box, through the part's one picture listener.
+  assert.match(functionSource(source, "onPicture"), /img\.parentElement\?\.classList\.contains\("pp-img"\)\)\s*img\.parentElement\.setAttribute\(failed \? "data-failed" : "data-loaded", ""\);/);
+});
+
+/** A card for the picture row's painter: its slots by selector, the halves of its picture, a toggle to write on. @param {any} frame @returns {any} */
+function panelCard(frame) {
+  const halves = ["prev", "next"].map((side) => {
+    const half = fakeEl();
+    half.setAttribute("data-side", side);
+    return half;
+  });
+  const word = fakeEl();
+  const toggle = fakeEl({ querySelector: () => word, word });
+  /** @type {any} */
+  const card = { frame, cmdSig: "", cmdNote: null, slots: {}, halves, toggle };
+  card.el = fakeEl({ querySelectorAll: (/** @type {string} */ selector) => (selector === ".dv-half" ? halves : []) });
+  card.slot = (/** @type {string} */ selector) =>
+    (card.slots[selector] ??= fakeEl(
+      selector === ".dv-cmds"
+        ? { parentElement: fakeEl(), querySelector: (/** @type {string} */ q) => (q === "[data-toggle]" && card.slots[".dv-cmds"].innerHTML.includes("data-toggle") ? toggle : null) }
+        : {},
+    ));
+  return card;
+}
+
+test("frame panel: a status line, then Picture · Try out · Device; every former action is on the card of each type, with one primary action", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const cardHtml = runInNewContext(`${functionSource(source, "cardHtml")}\ncardHtml`, { esc, icon });
+  const data = { album: { set: true, photos: 40 } };
+  const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
+  assert.ok(commandsSource);
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+    data, esc, icon, setAttr, setClass, setHtml,
+    cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+  });
+  const frames = {
+    openpaper: { name: "paper", type: "openpaper", capabilities: ["images"], state: {} },
+    inkplate: { name: "inkplate6", type: "inkplate", capabilities: ["images"], state: {} },
+    ipad: { name: "ipad-wz", type: "ipad", capabilities: ["commands"], commands: ["prev", "next", "pause", "resume", "set", "night_now", "sync"], state: { playing: true } },
+  };
+  /** @param {string} html @returns {string[]} the actions its buttons carry, in order */
+  const acts = (html) => [...html.matchAll(/<button [^>]*data-act="([^"]+)"/g)].map(([, act]) => act);
+  for (const [type, frame] of Object.entries(frames)) {
+    const html = cardHtml(frame, "fx1");
+    const name = frame.name;
+    // In the document's order (the keyboard's too): the picture and its caption, the status line, what to do with
+    // the picture, what to try, the facts, and last and apart the device's own matters.
+    const order = ['class="dv"', 'class="dv-cap"', 'class="fp-status"', 'class="fp-g fp-pic"', 'class="fp-g fp-try"', 'class="fc-facts"', 'class="fp-g fp-admin"', 'class="fc-settings"'].map((mark) => html.indexOf(mark));
+    assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), `${type}: ${order}`);
+    assert.deepEqual([...html.matchAll(/<h4 class="fp-h" id="fx1-g-\w+">([^<]+)<\/h4>/g)].map(([, title]) => title), [type === "ipad" ? "Slideshow" : "Picture", "Try out", "Device"]);
+    // Trying things out: the smart crops review on every card; the test card, the dither comparison and the test
+    // mode switch on OpenPaper's alone.
+    const tryOut = html.slice(html.indexOf('class="fp-g fp-try"'), html.indexOf('class="fc-facts"'));
+    assert.deepEqual(acts(tryOut), type === "openpaper" ? ["op-card", "op-comparison", "crops", "op-mode"] : ["crops"], type);
+    assert.match(tryOut, new RegExp(`<button class="btn sc-open" type="button" data-act="crops" data-name="${name}">Review smart crops</button>`));
+    if (type === "openpaper") {
+      assert.match(tryOut, /<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="paper">Test card<\/button><button class="btn" type="button" data-act="op-comparison" data-name="paper">Compare dithers<\/button><\/div>/);
+      assert.match(tryOut, /role="switch" aria-checked="false" data-act="op-mode" data-name="paper"/);
+    }
+    // The device's matters: Remove frame on every card, a new password (and the sheet that shows it) on OpenPaper's.
+    const device = html.slice(html.indexOf('class="fp-g fp-admin"'), html.indexOf('class="fc-settings"'));
+    assert.equal(device.includes('<div class="fp-pass"></div>'), type === "openpaper", type);
+    assert.equal(device.includes('<div class="op-credentials"></div>'), type === "openpaper", type);
+    assert.match(device, /<div class="fc-remove"><\/div>/);
+    assert.doesNotMatch(html.slice(0, html.indexOf('class="fp-g fp-admin"')), /fp-pass|fc-remove|op-credentials/, "nothing of it among the everyday actions");
+    // No loose status paragraphs, no stack of buttons, no dropdown.
+    assert.doesNotMatch(html, /op-mode-status|op-actions|op-picker|<select/);
+
+    // The picture's row.
+    const card = panelCard(frame);
+    paintCommands(card);
+    const row = card.slot(".dv-cmds").innerHTML;
+    const more = card.slot(".fp-cmds2").innerHTML;
+    assert.equal(card.slot(".fp-pic").hidden, false);
+    assert.equal((`${row}${more}`.match(/class="btn primary /g) ?? []).length, 1, `${type}: one primary action`);
+    // Every button is the app's button; one without a word is a square with its glyph in the glyph box.
+    for (const [button] of `${row}${more}`.matchAll(/<button [^>]*>.*?<\/button>/g)) {
+      assert.match(button, /^<button class="btn (?:primary )?fb(?: fb-sq| fb-main)?" type="button" /);
+      if (button.includes("fb-sq")) assert.match(button, /aria-label="[^"]+" title="[^"]+"><span class="fb-i"><svg class="i " aria-hidden="true"><use href="#i-(?:left|right)"\/><\/svg><span class="fb-busy">.*<span class="fb-ok">.*<\/span><\/span><\/button>$/);
+      else assert.match(button, /<span[^>]*>[^<]*<\/span><\/button>$/, "a word on it");
+    }
+    if (type === "ipad") {
+      // Its show: Previous, Pause or Resume, Next; under it what else it takes. Never a button for `set`.
+      assert.deepEqual([...row.matchAll(/data-act="cmd"(?: data-toggle)? data-name="ipad-wz"(?: data-command="(\w+)")?/g)].map(([, command]) => command ?? "toggle"), ["prev", "toggle", "next"]);
+      assert.deepEqual([...more.matchAll(/data-command="(\w+)"[^>]*>.*?<span>([^<]+)<\/span><\/button>/g)].map(([, command, word]) => [command, word]), [["night_now", "Night now"], ["sync", "Fetch album"]]);
+      assert.doesNotMatch(`${row}${more}`, /data-command="set"/);
+      assert.equal(card.slot(".fp-cmds2").hidden, false);
+      assert.match(row, /<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="ipad-wz">/);
+      // The toggle is written in place: what it sends, what it is called, the word on it.
+      assert.equal(card.toggle.getAttribute("data-command"), "pause");
+      assert.equal(card.toggle.getAttribute("aria-label"), "Pause the slideshow");
+      assert.equal(card.toggle.word.textContent, "Pause");
+      card.frame = { ...frame, state: { playing: false, screen: "off" } };
+      paintCommands(card);
+      assert.equal(card.slot(".dv-cmds").innerHTML, row, "the row is not built anew for it");
+      assert.equal(card.toggle.getAttribute("data-command"), "resume");
+      assert.equal(card.toggle.getAttribute("aria-label"), "Resume the slideshow · wakes the frame");
+      assert.equal(card.toggle.word.textContent, "Resume");
+      assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-command")]), [["cmd", "prev"], ["cmd", "next"]]);
+    } else {
+      // An e-paper frame: Previous, Choose a photo (the primary action), Next. The chooser is on the Inkplate's card
+      // too: it takes the same request (frames-api contract: POST …/next with a photo).
+      assert.deepEqual(acts(row), ["pick", "choose", "pick"]);
+      assert.match(row, new RegExp(`^<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="-1" aria-label="Previous photo to come" title="Previous photo to come">`));
+      assert.match(row, new RegExp(`<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose a photo</span></button>`));
+      assert.match(row, new RegExp(`data-act="pick" data-name="${name}" data-step="1" aria-label="Next photo to come" title="Next photo to come">`));
+      assert.equal(more, "");
+      assert.equal(card.slot(".fp-cmds2").hidden, true);
+      assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-step")]), [["pick", "-1"], ["pick", "1"]]);
+    }
+    // How the last one went is said under the row.
+    card.cmdNote = { text: "Not chosen: <why>", tone: "bad", until: 0 };
+    paintCommands(card);
+    assert.match(card.slot(".dv-note").innerHTML, /<span>Not chosen: &lt;why&gt;<\/span>$/);
+    assert.equal(card.slot(".dv-note").className.endsWith(" bad"), true);
+  }
+  // Nothing to step through or choose from (no album, or one photo): no picture row, as before.
+  for (const album of [{ set: false, photos: 0 }, { set: true, photos: 1 }]) {
+    data.album = album;
+    const card = panelCard(frames.openpaper);
+    paintCommands(card);
+    assert.equal(card.slot(".fp-pic").hidden, true);
+    assert.ok(card.halves.every((/** @type {any} */ half) => half.hidden));
+  }
+
+  // Every one of these actions is wired to what it was wired to before.
+  const onClick = functionSource(source, "onClick");
+  for (const wiring of [
+    /else if \(act === "cmd"\) await sendCommand\(button, name\);/,
+    /else if \(act === "pick"\) await pickNext\(button, name\);/,
+    /else if \(act === "crops" && card\) await inspectCrops\(card\.el, card\.frame, refresh\);/,
+    /else if \(act\?\.startsWith\("op-"\)\) await openPaperAction\(act, card\);/,
+    /else if \(act === "choose"\) await openPicker\(card\);/,
+    /else if \(act\?\.startsWith\("pp-"\)\) await pickerClick\(card, button, /,
+    /\} else if \(act === "remove-yes"\) await removeFrame\(name\);/,
+  ])
+    assert.match(onClick, wiring);
+  for (const request of [
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/commands`, { name: command })',
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, step === "clear" ? { photo: null } : { step: Number(step) })',
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: picker.selected })',
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-card`)',
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`)',
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-mode`, {',
+    'call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}`)',
+  ])
+    assert.ok(source.includes(request), request);
+  assert.match(await readFile(resolve(webRoot, "frames/openpaper.js"), "utf8"), /"POST",\s*`\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/password`,/);
+  // The dropdown and its form are gone from the page.
+  assert.doesNotMatch(source, /op-picker|photoPickerHtml|new FormData/);
+});
+
+test("frame panel: the panel's painter writes the status line (its own per type), the switch's state and the hint; the screen reader hears changes, not the state a card appears with", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const openpaper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const data = { render: { frames: { inkplate6: { next: { handed: false } } } } };
+  /** @type {string[]} */
+  const painted = [];
+  const paintPanel = runInNewContext(`${functionSource(source, "paintNote")}\n${functionSource(source, "paintPanel")}\npaintPanel`, {
+    ...openpaper,
+    statusHtml: parts.statusHtml,
+    data, esc, icon, setAttr, setClass, setHtml,
+    cq: (/** @type {any} */ card, /** @type {string} */ selector) => (card.slots[selector] ??= fakeEl()),
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    paintAdmin: () => void painted.push("admin"),
+    paintPicker: () => void painted.push("picker"),
+  });
+  /** @type {any} */
+  const paper = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], lastSeenAt: now - 1000, nextFetchAt: now + 60_000, testMode: null, state: {}, pictureActions: [] }, slots: {}, tryNote: null, changesOpen: false, said: null };
+  paintPanel(paper, now);
+  assert.match(paper.slots[".fp-status"].innerHTML, /<span class="fp-k">Next fetch<\/span>/);
+  assert.equal(paper.slots[".fp-status"].hidden, false);
+  assert.equal(paper.slots['[data-act="op-mode"]'].getAttribute("aria-checked"), "false");
+  assert.match(paper.slots[".fp-mode-hint"].innerHTML, /battery per hour/);
+  assert.ok(!(".fp-live" in paper.slots), "nothing is announced for the state the card appears with");
+  assert.deepEqual(painted, ["admin", "picker"]);
+  // Test mode switched on: the switch says so, the line leads with it, and now the screen reader hears it.
+  paper.frame = { ...paper.frame, testMode: { startedAt: now, until: now + 900_000 }, pictureActions: [{ kind: "Test card", status: "pending" }] };
+  paintPanel(paper, now);
+  assert.equal(paper.slots['[data-act="op-mode"]'].getAttribute("aria-checked"), "true");
+  assert.match(paper.slots[".fp-status"].innerHTML, /^<span class="fp-s on"/);
+  assert.equal(paper.slots[".fp-live"].textContent, "Test mode is on. 1 change waiting for the frame.");
+  // A second later nothing is said again, though the countdowns moved on.
+  paper.slots[".fp-live"].textContent = "";
+  paintPanel(paper, now + 1000);
+  assert.equal(paper.slots[".fp-live"].textContent, "");
+  // The unfolded list of changes is kept across paints.
+  paper.frame = { ...paper.frame, pictureActions: [{ kind: "Test card", status: "pending" }, { kind: "Next photo", status: "pending" }] };
+  paper.changesOpen = true;
+  paintPanel(paper, now);
+  assert.match(paper.slots[".fp-status"].innerHTML, /<details class="fp-s fp-change fp-more wait" open>/);
+  // How a try went wrong is said in its group.
+  paper.tryNote = { text: "No such frame", tone: "bad", until: 0 };
+  paintPanel(paper, now);
+  assert.match(paper.slots[".fp-try-note"].innerHTML, /<span>No such frame<\/span>$/);
+  // Another type: its own line, no switch, nothing of OpenPaper's.
+  /** @type {any} */
+  const ink = { frame: { name: "inkplate6", type: "inkplate", capabilities: ["images"], lastSeenAt: now, settings: { sync_at: "03:30" }, state: {} }, slots: {}, tryNote: null, said: null };
+  paintPanel(ink, now);
+  assert.match(ink.slots[".fp-status"].innerHTML, /Next sync.*03:30.*Chosen photo<\/b><span>waiting for the sync/);
+  assert.deepEqual(Object.keys(ink.slots).sort(), [".fp-status", ".fp-try-note"]);
+});
+
+test("frame panel: the status line of a frame that syncs or takes commands: seen, next sync, battery, and what has yet to reach it", () => {
+  const { statusHtml, statusItem } = parts;
+  const ink = { type: "inkplate", capabilities: ["images"], lastSeenAt: 1_700_000_000_000, settings: { sync_at: "03:30" }, state: { battery: { pct: 78.4 } } };
+  assert.equal(
+    statusHtml(ink, { next: null }),
+    '<span class="fp-s"><span class="fp-k">Seen</span><span class="fp-v"><span class="num" data-ago="1700000000000"></span></span></span>' +
+      '<span class="fp-s"><span class="fp-k">Next sync</span><span class="fp-v"><span class="num">03:30</span></span></span>' +
+      '<span class="fp-s"><span class="fp-k">Battery</span><span class="fp-v"><span class="num">78 %</span></span></span>',
+  );
+  // A photo chosen in the page: waiting for the sync, then handed to the frame.
+  assert.match(statusHtml(ink, { next: { handed: false } }), /<span class="fp-s fp-change wait">.*<b>Chosen photo<\/b><span>waiting for the sync<\/span><\/span>$/);
+  assert.match(statusHtml(ink, { next: { handed: true } }), /<span class="fp-s fp-change ok">.*<b>Chosen photo<\/b><span>handed to the frame<\/span><\/span>$/);
+  assert.doesNotMatch(statusHtml(ink, undefined), /fp-change/);
+  // The iPad: no sync time; a low battery is marked; commands on their way are counted.
+  const pad = { type: "ipad", capabilities: ["commands"], lastSeenAt: null, pendingCommands: 2, settings: {}, state: { battery: { pct: 8, charging: false } } };
+  const line = statusHtml(pad, undefined);
+  assert.match(line, /<span class="fp-k">Seen<\/span><span class="fp-v">not yet<\/span>/);
+  assert.doesNotMatch(line, /Next sync/);
+  assert.match(line, /<span class="fp-s bad"><span class="fp-k">Battery<\/span><span class="fp-v"><span class="num">8 %<\/span> · low<\/span><\/span>/);
+  assert.match(line, /<b>2 commands<\/b><span>waiting for the frame<\/span><\/span>$/);
+  assert.match(statusHtml({ ...pad, state: { battery: { pct: 15, charging: true } } }, undefined), /<span class="fp-s"><span class="fp-k">Battery<\/span><span class="fp-v"><span class="num">15 %<\/span> · charging<\/span>/);
+  assert.match(statusHtml({ ...pad, state: { battery: { pct: 15 } } }, undefined), /<span class="fp-s warn"><span class="fp-k">Battery/);
+  assert.equal(statusItem("A<b>", "v", "warn", 'say "why"'), '<span class="fp-s warn" title="say &quot;why&quot;"><span class="fp-k">A&lt;b&gt;</span><span class="fp-v">v</span></span>');
+});
+
+test("frame panel: New password asks in the page first; only the open question sends, Cancel and Escape never do; the tries send what they sent before", async () => {
+  const { renewOpenPaperPassword } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.doesNotMatch(source, /window\.confirm/, "no browser dialog: the question is the page's own");
+  /** @param {Record<string, unknown>} [deps] */
+  const rig = (deps = {}) => {
+    /** @type {string[]} */
+    const focused = [];
+    /** @type {string[]} */
+    const asked = [];
+    /** @type {Array<[string, string, unknown]>} */
+    const requests = [];
+    const buttons = [fakeEl(), fakeEl()];
+    /** @type {string[]} */
+    const marked = [];
+    /** @type {any} */
+    const card = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], settingsRev: 1 }, ask: "", picking: false, tryNote: null, adminNote: null, el: fakeEl({ querySelectorAll: (/** @type {string} */ selector) => (selector === ".fp-try button, .fp-admin button" ? buttons : []) }) };
+    const action = runInNewContext(`${functionSource(source, "openPaperAction")}\nopenPaperAction`, {
+      call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
+        requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+        marked.push(buttons.map((button) => button.getAttribute("aria-disabled")).join());
+        return {};
+      },
+      renewOpenPaperPassword,
+      cq: (/** @type {unknown} */ _card, /** @type {string} */ selector) => fakeEl({ focus: () => void focused.push(selector) }),
+      window: { location: { origin: "http://127.0.0.1" } },
+      say() {}, reason, data: {},
+      refresh: async () => {},
+      paintAdmin: (/** @type {any} */ c) => void asked.push(c.ask),
+      paintPanel() {},
+      ...deps,
+    });
+    return { action, card, focused, asked, requests, buttons, marked };
+  };
+
+  // The real password helper, with pixdcon answering 503 to whatever reaches it.
+  let sent = 0;
+  const real = rig();
+  await withFetch(async () => {
+    sent += 1;
+    return Response.json({ error: "Not now" }, { status: 503 });
+  }, async () => {
+    // The button opens the question in place; nothing is sent, and the keyboard is on Cancel, not on the dangerous button.
+    await real.action("op-password", real.card);
+    assert.equal(real.card.ask, "password");
+    assert.deepEqual(real.asked, ["password"]);
+    assert.equal(real.focused.at(-1), '[data-act="op-password-no"]');
+    assert.equal(sent, 0);
+    // Cancel takes it back.
+    await real.action("op-password-no", real.card);
+    assert.equal(real.card.ask, "");
+    assert.equal(real.focused.at(-1), '[data-act="op-password"]');
+    assert.equal(sent, 0);
+    // The confirming action without an open question (a stale button, a second click) sends nothing.
+    await real.action("op-password-yes", real.card);
+    assert.equal(sent, 0);
+    // Asked and confirmed: the one request. It failed here: said in the device's group, the question still open.
+    await real.action("op-password", real.card);
+    await real.action("op-password-yes", real.card);
+    assert.equal(sent, 1);
+    assert.equal(real.card.ask, "password");
+    assert.equal(real.card.adminNote.tone, "bad");
+    assert.equal(real.card.adminNote.text, "Not now");
+    assert.equal(real.card.tryNote, null);
+    assert.equal(real.card.picking, false);
+  });
+  // When it goes through, the question closes (the connection sheet takes its place).
+  /** @type {Array<[string, string, boolean]>} */
+  const renewed = [];
+  const fine = rig({
+    renewOpenPaperPassword: async (/** @type {unknown} */ _host, /** @type {string} */ name, /** @type {string} */ origin, /** @type {(message: string) => boolean} */ confirm) => {
+      if (confirm("Create a new password?")) renewed.push([name, origin, true]);
+    },
+  });
+  await fine.action("op-password", fine.card);
+  await fine.action("op-password-yes", fine.card);
+  assert.deepEqual(renewed, [["paper", "http://127.0.0.1", true]]);
+  assert.equal(fine.card.ask, "");
+  assert.equal(fine.card.adminNote, null);
+
+  // The question as the page draws it: what happens, Cancel first, then the dangerous button; before it the plain one.
+  const slots = /** @type {Record<string, any>} */ ({});
+  const paintAdmin = runInNewContext(`${functionSource(source, "paintNote")}\n${functionSource(source, "paintAdmin")}\npaintAdmin`, {
+    esc, icon, setClass, setHtml,
+    cq: (/** @type {unknown} */ _card, /** @type {string} */ selector) => (slots[selector] ??= fakeEl({ className: selector === ".fp-admin-note" ? "fp-note fp-admin-note slot" : "" })),
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+  });
+  paintAdmin({ frame: { name: "paper", type: "openpaper" }, ask: "", adminNote: null });
+  assert.equal(slots[".fp-pass"].innerHTML, '<button class="btn" type="button" data-act="op-password" data-name="paper">New password…</button>');
+  paintAdmin({ frame: { name: "paper", type: "openpaper" }, ask: "password", adminNote: { text: "Not now", tone: "bad", until: 0 } });
+  assert.match(slots[".fp-pass"].innerHTML, /^<div class="fx-confirm" role="group" aria-label="New password for paper"><span>Create a new password\? The frame stops connecting until you enter the new password on it\.<\/span>/);
+  assert.match(slots[".fp-pass"].innerHTML, /<button class="btn" type="button" data-act="op-password-no" data-name="paper">Cancel<\/button><button class="btn danger" type="button" data-act="op-password-yes" data-name="paper">New password<\/button>/);
+  assert.match(slots[".fp-admin-note"].innerHTML, /<span>Not now<\/span>$/);
+  assert.equal(slots[".fp-admin-note"].className, "fp-note fp-admin-note slot bad");
+  // A frame without a password has no such slot to write.
+  delete slots[".fp-pass"];
+  paintAdmin({ frame: { name: "inkplate6", type: "inkplate" }, ask: "", adminNote: null });
+  assert.equal(slots[".fp-pass"], undefined);
+  assert.equal(slots[".fp-admin-note"].className, "fp-note fp-admin-note slot");
+
+  // Escape closes the question (before the question of a removal), and the keyboard goes back to its button.
+  const closing = /** @type {any} */ ({ ask: "password", confirm: true });
+  /** @type {string[]} */
+  const back = [];
+  const closeOpen = runInNewContext(`${functionSource(source, "closeOpen")}\ncloseOpen`, {
+    data: {}, ui: { albumConfirm: false, linkOpen: false }, cards: new Map([["paper", closing]]),
+    paintAdmin() {}, paintRemove() {}, render() {},
+    cq: (/** @type {unknown} */ _card, /** @type {string} */ selector) => fakeEl({ focus: () => void back.push(selector) }),
+    q: () => fakeEl(),
+  });
+  assert.equal(closeOpen(), true);
+  assert.equal(closing.ask, "");
+  assert.equal(closing.confirm, true);
+  assert.deepEqual(back, ['[data-act="op-password"]']);
+  assert.equal(closeOpen(), true);
+  assert.equal(closing.confirm, false);
+  assert.equal(closeOpen(), false);
+
+  // The tries: the same requests as before; while one runs the panel's buttons are marked, not disabled (the
+  // keyboard stays where it is), and a second one is not sent; what failed is said in their group.
+  const tries = rig();
+  await tries.action("op-card", tries.card);
+  await tries.action("op-comparison", tries.card);
+  await tries.action("op-mode", tries.card);
+  tries.card.frame = { ...tries.card.frame, testMode: { startedAt: 0, until: Date.now() + 60_000 } };
+  await tries.action("op-mode", tries.card);
+  assert.deepEqual(tries.requests, [
+    ["POST", "/api/v2/frames/clients/paper/test-card", undefined],
+    ["POST", "/api/v2/frames/clients/paper/comparison-card", undefined],
+    ["POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true }],
+    ["POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false }],
+  ]);
+  assert.deepEqual(tries.marked, ["true,true", "true,true", "true,true", "true,true"]);
+  assert.deepEqual(tries.buttons.map((button) => button.getAttribute("aria-disabled")), [null, null]);
+  assert.ok(tries.buttons.every((button) => button.disabled === undefined), "never disabled");
+  /** @type {(value: unknown) => void} */
+  let release = () => {};
+  let calls = 0;
+  const busy = rig({ call: () => new Promise((done) => ((calls += 1), (release = done))) });
+  const running = busy.action("op-card", busy.card);
+  await busy.action("op-comparison", busy.card);
+  release({});
+  await running;
+  assert.equal(calls, 1);
+  const failing = rig({ call: async () => { throw new Error("Choose an album photo for the comparison card"); } });
+  await failing.action("op-comparison", failing.card);
+  assert.equal(failing.card.tryNote.text, "Choose an album photo for the comparison card");
+  assert.equal(failing.card.tryNote.tone, "bad");
+  assert.equal(failing.card.adminNote, null);
+});
+
+/**
+ * The lines a glyph of the icon sprite is drawn with. Only straight strokes: a glyph with a curve is not one this
+ * measures, and says so.
+ * @param {string} d a path's data @returns {Array<[[number, number], [number, number]]>}
+ */
+function strokes(d) {
+  /** @type {Array<[[number, number], [number, number]]>} */
+  const lines = [];
+  let [x, y] = [0, 0];
+  let [sx, sy] = [0, 0];
+  for (const [, command, rest] of d.matchAll(/([A-Za-z])([^A-Za-z]*)/g)) {
+    const n = (rest.match(/-?(?:\d+\.?\d*|\.\d+)/g) ?? []).map(Number);
+    const relative = command === command.toLowerCase();
+    const kind = command.toLowerCase();
+    assert.ok("mlhvz".includes(kind), `only straight strokes are measured, not "${command}"`);
+    if (kind === "z") {
+      lines.push([[x, y], [sx, sy]]);
+      [x, y] = [sx, sy];
+    } else if (kind === "h" || kind === "v") {
+      for (const value of n) {
+        const to = /** @type {[number, number]} */ (kind === "h" ? [relative ? x + value : value, y] : [x, relative ? y + value : value]);
+        lines.push([[x, y], to]);
+        [x, y] = to;
+      }
+    } else
+      for (let i = 0; i + 1 < n.length; i += 2) {
+        const to = /** @type {[number, number]} */ (relative ? [x + n[i], y + n[i + 1]] : [n[i], n[i + 1]]);
+        // The first pair of a move starts a stroke; the pairs after it are lines.
+        if (kind === "m" && i === 0) [sx, sy] = to;
+        else lines.push([[x, y], to]);
+        [x, y] = to;
+      }
+  }
+  return lines;
+}
+
+test("frame panel: a glyph that stands alone in a button is measured: its box and the weight of its strokes are centred on the 24 grid, and it sits in a 16 px box in the middle of a 32 px square", async () => {
+  const index = await readFile(resolve(webRoot, "index.html"), "utf8");
+  /** @param {string} name */
+  const measure = (name) => {
+    const symbol = new RegExp(`<symbol id="i-${name}" viewBox="0 0 24 24">(.*?)</symbol>`).exec(index)?.[1];
+    assert.ok(symbol, `the sprite has ${name}`);
+    assert.doesNotMatch(symbol, /<(?:circle|rect|ellipse)/, `${name} is paths only`);
+    const lines = [...symbol.matchAll(/<path d="([^"]+)"\/>/g)].flatMap(([, d]) => strokes(d));
+    assert.ok(lines.length > 0);
+    const xs = lines.flatMap(([a, b]) => [a[0], b[0]]);
+    const ys = lines.flatMap(([a, b]) => [a[1], b[1]]);
+    // The centre of its box, and the centre of its ink: every stroke's middle, weighed by its length.
+    let [length, mx, my] = [0, 0, 0];
+    for (const [a, b] of lines) {
+      const l = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      length += l;
+      mx += (l * (a[0] + b[0])) / 2;
+      my += (l * (a[1] + b[1])) / 2;
+    }
+    return { box: [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2], ink: [mx / length, my / length] };
+  };
+  // The glyphs the panel and the chooser put alone into a button: the chevrons and the cross. Exactly centred.
+  for (const name of ["left", "right", "x"]) assert.deepEqual(measure(name), { box: [12, 12], ink: [12, 12] }, name);
+  // The skip glyphs the round transport buttons had: their box is nearly centred, their ink is not, and each leans
+  // to its own side. That is what sat off centre.
+  const [prev, next] = [measure("prev"), measure("next")];
+  assert.ok(Math.abs(prev.box[0] - 12) <= 0.25 && Math.abs(next.box[0] - 12) <= 0.25);
+  assert.ok(prev.ink[0] - 12 > 0.8 && 12 - next.ink[0] > 0.8, `${prev.ink[0]}, ${next.ink[0]}`);
+  // So no button without a word carries them any more, in the panel, on the picture's halves or in the chooser.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.doesNotMatch(source, /icon\("(?:prev|next)"/);
+  assert.doesNotMatch(source, /icon: "(?:prev|next)"/);
+  const commands = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0] ?? "";
+  const wordless = [...commands.matchAll(/^ {2}\w+: \{ icon: "(\w+)", label: "[^"]+", sent: "[^"]+" \},$/gm)].map(([, glyph]) => glyph);
+  assert.deepEqual(wordless, ["left", "right"], "Previous and Next: a chevron each; every other command has its word");
+  assert.deepEqual([...functionSource(source, "paintCommands").matchAll(/step\("-?1", "(\w+)", /g)].map(([, glyph]) => glyph), ["left", "right"]);
+  assert.deepEqual([...functionSource(source, "cardHtml").matchAll(/data-side="\w+"[^>]*>\$\{icon\("(\w+)", ""\)\}/g)].map(([, glyph]) => glyph), ["left", "right"]);
+  const chooser = picker.pickerHtml({ name: "paper" }, "fx1");
+  assert.deepEqual([...chooser.matchAll(/<button class="btn pp-(?:x|page)"[^>]*><svg class="i " aria-hidden="true"><use href="#i-(\w+)"\/><\/svg><\/button>/g)].map(([, glyph]) => glyph), ["x", "left", "right"]);
+  // The geometry: the app's 32 px button as a square, the glyph's 16 px box centred in it; no circles left.
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(await readFile(resolve(webRoot, "app.css"), "utf8"), /\.btn\{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;/);
+  assert.match(css, /\.fb-sq\{flex:none;width:32px;padding:0\}/);
+  assert.match(css, /\.fb-i\{flex:none;display:grid;place-items:center;width:16px;height:16px\}/);
+  assert.match(css, /\.pp-x,\.pp-page\{flex:none;width:32px;padding:0\}/);
+  assert.doesNotMatch(css, /\.cmd\b/, "the round transport buttons are gone");
+  assert.doesNotMatch(`${source}${functionSource(source, "paintCommands")}`, /class="cmd\b/);
+});
+
+test("frame panel in the Display Admin: the device's own matters are Advanced's, apart from the everyday actions; what is open stays in sight", async () => {
+  const admin = await readFile(resolve(webRoot, "admin.css"), "utf8");
+  // Remove frame was Advanced's already; a new password joins it there. The question and the connection sheet (the
+  // password is shown once) stay visible whichever tab is open.
+  assert.match(admin, /\.adm-fslot:not\(\[data-admin-tab="advanced"\]\) \.p-frames :is\(\.fc-facts,\.fc-remove\)\{display:none\}/);
+  assert.match(admin, /\.adm-fslot:not\(\[data-admin-tab="advanced"\]\) \.p-frames \.fp-admin:not\(:has\(\.fp-pass \.fx-confirm,\.op-connection\)\)\{display:none\}/);
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /\.fp-admin\{margin-top:18px;padding-top:16px;border-top:1px solid var\(--line\)\}/, "apart: a line and room above it");
+  // The status line is one strip; the groups share one spacing; the closed card keeps only the picture's row.
+  assert.match(css, /\.fp\{width:100%;display:grid;gap:18px;margin-top:14px\}/);
+  assert.match(css, /\.fp-status\{display:flex;flex-wrap:wrap;/);
+  assert.match(css, /\.fx-card:not\(\[data-open\]\) :is\(\.fp-status,\.fp-h,\.fp-cmds2,\.fp-try,\.fp-admin\)\{display:none\}/);
+  // Remove frame keeps its question and its request.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(functionSource(source, "paintRemove"), /data-act="confirm-no" data-name="\$\{name\}">Cancel<\/button><button class="btn danger" type="button" data-act="remove-yes"/);
+  assert.match(functionSource(source, "paintRemove"), /<button class="btn fx-remove" type="button" data-act="remove" data-name="\$\{name\}">\$\{icon\("trash"\)\}Remove frame…<\/button>/);
 });

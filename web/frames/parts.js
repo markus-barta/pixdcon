@@ -137,6 +137,52 @@ export function chipsHtml(frame, rendering, now) {
   return chips.join("");
 }
 
+/**
+ * One item of a frame's status line: what it is about, quietly, and how it stands.
+ *
+ * @param {string} key @param {string} value HTML
+ * @param {string} [tone] "warn", "bad", "ok" or "wait"
+ * @param {string} [title] what the pointer is told
+ * @returns {string} HTML
+ */
+export function statusItem(key, value, tone = "", title = "") {
+  return `<span class="fp-s${tone ? ` ${tone}` : ""}"${title ? ` title="${esc(title)}"` : ""}><span class="fp-k">${esc(key)}</span><span class="fp-v">${value}</span></span>`;
+}
+
+/**
+ * The status line under a frame's picture (PIXD-186), for a frame that syncs
+ * (the Inkplate) or takes commands (the iPad); OpenPaper's is openpaper.js's.
+ * One compact line in place of loose text: when the frame was seen, when it
+ * syncs next, its battery, and what of the page's doing has yet to reach it
+ * (a photo chosen to come, commands on their way).
+ *
+ * @param {any} frame
+ * @param {{next?: {handed?: boolean}|null}|undefined} [rendering] `render.frames[name]`
+ * @returns {string} HTML of the line's items
+ */
+export function statusHtml(frame, rendering) {
+  const state = frame.state ?? {};
+  const items = [statusItem("Seen", typeof frame.lastSeenAt === "number" && frame.lastSeenAt > 0 ? agoHtml(frame.lastSeenAt) : "not yet")];
+  const images = frame.capabilities.includes("images");
+  if (images && typeof frame.settings?.sync_at === "string") items.push(statusItem("Next sync", `<span class="num">${esc(frame.settings.sync_at)}</span>`));
+  const battery = state.battery ?? {};
+  if (typeof battery.pct === "number") {
+    const pct = Math.max(0, Math.min(100, Math.round(battery.pct)));
+    const low = pct < 20 && !battery.charging;
+    items.push(statusItem("Battery", `<span class="num">${pct} %</span>${battery.charging ? " · charging" : low ? " · low" : ""}`, !low ? "" : pct < 10 ? "bad" : "warn"));
+  }
+  const next = rendering?.next;
+  if (images && next && typeof next === "object")
+    items.push(
+      next.handed
+        ? `<span class="fp-s fp-change ok">${icon("check")}<b>Chosen photo</b><span>handed to the frame</span></span>`
+        : `<span class="fp-s fp-change wait">${icon("spinner")}<b>Chosen photo</b><span>waiting for the sync</span></span>`,
+    );
+  const waiting = Number(frame.pendingCommands) || 0;
+  if (waiting > 0) items.push(`<span class="fp-s fp-change wait">${icon("spinner")}<b>${plural(waiting, "command")}</b><span>waiting for the frame</span></span>`);
+  return items.join("");
+}
+
 /** @param {number} at epoch ms @param {number} now @returns {string} "21:40", "tomorrow 07:00", "4 Dec 07:00" */
 export function whenText(at, now) {
   const midnight = (/** @type {number} */ t) => {

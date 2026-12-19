@@ -116,11 +116,11 @@
   /* closed: the name and what kind of frame it is share a line, so the card is as tall as a display's row */
   .fx-card:not([data-open]) .fc-title > div{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 10px;min-width:0}
   .fx-card:not([data-open]) .dv-cap{grid-area:cap;align-self:start;margin:4px 0 0;min-height:0;text-align:left}
-  .fx-card:not([data-open]) .dv-cmds{grid-area:cmds;margin:0;gap:8px}
-  .fx-card:not([data-open]) .cmd{width:36px;height:36px}
-  /* closed: the show's transport only; Night now and Sync are in the opened card */
-  .fx-card:not([data-open]) .cmd:is([data-command="night_now"],[data-command="sync"]){display:none}
-  .fx-card:not([data-open]) .cmd.main{width:40px;height:40px}
+  /* closed: the panel dissolves into the card's line and only the picture's row shows; the rest is in the opened card */
+  .fx-card:not([data-open]) :is(.fp,.fp-pic){display:contents}
+  .fx-card:not([data-open]) :is(.fp-status,.fp-h,.fp-cmds2,.fp-try,.fp-admin){display:none}
+  .fx-card:not([data-open]) .dv-cmds{grid-area:cmds;margin:0}
+  .fx-card:not([data-open]) .fb-main{flex:none}
   .fx-card:not([data-open]) .dv-note{grid-area:note;justify-content:flex-start;margin-top:6px}
   .fx-card:not([data-open]) .dv-note:empty{display:none}
 
@@ -206,7 +206,6 @@
   .dv-cap > span{display:block}
   .dv-cap b{font-weight:600;color:var(--text)}
 
-  .dv-cmds{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:10px}
   /* The halves of the picture step like Previous and Next (an e-paper frame: the photo to come; the
      iPad: its show). For the pointer only; the buttons below are the keyboard's. A chevron shows on hover. */
   .dv-half{position:absolute;top:0;bottom:0;z-index:1;width:50%;display:flex;align-items:center;padding:0 5%;border:0;background:none;color:#fff;cursor:pointer;opacity:0;transition:opacity .15s ease}
@@ -218,27 +217,77 @@
   .dv-half[data-state="busy"]{opacity:1;cursor:progress}
   @media (hover: none){.dv-half{opacity:.35}}
   .fx-card:not([data-open]) .dv-half{display:none}
-  .cmd{width:40px;height:40px;padding:0;display:grid;place-items:center;border:1px solid var(--line-strong);border-radius:50%;background:var(--surface);color:var(--text);cursor:pointer;transition:background-color .12s ease,transform .08s ease}
-  .cmd:hover{background:var(--tint)}
-  .cmd:active{transform:scale(.94)}
-  .cmd.main{width:48px;height:48px;border-color:var(--accent);background:var(--accent);color:var(--accent-text)}
-  .cmd.main:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
-  .cmd.text{width:auto;padding:0 16px;border-radius:20px;font-size:13px;font-weight:500}
-  .cmd > span{grid-area:1/1;display:grid;place-items:center;transition:opacity .15s ease,transform .15s ease}
-  .cmd .i{width:18px;height:18px}
-  .cmd-busy,.cmd-ok{opacity:0;transform:scale(.6)}
-  .cmd[data-state] .cmd-i{opacity:0;transform:scale(.6)}
-  .cmd[data-state="busy"] .cmd-busy,.cmd[data-state="sent"] .cmd-ok{opacity:1;transform:none}
-  .cmd[data-toggle][data-command="pause"] .i-play,.cmd[data-toggle][data-command="resume"] .i-pause{display:none}
-  .dv-note{justify-content:center;margin-top:8px;text-align:center}
-  .dv-cmds[hidden] + .dv-note{display:none}
+
+  /* ---- the panel under the picture (PIXD-186): one status line, then what can be done, grouped by what it is for.
+     Every control is the app's 32 px button; a button without a word is a 32 px square with its glyph in a 16 px
+     box in the middle. ---- */
+  .fp{width:100%;display:grid;gap:18px;margin-top:14px}
+  .fp-status{display:flex;flex-wrap:wrap;align-items:center;gap:2px 16px;padding:9px 12px;border-radius:10px;background:var(--tint);font-size:12.5px;line-height:20px;color:var(--text-2)}
+  .fp-s{display:inline-flex;align-items:center;gap:5px;min-width:0;white-space:nowrap}
+  .fp-s .i{flex:none;color:var(--text-3)}
+  .fp-k{color:var(--text-3)}
+  .fp-v,.fp-s b{font-weight:500;color:var(--text)}
+  .fp-s.warn .fp-v{color:var(--warn)}
+  .fp-s.bad .fp-v{color:var(--bad)}
+  /* test mode, and what waits for the frame: each a row of its own, read as a sentence */
+  .fp-s.on,.fp-change{flex-basis:100%}
+  .fp-s.on,.fp-s.on b,.fp-s.on .i{color:var(--accent)}
+  .fp-s.on b{font-weight:600}
+  .fp-change{white-space:normal}
+  .fp-change b{overflow-wrap:anywhere}
+  .fp-change.ok .i:first-child{color:var(--ok)}
+  .fp-more{display:block}
+  .fp-more summary{display:flex;align-items:center;gap:5px;list-style:none;border-radius:4px;cursor:pointer}
+  .fp-more summary::-webkit-details-marker{display:none}
+  .fp-more summary .i:last-child{margin-left:auto;transition:transform .2s cubic-bezier(.2,.7,.2,1)}
+  .fp-more[open] summary .i:last-child{transform:rotate(180deg)}
+  .fp-more ul{list-style:none;margin:6px 0 2px;padding:6px 0 0;border-top:1px solid var(--line-strong);display:grid;gap:1px;font-size:12px;line-height:18px}
+
+  .fp-g{display:grid;gap:8px;min-width:0;width:100%}
+  .fp-h{font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
+  .fp-row,.fp-admin-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .fp-g > .btn,.fp-row > .btn,.fp-admin-row .btn{width:100%;min-width:0}
+  .fp-g .btn > span:not(.fb-i){min-width:0;overflow:hidden;text-overflow:ellipsis}
+  .dv-cmds{display:flex;align-items:center;gap:8px}
+  .fb{gap:8px}
+  .fb-sq{flex:none;width:32px;padding:0}
+  .fb-main{flex:1 1 0;min-width:0}
+  /* the glyph's box: the glyph, and over it what the button's request is doing */
+  .fb-i{flex:none;display:grid;place-items:center;width:16px;height:16px}
+  .fb-i > *{grid-area:1/1;transition:opacity .15s ease,transform .15s ease}
+  .fb-i > span{display:grid;place-items:center}
+  .fb-busy,.fb-ok{opacity:0;transform:scale(.6)}
+  .fb[data-state] .fb-i > :not(.fb-busy,.fb-ok){opacity:0;transform:scale(.6)}
+  .fb[data-state="busy"] .fb-busy,.fb[data-state="sent"] .fb-ok{opacity:1;transform:none}
+  .fb[data-toggle][data-command="pause"] .i-play,.fb[data-toggle][data-command="resume"] .i-pause{display:none}
+  .fb-bare:not([data-state]) .fb-i{display:none}
+  .dv-note{justify-content:center;text-align:center}
+  .fp-note{align-items:flex-start;min-height:0;line-height:18px}
+  .fp-note:empty{display:none}
+  .fp-note .i{margin-top:2px}
+
+  /* test mode: a switch that says what it is, and under it what it costs */
+  .fp-mode{display:grid;gap:4px;justify-items:start}
+  .fp-sw{display:inline-flex;align-items:center;gap:10px;height:32px;padding:0;border:0;border-radius:6px;background:none;color:var(--text);font-size:13px;font-weight:500;cursor:pointer}
+  .fp-sw[aria-checked="true"] .sw-t{background:var(--accent)}
+  .fp-sw[aria-checked="true"] .sw-t::after{transform:translateX(16px)}
+  .fp-sw[aria-disabled="true"]{opacity:.55;cursor:progress}
+  .fp-mode-hint{display:grid;gap:4px}
+  .fp-hint{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12px;line-height:17px;color:var(--text-3);text-wrap:pretty}
+  .fp-hint.warn{color:var(--warn)}
+  .fp-hint .i{flex:none;margin-top:1.5px}
+
+  /* the device's own matters, apart: what cannot be taken back asks first, in place */
+  .fp-admin{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+  .fp-admin-row > :has(.fx-confirm){grid-column:1 / -1}
+  .op-credentials:empty{display:none}
 
   .fc-facts{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;margin:18px 0 0;padding:14px 0 0;border-top:1px solid var(--line)}
   .fc-facts dt{font-size:12px;line-height:18px;color:var(--text-3)}
   .fc-facts dd{margin:0;font-size:13px;line-height:20px;overflow-wrap:anywhere}
-  .fc-remove{width:100%;margin-top:14px;min-height:24px}
-  .fx-remove{color:var(--text-3);padding:0}
-  .fx-remove:hover{color:var(--bad)}
+  .fc-remove{min-width:0}
+  .fx-remove .i{color:var(--text-3)}
+  .fx-remove:hover,.fx-remove:hover .i{color:var(--bad)}
   .fx-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:10px 12px;padding:10px 12px;border-radius:8px;background:var(--bad-tint);font-size:13px;line-height:20px}
   .fa-confirm{margin-top:18px}
   .fx-confirm-b{display:flex;gap:8px;margin-left:auto}
@@ -506,8 +555,8 @@
     .ch.fs-seg .ch-o span{height:38px}
     .ch.line .ch-o span{height:auto;font-size:10.5px}
     .fs-time,.fs-num .input{height:40px}
-    .cmd{width:48px;height:48px}
-    .cmd.main{width:56px;height:56px}
+    .fp .btn,.fp-admin .btn,.fp-sw{height:40px}
+    .fb-sq{width:40px}
     .fx-empty{align-items:flex-start;flex-wrap:wrap;padding:16px}
     .fx-empty > div:not(.fx-empty-art){flex:1 1 180px}
     .fx-empty-album{margin-left:0}
@@ -537,7 +586,7 @@
 .dv[data-kind="openpaper"]:is([data-rot="90"],[data-rot="270"]) .dv-body{inset:auto;top:50%;left:50%;width:75%;height:133.333%;transform:translate(-50%,-50%) rotate(90deg)}
 .dv[data-kind="openpaper"][data-rot="270"] .dv-body{transform:translate(-50%,-50%) rotate(270deg)}
 .dv[data-kind="openpaper"][data-rot="180"] .dv-body{transform:rotate(180deg)}
-.op-actions,.op-picker,.op-connection{display:grid;gap:8px;margin-block:12px}
+.op-connection{display:grid;gap:8px;margin-block:4px 0}
 .op-connection label{display:grid;gap:4px;overflow-wrap:anywhere}
 .op-connection input{min-width:0;width:100%}
 
@@ -573,3 +622,57 @@
 .sc-detail b{font:500 12px var(--mono)}
 .sc-actions{display:flex;flex-wrap:wrap;gap:6px}
 .sc-row[data-exception="1"] .sc-detail p:first-of-type{color:var(--warn)}
+
+/* ---- the photo chooser (PIXD-186; picker.js): the album's thumbnails, a page of 60 at a time. Its size is fixed,
+   and every tile is a square with a caption line, so neither the list nor a picture that arrives moves anything.
+   The column counts all divide the page: a page ends on a full row. ---- */
+.pp{margin:auto;padding:0;width:min(1040px,94vw);height:min(880px,90dvh);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);color:var(--text);box-shadow:var(--shadow);font:14px/20px var(--sans);overflow:hidden;overscroll-behavior:contain}
+.pp[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.pp::backdrop{background:#0b141db0}
+.pp-head{display:flex;align-items:flex-start;gap:16px;padding:18px 20px 14px;border-bottom:1px solid var(--line)}
+.pp-t{flex:1;min-width:0}
+.pp h3{margin:0;font:650 20px/26px var(--display);letter-spacing:-.01em}
+.pp-sub{display:flex;flex-wrap:wrap;gap:0 14px;margin:2px 0 0;font-size:13px;line-height:19px;color:var(--text-2)}
+.pp-why{color:var(--text-3)}
+.pp-x,.pp-page{flex:none;width:32px;padding:0}
+.pp-body{overflow-y:auto;padding:16px 20px 20px;scrollbar-width:thin;overscroll-behavior:contain}
+.pp-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px 10px}
+.pp-tile{position:relative;display:grid;gap:6px;min-width:0;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.pp-tile:focus-visible{outline-offset:4px}
+.pp-img{display:block;aspect-ratio:1;border-radius:8px;overflow:hidden;background-color:var(--tint);box-shadow:0 0 0 1px var(--line);transition:box-shadow .12s ease}
+.pp-img img{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s ease}
+.pp-img[data-loaded] img{opacity:1}
+.pp-img[data-failed] img{display:none}
+.pp-img[data-failed]{display:grid;place-items:center}
+.pp-img[data-failed]::after{content:"No picture";font-size:11.5px;color:var(--text-3)}
+.pp-cap{display:block;min-height:18px;font-size:12px;line-height:18px;color:var(--text-2);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* the photo on the frame, and the one chosen to come: a mark in the picture's corner */
+.pp-badge{position:absolute;top:6px;left:6px;padding:0 7px;border-radius:9px;background:rgba(16,18,22,.78);color:#fff;font-size:11px;line-height:18px;font-weight:600}
+.pp-badge:empty{display:none}
+.pp-tile[data-mark="next"] .pp-badge{background:var(--accent);color:var(--accent-text)}
+.pp-tile:hover .pp-img{box-shadow:0 0 0 1px var(--ctl-line)}
+.pp-tile[data-mark] .pp-img{box-shadow:0 0 0 2px var(--text-3)}
+.pp-tile[aria-checked="true"] .pp-img{box-shadow:0 0 0 3px var(--accent)}
+.pp-tile[aria-checked="true"] .pp-cap{color:var(--text);font-weight:600}
+.pp-tile.ph{cursor:default}
+.pp-tile.ph .pp-img{border-radius:8px}
+.pp-none{display:flex;flex-direction:column;align-items:center;gap:12px;margin:0;padding:64px 0;color:var(--text-2);text-align:center}
+.pp-none .i{color:var(--bad)}
+.pp-foot{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;padding:12px 20px;border-top:1px solid var(--line)}
+.pp-pager{display:flex;align-items:center;gap:10px}
+.pp-range{font-size:12.5px;line-height:18px;color:var(--text-2);white-space:nowrap}
+.pp-pick{flex:1 1 220px;min-width:0;justify-content:flex-end;font-size:13px;color:var(--text-2);text-align:right}
+.pp-pick b{color:var(--text);font-weight:600}
+.pp-acts{display:flex;gap:8px;margin-left:auto}
+@media (max-width:980px){.pp-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+@media (max-width:780px){.pp-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (max-width:560px){
+  .pp{width:100vw;max-width:none;height:100dvh;max-height:none;border:0;border-radius:0}
+  .pp-head,.pp-foot{padding-inline:14px}
+  .pp-body{padding:12px 14px 16px}
+  .pp-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px}
+  .pp-pick{flex-basis:100%;justify-content:flex-start;text-align:left}
+  .pp-range{white-space:normal}
+  .pp .btn{height:40px}
+  .pp-x,.pp-page{width:40px}
+}

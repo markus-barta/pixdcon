@@ -3,38 +3,109 @@
  * never in shared state, storage, URLs or logs. Dismissal removes the values.
  */
 import { call } from "./api.js";
-import { clockShort, esc } from "../js/format.js";
+import { icon } from "../js/dom.js";
+import { clockShort, duration, esc } from "../js/format.js";
+import { agoHtml, plural, statusItem } from "./parts.js";
 
 // PIXD-185: replace only after real-frame measurements, never inferred estimates.
 export const TEST_WAKE_MEASURED_SECONDS = "N (to be measured)";
 export const TEST_BATTERY_MEASURED_PERCENT_PER_HOUR = "X (to be measured)";
 
-/** @param {number} at @param {number} now */
+/**
+ * How long until `at`: "14:32" (minutes and seconds) within the hour, "3 h 12 min" beyond it.
+ * @param {number} at @param {number} now */
 export function openPaperCountdown(at, now) {
   const seconds = Math.max(0, Math.ceil((at - now) / 1000));
+  if (seconds >= 3600) return duration(seconds * 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-/** Status only: the action button stays mounted as the countdown ticks.
- * @param {any} frame @param {number} now */
-export function openPaperModeHtml(frame, now) {
+/** @param {any} frame @param {number} now @returns {boolean} the frame is in test mode */
+export function openPaperTesting(frame, now) {
+  return frame.type === "openpaper" && frame.testMode?.until > now;
+}
+
+/**
+ * The status line of an OpenPaper frame (PIXD-186; what PIXD-185 said in
+ * loose paragraphs): test mode with the time it has left, when the frame was
+ * seen, when it fetches next, its battery, and whether what was changed in
+ * the page has reached it. Times that tick are left to the page's ticker
+ * (`data-ago`, `data-op-countdown`), so the line is written anew only when
+ * something changed.
+ *
+ * @param {any} frame @param {number} now
+ * @param {{changesOpen?: boolean}} [view] the list of recent changes is unfolded
+ * @returns {string} HTML of the line's items
+ */
+export function openPaperStatusHtml(frame, now, view = {}) {
   if (frame.type !== "openpaper") return "";
-  const active = frame.testMode?.until > now;
-  const until = active ? frame.testMode.until : null;
+  const state = frame.state ?? {};
   const countdown = (/** @type {number} */ at) => `<span class="num" data-op-countdown="${at}">${openPaperCountdown(at, now)}</span>`;
+  const items = [];
+  if (openPaperTesting(frame, now))
+    items.push(`<span class="fp-s on" title="Ends 15 minutes after the last picture change made here, on low battery, or when switched off">${icon("clock")}<b>Test mode</b><span>ends in ${countdown(frame.testMode.until)}</span></span>`);
+  items.push(statusItem("Seen", typeof frame.lastSeenAt === "number" && frame.lastSeenAt > 0 ? agoHtml(frame.lastSeenAt) : "not yet"));
   const fetchAt = frame.nextFetchAt;
-  const fetchText = typeof fetchAt === "number"
-    ? `Expected next fetch ${esc(clockShort(fetchAt))} · ${fetchAt > now ? countdown(fetchAt) : "waiting for the frame"}`
-    : "Expected next fetch unknown until the frame connects.";
-  const asleep = active && (typeof fetchAt !== "number" || fetchAt > now + 60_000) &&
+  items.push(
+    typeof fetchAt !== "number"
+      ? statusItem("Next fetch", "unknown", "", "Known once the frame has fetched a picture")
+      : statusItem("Next fetch", fetchAt > now ? `<span class="num">${esc(clockShort(fetchAt))}</span> · in ${countdown(fetchAt)}` : `due since <span class="num">${esc(clockShort(fetchAt))}</span>`),
+  );
+  if (typeof state.volts === "number") {
+    const low = state.volts <= 4.2;
+    const more = [low ? "low" : "", state.usb === true ? "USB" : "", state.charging === true ? "charging" : ""].filter(Boolean).join(" · ");
+    items.push(statusItem("Battery", `<span class="num">${state.volts.toFixed(2)} V</span>${more ? ` · ${more}` : ""}`, low ? "warn" : ""));
+  }
+  const actions = /** @type {any[]} */ (frame.pictureActions ?? []);
+  if (actions.length) {
+    const pending = actions.filter((action) => action.status !== "delivered");
+    const latest = actions[actions.length - 1];
+    const summary =
+      pending.length === 1
+        ? `${icon("spinner")}<b>${esc(pending[0].kind)}</b><span>waiting for the frame</span>`
+        : pending.length > 1
+          ? `${icon("spinner")}<b>${plural(pending.length, "change")}</b><span>waiting for the frame</span>`
+          : `${icon("check")}<b>${esc(latest.kind)}</b><span>delivered${typeof latest.deliveredAt === "number" ? ` ${agoHtml(latest.deliveredAt)}` : ""}</span>`;
+    const tone = pending.length ? "wait" : "ok";
+    // One change says it all in its line; more of them unfold, newest first.
+    items.push(
+      actions.length === 1
+        ? `<span class="fp-s fp-change ${tone}">${summary}</span>`
+        : `<details class="fp-s fp-change fp-more ${tone}"${view.changesOpen ? " open" : ""}><summary data-act="fp-changes" data-name="${esc(frame.name)}">${summary}${icon("down")}</summary><ul aria-label="Picture changes">${[...actions]
+            .reverse()
+            .map((action) => `<li>${esc(action.kind)} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`)
+            .join("")}</ul></details>`,
+    );
+  }
+  return items.join("");
+}
+
+/**
+ * What the screen reader hears of an OpenPaper frame's state: a sentence
+ * that changes only with the mode or with what waits for the frame, never
+ * with a countdown.
+ *
+ * @param {any} frame @param {number} now @returns {string}
+ */
+export function openPaperLiveText(frame, now) {
+  if (frame.type !== "openpaper") return "";
+  const pending = /** @type {any[]} */ (frame.pictureActions ?? []).filter((action) => action.status !== "delivered").length;
+  const mode = openPaperTesting(frame, now) ? "Test mode is on." : "Normal operation.";
+  return `${mode}${pending ? ` ${plural(pending, "change")} waiting for the frame.` : ""}`;
+}
+
+/**
+ * Under the test mode switch: that a sleeping frame takes the mode only at
+ * its next wake (and how to wake it), and what the mode costs.
+ *
+ * @param {any} frame @param {number} now @returns {string} HTML
+ */
+export function openPaperModeHintHtml(frame, now) {
+  if (frame.type !== "openpaper") return "";
+  const fetchAt = frame.nextFetchAt;
+  const asleep = openPaperTesting(frame, now) && (typeof fetchAt !== "number" || fetchAt > now + 60_000) &&
     (frame.lastSeenAt ?? 0) <= frame.testMode.startedAt;
-  const actions = (frame.pictureActions ?? []).map((/** @type {any} */ action) =>
-    `<li>${esc(action.kind)} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`).join("");
-  return `<p><b>${active ? "Test mode" : "Normal operation"}</b>${until === null ? "" : ` · idle end in ${countdown(until)}`}</p>
-    <p>${fetchText}</p>
-    ${asleep ? `<p>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</p>` : ""}
-    ${actions ? `<ul aria-label="Picture changes">${actions}</ul>` : ""}
-    <p>In test mode the frame wakes every ~${TEST_WAKE_MEASURED_SECONDS} s and uses ~${TEST_BATTERY_MEASURED_PERCENT_PER_HOUR} % battery per hour.</p>`;
+  return `${asleep ? `<p class="fp-hint warn">${icon("info")}<span>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</span></p>` : ""}<p class="fp-hint">In test mode the frame wakes every ~${TEST_WAKE_MEASURED_SECONDS} s and uses ~${TEST_BATTERY_MEASURED_PERCENT_PER_HOUR} % battery per hour.</p>`;
 }
 
 /** @param {string} path @param {string} origin */
@@ -84,11 +155,6 @@ export function showOpenPaperCredentials(host, credentials, origin) {
   sheet.append(done);
   host.append(sheet);
   sheet.querySelector("input").focus();
-}
-
-/** @param {Array<{guid: string, taken: string}>} photos @param {string} name */
-export function photoPickerHtml(photos, name) {
-  return `<form class="op-picker" data-name="${esc(name)}"><label>Choose a photo<select class="input" name="photo">${photos.map((p, i) => `<option value="${esc(p.guid)}">${i + 1} · ${esc(p.taken)}</option>`).join("")}</select></label><button class="btn" type="submit"${photos.length ? "" : " disabled"}>Choose</button></form>`;
 }
 
 // Offline-frame creation belongs to the frames part, like pairing. Capture
