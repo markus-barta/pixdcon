@@ -14,8 +14,12 @@ import {
 import { readOpenPaperBmp } from "../helpers/openpaper-frame.js";
 // Browser modules follow the existing page tests' dynamic-import boundary.
 /** @type {any} */
-const { openPaperUrl, photoPickerHtml } = await import(
+const { openPaperUrl } = await import(
   new URL("../../web/frames/openpaper.js", import.meta.url).href
+);
+/** @type {any} */
+const { pickerPhotos, tilesHtml } = await import(
+  new URL("../../web/frames/picker.js", import.meta.url).href
 );
 /** @type {any} */
 const { chipsHtml, factsHtml, captionHtml } = await import(
@@ -193,8 +197,10 @@ test("OpenPaper page: URL from opened address and 128-character limit; volts/low
     captionHtml(frame, { offered: true, taken: "2026-01-01" }, Date.now()),
     /Offered to the frame/,
   );
+  // The photo chooser is a grid of thumbnails now (PIXD-186, picker.js);
+  // what it writes of a photo is escaped as the dropdown's option was.
   assert.match(
-    photoPickerHtml([{ guid: "a", taken: "<synthetic>" }], "paper"),
+    tilesHtml(pickerPhotos([{ guid: "a", taken: "<synthetic>" }]), 0, "paper"),
     /&lt;synthetic&gt;/,
   );
 });
@@ -440,59 +446,9 @@ test("OpenPaper page wiring: actual sidebar follows showing.previewKey", async (
   assert.notEqual(thumb(frame), first, "sidebar refreshes as the photo steps");
 });
 
-test("OpenPaper page wiring: actual password action confirms before writes", async () => {
-  const { renewOpenPaperPassword } = await import(
-    new URL("../../web/frames/openpaper.js", import.meta.url).href
-  );
-  const frame = {
-    name: "paper",
-    type: "openpaper",
-    capabilities: ["images"],
-    settingsRev: 1,
-  };
-  const frames = await readFile(
-    new URL("../../web/frames/frames.js", import.meta.url),
-    "utf8",
-  );
-  const source = frames.match(
-    /async function openPaperAction\(act, card\) \{[\s\S]*?\n\}/,
-  )?.[0];
-  assert.ok(source);
-  let requests = 0,
-    questions = 0;
-  const action = new Function(
-    "call",
-    "renewOpenPaperPassword",
-    "openPaperUrl",
-    "showOpenPaperCredentials",
-    "cq",
-    "window",
-    "say",
-    "reason",
-    `return (${source});`,
-  )(
-    async () => {
-      requests++;
-      return {};
-    },
-    renewOpenPaperPassword,
-    () => {},
-    () => {},
-    () => ({}),
-    {
-      location: { origin: "http://127.0.0.1" },
-      confirm: () => {
-        questions++;
-        return false;
-      },
-    },
-    () => {},
-    String,
-  );
-  await action("op-password", { frame, el: { querySelectorAll: () => [] } });
-  assert.equal(questions, 1);
-  assert.equal(requests, 0);
-});
+// The password action's wiring is driven in test/frames/page.test.js ("frame
+// panel: New password asks in the page first…", PIXD-186): the page asks in
+// place now, so there is no browser confirm to stand in for here.
 
 test("OpenPaper update notes: back up clients.json and explain that rollback drops OpenPaper entries", async () => {
   const readme = await readFile(

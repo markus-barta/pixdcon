@@ -272,6 +272,28 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   wedge (Inkplate), and Remove frame. A setting saves when it is changed (typing and sliding
   settle 600 ms first); there is no Save button. The Inkplate takes a change at its next sync;
   for the iPad the card says whether the frame took what was sent.
+- **Under the picture (PIXD-186):** one status line (seen, next fetch or sync, battery, and what
+  of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
+  (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
+  the way back from a test card or a dither comparison; the iPad's group is **Slideshow**:
+  previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
+  smart crops; for OpenPaper also Test card, Compare dithers and the Test mode switch) and
+  **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
+  acts, in place, one question at a time (opening one takes the other back, and each Cancel takes
+  back its own); its answer sends one request, however often it is clicked. It shows on the
+  Display Admin's **Advanced** tab. A frame's picture requests (Previous, Next, a choice, a try)
+  run one at a time, also when the chooser is closed and opened again while its choice is on its
+  way: it then waits for that choice. How the last action on the picture went is said
+  beside the group's name (no line is kept for it); a failure gets a line of its own under the
+  buttons.
+- **Choose a photo** (Inkplate and OpenPaper) opens a grid of the album's thumbnails, newest
+  first, 60 to a page, with the date taken under each. It lists what the frame would show:
+  photos left out of it are not in the grid, nor, for OpenPaper with **Matching photos only**,
+  photos of the other format; the head says how many are not offered and why. The photo on the
+  frame is marked **Now**, the one chosen to come **Up next**. Click a photo and **Choose
+  photo**, or double-click it. Keyboard: the arrow keys move (across pages too), Home and End go
+  to the ends of the page, Page Up and Page Down a page on, Enter chooses, Escape closes. The
+  photo the keyboard is on is always scrolled fully into view, on opening too.
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
 display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
@@ -291,7 +313,7 @@ The Inkplate's menu shows small previews of the previous and next photo (setting
 on by default; off opens the menu faster; it changes no picture). Its permanent marks top right can
 be switched off one by one: the battery (`mark_battery`) and the charging line (`mark_charging`); at
 15 % or less the battery shows anyway, error marks always. Previous and Next under the Inkplate's
-picture (or its left and right half) choose the photo it shows next: the list of its next sync (03:30,
+picture (or its left and right half), and **Choose a photo** between them, choose the photo it shows next: the list of its next sync (03:30,
 or at once with a long press on the frame) starts with it, without the photo shown now.
 A frame can leave a photo out (PIXD-139): of itself or of every frame (`POST
 /api/v2/clients/<name>/hide`); its playlist leaves it out from the next sync on, and the iPad gets
@@ -349,7 +371,7 @@ and needs a separate update to consume these decisions.
 **Displays → Add a display → OpenPaper L** creates an offline frame by name and room.
 Copy its URL, user and password into the vendor firmware's offline settings. The URL uses
 this page's address and must fit the firmware's 128-character limit; use a shorter address
-if needed. The password appears once. **New password** asks for confirmation, then replaces it immediately. Only its
+if needed. The password appears once. **New password** (Advanced tab, under Device) asks for confirmation in the page, then replaces it immediately. Only its
 SHA-256 hash is saved; passwords are absent from overview responses and logs.
 
 The native portrait panel is 1200×1600, Spectra 6 (`epd13`). It fetches
@@ -467,7 +489,7 @@ entries survive. Keep the backup for a later upgrade, or add OpenPaper again and
 new password on the device. Restore a backup only with the controller stopped and a version
 that supports OpenPaper.
 
-**Test mode / Normal operation (PIXD-185)** is an OpenPaper-only switch in the frame card.
+**Test mode / Normal operation (PIXD-185)** is an OpenPaper-only switch in the frame card (under **Try out**; off is normal operation).
 Test mode answers picture requests with a 60-second sleep, including during night hours.
 Timer wakes keep the current photo: matching ETags receive 304 without a redraw.
 Fresh sensor readings and album metadata alone do not redraw an acknowledged picture.
@@ -485,8 +507,11 @@ fetched in test mode, its existing schedule stays due as before. Night hours app
 immediately again. Missing/malformed battery headers
 cannot combine stale readings to end test mode.
 
-The card shows idle time left, last seen, expected next fetch with a countdown, voltage,
-USB/charging and each recent picture action's delivery status. “Change waiting for the frame”
+The card's status line shows idle time left, last seen, expected next fetch with a countdown, voltage,
+USB/charging and what waits for the frame; its last item unfolds to each recent picture action's
+delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
+Settings changed, Smart fill, Test card, Dither comparison), whatever spelling the `kind` has; a kind
+it has no name for is shown in its own words, capitalised. “Change waiting for the frame”
 becomes “delivered” when a real GET acknowledges that action's offered ETag, including
 on the first 304 when the action leaves the picture unchanged; probes
 and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw.
@@ -495,8 +520,9 @@ a 304 adds only the requested sleep. Enabling test mode cannot wake a sleeping f
 until it connects, a long or unknown sleep shows a hint to press reset once, with the
 expected time when known. Picture errors carry the 60-second sleep header only while
 test mode is active; normal operation retains the firmware's error backoff.
-Actual wake timing and battery consumption remain marked
-“to be measured”, without numeric estimates.
+Actual wake timing and battery consumption are not measured yet: the two constants in
+`web/frames/openpaper.js` stay placeholders, without numeric estimates, and the page says what
+test mode costs only once both are real numbers.
 
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;
 non-OpenPaper clients receive 409 `wrong_type`, non-boolean input 400 `invalid_request`.
