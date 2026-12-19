@@ -632,12 +632,18 @@ playlist or schedule.
   settings and photo need the same one. Each of them holds a claim on that key: a frame on its
   picture now and next, or on its card or comparison, and on what its fetch or the page's
   preview asks for until it next says what it needs; a page on the samples it shows, for as long
-  as its lease lasts. A render that waits or runs stops when the last claim on its key is gone,
-  whichever frame or page started it: a comparison for good, anything else nobody waits for
-  unless it is past halfway, and what a request waited for finishes. A claim that came later,
-  from another frame or page, keeps it; a render that could not be stopped any more and is
-  needed again before it ends is kept, not rendered twice. Removing a frame takes its claims
-  and those of the pages that showed it.
+  as its lease lasts; and a caller that waits for the picture at once (a frame's fetch, the
+  page's preview), for its frame, until the render ends. A render that waits or runs stops when
+  the last claim on its key is gone, whichever frame or page started it: a comparison for good
+  (a waiting caller alone does not keep one), anything else unless it is past halfway. A claim
+  that came later, from another frame or page, keeps it; a render that could not be stopped any
+  more and is needed again before it ends is kept, not rendered twice. Removing a frame takes
+  its claims, those of the pages that showed it, and those of callers that still wait for its
+  picture (they are answered `503 render_pending`).
+  No render starts, or starts again, without a claim. A picture asked for while its stopped
+  render is still on its way out is `queued` at once, with its claims, and starts when that one
+  is gone; taken back before then, it is not rendered. A research render the renderer
+  interrupts for a frame that fetches is started again only while someone still needs it.
 - **Retry.** `POST /renders/<key>/retry` forgets the key's failure history (the retry delay, and
   the fallback to the calibrated method after three failures) and its failed outcome, then warms
   every OpenPaper frame as a settings change does, and starts the render again at once when a

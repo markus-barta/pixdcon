@@ -1371,7 +1371,8 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
   assert.match(due, /return now - renders\.askedAt >= \(busy \? POLL_BUSY_MS : POLL_MS\);/);
   const ask = functionSource(source, "askRenders");
   assert.match(ask, /const stats = await call\("GET", "\/api\/v2\/frames\/render-cache"\);/);
-  assert.match(ask, /if \(sig !== renders\.listSig \|\| !renders\.list\) \{\s*renders\.list = renders\.many\s*\? await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_MANY\}`\)\s*: await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_FEW\}`\);/);
+  // PIXD-192 r2 (2): the answer is held back until the kept row is there for it; the two are shown together.
+  assert.match(ask, /if \(sig !== renders\.listSig \|\| !renders\.list\) \{\s*const list = renders\.many\s*\? await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_MANY\}`\)\s*: await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_FEW\}`\);\s*const pin = await repin\(list\);\s*renders\.list = list;\s*renders\.pin = pin;\s*renders\.listSig = sig;\s*\}/);
   assert.match(functionSource(source, "tick"), /if \(!document\.hidden && rendersDue\(now\)\) void askRenders\(\);/);
   // The frames are polled faster while a comparison is on its way, like a picture that is being rendered.
   assert.match(functionSource(source, "pollEvery"), /\["rendering","queued"\]\.includes\(c\.comparison\?\.state\)/);
@@ -2074,6 +2075,116 @@ test("PIXD-192 (3): an open question to delete one photo's renders stays when th
   // "Delete all" has no row to keep.
   await api.cacheAction("rc-all-ask", card, button(""));
   assert.deepEqual([state.ask, state.pin], ["all", null]);
+});
+
+test("PIXD-192 r2 (2): a question asked on a row of the list still shown, while the kept row of another question is brought up to date for a new list, keeps its row: the list and the kept row change together", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const render = (/** @type {string} */ key, /** @type {number} */ size) => ({ key, look: "natural", mixing: "feedback", kind: "photo", bytes: size, at: NOW, frames: [] });
+  /** The cache as pixdcon has it: photos with their renders. The list's answer is its six largest. @type {Array<{guid: string, taken: string, renders: any[]}>} */
+  let cache = [9, 8, 7, 6, 5, 4, 3, 2].map((n) => ({ guid: `P-${n}`, taken: `2026-08-0${n}`, renders: [render(`a${n}`, n * 100_000), render(`b${n}`, n * 100_000)] }));
+  const sized = () => cache.map((photo) => ({ ...photo, bytes: photo.renders.reduce((sum, row) => sum + row.bytes, 0) })).sort((a, b) => b.bytes - a.bytes);
+  /** @type {Array<[string, string]>} */
+  const requests = [];
+  /** Answers pixdcon holds back, by a part of their address. @type {Map<string, PromiseWithResolvers<void>>} */
+  const held = new Map();
+  /** @type {any} */
+  const state = { stats: null, list: null, listSig: "", error: "", asking: false, askedAt: 0, many: false, ask: "", askOn: "", pin: null, busy: "", note: null };
+  const cancel = fakeEl();
+  /** @type {any} */
+  const card = { frame: paper(), form: { querySelector: () => cancel } };
+  const html = () => renders.cacheHtml(state.stats, state.list, { name: "living-room", clients: CLIENTS, looks: PRESETS, ask: state.askOn === "living-room" ? state.ask : "", many: state.many, busy: state.busy, note: state.note, pin: state.pin });
+  // The section as it stands on the page: written when the page paints, not whenever its state changes.
+  let shown = "";
+  let paints = 0;
+  const names = ["askRenders", "askedPhoto", "repin", "closeCacheAsk", "cacheAction"];
+  const api = runInNewContext(`const CACHE_FEW = ${renders.CACHE_FEW}; const CACHE_MANY = ${renders.CACHE_MANY};\n${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
+    renders: state, data: { clients: CLIENTS }, cards: new Map([["living-room", card]]), CSS: { escape: (/** @type {string} */ value) => value },
+    plural: parts.plural, bytes: parts.bytes, reason: (/** @type {Error} */ error) => error.message, refresh: async () => {},
+    paintAllRenders: () => {
+      paints += 1;
+      shown = html();
+    },
+    call: async (/** @type {string} */ method, /** @type {string} */ path) => {
+      requests.push([method, path]);
+      for (const [part, hold] of held) if (path.includes(part)) await hold.promise;
+      const all = sized();
+      if (path === "/api/v2/frames/render-cache") return { bytes: all.reduce((sum, photo) => sum + photo.bytes, 0), limitBytes: 1024 ** 3, entries: cache.reduce((sum, photo) => sum + photo.renders.length, 0), photos: cache.length };
+      if (path.startsWith("/api/v2/frames/render-cache/photos")) return { total: all.length, offset: 0, limit: 6, photos: all.slice(0, Number(/limit=(\d+)/.exec(path)?.[1])) };
+      const guid = decodeURIComponent(/\/photos\/([^/]+)\/renders$/.exec(path)?.[1] ?? "");
+      if (method === "DELETE") {
+        const gone = cache.find((photo) => photo.guid === guid)?.renders.length ?? 0;
+        cache = cache.filter((photo) => photo.guid !== guid);
+        return { deleted: gone };
+      }
+      return cache.find((photo) => photo.guid === guid)?.renders ?? [];
+    },
+  });
+  const rows = () => [...shown.matchAll(/<li class="rc-row( ask)?">.*?<\/li>/gs)].map(([row, ask]) => `${/data-guid="([^"]+)"/.exec(row)?.[1]}${ask ? "?" : ""}`);
+  const question = () => /<li class="rc-row ask">.*?<\/li>/s.exec(shown)?.[0] ?? "";
+  /** A button of the section as it is shown: one that is not there cannot be pressed. @param {string} act @param {string} guid */
+  const press = (act, guid) => {
+    assert.match(shown, new RegExp(`data-act="${act}" data-name="living-room" data-guid="${guid}"`), `${act} of ${guid} is on the page`);
+    return api.cacheAction(act, card, /** @type {any} */ ({ dataset: { guid } }));
+  };
+  const turn = () => new Promise((done) => setImmediate(done));
+  const asked = async (/** @type {string} */ part) => {
+    for (let round = 0; round < 200 && !requests.some(([, path]) => path.includes(part)); round++) await turn();
+    assert.ok(requests.some(([, path]) => path.includes(part)), `${part} was asked for`);
+  };
+  const listed = () => state.list.photos.map((/** @type {any} */ photo) => photo.guid);
+
+  await api.askRenders();
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4"]);
+  // B: the question for the sixth-largest photo.
+  await press("rc-ask", "P-4");
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4?"]);
+  // Two other photos grow past the fifth and the sixth: the six largest have neither P-4 (B) nor P-5 (A) any more.
+  for (const guid of ["P-3", "P-2"]) /** @type {any} */ (cache.find((photo) => photo.guid === guid)).renders.push(render(`c${guid}`, 900_000));
+  assert.deepEqual(sized().slice(0, 6).map((photo) => photo.guid), ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]);
+  // The page asks again. The new list is there; B's row is being brought up to date for it, and pixdcon takes its time.
+  held.set("/photos/P-4/renders", Promise.withResolvers());
+  requests.length = 0;
+  const painted = paints;
+  const asking = api.askRenders();
+  await asked("/photos/P-4/renders");
+  // Nothing was painted meanwhile: the page still shows the list it showed, and that is the list the page goes by.
+  assert.deepEqual([paints - painted, rows(), listed()], [0, ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4?"], ["P-9", "P-8", "P-7", "P-6", "P-5", "P-4"]], "shown and known are the same list");
+  // A: the delete button of a row that is on the page, and not on the new list.
+  await press("rc-ask", "P-5");
+  assert.deepEqual([state.ask, state.askOn, state.pin?.guid, rows(), cancel.focused], ["P-5", "living-room", "P-5", ["P-9", "P-8", "P-7", "P-6", "P-5?", "P-4"], 2], "A's question is open in its row");
+  assert.match(question(), /<button class="btn" type="button" data-act="rc-no" data-name="living-room">Cancel<\/button><button class="btn danger" type="button" data-act="rc-yes" data-name="living-room" data-guid="P-5">/);
+  // B's answer arrives. It is not A's row: A's is worked out against the new list, and the two are shown together.
+  /** @type {PromiseWithResolvers<void>} */ (held.get("/photos/P-4/renders")).resolve();
+  held.clear();
+  await asking;
+  assert.deepEqual(requests.map(([method, path]) => `${method} ${path.replace("/api/v2/frames", "")}`), ["GET /render-cache", "GET /render-cache/photos?limit=6", "GET /photos/P-4/renders", "GET /photos/P-5/renders"]);
+  assert.deepEqual([state.ask, state.askOn, state.pin?.guid, listed()], ["P-5", "living-room", "P-5", ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]]);
+  assert.deepEqual(rows(), ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6", "P-5?"], "the new list, and A's question after it");
+  assert.match(text(question()), /^Delete the 2 renders of the photo taken 5 Aug 2026 \(977 kB\)\? It is rendered again when a frame needs it\. Cancel Delete renders$/);
+  // Answered with yes: A's renders are deleted, once; B's are not.
+  requests.length = 0;
+  await press("rc-yes", "P-5");
+  assert.deepEqual(requests.filter(([method]) => method === "DELETE"), [["DELETE", "/api/v2/frames/photos/P-5/renders"]]);
+  assert.deepEqual([state.ask, state.busy, state.pin, state.note?.text, cache.some((photo) => photo.guid === "P-4"), rows()], ["", "", null, "Deleted 2 renders · 977 kB freed", true, ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]]);
+
+  // The question changes while its own answer is on its way, and back: the row is the last question's.
+  await press("rc-ask", "P-6");
+  /** @type {any} */ (cache.find((photo) => photo.guid === "P-4")).renders.push(render("d4", 2_000_000));
+  held.set("/photos/P-6/renders", Promise.withResolvers());
+  const again = api.askRenders();
+  await asked("/photos/P-6/renders");
+  assert.equal(api.closeCacheAsk(), true);
+  assert.deepEqual([state.ask, state.pin, rows()], ["", null, ["P-9", "P-8", "P-3", "P-7", "P-2", "P-6"]], "taken back while the new list waits");
+  /** @type {PromiseWithResolvers<void>} */ (held.get("/photos/P-6/renders")).resolve();
+  held.clear();
+  await again;
+  assert.deepEqual([state.ask, state.pin, rows()], ["", null, ["P-4", "P-9", "P-8", "P-3", "P-7", "P-2"]], "no row is kept for a question that was taken back");
+
+  // A question never opens without its row (the page and its state apart, however that came): the section is
+  // written anew and nothing is asked.
+  const before = paints;
+  await api.cacheAction("rc-ask", card, /** @type {any} */ ({ dataset: { guid: "P-0" } }));
+  assert.deepEqual([state.ask, state.askOn, state.pin, paints - before, question()], ["", "", null, 1, ""]);
 });
 
 test("PIXD-192 (4): \"Try again\" on a failed sample asks for that card's samples anew at once; a render that is no sample of the card does not", async () => {

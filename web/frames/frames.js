@@ -1699,6 +1699,12 @@ function rendersDue(now) {
 /**
  * Ask pixdcon how the renders stand (`GET /render-cache`), and the cache by photo when its totals, the frames'
  * pictures or the list's length changed (`GET /render-cache/photos`). One question at a time.
+ *
+ * `renders.list` and `renders.pin` are what the section shows. The list changes only here at the end, together
+ * with the kept row and in the turn that paints them (the row changes also where a question opens or closes, and
+ * is painted there). A new list is held back while the kept row is brought up to date for it (repin asks pixdcon):
+ * until then the section shows the list it showed, and a button on it finds its own row in `renders.list`
+ * (cacheAction). Were the list to change first, a question asked on a row of the list still shown would find no row.
  */
 async function askRenders() {
   if (renders.asking) return;
@@ -1708,11 +1714,13 @@ async function askRenders() {
     const stats = await call("GET", "/api/v2/frames/render-cache");
     const sig = JSON.stringify([stats.entries, stats.bytes, renders.many, (data?.clients ?? []).map((/** @type {any} */ c) => c.render?.id ?? "")]);
     if (sig !== renders.listSig || !renders.list) {
-      renders.list = renders.many
+      const list = renders.many
         ? await call("GET", `/api/v2/frames/render-cache/photos?limit=${CACHE_MANY}`)
         : await call("GET", `/api/v2/frames/render-cache/photos?limit=${CACHE_FEW}`);
+      const pin = await repin(list);
+      renders.list = list;
+      renders.pin = pin;
       renders.listSig = sig;
-      await repin();
     }
     renders.stats = stats;
     renders.error = "";
@@ -1736,37 +1744,45 @@ function askedPhoto() {
  * the question (`renders.pin`, cacheAction) and shown whenever the list does not have it (cacheHtml), until the
  * question is answered or taken back.
  *
- * Here, after a new list: the kept row is brought up to date. From the list while the photo is on it; else from
- * the photo's renders as they are now (`GET /photos/<guid>/renders`), so the question names what would be deleted.
- * When that cannot be had the row stays as it was known. A photo that has no renders any more has nothing to
- * delete: its question closes, and the section says why.
+ * Here, for a new list that is not shown yet: the kept row as it is to be shown with that list. From the list
+ * while the photo is on it; else from the photo's renders as they are now (`GET /photos/<guid>/renders`), so the
+ * question names what would be deleted. When that cannot be had the row stays as it was known. A photo that has no
+ * renders any more has nothing to delete: its question closes, and the section says why.
+ *
+ * The question may change while the renders are asked for (answered, taken back, or asked of another row of the
+ * list still shown): the row is then worked out for the question as it is now, against the same new list.
+ *
+ * @param {any} list the cache by photo as pixdcon just answered it
+ * @returns {Promise<any>} the row to keep beside that list; null for none
  */
-async function repin() {
-  const guid = askedPhoto();
-  if (!guid) return;
-  const listed = (renders.list?.photos ?? []).find((/** @type {any} */ photo) => photo.guid === guid);
-  if (listed) {
-    renders.pin = listed;
-    return;
-  }
-  let rows;
-  try {
-    rows = await call("GET", `/api/v2/frames/photos/${encodeURIComponent(guid)}/renders`);
-  } catch {
-    return;
-  }
-  // Answered or taken back while this was asked: the row is no longer this question's.
-  if (askedPhoto() !== guid || !Array.isArray(rows)) return;
-  if (rows.length === 0) {
-    renders.pin = null;
-    if (renders.ask === guid) {
-      renders.ask = "";
-      renders.askOn = "";
-      renders.note = { text: "Nothing to delete: that photo has no renders any more", tone: "ok", until: Date.now() + 12_000 };
+async function repin(list) {
+  for (let round = 0; round < 4; round++) {
+    const guid = askedPhoto();
+    if (!guid) return null;
+    const listed = (list?.photos ?? []).find((/** @type {any} */ photo) => photo.guid === guid);
+    if (listed) return listed;
+    /** @type {any} */
+    let rows = null;
+    try {
+      rows = await call("GET", `/api/v2/frames/photos/${encodeURIComponent(guid)}/renders`);
+    } catch {
+      // pixdcon does not answer: the row stays as it was known (below).
     }
-    return;
+    // Another question meanwhile: this answer is not its row.
+    if (askedPhoto() !== guid) continue;
+    if (!Array.isArray(rows)) break;
+    if (rows.length === 0) {
+      if (renders.ask === guid) {
+        renders.ask = "";
+        renders.askOn = "";
+        renders.note = { text: "Nothing to delete: that photo has no renders any more", tone: "ok", until: Date.now() + 12_000 };
+      }
+      return null;
+    }
+    return { guid, taken: renders.pin?.guid === guid ? renders.pin.taken : null, bytes: rows.reduce((/** @type {number} */ sum, /** @type {any} */ row) => sum + (Number(row.bytes) || 0), 0), renders: rows };
   }
-  renders.pin = { guid, taken: renders.pin?.guid === guid ? renders.pin.taken : null, bytes: rows.reduce((sum, row) => sum + (Number(row.bytes) || 0), 0), renders: rows };
+  // As it was known when its question was asked (cacheAction took it from what was shown).
+  return renders.pin?.guid === askedPhoto() ? renders.pin : null;
 }
 
 /** What the page knows of the renders changed: every OpenPaper card says it anew (slots that show the same stay). */
@@ -1863,10 +1879,18 @@ async function cacheAction(act, card, button) {
     return;
   }
   if (act === "rc-ask" || act === "rc-all-ask") {
-    renders.ask = act === "rc-ask" ? (button.dataset.guid ?? "") : "all";
+    const what = act === "rc-ask" ? (button.dataset.guid ?? "") : "all";
+    // The row of the button, as the section shows it: `renders.list` and `renders.pin` are what is shown (askRenders).
+    const row = what === "all" ? null : [renders.pin, ...(renders.list?.photos ?? [])].find((/** @type {any} */ photo) => photo?.guid === what);
+    // No question without its row: it would have no Cancel and no button. The section is written anew instead.
+    if (what !== "all" && !row) {
+      paintAllRenders();
+      return;
+    }
+    renders.ask = what;
     renders.askOn = name;
     // The asked photo's row is kept from here on: a list that no longer has it does not take the question away.
-    renders.pin = [renders.pin, ...(renders.list?.photos ?? [])].find((/** @type {any} */ photo) => photo?.guid === renders.ask) ?? null;
+    renders.pin = row ?? null;
     renders.note = null;
     paintAllRenders();
     /** @type {HTMLElement|null|undefined} */ (card.form?.querySelector('[data-act="rc-no"]'))?.focus();

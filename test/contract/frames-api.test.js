@@ -2300,6 +2300,100 @@ test("PIXD-192 (1): a comparison two frames share is rendered once, goes on whil
   assert.deepEqual([jobs.failures.size, [...jobs.holders.values()].some((holder) => holder.frame === "paper2")], [0, false]);
 });
 
+test("PIXD-192 r2 (1): a comparison asked for again while its stopped render is still on its way out, and taken back before that one is gone (the frame removed, the comparison ended, another photo chosen), is not rendered again", async (t) => {
+  const s = await paperStack(t);
+  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper2" } })).status, 201);
+  await s.settled();
+  const jobs = s.frames.openpaper.jobs;
+  /** A comparison render the pool stops for good at once, and that is gone only when `gone()` is called: as while
+   * the guard still clears its marker. @type {Array<{cancelled: boolean[], done: PromiseWithResolvers<void>, gone: () => void}>} */
+  const running = [];
+  s.frames.deps.render.renderSpectraComparison = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options, /** @type {any} */ control) => {
+    const mine = { cancelled: /** @type {boolean[]} */ ([]), done: /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers()), gone: () => {} };
+    running.push(mine);
+    control.progress(0.6);
+    control.cancel = (/** @type {boolean} */ stopping = false) => {
+      mine.cancelled.push(stopping);
+      if (!stopping) return false;
+      mine.gone = () => mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+      return true;
+    };
+    await mine.done.promise;
+    return Buffer.from(JSON.stringify(["comparison", file, options]));
+  };
+  const turn = () => new Promise((done) => setImmediate(done));
+  const until = async (/** @type {() => boolean} */ check) => {
+    for (let round = 0; round < 2000 && !check(); round++) await turn();
+    assert.equal(check(), true);
+  };
+  const view = async (/** @type {string} */ name) => (await s.call("GET", s.base)).body.clients.find((/** @type {any} */ c) => c.name === name)?.comparison;
+  const compare = (/** @type {string} */ name) => s.call("POST", `${s.base}/clients/${name}/comparison-card`);
+  const end = (/** @type {string} */ name) => s.call("DELETE", `${s.base}/clients/${name}/comparison-card`);
+  const waiting = () => [...jobs.pending.values()].filter((job) => job.kind === "comparison" && !job.stopped);
+  /** paper's comparison renders and is ended: stopped, and still on its way out. Then `name` asks for the same
+   * picture. @param {string} name @param {number} n the renders that began by then @returns {Promise<string>} its key */
+  const behind = async (name, n) => {
+    assert.equal((await compare("paper")).status, 200);
+    await until(() => running.length === n);
+    const key = (await view("paper")).id;
+    assert.deepEqual((await end("paper")).body, { ok: true, ended: true });
+    await until(() => running[n - 1].cancelled.includes(true));
+    assert.deepEqual([jobs.pending.get(key)?.stopped, jobs.claims(key)], [true, []], "stopped, on its way out");
+    assert.equal((await compare(name)).status, 200);
+    await until(() => jobs.claims(key).some((claim) => claim.frame === name));
+    const asked = await view(name);
+    // It is in the queue from that moment, as that frame's, and the frame's view says so; it has not begun.
+    assert.deepEqual([asked.id, asked.state, waiting().map((job) => job.frame), running.length], [key, "queued", [name], n]);
+    return key;
+  };
+  /** The stopped render is gone, and whatever was to follow it has happened: `began` renders began in all, no more.
+   * @param {number} n @param {number} began @param {string} why */
+  const gone = async (n, began, why) => {
+    running[n - 1].gone();
+    for (let round = 0; round < 50; round++) await turn();
+    assert.equal(running.length, began, why);
+    await s.settled();
+  };
+
+  try {
+    // The gate's first case: the frame that asked is removed while its request waits.
+    let key = await behind("paper2", 1);
+    assert.equal((await s.call("DELETE", `${s.base}/clients/paper2`)).status, 200);
+    assert.deepEqual(jobs.claims(key), []);
+    await gone(1, 1, "not rendered for a frame that is gone");
+    assert.deepEqual([waiting().length, jobs.claims(key), jobs.failures.size, [...jobs.holders.values()].some((holder) => holder.frame === "paper2")], [0, [], 0, false]);
+    assert.equal((await s.call("GET", `${s.base}/render-cache`)).body.recent.some((/** @type {any} */ row) => row.kind === "comparison"), false);
+
+    // The second: the frame says it needs another picture while its request waits. By ending the comparison,
+    key = await behind("paper", 2);
+    assert.deepEqual((await end("paper")).body, { ok: true, ended: true });
+    assert.deepEqual(jobs.claims(key), []);
+    await gone(2, 2, "not rendered: ended while it waited");
+    assert.deepEqual([waiting().length, jobs.failures.size], [0, 0]);
+    // and by being given another photo.
+    key = await behind("paper", 3);
+    assert.equal((await s.call("POST", `${s.base}/clients/paper/next`, { body: { step: 1 } })).status, 200);
+    await until(() => jobs.claims(key).length === 0);
+    await gone(3, 3, "not rendered: another photo chosen while it waited");
+    assert.deepEqual([waiting().length, jobs.failures.size, await view("paper")], [0, 0, null]);
+    await s.call("POST", `${s.base}/clients/paper/next`, { body: { photo: null } });
+    await s.settled();
+
+    // Still asked for when the stopped one is gone: it is rendered then, once, and ends like any comparison.
+    key = await behind("paper", 4);
+    running[3].gone();
+    await until(() => running.length === 5);
+    assert.deepEqual([(await view("paper")).state, waiting().map((job) => job.key), jobs.claims(key).map((claim) => claim.frame)], ["rendering", [key], ["paper"]]);
+    await end("paper");
+    await until(() => running[4].cancelled.includes(true));
+    await gone(5, 5, "rendered once");
+    assert.deepEqual([waiting().length, jobs.failures.size], [0, 0]);
+  } finally {
+    // Whatever went wrong above: no render is left running for the service's stop to wait for.
+    for (const mine of running) mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+  }
+});
+
 test("PIXD-192 (1): sample renders the pages of two frames ask for are held by both leases: one ending leaves what the other holds, the last one ending stops them", async (t) => {
   /** @type {Array<{name: string, cancelled: boolean, done: PromiseWithResolvers<void>}>} */
   const held = [];
