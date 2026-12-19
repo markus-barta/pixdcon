@@ -284,7 +284,15 @@ export class FrameClients {
     // What the preset step changed of the values the file had is a change of the picture like one made in the page:
     // it gets a picture action, so the next real fetch decides afresh (in test mode too) and the page says that it
     // waits for the frame. (A value the file never had is a setting added, as ever: a new revision, nothing more.)
-    const preset = followed !== stored ? ["dither", "prepare"].filter((key) => stored[key] !== undefined && settings[key] !== stored[key]) : [];
+    // PIXD-194: a frame that never chose a caption style gets the pixel letters, a change of its picture wherever it
+    // shows a caption (Markus 2026-12-19: switch now). Like the preset step, one action, so the next real fetch
+    // decides afresh in test mode too; a frame without a date or a number keeps its picture and gets none.
+    const captions = type === "openpaper" && stored.caption_font === undefined && settings.caption_font !== "classic" &&
+      (settings.date !== "off" || settings.number !== "off") ? ["caption_font", "caption_edge"] : [];
+    const preset = [
+      ...(followed !== stored ? ["dither", "prepare"].filter((key) => stored[key] !== undefined && settings[key] !== stored[key]) : []),
+      ...captions,
+    ];
     const pictureRevision = (Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0) + (preset.length ? 1 : 0);
     return {
       type,

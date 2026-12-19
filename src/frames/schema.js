@@ -142,8 +142,13 @@ export const CLIENT_TYPES = Object.freeze({
       dither: { kind: "enum", values: METHODS, default: NATURAL.dither },
       serpentine: { kind: "enum", values: [false, true], default: true },
       caption_inset: { kind: "int", min: 0, max: 240, default: 36 },
+      // How the date and the number are drawn (PIXD-194, Markus 2026-12-19): classic is the Cormorant caption with
+      // its white ring, as until then; tiny (3×5) and small (5×7) are white pixel letters (pixel-font.js), with the
+      // black edge of caption_edge, which only they have. The date and number settings still switch each off.
+      caption_font: { kind: "enum", values: ["classic", "tiny", "small"], default: "tiny" },
+      caption_edge: { kind: "enum", values: ["none", "shadow", "ring"], default: "ring" },
     },
-    renderKeys: ["fit", "orientation", "date", "number", "look", "inks", "custom_inks", "accent", "prepare", "optimize", "brightness", "saturation", "contrast", "dither", "serpentine", "caption_inset"],
+    renderKeys: ["fit", "orientation", "date", "number", "look", "inks", "custom_inks", "accent", "prepare", "optimize", "brightness", "saturation", "contrast", "dither", "serpentine", "caption_inset", "caption_font", "caption_edge"],
   },
   ipad: {
     label: "iPad frame",

@@ -11,8 +11,11 @@
  * similar average RGB to grey cannot take the place of black/white dots.
  * Calibration affects the photo and ramps only. The BMP and its preview
  * always use the six original measured RGB values.
- * Captions follow dithering, Cormorant Garamond SemiBold Italic at 48 px em,
- * binary black with a white ring; no coloured or grey caption edge pixels.
+ * Captions follow dithering, black and white only, no coloured or grey edge
+ * pixels: Classic is Cormorant Garamond SemiBold Italic at 48 px em, black
+ * with a white ring (the renderer's own, when a render names none); Tiny and
+ * Small are white pixel letters with a black edge or none (pixel-font.js,
+ * PIXD-194).
  * Compose upright, turn counter-clockwise into the fixed portrait buffer.
  * CPU work belongs in render-worker.js, never the controller event loop.
  */
@@ -29,6 +32,7 @@ import sharp from "sharp";
 import { createHash } from "node:crypto";
 import { drawCoverage, measure } from "./caption-font.js";
 import { captionText } from "./caption-text.js";
+import { CAPTION_EDGES, CAPTION_FONTS, drawPixelCaption, isPixelFont } from "./pixel-font.js";
 import { cleanFocus, intoBuffer, preparePhoto } from "./photo-layout.js";
 
 export const WIDTH = 1200;
@@ -98,7 +102,8 @@ export const CALIBRATION_HASH = createHash("sha256")
 /** @typedef {{name: string, index: number, rgb: number[], mixLab?: number[]}} Ink */
 /** @typedef {{saturation?: number, contrast?: number}} Tone */
 /** @typedef {{method?: Dither, serpentine?: boolean}} Mixing */
-/** @typedef {{look?:string, inks?:string, accent?:string, custom_inks?:string[], brightness?:number, optimize?:boolean, prepare?:string, comparison?:string, progress?:(value:number)=>void, orientation?: 0|90|180|270, fit?: "fit"|"fill"|"smart", crop?: import("./smart-crop.js").Rect|null, focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
+/** @typedef {{look?:string, inks?:string, accent?:string, custom_inks?:string[], brightness?:number, optimize?:boolean, prepare?:string, comparison?:string, progress?:(value:number)=>void, orientation?: 0|90|180|270, fit?: "fit"|"fill"|"smart", crop?: import("./smart-crop.js").Rect|null, focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string, caption_font?: "classic"|import('./pixel-font.js').PixelFontName, caption_edge?: import('./pixel-font.js').CaptionEdge}} Options */
+/** @typedef {{font: string, edge: import('./pixel-font.js').CaptionEdge}} CaptionStyle */
 const KERNELS = Object.freeze({
   "jarvis-judice-ninke": {
     divisor: 48,
@@ -300,6 +305,16 @@ function settings(o) {
     throw new RangeError("invalid Spectra mixing");
   if (o.fit !== undefined && !["fit", "fill", "smart"].includes(o.fit))
     throw new RangeError("invalid fit");
+  /** @type {CaptionStyle} */
+  const captionStyle = {
+    font: o.caption_font ?? "classic",
+    edge: o.caption_edge ?? "ring",
+  };
+  if (
+    !CAPTION_FONTS.includes(captionStyle.font) ||
+    !CAPTION_EDGES.includes(captionStyle.edge)
+  )
+    throw new RangeError("invalid caption");
   return {
     ...o,
     orientation,
@@ -311,6 +326,7 @@ function settings(o) {
     fit: o.fit ?? "fill",
     crop: o.crop,
     focus: cleanFocus(o.focus),
+    captionStyle,
   };
 }
 
@@ -584,9 +600,14 @@ export function renderPixels(rgb, width, height, options) {
   return dots;
 }
 
-/** @param {Uint8Array} picture @param {number} w @param {number} h @param {string} text @param {number} inset @param {boolean} right */
-function caption(picture, w, h, text, inset, right) {
+/** Bottom left or bottom right, inside the inset, in the render's caption style.
+ * @param {Uint8Array} picture @param {number} w @param {number} h @param {string} text @param {number} inset @param {boolean} right @param {CaptionStyle} style */
+function caption(picture, w, h, text, inset, right, style) {
   if (!text) return;
+  if (isPixelFont(style.font)) {
+    drawPixelCaption(picture, w, h, text, { font: style.font, edge: style.edge, inset, right });
+    return;
+  }
   const size = CALIBRATION.captionSize;
   const width = Math.min(w - 2 * inset, Math.ceil(measure(text, size)) + 8);
   const height = 68;
@@ -681,8 +702,9 @@ export async function renderSpectra(input, options = {}) {
     captionText(options.date ?? "off", options.taken ?? ""),
     s.inset,
     false,
+    s.captionStyle,
   );
-  caption(picture, w, h, options.number ?? "", s.inset, true);
+  caption(picture, w, h, options.number ?? "", s.inset, true, s.captionStyle);
   return encodeBmp(intoBuffer(picture, w, h, s.orientation, WIDTH, HEIGHT));
 }
 
@@ -769,7 +791,7 @@ export async function renderSpectraCard(options = {}) {
   return encodeBmp(intoBuffer(picture, w, h, s.orientation, WIDTH, HEIGHT));
 }
 
-/** Same face-focused crop in every quarter; labels use binary caption inks.
+/** Same face-focused crop in every quarter; labels are captions in the render's caption style.
  * Comparison uses current contrast/scan and fixed JJN/Sierra 2 × saturation 1/1.3.
  * The research comparison shows Feedback, Balance and Print on the measured
  * mixtures, then the photo as it is set ("Current"). When that is one of the
@@ -824,6 +846,7 @@ export async function renderSpectraComparison(input, options = {}) {
         : `${quarter < 2 ? "Jarvis–Judice–Ninke" : "Sierra 2"} / ${saturation}`,
       s.inset,
       false,
+      s.captionStyle,
     );
     const x0 = (quarter % 2) * qw,
       y0 = Math.floor(quarter / 2) * qh;
