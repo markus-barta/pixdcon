@@ -55,6 +55,12 @@ import {
   nextLocalTime,
 } from "./playlist.js";
 
+/** How a render is asked for, beyond the frame's own settings. `patch`: picture settings as a PATCH would leave
+ * them, for a question of the page (the photo in another look or method; its own look does not apply then), which
+ * changes nothing for the frame. `numbering`: the album by date, when the caller has it already (many photos in one
+ * answer). `reason`: what the render is for, said in the queue.
+ * @typedef {{patch?: Record<string, unknown>, numbering?: import('./service.js').AlbumPhoto[], reason?: import('./render-jobs.js').Reason}} As */
+
 /** @param {Buffer} bytes @param {string} identity */
 const tagOf = (bytes, identity) =>
   `"${createHash("sha256").update(identity).update(bytes).digest("hex")}"`;
@@ -405,16 +411,20 @@ export class OpenPaperFrames {
       (a, b) => a.taken.localeCompare(b.taken) || a.guid.localeCompare(b.guid),
     );
   }
-  /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [calibrated] */
-  options(name, guid, card = false, calibrated = false) {
+  /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [calibrated] @param {As} [as] */
+  options(name, guid, card = false, calibrated = false, as = {}) {
     const c = this.client(name);
-    const all = this.numbering();
+    const all = as.numbering ?? this.numbering();
     const index = all.findIndex((p) => p.guid === guid) + 1;
+    const patch = as.patch;
     const raw = Object.fromEntries(
-      CLIENT_TYPES.openpaper.renderKeys.map((key) => [key, c.settings[key]]),
+      CLIENT_TYPES.openpaper.renderKeys.map((key) => [
+        key,
+        patch && Object.hasOwn(patch, key) ? patch[key] : c.settings[key],
+      ]),
     );
     const orientation = openPaperOrientation(c);
-    const look = c.photoLooks?.[guid];
+    const look = patch ? undefined : c.photoLooks?.[guid];
     const settings = {
       ...raw,
       ...(look ? { ...preset(look), accent: c.settings.accent } : {}),
@@ -458,14 +468,14 @@ export class OpenPaperFrames {
       )
       .digest("hex");
   }
-  /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [calibrated] */
-  request(name, guid, card = false, calibrated = false) {
+  /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [calibrated] @param {As} [as] */
+  request(name, guid, card = false, calibrated = false, as = {}) {
     const kind = card
       ? this.client(name).comparisonPhoto
         ? "comparison"
         : "card"
       : "photo";
-    const options = this.options(name, guid, card, calibrated);
+    const options = this.options(name, guid, card, calibrated, as);
     const source = this.key(name, guid, options);
     const key = card
       ? createHash("sha256")
@@ -480,6 +490,7 @@ export class OpenPaperFrames {
       look: String(options.look),
       mixing: String(options.dither),
       calibrated: options.dither === CALIBRATED.dither && options.prepare === CALIBRATED.prepare,
+      ...(as.reason ? { reason: as.reason } : {}),
     };
   }
   /** @param {string} guid */
@@ -573,11 +584,11 @@ export class OpenPaperFrames {
     return Math.min(cap, RENDER_RETRY_SECONDS * 2 ** Math.min(failures, 11));
   }
 
-  /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [background] @param {boolean} [calibrated] */
-  async rendered(name, guid, card = false, background = false, calibrated = false) {
-    const wanted = this.request(name, guid, card);
+  /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [background] @param {boolean} [calibrated] @param {As} [as] */
+  async rendered(name, guid, card = false, background = false, calibrated = false, as = {}) {
+    const wanted = this.request(name, guid, card, false, as);
     calibrated ||= this.fallback(wanted);
-    const request = calibrated ? this.request(name, guid, false, true) : wanted;
+    const request = calibrated ? this.request(name, guid, false, true, as) : wanted;
     const failure = this.jobs.failures.get(request.key);
     if (failure && !this.jobs.pending.has(request.key) &&
         this.deps.clock.now() - failure.last < 1000 * this.retrySeconds(name, failure.count - 1))
@@ -585,7 +596,7 @@ export class OpenPaperFrames {
     const source = this.fingerprint(guid);
     const owner = this.client(name);
     const photo = this.deps.album.photo(guid);
-    const options = this.options(name, guid, card, calibrated);
+    const options = this.options(name, guid, card, calibrated, as);
     return this.jobs.run(
       request,
       background,
@@ -726,7 +737,7 @@ export class OpenPaperFrames {
     this.jobs.retain(name, keys);
     for (const guid of wanted)
       if (guid && !(deferResearch && RESEARCH.includes(String(this.options(name, guid).dither))))
-        void this.rendered(name, guid, false, true).catch(() => {});
+        void this.rendered(name, guid, false, true, false, { reason: guid === current ? "current" : "next" }).catch(() => {});
   }
   /** @param {string} name @param {string|null} [guid] */
   async preview(name, guid = null) {
@@ -747,6 +758,9 @@ export class OpenPaperFrames {
       name,
       wanted ?? "test-card",
       !guid && c.testCard === true,
+      false,
+      false,
+      { reason: "preview" },
     );
     if (!this.deps.render.spectraPreview)
       throw new Error("Spectra preview unavailable");
@@ -1072,7 +1086,7 @@ export class OpenPaperFrames {
         bmp = await Promise.race([
           // Auto may change orientation between legs. Let the real GET
           // promote this job or preempt the probe's speculative variant.
-          this.rendered(name, guid, card, probe && slow, calibrated),
+          this.rendered(name, guid, card, probe && slow, calibrated, { reason: "fetch" }),
           this.deps.clock
             .sleep(
               Math.max(

@@ -96,6 +96,18 @@ export function chipsHtml(frame, rendering, now) {
     if (typeof state.volts === "number") chips.push(`<span class="chip${low ? " warn" : ""}"><span class="num">${state.volts.toFixed(2)} V</span>${low ? " · low" : ""}</span>`);
     if (state.usb === true) chips.push('<span class="chip">USB</span>');
     if (state.charging === true) chips.push('<span class="chip">Charging</span>');
+    if (frame.testMode?.until > now) chips.push(`<span class="chip">${icon("clock")}Test mode</span>`);
+    // How the picture it gets next stands (PIXD-190), while that is not simply "ready".
+    const render = frame.render;
+    const about = ' title="The picture this frame gets next"';
+    if (render?.state === "rendering") {
+      const pct = typeof render.progress === "number" ? Math.max(0, Math.min(100, Math.round(render.progress * 100))) : null;
+      chips.push(
+        `<span class="chip"${about}>${icon("spinner")}${pct === null ? "" : `<span class="num">${pct} %</span>`}<span class="chip-d">next picture rendering</span>${pct === null ? "" : `<span class="chip-m" aria-hidden="true"><i style="width:${pct}%"></i></span>`}</span>`,
+      );
+    } else if (render?.state === "queued") chips.push(`<span class="chip"${about}>${icon("clock")}Next picture<span class="chip-d">queued</span></span>`);
+    else if (render?.state === "missing") chips.push(`<span class="chip"${about}>${icon("clock")}Next picture<span class="chip-d">not rendered yet</span></span>`);
+    else if (render?.state === "failed") chips.push(`<span class="chip bad"${about}>${icon("alert")}Next picture not rendered</span>`);
   }
   const battery = state.battery ?? {};
   if (typeof battery.pct === "number") {

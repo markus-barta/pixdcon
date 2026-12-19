@@ -1,4 +1,4 @@
-/* global document, window, CSS, Element, HTMLElement, HTMLFormElement, HTMLImageElement, HTMLInputElement */
+/* global document, window, CSS, Element, HTMLDetailsElement, HTMLElement, HTMLFormElement, HTMLImageElement, HTMLInputElement, HTMLSelectElement */
 /**
  * The photo frames of the Devices page (PIXD-136; first a page of their own,
  * /frames.html, now a part of Devices: one list of what hangs on the wall).
@@ -62,7 +62,7 @@
  * next fetch or sync, battery, what of the page's doing has yet to reach the
  * frame, test mode's time left), then what can be done, grouped by what it
  * is for: the picture (previous, choose a photo, next; the iPad's show),
- * trying things out (test card, dither comparison, smart crops, OpenPaper's
+ * trying things out (OpenPaper's comparison, test card, smart crops, its
  * test mode), and the device's own matters (a new password, which asks
  * first, in place). "Choose a photo" opens a grid of the album's thumbnails
  * (picker.js) for every frame that gets its pictures from pixdcon; its
@@ -70,6 +70,22 @@
  * went is said in its group and keeps no line free for it: what went through
  * on the picture stands beside the group's name, what did not gets a line
  * of its own under the buttons.
+ *
+ * An OpenPaper frame's renders (PIXD-190). Its settings open with nine looks,
+ * each with a sample of the photo on the frame, and Fine-tune under them
+ * (looks.js draws both; settings.js makes them rows of the form like every
+ * other). The samples are renders pixdcon keeps under the key the frame's
+ * own picture would have: the page asks which they are while the looks are
+ * in sight (`GET …/clients/<name>/samples`, with the methods once Fine-tune
+ * is unfolded), again while one is still being rendered, and shows the small
+ * pictures of those that are ready. Under the picture, Try out begins with
+ * "Compare on the frame": one block that sends the comparison, says where it
+ * is, and once the frame has it takes the winner. After the picture's
+ * settings come two sections for all frames, Rendering and Render cache
+ * (renders.js), asked for with the overview's rhythm while they are in
+ * sight. What the frame itself waits for is said where its state is said:
+ * its status line, its chips, its caption, and the card's alert when its
+ * next picture was not rendered.
  *
  * Contract of the frames: PAIMOS knowledge `guideline photo-frame-client-api`.
  *
@@ -86,6 +102,7 @@ import {
   GUID,
   PHASES,
   agoHtml,
+  bytes,
   captionHtml,
   nextCaptionHtml,
   chipsHtml,
@@ -102,7 +119,9 @@ import {
   taken,
   tileDate,
 } from "./parts.js";
-import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncRow, valueText } from "./settings.js";
+import { lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
+import { CACHE_FEW, CACHE_MANY, cacheHtml, compareHtml, compareLiveText, comparePointerHtml, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
+import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
 import { createPairingAnswers, seatPairing } from "./pairing.js";
@@ -119,7 +138,8 @@ const TILES = 21;
 /**
  * @typedef {object} Picker the open photo chooser of a frame (picker.js)
  * @property {HTMLDialogElement} dialog
- * @property {Array<{guid: string, taken: string}>} photos what the frame may show, newest first
+ * @property {Array<{guid: string, taken: string, renders?: any[]}>} photos what the frame may show, newest first; for
+ *   OpenPaper each with the renders it has (`renders`: an array, empty for none)
  * @property {"loading"|"ready"|"empty"|"failed"} state
  * @property {number} page the page of tiles on screen
  * @property {number} active the photo that is the grid's tab stop, in the whole list
@@ -157,6 +177,12 @@ const TILES = 21;
  * @property {boolean} imgShown a picture is on screen (it stays until the next one loaded)
  * @property {number} imgFails
  * @property {number} retryAt
+ * @property {Note|null} cpNote how the last step of "Compare on the frame" went (the method chosen, or why not)
+ * @property {string|null} cpSaid what the screen reader was last told of the comparison; null before the first paint
+ * @property {{sig: string, answer: any, asking: boolean, askedAt: number, error: string}} samples the samples of the
+ *   frame's photo in every look and method (OpenPaper): what they were asked for, pixdcon's answer, and whether a
+ *   question is on its way
+ * @property {string} looking the photo whose own look is being saved in the chooser, "" for none
  */
 
 /** @type {HTMLElement|null} */
@@ -179,6 +205,25 @@ let answered = 0;
 let nextUid = 1;
 /** @type {Map<string, Card>} */
 const cards = new Map();
+
+/**
+ * How the OpenPaper renders stand, for all frames (PIXD-190): the cache's totals, the queue, the last outcomes and
+ * what failed (`stats`), and the cache by photo (`list`). Asked for only while a card shows them. The cache's
+ * question before a deletion is one at a time and belongs to the card it was asked on.
+ */
+const renders = {
+  /** `GET /render-cache`, null before the first answer. @type {any} */ stats: null,
+  /** `GET /render-cache/photos`, null before the first answer. @type {any} */ list: null,
+  /** What `list` was asked for: it is asked anew when this changes. */ listSig: "",
+  error: "",
+  asking: false,
+  askedAt: 0,
+  /** The long list of photos is shown. */ many: false,
+  /** The guid whose deletion is asked, "all" for every render, "" for none; and the frame whose card asks. */ ask: "",
+  askOn: "",
+  /** What is being deleted: a guid or "all", "" for nothing. */ busy: "",
+  /** @type {Note|null} */ note: null,
+};
 
 const ui = {
   /** @type {Note|null} */ msg: null,
@@ -237,10 +282,16 @@ function keepFocus(scope, paint) {
   const inside = active instanceof HTMLElement && scope.contains(active) ? active : null;
   let key = "";
   if (inside?.id) key = `#${CSS.escape(inside.id)}`;
-  else if (inside?.dataset.act)
-    key = `[data-act="${CSS.escape(inside.dataset.act)}"]${inside.dataset.name ? `[data-name="${CSS.escape(inside.dataset.name)}"]` : ""}`;
+  else if (inside?.dataset.act) {
+    // … and on the same photo, render or method, where a slot has several buttons of one action (PIXD-190).
+    const more = ["guid", "id", "method"].map((part) => (inside.dataset[part] ? `[data-${part}="${CSS.escape(inside.dataset[part] ?? "")}"]` : "")).join("");
+    key = `[data-act="${CSS.escape(inside.dataset.act)}"]${inside.dataset.name ? `[data-name="${CSS.escape(inside.dataset.name)}"]` : ""}${more}`;
+  }
   paint();
-  if (inside && !inside.isConnected && key) /** @type {HTMLElement|null} */ (scope.querySelector(key))?.focus();
+  if (!inside || !key) return;
+  if (!inside.isConnected) /** @type {HTMLElement|null} */ (scope.querySelector(key))?.focus();
+  // Carried over into what was built anew (buildForm: data-keep): it is the same element, but being moved took its focus.
+  else if (document.activeElement !== inside) inside.focus();
 }
 
 /** @param {string} text @param {"ok"|"bad"} [tone] the page's own line: outcomes that have no place of their own */
@@ -312,7 +363,7 @@ async function refresh() {
 
 function pollEvery() {
   if (!data || loadError) return POLL_MS;
-  const waiting = (data.clients ?? []).some((/** @type {any} */ c) => c.lastSet?.status === "pending" || c.pendingCommands > 0 || ["rendering","queued"].includes(c.render?.state));
+  const waiting = (data.clients ?? []).some((/** @type {any} */ c) => c.lastSet?.status === "pending" || c.pendingCommands > 0 || ["rendering","queued"].includes(c.render?.state) || ["rendering","queued"].includes(c.comparison?.state));
   return data.album?.syncing || waiting ? POLL_BUSY_MS : POLL_MS;
 }
 
@@ -560,6 +611,7 @@ function cardHtml(frame, uid) {
     <button class="btn fc-toggle" type="button" data-act="toggle" data-name="${name}" aria-expanded="false" aria-controls="${uid}-more"><span>Settings</span>${icon("down", "")}</button>
     <p class="fc-alert" role="alert" hidden></p>
     <div class="fc-body">
+      ${paper ? '<p class="fc-alert fc-ralert" role="alert" hidden></p>' : ""}
       <div class="fc-device">
         <div class="dv" data-kind="${paper ? "openpaper" : images ? "paper" : "pad"}" data-rot="0" data-state="empty">
           <div class="dv-body"><div class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden></div></div>
@@ -568,7 +620,6 @@ function cardHtml(frame, uid) {
           <button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("right", "")}</button>
         </div>
         <p class="dv-cap"></p>
-        ${paper ? '<p class="fp-render" role="status" hidden></p>' : ""}
         <div class="fp">
           <div class="fp-status" role="group" aria-label="How the frame stands" hidden></div>
           <p class="vh fp-live" aria-live="polite"></p>
@@ -580,8 +631,8 @@ function cardHtml(frame, uid) {
           </section>
           <section class="fp-g fp-try" aria-labelledby="${uid}-g-try">
             <h4 class="fp-h" id="${uid}-g-try">Try out</h4>
-            ${paper ? `<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="${name}">Test card</button><button class="btn" type="button" data-act="op-comparison" data-name="${name}">Compare dithers</button></div>` : ""}
-            <button class="btn sc-open" type="button" data-act="crops" data-name="${name}">Review smart crops</button>
+            ${paper ? `<div class="cp" role="group" aria-label="Compare on the frame"></div><p class="vh cp-live" aria-live="polite"></p>` : ""}
+            ${paper ? `<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="${name}">Test card</button>` : ""}<button class="btn sc-open" type="button" data-act="crops" data-name="${name}">Review smart crops</button>${paper ? "</div>" : ""}
             ${paper ? `<div class="fp-mode"><button class="fp-sw" type="button" role="switch" aria-checked="false" data-act="op-mode" data-name="${name}"><span class="sw-t" aria-hidden="true"></span><span>Test mode</span></button><div class="fp-mode-hint"></div></div>` : ""}
             <p class="fp-note fp-try-note slot" role="status" aria-live="polite"></p>
           </section>
@@ -614,7 +665,9 @@ function newCard(frame) {
       read: () => (card.form ? readForm(card.form) : {}),
       problem: (key) => (card.form ? problemOf(card.form, key) : ""),
       patch: async (body) => {
-        const answer = await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}`, body);
+        // A look goes with the two-tone colour as it is chosen, so the colour stays (looks.js: lookPatch).
+        const sent = card.frame.type === "openpaper" && card.form && body.settings ? { ...body, settings: lookPatch(body.settings, readForm(card.form).accent) } : body;
+        const answer = await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}`, sent);
         if (typeof answer?.warning === "string") say(answer.warning, "bad"); // applied, not on disk yet (PIXD-158)
         return answer;
       },
@@ -648,6 +701,10 @@ function newCard(frame) {
     imgShown: false,
     imgFails: 0,
     retryAt: 0,
+    cpNote: null,
+    cpSaid: null,
+    samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "" },
+    looking: "",
   };
   return card;
 }
@@ -660,8 +717,22 @@ function sigOf(frame) {
 /** @param {Card} card build the form anew from the frame as last answered */
 function buildForm(card) {
   const host = cq(card, ".fc-settings");
+  // What the form holds that is not built from the frame's settings stays the same element across a rebuild (an
+  // element with data-keep: a sample's pictures, the Rendering and Render cache sections), so nothing is loaded
+  // anew and nothing flickers; and Fine-tune stays folded or unfolded as the person left it.
+  /** @type {Map<string, Element>} */
+  const kept = new Map();
+  for (const element of host.querySelectorAll("[data-keep]")) kept.set(element.getAttribute("data-keep") ?? "", element);
+  const fine = host.querySelector("details.ft");
   keepFocus(host, () => {
-    host.innerHTML = formHtml(card.frame, card.uid, typeof data?.zone === "string" ? data.zone : undefined);
+    host.innerHTML = formHtml(card.frame, card.uid, typeof data?.zone === "string" ? data.zone : undefined, {
+      looks: data?.types?.openpaper?.looks,
+      fineOpen: fine instanceof HTMLDetailsElement ? fine.open : null,
+    });
+    for (const element of host.querySelectorAll("[data-keep]")) {
+      const old = kept.get(element.getAttribute("data-keep") ?? "");
+      if (old) element.replaceWith(old);
+    }
   });
   card.form = /** @type {HTMLFormElement} */ (host.querySelector("form"));
   card.saver.rebase(readForm(card.form));
@@ -949,7 +1020,7 @@ function paintPicker(card) {
     part(".pp-sub"),
     state === "loading"
       ? `<span>${title} · loading its photos…</span>`
-      : `<span>${title}${state === "ready" ? ` · ${plural(photos.length, "photo")}, newest first` : ""}</span>${why ? `<span class="pp-why">${esc(why)}</span>` : ""}`,
+      : `<span>${title}${state === "ready" ? ` · ${plural(photos.length, "photo")}, newest first` : ""}</span>${why ? `<span class="pp-why">${esc(why)}</span>` : ""}${state === "ready" && frame.type === "openpaper" ? `<span class="pp-why pp-key">rendered for this frame's look: it comes without waiting</span>` : ""}`,
   );
   const grid = part(".pp-grid");
   setAttr(grid, "aria-busy", state === "loading" ? "true" : null);
@@ -963,7 +1034,8 @@ function paintPicker(card) {
     setAttr(tile, "aria-checked", String(mine.checked));
     setAttr(tile, "tabindex", mine.tabindex);
     setAttr(tile, "data-mark", mine.mark || null);
-    setAttr(tile, "aria-label", mine.label);
+    // OpenPaper: which renders the photo has, and its own look when it has one (paintPickerTile).
+    setAttr(tile, "aria-label", frame.type === "openpaper" ? paintPickerTile(card, tile, photos[index], mine.label) : mine.label);
     const badge = tile.querySelector(".pp-badge");
     if (badge && badge.textContent !== mine.badge) badge.textContent = mine.badge;
   }
@@ -1004,12 +1076,88 @@ function paintPicker(card) {
       : picker.error
         ? `${icon("alert")}<span>${esc(picker.error)}</span>`
         : chosen
-          ? `<span><b>${esc(taken(chosen.taken) || chosen.taken || "This photo")}</b> ${when}</span>`
+          ? `<span><b>${esc(taken(chosen.taken) || chosen.taken || "This photo")}</b> ${frame.type === "openpaper" && chosen.renders ? `· ${esc(pickedText(chosen.renders, typicalMs(renders.stats?.recent).get(String(frame.settings?.dither))))}` : when}</span>`
           : "",
   );
+  if (frame.type === "openpaper") paintPickerLook(card, Boolean(chosen) && !busy);
   const go = part(".pp-go");
   setAttr(go, "aria-disabled", chosen && !busy ? null : "true");
   setHtml(go, busy ? `${icon("spinner")}${card.choosing ? "Choosing…" : "Choose photo"}` : "Choose photo");
+}
+
+/**
+ * What an OpenPaper frame's chooser says of one photo beyond its date (PIXD-190): the renders it has (the one that
+ * fits this frame's look is marked: the photo comes without waiting), and its own look when it has one.
+ *
+ * @param {Card} card @param {Element} tile @param {{guid: string, renders?: any[]}} photo @param {string} label the tile's name so far
+ * @returns {string} the tile's name for a screen reader
+ */
+function paintPickerTile(card, tile, photo, label) {
+  if (!Array.isArray(photo.renders)) return label;
+  const line = tileRenders(photo.renders, data?.types?.openpaper?.looks);
+  setHtml(tile.querySelector(".pp-rk"), line.html);
+  const own = card.frame.photoLooks?.[photo.guid];
+  const word = own ? ` · ${lookOf(own).name}` : "";
+  const slot = tile.querySelector(".pp-own");
+  if (slot && slot.textContent !== word) slot.textContent = word;
+  return `${label}, ${line.label}${own ? `, its own look: ${lookOf(own).name}` : ""}`;
+}
+
+/**
+ * "Look for this photo" in an OpenPaper frame's chooser: the picked photo's own look, or the frame's. It takes a
+ * choice once a photo is picked and no request about it runs.
+ *
+ * @param {Card} card @param {boolean} can
+ */
+function paintPickerLook(card, can) {
+  const select = card.picker?.dialog.querySelector("select.pp-look-s");
+  if (!(select instanceof HTMLSelectElement)) return;
+  const frame = card.frame;
+  const first = select.options[0];
+  const text = `As the frame: ${lookOf(frame.settings?.look).name}`;
+  if (first && first.textContent !== text) first.textContent = text;
+  // While its own save runs it stays as it is: disabling it would take the keyboard away.
+  if (!card.looking) select.disabled = !can;
+  const value = (card.picker?.selected && frame.photoLooks?.[card.picker.selected]) || "";
+  if (!card.looking && select.value !== value) select.value = value;
+}
+
+/**
+ * The picked photo gets a look of its own, or the frame's again (`PATCH …/photos/<guid>/look`). The answer is shown
+ * at once; which of the photo's renders fits the frame now is asked for quietly, without building the grid anew.
+ *
+ * @param {Card} card @param {HTMLSelectElement} select
+ */
+async function setPhotoLook(card, select) {
+  const picker = card.picker;
+  const guid = picker?.selected ?? "";
+  if (!picker || !guid || card.looking) return;
+  const name = card.frame.name;
+  card.looking = guid;
+  picker.error = "";
+  paintPicker(card);
+  try {
+    // One request at a time; a choice made while one runs goes when it is through (the field keeps the keyboard).
+    for (;;) {
+      const want = select.value || null;
+      const answer = await call("PATCH", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos/${encodeURIComponent(guid)}/look`, { look: want });
+      const looks = { ...(card.frame.photoLooks ?? {}) };
+      if (typeof answer.look === "string") looks[guid] = answer.look;
+      else delete looks[guid];
+      card.frame = { ...card.frame, photoLooks: looks };
+      if (typeof answer.warning === "string") say(answer.warning, "bad");
+      if (card.picker !== picker || picker.selected !== guid || (select.value || null) === want) break;
+    }
+    const list = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
+    if (card.picker === picker) for (const photo of picker.photos) if (Array.isArray(photo.renders)) photo.renders = list.renders?.[photo.guid] ?? [];
+  } catch (error) {
+    if (card.picker === picker) picker.error = `The look was not saved: ${reason(error)}`;
+    // The field shows what pixdcon has, not what did not go through.
+    if (card.picker === picker && picker.selected === guid) select.value = card.frame.photoLooks?.[guid] ?? "";
+  }
+  card.looking = "";
+  paintPicker(card);
+  await refresh();
 }
 
 /**
@@ -1055,7 +1203,7 @@ async function loadPicker(card) {
   try {
     const answer = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos`);
     if (card.picker !== picker) return;
-    picker.photos = pickerPhotos(answer.photos);
+    picker.photos = pickerPhotos(answer.photos, answer.renders);
     picker.state = picker.photos.length ? "ready" : "empty";
     const marks = pickerMarks(card);
     picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === (picker.selected || marks.next || marks.now)));
@@ -1212,6 +1360,423 @@ function pickerKey(card, event) {
   focusPicked(card);
 }
 
+// --- an OpenPaper frame's renders (PIXD-190): samples, the comparison, Rendering and Render cache -------------
+
+/** @returns {Record<string, any>|undefined} what each look sets (`types.openpaper.looks`) */
+function looksOf() {
+  return data?.types?.openpaper?.looks;
+}
+
+/**
+ * A part of a card's form that is in sight: not on another tab of the Display Admin, not in a closed card, not
+ * folded away.
+ *
+ * @param {Card} card @param {string} selector @returns {HTMLElement|null}
+ */
+function inSight(card, selector) {
+  const element = card.form?.querySelector(selector);
+  return element instanceof HTMLElement && element.isConnected && element.offsetParent !== null ? element : null;
+}
+
+/**
+ * What an OpenPaper frame's card says of its renders, from the frame as last answered and from what the page knows
+ * of the renders: the caption under its picture, the alert when its next picture was not rendered, the comparison
+ * block, and in its form the comparison's pointer and quarter marks, how long each method takes, the samples, and
+ * the Rendering and Render cache sections. Every slot is written only when what it shows changed.
+ *
+ * @param {Card} card @param {number} now
+ */
+function paintPaper(card, now) {
+  const frame = card.frame;
+  const looks = looksOf();
+  const caption = cq(card, ".dv-cap");
+  keepFocus(caption, () => setHtml(caption, paperCaptionHtml(frame, data.render?.frames?.[frame.name], { looks, total: Number(data.album?.photos) || 0, now })));
+  const alert = cq(card, ".fc-ralert");
+  const why = renderAlertHtml(frame, looks);
+  keepFocus(alert, () => setHtml(alert, why));
+  alert.hidden = !why;
+  // How the last step went stands in the block's line while nothing newer does: a failure always, a choice until a
+  // new comparison is up.
+  const note = card.cpNote && (card.cpNote.tone === "bad" || !frame.comparison) ? card.cpNote : null;
+  const block = cq(card, ".cp");
+  keepFocus(block, () => setHtml(block, compareHtml(frame, now, { note })));
+  // For the screen reader: the comparison's state, said when it changes (not the state the card appears with).
+  const heard = compareLiveText(frame, note);
+  if (card.cpSaid !== null && card.cpSaid !== heard) cq(card, ".cp-live").textContent = heard;
+  card.cpSaid = heard;
+  const form = card.form;
+  if (!form) return;
+  const pointer = form.querySelector(".ft-cp");
+  if (pointer) keepFocus(pointer, () => setHtml(pointer, comparePointerHtml(frame)));
+  // While a comparison is on its way or on the frame, each compared method says which quarter is its own.
+  for (const mark of form.querySelectorAll(".mx-q")) {
+    const quarter = quarterOf(frame, mark.getAttribute("data-m") ?? "");
+    setAttr(mark, "hidden", quarter < 0 ? "" : null);
+    if (quarter < 0) continue;
+    const fill = mark.querySelector("rect:last-child");
+    setAttr(fill, "x", quarter % 2 ? "7" : "1.5");
+    setAttr(fill, "y", quarter > 1 ? "7" : "1.5");
+    const title = mark.querySelector("title");
+    if (title && title.textContent !== quarterText(quarter)) title.textContent = quarterText(quarter);
+  }
+  // How long one picture takes with each method, from the last renders; a method none of them used says nothing.
+  const typical = typicalMs(renders.stats?.recent);
+  for (const row of form.querySelectorAll(".mx-o")) {
+    const ms = typical.get(row.getAttribute("data-m") ?? "");
+    const text = ms ? `~${Math.max(1, Math.round(ms / 1000))} s` : "";
+    const slot = row.querySelector(".mx-ms");
+    if (slot && slot.textContent !== text) slot.textContent = text;
+  }
+  paintSamples(card);
+  paintRenders(card);
+  // "See Rendering" was asked from another tab: once the section is in sight, it is brought there.
+  if (card.el.hasAttribute("data-go-rendering") && inSight(card, '[data-group="rendering"]')) showRendering(card);
+}
+
+/** @param {any} sample a sample of the answer, or nothing @param {string} error why the answer could not be had @returns {[string, string]} the word on a sample without its picture, and what the pointer is told */
+function sampleWord(sample, error) {
+  if (!sample) return error ? ["No sample", error] : ["", ""];
+  if (sample.state === "rendering") return [`Rendering…${typeof sample.progress === "number" ? ` ${Math.round(sample.progress * 100)} %` : ""}`, ""];
+  if (sample.state === "queued") return ["Queued", "It is rendered when the renderer is free"];
+  if (sample.state === "missing") return ["Waiting", "Not rendered yet"];
+  if (sample.state === "failed") return ["No sample", String(sample.error ?? "The render failed")];
+  return ["", ""];
+}
+
+/**
+ * The samples' pictures, from pixdcon's answer: a sample whose render is ready gets its two small pictures (they
+ * show once they loaded: onPicture); one that is not says how it stands, and shows no picture of another setting.
+ * Under the looks' hint: whose photo the samples are of.
+ *
+ * @param {Card} card
+ */
+function paintSamples(card) {
+  const form = card.form;
+  if (!form) return;
+  const { answer, error } = card.samples;
+  const turn = Number(answer?.turn) || 0;
+  for (const box of form.querySelectorAll("[data-sample]")) {
+    const [kind, id] = (box.getAttribute("data-sample") ?? "").split(":");
+    const sample = kind === "look" ? answer?.looks?.[id] : answer?.methods?.[id];
+    const ready = sample?.state === "ready" && typeof sample.id === "string";
+    const [view, dots] = box.querySelectorAll("img");
+    for (const [img, mark, src] of /** @type {Array<[Element|undefined, string, string|null]>} */ ([
+      [view, "data-loaded", ready ? sampleSrc(sample.id, turn) : null],
+      [dots, "data-dots", ready ? sampleSrc(sample.id, turn, true) : null],
+    ])) {
+      if (!img || img.getAttribute("src") === src) continue;
+      // Another render, or none: what is on screen is of a setting that no longer applies.
+      box.removeAttribute(mark);
+      setAttr(img, "src", src);
+    }
+    setAttr(box, "data-state", sample ? sample.state : error ? "failed" : "wait");
+    const [word, title] = sampleWord(sample, error);
+    const wait = box.querySelector(".lk-wait");
+    if (wait && wait.textContent !== word) wait.textContent = word;
+    setAttr(box, "title", title || null);
+  }
+  const line = form.querySelector(".lk-of");
+  if (!line) return;
+  const own = answer ? card.frame.photoLooks?.[answer.guid] : undefined;
+  const day = taken(answer?.taken);
+  const text = answer
+    ? `Samples: ${day ? `the photo taken ${day}` : "the frame's photo"}.${own ? ` It has a look of its own (${lookOf(own).name}); the frame's look applies to the other photos.` : ""}`
+    : error
+      ? `No samples: ${error}`
+      : "";
+  if (line.textContent !== text) line.textContent = text;
+}
+
+/** @param {Card} card @returns {string} what a card's samples are asked for: the frame's settings, its photo and how it hangs, and whether the methods are in sight */
+function sampleSig(card) {
+  const frame = card.frame;
+  const rendering = data?.render?.frames?.[frame.name];
+  const fine = card.form?.querySelector("details.ft");
+  return JSON.stringify([
+    frame.settingsRev,
+    frame.comparison?.guid ?? "",
+    rendering?.next?.guid ?? "",
+    rendering?.showing?.guid ?? "",
+    frame.effectiveOrientation?.buffer ?? "",
+    fine instanceof HTMLDetailsElement && fine.open,
+  ]);
+}
+
+/**
+ * Whether a card's samples are to be asked for now: only while its looks are in sight; when what they are asked for
+ * changed; while one is on its way, with the overview's busy rhythm; and after a while when one failed or the
+ * answer could not be had.
+ *
+ * @param {Card} card @param {number} now
+ */
+function samplesDue(card, now) {
+  const state = card.samples;
+  if (card.frame.type !== "openpaper" || state.asking || !inSight(card, ".lk-grid")) return false;
+  if (sampleSig(card) !== state.sig) return true;
+  const all = state.answer ? [...Object.values(state.answer.looks ?? {}), ...Object.values(state.answer.methods ?? {})] : [];
+  if (all.some((/** @type {any} */ sample) => ["queued", "rendering", "missing"].includes(sample.state))) return now - state.askedAt >= POLL_BUSY_MS;
+  return (!state.answer || all.some((/** @type {any} */ sample) => sample.state === "failed")) && now - state.askedAt >= 60_000;
+}
+
+/**
+ * Ask pixdcon which renders a card's samples are (`GET …/samples`; with the methods once Fine-tune is unfolded).
+ * Asking starts the renders that are missing. One question per card at a time; the answer is shown as the answer
+ * to what was asked.
+ *
+ * @param {Card} card
+ */
+async function askSamples(card) {
+  const state = card.samples;
+  const sig = sampleSig(card);
+  const name = card.frame.name;
+  state.asking = true;
+  state.askedAt = Date.now();
+  try {
+    state.answer = JSON.parse(sig).at(-1)
+      ? await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/samples?methods=1`)
+      : await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/samples`);
+    state.error = "";
+  } catch (error) {
+    state.error = reason(error);
+    // Of other settings or another photo: not shown as this one's.
+    if (sig !== state.sig) state.answer = null;
+  }
+  state.sig = sig;
+  state.asking = false;
+  if (data && root?.isConnected && cards.get(name) === card) paintSamples(card);
+}
+
+/** @param {number} now whether the renders of all frames are to be asked for: only while a card shows them */
+function rendersDue(now) {
+  if (renders.asking || !data) return false;
+  if (![...cards.values()].some((card) => card.frame.type === "openpaper" && inSight(card, '[data-group="rendering"]'))) return false;
+  const busy = !renders.stats || (renders.stats.queue ?? []).length > 0 || pollEvery() === POLL_BUSY_MS;
+  return now - renders.askedAt >= (busy ? POLL_BUSY_MS : POLL_MS);
+}
+
+/**
+ * Ask pixdcon how the renders stand (`GET /render-cache`), and the cache by photo when its totals, the frames'
+ * pictures or the list's length changed (`GET /render-cache/photos`). One question at a time.
+ */
+async function askRenders() {
+  if (renders.asking) return;
+  renders.asking = true;
+  renders.askedAt = Date.now();
+  try {
+    const stats = await call("GET", "/api/v2/frames/render-cache");
+    const sig = JSON.stringify([stats.entries, stats.bytes, renders.many, (data?.clients ?? []).map((/** @type {any} */ c) => c.render?.id ?? "")]);
+    if (sig !== renders.listSig || !renders.list) {
+      renders.list = renders.many
+        ? await call("GET", `/api/v2/frames/render-cache/photos?limit=${CACHE_MANY}`)
+        : await call("GET", `/api/v2/frames/render-cache/photos?limit=${CACHE_FEW}`);
+      renders.listSig = sig;
+    }
+    renders.stats = stats;
+    renders.error = "";
+  } catch (error) {
+    renders.error = reason(error);
+  }
+  renders.asking = false;
+  paintAllRenders();
+}
+
+/** What the page knows of the renders changed: every OpenPaper card says it anew (slots that show the same stay). */
+function paintAllRenders() {
+  if (!data || !root?.isConnected) return;
+  const now = Date.now();
+  for (const card of cards.values()) if (card.frame.type === "openpaper") paintPaper(card, now);
+}
+
+/**
+ * The Rendering and Render cache sections of a card's form. "Last renders" stays unfolded as the person left it.
+ *
+ * @param {Card} card
+ */
+function paintRenders(card) {
+  const form = card.form;
+  if (!form) return;
+  const name = card.frame.name;
+  const view = { name, clients: data?.clients ?? [], looks: looksOf(), error: renders.error };
+  const queue = form.querySelector('[data-group="rendering"]');
+  const slot = queue?.querySelector(".rq");
+  if (queue && slot) {
+    const sum = queue.querySelector(".rg-sum");
+    const text = queueSummary(renders.stats);
+    if (sum && sum.textContent !== text) sum.textContent = text;
+    const recent = slot.querySelector("details.rq-recent");
+    keepFocus(slot, () => setHtml(slot, queueHtml(renders.stats, { ...view, recentOpen: recent instanceof HTMLDetailsElement && recent.open })));
+  }
+  const cache = form.querySelector('[data-group="cache"]');
+  const list = cache?.querySelector(".rc-slot");
+  if (cache && list) {
+    const sum = cache.querySelector(".rg-sum");
+    if (sum && sum.textContent !== "Shared by all frames") sum.textContent = "Shared by all frames";
+    keepFocus(list, () => setHtml(list, cacheHtml(renders.stats, renders.list, { ...view, ask: renders.askOn === name ? renders.ask : "", many: renders.many, busy: renders.busy, note: renders.note })));
+    // How a deletion went, for the screen reader: a line that stays, its text changes (the list is written anew).
+    const live = cache.querySelector(".rg-live");
+    const heard = renders.note?.text ?? "";
+    if (live && live.textContent !== heard) live.textContent = heard;
+  }
+}
+
+/** Bring a card's Rendering section into view ("See Rendering" in the alert); from another tab of the Display Admin, its Settings tab first. @param {Card} card */
+function showRendering(card) {
+  const section = inSight(card, '[data-group="rendering"]');
+  if (!section) {
+    // The tab's address is the Display Admin's (web/js/view/displays-model.js: a frame's id is "~<name>").
+    if (card.el.closest("[data-admin-frames]")) {
+      card.el.setAttribute("data-go-rendering", "");
+      window.location.hash = `#/displays/${encodeURIComponent(`~${card.frame.name}`).replace("%7E", "~")}/settings`;
+    }
+    return;
+  }
+  card.el.removeAttribute("data-go-rendering");
+  section.scrollIntoView({ block: "start", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  /** @type {HTMLElement|null} */ (section.querySelector("h5"))?.focus({ preventScroll: true });
+}
+
+/** The cache's question before a deletion, taken back (its Cancel, or Escape); the keyboard goes back to the button that asked. @returns {boolean} true when it was open */
+function closeCacheAsk() {
+  if (!renders.ask || renders.busy) return false;
+  const was = renders.ask;
+  const card = cards.get(renders.askOn);
+  renders.ask = "";
+  renders.askOn = "";
+  paintAllRenders();
+  /** @type {HTMLElement|null|undefined} */ (card?.form?.querySelector(was === "all" ? '[data-act="rc-all-ask"]' : `[data-act="rc-ask"][data-guid="${CSS.escape(was)}"]`))?.focus();
+  return true;
+}
+
+/**
+ * The Render cache section's actions: the long list, and the two deletions. A deletion asks first, in place, with
+ * the keyboard on Cancel; only the open question's own button deletes, and once. The outcome is one line in the
+ * section; what the frames need is rendered again by pixdcon, which the Rendering section shows.
+ *
+ * @param {string} act @param {Card} card @param {HTMLElement} button
+ */
+async function cacheAction(act, card, button) {
+  const name = card.frame.name;
+  if (renders.busy) return;
+  if (act === "rc-more") {
+    renders.many = !renders.many;
+    await askRenders();
+    return;
+  }
+  if (act === "rc-ask" || act === "rc-all-ask") {
+    renders.ask = act === "rc-ask" ? (button.dataset.guid ?? "") : "all";
+    renders.askOn = name;
+    renders.note = null;
+    paintAllRenders();
+    /** @type {HTMLElement|null|undefined} */ (card.form?.querySelector('[data-act="rc-no"]'))?.focus();
+    return;
+  }
+  if (act === "rc-no") {
+    closeCacheAsk();
+    return;
+  }
+  if (act !== "rc-yes" && act !== "rc-all-yes") return;
+  const what = act === "rc-yes" ? (button.dataset.guid ?? "") : "all";
+  if (!what || renders.askOn !== name || renders.ask !== what) return;
+  const freed = what === "all" ? Number(renders.stats?.bytes) || 0 : Number((renders.list?.photos ?? []).find((/** @type {any} */ photo) => photo.guid === what)?.bytes) || 0;
+  renders.busy = what;
+  renders.ask = "";
+  paintAllRenders();
+  try {
+    const answer = what === "all" ? await call("DELETE", "/api/v2/frames/render-cache") : await call("DELETE", `/api/v2/frames/photos/${encodeURIComponent(what)}/renders`);
+    const deleted = Number(answer.deleted) || 0;
+    renders.note = { text: `Deleted ${plural(deleted, "render")}${deleted && freed ? ` · ${bytes(freed)} freed` : ""}`, tone: "ok", until: Date.now() + 12_000 };
+  } catch (error) {
+    renders.note = { text: `Not deleted: ${reason(error)}`, tone: "bad", until: Date.now() + 12_000 };
+  }
+  renders.busy = "";
+  renders.askOn = "";
+  renders.listSig = "";
+  await askRenders();
+  await refresh();
+}
+
+/**
+ * A change of the frame's settings that is not an edit of its form (the comparison's winner, Fine-tune's reset): it
+ * goes through the form's save queue like every other, so the frame's settings have one way to pixdcon and one
+ * PATCH at a time. What was edited and has yet to go goes first.
+ *
+ * @param {Card} card @param {Record<string, unknown>} settings
+ * @returns {Promise<string>} "" when it went through, else why not
+ */
+async function sendSettings(card, settings) {
+  await card.saver.flushNow();
+  if (card.saver.busy) return "another change is still being saved";
+  await card.saver.resend({ settings });
+  return card.saver.note ?? "";
+}
+
+/**
+ * "Compare on the frame", once a comparison is up: Cancel and "Back to the photos" end it (`DELETE
+ * …/comparison-card`); a quarter's button takes its method as the frame's (its `dither`, through the save queue,
+ * unless it is the frame's already) and ends the comparison. One request about the frame's picture at a time, like
+ * every try.
+ *
+ * @param {string} act "cp-back" or "cp-use" @param {Card} card @param {HTMLElement} button
+ */
+async function compareAction(act, card, button) {
+  if (card.picking || card.removing) return;
+  const name = card.frame.name;
+  const method = button.dataset.method ?? "";
+  const kept = method === String(card.frame.comparison?.methods?.[3] ?? card.frame.settings?.dither);
+  if (act === "cp-use" && !method) return;
+  card.picking = true;
+  card.cpNote = null;
+  for (const each of card.el.querySelectorAll(".fp-try button")) each.setAttribute("aria-disabled", "true");
+  try {
+    const failed = act === "cp-use" && !kept ? await sendSettings(card, { dither: method }) : "";
+    if (failed) throw new Error(`${methodOf(method).name} was not set: ${failed}`);
+    await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`);
+    if (act === "cp-use")
+      card.cpNote = { text: `${methodOf(method).name} it is. The photo returns ${kept ? "" : "in it "}on the frame's next fetch.`, tone: "ok", until: Date.now() + 12_000 };
+  } catch (error) {
+    card.cpNote = { text: reason(error), tone: "bad", until: Date.now() + 12_000 };
+  } finally {
+    card.picking = false;
+    for (const each of card.el.querySelectorAll(".fp-try button")) each.removeAttribute("aria-disabled");
+  }
+  await refresh();
+  // The block's button was replaced by the one that sends a comparison: the keyboard goes there.
+  if (!card.el.contains(document.activeElement)) /** @type {HTMLElement|null} */ (card.el.querySelector(".cp .cp-a .btn"))?.focus();
+}
+
+/**
+ * "Try again" of a render that failed (`POST /renders/<key>/retry`): pixdcon forgets its failures and renders what
+ * the frames need now. Why it did not go through is the page's line.
+ *
+ * @param {Card} card @param {string} id the render's key
+ */
+async function retryRender(card, id) {
+  if (!id || card.picking) return;
+  card.picking = true;
+  try {
+    await call("POST", `/api/v2/frames/renders/${encodeURIComponent(id)}/retry`);
+  } catch (error) {
+    say(`Not tried again: ${reason(error)}`, "bad");
+  }
+  card.picking = false;
+  await Promise.all([askRenders(), refresh()]);
+}
+
+/**
+ * "Reset to <look>": Fine-tune goes back to what the look sets (the look is sent again, with the two-tone colour as
+ * it is; pixdcon resets its controls). Through the save queue; why it did not go through is the form's line.
+ *
+ * @param {Card} card
+ */
+async function resetLook(card) {
+  if (card.picking || !card.form) return;
+  card.picking = true;
+  const { look, accent } = card.frame.settings ?? {};
+  const failed = await sendSettings(card, { look, accent });
+  if (failed && !card.saver.note) say(`Not reset: ${failed}`, "bad");
+  card.picking = false;
+}
+
 /**
  * "Remove frame", and the question it asks first; its Cancel takes back this question and no other. While the
  * removal runs the question stays in sight with its buttons marked: they take no click, and the keyboard stays where
@@ -1345,24 +1910,15 @@ function updateCard(card, frame, now) {
   alert.hidden = !frame.state?.error && !wrongDisplay && skipped.length===0;
   setHtml(alert, wrongDisplay ? "This frame reports epd7. OpenPaper L needs epd13." : frame.state?.error ? `${icon("alert")}<span><b>The frame reports an error.</b> ${esc(frame.state.error)}</span>` : skipped.length ? `Skipped after 3 failed decodes: ${skipped.map(p=>esc(p.taken||p.guid)).join(", ")}. Retried when album sync changes them.` : "");
   paintDevice(card, now);
-  if (frame.type === "openpaper") {
-    const slot = cq(card, ".fp-render");
-    const job = frame.render;
-    slot.hidden = !["queued", "rendering", "failed"].includes(job?.state);
-    if (!slot.hidden) {
-      const action = job.state === "failed" ? "Render failed" : job.state === "queued" ? "Queued" : "Rendering";
-      const percent = job.progress == null ? "" : ` · ${Math.round(job.progress * 100)}%`;
-      const eta = job.etaMs > 0 ? ` · about ${Math.ceil(job.etaMs / 1000)} s left` : "";
-      slot.textContent = `${action} · ${valueText("look", job.look)} · ${valueText("dither", job.mixing)}${percent}${eta}`;
-    }
-  }
   const chosen = data.render?.frames?.[frame.name]?.next;
-  setHtml(
-    cq(card, ".dv-cap"),
-    chosen && typeof chosen === "object"
-      ? nextCaptionHtml(frame, chosen, Number(data.album?.photos) || 0)
-      : captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now),
-  );
+  // OpenPaper's caption says its render too, and a comparison or a test card when one is up: paintPaper writes it.
+  if (frame.type !== "openpaper")
+    setHtml(
+      cq(card, ".dv-cap"),
+      chosen && typeof chosen === "object"
+        ? nextCaptionHtml(frame, chosen, Number(data.album?.photos) || 0)
+        : captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now),
+    );
   paintCommands(card);
   setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
   paintPanel(card, now);
@@ -1382,6 +1938,8 @@ function updateCard(card, frame, now) {
     buildForm(card);
   }
   paintStatus(card);
+  // Last: what it writes into the form is written into the form as it stands now.
+  if (frame.type === "openpaper") paintPaper(card, now);
 }
 
 function paintCards(/** @type {number} */ now) {
@@ -1488,8 +2046,14 @@ function tick() {
     if (card.cmdNote && now >= card.cmdNote.until) [card.cmdNote, stale] = [null, true];
     if (card.tryNote && now >= card.tryNote.until) [card.tryNote, stale] = [null, true];
     if (card.adminNote && now >= card.adminNote.until) [card.adminNote, stale] = [null, true];
+    if (card.cpNote && now >= card.cpNote.until) [card.cpNote, stale] = [null, true];
     if (card.imgState === "failed" && now >= card.retryAt) stale = true;
+    // OpenPaper's samples (PIXD-190): asked for while its looks are in sight.
+    if (data && !document.hidden && samplesDue(card, now)) void askSamples(card);
   }
+  if (renders.note && now >= renders.note.until) [renders.note, stale] = [null, true];
+  // … and how the renders of all frames stand, while a card shows it.
+  if (!document.hidden && rendersDue(now)) void askRenders();
   for (const button of root.querySelectorAll("[data-until]"))
     if (now >= Number(button.getAttribute("data-until"))) {
       button.removeAttribute("data-until");
@@ -1762,8 +2326,29 @@ async function openPaperAction(act, card) {
   }
 }
 
+/**
+ * A click on a colour of the Two-tone card (OpenPaper, PIXD-190) picks that look, also when the colour was the
+ * chosen one already (then no input event follows, and the click alone has to say it). The colour's own change, when
+ * there is one, goes with it in the same save.
+ *
+ * @param {Element} ink a radio of the two-tone colour
+ */
+function pickTwoTone(ink) {
+  const form = ink.closest("form.fs");
+  const card = form instanceof HTMLElement ? cards.get(form.dataset.name ?? "") : undefined;
+  const look = form?.querySelector(`.fs-row[data-key="look"] input[type=radio][value='"twotone"']`);
+  if (!card || !(look instanceof HTMLInputElement) || look.checked) return;
+  look.checked = true;
+  card.saver.edited("look", false);
+}
+
 /** @param {Event} event */
 async function onClick(event) {
+  // A colour of the Two-tone card: the click is the radio's own (a label hands it on), never a button's.
+  if (event.target instanceof Element && event.target.matches?.(".lk-ink input")) {
+    pickTwoTone(event.target);
+    return;
+  }
   const button = event.target instanceof Element ? event.target.closest("[data-act]") : null;
   if (!button && event.target instanceof Element) {
     // The picture of a closed card opens it, as its Settings button does (the button is the keyboard's way).
@@ -1815,6 +2400,12 @@ async function onClick(event) {
   else if (act?.startsWith("op-")) await openPaperAction(act, card);
   else if (act === "choose") await openPicker(card);
   else if (act?.startsWith("pp-")) await pickerClick(card, button, /** @type {MouseEvent} */ (event).detail);
+  // OpenPaper's renders (PIXD-190): the comparison once it is up, a failed render tried again, the cache, Fine-tune's reset.
+  else if (act === "cp-back" || act === "cp-use") await compareAction(act, card, button);
+  else if (act === "rq-retry") await retryRender(card, button.dataset.id ?? "");
+  else if (act === "rq-show") showRendering(card);
+  else if (act?.startsWith("rc-")) await cacheAction(act, card, button);
+  else if (act === "ft-reset") await resetLook(card);
   // The list of recent picture changes unfolds by itself (a <details>); the card keeps how it stands for the next paint.
   else if (act === "fp-changes") card.changesOpen = !(/** @type {HTMLDetailsElement|null} */ (button.closest("details"))?.open);
   // Remove frame asks first (its question takes back the password's), and not again while the removal runs.
@@ -1877,11 +2468,19 @@ function onInput(event) {
     if (source) /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value = source;
     return;
   }
+  // The chooser's "Look for this photo" (OpenPaper, PIXD-190): the picked photo's own look, saved at once.
+  if (target instanceof HTMLSelectElement && target.classList.contains("pp-look-s")) {
+    const chooser = cards.get(target.dataset.name ?? "");
+    if (chooser) void setPhotoLook(chooser, target);
+    return;
+  }
   const form = target.closest("form.fs");
   const card = form instanceof HTMLElement ? cards.get(form.dataset.name ?? "") : undefined;
   if (!card) return;
   const row = target.closest(".fs-row");
   if (row instanceof HTMLElement) syncRow(row);
+  // OpenPaper's picture rows follow each other (a colour picks its look, a method brings its preparation): before the change is read and sent.
+  if (card.frame.type === "openpaper" && card.form) syncPicture(card.form, looksOf(), row instanceof HTMLElement ? (row.dataset.key ?? "") : "");
   // What is typed is a draft: it goes when the field is left or Enter is pressed (onFocusOut, onKeydown) or the page
   // changes (place), never while typing, not even with another row's save (PIXD-146).
   if (typedField(target)) {
@@ -1934,7 +2533,7 @@ function onKeydown(event) {
   if (chooser) {
     const card = cards.get(chooser.getAttribute("data-name") ?? "");
     if (card) pickerKey(card, keyboard);
-  } else if (key === "Escape" && closeOpen()) event.preventDefault();
+  } else if (key === "Escape" && (closeCacheAsk() || closeOpen())) event.preventDefault();
   // Enter in a typed field of a settings form: what was typed goes now.
   else if (key === "Enter" && !composing && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
     event.preventDefault();
@@ -1960,7 +2559,11 @@ function onPicture(event) {
     if (data && root?.isConnected) paintDevice(card, Date.now());
   } else if (img.parentElement?.classList.contains("mz") || img.parentElement?.classList.contains("pp-img"))
     img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
-  else if (failed) img.hidden = true;
+  else if (img.closest("[data-sample]")) {
+    // A sample's picture (PIXD-190): it shows once it is there. The first of a sample's two is the panel's view, the second its dots.
+    const box = /** @type {Element} */ (img.closest("[data-sample]"));
+    setAttr(box, box.querySelector("img") === img ? "data-loaded" : "data-dots", failed || !img.hasAttribute("src") ? null : "");
+  } else if (failed) img.hidden = true;
 }
 
 /** @param {HTMLElement} target */

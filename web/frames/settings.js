@@ -1,4 +1,4 @@
-/* global HTMLElement, HTMLInputElement, HTMLSelectElement */
+/* global HTMLButtonElement, HTMLElement, HTMLInputElement, HTMLSelectElement */
 /**
  * The settings form of one frame (PIXD-136), built from the schema the frame
  * (or its type) gives: src/frames/schema.js, kinds enum, range, int, time and
@@ -23,6 +23,7 @@
 
 import { icon } from "../js/dom.js";
 import { esc } from "../js/format.js";
+import { FINE_ROWS, LOOKS, METHODS, OWN_ROWS, isNew, methodRules, pictureHtml, tunedText } from "./looks.js";
 import { orientGlyph } from "./parts.js";
 
 /** The key the frame's name on this page has in the read values (no setting key can be this). */
@@ -43,7 +44,7 @@ const nightSpan = (/** @type {unknown} */ v) => {
 /**
  * @typedef {object} Field
  * @property {string} label
- * @property {"show"|"fine"|"picture"|"screen"|"frame"|"other"} group
+ * @property {"show"|"night"|"picture"|"screen"|"frame"|"other"} group
  * @property {string} [hint]
  * @property {string} [unit]
  * @property {(value: any) => string} [text] how a value reads
@@ -103,15 +104,16 @@ const FIELDS = {
   number: { label: "Photo number", group: "screen", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
   mark_battery: { label: "Battery mark", group: "screen", hint: "Top right while the frame runs on its battery (or on USB once full); at 15 % or less it shows anyway." },
   mark_charging: { label: "Charging mark", group: "screen", hint: "Top right while it charges: the battery with “lädt” and the time to full." },
-  look: { label: "Look", group: "picture", hint: "Choosing a look resets the fine-tuning controls.", options: { natural: "Natural", vivid: "Vivid", bw: "Black and white", poster: "No dither (poster)", ink: "Ink drawing", twotone: "Two-tone", "twotone-warm": "Two-tone (warm)", newspaper: "Newspaper", grain: "Grain" } },
+  // The looks and the mixing methods are named in looks.js, which draws their rows for OpenPaper (PIXD-190).
+  look: { label: "Look", group: "picture", hint: "Choosing a look resets the fine-tuning controls.", options: Object.fromEntries(LOOKS.map((look) => [look.id, look.name])) },
   inks: { label: "Inks", group: "picture", options: { calibrated: "Calibrated", original: "Original", custom: "Custom", bw: "Black and white", accent: "One colour", warm: "Red and yellow" } },
   accent: { label: "Two-tone colour", group: "picture", options: { red:"Red", blue:"Blue", yellow:"Yellow", green:"Green" } },
   custom_inks: { label: "Custom inks", group: "picture", hint: "Black and white are always included." },
-  prepare: { label: "Colour preparation", group: "picture", options: { mixtures: "Ink mixtures", calibrated: "Calibrated" } },
-  optimize: { label: "Automatic tone", group: "picture" },
+  prepare: { label: "Colour preparation", group: "picture", options: { calibrated: "Calibrated", mixtures: "Ink mixtures" } },
+  optimize: { label: "Automatic tone", group: "picture", hint: "Sets exposure and contrast from each photo." },
   saturation: { label: "Colour saturation", group: "picture", text: (v) => Number(v).toFixed(2) },
   contrast: { label: "Contrast", group: "picture", text: (v) => Number(v).toFixed(2) },
-  dither: { label: "Dither", group: "picture", options: { "jarvis-judice-ninke": "Jarvis–Judice–Ninke", "floyd-steinberg": "Floyd–Steinberg", atkinson: "Atkinson", "sierra-2": "Sierra 2", feedback: "Feedback", balance: "Balance", print: "Print", none:"None", bayer:"Bayer", "blue-noise":"Blue noise" } },
+  dither: { label: "Mixing method", group: "picture", options: Object.fromEntries(METHODS.map((method) => [method.id, method.name])) },
   serpentine: { label: "Serpentine scan", group: "picture", hint: "Alternate the scan direction on each row." },
   caption_inset: { label: "Caption inset", group: "screen", unit: "px", hint: "Keeps date and number clear of the mat." },
   gamma: { label: "E-paper gamma", group: "picture", hint: "Lower lifts the shadows; 1 leaves the photo as it is.", text: (v) => Number(v).toFixed(2) },
@@ -126,11 +128,12 @@ const GROUPS = [
   ["show", "Slideshow"],
   ["night", "Night"],
   ["picture", "Picture"],
-  ["fine", "Fine-tune"],
   ["screen", "On the screen"],
   ["frame", "Frame"],
   ["other", "More"],
 ];
+/** OpenPaper (PIXD-190): the picture first, its looks on top; then how its renders stand, then the rest. */
+const PAPER_GROUPS = /** @type {typeof GROUPS} */ ([GROUPS[0], GROUPS[2], GROUPS[1], ...GROUPS.slice(3)]);
 
 /** What a setting without an entry above has: its key as words, in the last group. @type {Field} */
 const FALLBACK = { label: "", group: "other" };
@@ -198,10 +201,12 @@ function control(id, key, spec, value, field, frame) {
       ? ({ auto: "Auto", 0: "Portrait", 180: "Portrait 180", 90: "Landscape", 270: "Landscape 180" })[v]
       : valueText(key, v);
     const glyphs = key === "orientation" && !openpaper;
-    const options = values
+    // OpenPaper's colour preparation: the one until now first, the one the new methods bring marked as new.
+    const prepare = key === "prepare" && frame.type === "openpaper";
+    const options = (prepare ? [...values].sort((a, b) => Number(a === "mixtures") - Number(b === "mixtures")) : values)
       .map(
         (v, i) =>
-          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(v))}"${v === value ? " checked" : ""}><span>${glyphs ? orientGlyph(Number(v)) : ""}${esc(choiceText(v))}</span></label>`,
+          `<label class="ch-o"><input class="vh" type="radio" id="${id}-${i}" name="${id}" value="${esc(JSON.stringify(v))}"${v === value ? " checked" : ""}><span>${glyphs ? orientGlyph(Number(v)) : ""}${esc(choiceText(v))}${prepare && v === "mixtures" ? '<span class="tag-new">New</span>' : ""}</span></label>`,
       )
       .join("");
     // One choice of a few: a segmented control (the approved frame-settings design, PIXD-138).
@@ -305,15 +310,24 @@ export function bandHtml(window, fallback) {
 /**
  * @param {string} id @param {string} key @param {string} kind @param {string} label
  * @param {string|undefined} hint @param {{html: string, own: boolean}} body @param {boolean} ignored
+ * @param {boolean} [off] the row does not apply as things stand: it is dimmed, its controls take no input, its hint says why
  */
-function row(id, key, kind, label, hint, body, ignored) {
+function row(id, key, kind, label, hint, body, ignored, off = false) {
   const name = body.own
     ? `<label class="fs-label" id="${id}-l" for="${id}">${esc(label)}</label>`
     : `<span class="fs-label" id="${id}-l">${esc(label)}</span>`;
-  return `<div class="fs-row${ignored ? " ignored" : ""}" data-key="${esc(key)}" data-kind="${esc(kind)}">
+  const html = off ? body.html.replaceAll("<input ", "<input disabled ") : body.html;
+  return `<div class="fs-row${ignored ? " ignored" : ""}${off ? " off" : ""}" data-key="${esc(key)}" data-kind="${esc(kind)}">
     <div class="fs-k">${name}${hint ? `<span class="fs-hint">${esc(hint)}</span>` : ""}</div>
-    <div class="fs-c">${body.html}${ignored ? `<span class="fs-flag">${icon("alert")}The frame did not take this value</span>` : ""}<span class="fs-mark" role="status"></span></div>
+    <div class="fs-c">${html}${ignored ? `<span class="fs-flag">${icon("alert")}The frame did not take this value</span>` : ""}<span class="fs-mark" role="status"></span></div>
   </div>`;
+}
+
+/** What a row of Fine-tune says that follows the form's other values: whether it applies, and its hint. @param {string} key @param {Record<string, any>} values */
+function fineRule(key, values) {
+  if (key === "serpentine" || key === "prepare") return methodRules(values.dither, values.prepare)[key];
+  if (key === "custom_inks") return { off: values.inks !== "custom", hint: values.inks === "custom" ? "Black and white are always included." : "Used with the inks set to Custom. Black and white are always included." };
+  return null;
 }
 
 /**
@@ -325,11 +339,16 @@ function row(id, key, kind, label, hint, body, ignored) {
  * @param {any} frame a frame of GET /api/v2/frames
  * @param {string} uid prefix of the form's element ids
  * @param {string} [zone] the server's time zone, said beside the clock settings
+ * @param {{looks?: Record<string, any>, fineOpen?: boolean|null}} [view] OpenPaper (PIXD-190): what each look sets
+ *   (`types.openpaper.looks`), and whether Fine-tune is unfolded as the person left it
  * @returns {string} HTML
  */
-export function formHtml(frame, uid, zone) {
+export function formHtml(frame, uid, zone, view = {}) {
   /** @type {Record<string, string[]>} */
-  const groups = { show: [], night: [], picture: [], fine: [], screen: [], frame: [], other: [] };
+  const groups = { show: [], night: [], picture: [], screen: [], frame: [], other: [] };
+  const paper = frame.type === "openpaper";
+  /** OpenPaper's fine-tune rows by key: looks.js puts them under the looks, in its own order. @type {Record<string, string>} */
+  const fine = {};
   groups.frame.push(
     row(`${uid}-name`, NAME_KEY, "text", "Name", "What pixdcon calls the frame.", {
       own: true,
@@ -353,11 +372,24 @@ export function formHtml(frame, uid, zone) {
     if (!body.html) continue;
     const clock = (spec.kind === "time" || spec.kind === "window") && zone ? ` Times in ${zone}.` : "";
     const hint = key === "fit" && frame.schema.fit.values?.includes("smart") ? "Smart fill protects faces and shows the whole photo when they don’t fit." : frame.type === "openpaper" && key === "orientation" ? "Auto follows the latest valid sensor reading. Sensor 0 also means flat or unclear and selects landscape. Keep Auto Rotation on in the frame settings." : field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
-    const fine = frame.type === "openpaper" && ["dither","serpentine","prepare","inks","accent","custom_inks","brightness","saturation","contrast","optimize"].includes(key);
-    groups[fine ? "fine" : field.group].push(row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key)));
+    // OpenPaper's look, its two-tone colour and its mixing method are drawn by looks.js; the rest of Fine-tune are plain rows it places.
+    if (paper && OWN_ROWS.includes(key)) continue;
+    const rule = paper && FINE_ROWS.includes(key) ? fineRule(key, frame.settings ?? {}) : null;
+    const html = row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${rule?.hint ?? hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key), rule?.off === true);
+    if (paper && FINE_ROWS.includes(key)) fine[key] = html;
+    else groups[field.group].push(html);
   }
-  const sections = GROUPS.filter(([group]) => groups[group].length)
-    .map(([group, title]) => `<fieldset class="fs-g" data-group="${group}"><legend>${title}</legend>${groups[group].join("")}</fieldset>`)
+  if (paper) {
+    groups.picture.unshift(pictureHtml(uid, frame, { rows: fine, looks: view.looks, fineOpen: view.fineOpen }));
+  }
+  // After OpenPaper's picture: how its renders stand, for all frames. The slots are frames.js's; an element with
+  // `data-keep` is carried over when the form is built anew, so what it shows and holds stays.
+  const renders = paper
+    ? `<section class="fs-g rg" data-group="rendering" data-keep="rendering" aria-labelledby="${uid}-rq-h"><div class="rg-h"><h5 id="${uid}-rq-h" tabindex="-1">Rendering</h5><span class="rg-sum"></span></div><div class="rq"></div></section>
+       <section class="fs-g rg" data-group="cache" data-keep="cache" aria-labelledby="${uid}-rc-h"><div class="rg-h"><h5 id="${uid}-rc-h">Render cache</h5><span class="rg-sum"></span></div><div class="rc-slot"></div><p class="vh rg-live" aria-live="polite"></p></section>`
+    : "";
+  const sections = (paper ? PAPER_GROUPS : GROUPS).filter(([group]) => groups[group].length)
+    .map(([group, title]) => `<fieldset class="fs-g" data-group="${group}"><legend>${title}</legend>${groups[group].join("")}</fieldset>${group === "picture" ? renders : ""}`)
     .join("");
   return `<form class="fs" data-name="${esc(frame.name)}" novalidate>
     <div class="fs-h"><h4>Settings</h4><p class="fs-status" role="status" aria-live="polite"></p></div>
@@ -375,7 +407,9 @@ function readRow(row) {
     return [...row.querySelectorAll("input[type=checkbox]:checked")].map((input) => JSON.parse(/** @type {HTMLInputElement} */ (input).value));
   if (kind === "enum") {
     const select = row.querySelector("select");
-    const raw = select instanceof HTMLSelectElement ? select.value : q("input[type=radio]:checked")?.value;
+    // A row that holds another row's choices (the looks, with the two-tone colour on its card) names its own radios.
+    const own = row.dataset.radio ? `input[type=radio][name="${row.dataset.radio}"]:checked` : "input[type=radio]:checked";
+    const raw = select instanceof HTMLSelectElement ? select.value : q(own)?.value;
     return raw === undefined ? undefined : JSON.parse(raw);
   }
   if (kind === "int") {
@@ -473,4 +507,52 @@ export function syncRow(row) {
 export function markChanged(form, changed) {
   for (const element of form.querySelectorAll(".fs-row[data-key]"))
     element.classList.toggle("changed", changed.includes(element.getAttribute("data-key") ?? ""));
+}
+
+/**
+ * After an input in an OpenPaper frame's picture rows (PIXD-190), what
+ * follows from it in the form, before the change is sent:
+ *  - a two-tone colour picked on the Two-tone card picks that look;
+ *  - a mixing method brings its colour preparation (pixdcon selects it with
+ *    the method: here the form shows it at once, and both go together);
+ *  - the rows that follow the method say whether they apply (the serpentine
+ *    scan, the preparation, the custom inks);
+ *  - Fine-tune's line says how it stands against the look.
+ *
+ * @param {HTMLElement} form the frame's settings form
+ * @param {Record<string, any>|undefined} looks what each look sets (`types.openpaper.looks`)
+ * @param {string} [key] the row that was edited; without it only the rows' states are set
+ */
+export function syncPicture(form, looks, key = "") {
+  const rowOf = (/** @type {string} */ name) => /** @type {HTMLElement|null} */ (form.querySelector(`.fs-row[data-key="${name}"]`));
+  /** @param {string} name @param {unknown} value check the radio of a row that stands for `value` */
+  const choose = (name, value) => {
+    for (const input of rowOf(name)?.querySelectorAll("input[type=radio]") ?? [])
+      if (input instanceof HTMLInputElement && (!rowOf(name)?.dataset.radio || input.name === rowOf(name)?.dataset.radio)) input.checked = input.value === JSON.stringify(value);
+  };
+  if (key === "accent") choose("look", "twotone");
+  let values = /** @type {Record<string, any>} */ (readForm(form));
+  if (key === "dither") {
+    choose("prepare", isNew(values.dither) ? "mixtures" : (looks?.[String(values.look)]?.prepare ?? "calibrated"));
+    values = /** @type {Record<string, any>} */ (readForm(form));
+  }
+  for (const name of FINE_ROWS) {
+    const rule = fineRule(name, values);
+    const row = rowOf(name);
+    if (!rule || !row) continue;
+    row.classList.toggle("off", rule.off);
+    for (const input of row.querySelectorAll("input")) input.disabled = rule.off;
+    const hint = row.querySelector(".fs-hint");
+    if (hint && hint.textContent !== rule.hint) hint.textContent = rule.hint;
+  }
+  // A look just chosen resets Fine-tune at pixdcon: its line follows with the form built from the answer.
+  if (key === "look" || key === "accent") return;
+  const summary = tunedText(values, looks?.[String(values.look)]);
+  const line = form.querySelector(".ft-sum");
+  if (line) {
+    line.classList.toggle("chg", summary.changed > 0);
+    if (line.textContent !== summary.text) line.textContent = summary.text;
+  }
+  const reset = form.querySelector('[data-act="ft-reset"]');
+  if (reset instanceof HTMLButtonElement) reset.disabled = summary.changed === 0;
 }

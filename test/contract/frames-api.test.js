@@ -1655,16 +1655,20 @@ test("frames: OpenPaper looks, mixing alias, render progress and cache managemen
     assert.equal(job.frame, "paper");
     assert.equal(job.state, "rendering");
     assert.equal(job.progress, 0.5);
+    // (PIXD-190 UI added what the page needs to name a job: its kind, what it is for and the day its photo was taken.)
     assert.deepEqual(Object.keys(job).sort(), [
       "etaMs",
       "frame",
       "guid",
       "id",
+      "kind",
       "look",
       "mixing",
       "progress",
+      "reason",
       "startedAt",
       "state",
+      "taken",
     ]);
     const frame = (await call("GET", base)).body.clients[0];
     assert.equal(frame.render.mixing, "feedback");
@@ -1740,4 +1744,333 @@ test("frames: OpenPaper looks, mixing alias, render progress and cache managemen
     );
     assert.ok(!("photoLooks" in frames.clients.view(name)));
   }
+});
+
+// --- PIXD-190, the page's side of the OpenPaper renders: queue, failures, samples, the cache by photo, a comparison ---
+
+/**
+ * An OpenPaper frame "paper" over the fake album, with a stand-in renderer: a
+ * render is its options as bytes, and `gate(options)` may hold or fail one.
+ * The preview of a render is a real picture (a grey 1200 × 1600 PNG), so the
+ * small pictures the page gets of it are made for real.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {{gate?: (options: Record<string, any>, control: any) => Promise<void>|void}} [hooks]
+ */
+async function paperStack(t, hooks = {}) {
+  const s = await stack(t);
+  const { default: sharp } = await import("sharp");
+  const panel = await sharp({ create: { width: 1200, height: 1600, channels: 3, background: { r: 120, g: 130, b: 140 } } }).png().toBuffer();
+  /** @type {Array<Record<string, any>>} */
+  const rendered = [];
+  s.frames.deps.render.renderSpectraCard = async () => Buffer.from("card");
+  s.frames.deps.render.renderSpectra = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options, /** @type {any} */ control) => {
+    await hooks.gate?.(options, control);
+    rendered.push({ ...options, file });
+    return Buffer.from(JSON.stringify([file, options]));
+  };
+  s.frames.deps.render.renderSpectraComparison = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options) => Buffer.from(JSON.stringify(["comparison", file, options]));
+  s.frames.deps.render.spectraPreview = async () => panel;
+  const created = await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } });
+  assert.equal(created.status, 201);
+  const base = "/api/v2/frames";
+  /** Every render that runs or waits is through. */
+  const settled = async () => {
+    for (let round = 0; round < 20 && s.frames.openpaper.jobs.pending.size; round++)
+      await Promise.allSettled([...s.frames.openpaper.jobs.pending.values()].map((job) => job.work));
+    // The jobs' own bookkeeping (recent, failures) follows the work in the same turn of the loop.
+    await new Promise((done) => setImmediate(done));
+  };
+  const paper = async () => (await s.call("GET", base)).body.clients.find((/** @type {any} */ c) => c.name === "paper");
+  const patch = (/** @type {Record<string, unknown>} */ settings) => s.call("PATCH", `${base}/clients/paper`, { body: { settings } });
+  /** The frame wakes and fetches its picture as its firmware does: a probe without a validator, then the real GET. */
+  const fetchPicture = async (/** @type {Record<string, string>} */ headers = {}) => {
+    const wake = { Authorization: `Basic ${Buffer.from(`paper:${created.body.password}`).toString("base64")}`, "X-OpenPaper-Wakeup": "timer", "X-OpenPaper-Display": "epd13" };
+    await s.call("GET", created.body.path, { headers: wake });
+    return s.call("GET", created.body.path, { headers: { ...wake, ...headers } });
+  };
+  return { ...s, base, rendered, settled, paper, patch, fetchPicture };
+}
+
+test("PIXD-190 UI: the queue says what a render is for, outcomes and failures say what failed, and a failed render is tried again", async (t) => {
+  let failing = true;
+  const held = Promise.withResolvers();
+  const running = Promise.withResolvers();
+  const s = await paperStack(t, {
+    gate: async (options, control) => {
+      if (options.dither === "balance" && failing) throw Object.assign(new Error("rendering took longer than 60000 ms"), { code: "RENDER_TIMEOUT" });
+      if (options.dither === "feedback") {
+        control?.progress(0.25);
+        running.resolve(undefined);
+        await held.promise;
+      }
+    },
+  });
+  await s.settled();
+  // A render that runs: its kind, and what it is for (the frame's picture, or the one rendered ahead).
+  await s.patch({ dither: "feedback" });
+  await running.promise;
+  try {
+    const queue = (await s.call("GET", `${s.base}/render-cache`)).body.queue;
+    assert.ok(queue.length >= 1);
+    for (const job of queue) {
+      assert.deepEqual(Object.keys(job).sort(), ["etaMs", "frame", "guid", "id", "kind", "look", "mixing", "progress", "reason", "startedAt", "state", "taken"]);
+      assert.equal(job.kind, "photo");
+      assert.ok(["current", "next"].includes(job.reason), job.reason);
+      assert.match(job.taken, /^\d{4}-\d\d-\d\d$/);
+    }
+    assert.deepEqual([...new Set(queue.map((/** @type {any} */ job) => job.reason))].sort(), ["current", "next"]);
+    assert.ok(queue.some((/** @type {any} */ job) => job.state === "rendering" && job.progress === 0.25));
+  } finally {
+    held.resolve(undefined);
+  }
+  await s.settled();
+
+  // One that fails: the frame's next picture says so with its key; the cache's answer lists the failure and the outcome.
+  await s.patch({ dither: "balance" });
+  await s.settled();
+  const failed = (await s.paper()).render;
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.error, "Render timed out");
+  assert.match(failed.id, /^[a-f0-9]{64}$/);
+  const stats = (await s.call("GET", `${s.base}/render-cache`)).body;
+  const failure = stats.failures.find((/** @type {any} */ f) => f.id === failed.id);
+  assert.deepEqual(Object.keys(failure).sort(), ["at", "count", "error", "frame", "guid", "id", "kind", "look", "mixing", "taken"]);
+  assert.deepEqual([failure.frame, failure.kind, failure.look, failure.mixing, failure.error, failure.count], ["paper", "photo", "natural", "balance", "Render timed out", 1]);
+  assert.equal(failure.guid, failed.guid);
+  assert.match(failure.taken, /^\d{4}-\d\d-\d\d$/);
+  const outcome = stats.recent.find((/** @type {any} */ r) => r.id === failed.id);
+  assert.deepEqual(Object.keys(outcome).sort(), ["at", "error", "frame", "guid", "id", "kind", "look", "mixing", "ms", "ok", "taken"]);
+  assert.deepEqual([outcome.ok, outcome.frame, outcome.kind, outcome.error], [false, "paper", "photo", "Render timed out"]);
+  const good = stats.recent.find((/** @type {any} */ r) => r.ok);
+  assert.deepEqual(Object.keys(good).sort(), ["at", "frame", "guid", "id", "kind", "look", "mixing", "ms", "ok", "taken"]);
+
+  // Tried again at once: within the retry delay nothing would render by itself.
+  const before = s.rendered.length;
+  s.frames.openpaper.prewarm("paper");
+  await s.settled();
+  assert.equal(s.rendered.length, before, "the retry delay holds a failed render back");
+  failing = false;
+  for (const bad of ["nope", "0".repeat(64)])
+    assert.deepEqual([(await s.call("POST", `${s.base}/renders/${bad}/retry`)).status], [404], bad);
+  const retried = await s.call("POST", `${s.base}/renders/${failed.id}/retry`);
+  assert.deepEqual([retried.status, retried.body], [200, { ok: true }]);
+  await s.settled();
+  assert.equal((await s.paper()).render.state, "ready");
+  const after = (await s.call("GET", `${s.base}/render-cache`)).body;
+  assert.equal(after.failures.some((/** @type {any} */ f) => f.id === failed.id), false);
+  assert.equal(after.recent.find((/** @type {any} */ r) => r.id === failed.id).ok, true);
+  // Nothing failed any more: there is nothing to try again.
+  assert.equal((await s.call("POST", `${s.base}/renders/${failed.id}/retry`)).status, 404);
+});
+
+test("PIXD-190 UI: samples of the frame's photo in every look and method are the renders choosing them would use; small pictures of a render by its key", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  const route = `${s.base}/clients/paper/samples`;
+  for (const query of ["?methods=2", "?methods=1&look=vivid", "?photo=x"]) assert.equal((await s.call("GET", route + query)).status, 400, query);
+  await s.pair("ink", "inkplate", TOKEN_A);
+  assert.equal((await s.call("GET", `${s.base}/clients/ink/samples`)).status, 409);
+  assert.equal((await s.call("GET", `${s.base}/clients/nobody/samples`)).status, 404);
+
+  // The nine looks. Asking starts what is missing, as samples; the selected look is the frame's own picture.
+  const first = (await s.call("GET", route)).body;
+  assert.deepEqual(Object.keys(first).sort(), ["guid", "looks", "taken", "turn"]);
+  assert.deepEqual(Object.keys(first.looks), ["natural", "vivid", "bw", "poster", "ink", "twotone", "twotone-warm", "newspaper", "grain"]);
+  assert.equal(first.turn, 0);
+  assert.match(first.taken, /^\d{4}-\d\d-\d\d$/);
+  const frame = await s.paper();
+  assert.equal(first.guid, frame.render.guid, "the photo of the frame's next picture");
+  assert.equal(first.looks.natural.id, frame.render.id, "the selected look is the frame's own render");
+  for (const sample of Object.values(first.looks)) {
+    assert.deepEqual(Object.keys(sample).sort(), ["error", "etaMs", "id", "progress", "state"]);
+    assert.match(sample.id, /^[a-f0-9]{64}$/);
+  }
+  assert.equal(new Set(Object.values(first.looks).map((/** @type {any} */ sample) => sample.id)).size, 9, "nine different renders");
+  const queued = (await s.call("GET", `${s.base}/render-cache`)).body.queue;
+  assert.ok(queued.length >= 1 && queued.every((/** @type {any} */ job) => job.reason === "sample" && job.frame === "paper"), JSON.stringify(queued.map((/** @type {any} */ job) => job.reason)));
+  await s.settled();
+  const looks = (await s.call("GET", route)).body.looks;
+  assert.ok(Object.values(looks).every((/** @type {any} */ sample) => sample.state === "ready" && sample.progress === 1), JSON.stringify(looks));
+
+  // With the methods: in the first two minutes after a start the three expensive ones are not started by a sample.
+  const early = (await s.call("GET", `${route}?methods=1`)).body;
+  assert.deepEqual(Object.keys(early.methods), ["jarvis-judice-ninke", "floyd-steinberg", "atkinson", "sierra-2", "feedback", "balance", "print", "none", "bayer", "blue-noise"]);
+  assert.equal(early.methods["jarvis-judice-ninke"].id, early.looks.natural.id, "the selected method is the frame's own render too");
+  await s.settled();
+  const held = (await s.call("GET", `${route}?methods=1`)).body.methods;
+  assert.deepEqual(["feedback", "balance", "print"].map((m) => held[m].state), ["missing", "missing", "missing"]);
+  assert.ok(["floyd-steinberg", "atkinson", "sierra-2", "none", "bayer", "blue-noise"].every((m) => held[m].state === "ready"));
+  s.clock.advance(121_000);
+  await s.call("GET", `${route}?methods=1`);
+  await s.settled();
+  const methods = (await s.call("GET", `${route}?methods=1`)).body.methods;
+  assert.ok(Object.values(methods).every((/** @type {any} */ sample) => sample.state === "ready"), JSON.stringify(methods));
+  // A research sample was rendered with the preparation the method brings, like a PATCH of the method.
+  assert.ok(s.rendered.some((options) => options.dither === "feedback" && options.prepare === "mixtures" && options.look === "natural"));
+
+  // Choosing what a sample shows finds its render: the same key, ready at once, nothing rendered again.
+  const count = s.rendered.length;
+  assert.equal((await s.patch({ look: "vivid", accent: "red" })).status, 200);
+  await s.settled();
+  const vivid = await s.paper();
+  assert.equal(vivid.render.id, looks.vivid.id);
+  assert.equal(vivid.render.state, "ready");
+  assert.equal((await s.patch({ dither: "feedback" })).status, 200);
+  await s.settled();
+  // (Vivid with Feedback is a new picture: the method samples were made under Natural.)
+  assert.equal((await s.patch({ look: "natural", accent: "red" })).status, 200);
+  assert.equal((await s.patch({ dither: "balance" })).status, 200);
+  await s.settled();
+  assert.equal((await s.paper()).render.id, methods.balance.id);
+  const mine = /** @type {any} */ (s.album.photo(first.guid)).file;
+  assert.equal(s.rendered.filter((options) => options.dither === "balance" && options.file === mine).length, 1, "Balance was rendered once for this photo: as a sample");
+  assert.ok(s.rendered.length > count);
+
+  // A tone change is the frame's own picture alone: the selected look follows it, the methods stay the look's own
+  // (compared on equal terms, and not rendered anew with every move of a slider).
+  await s.patch({ look: "natural", accent: "red" });
+  await s.settled();
+  const calm = (await s.call("GET", `${route}?methods=1`)).body;
+  assert.equal(calm.looks.natural.id, looks.natural.id);
+  assert.deepEqual(calm.methods, methods);
+  await s.patch({ brightness: 1.15 });
+  const toned = (await s.call("GET", `${route}?methods=1`)).body;
+  assert.notEqual(toned.looks.natural.id, looks.natural.id, "the selected look is the frame's picture, fine-tuning included");
+  assert.equal(toned.looks.natural.id, (await s.paper()).render.id);
+  assert.equal(toned.looks.vivid.id, looks.vivid.id);
+  assert.deepEqual(Object.fromEntries(Object.entries(toned.methods).map(([method, sample]) => [method, /** @type {any} */ (sample).id])), Object.fromEntries(Object.entries(methods).map(([method, sample]) => [method, /** @type {any} */ (sample).id])));
+  await s.settled();
+  // The two-tone sample carries the frame's colour, as choosing the look from the page does.
+  await s.patch({ look: "natural", accent: "blue" });
+  const blue = (await s.call("GET", route)).body.looks;
+  assert.notEqual(blue.twotone.id, looks.twotone.id);
+  assert.equal(blue.vivid.id, looks.vivid.id, "a look without the colour is the same render");
+  await s.settled();
+  await s.patch({ look: "twotone", accent: "blue" });
+  assert.equal((await s.paper()).render.id, blue.twotone.id);
+
+  // Small pictures of a render: the panel from a distance, and its dots; upright by the turn.
+  const { default: sharp } = await import("sharp");
+  const id = looks.vivid.id;
+  const view = await s.call("GET", `${s.base}/renders/${id}.webp`);
+  assert.equal(view.status, 200);
+  assert.equal(view.headers.get("content-type"), "image/webp");
+  assert.equal(view.headers.get("cache-control"), "private, max-age=31536000, immutable");
+  const upright = await sharp(view.body).metadata();
+  assert.deepEqual([upright.format, upright.width, upright.height], ["webp", 480, 640]);
+  const across = await sharp((await s.call("GET", `${s.base}/renders/${id}.webp?turn=90`)).body).metadata();
+  assert.deepEqual([across.width, across.height], [640, 480]);
+  const dots = await s.call("GET", `${s.base}/renders/${id}.png?turn=270`);
+  assert.equal(dots.headers.get("content-type"), "image/png");
+  const crop = await sharp(dots.body).metadata();
+  assert.deepEqual([crop.format, crop.width, crop.height], ["png", 28, 28]);
+  assert.equal((await s.call("GET", `${s.base}/renders/${id}.webp`, { headers: { "If-None-Match": /** @type {string} */ (view.headers.get("etag")) } })).status, 304);
+  for (const [path, status] of /** @type {Array<[string, number]>} */ ([
+    [`${id}.webp?turn=45`, 400],
+    [`${id}.jpg`, 404],
+    [`${"0".repeat(64)}.webp`, 404],
+    ["short.png", 404],
+  ]))
+    assert.equal((await s.call("GET", `${s.base}/renders/${path}`)).status, status, path);
+});
+
+test("PIXD-190 UI: the cache by photo in pages, the chooser's photos with their renders, and what each look sets", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  await s.call("GET", `${s.base}/clients/paper/samples`);
+  await s.settled();
+  const frame = await s.paper();
+  const route = `${s.base}/render-cache/photos`;
+  for (const query of ["?limit=0", "?limit=61", "?offset=-1", "?offset=1.5", "?limit=ten"]) assert.equal((await s.call("GET", route + query)).status, 400, query);
+  const all = (await s.call("GET", route)).body;
+  assert.deepEqual(Object.keys(all).sort(), ["limit", "offset", "photos", "total"]);
+  assert.deepEqual([all.offset, all.limit], [0, 20]);
+  const stats = (await s.call("GET", `${s.base}/render-cache`)).body;
+  assert.equal(all.total, stats.photos);
+  assert.equal(all.photos.reduce((/** @type {number} */ n, /** @type {any} */ photo) => n + photo.bytes, 0), stats.bytes);
+  assert.equal(all.photos.reduce((/** @type {number} */ n, /** @type {any} */ photo) => n + photo.renders.length, 0), stats.entries);
+  // The largest first: the frame's photo has its nine looks, the photo rendered ahead one.
+  const [largest, ...rest] = all.photos;
+  assert.equal(largest.guid, frame.render.guid);
+  assert.equal(largest.renders.length, 9);
+  assert.ok(rest.every((/** @type {any} */ photo) => photo.bytes <= largest.bytes));
+  for (const photo of all.photos) {
+    assert.deepEqual(Object.keys(photo).sort(), ["bytes", "guid", "renders", "taken"]);
+    for (const render of photo.renders) assert.deepEqual(Object.keys(render).sort(), ["at", "bytes", "frames", "key", "kind", "look", "mixing"]);
+  }
+  assert.deepEqual(largest.renders.filter((/** @type {any} */ render) => render.frames.length).map((/** @type {any} */ render) => [render.look, render.frames]), [["natural", ["paper"]]]);
+  const page = (await s.call("GET", `${route}?offset=1&limit=1`)).body;
+  assert.deepEqual([page.total, page.offset, page.limit, page.photos.length], [all.total, 1, 1, 1]);
+  assert.equal(page.photos[0].guid, all.photos[1].guid);
+  assert.deepEqual((await s.call("GET", `${route}?offset=99`)).body.photos, []);
+
+  // The chooser's list: the frame's photos as before, and beside them the renders of those that have any.
+  const chooser = (await s.call("GET", `${s.base}/clients/paper/photos`)).body;
+  assert.deepEqual(Object.keys(chooser).sort(), ["photos", "renders"]);
+  assert.ok(chooser.photos.every((/** @type {any} */ photo) => Object.keys(photo).sort().join() === "guid,taken"));
+  assert.deepEqual(Object.keys(chooser.renders).sort(), all.photos.map((/** @type {any} */ photo) => photo.guid).sort());
+  const mine = chooser.renders[frame.render.guid];
+  assert.deepEqual(Object.keys(mine[0]).sort(), ["fits", "kind", "look", "mixing"]);
+  assert.deepEqual(mine.filter((/** @type {any} */ render) => render.fits).map((/** @type {any} */ render) => render.look), ["natural"]);
+  await s.patch({ look: "grain", accent: "red" });
+  const grain = (await s.call("GET", `${s.base}/clients/paper/photos`)).body.renders[frame.render.guid];
+  assert.deepEqual(grain.filter((/** @type {any} */ render) => render.fits).map((/** @type {any} */ render) => [render.look, render.mixing]), [["grain", "blue-noise"]]);
+  // Another frame type's list is as it was.
+  await s.pair("ink", "inkplate", TOKEN_A);
+  assert.deepEqual(Object.keys((await s.call("GET", `${s.base}/clients/ink/photos`)).body), ["photos"]);
+
+  // What each look sets, once per type: the page says what was changed from it.
+  const types = (await s.call("GET", s.base)).body.types;
+  assert.deepEqual(Object.keys(types.openpaper.looks), ["natural", "vivid", "bw", "poster", "ink", "twotone", "twotone-warm", "newspaper", "grain"]);
+  assert.deepEqual(types.openpaper.looks.vivid, { inks: "calibrated", accent: "red", custom_inks: ["blue", "green", "red", "yellow"], prepare: "calibrated", brightness: 1, contrast: 1.1, saturation: 1.3, optimize: false, serpentine: true, dither: "jarvis-judice-ninke" });
+  assert.equal(types.openpaper.looks.newspaper.dither, "bayer");
+  assert.equal("looks" in types.inkplate, false);
+});
+
+test("PIXD-190 UI: a comparison on the frame says how it stands, and Back to the photos ends it without touching the frame's order", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  assert.equal((await s.paper()).comparison, null);
+  // The frame has a photo; another one is chosen to come, and stays chosen through the comparison.
+  assert.equal((await s.fetchPicture()).status, 200);
+  const chosen = s.album.photos()[2].guid;
+  await s.call("POST", `${s.base}/clients/paper/next`, { body: { photo: chosen } });
+  await s.patch({ dither: "atkinson" });
+  assert.equal((await s.call("POST", `${s.base}/clients/paper/comparison-card`)).status, 200);
+  await s.settled();
+  const sent = (await s.paper()).comparison;
+  assert.deepEqual(Object.keys(sent).sort(), ["deliveredAt", "error", "etaMs", "guid", "id", "methods", "offered", "progress", "state", "taken"]);
+  assert.equal(sent.guid, chosen);
+  assert.deepEqual(sent.methods, ["feedback", "balance", "print", "atkinson"], "the quarters' order, the last one the frame's own method");
+  assert.deepEqual([sent.state, sent.offered, sent.deliveredAt, sent.error], ["ready", false, null, null]);
+  assert.match(sent.id, /^[a-f0-9]{64}$/);
+  // The frame fetches it: offered. Its next request names it: delivered.
+  s.clock.advance(60_000);
+  const offered = await s.fetchPicture();
+  assert.equal(offered.status, 200);
+  assert.deepEqual([(await s.paper()).comparison.offered, (await s.paper()).comparison.deliveredAt], [true, null]);
+  s.clock.advance(60_000);
+  assert.equal((await s.fetchPicture({ "If-None-Match": /** @type {string} */ (offered.headers.get("etag")) })).status, 304);
+  assert.equal(typeof (await s.paper()).comparison.deliveredAt, "number");
+
+  // Back to the photos: the comparison ends, as a page picture action; the chosen photo is still to come.
+  for (const [name, status] of /** @type {Array<[string, number]>} */ ([["nobody", 404]])) assert.equal((await s.call("DELETE", `${s.base}/clients/${name}/comparison-card`)).status, status);
+  const ended = await s.call("DELETE", `${s.base}/clients/paper/comparison-card`);
+  assert.deepEqual([ended.status, ended.body], [200, { ok: true, ended: true }]);
+  const back = await s.paper();
+  assert.equal(back.comparison, null);
+  assert.equal(back.testCard, false);
+  assert.deepEqual([back.pictureActions.at(-1).kind, back.pictureActions.at(-1).status], ["Photo again", "pending"]);
+  assert.equal((await s.call("GET", s.base)).body.render.frames.paper.next.guid, chosen);
+  assert.deepEqual((await s.call("DELETE", `${s.base}/clients/paper/comparison-card`)).body, { ok: true, ended: false });
+  // A plain test card is not a comparison: it stays.
+  await s.call("POST", `${s.base}/clients/paper/test-card`);
+  assert.deepEqual((await s.call("DELETE", `${s.base}/clients/paper/comparison-card`)).body, { ok: true, ended: false });
+  assert.equal((await s.paper()).testCard, true);
+  await s.pair("ink", "inkplate", TOKEN_A);
+  assert.equal((await s.call("DELETE", `${s.base}/clients/ink/comparison-card`)).status, 409);
+  // The answer of a change carries the comparison too.
+  await s.call("POST", `${s.base}/clients/paper/comparison-card`);
+  assert.equal((await s.patch({ contrast: 1.05 })).body.comparison.guid, chosen);
 });

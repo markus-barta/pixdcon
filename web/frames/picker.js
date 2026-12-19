@@ -32,6 +32,7 @@
 import { icon } from "../js/dom.js";
 import { esc, grouped } from "../js/format.js";
 import { taken } from "./dates.js";
+import { lookOf } from "./looks.js";
 
 /** Tiles of one page. Its column counts (6, 5, 4, 3: frames.css) all divide it, so a page ends on a full row. */
 export const PAGE = 60;
@@ -41,15 +42,22 @@ export const PAGE = 60;
  * server lists them by the date taken, oldest first). A photo named twice
  * shows once; anything that is not a photo is left out.
  *
+ * An OpenPaper frame's answer says which of them have renders (`renders`,
+ * by guid; PIXD-190): then every photo carries its own (an empty list for
+ * none), and its tile gets a line for them. Other frames' photos carry none.
+ *
  * @param {unknown} photos the answer's `photos`
- * @returns {Array<{guid: string, taken: string}>}
+ * @param {unknown} [renders] the answer's `renders`, when it has them
+ * @returns {Array<{guid: string, taken: string, renders?: any[]}>}
  */
-export function pickerPhotos(photos) {
-  /** @type {Map<string, {guid: string, taken: string}>} */
+export function pickerPhotos(photos, renders) {
+  const cached = renders && typeof renders === "object" && !Array.isArray(renders) ? /** @type {Record<string, unknown>} */ (renders) : null;
+  /** @type {Map<string, {guid: string, taken: string, renders?: any[]}>} */
   const byGuid = new Map();
   for (const photo of Array.isArray(photos) ? photos : []) {
     if (!photo || typeof photo.guid !== "string" || !photo.guid || byGuid.has(photo.guid)) continue;
-    byGuid.set(photo.guid, { guid: photo.guid, taken: typeof photo.taken === "string" ? photo.taken : "" });
+    const own = cached && Object.hasOwn(cached, photo.guid) ? cached[photo.guid] : [];
+    byGuid.set(photo.guid, { guid: photo.guid, taken: typeof photo.taken === "string" ? photo.taken : "", ...(cached ? { renders: Array.isArray(own) ? own : [] } : {}) });
   }
   return [...byGuid.values()].sort((a, b) => b.taken.localeCompare(a.taken) || b.guid.localeCompare(a.guid));
 }
@@ -78,7 +86,11 @@ function dateOf(text) {
  * The tiles of one page. Nothing here depends on the selection or on what
  * the frame shows, so the grid is written once per page.
  *
- * @param {Array<{guid: string, taken: string}>} photos the whole list
+ * A photo that carries its renders (OpenPaper, PIXD-190) has two more
+ * slots, filled by frames.js like the marks: its own look beside its date,
+ * and a line for the renders it has.
+ *
+ * @param {Array<{guid: string, taken: string, renders?: unknown}>} photos the whole list
  * @param {number} page
  * @param {string} name the frame
  * @returns {string} HTML
@@ -87,10 +99,10 @@ export function tilesHtml(photos, page, name) {
   const start = page * PAGE;
   return photos
     .slice(start, start + PAGE)
-    .map(
-      (photo, k) =>
-        `<button class="pp-tile" type="button" role="radio" aria-checked="false" tabindex="-1" data-act="pp-pick" data-name="${esc(name)}" data-guid="${esc(photo.guid)}" data-i="${start + k}"><span class="pp-img"><img alt="" loading="lazy" decoding="async" src="${esc(thumbSrc(photo.guid))}"></span><span class="pp-cap"><span class="pp-date">${esc(dateOf(photo.taken)) || "No date"}</span><span class="pp-badge"></span></span></button>`,
-    )
+    .map((photo, k) => {
+      const rendered = Array.isArray(photo.renders);
+      return `<button class="pp-tile" type="button" role="radio" aria-checked="false" tabindex="-1" data-act="pp-pick" data-name="${esc(name)}" data-guid="${esc(photo.guid)}" data-i="${start + k}"><span class="pp-img"><img alt="" loading="lazy" decoding="async" src="${esc(thumbSrc(photo.guid))}"></span><span class="pp-cap"><span class="pp-date">${esc(dateOf(photo.taken)) || "No date"}</span>${rendered ? '<span class="pp-own"></span>' : ""}<span class="pp-badge"></span></span>${rendered ? '<span class="pp-rk"></span>' : ""}</button>`;
+    })
     .join("");
 }
 
@@ -240,6 +252,13 @@ export function pickerHtml(frame, uid) {
         <span class="pp-range num" aria-live="polite"></span>
         <button class="btn pp-page" type="button" data-act="pp-page" data-step="1" data-name="${name}" aria-label="Older photos" title="Older photos">${icon("right", "")}</button>
       </div>
+      ${
+        frame.type === "openpaper" && Array.isArray(frame.schema?.look?.values)
+          ? `<label class="pp-look"><span>Look for this photo</span><span class="select"><select class="pp-look-s" data-name="${name}" disabled><option value="">As the frame</option>${frame.schema.look.values
+              .map((/** @type {string} */ look) => `<option value="${esc(look)}">${esc(lookOf(look).name)}</option>`)
+              .join("")}</select>${icon("down", "")}</span></label>`
+          : ""
+      }
       <p class="pp-pick slot" role="status" aria-live="polite"></p>
       <div class="pp-acts">
         <button class="btn" type="button" data-act="pp-close" data-name="${name}">Cancel</button>

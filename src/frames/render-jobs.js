@@ -9,9 +9,12 @@ import { HttpError } from "../core/errors.js";
 /** @typedef {import("./render-pool.js").RenderControl} Control */
 /** @typedef {(control:Control,geometry:object)=>Promise<Buffer>} Render */
 /** @typedef {(control:Control)=>Promise<object>} Geometry */
-/** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string,calibrated?:boolean}} Request */
+/** What a render is for, said in the queue: the frame's picture ("current"), the one rendered ahead ("next"), a
+ * frame that is fetching ("fetch"), the page's preview ("preview") or a sample for the look cards ("sample").
+ * @typedef {"current"|"next"|"fetch"|"preview"|"sample"} Reason */
+/** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string,calibrated?:boolean,reason?:Reason}} Request */
 /** @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean,late?:boolean}} Job */
-/** @typedef {{guid:string,look:string,mixing:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
+/** @typedef {{id:string,guid:string,look:string,mixing:string,kind:string,frame:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
 /** @typedef {{guid:string,count:number,last:number,kind:string}} Failure */
 const MAX_FAILED_KEYS = 4096;
 export const FALLBACK_AFTER = 3;
@@ -37,6 +40,10 @@ export class RenderJobs {
     // another frame's retry budget by completing unrelated jobs.
     /** @type {Map<string,Failure>} */
     this.failures = new Map();
+    // What failed, for the page: beside the failure record, which stays as the retry budget alone. Known for a
+    // failure of this process, not for one recovered from an interrupted-render marker; it goes with the record.
+    /** @type {Map<string,{look:string,mixing:string,frame:string,kind:string}>} */
+    this.failed = new Map();
   }
 
   async start() {
@@ -64,11 +71,12 @@ export class RenderJobs {
   /** @param {string} key */
   #forget(key) {
     this.failures.delete(key);
+    this.failed.delete(key);
     return this.guard.remove(key, ".interrupted");
   }
   /** @param {Job} job */
   view(job) {
-    const { key: id, frame, guid, mixing, look, progress, startedAt } = job;
+    const { key: id, frame, guid, mixing, look, kind, progress, startedAt } = job;
     const elapsed = startedAt === null ? 0 : this.deps.clock.now() - startedAt;
     return {
       id,
@@ -76,6 +84,8 @@ export class RenderJobs {
       guid,
       mixing,
       look,
+      kind,
+      reason: job.reason ?? null,
       state: startedAt === null ? "queued" : "rendering",
       progress,
       startedAt,
@@ -90,6 +100,20 @@ export class RenderJobs {
       ...this.cache.stats(),
       queue: [...this.pending.values()].map((job) => this.view(job)),
       recent: [...this.recent.values()].reverse(),
+      // What a retry is held back for, and what the frames fall back from: newest first.
+      failures: [...this.failures]
+        .map(([id, failure]) => ({
+          id,
+          guid: failure.guid,
+          look: this.failed.get(id)?.look ?? null,
+          mixing: this.failed.get(id)?.mixing ?? null,
+          kind: this.failed.get(id)?.kind ?? null,
+          frame: this.failed.get(id)?.frame ?? null,
+          error: failure.kind,
+          count: failure.count,
+          at: failure.last,
+        }))
+        .reverse(),
     };
   }
   /** @param {Request} request */
@@ -100,6 +124,7 @@ export class RenderJobs {
       this.failures.get(key)?.kind ?? this.recent.get(key)?.error ?? null;
     if (job && !ready) return { ...this.view(job), error: null };
     return {
+      id: key,
       guid,
       mixing,
       look,
@@ -118,12 +143,42 @@ export class RenderJobs {
         job.frame !== frame ||
         !job.control.background ||
         job.shared ||
+        // A sample is the page's, not the frame's look-ahead: samples() keeps its own set.
+        job.reason === "sample" ||
         wanted.has(job.key)
       )
         continue;
       job.discard = true;
       job.control.cancel?.();
     }
+  }
+  /** The page asked for the samples of another photo or of other settings: the frame's sample renders that are no
+   * longer among them stop, unless something else took them over meanwhile.
+   * @param {string} frame @param {Set<string>} wanted */
+  retainSamples(frame, wanted) {
+    for (const job of this.pending.values()) {
+      if (
+        job.frame !== frame ||
+        job.reason !== "sample" ||
+        !job.control.background ||
+        job.shared ||
+        wanted.has(job.key)
+      )
+        continue;
+      job.discard = true;
+      job.control.cancel?.();
+    }
+  }
+
+  /** The owner asks again for a render that failed: its failure history and its failed outcome go, so the next
+   * request for it renders at once, with the requested method and without the retry delay.
+   * @param {string} key @returns {Promise<boolean>} false when nothing of that key had failed */
+  async retry(key) {
+    const failed = this.failures.has(key) || this.recent.get(key)?.ok === false;
+    if (!failed) return false;
+    await this.#forget(key);
+    if (this.recent.get(key)?.ok === false) this.recent.delete(key);
+    return true;
   }
 
   /** @param {string} [guid] */
@@ -153,7 +208,13 @@ export class RenderJobs {
     const existing = this.pending.get(key);
     if (existing) {
       if (existing.frame !== request.frame) existing.shared = true;
-      if (!background) promote(existing.control);
+      if (!background) {
+        promote(existing.control);
+        // Promoted work is said to be for whoever waits for it now.
+        if (request.reason) existing.reason = request.reason;
+      } else if (existing.reason === "sample" && request.reason && request.reason !== "sample")
+        // The frame's own look-ahead wants the same picture: it is no longer only a sample.
+        existing.reason = request.reason;
       return existing.work;
     }
     // Reserve room for interactive requests even during a large album sync.
@@ -256,6 +317,7 @@ export class RenderJobs {
           last: this.deps.clock.now(),
           kind: FAILURE_KINDS.get(code ?? "") ?? "Render failed",
         });
+        this.failed.set(key, { look, mixing, frame: job.frame, kind });
       }
       reject(error);
     } finally {
@@ -264,9 +326,12 @@ export class RenderJobs {
         const at = this.deps.clock.now();
         this.recent.delete(key);
         this.recent.set(key, {
+          id: key,
           guid,
           look,
           mixing,
+          kind,
+          frame: job.frame,
           ms: at - (job.startedAt ?? start),
           at,
           ok,

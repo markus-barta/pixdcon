@@ -23,6 +23,7 @@ import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
 import { OpenPaperFrames, openPaperOrientation } from "./openpaper.js";
+import { OpenPaperAdmin, looksView } from "./openpaper-admin.js";
 import { FrameClients } from "./clients.js";
 import { POOL_UNAVAILABLE, promote } from "./render-pool.js";
 import {
@@ -121,6 +122,8 @@ export class FramesService {
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
     this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart, control) => this.#geometry(photo, smart, control) });
+    /** What the page asks of the OpenPaper renders (PIXD-190): samples, the cache by photo, a comparison's state. */
+    this.renders = new OpenPaperAdmin(this.openpaper);
     this.facesFile = join(deps.dir, "faces.json");
     /** @type {Map<string, {work: Promise<FaceEntry>, control: Control}>} */
     this.detecting = new Map();
@@ -779,11 +782,13 @@ export class FramesService {
       render: { faces: { checked, withFaces, total: photos.length }, frames },
       zone: this.zone,
       types: Object.fromEntries(
-        Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities }]),
+        // What each OpenPaper look sets (PIXD-190): the page says what was changed from it, and resets to it.
+        Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities, ...(type === "openpaper" ? { looks: looksView() } : {}) }]),
       ),
       clients: this.clients.list().map(client=>client.type==="openpaper" ? {
         ...client,
         render: this.openpaper.renderStatus(client.name),
+        comparison: this.renders.comparison(client.name),
         effectiveOrientation: openPaperOrientation(this.clients.get(client.name)),
         orientationFallback: this.openpaper.selection(client.name).fallback,
         skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
