@@ -63,7 +63,7 @@ const keyOf = (guid) => guid.replaceAll("-", "").toUpperCase();
 export const RENDER_RETRY_SECONDS = 60;
 export const RENDER_BUDGET_MS = 8000;
 // Reserve time for the cache read and persisted wake. Research renders
-// normally span wakes. Allow a brief grace for a hit or a finishing job.
+// normally span wakes. Only uncached work gets the shorter grace.
 const SLOW_GRACE_MS = 150;
 const RESEARCH_WARM_DELAY_MS = 120_000;
 const CALIBRATED = { dither: "jarvis-judice-ninke", prepare: "calibrated" };
@@ -145,7 +145,7 @@ export function openPaperOrientation(client) {
 }
 
 export class OpenPaperFrames {
-  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string, geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, background?:boolean) => Promise<object>}} deps */
+  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string, geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, control?:import('./render-pool.js').RenderControl) => Promise<object>}} deps */
   constructor(deps) {
     this.deps = deps;
     /** @type {Map<string, Promise<unknown>>} */
@@ -410,14 +410,19 @@ export class OpenPaperFrames {
     const c = this.client(name);
     const all = this.numbering();
     const index = all.findIndex((p) => p.guid === guid) + 1;
-    const settings = Object.fromEntries(
+    const raw = Object.fromEntries(
       CLIENT_TYPES.openpaper.renderKeys.map((key) => [key, c.settings[key]]),
     );
     const orientation = openPaperOrientation(c);
     const look = c.photoLooks?.[guid];
+    const settings = {
+      ...raw,
+      ...(look ? { ...preset(look), accent: c.settings.accent } : {}),
+    };
+    if (settings.inks !== "accent") delete settings.accent;
+    if (settings.inks !== "custom") delete settings.custom_inks;
     return {
       ...settings,
-      ...(look ? { ...preset(look), accent: c.settings.accent } : {}),
       ...(c.settings.fit === "smart"
         ? {
             smart: smartInput(
@@ -623,7 +628,7 @@ export class OpenPaperFrames {
           throw error;
         }
       },
-      photo ? () => this.deps.geometry(photo, options.smart, background) : undefined,
+      photo ? (control) => this.deps.geometry(photo, options.smart, control) : undefined,
     );
   }
   /** Startup, automatic album sync and cache deletion share the delay.
@@ -1060,7 +1065,7 @@ export class OpenPaperFrames {
     let bmp;
     try {
       const wait = new AbortController();
-      const slow = RESEARCH.includes(variant.mixing);
+      const slow = RESEARCH.includes(variant.mixing) && !this.cache.entries.has(variant.key);
       const remaining =
         request.arrivedAt + FAST_GRACE_MS - this.deps.clock.now();
       try {
@@ -1176,7 +1181,7 @@ export class OpenPaperFrames {
     const resuming = state.resumeNormal || c.resumeNormal;
     const etag = tagOf(
       bmp,
-      `${variant.kind}/${variant.key}/${c.rev}`,
+      `${variant.kind}/${variant.key}/${c.etagRev ?? c.rev}`,
     );
     const old = {
       current: c.current,

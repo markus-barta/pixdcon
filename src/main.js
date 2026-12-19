@@ -635,14 +635,14 @@ export async function createApp(env = process.env, overrides = {}) {
     logger,
     album: new AlbumSync({ dir: join(framesDir, "album"), clock, logger }),
     render: {
-      renderEink: (file, options, background) => renderPool.renderEink(file, options, background),
+      renderEink: (file, options, control) => renderPool.renderEink(file, options, control),
       renderSpectra: (file, options, control) => renderPool.renderSpectra(file, options, control),
       renderSpectraCard: (options, control) => renderPool.renderSpectraCard(options, control),
       renderSpectraComparison: (file, options, control) =>
         renderPool.renderSpectraComparison(file, options, control),
       spectraPreview: (bmp) => renderPool.spectraPreview(bmp),
       renderWedge: (options) => renderPool.renderWedge(options),
-      focus: (file, width, height, background) => renderPool.focus(file, width, height, background),
+      focus: (file, width, height, control) => renderPool.focus(file, width, height, control),
       thumbnail: (input, width) =>
         sharp(input)
           .rotate()

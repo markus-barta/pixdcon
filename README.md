@@ -438,7 +438,8 @@ it never advances early across the night pause. Days late still advances once. A
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
-without a tag fetches the same picture again. Settings change its ETag without stepping before the change is due; an acknowledged due timer
+without a tag fetches the same picture again. Settings change its ETag without
+stepping early, except that inactive ink colours leave the ETag alone. An acknowledged due timer
 still steps after a settings change or a numbered album addition. An overdue unacknowledged
 timer retries its photo with a full new interval, counted from the real request. An error clears
 the firmware's stored validator (and replaces the picture with its error screen); recovery
@@ -462,8 +463,11 @@ validator that decides whether a timer can advance; Last-Modified prevents the f
 empty-validator comparison from suppressing a recovery draw.
 Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
 night to its local end, including DST. Current and next pictures are warmed ahead.
-One worker runs CPU jobs serially. Interactive renders can interrupt unrelated
-background renders below 50% progress. Focus and PNG conversion wait their turn.
+One worker runs CPU jobs serially. An interactive request promotes any matching
+warm-up, including shared face detection. Interactive renders can interrupt
+background renders below 50% progress, face detection below 20%. An Inkplate
+photo GET takes priority over even an active research render. Interrupted work
+restarts after the GET's worker jobs. Preview PNG conversion waits its turn.
 
 When a render needs another wake, the server holds the picture with 304. A button or
 unconditional request can instead repeat the exact previous eligible BMP and validators.
@@ -473,15 +477,19 @@ unavailable, even a button can get 304. A pending 304 without a known request va
 uses a neutral warming tag and the epoch date. It cannot acknowledge an unseen picture.
 Pending replies preserve the playlist, choice, held card and delivery pointer. A real
 pending button survives restart. A timer retries its step, motion leaves it pending.
-The 8 s deadline covers queueing and persistence. A stall can return 503 `render_pending`.
+Uncached research photos get 150 ms to finish. A cached BMP has the ordinary
+5.5 s allowance. The 8 s deadline covers queueing and persistence. A stall can
+return 503 `render_pending`.
 
 Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
 60 s minimum. Test mode keeps its 60 s poll. Failed keys also suppress early render
 attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
 for that photo, preserving crop, allowed inks, tone and captions. The chosen method
-stays configured. Failure history is in memory for up to 4096 keys. A changed render
-key, clearing its cache or restarting permits a fresh attempt.
+stays configured. A cache write failure after a pending reply counts toward the
+same limit. The server tracks up to 4096 failed keys. Interrupted research
+attempts survive restart. Other failures stay in memory. A new key or clearing
+the affected cache permits a fresh attempt.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
 contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
@@ -535,10 +543,11 @@ to reset. Geometry, captions and the slideshow schedule stay as configured.
 
 The preview decodes the selected BMP, including a failure fallback. A cold panel
 may still be showing the interim JJN version. Rendered variants share a
-1 GiB least-recently-used cache in `frames/spectra/`. Each file contains a 512-byte
+1 GiB least-recently-used cache in `frames/spectra/`. Each `.s6` file contains a 512-byte
 metadata header followed by the BMP. Restart retains the cache. Source identity,
 renderer version, calibration, effective settings, caption and Smart fill inputs
-identify variants. The resolved focus or crop is checked again on lookup.
+identify variants. Only the matching ink mode includes `accent` or `custom_inks`
+in the key. The resolved focus or crop is checked again on lookup.
 
 | Admin route under `/api/v2/frames` | Response |
 | --- | --- |
@@ -564,6 +573,19 @@ after start. Explicit choices and requests can run immediately. The worker's
 `RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
 Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
 the queue. These limits exclude typed-array storage and native allocations.
+
+Before each research render or comparison, including resumed work, the server
+checks Linux `MemAvailable` in `/proc/meminfo`, falling back to `os.freemem()`
+elsewhere or if unavailable. Below `MIN_RESEARCH_MEMORY` (600 MiB, the measured
+334 MiB process peak plus 266 MiB headroom), the attempt fails with
+`Not enough memory`. Host availability can change during a render.
+
+The server writes a small `<key>.running` marker in `frames/spectra/` before
+dispatch. Completion, failure, preemption and cancellation remove it. Startup
+converts a leftover marker into a `.interrupted` record with the attempt count
+and start time. Each interruption counts once as `Render interrupted`, so three
+process kills on the same photo key select JJN. Success or cache deletion clears
+that key's record.
 
 Before enabling research methods on a battery frame, the coordinator and owner
 must verify first pairing and cold button wakes on a real panel with no cached BMP.

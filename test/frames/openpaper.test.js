@@ -1097,8 +1097,13 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
     },
   });
   const frames = app.modules.frames;
-  // Only the album is synthetic: exercise the exact render object built by
-  // createApp, so a missing delivery/preview function cannot hide in a fake.
+  // Keep the worker and guard wired by createApp. Give this success-path
+  // fixture deterministic headroom regardless of the test host's free RAM.
+  let checks = 0;
+  frames.openpaper.jobs.guard.memory = async () => {
+    checks++;
+    return 1024 ** 3;
+  };
   const file = join(dataDir, "synthetic.png");
   await sharp({
     create: { width: 80, height: 120, channels: 3, background: "#d2a381" },
@@ -1175,6 +1180,7 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
     );
     assert.equal((await device.wake()).status, 304, `${mode} stays held`);
   }
+  assert.equal(checks, 1, "only the uncached comparison needs research memory");
   assert.equal(tags.size, 3);
 });
 
@@ -2715,8 +2721,6 @@ test("OpenPaper v3: every pixel setting participates in identity, non-picture se
     dither: "feedback",
     prepare: "mixtures",
     inks: "custom",
-    custom_inks: ["blue"],
-    accent: "blue",
     optimize: true,
     saturation: 1.2,
     contrast: 1.2,
@@ -2739,6 +2743,19 @@ test("OpenPaper v3: every pixel setting participates in identity, non-picture se
       key,
     );
     client.settings[key] = old;
+  }
+  for (const [mode, key, value] of /** @type {const} */ ([
+    ["accent", "accent", "blue"],
+    ["custom", "custom_inks", ["blue"]],
+  ])) {
+    const old = client.settings[key];
+    client.settings[key] = value;
+    assert.equal(op.key("paper", "a"), base, `inactive ${key}`);
+    client.settings.inks = mode;
+    const active = op.key("paper", "a");
+    client.settings[key] = old;
+    assert.notEqual(op.key("paper", "a"), active, `active ${key}`);
+    client.settings.inks = "calibrated";
   }
   const input = op.options("paper", "a").smart;
   assert.ok(input);
@@ -2801,7 +2818,13 @@ test("OpenPaper v3: a cold button preserves a held card and retries the step on 
   assert.equal(s.device.sleep, 60);
 });
 
-test("OpenPaper v3: late failures back off, stop at three and serve the same photo in calibrated JJN", async (t) => {
+test("OpenPaper v3: late failures back off, stop at three and serve the same photo in calibrated JJN",
+  t => lateFailure(t, "Render timed out"));
+test("OpenPaper v3: a late cache write failure backs off and reaches JJN after three attempts",
+  t => lateFailure(t, "Cannot store render"));
+
+/** @param {import("node:test").TestContext} t @param {"Render timed out"|"Cannot store render"} fault */
+async function lateFailure(t, fault) {
   const s = await stack(t);
   await s.patch({ interval_min: 30, night: null });
   await s.device.wake();
@@ -2811,6 +2834,12 @@ test("OpenPaper v3: late failures back off, stop at three and serve the same pho
   await s.patch({ mixing: "balance", brightness: 1.1 });
   await s.clock.advance(30 * 60_000);
   const original = s.render.renderSpectra;
+  const put = op.cache.put.bind(op.cache);
+  op.cache.put = async (variant, bmp, geometry) => {
+    if (fault === "Cannot store render" && variant.mixing === "balance")
+      throw new Error("storage fault");
+    return put(variant, bmp, geometry);
+  };
   let attempts = 0;
   let gate = Promise.withResolvers();
   s.render.renderSpectra = async (file, options) => {
@@ -2818,6 +2847,7 @@ test("OpenPaper v3: late failures back off, stop at three and serve the same pho
     if (options.dither === "balance") {
       attempts++;
       await gate.promise;
+      if (fault === "Cannot store render") return original(file, options);
       throw Object.assign(new Error("late"), { code: "RENDER_TIMEOUT" });
     }
     assert.equal(file, "b");
@@ -2841,7 +2871,7 @@ test("OpenPaper v3: late failures back off, stop at three and serve the same pho
     }
     await waitFor(() => !op.jobs.pending.size);
     assert.deepEqual(op.jobs.failures.get(wanted), {
-      guid: "b", count: i + 1, last: s.clock.now(), kind: "Render timed out",
+      guid: "b", count: i + 1, last: s.clock.now(), kind: fault,
     });
     if (i < 2) {
       await op.warm("paper");
@@ -2862,9 +2892,96 @@ test("OpenPaper v3: late failures back off, stop at three and serve the same pho
   const view = (await s.call("GET", "/api/v2/frames")).body.clients[0].render;
   assert.equal(view.guid, "b");
   assert.equal(view.state, "failed");
-  assert.equal(view.error, "Render timed out");
+  assert.equal(view.error, fault);
   assert.equal(view.fallback, true);
   assert.equal(attempts, 3);
+}
+
+test("OpenPaper v3: three interrupted attempts survive restarts, select JJN and reset on DELETE", async (t) => {
+  const s = await stack(t);
+  let op = s.frames().openpaper;
+  op.prewarm = () => {};
+  await s.patch({ mixing: "balance", night: null });
+  const request = op.request("paper", "a");
+  const path = join(s.dir, "spectra", request.key + ".running");
+  for (let count = 1; count <= 3; count++) {
+    const started = s.clock.now();
+    op.jobs.guard.memory = async () => 1024 ** 3;
+    // Capture a real in-flight marker and restore just that disk state
+    // after a normal cleanup, simulating a process kill without an OOM.
+    let marker = "";
+    await assert.rejects(op.jobs.run(request, false, async control => {
+      await control.research?.start();
+      marker = await readFile(path, "utf8");
+      throw new Error("simulated failure");
+    }), /simulated failure/);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+    await writeFile(path, marker);
+    await s.restart();
+    op = s.frames().openpaper;
+    assert.deepEqual(op.jobs.failures.get(request.key),
+      { guid: "a", count, last: started, kind: "Render interrupted" });
+    assert.equal(op.fallback(request), count === 3);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+    if (count < 3) await assert.rejects(op.rendered("paper", "a"), { code: "render_pending" });
+  }
+  await s.restart();
+  op = s.frames().openpaper;
+  assert.equal(op.jobs.failures.get(request.key)?.count, 3);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key);
+  await op.jobs.clear("a");
+  await s.restart();
+  assert.equal(s.frames().openpaper.jobs.failures.has(request.key), false);
+});
+
+test("OpenPaper v3: cold JJN promotes the shared background face detection", async (t) => {
+  const s = await stack(t);
+  const frames = s.frames(), op = frames.openpaper;
+  op.prewarm = () => {};
+  await s.patch({ mixing: "balance", fit: "fill" });
+  await waitFor(() => !op.jobs.pending.size);
+  delete frames.faces.a;
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let calls = 0, promotions = 0;
+  frames.deps.render.focus = async (_file, _width, _height, control) => {
+    calls++;
+    assert.ok(control?.background);
+    control.promote = () => { promotions++; };
+    started.resolve(undefined);
+    await resume.promise;
+    assert.equal(control.background, false);
+    return { box: null, faces: 0 };
+  };
+  const warm = op.rendered("paper", "a", false, true);
+  await started.promise;
+  const cold = op.rendered("paper", "a", false, false, true);
+  resume.resolve(undefined);
+  await Promise.all([warm, cold]);
+  assert.equal(calls, 1);
+  assert.equal(promotions, 1);
+});
+
+test("OpenPaper v3: a cached research BMP can take longer than 150 ms to read", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  await s.patch({ mixing: "feedback" });
+  const expected = await op.rendered("paper", "a");
+  const get = op.cache.get.bind(op.cache);
+  const reading = Promise.withResolvers(), resume = Promise.withResolvers();
+  op.cache.get = async (key, geometry) => {
+    if (key === op.key("paper", "a")) {
+      reading.resolve(undefined);
+      await resume.promise;
+    }
+    return get(key, geometry);
+  };
+  const wake = s.device.real();
+  await reading.promise;
+  await s.clock.advance(200);
+  resume.resolve(undefined);
+  assert.equal((await wake).status, 200);
+  assert.deepEqual(s.device.bmp, expected);
 });
 
 test("OpenPaper v3: first pairing serves JJN, then upgrades the same photo even in test mode", async (t) => {
@@ -2949,6 +3066,27 @@ test("OpenPaper v3: startup and DELETE defer research and respect the effective 
   await s.call("DELETE", "/api/v2/frames/photos/b/renders");
   await waitFor(() => op.cache.entries.size === 2);
   assert.equal(calls.filter((v) => v === "b/feedback").length, 2);
+});
+
+test("OpenPaper v3: inactive ink colours persist without a redraw, active colours change the ETag", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const tag = s.device.etag;
+  const key = s.current()?.renderKey;
+  assert.equal((await s.patch({ accent: "blue", custom_inks: ["red"] })).status, 200);
+  await s.restart();
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.etag, tag);
+  assert.equal(s.current()?.renderKey, key);
+  assert.equal(s.frames().openpaper.client("paper").settings.accent, "blue");
+  await s.patch({ inks: "accent" });
+  assert.equal((await s.device.wake()).status, 200);
+  const blue = s.device.etag;
+  await s.patch({ custom_inks: ["green"] });
+  assert.equal((await s.device.wake()).status, 304);
+  await s.patch({ accent: "red" });
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, blue);
 });
 
 test("OpenPaper v3: equivalent custom ink sets and sensor rotations share photo keys, labelled cards differ", async (t) => {

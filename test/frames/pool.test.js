@@ -12,7 +12,7 @@ import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import { manualClock, systemClock } from "../../src/core/clock.js";
-import { RenderPool } from "../../src/frames/render-pool.js";
+import { RenderPool, promote } from "../../src/frames/render-pool.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -147,18 +147,59 @@ for (const reason of ["timeout", "worker OOM"]) {
   });
 }
 
-test("render pool: focus and background work never interrupt, and halfway renders finish", async (t) => {
+test("render pool: focus at 20%, background work and interactive renders at halfway do not interrupt", async (t) => {
   const { file } = await photo(t);
   const pool = new RenderPool({ clock: systemClock(), logger: quiet });
   t.after(() => pool.stop());
   const warm = pool.renderSpectra(file, {}, { background: true, progress() {} });
   const first = pool.worker;
+  first?.emit("message", { id: pool.active, progress: 0.2 });
   const focus = pool.focus(file, 1200, 900);
-  const next = pool.renderEink(file, {}, true);
+  const next = pool.renderEink(file, {}, { background: true, progress() {} });
   assert.equal(pool.worker, first);
   first?.emit("message", { id: pool.active, progress: 0.5 });
   const wedge = pool.renderWedge({});
   assert.equal(pool.worker, first);
   await Promise.all([warm, focus, next, wedge]);
   assert.equal(pool.worker, first);
+});
+
+test("render pool: promoting shared focus preempts a warm-up below 20%", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  const warm = pool.renderSpectra(file, {}, { background: true, progress() {} });
+  const first = pool.worker;
+  first?.emit("message", { id: pool.active, progress: 0.19 });
+  const control = { background: true, progress() {} };
+  const focus = pool.focus(file, 1200, 900, control);
+  assert.equal(pool.worker, first);
+  promote(control);
+  assert.notEqual(pool.worker, first);
+  assert.equal((await focus).faces, 0);
+  assert.equal((await warm).length, 960118);
+});
+
+test("render pool: an Inkplate GET jumps queued research and interrupts even advanced research", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  const started = Promise.withResolvers();
+  /** @type {string[]} */
+  const order = [];
+  const research = (/** @type {string} */ name) => pool.renderSpectra(file, {}, {
+    background: false,
+    research: { start: async () => { order.push(name); }, pause() {} },
+    progress(value) { if (value === 0) started.resolve(undefined); },
+  });
+  const a = research("a"), b = research("b");
+  await started.promise;
+  pool.worker?.emit("message", { id: pool.active, progress: 0.8 });
+  const control = { background: true, progress(/** @type {number|null} */ value) {
+    if (value === 0) order.push("inkplate");
+  } };
+  const png = pool.renderEink(file, {}, control);
+  promote(control, true);
+  await Promise.all([a, b, png]);
+  assert.deepEqual(order, ["a", "inkplate", "a", "b"]);
 });

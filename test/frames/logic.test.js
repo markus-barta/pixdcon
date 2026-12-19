@@ -221,6 +221,43 @@ test("warm queue: repeated syncs keep one playlist per frame, not one per sync",
   assert.ok(frames.warmPending() <= 3, `${frames.warmPending()} pictures queued for 3 photos`);
 });
 
+for (const stage of ["focus", "PNG"]) {
+  test(`Inkplate GET promotes the warm-up during ${stage} without duplicating work`, async (t) => {
+    const started = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    let promotions = 0, calls = 0;
+    /** @param {import("../../src/frames/render-pool.js").RenderControl|undefined} control */
+    const pause = async (control) => {
+      if (++calls > 1) return;
+      assert.ok(control?.background);
+      control.promote = () => { promotions++; };
+      started.resolve(undefined);
+      await resume.promise;
+      assert.equal(control.background, false);
+      assert.equal(control.inkplate, true);
+    };
+    const { frames } = await service(t, {
+      async focus(_file, _width, _height, control) {
+        if (stage === "focus") await pause(control);
+        return { box: null, faces: 0 };
+      },
+      async renderEink(_file, _options, control) {
+        if (stage === "PNG") await pause(control);
+        else if (calls === 1) assert.equal(control?.background, false);
+        return Buffer.from("shared");
+      },
+    });
+    const { images } = /** @type {any} */ (frames.sync("inkplate6", new URLSearchParams()));
+    frames.warmQueue.clear();
+    await started.promise;
+    const get = frames.image("inkplate6", `${images[0].id}.png`);
+    resume.resolve(undefined);
+    assert.equal((await get).toString(), "shared");
+    assert.equal(promotions, 1);
+    assert.equal(calls, 1);
+  });
+}
+
 test("background failures are logged, never unhandled: faces.json write and pruning", async (t) => {
   const { frames, dir, warnings } = await service(t);
   /** @type {unknown[]} */

@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
 import { OpenPaperFrames, openPaperOrientation } from "./openpaper.js";
 import { FrameClients } from "./clients.js";
-import { POOL_UNAVAILABLE } from "./render-pool.js";
+import { POOL_UNAVAILABLE, promote } from "./render-pool.js";
 import {
   buildPlaylist,
   changesBetween,
@@ -47,6 +47,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
+/** @typedef {import("./render-pool.js").RenderControl} Control */
 /** @typedef {{x: number, y: number, w: number, h: number}} Box */
 /** @typedef {import("./smart-crop.js").SmartInput} SmartInput */
 /** @typedef {import("./smart-crop.js").ReviewShape} ReviewShape */
@@ -68,9 +69,9 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 
 /**
  * @typedef {object} RenderLike what render-pool.js offers (faces.js and eink.js in a worker thread)
- * @property {(input: string, options: Record<string, unknown>, background?: boolean) => Promise<Buffer>} renderEink
+ * @property {(input: string, options: Record<string, unknown>, control?: Control) => Promise<Buffer>} renderEink
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} renderWedge
- * @property {(input: string, width: number, height: number, background?: boolean) => Promise<FaceEntry>} focus
+ * @property {(input: string, width: number, height: number, control?: Control) => Promise<FaceEntry>} focus
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectra]
  * @property {(options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraCard]
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraComparison]
@@ -119,15 +120,15 @@ export class FramesService {
     this.deps = deps;
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
-    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart, background) => this.#geometry(photo, smart, background) });
+    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart, control) => this.#geometry(photo, smart, control) });
     this.facesFile = join(deps.dir, "faces.json");
-    /** @type {Map<string, Promise<FaceEntry>>} */
+    /** @type {Map<string, {work: Promise<FaceEntry>, control: Control}>} */
     this.detecting = new Map();
     this.smartCrops = new SmartCropCache(() => this.#saveFaces());
     this.facesQueued = false;
     /** @type {Record<string, FaceEntry>} */
     this.faces = {};
-    /** @type {Map<string, Promise<Buffer>>} */
+    /** @type {Map<string, {work: Promise<Buffer>, control: Control}>} */
     this.inflight = new Map();
     /** The latest playlist of each frame that is still to be rendered ahead; a new sync replaces it. @type {Map<string, string[]>} */
     this.warmQueue = new Map();
@@ -146,7 +147,7 @@ export class FramesService {
   async start() {
     await mkdir(join(this.deps.dir, "render"), { recursive: true });
     await this.clients.load();
-    await this.openpaper.cache.start();
+    await this.openpaper.jobs.start();
     try {
       this.faces = JSON.parse(await readFile(this.facesFile, "utf8"));
     } catch {
@@ -447,7 +448,12 @@ export class FramesService {
   #rendered(name, id, photo, background = false) {
     const key = `${name}/${id}`;
     const running = this.inflight.get(key);
-    if (running) return running;
+    if (running) {
+      if (!background) promote(running.control, true);
+      return running.work;
+    }
+    /** @type {Control} */
+    const control = { background, inkplate: !background, progress() {} };
     const file = join(this.deps.dir, "render", name, `${id}.png`);
     // The id was checked against the settings just now, in the same turn: take
     // the options from that moment, so a change while faces are found cannot
@@ -461,12 +467,12 @@ export class FramesService {
       } catch {
         // not rendered yet
       }
-      const geometry = await this.#geometry(photo, smart, background);
+      const geometry = await this.#geometry(photo, smart, control);
       const png = await this.deps.render.renderEink(photo.file, {
         ...options,
         ...geometry,
         taken: photo.taken,
-      }, background);
+      }, control);
       // Shut down meanwhile: hand the picture back, write nothing.
       if (this.stopped) return png;
       const write = (async () => {
@@ -483,7 +489,7 @@ export class FramesService {
       }
       return png;
     })();
-    this.inflight.set(key, work);
+    this.inflight.set(key, { work, control });
     void work.finally(() => this.inflight.delete(key)).catch(() => {});
     return work;
   }
@@ -494,48 +500,58 @@ export class FramesService {
       ? openPaperOrientation(client).buffer : Number(client.settings.orientation ?? 90), review);
   }
 
-  /** @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {boolean} [background] */
-  async #geometry(photo, smart, background = false) {
-    if (!smart) return { focus: (await this.#faces(photo, undefined, true, background)).box };
-    const decision = applyManual(await this.#decision(photo, smart, background), smart);
+  /** @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {Control} [control] */
+  async #geometry(photo, smart, control) {
+    if (!smart) return { focus: (await this.#faces(photo, undefined, true, control)).box };
+    const decision = applyManual(await this.#decision(photo, smart, control), smart);
     return { crop: decision.mode === "fit" ? null : decision.crop };
   }
 
-  /** @param {AlbumPhoto} photo @param {SmartInput} input @param {boolean} [background] */
-  async #decision(photo, input, background = false) {
-    const entry = await this.#faces(photo, input.source, true, background);
+  /** @param {AlbumPhoto} photo @param {SmartInput} input @param {Control} [control] */
+  async #decision(photo, input, control) {
+    const entry = await this.#faces(photo, input.source, true, control);
     return this.smartCrops.get(photo, input, entry);
   }
 
   /** Legacy renders can still use boxes or detections without quarter turns.
-   * @param {AlbumPhoto} photo @param {string} [required] @param {boolean} [retry] @param {boolean} [background] @returns {Promise<FaceEntry>} */
-  async #faces(photo, required, retry = true, background = false) {
+   * @param {AlbumPhoto} photo @param {string} [required] @param {boolean} [retry] @param {Control} [parent] @returns {Promise<FaceEntry>} */
+  async #faces(photo, required, retry = true, parent) {
     const known = this.faces[photo.guid];
     if (known && !required && !known.source) return known;
     const source = required ?? fingerprint(photo);
     if (known?.source === source && (!required || !known.detections?.some(f => f.turns === undefined))) return known;
     const pending = this.detecting.get(source);
-    const work = pending ?? this.#detect(photo, source, background);
-    if (!pending) this.detecting.set(source, work);
+    // Detection can be shared across frames. Forward promotion while a
+    // parent is waiting, but never let one parent cancel another's focus.
+    const control = pending?.control ?? {
+      background: parent?.background ?? false, inkplate: parent?.inkplate, progress() {},
+    };
+    const work = pending?.work ?? this.#detect(photo, source, control);
+    if (!pending) this.detecting.set(source, { work, control });
+    else if (!parent?.background) promote(control, parent?.inkplate);
+    if (parent) parent.promote = () => promote(control, parent.inkplate);
     let entry;
     try { entry = await work; }
-    finally { if (!pending) this.detecting.delete(source); }
+    finally {
+      if (parent) delete parent.promote;
+      if (!pending) this.detecting.delete(source);
+    }
     // A smart inspection and a legacy render can share the same job. Only
     // the former requires an exact source. Retry fill once on replacement.
     if (entry.source !== source) {
       if (required) throw new HttpError(409, "photo_changed", "Photo changed during analysis");
       const fresh = this.deps.album.photo(photo.guid);
-      if (retry && fresh) return this.#faces(fresh, undefined, false, background);
+      if (retry && fresh) return this.#faces(fresh, undefined, false, parent);
     }
     return entry;
   }
 
-  /** @param {AlbumPhoto} photo @param {string} source @param {boolean} [background] */
-  async #detect(photo, source, background = false) {
+  /** @param {AlbumPhoto} photo @param {string} source @param {Control} control */
+  async #detect(photo, source, control) {
     /** @type {FaceEntry} */
     let entry = { box: null, faces: 0, failed: true };
     try {
-      entry = await this.deps.render.focus(photo.file, photo.width, photo.height, background);
+      entry = await this.deps.render.focus(photo.file, photo.width, photo.height, control);
       this.faceFailures.delete(source);
     } catch (error) {
       // A render pool that could not run the job (busy, stopped, replaced for

@@ -74,6 +74,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} pairedAt
  * @property {Record<string, unknown>} settings
  * @property {number} rev
+ * @property {number} [etagRev] OpenPaper revision before the latest ink-colour-only changes
  * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
  * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
@@ -267,6 +268,7 @@ export class FrameClients {
     return {
       type,
       ...(type === "openpaper" ? {
+        etagRev: !changed && Number.isSafeInteger(raw.etagRev) && raw.etagRev >= 0 && raw.etagRev <= rev ? raw.etagRev : undefined,
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
         photoLooks: Object.fromEntries(Object.entries(raw.photoLooks ?? {}).filter(([,look])=>typeof look==="string" && LOOKS.includes(look))),
         retryButton: raw.retryButton === true,
@@ -915,6 +917,13 @@ export class FrameClients {
     if (taken && !byFrame) {
       const changed = Object.keys(taken).filter((key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]));
       if (changed.length) {
+        // The effective render key already covers active ink colours, even
+        // for per-photo presets. Keep the settings revision visible to the
+        // page without forcing a redraw for an inactive colour preference.
+        if (client.type === "openpaper") {
+          if (changed.every(key => key === "accent" || key === "custom_inks")) client.etagRev ??= client.rev;
+          else delete client.etagRev;
+        }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
         if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);

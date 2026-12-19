@@ -21,7 +21,15 @@ import { Worker } from "node:worker_threads";
 /** @typedef {import("../types.js").Logger} Logger */
 
 /** Control stays on the controller. Only the options cross the thread boundary.
- * @typedef {{background:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void}} RenderControl */
+ * @typedef {{background:boolean, inkplate?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
+
+/** @param {RenderControl} control @param {boolean} [inkplate] */
+export function promote(control, inkplate = false) {
+  if (!control.background && (!inkplate || control.inkplate)) return;
+  control.background = false;
+  if (inkplate) control.inkplate = true;
+  control.promote?.();
+}
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
 // Full-panel research renders sampled below 40 MiB of live JS heap.
 // Leave room for face detection and varied inputs. V8 limits exclude
@@ -58,6 +66,7 @@ export class RenderPool {
     this.nextId = 1;
     this.active = 0;
     this.progress = 0;
+    this.preparing = false;
     /** @type {Promise<number>|null} */
     this.retiring = null;
     this.stopped = false;
@@ -139,15 +148,17 @@ export class RenderPool {
     void this.#interrupt();
   }
 
-  /** Short focus and PNG conversion jobs can queue ahead of warm-ups,
-   * but don't discard a running render for them. @param {string} op */
-  #canPreempt(op) {
+  /** Focus is needed before a cold request can even submit its render.
+   * Preserve more advanced work for this short first step. An Inkplate GET
+   * has no pending/retry protocol and takes priority over research work.
+   * @param {string} op @param {RenderControl} [control] */
+  #canPreempt(op, control) {
     const active = this.pending.get(this.active);
+    if (control?.inkplate && active?.control?.research) return true;
     return (
       active?.control?.background &&
       active.op !== "focus" &&
-      this.progress < 0.5 &&
-      op !== "focus" &&
+      this.progress < (op === "focus" ? 0.2 : 0.5) &&
       op !== "spectra-preview"
     );
   }
@@ -159,6 +170,7 @@ export class RenderPool {
     if (!worker) return;
     const job = this.pending.get(this.active);
     job?.timer.abort();
+    job?.control?.research?.pause();
     job?.control?.progress(null);
     this.active = 0;
     this.worker = null;
@@ -171,21 +183,58 @@ export class RenderPool {
     }
   }
 
-  #pump() {
-    if (this.stopped || this.retiring || !this.pending.size) return;
+  /** @returns {Promise<void>} */
+  async #pump() {
+    if (this.stopped || this.retiring || this.preparing || !this.pending.size)
+      return;
     const entries = [...this.pending];
     const [id, job] =
-      entries.find(([, j]) => !j.control?.background) ?? entries[0];
+      entries.find(([, j]) => j.control?.inkplate) ??
+      entries.find(([, j]) => !j.control?.background) ??
+      entries[0];
     if (this.active) {
       if (
         entries.some(
-          ([, j]) => !j.control?.background && this.#canPreempt(j.op),
+          ([, j]) =>
+            !j.control?.background && this.#canPreempt(j.op, j.control),
         )
       )
         void this.#interrupt();
       return;
     }
-    const worker = this.#start();
+    if (job.control?.research) {
+      // Check at dispatch, including on resumption. Never mark a queued
+      // job as running while another render occupies the worker.
+      this.preparing = true;
+      try {
+        await job.control.research.start();
+      } catch (error) {
+        this.pending.delete(id);
+        job.reject(/** @type {Error} */ (error));
+      } finally {
+        this.preparing = false;
+      }
+      if (!this.pending.has(id)) return this.#pump();
+      if (
+        [...this.pending.values()].some(
+          (j) =>
+            j !== job &&
+            (j.control?.inkplate ||
+              (job.control?.background && !j.control?.background)),
+        )
+      ) {
+        job.control.research.pause();
+        return this.#pump();
+      }
+    }
+    let worker;
+    try {
+      worker = this.#start();
+    } catch (error) {
+      this.pending.delete(id);
+      job.reject(/** @type {Error} */ (error));
+      return this.#pump();
+    }
     this.active = id;
     this.progress = 0;
     const timer = (job.timer = new AbortController());
@@ -202,7 +251,11 @@ export class RenderPool {
         ),
       );
     });
-    worker.postMessage({ id, op: job.op, args: job.args });
+    try {
+      worker.postMessage({ id, op: job.op, args: job.args });
+    } catch (error) {
+      this.#failActive(/** @type {Error} */ (error));
+    }
   }
 
   /** @param {string} op @param {Record<string,unknown>} args
@@ -217,7 +270,7 @@ export class RenderPool {
         .filter(([, job]) => job.control?.background);
       const victim =
         candidates.find(([id]) => id !== this.active) ??
-        (this.#canPreempt(op) ? candidates[0] : undefined);
+        (this.#canPreempt(op, control) ? candidates[0] : undefined);
       victim?.[1].control?.cancel?.();
     }
     if (this.pending.size >= this.maxPending)
@@ -250,13 +303,9 @@ export class RenderPool {
     });
   }
 
-  /** @param {string} file JPEG/PNG path @param {Record<string, unknown>} options see eink.js @param {boolean} [background] @returns {Promise<Buffer>} */
-  renderEink(file, options, background = false) {
-    return this.#call(
-      "render",
-      { file, options },
-      { background, progress() {} },
-    );
+  /** @param {string} file JPEG/PNG path @param {Record<string, unknown>} options see eink.js @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderEink(file, options, control) {
+    return this.#call("render", { file, options }, control);
   }
 
   /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
@@ -284,15 +333,11 @@ export class RenderPool {
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).
    *
-   * @param {string} file @param {number} width @param {number} height @param {boolean} [background]
+   * @param {string} file @param {number} width @param {number} height @param {RenderControl} [control]
    * @returns {Promise<{box: {x: number, y: number, w: number, h: number}|null, faces: number, detections?: import("./faces.js").Face[]}>}
    */
-  focus(file, width, height, background = false) {
-    return this.#call(
-      "focus",
-      { file, width, height },
-      { background, progress() {} },
-    );
+  focus(file, width, height, control) {
+    return this.#call("focus", { file, width, height }, control);
   }
 
   async stop() {

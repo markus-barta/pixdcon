@@ -2,23 +2,33 @@
  * interactive consumer promotes an existing job instead of starting a copy. */
 import { createHash } from "node:crypto";
 import { RenderCache } from "./render-cache.js";
-import { POOL_UNAVAILABLE } from "./render-pool.js";
+import { POOL_UNAVAILABLE, promote } from "./render-pool.js";
+import { RenderGuard } from "./render-guard.js";
+import { RESEARCH } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 /** @typedef {import("./render-pool.js").RenderControl} Control */
 /** @typedef {(control:Control,geometry:object)=>Promise<Buffer>} Render */
-/** @typedef {()=>Promise<object>} Geometry */
+/** @typedef {(control:Control)=>Promise<object>} Geometry */
 /** @typedef {Omit<import("./render-cache.js").Variant,"at"> & {frame:string,calibrated?:boolean}} Request */
 /** @typedef {Request & {control:Control, work: Promise<Buffer>, startedAt:number|null, progress:number|null, discard:boolean,shared?:boolean,late?:boolean}} Job */
 /** @typedef {{guid:string,look:string,mixing:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
 /** @typedef {{guid:string,count:number,last:number,kind:string}} Failure */
 const MAX_FAILED_KEYS = 4096;
 export const FALLBACK_AFTER = 3;
+const FAILURE_KINDS = new Map([
+  ["RENDER_TIMEOUT", "Render timed out"],
+  ["ERR_WORKER_OUT_OF_MEMORY", "Render worker out of memory"],
+  ["RENDER_WORKER_FAILED", "Render worker crashed"],
+  ["RENDER_LOW_MEMORY", "Not enough memory"],
+  ["RENDER_STORAGE_FAILED", "Cannot store render"],
+]);
 
 export class RenderJobs {
   /** @param {{dir:string,clock:import("../types.js").Clock,logger:import("../types.js").Logger}} deps @param {string} version */
   constructor(deps, version) {
     this.deps = deps;
     this.cache = new RenderCache(deps.dir, version);
+    this.guard = new RenderGuard(this.cache.dir, deps.logger);
     /** @type {Map<string,Job>} */
     this.pending = new Map();
     /** @type {Map<string,Recent>} */
@@ -27,6 +37,34 @@ export class RenderJobs {
     // another frame's retry budget by completing unrelated jobs.
     /** @type {Map<string,Failure>} */
     this.failures = new Map();
+  }
+
+  async start() {
+    await this.cache.start();
+    for (const { key, guid, count, started } of await this.guard.recover()) {
+      await this.#record(key, {
+        guid,
+        count,
+        last: started,
+        kind: "Render interrupted",
+      });
+    }
+  }
+
+  /** @param {string} key @param {Failure} failure */
+  async #record(key, failure) {
+    this.failures.delete(key);
+    this.failures.set(key, failure);
+    if (this.failures.size > MAX_FAILED_KEYS)
+      await this.#forget(
+        /** @type {string} */ (this.failures.keys().next().value),
+      );
+  }
+
+  /** @param {string} key */
+  #forget(key) {
+    this.failures.delete(key);
+    return this.guard.remove(key, ".interrupted");
   }
   /** @param {Job} job */
   view(job) {
@@ -89,10 +127,11 @@ export class RenderJobs {
   }
 
   /** @param {string} [guid] */
-  clear(guid) {
+  async clear(guid) {
+    const cleanup = [];
     for (const [key, failure] of this.failures)
       if (guid === undefined || failure.guid === guid)
-        this.failures.delete(key);
+        cleanup.push(this.#forget(key));
     for (const [key, outcome] of this.recent)
       if (!outcome.ok && (guid === undefined || outcome.guid === guid))
         this.recent.delete(key);
@@ -103,7 +142,9 @@ export class RenderJobs {
         job.discard = true;
         if (job.control.background) job.control.cancel?.();
       }
-    return this.cache.clear(guid);
+    const result = await this.cache.clear(guid);
+    await Promise.all(cleanup);
+    return result;
   }
 
   /** @param {Request} request @param {boolean} background @param {Render} render @param {Geometry} [prepare] */
@@ -112,10 +153,7 @@ export class RenderJobs {
     const existing = this.pending.get(key);
     if (existing) {
       if (existing.frame !== request.frame) existing.shared = true;
-      if (!background) {
-        existing.control.background = false;
-        existing.control.promote?.();
-      }
+      if (!background) promote(existing.control);
       return existing.work;
     }
     // Reserve room for interactive requests even during a large album sync.
@@ -152,19 +190,32 @@ export class RenderJobs {
     let hit = false,
       ok = false;
     try {
-      const geometry = prepare ? await prepare() : {};
+      const geometry = prepare ? await prepare(job.control) : {};
       const identity = createHash("sha256")
         .update(JSON.stringify(geometry))
         .digest("base64url");
       const cached = await this.cache.get(key, identity);
       if (cached) {
         hit = true;
-        this.failures.delete(key);
+        await this.#forget(key);
         resolve(cached);
         return;
       }
       if (job.discard && job.control.background) throw new Error("Cancelled");
-      const bmp = await render(job.control, geometry);
+      const run = () => render(job.control, geometry);
+      const bmp =
+        kind === "comparison" || RESEARCH.includes(mixing)
+          ? await this.guard.protect(
+              job.control,
+              () => ({
+                key,
+                guid,
+                started: this.deps.clock.now(),
+                count: (this.failures.get(key)?.count ?? 0) + 1,
+              }),
+              run,
+            )
+          : await run();
       if (!job.discard) {
         try {
           await this.cache.put(
@@ -172,12 +223,18 @@ export class RenderJobs {
             bmp,
             identity,
           );
+          if (!this.cache.entries.has(key))
+            throw new Error("Render exceeds cache limit");
         } catch {
           this.deps.logger.warn("[Frames] Cannot store OpenPaper render");
+          if (job.late)
+            throw Object.assign(new Error("Cannot store render"), {
+              code: "RENDER_STORAGE_FAILED",
+            });
         }
       }
       ok = true;
-      this.failures.delete(key);
+      await this.#forget(key);
       resolve(bmp);
     } catch (error) {
       const code = /** @type {{code?:string}} */ (error)?.code;
@@ -193,25 +250,12 @@ export class RenderJobs {
         code !== "PHOTO_DECODE_FAILED"
       ) {
         const count = (this.failures.get(key)?.count ?? 0) + 1;
-        const kind =
-          code === "RENDER_TIMEOUT"
-            ? "Render timed out"
-            : code === "ERR_WORKER_OUT_OF_MEMORY"
-              ? "Render worker out of memory"
-              : code === "RENDER_WORKER_FAILED"
-                ? "Render worker crashed"
-                : "Render failed";
-        this.failures.delete(key);
-        this.failures.set(key, {
+        await this.#record(key, {
           guid,
           count,
           last: this.deps.clock.now(),
-          kind,
+          kind: FAILURE_KINDS.get(code ?? "") ?? "Render failed",
         });
-        if (this.failures.size > MAX_FAILED_KEYS)
-          this.failures.delete(
-            /** @type {string} */ (this.failures.keys().next().value),
-          );
       }
       reject(error);
     } finally {
