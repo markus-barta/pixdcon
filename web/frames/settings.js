@@ -387,7 +387,7 @@ export function formHtml(frame, uid, zone, view = {}) {
   // element of its own beside the queue's slot, written here once: the queue is written anew with every answer while a
   // render runs, and what the keyboard stands on (the summary) must not go with it. It is out of sight until there is one.
   const renders = paper
-    ? `<section class="fs-g rg" data-group="rendering" data-keep="rendering" aria-labelledby="${uid}-rq-h"><div class="rg-h"><h5 id="${uid}-rq-h" tabindex="-1">Rendering</h5><span class="rg-sum"></span></div><div class="rq"></div><details class="rq-recent" hidden><summary><span>Last renders</span><span class="t3 num rq-recent-n"></span>${icon("down")}</summary><ul></ul></details></section>
+    ? `<section class="fs-g rg" data-group="rendering" data-keep="rendering" aria-labelledby="${uid}-rq-h"><div class="rg-h"><h5 id="${uid}-rq-h" tabindex="-1">Rendering</h5><span class="rg-sum"></span></div><div class="rq"></div><details class="rq-recent" hidden><summary id="${uid}-rq-recent"><span>Last renders</span><span class="t3 num rq-recent-n"></span>${icon("down")}</summary><ul></ul></details></section>
        <section class="fs-g rg" data-group="cache" data-keep="cache" aria-labelledby="${uid}-rc-h"><div class="rg-h"><h5 id="${uid}-rc-h">Render cache</h5><span class="rg-sum"></span></div><div class="rc-slot"></div><p class="vh rg-live" aria-live="polite"></p></section>`
     : "";
   const sections = (paper ? PAPER_GROUPS : GROUPS).filter(([group]) => groups[group].length)

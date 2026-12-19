@@ -2209,14 +2209,170 @@ test("PIXD-190 UI r2 (A3): ending a comparison stops its render, waiting or runn
   for (let round = 0; round < 50 && comparisons().length > 1; round++) await new Promise((done) => setImmediate(done));
   assert.deepEqual([running[2].cancelled.includes(true), running[3].cancelled, comparisons().length], [true, [], 1]);
   assert.equal(comparisons()[0].key, (await s.paper()).comparison.id);
-  // A second frame with the same settings needs the same picture: ending the comparison on the first leaves it running.
-  comparisons()[0].shared = true;
+  // Someone else needs the same picture (a claim on its key, as a second frame with the same settings has one:
+  // the two real frames are in the PIXD-192 test below): ending the comparison on the first leaves it running.
+  jobs.hold("frame/other", "other", [comparisons()[0].key]);
   await s.call("DELETE", `${s.base}/clients/paper/comparison-card`);
   await new Promise((done) => setImmediate(done));
   assert.deepEqual([running[3].cancelled, comparisons().length], [[], 1], "shared: kept");
   running[3].done.resolve();
   await s.settled();
   assert.equal(jobs.failures.size, 0);
+});
+
+test("PIXD-192 (1): a comparison two frames share is rendered once, goes on while one of them needs it, and stops when the last one ends it, whichever started it", async (t) => {
+  const s = await paperStack(t);
+  const second = await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper2" } });
+  assert.equal(second.status, 201);
+  await s.settled();
+  const jobs = s.frames.openpaper.jobs;
+  /** @type {Array<{cancelled: boolean[], done: PromiseWithResolvers<void>}>} */
+  const running = [];
+  s.frames.deps.render.renderSpectraComparison = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options, /** @type {any} */ control) => {
+    const mine = { cancelled: /** @type {boolean[]} */ ([]), done: /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers()) };
+    running.push(mine);
+    control.progress(0.6);
+    // As the pool does: past halfway it stops a render only for good, and says whether it did.
+    control.cancel = (/** @type {boolean} */ stopping = false) => {
+      mine.cancelled.push(stopping);
+      if (!stopping) return false;
+      mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+      return true;
+    };
+    await mine.done.promise;
+    return Buffer.from(JSON.stringify(["comparison", file, options]));
+  };
+  const comparisons = () => [...jobs.pending.values()].filter((job) => job.kind === "comparison" && !job.stopped);
+  const turn = () => new Promise((done) => setImmediate(done));
+  const until = async (/** @type {() => boolean} */ check) => {
+    for (let round = 0; round < 2000 && !check(); round++) await turn();
+  };
+  const view = async (/** @type {string} */ name) => (await s.call("GET", s.base)).body.clients.find((/** @type {any} */ c) => c.name === name).comparison;
+  const compare = (/** @type {string} */ name) => s.call("POST", `${s.base}/clients/${name}/comparison-card`);
+  const end = (/** @type {string} */ name) => s.call("DELETE", `${s.base}/clients/${name}/comparison-card`);
+  /** Both frames compare the same photo with the same settings: one picture, one render. @param {string} first @param {string} then @param {number} n */
+  const both = async (first, then, n) => {
+    assert.equal((await compare(first)).status, 200);
+    await until(() => running.length === n);
+    assert.equal((await compare(then)).status, 200);
+    await until(() => jobs.claims(comparisons()[0].key).length === 2);
+    const [a, b] = [await view("paper"), await view("paper2")];
+    assert.deepEqual([a.id, a.state, comparisons().length, running.length], [b.id, "rendering", 1, n], "the same render for both");
+    assert.deepEqual(jobs.claims(a.id).map((claim) => claim.frame).sort(), ["paper", "paper2"]);
+  };
+
+  // Ended on the frame that started it: the other frame still gets that picture. The gate's finding ran the other
+  // way: once two frames shared a comparison, ending it on both left the render running, with no cancellation at all.
+  await both("paper", "paper2", 1);
+  assert.deepEqual((await end("paper")).body, { ok: true, ended: true });
+  await turn();
+  await turn();
+  assert.deepEqual([running[0].cancelled, comparisons().length, (await view("paper")), (await view("paper2")).state], [[], 1, null, "rendering"], "paper2 needs it");
+  assert.equal(comparisons()[0].frame, "paper2", "the queue says whose it is now");
+  assert.deepEqual((await end("paper2")).body, { ok: true, ended: true });
+  await until(() => comparisons().length === 0);
+  assert.deepEqual([running[0].cancelled.includes(true), comparisons().length, jobs.failures.size], [true, 0, 0], "nobody needs it: stopped for good, past halfway too");
+  await s.settled();
+  assert.equal((await s.call("GET", `${s.base}/render-cache`)).body.recent.some((/** @type {any} */ row) => row.kind === "comparison"), false, "taken back, not failed");
+
+  // The other way round, and the last one lets go by being given another photo instead of ending the comparison.
+  await both("paper2", "paper", 2);
+  await end("paper2");
+  await turn();
+  await turn();
+  assert.deepEqual([running[1].cancelled, comparisons().length], [[], 1], "paper needs it");
+  assert.equal((await s.call("POST", `${s.base}/clients/paper/next`, { body: { step: 1 } })).status, 200);
+  await until(() => comparisons().length === 0);
+  assert.deepEqual([running[1].cancelled.includes(true), comparisons().length, jobs.failures.size], [true, 0, 0]);
+  await s.settled();
+  await s.call("POST", `${s.base}/clients/paper/next`, { body: { photo: null } });
+  await s.settled();
+
+  // A frame that shares it is removed: its need goes with it, the other frame's stays; then that one ends it.
+  await both("paper", "paper2", 3);
+  assert.equal((await s.call("DELETE", `${s.base}/clients/paper2`)).status, 200);
+  await turn();
+  assert.deepEqual([running[2].cancelled, comparisons().length, jobs.claims(comparisons()[0].key).map((claim) => claim.frame)], [[], 1, ["paper"]]);
+  await end("paper");
+  await until(() => comparisons().length === 0);
+  assert.equal(running[2].cancelled.includes(true), true);
+  await s.settled();
+  assert.deepEqual([jobs.failures.size, [...jobs.holders.values()].some((holder) => holder.frame === "paper2")], [0, false]);
+});
+
+test("PIXD-192 (1): sample renders the pages of two frames ask for are held by both leases: one ending leaves what the other holds, the last one ending stops them", async (t) => {
+  /** @type {Array<{name: string, cancelled: boolean, done: PromiseWithResolvers<void>}>} */
+  const held = [];
+  let hold = false;
+  const s = await paperStack(t, {
+    gate: async (options, control) => {
+      if (!hold) return;
+      const mine = { name: `${options.look}/${options.dither}`, cancelled: false, done: /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers()) };
+      held.push(mine);
+      if (control)
+        control.cancel = () => {
+          mine.cancelled = true;
+          mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+          return true;
+        };
+      await mine.done.promise;
+    },
+  });
+  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { body: { name: "paper2" } })).status, 201);
+  await s.settled();
+  await s.clock.advance(121_000);
+  const jobs = s.frames.openpaper.jobs;
+  const samples = () => [...jobs.pending.values()].filter((job) => job.reason === "sample" && !job.stopped).map((job) => `${job.look}/${job.mixing}`).sort();
+  const turn = () => new Promise((done) => setImmediate(done));
+  const until = async (/** @type {() => boolean} */ check) => {
+    for (let round = 0; round < 2000 && !check(); round++) await turn();
+  };
+  const ask = (/** @type {string} */ frame, /** @type {string} */ page) => s.call("GET", `${s.base}/clients/${frame}/samples?methods=1&consumer=${page}`);
+  hold = true;
+  // A page shows paper's samples, Fine-tune unfolded: 17 renders start (the frame's own picture is there already).
+  const a = (await ask("paper", "page-aaaaaaaa")).body;
+  await until(() => held.length === 17);
+  const all = samples();
+  assert.equal(all.length, 17);
+  // Another page shows paper2: the same photo, the same settings, so the same pictures. Nothing renders twice …
+  const b = (await ask("paper2", "page-bbbbbbbb")).body;
+  await turn();
+  assert.deepEqual([b.guid, Object.values(b.looks).map((/** @type {any} */ look) => look.id), Object.values(b.methods).map((/** @type {any} */ method) => method.id)], [a.guid, Object.values(a.looks).map((/** @type {any} */ look) => look.id), Object.values(a.methods).map((/** @type {any} */ method) => method.id)]);
+  assert.deepEqual([held.length, samples()], [17, all], "joined, not started again");
+  // … and each is held by both. The page of paper is closed; paper2's keeps asking. When paper's lease ends, the
+  // renders go on: paper2's page needs every one of them. (The finding: they were the jobs of the frame that started
+  // them, and all of them stopped here, while paper2's lease was alive.)
+  for (let second = 0; second < 20; second += 2) {
+    await s.clock.advance(2000);
+    assert.equal((await ask("paper2", "page-bbbbbbbb")).status, 200);
+  }
+  await turn();
+  assert.deepEqual([samples(), held.filter((job) => job.cancelled).length], [all, 0], "paper's lease ended 5 s ago: paper2's holds them");
+  assert.equal([...jobs.pending.values()].filter((job) => job.reason === "sample").every((job) => job.frame === "paper2"), true, "the queue says whose they are now");
+  assert.equal((await ask("paper2", "page-bbbbbbbb")).body.methods.feedback.state, "queued", "still on its way (this renderer reports no progress)");
+  // paper2's page is closed as well: with the last lease the renders stop, by themselves.
+  await s.clock.advance(15_000);
+  await until(() => samples().length === 0);
+  assert.deepEqual([samples(), held.every((job) => job.cancelled), jobs.failures.size], [[], true, 0]);
+  await s.settled();
+  // Fine-tune folded on one page while the other frame's page keeps it unfolded: the methods are the other's still.
+  held.length = 0;
+  await ask("paper", "page-aaaaaaaa");
+  await ask("paper2", "page-bbbbbbbb");
+  await until(() => held.length === 17);
+  await s.call("GET", `${s.base}/clients/paper/samples?consumer=page-aaaaaaaa`);
+  await turn();
+  assert.deepEqual([samples().length, held.filter((job) => job.cancelled).length], [17, 0], "paper folded: paper2 still shows the methods");
+  await s.call("GET", `${s.base}/clients/paper2/samples?consumer=page-bbbbbbbb`);
+  await until(() => samples().length === 8);
+  assert.deepEqual([samples().length, held.filter((job) => job.cancelled).length], [8, 9], "both folded: the method renders stop, the looks go on");
+  // A frame is removed while its page's lease runs: that lease is gone at once; the other page's holds on.
+  assert.equal((await s.call("DELETE", `${s.base}/clients/paper2`)).status, 200);
+  await turn();
+  assert.deepEqual([samples().length, held.filter((job) => job.cancelled).length], [8, 9], "paper's page holds the looks");
+  assert.equal([...jobs.holders.values()].some((holder) => holder.frame === "paper2"), false);
+  hold = false;
+  for (const job of held.splice(0)) job.done.resolve();
 });
 
 test("PIXD-190 UI r2 (A2): a page's sample renders are held while that page asks; another page does not take them; a page that stops asking lets go of them", async (t) => {
@@ -2323,6 +2479,107 @@ test("PIXD-190 UI r2 (A2): a page's sample renders are held while that page asks
   await s.call("GET", `${route}?consumer=page-cccccccc`);
   hold = false;
   running.release();
+});
+
+test("PIXD-192 (4): Try again on a failed sample starts it again at once while a page holds it, and the sample's answer says so; without a holder it waits for the next question", async (t) => {
+  /** How often each method was rendered, and which ones fail. */
+  const count = /** @type {Record<string, number>} */ ({});
+  const failing = new Set(["balance", "print"]);
+  const s = await paperStack(t, {
+    gate: (options) => {
+      count[options.dither] = (count[options.dither] ?? 0) + 1;
+      if (failing.has(options.dither)) throw new Error("boom");
+    },
+  });
+  await s.settled();
+  await s.clock.advance(121_000);
+  const route = `${s.base}/clients/paper/samples?methods=1&consumer=page-aaaaaaaa`;
+  // The frame is on Jarvis–Judice–Ninke. A page has Fine-tune unfolded; the samples of Balance and Print fail.
+  assert.equal((await s.paper()).settings.dither, "jarvis-judice-ninke");
+  await s.call("GET", route);
+  await s.settled();
+  const first = (await s.call("GET", route)).body;
+  await s.settled();
+  assert.deepEqual([first.methods.balance.state, first.methods.balance.error, first.methods.print.state, count.balance, count.print], ["failed", "Render failed", "failed", 1, 1], "asking again does not start it: its retry is held back");
+  const failures = (await s.call("GET", `${s.base}/render-cache`)).body.failures;
+  assert.deepEqual(failures.map((/** @type {any} */ row) => row.mixing).sort(), ["balance", "print"]);
+  assert.equal(failures.every((/** @type {any} */ row) => row.frame === "paper" && row.kind === "photo"), true);
+  // "Try again" on Balance's render while the page's lease holds it: it is rendered now, by this request, not by the
+  // page's next question (which comes a minute later for a sample that failed). The finding: the failure was
+  // forgotten, only the frames' own pictures were warmed, and no sample job started.
+  failing.delete("balance");
+  assert.equal((await s.call("POST", `${s.base}/renders/${first.methods.balance.id}/retry`)).status, 200);
+  await s.settled();
+  assert.equal(count.balance, 2, "started without another question");
+  assert.equal(s.frames.openpaper.cache.entries.has(first.methods.balance.id), true);
+  // The sample's answer says how it stands at once: there. Print, not tried again, is as it was.
+  const after = (await s.call("GET", route)).body;
+  assert.deepEqual([after.methods.balance.state, after.methods.balance.id, after.methods.print.state, count.print], ["ready", first.methods.balance.id, "failed", 1]);
+  // While it renders the answer says so: "Try again", then the question, with the render held.
+  const held = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const gate = /** @type {NonNullable<typeof s.frames.deps.render.renderSpectra>} */ (s.frames.deps.render.renderSpectra);
+  s.frames.deps.render.renderSpectra = async (/** @type {string} */ file, /** @type {Record<string, any>} */ options, /** @type {any} */ control) => {
+    if (options.dither === "print") {
+      entered.resolve(undefined);
+      await held.promise;
+    }
+    return gate(file, options, control);
+  };
+  failing.delete("print");
+  assert.equal((await s.call("POST", `${s.base}/renders/${first.methods.print.id}/retry`)).status, 200);
+  await entered.promise;
+  const during = (await s.call("GET", route)).body.methods.print;
+  assert.ok(["queued", "rendering"].includes(during.state), JSON.stringify(during));
+  const queued = (await s.call("GET", `${s.base}/render-cache`)).body.queue.find((/** @type {any} */ job) => job.id === first.methods.print.id);
+  assert.deepEqual([queued?.reason, queued?.frame], ["sample", "paper"]);
+  held.resolve(undefined);
+  await s.settled();
+  assert.equal((await s.call("GET", route)).body.methods.print.state, "ready");
+  s.frames.deps.render.renderSpectra = gate;
+
+  // No page holds the sample any more (its lease ended): "Try again" forgets the failure and starts nothing for it;
+  // the next question of a page does. A render nobody needs is not rendered because it once failed.
+  failing.add("feedback");
+  await s.frames.openpaper.clearCache();
+  await s.settled();
+  const lost = (await s.call("GET", route)).body;
+  await s.settled();
+  assert.equal((await s.call("GET", route)).body.methods.feedback.state, "failed");
+  await s.settled();
+  const before = count.feedback;
+  await s.clock.advance(16_000);
+  assert.equal(s.frames.renders.leases.size, 0, "the lease ended");
+  failing.delete("feedback");
+  assert.equal((await s.call("POST", `${s.base}/renders/${lost.methods.feedback.id}/retry`)).status, 200);
+  await s.settled();
+  assert.equal(count.feedback, before, "nobody holds it: not rendered");
+  assert.equal((await s.call("GET", route)).body.methods.feedback.id, lost.methods.feedback.id);
+  await s.settled();
+  assert.deepEqual([count.feedback, (await s.call("GET", route)).body.methods.feedback.state], [before + 1, "ready"], "the page asked: rendered at once, no retry delay left");
+  await s.settled();
+  // A held sample that is no longer what that page's question gives (the frame changed in something a look does
+  // not set, here the photo's number in the corner: every sample is another picture now) is not started: neither
+  // under the old key, which is a picture nobody would get, nor under one the page does not hold.
+  failing.add("balance");
+  await s.frames.openpaper.clearCache();
+  await s.settled();
+  const old = (await s.call("GET", route)).body;
+  await s.settled();
+  assert.equal((await s.call("GET", route)).body.methods.balance.state, "failed");
+  await s.settled();
+  assert.equal((await s.patch({ number: "x" })).status, 200);
+  await s.settled();
+  failing.delete("balance");
+  const tried = count.balance;
+  assert.equal((await s.call("POST", `${s.base}/renders/${old.methods.balance.id}/retry`)).status, 200);
+  await s.settled();
+  assert.deepEqual([count.balance, s.frames.openpaper.cache.entries.has(old.methods.balance.id)], [tried, false]);
+  // The page's next question names the samples as they are now, and Balance among them is rendered.
+  const now = (await s.call("GET", route)).body;
+  await s.settled();
+  assert.notEqual(now.methods.balance.id, old.methods.balance.id);
+  assert.deepEqual([count.balance, s.frames.openpaper.cache.entries.has(now.methods.balance.id)], [tried + 1, true]);
 });
 
 test("PIXD-190 UI r2 (A1): small pictures are made a few at a time behind every frame's fetch; however many pages ask, a frame that fetches gets its picture", async (t) => {

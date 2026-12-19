@@ -14,8 +14,10 @@
  *
  * A frame's fetch comes first, always. A sample render runs only while a
  * page asks for it: each page that shows a frame's samples holds a lease
- * on the ones it asked for, renewed with every question; what no lease
- * holds any more stops. A small picture is one decode in the frames' one
+ * on the ones it asked for, renewed with every question. A lease is a
+ * claim on those render keys like a frame's own (render-jobs.js): a render
+ * stops when nobody claims its key any more, whichever frame's page or
+ * which frame started it. A small picture is one decode in the frames' one
  * render worker: few at a time, at background priority, a bounded number
  * waiting; one more is refused and the page asks again.
  *
@@ -76,7 +78,8 @@ export class OpenPaperAdmin {
     this.decoding = 0;
     /** @type {Array<() => void>} */
     this.turns = [];
-    /** Who asks for which sample renders, by "<frame>/<consumer>". @type {Map<string, {frame: string, keys: Set<string>, until: number}>} */
+    /** Who asks for which sample renders, by holder ("page/<frame>/<consumer>"): each render's key with how it is
+     * asked for, so a sample that is tried again can be. @type {Map<string, {frame: string, samples: Map<string, {guid: string, patch: Record<string, unknown>}>, until: number}>} */
     this.leases = new Map();
     /** The sleep until the next lease ends, while there is one. @type {AbortController|null} */
     this.sweeping = null;
@@ -230,15 +233,42 @@ export class OpenPaperAdmin {
   /**
    * A failed render is tried again now: its failure history goes (the retry
    * delay, and the fallback to the calibrated method after three failures),
-   * and every OpenPaper frame renders what it needs. A render nobody needs
-   * any more is simply forgotten.
+   * and whoever needs it renders it: every OpenPaper frame what it is to
+   * get, and a sample that a page still holds is started again here, not
+   * at that page's next question. A render nobody needs any more is simply
+   * forgotten.
    *
    * @param {string} key
    */
   async retry(key) {
     if (!(await this.op.jobs.retry(key))) throw new HttpError(404, "unknown_render", "No failed render with that key");
     for (const [name, client] of this.op.deps.clients.clients) if (client.type === "openpaper") this.op.prewarm(name);
+    this.#resample(key);
     return { ok: true };
+  }
+
+  /** The sample render of a key, started for a page that holds it: as that page asked for it, and only while that
+   * still gives this key (the frame's settings or its photo may have changed since). @param {string} key */
+  #resample(key) {
+    const op = this.op;
+    if (op.stopped || !op.deps.render.renderSpectra || op.jobs.active(key) || op.cache.entries.has(key)) return;
+    const now = op.deps.clock.now();
+    for (const lease of this.leases.values()) {
+      const sample = lease.samples.get(key);
+      if (!sample || lease.until <= now) continue;
+      if (op.deps.clients.clients.get(lease.frame)?.type !== "openpaper" || !op.deps.album.photo(sample.guid)) continue;
+      /** @type {import('./openpaper.js').As} */
+      const as = { patch: sample.patch, numbering: op.numbering(), reason: "sample" };
+      if (op.request(lease.frame, sample.guid, false, false, as).key !== key) continue;
+      void this.#warm(lease.frame, sample.guid, as);
+      return;
+    }
+  }
+
+  /** A frame was removed: nothing is needed in its name any more, by itself or by a page that showed it. @param {string} name */
+  forget(name) {
+    for (const [id, lease] of this.leases) if (lease.frame === name) this.leases.delete(id);
+    this.op.jobs.forget(name);
   }
 
   /** One sample render, at background priority; how it ends is the jobs' to say (queue, recent, failures). @param {string} name @param {string} guid @param {import('./openpaper.js').As} as */
@@ -252,33 +282,36 @@ export class OpenPaperAdmin {
 
   /**
    * A page's question holds the sample renders it names for a while
-   * (SAMPLE_LEASE_MS), in place of what the same page asked for before.
-   * A page that stops asking (closed, hidden, another tab of it open)
-   * lets go by saying nothing.
+   * (SAMPLE_LEASE_MS), in place of what the same page asked for before:
+   * its claim on those keys, beside every other page's and the frames' own.
+   * A page that stops asking (closed, hidden, another tab of it open) lets
+   * go by saying nothing.
    *
-   * @param {string} frame @param {string} consumer @param {Set<string>} keys
-   * @returns {Set<string>} what any page holds of this frame's samples now
+   * @param {string} frame @param {string} consumer
+   * @param {Map<string, {guid: string, patch: Record<string, unknown>}>} samples by render key
    */
-  #lease(frame, consumer, keys) {
+  #lease(frame, consumer, samples) {
     const now = this.op.deps.clock.now();
-    const id = `${frame}/${consumer}`;
+    const id = `page/${frame}/${consumer}`;
     // The newest last: with too many, the one that ends first gives way.
     this.leases.delete(id);
-    this.leases.set(id, { frame, keys, until: now + SAMPLE_LEASE_MS });
-    while (this.leases.size > SAMPLE_LEASES) this.leases.delete(/** @type {string} */ (this.leases.keys().next().value));
-    for (const [other, lease] of this.leases) if (lease.until <= now) this.leases.delete(other);
+    this.leases.set(id, { frame, samples, until: now + SAMPLE_LEASE_MS });
+    // The new claim first: a key the page held before and still holds is never without it.
+    this.op.jobs.hold(id, frame, samples.keys(), true);
+    while (this.leases.size > SAMPLE_LEASES) this.#end(/** @type {string} */ (this.leases.keys().next().value));
+    for (const [other, lease] of this.leases) if (lease.until <= now) this.#end(other);
     this.#sweepLater();
-    return this.#held(frame);
   }
 
-  /** @param {string} frame @returns {Set<string>} the sample renders of a frame that a page holds */
-  #held(frame) {
-    const keys = new Set();
-    for (const lease of this.leases.values()) if (lease.frame === frame) for (const key of lease.keys) keys.add(key);
-    return keys;
+  /** A lease is over: its claims go, and with the last claim on a key its render. @param {string} id */
+  #end(id) {
+    const lease = this.leases.get(id);
+    if (!lease) return;
+    this.leases.delete(id);
+    this.op.jobs.hold(id, lease.frame, [], true);
   }
 
-  /** One sleep until the next lease ends; then the renders nobody holds any more stop. */
+  /** One sleep until the next lease ends; then the renders nobody claims any more stop. */
   #sweepLater() {
     if (this.sweeping || this.leases.size === 0 || this.stopped || this.op.stopped) return;
     const clock = this.op.deps.clock;
@@ -289,13 +322,7 @@ export class OpenPaperAdmin {
       this.sweeping = null;
       if (!elapsed || this.stopped || this.op.stopped) return;
       const now = clock.now();
-      const frames = new Set();
-      for (const [id, lease] of this.leases)
-        if (lease.until <= now) {
-          this.leases.delete(id);
-          frames.add(lease.frame);
-        }
-      for (const frame of frames) this.op.jobs.retainSamples(frame, this.#held(frame));
+      for (const [id, lease] of this.leases) if (lease.until <= now) this.#end(id);
       this.#sweepLater();
     });
   }
@@ -305,9 +332,10 @@ export class OpenPaperAdmin {
    * method: for each the key of its render and how that render stands.
    * Asking starts the renders that are missing, at background priority,
    * and holds them for this page (`consumer`: what the page calls itself;
-   * pages that give no name share one). A sample render of the frame that
-   * no page holds any more stops: at the next question, or when the last
-   * lease on it ends.
+   * pages that give no name share one). A sample render that nobody holds
+   * any more stops, at the next question or when the last lease on it
+   * ends: no page of this frame or of another with the same settings, and
+   * no frame that is to get that very picture.
    *
    * The photo is the one the frame's preview shows: a comparison's, the one
    * chosen to come, the one on the frame, else the first of its order. The
@@ -344,13 +372,13 @@ export class OpenPaperAdmin {
       ? METHODS.map((dither) => /** @type {const} */ ([dither, sample({ ...picturePatch({ look: settings.look, accent: settings.accent }), ...picturePatch({ dither }) })]))
       : [];
     const all = [...looks, ...mixing];
-    op.jobs.retainSamples(name, this.#lease(name, consumer, new Set(all.map(([, { request }]) => request.key))));
+    this.#lease(name, consumer, new Map(all.map(([, { as, request }]) => [request.key, { guid, patch: as.patch ?? {} }])));
     // Like every warm-up nobody waits for: the expensive methods not in the first minutes after a start.
     const early = op.deps.clock.now() < op.warmAfter;
     const started = new Set();
     for (const [, { as, request }] of all) {
       if (op.stopped || !op.deps.render.renderSpectra) break;
-      if (started.has(request.key) || op.cache.entries.has(request.key) || op.jobs.pending.has(request.key)) continue;
+      if (started.has(request.key) || op.cache.entries.has(request.key) || op.jobs.active(request.key)) continue;
       // Three failures: the frame would fall back to the calibrated method; a sample of that is no sample of this.
       if (op.fallback(request) || (early && RESEARCH.includes(request.mixing))) continue;
       started.add(request.key);

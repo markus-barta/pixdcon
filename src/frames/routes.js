@@ -365,9 +365,11 @@ export function registerFrameRoutes(server, frames) {
     async (ctx) => {
       checkName(ctx.params.name);
       clients.remove(ctx.params.name);
+      // Renders only this frame or a page of it needed stop (render-jobs.js: claims).
+      frames.renders.forget(ctx.params.name);
       return server.answer({ ok: true, ...(await persisted()) });
     },
-    { summary: "Remove a frame; its token stops working", ok: "{ok: true, warning?} (warning: see accept)" },
+    { summary: "Remove a frame; its token stops working, and renders only it or a page of it needed stop", ok: "{ok: true, warning?} (warning: see accept)" },
   );
 
   server.route(
@@ -536,7 +538,7 @@ export function registerFrameRoutes(server, frames) {
       frames.openpaper.prewarm(ctx.params.name);
     }
     return server.answer(answer);
-  }, { summary: "Back to the photos: end an OpenPaper comparison. The frame gets its photo again at its next fetch; pointer, order and a chosen next photo stay. A comparison render that still waits or runs stops. Idempotent", ok: "{ok: true, ended: boolean}", errors: "404 unknown_client, 409 wrong_type" });
+  }, { summary: "Back to the photos: end an OpenPaper comparison. The frame gets its photo again at its next fetch; pointer, order and a chosen next photo stay. A comparison render that still waits or runs stops, unless another frame needs the same picture. Idempotent", ok: "{ok: true, ended: boolean}", errors: "404 unknown_client, 409 wrong_type" });
 
   server.route("GET", "/api/v2/frames/clients/:name/samples", async (ctx) => {
     checkName(ctx.params.name);
@@ -546,7 +548,7 @@ export function registerFrameRoutes(server, frames) {
     if (consumer !== null && !CONSUMER.test(consumer)) throw new HttpError(400, "invalid_request", "consumer is 8 to 64 letters, digits, dashes or underscores");
     for (const key of ctx.query.keys()) if (key !== "methods" && key !== "consumer") throw new HttpError(400, "invalid_request", "Unknown query parameter");
     return server.answer(await frames.renders.samples(ctx.params.name, methods === "1", consumer ?? ""));
-  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and holds them for the asking page (?consumer=<what the page calls itself>) for 15 s, renewed by asking again; a sample render of this frame that no page holds any more stops. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, state, progress, etaMs, error}}, methods?: {<dither>: {…}}}", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
+  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and holds them for the asking page (?consumer=<what the page calls itself>) for 15 s, renewed by asking again; a sample render that no page and no frame needs any more stops. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, state, progress, etaMs, error}}, methods?: {<dither>: {…}}}", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
 
   server.route("GET", "/api/v2/frames/renders/:file", async (ctx) => {
     const match = /^([a-f0-9]{64})\.(webp|png)$/.exec(ctx.params.file);
@@ -560,7 +562,7 @@ export function registerFrameRoutes(server, frames) {
   server.route("POST", "/api/v2/frames/renders/:key/retry", async (ctx) => {
     if (!/^[a-f0-9]{64}$/.test(ctx.params.key)) throw new HttpError(404, "unknown_render", "No failed render with that key");
     return server.answer(await frames.renders.retry(ctx.params.key));
-  }, { summary: "Try a failed OpenPaper render again now: forgets its failure history (retry delay, fallback after three failures) and re-warms the OpenPaper frames", ok: "{ok: true}", errors: "404 unknown_render" });
+  }, { summary: "Try a failed OpenPaper render again now: forgets its failure history (retry delay, fallback after three failures), re-warms the OpenPaper frames and starts it again when a page still holds it as a sample", ok: "{ok: true}", errors: "404 unknown_render" });
   server.route("GET", "/api/v2/frames/render-cache/photos", (ctx) => {
     const number = (/** @type {string} */ key, /** @type {number} */ fallback, /** @type {number} */ min, /** @type {number} */ max) => {
       const raw = ctx.query.get(key);

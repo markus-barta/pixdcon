@@ -737,13 +737,15 @@
 .p-frames .cp-h .i{flex:none;color:var(--text-2)}
 .p-frames .cp-p{margin:0;font-size:12px;line-height:17px;color:var(--text-2);text-wrap:pretty}
 .p-frames .cp-q{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;padding:1px;border-radius:8px;background:var(--line-strong)}
-.p-frames .cp-c{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;min-height:32px;padding:0 8px;border:0;background:var(--surface);color:var(--text);font:500 12.5px/16px var(--sans);text-align:left}
+/* A quarter's cell: the method, and its mark ("New", "Current") under it. Beside it the mark took the method's room:
+   "Keep Feedback" was cut to "Keep Feedb…" in a 320 px panel. A name that is wider than its cell still wraps; none is cut. */
+.p-frames .cp-c{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-width:0;min-height:44px;padding:5px 8px;border:0;background:var(--surface);color:var(--text);font:500 12.5px/16px var(--sans);text-align:left}
 .p-frames .cp-c:nth-child(1){border-radius:7px 0 0 0}
 .p-frames .cp-c:nth-child(2){border-radius:0 7px 0 0}
 .p-frames .cp-c:nth-child(3){border-radius:0 0 0 7px}
 .p-frames .cp-c:nth-child(4){border-radius:0 0 7px 0}
-.p-frames .cp-c > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.p-frames .cp-c > small{flex:none;font-size:11px;line-height:16px;font-weight:500;color:var(--text-3)}
+.p-frames .cp-c > span{max-width:100%;overflow-wrap:anywhere}
+.p-frames .cp-c > small{font-size:11px;line-height:16px;font-weight:500;color:var(--text-3)}
 .p-frames button.cp-c{cursor:pointer;transition:background-color .12s ease}
 .p-frames button.cp-c:hover{background:var(--accent-tint)}
 .p-frames button.cp-c:focus-visible{outline-offset:-2px}
@@ -955,7 +957,6 @@
   .p-frames .mx-pv,.p-frames .mx-cols{display:none}
 }
 @media (max-width:760px){
-  .p-frames .cp-c{min-height:40px}
   .p-frames .rc-del{width:40px}
 }
 

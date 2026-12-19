@@ -518,9 +518,11 @@ function cacheChip(group, clients) {
  *
  * @param {any} stats `GET /render-cache`; null before the first answer
  * @param {any} list `GET /render-cache/photos`; null before the first answer
- * @param {{name: string, clients?: any[], looks?: Record<string, any>, ask?: string, many?: boolean, busy?: string, note?: {text: string, tone: string}|null, error?: string}} view
+ * @param {{name: string, clients?: any[], looks?: Record<string, any>, ask?: string, many?: boolean, busy?: string, note?: {text: string, tone: string}|null, error?: string, pin?: any}} view
  *   `ask`: the guid whose deletion is asked, "all" for every render, "" for none; `many`: the long list is shown;
- *   `busy`: what is being deleted (a guid or "all"), "" for nothing
+ *   `busy`: what is being deleted (a guid or "all"), "" for nothing; `pin`: the row of the photo a deletion is
+ *   asked about or that is being deleted, when the list no longer has it: it stays, after the list's own rows,
+ *   for as long as that is so (the heading counts the list's own)
  * @returns {string} HTML
  */
 export function cacheHtml(stats, list, view) {
@@ -540,7 +542,8 @@ export function cacheHtml(stats, list, view) {
   const total = Number(list?.total) || 0;
   const deleting = view.busy ?? "";
   const off = deleting ? ' aria-disabled="true"' : "";
-  const rows = photos
+  const pin = view.pin && [view.ask, deleting].includes(view.pin.guid) && !photos.some((/** @type {any} */ photo) => photo.guid === view.pin.guid) ? [view.pin] : [];
+  const rows = [...photos, ...pin]
     .map((/** @type {any} */ photo) => {
       const card = photo.guid === "test-card";
       const day = taken(photo.taken);

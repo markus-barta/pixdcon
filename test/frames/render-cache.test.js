@@ -242,3 +242,215 @@ test("Spectra jobs: low memory counts at dispatch, queued work and cancellation 
   assert.deepEqual(await readdir(jobs.cache.dir), [request.key + ".s6"]);
   assert.equal(jobs.failures.size, 0);
 });
+
+test("PIXD-192 render claims: a render is let go with the last claim on its key, whoever started it; one past halfway that is needed again is kept; one that was stopped is rendered anew behind it", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "spectra-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const deps = { dir, clock: manualClock(), logger: { info() {}, debug() {}, warn() {}, error() {} } };
+  const jobs = new RenderJobs(deps, "v1");
+  await jobs.start();
+  const turn = () => new Promise((done) => setImmediate(done));
+  /** A render that runs until it is let go, and answers a cancellation as the pool does: true when it stopped the
+   * job; false past halfway (`half`) unless told to stop for good. `slow`: stopped, but its promise rejects only
+   * when `gone()` is called (as while the guard still clears its marker).
+   * @param {{key: string, frame: string, kind?: string}} request @param {boolean} [background] */
+  const start = async (request, background = true) => {
+    const mine = { cancels: /** @type {boolean[]} */ ([]), done: /** @type {PromiseWithResolvers<Buffer>} */ (Promise.withResolvers()), half: false, slow: false, started: false, gone: () => {} };
+    const work = jobs.run(/** @type {any} */ (request), background, async (control) => {
+      mine.started = true;
+      control.cancel = (stopping = false) => {
+        mine.cancels.push(stopping);
+        if (mine.half && !stopping) return false;
+        mine.gone = () => mine.done.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+        if (!mine.slow) mine.gone();
+        return true;
+      };
+      return mine.done.promise;
+    });
+    work.catch(() => {});
+    for (let round = 0; round < 200 && !mine.started && jobs.pending.has(request.key); round++) await turn();
+    return { ...mine, mine, work };
+  };
+  const of = (/** @type {string} */ guid, frame = "desk", kind = "photo") => ({ ...variant(guid), kind, frame });
+
+  // Started for one frame, needed by a page of another: the starter letting go changes nothing; the page's lease does.
+  const a = await start(of("a"));
+  assert.deepEqual(jobs.claims(of("a").key), [{ id: "frame/desk", frame: "desk", page: false }]);
+  jobs.hold("page/hall/p1", "hall", [of("a").key], true);
+  jobs.retain("desk", new Set());
+  await turn();
+  assert.deepEqual([a.mine.cancels, jobs.pending.size], [[], 1], "hall's page holds it");
+  assert.deepEqual([jobs.pending.get(of("a").key)?.frame, jobs.pending.get(of("a").key)?.reason], ["hall", "sample"], "said to be of who needs it now");
+  jobs.hold("page/hall/p1", "hall", [], true);
+  await assert.rejects(a.work, { code: "POOL_UNAVAILABLE" });
+  await turn();
+  assert.deepEqual([a.mine.cancels, jobs.pending.size, jobs.failures.size, jobs.recent.size, jobs.holders.size], [[false], 0, 0, 0, 0], "the last claim went: stopped, and no failure");
+
+  // Past halfway the pool keeps a render. Nobody needs it at its end: thrown away, as ever.
+  const b = await start(of("b"));
+  b.mine.half = true;
+  jobs.retain("desk", new Set());
+  assert.deepEqual([b.mine.cancels, jobs.pending.get(of("b").key)?.stopped ?? false], [[false], false]);
+  b.mine.done.resolve(Buffer.from("b"));
+  await b.work;
+  await turn();
+  assert.deepEqual([jobs.cache.entries.has(of("b").key), jobs.recent.size], [false, 0]);
+  // Needed again before its end (by another frame): the same render, kept. It was thrown away and rendered twice.
+  const c = await start(of("c"));
+  c.mine.half = true;
+  jobs.retain("desk", new Set());
+  jobs.hold("frame/hall", "hall", [of("c").key]);
+  c.mine.done.resolve(Buffer.from("c"));
+  assert.deepEqual(await c.work, Buffer.from("c"));
+  await turn();
+  assert.deepEqual([c.mine.cancels, jobs.cache.entries.has(of("c").key), jobs.recent.get(of("c").key)?.ok], [[false], true, true]);
+
+  // Stopped by the pool and still on its way out: it is no render of anyone's (not in the queue, not joined), and
+  // whoever needs the picture then gets a render of its own once that one is gone. One at a time per key.
+  const d = await start(of("d"));
+  d.mine.slow = true;
+  jobs.retain("desk", new Set());
+  assert.deepEqual([d.mine.cancels, jobs.pending.get(of("d").key)?.stopped, jobs.active(of("d").key), jobs.stats().queue.length, jobs.status(of("d")).state], [[false], true, undefined, 0, "missing"]);
+  const again = start(of("d", "hall"));
+  await turn();
+  assert.equal(jobs.pending.get(of("d").key)?.frame, "desk", "the one on its way out, alone");
+  d.mine.gone();
+  const anew = await again;
+  assert.deepEqual([anew.mine.started, jobs.pending.get(of("d").key)?.frame, jobs.active(of("d").key)?.frame], [true, "hall", "hall"]);
+  anew.mine.done.resolve(Buffer.from("d2"));
+  assert.deepEqual(await anew.work, Buffer.from("d2"));
+  await turn();
+  assert.equal(jobs.cache.entries.has(of("d").key), true);
+
+  // What a request was promoted for finishes without a claim, and is kept: someone waited for it.
+  const e = await start(of("e"), false);
+  jobs.retain("desk", new Set());
+  assert.deepEqual(e.mine.cancels, []);
+  e.mine.done.resolve(Buffer.from("e"));
+  await e.work;
+  await turn();
+  assert.equal(jobs.cache.entries.has(of("e").key), true);
+
+  // A comparison is stopped for good with its last claim, asked for interactively or not, past halfway or not.
+  const f = await start(of("f", "desk", "comparison"), false);
+  f.mine.half = true;
+  jobs.hold("frame/hall", "hall", [of("f").key]);
+  jobs.release("desk", of("f").key);
+  assert.deepEqual([f.mine.cancels, jobs.claims(of("f").key).map((claim) => claim.frame)], [[], ["hall"]]);
+  jobs.release("hall", of("f").key);
+  assert.deepEqual(f.mine.cancels, [true]);
+  await assert.rejects(f.work, { code: "POOL_UNAVAILABLE" });
+  await turn();
+  // A frame that is gone needs nothing: its own claim, its pages' and what was asked for in its name.
+  const g = await start(of("g"));
+  jobs.hold("frame/desk", "desk", [of("g").key]);
+  jobs.hold("page/desk/p2", "desk", [of("g").key], true);
+  jobs.forget("desk");
+  await assert.rejects(g.work, { code: "POOL_UNAVAILABLE" });
+  await turn();
+  assert.deepEqual([jobs.pending.size, jobs.failures.size, jobs.holders.size], [0, 0, 0], "no claim outlives its holder");
+});
+
+test("PIXD-192 render pool: cancel says whether it stopped the job", async (t) => {
+  const deps = { clock: manualClock(), logger: { info() {}, debug() {}, warn() {}, error() {} } };
+  const pool = new RenderPool(deps);
+  t.after(() => pool.stop());
+  /** @type {import("../../src/frames/render-pool.js").RenderControl} */
+  const control = { background: true, progress() {} };
+  const work = pool.renderSpectraCard({}, control);
+  work.catch(() => {});
+  assert.equal(control.cancel?.(), true, "it waited or had just started: out of the pool");
+  await assert.rejects(work, { code: "POOL_UNAVAILABLE" });
+  assert.equal(control.cancel?.(), false, "nothing left to stop");
+});
+
+test("PIXD-192 (6) Spectra guard: a cleanup that stalls does not fail the attempt: the render is returned and stored, the marker's removal stays owed and is done when the volume lets go", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "spectra-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const logger = { info() {}, debug() {}, warn() {}, error() {} };
+  const turn = () => new Promise((done) => setImmediate(done));
+  /** Everything a key's attempts still owe is done: each debt in turn, however long the volume takes.
+   * @param {RenderGuard} guard @param {string} key */
+  const settled = async (guard, key) => {
+    for (let owed = guard.owed.get(key); owed; owed = guard.owed.get(key)) {
+      await owed;
+      await turn();
+    }
+  };
+  /** The volume holds every removal of a running marker until it is let go. @param {RenderGuard} guard */
+  const stall = (guard) => {
+    const held = Promise.withResolvers();
+    const remove = guard.remove.bind(guard);
+    guard.remove = async (key, suffix) => {
+      if (suffix === ".running") await held.promise;
+      return remove(key, suffix);
+    };
+    return held;
+  };
+  const key = variant("a").key;
+  const attempt = () => ({ key, guid: "a", started: 1, count: 1 });
+  const guard = new RenderGuard(dir, logger, async () => MIN_RESEARCH_MEMORY, 40);
+  const held = stall(guard);
+  /** @type {import("../../src/frames/render-pool.js").RenderControl} */
+  const control = { background: false, progress() {} };
+  const began = Date.now();
+  // Admission goes through and the render runs. Its marker's removal hangs: the wait for it ends after the timeout,
+  // and the attempt ends as its render ended. (The admission's timeout is the other case: that one fails the attempt.)
+  const bmp = await guard.protect(control, attempt, async () => {
+    await control.research?.start();
+    assert.deepEqual(await readdir(dir), [key + ".running"]);
+    return Buffer.from("rendered");
+  });
+  assert.equal(String(bmp), "rendered", "the render is the attempt's result");
+  assert.ok(Date.now() - began < 2000, "bounded: the pool and the job go on");
+  assert.deepEqual([await readdir(dir), guard.owed.has(key)], [[key + ".running"], true], "the removal is still owed");
+  // The next attempt of that key waits for the owed removal, inside its own admission: that timeout does count.
+  /** @type {import("../../src/frames/render-pool.js").RenderControl} */
+  const second = { background: false, progress() {} };
+  let rendered = 0;
+  await assert.rejects(guard.protect(second, attempt, async () => {
+    await second.research?.start();
+    rendered += 1;
+    return Buffer.from("never");
+  }), { code: "RENDER_GUARD_TIMEOUT" });
+  assert.equal(rendered, 0);
+  // The volume lets go: what was owed is done, in order, and nothing is left.
+  held.resolve(undefined);
+  await settled(guard, key);
+  assert.deepEqual([await readdir(dir), guard.owed.size], [[], 0]);
+
+  // Through the jobs: the picture is delivered and stored, nothing is counted against its key, and the outcome is a
+  // success. (W5.json said a cleanup timeout fails the attempt and spends its retry budget; it never did.)
+  const jobs = new RenderJobs({ dir, clock: manualClock(), logger }, "v1");
+  await jobs.start();
+  jobs.guard.timeoutMs = 40;
+  jobs.guard.memory = async () => MIN_RESEARCH_MEMORY;
+  const stuck = stall(jobs.guard);
+  const request = { ...variant("b"), frame: "desk" };
+  const out = await jobs.run(request, false, async (job) => {
+    await job.research?.start();
+    return Buffer.from("picture");
+  });
+  assert.equal(String(out), "picture");
+  await turn();
+  assert.deepEqual(
+    [jobs.failures.size, jobs.cache.entries.has(request.key), jobs.recent.get(request.key)?.ok, jobs.pending.size, jobs.guard.owed.has(request.key)],
+    [0, true, true, 0, true],
+  );
+  assert.deepEqual(await jobs.cache.get(request.key, createHash("sha256").update("{}").digest("base64url")), Buffer.from("picture"));
+  assert.ok((await readdir(jobs.cache.dir)).includes(request.key + ".running"), "its marker is still there: cleanup is deferred, not skipped");
+  stuck.resolve(undefined);
+  await settled(jobs.guard, request.key);
+  assert.deepEqual([(await readdir(jobs.cache.dir)).some((name) => name.endsWith(".running")), jobs.guard.owed.size], [false, 0]);
+  // A render that failed keeps its own failure when its cleanup stalls as well: one failure, of the render's kind.
+  const again = stall(jobs.guard);
+  const failing = { ...variant("c"), frame: "desk" };
+  await assert.rejects(jobs.run(failing, false, async (job) => {
+    await job.research?.start();
+    throw Object.assign(new Error("worker out of memory"), { code: "ERR_WORKER_OUT_OF_MEMORY" });
+  }), { code: "ERR_WORKER_OUT_OF_MEMORY" });
+  assert.deepEqual([jobs.failures.get(failing.key)?.kind, jobs.failures.get(failing.key)?.count], ["Render worker out of memory", 1]);
+  again.resolve(undefined);
+  await settled(jobs.guard, failing.key);
+  assert.equal(jobs.guard.owed.size, 0);
+});

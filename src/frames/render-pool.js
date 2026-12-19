@@ -26,7 +26,9 @@ import { Worker } from "node:worker_threads";
 /** Control stays on the controller. Only the options cross the thread boundary.
  * `delivery`: the job is for a frame that fetches its picture now (OpenPaper's
  * current.bmp); with `inkplate` (an Inkplate GET) it may take a reserved place.
- * @typedef {{background:boolean, inkplate?:boolean, delivery?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
+ * `cancel`: true when the job is out of the pool and its promise rejects; false when the pool keeps it (it is
+ * past halfway and was not told to stop for good, or it is through already).
+ * @typedef {{background:boolean, inkplate?:boolean, delivery?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>boolean|void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
 
 /** @param {RenderControl} control @param {boolean} [inkplate] */
 export function promote(control, inkplate = false) {
@@ -311,11 +313,12 @@ export class RenderPool {
           this.#pump();
         };
         control.cancel = (stopping = false) => {
-          if (!this.pending.has(id)) return;
-          if (!stopping && this.active === id && this.progress >= 0.5) return;
+          if (!this.pending.has(id)) return false;
+          if (!stopping && this.active === id && this.progress >= 0.5) return false;
           if (this.active === id) void this.#interrupt();
           this.pending.delete(id);
           reject(unavailable("render cancelled"));
+          return true;
         };
         control.progress(null);
       }
