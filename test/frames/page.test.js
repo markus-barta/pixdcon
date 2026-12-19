@@ -71,12 +71,12 @@ test("frames page: OpenPaper status line (test mode's time left, fetch countdown
   assert.match(html, /<span class="fp-k">Battery<\/span><span class="fp-v"><span class="num">4\.05 V<\/span> · low · USB<\/span>/);
   // What waits for the frame leads; every recent change with how it stands unfolds from it, newest first.
   assert.match(html, /<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper">.*<b>Next photo<\/b><span>waiting for the frame<\/span>/);
-  assert.match(html, /<li>Settings changed \(Mixing method\) · delivered<\/li><li>Next photo · change waiting for the frame<\/li>/);
+  assert.match(html, /<li>Settings changed \(Mixing method\) · delivered<\/li><li>Next photo · waiting for the frame<\/li>/);
   assert.match(openPaperStatusHtml(frame, now, { changesOpen: true }), /<details class="fp-s fp-change fp-more wait" open>/);
   const two = { ...frame, pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Test card", status: "pending" }] };
   assert.match(openPaperStatusHtml(two, now), /<b>2 changes<\/b><span>waiting for the frame<\/span>/);
   const done = { ...frame, pictureActions: [{ kind: "Choose photo", status: "delivered", deliveredAt: now - 5000 }] };
-  assert.match(openPaperStatusHtml(done, now), /<span class="fp-s fp-change ok">.*<b>Chosen photo<\/b><span>delivered <span class="num" data-ago="\d+"><\/span><\/span><\/span>$/);
+  assert.match(openPaperStatusHtml(done, now), /<span class="fp-s fp-change ok"><span class="fp-l">.*<b>Chosen photo<\/b><span>delivered <span class="num" data-ago="\d+"><\/span><\/span><\/span><\/span>$/);
   assert.doesNotMatch(openPaperStatusHtml(done, now), /<details/, "one change needs no list");
   assert.doesNotMatch(openPaperStatusHtml({ ...frame, pictureActions: [] }, now), /fp-change/);
   assert.doesNotMatch(openPaperStatusHtml({ ...frame, state: {} }, now), /Battery/);
@@ -1458,6 +1458,113 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
   assert.doesNotMatch(source, /op-picker|photoPickerHtml|new FormData/);
 });
 
+test("frames page: OpenPaper picture changes say what waits for the frame, what was sent with its last fetch and when, both on a line each, or what was delivered (PIXD-191)", async () => {
+  const { openPaperStatusHtml, openPaperLiveText, pictureChanges } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const { labelOf } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+  const now = Date.parse("2026-12-19T14:23:00Z");
+  const sentAt = Date.parse("2026-12-19T14:21:39Z");
+  // The page says a time as this browser's clock does: what the test expects is said the same way, not copied from it.
+  const two = (/** @type {number} */ n) => String(n).padStart(2, "0");
+  const hhmm = (/** @type {number} */ at) => `${two(new Date(at).getHours())}:${two(new Date(at).getMinutes())}`;
+  const frame = { name: "paper", type: "openpaper", lastSeenAt: sentAt, nextFetchAt: now + 28 * 60_000, testMode: null, state: {} };
+  const waits = (/** @type {string} */ kind) => ({ kind, status: "pending", sentAt: null, deliveredAt: null });
+  const went = (/** @type {string} */ kind, /** @type {number|null} */ at = sentAt) => ({ kind, status: "sent", sentAt: at, deliveredAt: null });
+  const arrived = (/** @type {string} */ kind, /** @type {number|null} */ at = sentAt) => ({ kind, status: "delivered", sentAt: at, deliveredAt: now - 5000 });
+  /** @param {any[]} pictureActions @param {boolean} [changesOpen] */
+  const line = (pictureActions, changesOpen = false) => openPaperStatusHtml({ ...frame, pictureActions }, now, { changesOpen });
+  /** What is read: the text as it stands, a name, a line and a list entry apart from what follows. @param {string} html */
+  const words = (html) => html.replace(/<svg[^>]*>.*?<\/svg>/g, "").replace(/<\/(?:b|li|summary)>|<\/span>(?=<span)/g, " ").replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+  /** What the line says before its list unfolds. @param {string} html */
+  const head = (html) => words(html.includes("<ul") ? html.slice(0, html.indexOf("<ul")) : html);
+  /** The item of the changes alone. @param {string} html */
+  const item = (html) => html.slice(html.search(/<(?:span|details) class="fp-s fp-change(?! fp-next)/));
+  const spinner = '<svg class="i sm spin" aria-hidden="true"><use href="#i-spinner"/></svg>';
+  const arrow = '<svg class="i sm" aria-hidden="true"><use href="#i-arrowr"/></svg>';
+  const check = '<svg class="i sm" aria-hidden="true"><use href="#i-check"/></svg>';
+  const sentWords = `sent <span class="num">${hhmm(sentAt)}</span>, confirmed at the next fetch`;
+  /** How many lines the item says before its list. @param {string} html */
+  const lines = (html) => (html.includes("<ul") ? html.slice(0, html.indexOf("<ul")) : html).split('<span class="fp-l">').length - 1;
+
+  // The owner's seven (2026-12-19): four went out with the button's fetch at 15:21 local, three were changed after it.
+  const four = ["Settings: interval_min", "Settings: dither, prepare", "Photo again", "Choose photo"].map((kind) => went(kind));
+  const three = ["Next photo", "Previous photo", "Choose photo"].map(waits);
+  const both = item(line([...four, ...three]));
+  assert.equal(
+    both.slice(0, both.indexOf("<ul")),
+    `<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper"><span class="fp-ls"><span class="fp-l">${spinner}<b>3 changes</b><span>waiting for the frame</span></span><span class="fp-l">${arrow}<b>4 changes</b><span>${sentWords}</span></span></span><svg class="i sm" aria-hidden="true"><use href="#i-down"/></svg></summary>`,
+    "a line each, what was changed last first; the list's chevron beside the two",
+  );
+  assert.doesNotMatch(both, /7 changes/, "never one number for two different states");
+  assert.equal(lines(both), 2);
+  // The list, newest first: each change with how it stands.
+  assert.deepEqual(
+    [...both.matchAll(/<li>(.*?)<\/li>/g)].map(([, text]) => words(text)),
+    [
+      "Chosen photo · waiting for the frame", "Previous photo · waiting for the frame", "Next photo · waiting for the frame",
+      `Chosen photo · sent ${hhmm(sentAt)} · confirmed at next fetch`, `Photo again · sent ${hhmm(sentAt)} · confirmed at next fetch`,
+      `Settings changed (${labelOf("dither")}, ${labelOf("prepare")}) · sent ${hhmm(sentAt)} · confirmed at next fetch`, `Settings changed (${labelOf("interval_min")}) · sent ${hhmm(sentAt)} · confirmed at next fetch`,
+    ],
+  );
+  assert.match(item(line([...four, ...three], true)), /^<details class="fp-s fp-change fp-more wait" open>/);
+  assert.equal(openPaperLiveText({ ...frame, pictureActions: [...four, ...three] }, now), `Normal operation. 3 changes waiting for the frame. 4 changes sent ${hhmm(sentAt)}, confirmed at the next fetch.`);
+
+  // Sent only: one line. One change by its name, several by their number; the time once, of the newest answer.
+  assert.equal(item(line([went("Next photo")])), `<span class="fp-s fp-change wait"><span class="fp-l">${arrow}<b>Next photo</b><span>${sentWords}</span></span></span>`);
+  const sentOnly = item(line(four));
+  assert.ok(sentOnly.startsWith(`<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper"><span class="fp-ls"><span class="fp-l">${arrow}<b>4 changes</b><span>${sentWords}</span></span></span><svg class="i sm" aria-hidden="true"><use href="#i-down"/></svg></summary><ul`), sentOnly);
+  assert.equal(lines(sentOnly), 1);
+  assert.doesNotMatch(sentOnly, /waiting for the frame|spinner/, "nothing waits: no second line, nothing that turns");
+  assert.equal(head(item(line([arrived("Test card"), went("Next photo", sentAt - 3_600_000), went("Choose photo")]))), `2 changes sent ${hhmm(sentAt)}, confirmed at the next fetch`);
+  assert.equal(openPaperLiveText({ ...frame, pictureActions: [went("Next photo")] }, now), `Normal operation. 1 change sent ${hhmm(sentAt)}, confirmed at the next fetch.`);
+  // A change stamped before pixdcon kept the time: sent, and no time is made up for it.
+  assert.equal(item(line([went("Next photo", null)])), `<span class="fp-s fp-change wait"><span class="fp-l">${arrow}<b>Next photo</b><span>sent, confirmed at the next fetch</span></span></span>`);
+  assert.match(item(line([went("Next photo", null), went("Test card", null)])), /<li>Test card · sent · confirmed at next fetch<\/li><li>Next photo · sent · confirmed at next fetch<\/li>/);
+  assert.equal(openPaperLiveText({ ...frame, pictureActions: [went("Next photo", null)] }, now), "Normal operation. 1 change sent, confirmed at the next fetch.");
+
+  // Waiting only: as it was. Nothing went out, so nothing says "sent".
+  assert.equal(item(line([waits("Next photo")])), `<span class="fp-s fp-change wait"><span class="fp-l">${spinner}<b>Next photo</b><span>waiting for the frame</span></span></span>`);
+  const waitingOnly = item(line(three));
+  assert.ok(waitingOnly.startsWith(`<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper"><span class="fp-ls"><span class="fp-l">${spinner}<b>3 changes</b><span>waiting for the frame</span></span></span><svg`), waitingOnly);
+  assert.equal(lines(waitingOnly), 1);
+  assert.doesNotMatch(waitingOnly, /sent|arrowr/);
+  assert.equal(openPaperLiveText({ ...frame, pictureActions: three }, now), "Normal operation. 3 changes waiting for the frame.");
+  // One of each: both by their names. A status the page does not know waits: it is never called sent or delivered.
+  assert.equal(head(item(line([went("Choose photo"), waits("Next photo")]))), `Next photo waiting for the frame Chosen photo sent ${hhmm(sentAt)}, confirmed at the next fetch`);
+  assert.equal(item(line([{ kind: "Next photo", status: "offered", sentAt }])), `<span class="fp-s fp-change wait"><span class="fp-l">${spinner}<b>Next photo</b><span>waiting for the frame</span></span></span>`);
+  assert.deepEqual(pictureChanges({ pictureActions: [went("a", 5), waits("b"), arrived("c"), went("d", 9), went("e", null), { kind: "f" }] }), { waiting: [waits("b"), { kind: "f" }], sent: [went("a", 5), went("d", 9), went("e", null)], sentAt: 9 });
+  assert.deepEqual(pictureChanges({}), { waiting: [], sent: [], sentAt: null });
+
+  // Delivered: the last change, green, and when; in the list each one "delivered". Nothing waits and nothing is "sent".
+  const delivered = `<span class="fp-l">${check}<b>Chosen photo</b><span>delivered <span class="num" data-ago="${now - 5000}"></span></span></span>`;
+  assert.equal(item(line([arrived("Choose photo")])), `<span class="fp-s fp-change ok">${delivered}</span>`);
+  const done = item(line([arrived("Next photo"), arrived("Choose photo")]));
+  assert.ok(done.startsWith(`<details class="fp-s fp-change fp-more ok"><summary data-act="fp-changes" data-name="paper"><span class="fp-ls">${delivered}</span><svg`), done);
+  assert.match(done, /<li>Chosen photo · delivered<\/li><li>Next photo · delivered<\/li>/);
+  assert.equal(lines(done), 1);
+  assert.doesNotMatch(done, /waiting|sent/);
+  assert.equal(openPaperLiveText({ ...frame, pictureActions: [arrived("Next photo"), arrived("Choose photo")] }, now), "Normal operation.");
+  // Delivered ones beside the rest never count as waiting or sent.
+  assert.match(item(line([arrived("Test card"), ...four, ...three])), /<b>3 changes<\/b><span>waiting for the frame<\/span>.*<b>4 changes<\/b><span>sent /);
+  // The sentence a screen reader hears stands still while the page ticks.
+  assert.equal(openPaperLiveText({ ...frame, pictureActions: [...four, ...three] }, now + 30_000), openPaperLiveText({ ...frame, pictureActions: [...four, ...three] }, now));
+
+  // A line keeps its name whole: the sentence beside it or, in a panel of 320 px, under it and in line with the name
+  // (the 14 px glyph and the 5 px gap hang in the line's margin). Without these the name is squeezed and breaks in two.
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  for (const rule of [
+    ".fp-ls{display:grid;grid-template-columns:minmax(0,1fr);gap:2px;min-width:0}",
+    ".fp-l{display:flex;flex-wrap:wrap;align-items:center;gap:0 5px;min-width:0;padding-left:19px}",
+    ".fp-l > .i{margin-left:-19px}",
+    ".fp-l > b{flex:none;max-width:100%}",
+    ".fp-l > span{min-width:0}",
+  ])
+    assert.ok(css.includes(`\n  ${rule}\n`), rule);
+  assert.match(await readFile(resolve(webRoot, "app.css"), "utf8"), /\n\.i\.sm\{width:14px;height:14px\}/, "the glyph the margin is measured for");
+  // The glyph of what was sent is in the sprite, and the list still unfolds from its summary.
+  assert.match(css, /\.fp-more summary \.i:last-child\{margin-left:auto;/, "the chevron is the summary's last glyph; a line's own glyph is its first child");
+  assert.match(await readFile(resolve(webRoot, "index.html"), "utf8"), /<symbol id="i-arrowr" /);
+});
+
 test("frame panel: the panel's painter writes the status line (its own per type), the switch's state and the hint; the screen reader hears changes, not the state a card appears with", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const openpaper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
@@ -1498,6 +1605,11 @@ test("frame panel: the panel's painter writes the status line (its own per type)
   paper.changesOpen = true;
   paintPanel(paper, now);
   assert.match(paper.slots[".fp-status"].innerHTML, /<details class="fp-s fp-change fp-more wait" open>/);
+  // What went out with the frame's fetch is said so (PIXD-191), in the line and to the screen reader; the list stays unfolded.
+  paper.frame = { ...paper.frame, pictureActions: [{ kind: "Test card", status: "sent", sentAt: now - 60_000 }, { kind: "Next photo", status: "pending", sentAt: null }] };
+  paintPanel(paper, now);
+  assert.match(paper.slots[".fp-status"].innerHTML, /<details class="fp-s fp-change fp-more wait" open><summary [^>]*><span class="fp-ls"><span class="fp-l">.*<b>Next photo<\/b><span>waiting for the frame<\/span><\/span><span class="fp-l">.*<b>Test card<\/b><span>sent <span class="num">\d\d:\d\d<\/span>, confirmed at the next fetch<\/span><\/span><\/span>/);
+  assert.match(paper.slots[".fp-live"].textContent, /^Test mode is on\. 1 change waiting for the frame\. 1 change sent \d\d:\d\d, confirmed at the next fetch\.$/);
   // How a try went wrong is said in its group.
   paper.tryNote = { text: "No such frame", tone: "bad", until: 0 };
   paintPanel(paper, now);
@@ -1917,13 +2029,13 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
   const frame = { name: "paper", type: "openpaper", lastSeenAt: now, nextFetchAt: now + 60_000, testMode: null, state: {} };
   /** @param {any[]} pictureActions */
   const line = (pictureActions) => openPaperStatusHtml({ ...frame, pictureActions }, now, { changesOpen: true });
-  assert.match(line([{ kind: "settings", status: "pending" }]), /<span class="fp-s fp-change wait">.*<b>Settings changed<\/b><span>waiting for the frame<\/span><\/span>$/);
+  assert.match(line([{ kind: "settings", status: "pending" }]), /<span class="fp-s fp-change wait"><span class="fp-l">.*<b>Settings changed<\/b><span>waiting for the frame<\/span><\/span><\/span>$/);
   assert.match(line([{ kind: "Settings: dither", status: "pending" }]), /<b>Settings changed<\/b><span>waiting for the frame<\/span>/);
   assert.match(line([{ kind: "Comparison card", status: "delivered", deliveredAt: now - 1000 }]), /<b>Comparison<\/b><span>delivered /);
   assert.match(line([{ kind: "Choose photo", status: "pending" }]), /<b>Chosen photo<\/b>/);
   const list = line([{ kind: "choose", status: "delivered", deliveredAt: now }, { kind: "Settings: dither, fit", status: "delivered", deliveredAt: now }, { kind: "smart_fill", status: "delivered", deliveredAt: now }, { kind: "<img src=x>", status: "pending" }]);
   assert.match(list, /<summary [^>]*>.*<b>&lt;img src=x&gt;<\/b><span>waiting for the frame<\/span>/, "a kind without a name is still text, not markup");
-  assert.match(list, /<ul aria-label="Picture changes"><li>&lt;img src=x&gt; · change waiting for the frame<\/li><li>Smart fill · delivered<\/li><li>Settings changed \([^)]+, [^)]+\) · delivered<\/li><li>Chosen photo · delivered<\/li><\/ul>/);
+  assert.match(list, /<ul aria-label="Picture changes"><li>&lt;img src=x&gt; · waiting for the frame<\/li><li>Smart fill · delivered<\/li><li>Settings changed \([^)]+, [^)]+\) · delivered<\/li><li>Chosen photo · delivered<\/li><\/ul>/);
   for (const html of [list, line([{ kind: "settings", status: "pending" }]), line([{ kind: "next_photo", status: "pending" }, { kind: "test-card", status: "pending" }])])
     assert.doesNotMatch(html, /<(?:b|li)>(?:settings|choose|smart_fill|next_photo|test-card)\b|Settings: /, "no raw kind is shown");
 });

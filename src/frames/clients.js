@@ -99,7 +99,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
  * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
- * @property {Array<{id: number, kind: string, at: number, etag: string|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; only a real validator acknowledges delivery
+ * @property {Array<{id: number, kind: string, at: number, etag: string|null, sentAt?: number|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; `etag` and `sentAt` say the real answer that carried one and when it went out (the newest, while unconfirmed); only a real validator acknowledges delivery
  * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"retryButton">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
@@ -279,7 +279,7 @@ export class FrameClients {
         nextFetchAt: Number.isFinite(raw.nextFetchAt) ? raw.nextFetchAt : null,
         pictureRevision: Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0,
         lastPicture: raw.lastPicture && typeof raw.lastPicture.etag === "string" && Number.isSafeInteger(raw.lastPicture.pictureRevision) && Number.isSafeInteger(raw.lastPicture.hiddenRev) ? raw.lastPicture : null,
-        pictureActions: Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))).slice(-16) : [],
+        pictureActions: Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.sentAt === undefined || a.sentAt === null || Number.isFinite(a.sentAt)) && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))).slice(-16) : [],
         comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
         wake: raw.wake && Number.isFinite(raw.wake.at) && typeof raw.wake.signature === "string" && typeof raw.wake.expected === "string" && raw.wake.base?.playlist && (!raw.wake.base.current || (typeof raw.wake.base.current.guid === "string" && Number.isFinite(raw.wake.base.current.since) && typeof raw.wake.base.current.etag === "string")) ? raw.wake : null,
         modified: raw.modified && typeof raw.modified === "object" ? Object.fromEntries(Object.entries(raw.modified).filter(([tag, second]) => /^"[a-f0-9]{64}"$/.test(tag) && Number.isSafeInteger(second) && Number.isFinite(new Date(Number(second) * 1000).getTime()))) : {},
@@ -553,7 +553,7 @@ export class FrameClients {
     client.retryButton = false;
     client.pictureRevision = (client.pictureRevision ?? 0) + 1;
     client.pictureActions = [...(client.pictureActions ?? []), {
-      id: client.pictureRevision, kind, at: now, etag: null, deliveredAt: null,
+      id: client.pictureRevision, kind, at: now, etag: null, sentAt: null, deliveredAt: null,
     }].slice(-16);
     this.#dirty();
   }
@@ -1248,7 +1248,9 @@ export class FrameClients {
         testCard: client.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: client.nextFetchAt ?? null,
-        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, deliveredAt }) => ({ id, kind, at, deliveredAt, status: deliveredAt === null ? "pending" : "delivered" })),
+        // Three states (PIXD-191): not in any answer yet; in a real answer that went out (`sentAt`, null for one stamped
+        // before that time was kept) and waits for the validator that names it; named by one.
+        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, etag, sentAt, deliveredAt }) => ({ id, kind, at, sentAt: sentAt ?? null, deliveredAt, status: deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending" })),
       } : {}),
     };
   }

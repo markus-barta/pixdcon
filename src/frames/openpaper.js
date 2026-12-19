@@ -1282,16 +1282,24 @@ export class OpenPaperFrames {
       };
       // Only a real GET's validator proves the previous offered change was
       // fetched. A body-dropping probe, HEAD or failed download proves nothing.
-      c.pictureActions = (c.pictureActions ?? []).map((action) => ({
-        ...action,
-        deliveredAt:
+      // Until one does, a change this answer carries is sent (PIXD-191), at
+      // the time of this answer: the newest when it went out more than once.
+      // A change confirmed here keeps the time it went out before, none when
+      // the frame already held the picture (the first 304).
+      c.pictureActions = (c.pictureActions ?? []).map((action) => {
+        const deliveredAt =
           action.deliveredAt ??
           (etag === validator ||
           (action.etag !== null && action.etag === validator)
             ? now
-            : null),
-        etag: action.deliveredAt === null ? etag : action.etag,
-      }));
+            : null);
+        return {
+          ...action,
+          deliveredAt,
+          etag: action.deliveredAt === null ? etag : action.etag,
+          sentAt: deliveredAt === null ? now : (action.sentAt ?? null),
+        };
+      });
       if (resuming && c.resumeNormal) {
         c.resumeNormal = false;
         c.normalSince = card ? now : (c.current?.since ?? now);

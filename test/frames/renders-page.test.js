@@ -1485,6 +1485,8 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
     caption: `<p>${renders.paperCaptionHtml(paper(), { showing: { guid: "a", taken: "2026-08-14" }, next: { guid: "b", taken: "2026-08-03", index: 2 } }, { looks: PRESETS, total: 9, now: NOW })}</p>`,
     alert: `<p>${renders.renderAlertHtml(paper({ render: { ...paper().render, state: "failed", error: "x" } }), PRESETS)}</p>`,
     status: openpaper.openPaperStatusHtml(paper({ render: { ...paper().render, state: "rendering", progress: 0.4, etaMs: 9000 } }), NOW) + openpaper.nextPictureItem({ state: "failed" }),
+    // What waits for the frame and what was sent to it, a line each (PIXD-191).
+    changes: `<div>${openpaper.openPaperStatusHtml(paper({ pictureActions: [{ kind: "Next photo", status: "sent", sentAt: NOW }, { kind: "Test card", status: "pending", sentAt: null }] }), NOW)}</div>`,
     recent: `<ul>${renders.recentHtml(stats, view).rows}</ul>`,
     placeholders: ["queued", "missing", "failed", "rendering", "ready"].map((state) => `<div>${parts.deviceEmptyHtml(paper({ render: { ...paper().render, state, error: state === "failed" ? "x" : null } }), { set: true, photos: 3 }, "failed", { showing: { guid: "AAAA-1" } })}</div>`).join(""),
     chips: parts.chipsHtml(paper({ render: { state: "rendering", progress: 0.4 }, testMode: { until: NOW + 9 } }), {}, NOW) + parts.chipsHtml(paper({ render: { state: "failed" } }), {}, NOW),
@@ -2272,6 +2274,71 @@ test("PIXD-192 (5): a sample's small picture that failed is not tried again whil
   assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).fails], [null, 2]);
   // The overview's painter is where this runs with every answer.
   assert.match(functionSource(source, "paintPaper"), /\n {2}paintSamples\(card\);\n/);
+});
+
+test("PIXD-192 r2 (LOW 1): a method's small picture that failed is not tried again while its own box is out of sight, though the looks are in sight", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const { api, card, world, requests, fine, slot, sample } = sampleRig(source);
+  // Fine-tune is unfolded: the methods are asked for too. The looks' grid stays in sight throughout (the rig's grid).
+  fine.open = true;
+  const natural = slot("look:natural");
+  const feedback = slot("dither:feedback");
+  const [look] = natural.imgs;
+  const [view, dots] = feedback.imgs;
+  const address = `/api/v2/frames/renders/${KEY("m")}.webp?turn=0`;
+  world.answer = { guid: "AAAA-1", taken: "2026-08-14", turn: 0, looks: { natural: sample("a", "ready") }, methods: { feedback: sample("m", "ready") } };
+  await api.askSamples(card);
+  assert.equal(view.getAttribute("src"), address);
+  // The form is narrow: below 340 px the stylesheet hides the methods' pictures and their column heads, not the looks.
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /@container \(width < 340px\)\{\s*\.p-frames \.mx-r\{grid-template-columns:16px minmax\(0,1fr\)\}\s*\.p-frames \.mx-pv,\.p-frames \.mx-cols\{display:none\}\s*\}/);
+  feedback.offsetParent = null;
+  // Its picture cannot be loaded. pixdcon is asked once, at once (the render may be gone); that is all.
+  api.samplePicture(view, true);
+  assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).away, feedback.getAttribute("data-state"), feedback.said.textContent], [null, true, "nopic", "Picture not loaded"]);
+  assert.equal(api.samplesDue(card, world.now), true, "asked at once whether the render is still there");
+  await api.askSamples(card);
+  const asked = requests.length;
+  // The pause runs out, again and again, and every answer of the overview paints the samples: no try starts for a
+  // picture nobody sees, and nothing is asked of pixdcon for its sake (a due try that never starts would otherwise
+  // be a question with every tick).
+  for (const later of [2000, 4000, 60_000, 600_000]) {
+    world.now += later;
+    api.paintSamples(card);
+    assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).trying, api.samplesDue(card, world.now)], [null, "", false], `${later} ms on, its box out of sight`);
+  }
+  assert.equal(requests.length, asked);
+  // A look's picture fails meanwhile: its box is in sight, so it is tried again as before; the hidden one still is not.
+  const lookAddress = `/api/v2/frames/renders/${KEY("a")}.webp?turn=0`;
+  api.samplePicture(look, true);
+  await api.askSamples(card);
+  world.now += 2000;
+  assert.equal(api.samplesDue(card, world.now), true);
+  api.paintSamples(card);
+  assert.deepEqual([look.getAttribute("src"), view.getAttribute("src")], [`${lookAddress}&t=1`, null]);
+  api.samplePicture(look, false);
+  // The other picture of the hidden box (the dots) is not touched by any of this.
+  assert.equal(dots.getAttribute("src"), `/api/v2/frames/renders/${KEY("m")}.png?turn=0`);
+  // The form is wide again: the try that was due starts with the next paint, under its own address, and counts on.
+  feedback.offsetParent = {};
+  world.now += 600_000;
+  api.paintSamples(card);
+  assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).away], [`${address}&t=1`, false]);
+  api.samplePicture(view, true);
+  assert.equal(card.samples.pics.get(address).fails, 2);
+  // Must-fail: with only the looks' grid checked (the code before this fix) the hidden picture is tried again.
+  const before = source.replace("if (seen && !bad.ok && !bad.trying && now >= bad.retryAt)", "if (shown && !bad.ok && !bad.trying && now >= bad.retryAt)");
+  assert.notEqual(before, source, "the anchor of the must-fail is in the source");
+  const old = sampleRig(before);
+  old.fine.open = true;
+  const hidden = old.slot("dither:feedback");
+  old.world.answer = { guid: "AAAA-1", taken: "2026-08-14", turn: 0, looks: {}, methods: { feedback: old.sample("m", "ready") } };
+  await old.api.askSamples(old.card);
+  hidden.offsetParent = null;
+  old.api.samplePicture(hidden.imgs[0], true);
+  old.world.now += 2000;
+  old.api.paintSamples(old.card);
+  assert.equal(hidden.imgs[0].getAttribute("src"), `${address}&t=1`, "the old check retried it out of sight");
 });
 
 test("PIXD-192 (7): a comparison cell shows its method in full, its mark under it, whichever method is the photo's", async () => {

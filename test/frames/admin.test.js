@@ -239,3 +239,175 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   assert.match(css, /\.adm-thumb\[data-pic="none"\]::before\{content:"";display:block;box-sizing:border-box;width:60px;height:44px;/);
   assert.match(css, /\.adm-thumb\[data-look="paper"\]\[data-pic="none"\]::before\{width:58px;border:4px solid #1c1c1e;border-radius:4px\}/);
 });
+
+// --- PIXD-191: the shared rules of the polish pass, pinned in the stylesheets and the markup they are written for ---
+
+/** @param {string} name @returns {Promise<string>} a file under web/ */
+const web = (name) => readFile(new URL(`../../web/${name}`, import.meta.url), "utf8");
+/** @param {string} css @param {string} text @returns {number} how often a stylesheet says it */
+const times = (css, text) => css.split(text).length - 1;
+
+test("PIXD-191: a choice of one among a few has one look: a tinted track and the app's pill, in .seg, the Display Admin's tabs and the frames' segmented control, in either theme", async () => {
+  const [app, admin, frames] = await Promise.all([web("app.css"), web("admin.css"), web("frames/frames.css")]);
+  const pill = "{background:var(--seg-pill);color:var(--text);box-shadow:var(--seg-shadow)}";
+  assert.ok(app.includes(`.seg button[aria-pressed="true"]${pill}`), "the app's segmented control");
+  assert.ok(admin.includes(`.adm-tab[aria-selected="true"]${pill}`), "the Display Admin's tabs");
+  assert.ok(frames.includes(`.ch.fs-seg .ch-o input:checked + span${pill}`), "the frames' segmented control");
+  // The pill is said once per theme, the two dark ones alike (system dark and chosen dark), and nowhere else.
+  const pills = [...app.matchAll(/--seg-pill:(#[0-9a-f]{6})/g)].map(([, colour]) => colour);
+  assert.deepEqual(pills, ["#ffffff", "#282d35", "#282d35"]);
+  assert.equal(times(app, "--seg-shadow:"), 1);
+  for (const [name, css] of Object.entries({ admin, frames })) assert.doesNotMatch(css, /--seg-(?:pill|shadow):/, `${name}.css only uses the pill`);
+  // The dark pill is lighter than its track (it was darker under the tabs and lighter in the frames' settings).
+  const dark = /:root\[data-theme="dark"\]\{[^}]*--tint:(#[0-9a-f]{6})[^}]*--seg-pill:(#[0-9a-f]{6})/.exec(app);
+  assert.ok(dark && parseInt(dark[2].slice(1), 16) > parseInt(dark[1].slice(1), 16), "raised in dark too");
+  // One track: tinted, 3 px round the pills, 10 px corners.
+  assert.match(app, /\.seg\{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:2px;height:32px;padding:3px;border-radius:10px;background:var\(--tint\)\}/);
+  assert.match(admin, /\.adm-tabs\{display:inline-flex;gap:2px;padding:3px;margin:0 0 4px;border-radius:10px;background:var\(--tint\)\}/);
+  assert.match(frames, /\.ch\.fs-seg\{display:inline-flex;flex-wrap:wrap;gap:2px;padding:3px;border-radius:10px;background:var\(--tint\)\}/);
+  // No segment is painted in the accent any more, pressed, hovered or disabled; nothing clips its focus ring.
+  for (const [, selector, body] of app.matchAll(/(\.seg[^{}]*)\{([^}]*)\}/g)) {
+    assert.doesNotMatch(body, /--accent|overflow:hidden|border-left/, selector);
+  }
+  assert.doesNotMatch(app, /\.seg\.off\b/, "the unused modifier is gone");
+  // A disabled segment changes colour and cursor only, never its box (the rule PIXD-111 holds every action to).
+  assert.match(app, /\.seg button:disabled\{color:var\(--text-3\);cursor:not-allowed\}/);
+  assert.match(app, /\.seg button\[aria-pressed="true"\]:disabled\{color:var\(--text-2\)\}/);
+  // Health's two are the app's 32 px control: no smaller copy with smaller words.
+  assert.doesNotMatch(app, /\.kv dd \.seg\{[^}]*height|\.kv dd \.seg button\{[^}]*font-size/);
+  // The markup: a pixel display's Brightness choice is the frames' segmented control, like every enum beside it.
+  assert.match(page, /<div class="ch fs-seg" role="radiogroup" aria-labelledby="\$\{id\}-bri-l">/);
+  assert.doesNotMatch(page, /<div class="ch" role="radiogroup"/);
+  for (const act of ["bri-auto", "bri-fixed"]) assert.match(page, new RegExp(`<label class="ch-o"><input class="vh" type="radio" name="\\$\\{id\\}-bri" id="\\$\\{id\\}-${act}" value="\\w+" data-act="${act}"`), `${act} keeps its radio and its action`);
+});
+
+test("PIXD-191: the card pages share one rule each for the way back, a section's card and its heading line; a group's label and a row's label are the frames'", async () => {
+  const [app, frames] = await Promise.all([web("app.css"), web("frames/frames.css")]);
+  // Written once (they were written per page, and the heading note's alignment had begun to differ).
+  for (const [rule, selector] of /** @type {const} */ ([
+    [".crumb{display:inline-flex;", ":is(.p-device,.p-config,.p-raw) .crumb{"],
+    [".sec{margin-top:16px;padding:20px 24px 22px;", ":is(.p-device,.p-config,.p-health) .sec{"],
+    [".sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}", ":is(.p-device,.p-config,.p-health) .sec-h{"],
+    [".sec-h .t3{font-size:12px;margin-left:auto;text-align:right}", ":is(.p-device,.p-config,.p-health) .sec-h .t3{"],
+  ])) {
+    assert.equal(times(app, rule), 1, `${rule} is written once`);
+    assert.ok(app.includes(selector), selector);
+  }
+  // … before the page blocks, so a page's own rule of equal weight still wins, and before Overlays, whose sections are no cards.
+  const shared = app.indexOf(":is(.p-device,.p-config,.p-health) .sec{");
+  for (const block of ["/* ---- Device (pixd-device-*) ---- */", "\n.p-overlays {", "\n.p-config {", "\n.p-health {"]) assert.ok(shared < app.indexOf(block) && app.includes(block), block);
+  assert.match(app, /\.p-overlays \{[\s\S]*?\n {2}\.sec\{margin-top:28px\}/, "Overlays keeps its own sections");
+  // A group's label: the frames' 12 px, strong, grey, for the scene settings' groups and the Control page's blocks.
+  const label = "font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)";
+  assert.ok(app.includes(`:is(.p-device,.adm-opts) :is(.grp h3,.blk h3,.og-h){${label}}`));
+  assert.match(frames, /\.fs-g legend\{padding:0;margin-bottom:2px;font-size:12px;line-height:18px;font-weight:600;color:var\(--text-3\)\}/);
+  assert.match(frames, /\.fp-h\{font-size:12px;line-height:18px;font-weight:600;color:var\(--text-3\)\}/);
+  assert.match(app, /\n {2}\.og-h\{margin:0 0 4px 12px\}/, "the Control page's group head keeps only its place");
+  assert.match(app, /\n {2}\.grp h3\{padding:0 0 2px\}/);
+  // A row's label is medium like the frames' (.fs-label); what stands under it in the label stays regular.
+  assert.match(app, /\n {2}\.fr label\{font-size:13px;line-height:18px;font-weight:500\}/);
+  assert.match(frames, /\.fs-label\{display:block;font-size:13px;line-height:18px;font-weight:500\}/);
+  assert.match(app, /\n {2}\.fr \.hint2\{display:block;font-size:12px;line-height:16px;font-weight:400;color:var\(--text-3\)\}/);
+  // A table in a card and Health's key/value rows end without a line into the card's edge; a row's line is unbroken.
+  assert.ok(app.includes(":is(.p-config,.p-health) :is(.ct-row,.st-row,.ht-row):last-child{border-bottom:0}"));
+  assert.match(app, /\n {2}\.kv\{display:grid;grid-template-columns:140px minmax\(0,1fr\);gap:0;/);
+  assert.match(app, /\n {2}\.kv dt\{padding-right:20px;color:var\(--text-3\)\}\n {2}\.kv dt:last-of-type,\.kv dd:last-of-type\{border-bottom:0\}/);
+  assert.match(app, /\n {2}\.p-health \.kv\{grid-template-columns:108px minmax\(0,1fr\)\}\n {2}\.p-health \.kv dt\{padding-right:12px\}/, "narrow: the same, with less room");
+  // (Health's rows: Overlays has a list of its own name without lines, which keeps its gap.)
+  const health = app.slice(app.indexOf("\n.p-health {"), app.indexOf("/* ---- Enlarged preview"));
+  assert.ok(health.includes(".kv dt,.kv dd{margin:0;padding:8px 0;border-bottom:1px solid var(--line);"));
+  assert.doesNotMatch(health, /column-gap:[^0][^;}]*[;}][^{}]*\}\s*\.kv dt,|\.kv\{[^}]*column-gap/, "no gap of the grid cuts a row's line");
+});
+
+test("PIXD-191: a scene setting that is on or off is the frames' switch drawn on its checkbox; a scene without settings shows no Save in either host of the form", async () => {
+  const [app, frames, form] = await Promise.all([web("app.css"), web("frames/frames.css"), web("js/components/settings-form.js")]);
+  // The control stays a labelled checkbox (keyboard, screen reader, the form's own reading of it).
+  assert.match(form, /control = `<label class="check"><input id="\$\{id\}" type="checkbox" data-key="\$\{esc\(key\)\}" aria-describedby="\$\{id\}-src"><span class="t2"><\/span><\/label>`;/);
+  // The frames' switch: a 36 by 20 px track, a 16 px knob 2 px in, 16 px of travel, accent when on.
+  assert.match(frames, /\.sw-t\{position:relative;width:36px;height:20px;flex:none;border-radius:10px;background:var\(--ctl-line\);/);
+  assert.match(frames, /\.sw-t::after\{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var\(--surface\);/);
+  assert.match(frames, /\.sw input:checked \+ \.sw-t\{background:var\(--accent\)\}\n\s*\.sw input:checked \+ \.sw-t::after\{transform:translateX\(16px\)\}/);
+  const off = /\n {2}\.fr \.check input\{([^}]*)\}/.exec(app)?.[1] ?? "";
+  assert.match(off, /^appearance:none;-webkit-appearance:none;flex:none;width:36px;height:20px;border-radius:10px;background:var\(--ctl-line\) radial-gradient\(circle at 10px 50%,var\(--surface\) 0 8px,transparent 8\.5px\) no-repeat;/, "the same track, the knob 8 px round its centre at 10 px");
+  assert.match(app, /\n {2}\.fr \.check input:checked\{background-color:var\(--accent\);background-position:16px 0\}/);
+  assert.match(app, /@media \(forced-colors:active\)\{\.fr \.check input\{appearance:auto;-webkit-appearance:auto;width:16px;height:16px;background:none\}\}/, "the system's own colours: the plain checkbox");
+  // The plain checkbox elsewhere (a sentence to tick in the edit form) is left as it is.
+  assert.match(app, /\n\.check input\{width:16px;height:16px;margin:0;accent-color:var\(--accent\)\}/);
+  // No settings: no Save and no line under the heading, on the Control page and under Shows alike.
+  assert.ok(app.includes("\n.settings-host:not(:has(.fr)) .set-acts{display:none}\n.settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}"));
+  assert.doesNotMatch(app, /\.p-device \.settings-host:not/);
+  assert.match(page, /<section class="adm-opts settings-host" aria-label="Options of what it shows" hidden><\/section>/);
+});
+
+test("PIXD-191: the Display Admin's header is one anatomy for every display (name, hardware, status chips), holds at 980 px, and names what a display shows in the interface's face", async () => {
+  const [admin, frames] = await Promise.all([web("admin.css"), web("frames/frames.css")]);
+  // Status: chips for a pixel display as for a frame (it was a plain line), in the same slot with the same name.
+  assert.equal(times(page, '<div class="p-frames adm-chips" role="group" aria-label="Status">'), 2, "the pixel pane and the frames' pane");
+  assert.match(page, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span><span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>/);
+  assert.doesNotMatch(`${page}${admin}`, /adm-st\b/, "the plain status line and its rule are gone");
+  for (const rule of [".chip{display:inline-flex;", ".chip > .chip-d{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}", ".chip.warn,.chip.warn .chip-d{color:var(--warn)}", ".chip.bad{background:var(--bad-tint)}"]) assert.ok(frames.includes(rule), rule);
+  // Its glyph buttons are the app's 32 px squares.
+  assert.match(admin, /\.adm-acts \.ib\{width:32px;padding:0\}/);
+  assert.match(frames, /\.fb-sq\{flex:none;width:32px;padding:0\}/);
+  // The name stands beside the preview only while it has 240 px there; on a phone the column is as before.
+  assert.match(admin, /\.adm-head\{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;padding-bottom:22px\}/);
+  assert.match(admin, /\.adm-ht\{flex:1 1 240px;display:grid;gap:6px;min-width:0\}/);
+  assert.match(admin, /@media \(max-width: 899px\)\{[\s\S]*?\n {2}\.adm-head\{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px\}\n {2}\.adm-ht\{flex:none\}/, "a column's flex-basis would be a height");
+  // A scene's name is a name: the interface's face in the list of choices and in the sidebar, as on the Control page.
+  assert.match(admin, /\.adm-choice-t b\{font-size:14px;line-height:20px;font-weight:600\}/);
+  assert.match(admin, /\.adm-row-c\{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
+  for (const [, selector, body] of admin.matchAll(/(\.adm-(?:choice|row)[^{}]*)\{([^}]*)\}/g)) assert.doesNotMatch(body, /--mono/, selector);
+  // The sidebar's rows are one height: a charging frame's bolt stands beside its percent.
+  assert.match(admin, /\.adm-row-b\{display:inline-flex;align-items:center;gap:2px\}/);
+  assert.match(page, /\$\{e\.charging \? icon\("bolt"\) : ""\}\$\{e\.battery\} %/);
+  // The list of choices ends where the options' section begins with its own line.
+  assert.match(admin, /\.adm-choices > li:last-child \.adm-choice\{border-bottom-color:transparent\}/);
+  assert.match(admin, /\.adm-opts\{margin-top:22px;padding-top:16px;border-top:1px solid var\(--line\)\}/);
+});
+
+test("PIXD-191: every frame's pane holds between a phone and a wide window: the frame beside its panel, its caption under it, the settings across the pane", async () => {
+  const frames = await web("frames/frames.css");
+  const columns = "display:grid;grid-template-columns:184px minmax(0,360px);";
+  // OpenPaper's arrangement (PIXD-190) now keeps the caption under the drawing: the row under it takes the panel's extra height.
+  const paper = /@media \(min-width:901px\) and \(max-width:1320px\)\{([\s\S]*?)\n\}/.exec(frames)?.[1] ?? "";
+  assert.ok(paper.includes(`.fx-card:has(.dv[data-kind="openpaper"]) .fc-device{${columns}column-gap:32px;justify-content:start;align-items:start;grid-template-rows:auto 1fr}`));
+  // The other frames take the same arrangement where their settings column would be under about 370 px.
+  const others = /@media \(min-width:901px\) and \(max-width:1199px\)\{([\s\S]*?)\n\}/.exec(frames)?.[1] ?? "";
+  const card = '.adm-fslot .p-frames .fx-card:not(:has(.dv[data-kind="openpaper"]))';
+  const item = '.adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"])';
+  for (const rule of [
+    `${card} .fc-body{grid-template-columns:minmax(0,1fr)}`,
+    `${card} .fc-device{${columns}grid-template-rows:auto 1fr;column-gap:32px;justify-content:start;align-items:start}`,
+    `${item}{grid-column:1;grid-row:1}`,
+    `${item} ~ .dv-cap{grid-column:1;grid-row:2}`,
+    `${item} ~ .fp{grid-column:2;grid-row:1 / span 2;margin-top:0}`,
+    `${item} ~ :is(.fc-facts,.fp-admin){grid-column:1 / -1}`,
+  ]) assert.ok(others.includes(rule), rule);
+  // The two ranges meet the phone's rule below and leave the two-column pane above; neither forces anything.
+  assert.match(frames, /@media \(max-width:900px\)\{\s*\.fc-body\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(frames, /\.fc-body\{grid-area:body;display:grid;grid-template-columns:320px minmax\(0,1fr\);gap:28px 48px;/);
+  assert.doesNotMatch(`${paper}${others}`, /!important|\border\s*:/);
+  // 320 px of drawing, 48 px between, the pane's 56 px, the sidebar's 344 px and the page's 64 px leave the settings
+  // the window less 832 px: 368 px at the first width that keeps two columns, 148 px at 980 px before this rule.
+  assert.deepEqual([1200 - 832, 980 - 832], [368, 148]);
+});
+
+test("PIXD-191: small things said once: a title's sentence on its baseline, a link inside a sentence, Photos without room for a button it hides", async () => {
+  const [app, admin, config] = await Promise.all([web("app.css"), web("admin.css"), web("js/pages/config.js")]);
+  // The sentence beside a page's title stands on the title's baseline with or without an icon before it.
+  assert.match(app, /\n\.head\{display:flex;align-items:baseline;gap:16px;margin:0 0 20px;min-height:36px\}/);
+  assert.match(app, /\n\.head \.sub\{[^}]*display:flex;align-items:baseline;gap:6px\}\n\.head \.sub > :is\(\.i,\.dot\)\{align-self:center\}/);
+  // A link inside a sentence is a word of it; the two the pages write carry no size of their own, and the one in
+  // a reserved slot (a flex row) is one item with its sentence, so its full stop follows it.
+  assert.ok(app.includes(":is(.t3,.slot > span) > a.link{display:inline;height:auto;padding:0;font-size:inherit}"));
+  assert.equal(times(config, '<a class="link" href="#/config/raw">raw config.json</a>.'), 2);
+  assert.doesNotMatch(config, /class="link" style=/);
+  assert.match(config, /`<span>Name, type and IP address, and removing the device: in the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span>`/);
+  assert.match(config, /To remove a device or change its IP or type, use the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span><\/div>/);
+  // Photos hides the album's Details button, so nothing is kept free for it there.
+  assert.match(admin, /\.ph-slot\[data-album-page\] \.p-frames \.fa-toggle\{display:none\}/);
+  assert.ok(admin.includes(".ph-slot[data-album-page] .p-frames .fx-album[data-open] :is(.fa-top,.fa-side-h){padding-right:0}"));
+  // … and it comes after the frames' stylesheet, whose strongest rule for that room weighs the same.
+  const index = await web("index.html");
+  assert.ok(index.indexOf('href="/frames/frames.css"') < index.indexOf('href="/admin.css"'));
+});

@@ -323,7 +323,7 @@ function settingsHtml(view, state) {
     <fieldset class="fs-g"><legend>Picture</legend>
       <div class="fs-row adm-srow" data-key="brightness">
         <div class="fs-k"><span class="fs-label" id="${id}-bri-l">Brightness</span><span class="fs-hint">${fixed ? "Fixed at the level below." : "The scene decides, by day and night."}</span></div>
-        <div class="fs-c"><div class="ch" role="radiogroup" aria-labelledby="${id}-bri-l">
+        <div class="fs-c"><div class="ch fs-seg" role="radiogroup" aria-labelledby="${id}-bri-l">
           <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-auto" value="auto" data-act="bri-auto"${fixed ? "" : " checked"}><span>Scene decides</span></label>
           <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-fixed" value="fixed" data-act="bri-fixed"${fixed ? " checked" : ""}><span>Fixed</span></label>
         </div>
@@ -412,7 +412,7 @@ function paintPixel(view, state) {
     /** @type {HTMLElement} */ (pane.querySelector(".adm-ht")),
     `<h2 class="adm-name">${esc(entry.title)}</h2>
       <p class="adm-hw">${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}</p>
-      <p class="adm-st">${dot(status.dot)}<span>${esc(status.label)} · shows ${esc(entry.content)}</span></p>
+      <div class="p-frames adm-chips" role="group" aria-label="Status"><span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span><span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span></div>
       <div class="adm-acts" role="group" aria-label="Playback">
         <button class="btn ib" type="button" data-act="mode" data-mode="${mode === "play" ? "pause" : "play"}" aria-label="${mode === "play" ? "Pause" : "Play"}" title="${mode === "play" ? "Pause" : "Play"}"${modeBusy ? " disabled" : ""}>${icon(mode === "play" ? "pause" : "play", "")}</button>
         <button class="btn ib" type="button" data-act="mode" data-mode="stop" aria-label="Stop" title="Stop: the display goes blank"${modeBusy || mode === "stop" ? " disabled" : ""}>${icon("stop", "")}</button>

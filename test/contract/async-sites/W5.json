@@ -548,7 +548,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:2913",
+      "site": "web/frames/frames.js:2918",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, the photo chooser's dialog included (PIXD-186: it sits inside a frame's card)",
       "metadata": "none",
@@ -564,7 +564,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:2914",
+      "site": "web/frames/frames.js:2919",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -572,7 +572,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2915",
+      "site": "web/frames/frames.js:2920",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -580,7 +580,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2916",
+      "site": "web/frames/frames.js:2921",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here)",
       "metadata": "none",
@@ -588,7 +588,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2917",
+      "site": "web/frames/frames.js:2922",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the link editor or the photo chooser), Enter in a typed settings field, and in the photo chooser the arrow, Home, End and page keys and Enter (PIXD-186)",
       "metadata": "none",
@@ -596,7 +596,7 @@
       "test": "test/frames/page.test.js: photo chooser keyboard in the page:"
     },
     {
-      "site": "web/frames/frames.js:2918",
+      "site": "web/frames/frames.js:2923",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -605,7 +605,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2919",
+      "site": "web/frames/frames.js:2924",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -614,7 +614,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2930",
+      "site": "web/frames/frames.js:2935",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -630,7 +630,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:2964",
+      "site": "web/frames/frames.js:2969",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",
@@ -842,7 +842,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: failed first download and failed render"
     },
     {
-      "site": "web/frames/openpaper.js:265",
+      "site": "web/frames/openpaper.js:303",
       "id": "listener:row.querySelector().addEventListener(\"click\")#1",
       "input": "Copy or dismiss the once-only OpenPaper connection sheet",
       "metadata": "the temporary connection sheet and its input",
@@ -850,7 +850,7 @@
       "test": "test/frames/spectra.test.js: OpenPaper connection sheet:"
     },
     {
-      "site": "web/frames/openpaper.js:281",
+      "site": "web/frames/openpaper.js:319",
       "id": "listener:done.addEventListener(\"click\")#1",
       "input": "Copy or dismiss the once-only OpenPaper connection sheet",
       "metadata": "the temporary connection sheet and its input",
@@ -1111,9 +1111,9 @@
     {
       "site": "src/frames/render-jobs.js:451",
       "id": "then:after.work.catch#1",
-      "input": "a render that was let go and stopped has settled. Its marker is removed by then, or, when the volume held the removal longer than the guard waits (5 s), the marker is still there and its removal stays owed for the key (render-guard.js `owed`)",
+      "input": "a render that was let go and stopped has settled. Its marker is removed by then, or one of two things left it: the volume held the removal longer than the guard waits (5 s), so the marker is still there and its removal stays owed for the key (render-guard.js `owed`); or the removal itself failed (an I/O error other than \"not there\", EIO for one), which the guard logs (\"Cannot clear OpenPaper render marker\") and swallows (render-guard.js `remove`), so the marker is still there and nothing is owed for it",
       "metadata": "the render key, and the job that took the stopped one's place in the queue when its picture was asked for again: its own claims (the frames its requests are for, the frames a caller waits for), its priority",
-      "fence": "the one that waited is a job from the moment it was asked for, not a request that asks again: `retain`, `release`, `forget` and a cleared cache reach it while it waits like any job, and it starts only if someone still needs its picture then (`#admit`, asked again before the render and at every dispatch of a research render); otherwise it ends as cancelled, without a render and without a failure. One render per key at a time. A removal that is still owed is not waited for here: the next research attempt's own admission waits for it, within its bound, and fails as RENDER_GUARD_TIMEOUT while the volume still holds it (that counts as a failure of the key: retry delay, fallback), so no late removal takes a newer marker",
+      "fence": "the one that waited is a job from the moment it was asked for, not a request that asks again: `retain`, `release`, `forget` and a cleared cache reach it while it waits like any job, and it starts only if someone still needs its picture then (`#admit`, asked again before the render and at every dispatch of a research render); otherwise it ends as cancelled, without a render and without a failure. One render per key at a time. A removal that is still owed is not waited for here: the next research attempt's own admission waits for it, within its bound, and fails as RENDER_GUARD_TIMEOUT while the volume still holds it (that counts as a failure of the key: retry delay, fallback), so no late removal takes a newer marker. A marker that a failed removal left is waited for by no one: the next attempt of its key publishes its own marker over it (a rename onto the same name) and removes that one when it ends; if pixdcon restarts first, the leftover is read as an interrupted render of its key and counts once against it (render-jobs.js `start`: \"Render interrupted\")",
       "test": "test/frames/render-cache.test.js: PIXD-192 r2 (3) Spectra guard: a research render stopped while its marker's removal stalls"
     },
     {

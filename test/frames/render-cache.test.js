@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -721,6 +721,103 @@ test("PIXD-192 r2 (3) Spectra guard: a research render stopped while its marker'
   assert.match(row.fence, /next research attempt's own admission waits for it, within its bound, and fails as RENDER_GUARD_TIMEOUT/);
   assert.doesNotMatch(row.input + row.fence, /after its marker was cleared/);
   assert.ok(t.name.startsWith(row.test.slice(row.test.indexOf(": ") + 2)), "and names this test");
+});
+
+test("PIXD-192 r2 (LOW 2) Spectra guard: a marker's removal that fails is logged and swallowed: the stopped render settles with its marker still there and nothing owed; the next attempt of the key publishes its own marker over the leftover, and a restart reads a leftover as an interrupted render", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "spectra-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  /** @type {string[]} */
+  const warned = [];
+  const logger = { info() {}, debug() {}, warn: (/** @type {string} */ message) => void warned.push(message), error() {} };
+  const refused = "[Frames] Cannot clear OpenPaper render marker";
+  const jobs = new RenderJobs({ dir, clock: manualClock(), logger }, "v1");
+  await jobs.start();
+  jobs.guard.memory = async () => MIN_RESEARCH_MEMORY;
+  const turn = () => new Promise((done) => setImmediate(done));
+  const markers = async () => (await readdir(jobs.guard.dir)).filter((name) => /\.(running|interrupted)$/.test(name));
+  const request = { ...variant("a"), frame: "desk" };
+  const { key } = request;
+  const marker = join(jobs.guard.dir, key + ".running");
+  // A research render that was admitted (its marker is written) and runs, below halfway.
+  const admitted = Promise.withResolvers();
+  const first = jobs.run(request, true, async (control) => {
+    const stopped = /** @type {PromiseWithResolvers<Buffer>} */ (Promise.withResolvers());
+    control.cancel = () => {
+      stopped.reject(Object.assign(new Error("render cancelled"), { code: "POOL_UNAVAILABLE" }));
+      return true;
+    };
+    await control.research?.start();
+    admitted.resolve(undefined);
+    return stopped.promise;
+  });
+  // What the stopped one left when it settled, read in that very turn.
+  /** @type {{owed: boolean, warned: string[]}|null} */
+  let left = null;
+  first.catch(() => (left = { owed: jobs.guard.owed.has(key), warned: [...warned] }));
+  await admitted.promise;
+  const written = await readFile(marker, "utf8");
+  assert.equal(JSON.parse(written).key, key);
+  // The volume refuses the removal, for real: the marker's name is held by something unlink cannot take away (a
+  // directory: EISDIR on Linux, EPERM on macOS). Any error but "not there" is the case, as an EIO is.
+  await rm(marker);
+  await mkdir(marker);
+  await assert.rejects(readFile(marker), (/** @type {NodeJS.ErrnoException} */ error) => error.code !== "ENOENT");
+  // Let go: the pool stops it, and its marker's removal fails.
+  jobs.retain("desk", new Set());
+  assert.equal(jobs.pending.get(key)?.stopped, true);
+  await assert.rejects(first, { code: "POOL_UNAVAILABLE" });
+  // It settled all the same, at once (no wait for a timeout): logged, swallowed, the marker still there, and no
+  // removal owed for it. Neither "removed" nor "owed": the third case the row has to say.
+  assert.deepEqual(left, { owed: false, warned: [refused] });
+  await turn();
+  assert.deepEqual(
+    [await markers(), jobs.guard.owed.size, jobs.pending.size, jobs.failures.size, jobs.cache.entries.size],
+    [[key + ".running"], 0, 0, 0, 0],
+    "the stopped render is neither a failure nor a stored picture, and its marker stays",
+  );
+
+  // What such a removal leaves on a real volume is the marker file itself. The next attempt of the key is admitted
+  // over it (its own marker takes the name) and clears its own when it ends: nothing waits for the leftover.
+  await rm(marker, { recursive: true });
+  await writeFile(marker, written);
+  let begun = 0;
+  jobs.retain("hall", new Set([key]));
+  const second = await jobs.run({ ...request, frame: "hall" }, true, async (control) => {
+    await control.research?.start();
+    begun += 1;
+    assert.deepEqual(await markers(), [key + ".running"]);
+    return Buffer.from("second");
+  });
+  await turn();
+  assert.deepEqual(
+    [String(second), begun, await markers(), jobs.cache.entries.has(key), jobs.failures.size, warned],
+    ["second", 1, [], true, 0, [refused]],
+    "admitted over the leftover, rendered, stored; its own marker removed; nothing more logged",
+  );
+
+  // pixdcon restarts before any next attempt: the leftover is read as an interrupted render of its key and counts
+  // once against it (the marker's own count), like the marker of a render the process died in.
+  await writeFile(marker, written);
+  const restarted = new RenderJobs({ dir, clock: manualClock(), logger }, "v1");
+  await restarted.start();
+  const attempt = JSON.parse(written);
+  assert.deepEqual(
+    [restarted.failures.get(key), await markers()],
+    [{ guid: attempt.guid, count: attempt.count, last: attempt.started, kind: "Render interrupted" }, [key + ".interrupted"]],
+  );
+
+  // The row of the stopped render's continuation in the async-site inventory says all three outcomes of the
+  // removal (the gate's LOW finding: it said "removed or owed" only), and what becomes of a leftover.
+  const inventory = JSON.parse(await readFile(new URL("../contract/async-sites/W5.json", import.meta.url), "utf8"));
+  const row = inventory.rows.find((/** @type {any} */ entry) => entry.site.startsWith("src/frames/render-jobs.js:") && entry.id === "then:after.work.catch#1");
+  assert.ok(row, "the wait for a stopped render has its row");
+  assert.match(row.input, /Its marker is removed by then, or one of two things left it/);
+  assert.match(row.input, /still there and its removal stays owed/);
+  assert.match(row.input, /the removal itself failed \(an I\/O error other than "not there", EIO for one\), which the guard logs \("Cannot clear OpenPaper render marker"\) and swallows/);
+  assert.match(row.input, /still there and nothing is owed for it$/);
+  assert.match(row.fence, /A marker that a failed removal left is waited for by no one: the next attempt of its key publishes its own marker over it/);
+  assert.match(row.fence, /if pixdcon restarts first, the leftover is read as an interrupted render of its key and counts once against it/);
+  assert.ok(row.input.includes(refused.slice("[Frames] ".length)), "the row quotes the guard's own words");
 });
 
 test("PIXD-192 render pool: cancel says whether it stopped the job", async (t) => {

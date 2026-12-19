@@ -165,7 +165,7 @@ test("frames: OpenPaper test-mode action and view have strict shapes; other type
   await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { dither: "sierra-2" } } });
   const paper = (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "paper");
   assert.deepEqual(paper.testMode, { startedAt: now, until: changedAt + 15 * 60_000 });
-  assert.deepEqual(paper.pictureActions, [{ id: 1, kind: "Settings: dither", at: changedAt, deliveredAt: null, status: "pending" }]);
+  assert.deepEqual(paper.pictureActions, [{ id: 1, kind: "Settings: dither", at: changedAt, sentAt: null, deliveredAt: null, status: "pending" }]);
   const normal = await call("POST", "/api/v2/frames/clients/paper/test-mode", { body: { enabled: false } });
   assert.equal(normal.status, 200);
   assert.equal(normal.body.testMode, null);
@@ -2030,6 +2030,47 @@ test("PIXD-190 UI: the cache by photo in pages, the chooser's photos with their 
   assert.deepEqual(types.openpaper.looks.vivid, { inks: "calibrated", accent: "red", custom_inks: ["blue", "green", "red", "yellow"], prepare: "calibrated", brightness: 1, contrast: 1.1, saturation: 1.3, optimize: false, serpentine: true, dither: "jarvis-judice-ninke" });
   assert.equal(types.openpaper.looks.newspaper.dither, "bayer");
   assert.equal("looks" in types.inkplate, false);
+});
+
+test("PIXD-191: a picture change's view is {id, kind, at, sentAt, deliveredAt, status}: pending, sent with the time of the fetch that carried it, delivered when a later fetch names that answer", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  /** @returns {Promise<any[]>} */
+  const changes = async () => (await s.paper()).pictureActions;
+  await s.patch({ dither: "atkinson" });
+  const changedAt = s.clock.now();
+  assert.deepEqual(await changes(), [{ id: 1, kind: "Settings: dither", at: changedAt, sentAt: null, deliveredAt: null, status: "pending" }]);
+  // The frame fetches: its answer carries the change. Nothing yet says the frame has it.
+  await s.clock.advance(60_000);
+  const sentAt = s.clock.now();
+  const first = await s.fetchPicture();
+  assert.equal(first.status, 200);
+  assert.deepEqual(await changes(), [{ id: 1, kind: "Settings: dither", at: changedAt, sentAt, deliveredAt: null, status: "sent" }]);
+  // A change made after that fetch waits beside the one that went out with it: two states at once.
+  await s.clock.advance(30_000);
+  await s.call("POST", `${s.base}/clients/paper/next`, { body: { step: 1 } });
+  const nextAt = s.clock.now();
+  assert.deepEqual((await changes()).map((change) => [change.id, change.kind, change.status, change.sentAt]), [[1, "Settings: dither", "sent", sentAt], [2, "Next photo", "pending", null]]);
+  // The next fetch names the first answer: delivered. Its own answer carries the second change.
+  await s.clock.advance(60_000);
+  const deliveredAt = s.clock.now();
+  const second = await s.fetchPicture({ "If-None-Match": /** @type {string} */ (first.headers.get("etag")) });
+  assert.equal(second.status, 200);
+  assert.deepEqual(await changes(), [
+    { id: 1, kind: "Settings: dither", at: changedAt, sentAt, deliveredAt, status: "delivered" },
+    { id: 2, kind: "Next photo", at: nextAt, sentAt: deliveredAt, deliveredAt: null, status: "sent" },
+  ]);
+  // The same shape in the answer of the routes that return the frame view, as their contract and the README say.
+  const mode = await s.call("POST", `${s.base}/clients/paper/test-mode`, { body: { enabled: false } });
+  assert.deepEqual(mode.body.pictureActions, await changes());
+  for (const change of await changes()) assert.deepEqual(Object.keys(change), ["id", "kind", "at", "sentAt", "deliveredAt", "status"]);
+  const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
+  registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
+  const route = declared.routes().find(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/:name/test-mode");
+  assert.match(route?.meta.ok ?? "", /pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: pending\|sent\|delivered\}\]/);
+  const readme = await readFile(resolve("README.md"), "utf8");
+  assert.match(readme, /`pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: "pending"\|"sent"\|"delivered"\}\]` \(latest 16\)/);
+  assert.match(readme, /`sent`[^.]*`sentAt`/, "the README says what sent means and where its time is");
 });
 
 test("PIXD-190 UI: a comparison on the frame says how it stands, and Back to the photos ends it without touching the frame's order", async (t) => {

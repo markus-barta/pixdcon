@@ -148,7 +148,7 @@ function editHtml(view) {
           ${poll}
           <label>Preview grid<span class="check" style="font-weight:400;color:var(--text)"><input type="checkbox" name="showGrid"${view.preview?.showGrid ? " checked" : ""}>Show pixel separators in previews</span></label>
         </form>
-        <div class="ef-f"><span class="slot"${outcome?.bad ? ' style="color:var(--bad)"' : ""}>${outcome ? esc(outcome.text) : `Name, type and IP address, and removing the device: in the <a class="link" style="font-size:12px" href="#/config/raw">raw config.json</a>.`}</span><button class="btn" type="button" data-act="cancel">Cancel</button><button class="btn primary" type="button" data-act="patch" data-device="${esc(view.name)}"${busy ? " disabled" : ""}>${busy ? `${icon("spinner")}Saving…` : `${icon("save")}Save`}</button></div>
+        <div class="ef-f"><span class="slot"${outcome?.bad ? ' style="color:var(--bad)"' : ""}>${outcome ? esc(outcome.text) : `<span>Name, type and IP address, and removing the device: in the <a class="link" href="#/config/raw">raw config.json</a>.</span>`}</span><button class="btn" type="button" data-act="cancel">Cancel</button><button class="btn primary" type="button" data-act="patch" data-device="${esc(view.name)}"${busy ? " disabled" : ""}>${busy ? `${icon("spinner")}Saving…` : `${icon("save")}Save`}</button></div>
       </div></div>`;
 }
 
@@ -428,7 +428,7 @@ export const page = {
     forgetIdle((key) => /^(patch|adopt):/.test(key) || key === "add-device");
     const devices = (/** @type {string} */ heading, /** @type {string} */ style) => `
   <section class="sec" aria-labelledby="h-cd"${style}>
-    <div class="sec-h"><h2 id="h-cd">${heading}</h2><span class="t3">Saved in config.json; a change restarts only that device. To remove a device or change its IP or type, use the <a class="link" style="font-size:12px" href="#/config/raw">raw config.json</a>.</span></div>
+    <div class="sec-h"><h2 id="h-cd">${heading}</h2><span class="t3">Saved in config.json; a change restarts only that device. To remove a device or change its IP or type, use the <a class="link" href="#/config/raw">raw config.json</a>.</span></div>
     <div role="table" aria-labelledby="h-cd">
       <div class="ct-head" role="row"><span role="columnheader">Name</span><span role="columnheader">Display name</span><span role="columnheader">Type</span><span role="columnheader">IP address</span><span role="columnheader">Your scene choice</span><span role="columnheader"><span class="vh">Action</span></span></div>
       <div class="ct-body" role="rowgroup"></div>

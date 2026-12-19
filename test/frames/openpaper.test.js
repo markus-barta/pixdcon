@@ -303,7 +303,8 @@ test("OpenPaper test mode: page next, previous, choose and render settings deliv
     assert.equal(s.current()?.guid, action.photo);
     assert.notEqual(s.device.etag, tag);
     assert.equal(s.device.sleep, 60);
-    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending", "offering bytes alone cannot confirm receipt");
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "sent", "offering bytes alone cannot confirm receipt");
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.deliveredAt, null);
     await s.clock.advance(60_000);
     assert.equal((await s.device.wake()).status, 304);
     assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "delivered");
@@ -328,6 +329,165 @@ test("OpenPaper test mode: unchanged page actions are delivered by the first rea
     assert.equal(pending()?.deliveredAt, s.clock.now());
     assert.equal((await s.disk()).clients.paper.pictureActions.at(-1).deliveredAt, s.clock.now());
   }
+});
+
+test("OpenPaper picture changes: a real fetch sends them with its time, only the next validator delivers them, and what is changed after it waits (PIXD-191)", async (t) => {
+  const s = await stack(t);
+  const actions = () => s.frames().clients.view("paper").pictureActions ?? [];
+  // The frame has a picture and named it once: what the setup changed is delivered.
+  await s.patch({ night: null });
+  await s.device.wake();
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  const base = actions().length;
+  assert.ok(base > 0 && actions().every((action) => action.status === "delivered"));
+  const recent = () => actions().slice(base).map(({ kind, status, sentAt, deliveredAt }) => [kind, status, sentAt, deliveredAt]);
+
+  // Markus, 2026-12-19: four changes, a button wake, three more changes. All seven read "waiting for the frame".
+  await s.clock.advance(60_000);
+  await s.patch({ interval_min: 30 });
+  await s.patch({ dither: "sierra-2" });
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" })).status, 200);
+  const four = ["Settings: interval_min", "Settings: dither", "Next photo", "Choose photo"];
+  assert.deepEqual(recent(), four.map((kind) => [kind, "pending", null, null]));
+  assert.equal((await s.call("HEAD", s.credentials.path, undefined, s.device.headers())).status, 200);
+  assert.deepEqual(recent(), four.map((kind) => [kind, "pending", null, null]), "a HEAD sends nothing");
+
+  await s.clock.advance(4 * 60_000);
+  const pressed = s.clock.now();
+  const tag = s.device.etag;
+  const reply = await s.device.wake({ wake: "button", between: async () => {
+    assert.deepEqual(recent(), four.map((kind) => [kind, "pending", null, null]), "the body-dropping probe sends nothing");
+  } });
+  assert.equal(reply.status, 200);
+  assert.notEqual(s.device.etag, tag);
+  // Fetched, not yet named by a later request: sent, with the time that answer went out.
+  assert.deepEqual(recent(), four.map((kind) => [kind, "sent", pressed, null]));
+  assert.deepEqual((await s.disk()).clients.paper.pictureActions.slice(base).map((/** @type {any} */ a) => [a.sentAt, a.deliveredAt]), four.map(() => [pressed, null]));
+
+  await s.clock.advance(20_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: -1 })).status, 200);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" })).status, 200);
+  const three = ["Next photo", "Previous photo", "Choose photo"];
+  const seven = [...four.map((kind) => [kind, "sent", pressed, null]), ...three.map((kind) => [kind, "pending", null, null])];
+  assert.deepEqual(recent(), seven, "four went out with the button's fetch, three were changed after it");
+  // Both states are on disk: a restart says the same.
+  await s.restart();
+  assert.deepEqual(recent(), seven);
+  assert.equal((await s.call("HEAD", s.credentials.path, undefined, s.device.headers())).status, 200);
+  assert.deepEqual(recent(), seven);
+
+  // The next fetch names the answer of the button's: those four are delivered. Its own answer carries the other three.
+  await s.clock.advance(30 * 60_000);
+  const next = s.clock.now();
+  assert.equal((await s.device.wake({ between: async () => assert.deepEqual(recent(), seven, "a probe names nothing and sends nothing") })).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.deepEqual(recent(), [...four.map((kind) => [kind, "delivered", pressed, next]), ...three.map((kind) => [kind, "sent", next, null])]);
+  await s.clock.advance(60_000);
+  const last = s.clock.now();
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual(recent(), [...four.map((kind) => [kind, "delivered", pressed, next]), ...three.map((kind) => [kind, "delivered", next, last])], "a delivered change keeps the time it went out");
+  assert.deepEqual((await s.disk()).clients.paper.pictureActions.slice(base).map((/** @type {any} */ a) => [a.sentAt, a.deliveredAt]), [...four.map(() => [pressed, next]), ...three.map(() => [next, last])]);
+});
+
+test("OpenPaper picture changes: a HEAD, a probe and a fetch pixdcon could not answer send nothing; a download the frame lost stays sent, is sent again, and is delivered only when named (PIXD-191)", async (t) => {
+  const s = await stack(t);
+  const clients = s.frames().clients;
+  const change = () => /** @type {any} */ (clients.view("paper").pictureActions?.at(-1));
+  await s.patch({ night: null });
+  await s.device.wake();
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(change().status, "delivered");
+  const shown = s.device.etag;
+
+  await s.clock.advance(60_000);
+  s.render.fail = true;
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" })).status, 200);
+  const waiting = { id: change().id, kind: "Choose photo", at: s.clock.now(), sentAt: null, deliveredAt: null, status: "pending" };
+  assert.deepEqual(change(), waiting);
+  assert.equal((await s.call("HEAD", s.credentials.path, undefined, s.device.headers())).status, 200);
+  assert.deepEqual(change(), waiting, "a HEAD");
+  await s.device.probe();
+  assert.deepEqual(change(), waiting, "a probe without its real fetch");
+  await s.clock.advance(WAKE_WINDOW_MS + 1000);
+
+  // The picture could not be rendered: the frame gets an error, no picture, and nothing was sent.
+  assert.equal((await s.device.wake()).status, 500);
+  assert.deepEqual(change(), waiting, "a fetch answered with an error");
+  s.render.fail = false;
+  await s.clock.advance(5 * 60_000);
+  // The answer could not be written down, so it was not given: again an error, and nothing was sent.
+  const save = clients.save.bind(clients);
+  clients.save = () => (clients.get("paper").pictureActions ?? []).some((action) => typeof action.sentAt === "number" && action.deliveredAt === null)
+    ? Promise.reject(new Error("synthetic disk failure"))
+    : save();
+  assert.equal((await s.device.wake()).status, 500);
+  clients.save = save;
+  assert.deepEqual(change(), waiting, "an answer that failed before it left");
+  assert.equal((await s.disk()).clients.paper.pictureActions.at(-1).sentAt, null);
+  // The frame painted its error and forgot its picture; it has it again before the next part.
+  await s.clock.advance(5 * 60_000);
+
+  // pixdcon answers in full, the frame loses the body three times. pixdcon cannot see that: sent, at the last answer.
+  /** @type {number[]} */
+  const answered = [];
+  const real = s.device.real.bind(s.device);
+  s.device.real = (options) => {
+    answered.push(s.clock.now());
+    return real(options);
+  };
+  const lost = await s.device.wake({ failDownload: true });
+  assert.deepEqual([lost.status, lost.failed, answered.length], [200, true, 3]);
+  assert.ok(answered[2] > answered[0]);
+  assert.deepEqual(change(), { ...waiting, sentAt: answered[2], status: "sent" });
+  assert.equal(s.device.etag, null, "the frame holds no picture it could name");
+  assert.notEqual(shown, null);
+
+  // Its next fetch names nothing: nothing is confirmed, the same picture goes out again and the time moves on.
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual(change(), { ...waiting, sentAt: answered[3], status: "sent" });
+  assert.equal(answered.length, 4);
+  // Now the frame has it and says so at the fetch after: delivered, and the time it went out stands.
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual(change(), { ...waiting, sentAt: answered[3], deliveredAt: answered[4], status: "delivered" });
+});
+
+test("OpenPaper picture changes: a store written before PIXD-191 loads; a change stamped then is sent without a time, a malformed time drops the entry", async (t) => {
+  const s = await stack(t);
+  await s.patch({ night: null });
+  await s.device.wake();
+  await s.clock.advance(60_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  await s.device.wake();
+  await s.clock.advance(60_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  await s.frames().stop();
+  const file = join(s.dir, "clients.json");
+  const stored = JSON.parse(await readFile(file, "utf8"));
+  const before = stored.clients.paper.pictureActions;
+  assert.deepEqual(before.slice(-2).map((/** @type {any} */ a) => [typeof a.etag, typeof a.sentAt, a.deliveredAt]), [["string", "number", null], ["object", "object", null]]);
+  // As the store was before: no sentAt at all. And two entries no version wrote.
+  stored.clients.paper.pictureActions = [
+    ...before.map((/** @type {any} */ { sentAt: _sentAt, ...old }) => old),
+    { ...before.at(-1), id: before.at(-1).id + 1, kind: "Bad time", sentAt: "15:21" },
+    { ...before.at(-1), id: before.at(-1).id + 2, kind: "No time", sentAt: null },
+  ];
+  await writeFile(file, JSON.stringify(stored));
+  await s.restart();
+  const loaded = s.frames().clients.view("paper").pictureActions ?? [];
+  assert.deepEqual(loaded.map((a) => a.kind).slice(-3), ["Next photo", "Next photo", "No time"], "the entry with a time that is no number is dropped, like any malformed entry");
+  assert.deepEqual(loaded.slice(-3).map((/** @type {any} */ a) => [a.status, a.sentAt, a.deliveredAt]), [["sent", null, null], ["pending", null, null], ["pending", null, null]]);
+  assert.equal(loaded.length, before.length + 1);
+  // The frame names the answer stamped before the upgrade: delivered, as ever. What it gets now is sent with a time.
+  await s.clock.advance(60_000);
+  const at = s.clock.now();
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual(s.frames().clients.view("paper").pictureActions?.slice(-3).map((/** @type {any} */ a) => [a.status, a.sentAt, a.deliveredAt]), [["delivered", null, at], ["sent", at, null], ["sent", at, null]]);
 });
 
 test("OpenPaper expected fetch: 200 includes transfer/draw time; 304 adds only sleep; HEAD and probe preserve it", async (t) => {
@@ -660,7 +820,7 @@ test("OpenPaper test mode: restart keeps the deadline, pending choice and probe/
   assert.equal(s.device.sleep, 300);
 });
 
-test("OpenPaper test mode: cards use 60 s, refresh UI idle and remain pending through probes and failed bodies", async (t) => {
+test("OpenPaper test mode: cards use 60 s, refresh UI idle and remain undelivered through probes and failed bodies", async (t) => {
   const s = await stack(t);
   await s.device.wake();
   await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
@@ -671,9 +831,11 @@ test("OpenPaper test mode: cards use 60 s, refresh UI idle and remain pending th
     await s.device.probe();
     assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending");
     await s.device.real({ failDownload: true });
-    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "pending");
+    // pixdcon answered that fetch in full and cannot see that the frame lost the body: sent, never delivered by it.
+    assert.deepEqual([s.frames().clients.view("paper").pictureActions?.at(-1)?.status, s.frames().clients.view("paper").pictureActions?.at(-1)?.deliveredAt], ["sent", null]);
     await s.clock.advance(60_000);
     await s.device.wake();
+    assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "sent", "the frame named no answer: nothing is confirmed");
     assert.equal(s.device.sleep, 60);
     assert.equal(s.frames().clients.get("paper").testMode?.until, until);
     await s.clock.advance(60_000);

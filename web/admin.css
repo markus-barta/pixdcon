@@ -41,33 +41,37 @@
 .adm-row-n{font-size:14px;line-height:19px;font-weight:550;overflow-wrap:anywhere}
 .adm-row-s{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--text-3)}
 .adm-badge{flex:none;padding:0 5px;border:1px solid var(--line-strong);border-radius:4px;font-size:11px;line-height:15px;color:var(--text-2)}
-.adm-row-c{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px}
+/* What it shows is a name (a scene, "Photos"), in the interface's face as everywhere else; mono is for values. */
+.adm-row-c{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .adm-row-r{display:grid;justify-items:end;gap:4px;font-size:12px;color:var(--text-3)}
+/* The bolt of a charging frame stands beside its percent: over it, it made that one row taller than the rest. */
+.adm-row-b{display:inline-flex;align-items:center;gap:2px}
 .adm-row-b .i{width:12px;height:12px}
 
 /* ---- the pane ---- */
 .adm-pane{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--card-shadow);padding:24px 28px 32px}
 .adm-back{display:none}
 .adm-none{padding:48px 0;text-align:center;color:var(--text-2)}
-.adm-head{display:flex;align-items:center;gap:28px;padding-bottom:22px}
+/* The name stands beside the preview while it has 240 px there; with less (a pane of about 520 px at a 980 px
+   window) it goes under it, whole, as on a phone. */
+.adm-head{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;padding-bottom:22px}
 .adm-pv{flex:none;display:grid;place-items:center;padding:10px;border-radius:12px;background:#0b0c0e;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 14px 28px -18px rgba(16,24,40,.6)}
 .adm-pv[data-look="pixoo"] .pv{width:256px;height:256px}
 .adm-pv[data-look="ulanzi"] .pv{width:320px;height:80px}
 .adm-pv .pv-empty{width:256px;height:256px}
 .adm-pv[data-look="ulanzi"] .pv-empty{width:320px;height:80px}
-.adm-ht{display:grid;gap:6px;min-width:0}
+.adm-ht{flex:1 1 240px;display:grid;gap:6px;min-width:0}
 .adm-name{font:600 24px/30px var(--display);letter-spacing:-.02em;overflow-wrap:anywhere}
 .adm-hw{margin:0;font-size:13px;line-height:19px;color:var(--text-2)}
-.adm-st{margin:0;display:flex;align-items:center;gap:8px;font-size:13px;line-height:19px}
 .adm-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
-.adm-acts .ib{width:36px;padding:0}
+.adm-acts .ib{width:32px;padding:0}
 .adm-chips{margin:2px 0 0 !important;display:flex !important;flex-wrap:wrap;gap:6px}
 
-/* the tabs: a quiet segmented bar under the header */
+/* the tabs: a quiet segmented bar under the header (the track and pill of app.css .seg) */
 .adm-tabs{display:inline-flex;gap:2px;padding:3px;margin:0 0 4px;border-radius:10px;background:var(--tint)}
 .adm-tab{padding:6px 14px;border-radius:8px;font-size:14px;line-height:20px;font-weight:500;color:var(--text-2);text-decoration:none}
 .adm-tab:hover{color:var(--text)}
-.adm-tab[aria-selected="true"]{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 1px var(--line)}
+.adm-tab[aria-selected="true"]{background:var(--seg-pill);color:var(--text);box-shadow:var(--seg-shadow)}
 .adm-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .adm-tabp{padding-top:12px;border-top:1px solid var(--line);margin-top:14px}
 
@@ -77,9 +81,11 @@
 .adm-choice:hover:not(:disabled){background:var(--tint)}
 .adm-choice:disabled{cursor:progress}
 .adm-choice:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:6px}
+/* The list ends where the options' section begins with its own line: the last choice draws none above it. */
+.adm-choices > li:last-child .adm-choice{border-bottom-color:transparent}
 .adm-choice[aria-pressed="true"]::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
 .adm-choice-t{grid-area:t;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-.adm-choice-t b{font-family:var(--mono);font-size:13.5px;font-weight:600}
+.adm-choice-t b{font-size:14px;line-height:20px;font-weight:600}
 .adm-now{font-size:12px;font-weight:500;color:var(--accent)}
 .adm-choice-d{grid-area:d;font-size:13px;line-height:19px;color:var(--text-2)}
 .adm-fit{grid-area:fit;align-self:center;display:flex;align-items:center;gap:10px;font-size:12.5px;color:var(--text-2);text-align:right}
@@ -147,7 +153,8 @@
   .adm[data-view="pane"] .adm-side,.adm[data-view="list"] .adm-pane{display:none}
   .adm-back{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;font-size:14px;color:var(--accent);text-decoration:none}
   .adm-pane{padding:16px 16px 24px;border-radius:12px}
-  .adm-head{flex-direction:column;align-items:flex-start;gap:16px}
+  .adm-head{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px}
+  .adm-ht{flex:none}
   .adm-pv[data-look="pixoo"] .pv,.adm-pv .pv-empty{width:min(256px,calc(100vw - 84px));height:auto;aspect-ratio:1}
   .adm-pv[data-look="ulanzi"] .pv,.adm-pv[data-look="ulanzi"] .pv-empty{width:min(320px,calc(100vw - 84px));height:auto;aspect-ratio:4}
   .adm-tabs{display:flex}
@@ -165,6 +172,9 @@
 .ph-slot[data-album-page] .p-frames .fx-h:not(:has(.sub.bad)){display:none}
 .ph-slot[data-album-page] .p-frames .fx-h h2,.ph-slot[data-album-page] .p-frames .fx-h .sub:not(.bad){display:none}
 .ph-slot[data-album-page] .fx-pairing{display:none}
+/* The opened card keeps room for its Details button in the corner; this page shows none, so the two lines it
+   was kept in run to the card's edge (the photos' note ended 116 px before the mosaic's). */
+.ph-slot[data-album-page] .p-frames .fx-album[data-open] :is(.fa-top,.fa-side-h){padding-right:0}
 
 /* Add a display (PIXD-145): under the sidebar's list; a photo frame adds itself by pairing */
 .adm-add{margin-top:14px}

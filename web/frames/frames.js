@@ -191,7 +191,7 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {number} retryAt
  * @property {Note|null} cpNote how the last step of "Compare on the frame" went (the method chosen, or why not)
  * @property {string|null} cpSaid what the screen reader was last told of the comparison; null before the first paint
- * @property {{sig: string, answer: any, asking: boolean, askedAt: number, error: string, again: boolean, pics: Map<string, {fails: number, retryAt: number, trying: string, ok: boolean}>}} samples
+ * @property {{sig: string, answer: any, asking: boolean, askedAt: number, error: string, again: boolean, pics: Map<string, {fails: number, retryAt: number, trying: string, ok: boolean, away: boolean}>}} samples
  *   the samples of the frame's photo in every look and method (OpenPaper): what they were asked for, pixdcon's answer,
  *   and whether a question is on its way; `pics`: the small pictures that could not be loaded, by address (how often,
  *   when the next try is due, the address of the try that runs or went through, "" between tries, and whether it went
@@ -1525,7 +1525,8 @@ function sampleWord(sample, error, nopic = false) {
  *
  * A small picture that could not be loaded (`card.samples.pics`) has no address between its tries, so nothing broken
  * shows; its sample says "Picture not loaded", and it is asked for again when its pause is over, while the looks
- * are in sight.
+ * are in sight and its own box is too: a narrow form shows the looks and hides the methods' pictures (frames.css,
+ * below 340 px), and a picture nobody sees is not tried again (`away`; samplesDue asks nothing for its sake either).
  *
  * @param {Card} card
  */
@@ -1541,6 +1542,8 @@ function paintSamples(card) {
   /** @type {Set<string>} */
   const wanted = new Set();
   for (const box of form.querySelectorAll("[data-sample]")) {
+    // The box itself may be out of sight while the looks are not (the methods' pictures in a narrow form).
+    const seen = shown && !(box instanceof HTMLElement && box.offsetParent === null);
     const [kind, id] = (box.getAttribute("data-sample") ?? "").split(":");
     const sample = kind === "look" ? answer?.looks?.[id] : answer?.methods?.[id];
     const ready = sample?.state === "ready" && typeof sample.id === "string";
@@ -1557,7 +1560,8 @@ function paintSamples(card) {
       if (own && bad) {
         // Its pause is over: one more try, under an address of its own (the failed one is not asked for from memory).
         // A try that went through stays the picture's address: it is on screen, and nothing is loaded anew.
-        if (shown && !bad.ok && !bad.trying && now >= bad.retryAt) bad.trying = `${own}&t=${bad.fails}`;
+        bad.away = !seen;
+        if (seen && !bad.ok && !bad.trying && now >= bad.retryAt) bad.trying = `${own}&t=${bad.fails}`;
         src = bad.trying || null;
         if (!bad.ok && mark === "data-loaded") nopic = true;
       }
@@ -1610,8 +1614,9 @@ function sampleSig(card) {
 /**
  * Whether a card's samples are to be asked for now: only while its looks are in sight; when what they are asked for
  * changed; while one is on its way, with the overview's busy rhythm; when a small picture could not be loaded (at
- * once: its render may be gone, and pixdcon says so; and again for each new try); and after a while when one failed
- * or the answer could not be had.
+ * once: its render may be gone, and pixdcon says so; and again for each new try, unless its box is out of sight:
+ * no try starts for it then, so there is nothing to ask for); and after a while when one failed or the answer
+ * could not be had.
  *
  * @param {Card} card @param {number} now
  */
@@ -1619,7 +1624,7 @@ function samplesDue(card, now) {
   const state = card.samples;
   if (card.frame.type !== "openpaper" || state.asking || !inSight(card, ".lk-grid")) return false;
   if (sampleSig(card) !== state.sig) return true;
-  if (state.again || [...state.pics.values()].some((bad) => !bad.ok && !bad.trying && now >= bad.retryAt)) return true;
+  if (state.again || [...state.pics.values()].some((bad) => !bad.ok && !bad.trying && !bad.away && now >= bad.retryAt)) return true;
   const all = state.answer ? [...Object.values(state.answer.looks ?? {}), ...Object.values(state.answer.methods ?? {})] : [];
   if (all.some((/** @type {any} */ sample) => ["queued", "rendering", "missing"].includes(sample.state))) return now - state.askedAt >= POLL_BUSY_MS;
   return (!state.answer || all.some((/** @type {any} */ sample) => sample.state === "failed")) && now - state.askedAt >= 60_000;
@@ -1682,7 +1687,7 @@ function samplePicture(img, failed) {
     else pics.delete(address);
   } else {
     const fails = (bad?.fails ?? 0) + 1;
-    pics.set(address, { fails, retryAt: Date.now() + Math.min(SAMPLE_PIC_RETRY_MAX_MS, SAMPLE_PIC_RETRY_MS * 2 ** (fails - 1)), trying: "", ok: false });
+    pics.set(address, { fails, retryAt: Date.now() + Math.min(SAMPLE_PIC_RETRY_MAX_MS, SAMPLE_PIC_RETRY_MS * 2 ** (fails - 1)), trying: "", ok: false, away: false });
     card.samples.again = true;
   }
   if (data && root?.isConnected) paintSamples(card);

@@ -772,13 +772,19 @@ immediately again. Missing/malformed battery headers
 cannot combine stale readings to end test mode.
 
 The card's status line shows idle time left, last seen, expected next fetch with a countdown, voltage,
-USB/charging and what waits for the frame; its last item unfolds to each recent picture action's
+USB/charging and what has not reached the frame; its last item unfolds to each recent picture action's
 delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
 Settings changed, Smart fill, Test card, Comparison, Photo again), whatever spelling the `kind` has; a kind
-it has no name for is shown in its own words, capitalised. “Change waiting for the frame”
-becomes “delivered” when a real GET acknowledges that action's offered ETag, including
-on the first 304 when the action leaves the picture unchanged; probes
-and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw.
+it has no name for is shown in its own words, capitalised. An action has three states (PIXD-191).
+“Waiting for the frame” (`pending`): no answer has carried it yet. “Sent 15:21, confirmed at the next
+fetch” (`sent`): a real GET was answered with it, and `sentAt` is the time of that answer, the newest one
+when it went out more than once; a probe, a HEAD and a fetch answered with an error send nothing. pixdcon
+cannot see a download the frame loses, so such an action stays sent and goes out again at the next fetch.
+It becomes “delivered” only when a later real GET acknowledges that action's offered ETag, including
+on the first 304 when the action leaves the picture unchanged (then without ever being sent); probes
+and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw. When some actions
+wait and others were sent, the line says both, the newest first: “3 changes · waiting for the frame”,
+“4 changes · sent 15:21, confirmed at the next fetch”.
 The expected fetch includes a provisional 46-second transfer/draw allowance after a 200;
 a 304 adds only the requested sleep. Enabling test mode cannot wake a sleeping frame:
 until it connects, a sleep longer than 60 seconds plus that allowance, or an unknown sleep,
@@ -792,7 +798,8 @@ test mode costs only once both are real numbers.
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;
 non-OpenPaper clients receive 409 `wrong_type`, non-boolean input 400 `invalid_request`.
 OpenPaper page views add `testMode: {startedAt, until}|null`, `nextFetchAt: epoch ms|null`
-and `pictureActions: [{id, kind, at, deliveredAt, status: "pending"|"delivered"}]` (latest 16).
+and `pictureActions: [{id, kind, at, sentAt, deliveredAt, status: "pending"|"sent"|"delivered"}]` (latest 16).
+`sentAt` is null until a real answer carried the action, and for one stamped before pixdcon kept that time.
 Times are epoch milliseconds; `nextFetchAt` estimates from the last real answer's sleep,
 not an assurance that an offline frame will connect. Existing Inkplate/iPad shapes stay unchanged.
 
