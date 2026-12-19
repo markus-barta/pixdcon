@@ -30,6 +30,7 @@
  * Owner: frames worker.
  */
 
+import { LOOKS, picturePatch } from "./looks.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -73,6 +74,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} pairedAt
  * @property {Record<string, unknown>} settings
  * @property {number} rev
+ * @property {number} [etagRev] OpenPaper revision before the latest ink-colour-only changes
  * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
  * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
@@ -88,15 +90,17 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string}|null} [current] OpenPaper delivery pointer
  * @property {string|null} [comparisonPhoto] Fixed comparison source
  * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
+ * @property {Record<string,string>} [photoLooks] OpenPaper photo-specific presets
+ * @property {boolean} [retryButton] Real button waiting for a render
  * @property {boolean} [testCard] OpenPaper calibration mode
  * @property {{startedAt: number, until: number, served: boolean}|null} [testMode] OpenPaper idle deadline; served only after a successful real GET; fetches never extend it
  * @property {number|null} [normalSince] Schedule anchor after leaving test mode
  * @property {boolean} [resumeNormal] First normal real GET must keep the pointer
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
- * @property {{etag: string, pictureRevision: number, hiddenRev: number}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
+ * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
  * @property {Array<{id: number, kind: string, at: number, etag: string|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; only a real validator acknowledges delivery
- * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
+ * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"retryButton">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -264,7 +268,10 @@ export class FrameClients {
     return {
       type,
       ...(type === "openpaper" ? {
+        etagRev: !changed && Number.isSafeInteger(raw.etagRev) && raw.etagRev >= 0 && raw.etagRev <= rev ? raw.etagRev : undefined,
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
+        photoLooks: Object.fromEntries(Object.entries(raw.photoLooks ?? {}).filter(([,look])=>typeof look==="string" && LOOKS.includes(look))),
+        retryButton: raw.retryButton === true,
         testCard: raw.testCard === true,
         testMode: raw.testMode && Number.isFinite(raw.testMode.startedAt) && Number.isFinite(raw.testMode.until) ? { startedAt: raw.testMode.startedAt, until: raw.testMode.until, served: raw.testMode.served === true } : null,
         normalSince: Number.isFinite(raw.normalSince) ? raw.normalSince : null,
@@ -530,6 +537,11 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /** @param {string} name @param {string[]} changed */
+  openPaperSettingsChanged(name, changed) {
+    this.openPaperAction(name, `Settings: ${changed.join(", ")}`);
+  }
+
   /** Explicit page action, separate from a firmware wake or a preview fetch.
    * @param {string} name @param {string} kind */
   openPaperAction(name, kind) {
@@ -538,6 +550,7 @@ export class FrameClients {
     this.refreshOpenPaperMode(name);
     const now = this.deps.clock.now();
     if (client.testMode) client.testMode = { ...client.testMode, until: now + OPENPAPER_TEST_IDLE_MS };
+    client.retryButton = false;
     client.pictureRevision = (client.pictureRevision ?? 0) + 1;
     client.pictureActions = [...(client.pictureActions ?? []), {
       id: client.pictureRevision, kind, at: now, etag: null, deliveredAt: null,
@@ -881,7 +894,15 @@ export class FrameClients {
       throw new HttpError(400, "invalid_request", "room is a text of at most 40 characters");
     if (patch.settings !== undefined && (!patch.settings || typeof patch.settings !== "object" || Array.isArray(patch.settings)))
       throw new HttpError(400, "invalid_request", "settings is an object of key → value");
-    const taken = patch.settings !== undefined ? this.#checkSettings(client, patch.settings) : null;
+    let values = patch.settings;
+    if (client.type === "openpaper" && values) {
+      if (values.mixing !== undefined && values.dither !== undefined && values.mixing !== values.dither)
+        throw new HttpError(400, "invalid_setting", "Conflicting mixing and dither");
+      if (values.look !== undefined && (typeof values.look !== "string" || !LOOKS.includes(values.look)))
+        throw new HttpError(400, "invalid_setting", "Unknown look");
+      values = picturePatch(values);
+    }
+    const taken = values !== undefined ? this.#checkSettings(client, values) : null;
     const byFrame = CLIENT_TYPES[client.type].settingsBy === "frame";
     // A frame that owns its settings gets them as one set command. It is queued first: a frame that
     // cannot take one yet refuses it here, before the name or the room changed.
@@ -896,9 +917,16 @@ export class FrameClients {
     if (taken && !byFrame) {
       const changed = Object.keys(taken).filter((key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]));
       if (changed.length) {
+        // The effective render key already covers active ink colours, even
+        // for per-photo presets. Keep the settings revision visible to the
+        // page without forcing a redraw for an inactive colour preference.
+        if (client.type === "openpaper") {
+          if (changed.every(key => key === "accent" || key === "custom_inks")) client.etagRev ??= client.rev;
+          else delete client.etagRev;
+        }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
-        if (client.type === "openpaper") this.openPaperAction(name, `Settings: ${changed.join(", ")}`);
+        if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);
       }
     }
     this.#dirty();
@@ -1216,6 +1244,7 @@ export class FrameClients {
       pairedAt: client.pairedAt,
       pendingCommands: client.commands.length,
       ...(client.type === "openpaper" ? {
+        photoLooks: client.photoLooks ?? {},
         testCard: client.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: client.nextFetchAt ?? null,

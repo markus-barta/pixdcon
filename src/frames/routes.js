@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
+import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -67,6 +68,11 @@ function sendBinary(ctx, bytes, type, cache, identity = "") {
  */
 export function registerFrameRoutes(server, frames) {
   const clients = frames.clients;
+  /** @param {string} name */
+  const frameView = (name) => {
+    const view=clients.view(name);
+    return view.type==="openpaper" ? {...view,render:frames.openpaper.renderStatus(name),comparison:frames.renders.comparison(name)} : view;
+  };
 
   /**
    * Write clients.json before an admin change is answered (PIXD-158). The
@@ -107,7 +113,7 @@ export function registerFrameRoutes(server, frames) {
       } catch { /* A removed frame must not mask the original picture error. */ }
       throw error;
     }
-    const unchanged = ctx.req.headers["if-none-match"] === result.etag;
+    const unchanged = result.pending || (!result.repeat && ctx.req.headers["if-none-match"] === result.etag);
     ctx.res.writeHead(unchanged ? 304 : 200, {
       ETag: result.etag, "Last-Modified": result.modified, "Cache-Control": "private, no-cache", "Content-Type": "image/bmp",
       ...(unchanged ? {} : { "Content-Length": result.bmp.length }),
@@ -145,13 +151,15 @@ export function registerFrameRoutes(server, frames) {
   server.route("GET", "/api/v2/frames/clients/:name/photos", async (ctx) => {
     checkName(ctx.params.name);
     const photos = await frames.availablePhotos(ctx.params.name, reviewShape(ctx));
-    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })) });
-  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape", ok: "{photos: [{guid, taken}]}", errors: "400 invalid_shape" });
+    // OpenPaper: which of them have renders, so the chooser says what comes without waiting (PIXD-190).
+    const renders = clients.get(ctx.params.name).type === "openpaper" ? { renders: frames.renders.photoRenders(ctx.params.name) } : {};
+    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })), ...renders });
+  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape. OpenPaper adds the cached renders of those photos by guid; fits: the render this frame would show now", ok: "{photos: [{guid, taken}], renders?: {<guid>: [{look, mixing, kind, fits}]}}", errors: "400 invalid_shape" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);
     await clients.save();
-    frames.openpaper.prewarm(ctx.params.name);
+    frames.openpaper.prewarm(ctx.params.name, true);
     return server.answer({ ok: true });
   }, { summary: "OpenPaper test card with this-way-up arrow and effective orientation, without an album on its next fetch; full sleep interval or night end; stays until Next, Choose or button", ok: "{ok: true}", errors: "409 wrong_type" });
 
@@ -164,9 +172,9 @@ export function registerFrameRoutes(server, frames) {
     if(!photo) throw new HttpError(404,"no_images","Choose an album photo for the comparison card");
     clients.openPaperCard(name,true,photo.guid);
     await clients.save();
-    frames.openpaper.prewarm(name);
+    frames.openpaper.prewarm(name, true);
     return server.answer({ok:true});
-  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, JJN/Sierra 2 at saturation 1/1.3; full sleep interval or night end, until Next, Choose or button",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
+  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, Feedback, Balance, Print and Current (the method until now, by name, when the photo's own is one of the three); full sleep interval or night end, until Next, Choose, button or DELETE",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
 
   // --- the frame's side ------------------------------------------------------
 
@@ -293,7 +301,7 @@ export function registerFrameRoutes(server, frames) {
       const body = await ctx.body();
       clients.acceptPairing(ctx.params.name, String(body.code ?? ""), ctx.req.socket.remoteAddress ?? "");
       // This change's view, a copy taken before the write: a change that comes in meanwhile is its own request's (PIXD-158).
-      const view = structuredClone(clients.view(ctx.params.name));
+      const view = structuredClone(frameView(ctx.params.name));
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
@@ -325,7 +333,7 @@ export function registerFrameRoutes(server, frames) {
       // New render settings make new pictures: render them now, before the
       // frame's next sync asks for them (its download pass is short).
       frames.prewarm(ctx.params.name);
-      const view = structuredClone(clients.view(ctx.params.name)); // a copy, before the write (PIXD-158)
+      const view = structuredClone(frameView(ctx.params.name)); // a copy, before the write (PIXD-158)
       return server.answer({ ...view, ...(await persisted()) });
     },
     {
@@ -480,12 +488,91 @@ export function registerFrameRoutes(server, frames) {
     checkName(ctx.params.name);
     const body = await ctx.body();
     clients.openPaperTestMode(ctx.params.name, body.enabled);
-    const view = structuredClone(clients.view(ctx.params.name));
+    const view = structuredClone(frameView(ctx.params.name));
     return server.answer({ ...view, ...(await persisted()) });
   }, {
     summary: "OpenPaper test/normal operation. Test mode sleeps 60 s, ignores night hours and never advances on a timer. Ends after 15 min without a page picture action, on low battery without USB, or manually. First normal wake holds its picture only if the frame fetched in test mode; otherwise its existing schedule stays due. Mode/deadline persist across restart.",
     body: "{enabled: boolean}",
     ok: "frame view with testMode: {startedAt, until}|null, nextFetchAt: epoch ms|null, pictureActions: [{id, kind, at, deliveredAt, status: pending|delivered}], warning?",
     errors: "400 invalid_request, 409 wrong_type (OpenPaper only)",
+  });
+
+  server.route("GET", "/api/v2/frames/render-cache", () =>
+    server.answer(frames.renders.stats()), {
+    summary: "OpenPaper BMP cache, render queue, last 32 render outcomes and what failed (retry delay or fallback in force)",
+    ok: "{bytes,limitBytes,entries,photos,queue,recent,failures}",
+  });
+  server.route("DELETE", "/api/v2/frames/render-cache", async () =>
+    server.answer(await frames.openpaper.clearCache()), {
+    summary: "Clear the OpenPaper render cache and re-warm active frames without changing playback", ok: "{deleted}",
+  });
+  server.route("GET", "/api/v2/frames/photos/:guid/renders", (ctx) =>
+    server.answer(frames.openpaper.variants(ctx.params.guid)), {
+    summary: "Cached variants and frames matching this photo's current settings",
+    ok: "[{key,look,mixing,kind,bytes,at,frames}]",
+  });
+  server.route("DELETE", "/api/v2/frames/photos/:guid/renders", async (ctx) =>
+    server.answer(await frames.openpaper.clearCache(ctx.params.guid)), {
+    summary: "Clear one photo's OpenPaper renders across frames and re-warm active frames", ok: "{deleted}",
+  });
+  server.route("PATCH", "/api/v2/frames/clients/:name/photos/:guid/look", async (ctx) => {
+    const {look}=await ctx.body();
+    const result=frames.openpaper.setLook(ctx.params.name,ctx.params.guid,look);
+    return server.answer({...result,...await persisted()});
+  }, {
+    summary: "Override one OpenPaper photo's look or restore the frame default",
+    body: "{look: string|null}", ok: "{guid,look,warning?}", errors: "400 invalid_setting, 404 unknown_photo, 409 wrong_type",
+  });
+
+  // --- PIXD-190, what the page asks of the OpenPaper renders (openpaper-admin.js). Registered last: the async-site
+  // inventory counts the routes from the top, and the rows of the ones above keep their numbers. ---
+
+  server.route("DELETE", "/api/v2/frames/clients/:name/comparison-card", async (ctx) => {
+    checkName(ctx.params.name);
+    frames.openpaper.client(ctx.params.name);
+    const answer = frames.renders.endComparison(ctx.params.name);
+    if (answer.ended) {
+      await clients.save();
+      frames.openpaper.prewarm(ctx.params.name);
+    }
+    return server.answer(answer);
+  }, { summary: "Back to the photos: end an OpenPaper comparison. The frame gets its photo again at its next fetch; pointer, order and a chosen next photo stay. A comparison render that still waits or runs stops. Idempotent", ok: "{ok: true, ended: boolean}", errors: "404 unknown_client, 409 wrong_type" });
+
+  server.route("GET", "/api/v2/frames/clients/:name/samples", async (ctx) => {
+    checkName(ctx.params.name);
+    const methods = ctx.query.get("methods");
+    if (methods !== null && methods !== "1") throw new HttpError(400, "invalid_request", "methods is 1 or absent");
+    const consumer = ctx.query.get("consumer");
+    if (consumer !== null && !CONSUMER.test(consumer)) throw new HttpError(400, "invalid_request", "consumer is 8 to 64 letters, digits, dashes or underscores");
+    for (const key of ctx.query.keys()) if (key !== "methods" && key !== "consumer") throw new HttpError(400, "invalid_request", "Unknown query parameter");
+    return server.answer(await frames.renders.samples(ctx.params.name, methods === "1", consumer ?? ""));
+  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and holds them for the asking page (?consumer=<what the page calls itself>) for 15 s, renewed by asking again; a sample render of this frame that no page holds any more stops. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, state, progress, etaMs, error}}, methods?: {<dither>: {…}}}", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
+
+  server.route("GET", "/api/v2/frames/renders/:file", async (ctx) => {
+    const match = /^([a-f0-9]{64})\.(webp|png)$/.exec(ctx.params.file);
+    if (!match) throw new HttpError(404, "unknown_render", "No such render in the cache");
+    const turn = ctx.query.get("turn") ?? "0";
+    if (!["0", "90", "180", "270"].includes(turn)) throw new HttpError(400, "invalid_request", "turn is 0, 90, 180 or 270");
+    const bytes = await frames.renders.picture(match[1], match[2] === "png", /** @type {0|90|180|270} */ (Number(turn)));
+    return sendBinary(ctx, bytes, match[2] === "png" ? "image/png" : "image/webp", "private, max-age=31536000, immutable");
+  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots, taken where the picture has dots to show. The address says all of it: cacheable for good. Made a few at a time behind every frame's fetch: 503 while too many wait or the renderer is busy (ask again)", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render, 503 render_pending" });
+
+  server.route("POST", "/api/v2/frames/renders/:key/retry", async (ctx) => {
+    if (!/^[a-f0-9]{64}$/.test(ctx.params.key)) throw new HttpError(404, "unknown_render", "No failed render with that key");
+    return server.answer(await frames.renders.retry(ctx.params.key));
+  }, { summary: "Try a failed OpenPaper render again now: forgets its failure history (retry delay, fallback after three failures) and re-warms the OpenPaper frames", ok: "{ok: true}", errors: "404 unknown_render" });
+  server.route("GET", "/api/v2/frames/render-cache/photos", (ctx) => {
+    const number = (/** @type {string} */ key, /** @type {number} */ fallback, /** @type {number} */ min, /** @type {number} */ max) => {
+      const raw = ctx.query.get(key);
+      if (raw === null) return fallback;
+      const value = Number(raw);
+      if (!/^\d{1,6}$/.test(raw) || value < min || value > max) throw new HttpError(400, "invalid_request", `${key} is a whole number from ${min} to ${max}`);
+      return value;
+    };
+    return server.answer(frames.renders.cachePhotos(number("offset", 0, 0, 999_999), number("limit", 20, 1, CACHE_PAGE_MAX)));
+  }, {
+    summary: "The OpenPaper render cache by photo, the largest first, a page at a time; a test card's renders are the group \"test-card\"",
+    ok: "{total, offset, limit, photos: [{guid, taken, bytes, renders: [{key,look,mixing,kind,bytes,at,frames}]}]}",
+    errors: "400 invalid_request",
   });
 }

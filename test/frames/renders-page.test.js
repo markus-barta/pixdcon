@@ -1,0 +1,1769 @@
+/**
+ * The OpenPaper frame's looks, mixing methods, comparison and renders in the
+ * page (PIXD-190; web/frames/looks.js, renders.js, and their wiring in
+ * frames.js, settings.js, picker.js, openpaper.js and parts.js): every new
+ * section in every state it can be in, from the answers the frames API
+ * gives (test/contract/frames-api.test.js pins those).
+ *
+ * The builders are pure, so they are called as they are. What frames.js does
+ * with them (asks, paints, sends) is run from its source in a small sandbox,
+ * with stand-ins for the document, as test/frames/page.test.js does. No
+ * browser: what the page looks like is not tested here, only that every
+ * class it writes has a rule and every icon is in the sprite.
+ *
+ * Synthetic data only: guids and dates are made up.
+ *
+ * Owner: UI worker.
+ */
+
+process.env.TZ = "Europe/Vienna";
+
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { HttpServer } from "../../src/api/http-server.js";
+import { LOOKS as SERVER_LOOKS, METHODS as SERVER_METHODS, RESEARCH, comparisonMethods, preset } from "../../src/frames/looks.js";
+import { looksView } from "../../src/frames/openpaper-admin.js";
+import { registerFrameRoutes } from "../../src/frames/routes.js";
+import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
+import { CALIBRATION } from "../../src/frames/spectra.js";
+import { esc } from "../../web/js/format.js";
+
+/** @type {any} */
+const { icon, setAttr, setClass, setHtml } = await import(new URL("../../web/js/dom.js", import.meta.url).href);
+/** @type {any} */
+const looks = await import(new URL("../../web/frames/looks.js", import.meta.url).href);
+/** @type {any} */
+const renders = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
+/** @type {any} */
+const settings = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+/** @type {any} */
+const openpaper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+/** @type {any} */
+const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+/** @type {any} */
+const picker = await import(new URL("../../web/frames/picker.js", import.meta.url).href);
+
+const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
+const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+const NOW = new Date("2026-12-19T14:28:50+01:00").getTime();
+const PRESETS = looksView();
+const KEY = (/** @type {string} */ c) => c.repeat(64);
+/** Text of a piece of HTML, as it reads. @param {string} html */
+const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/ ([.,?])/g, "$1").replaceAll("&#39;", "'").trim();
+/** What a function of the page's sandbox answered, as a value of this realm. @param {unknown} value */
+const here = (value) => JSON.parse(JSON.stringify(value));
+
+/** @param {string} source @param {string} name @returns {string} the source of a top-level function of the page */
+function functionSource(source, name) {
+  const start = source.search(new RegExp(`^(?:export )?(?:async )?function ${name}\\(`, "m"));
+  assert.ok(start >= 0, `function ${name}`);
+  const end = source.indexOf("\n}\n", start);
+  assert.ok(end > start, `the end of ${name}`);
+  return source.slice(start, end + 2);
+}
+
+/** An element as far as the page's painters use one. @param {Record<string, unknown>} [extra] @returns {any} */
+function fakeEl(extra = {}) {
+  const attrs = new Map();
+  return {
+    attrs,
+    hidden: false,
+    innerHTML: "",
+    textContent: "",
+    dataset: {},
+    focused: 0,
+    isConnected: true,
+    offsetParent: {},
+    getAttribute: (/** @type {string} */ name) => attrs.get(name) ?? null,
+    hasAttribute: (/** @type {string} */ name) => attrs.has(name),
+    setAttribute: (/** @type {string} */ name, /** @type {unknown} */ value) => void attrs.set(name, String(value)),
+    removeAttribute: (/** @type {string} */ name) => void attrs.delete(name),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    contains: () => false,
+    focus() {
+      this.focused += 1;
+    },
+    ...extra,
+  };
+}
+
+/** @param {Record<string, unknown>} [more] @returns {any} an OpenPaper frame as GET /api/v2/frames lists it */
+function paper(more = {}) {
+  const schema = CLIENT_TYPES.openpaper.settings;
+  return {
+    name: "living-room",
+    displayName: "Living room frame",
+    type: "openpaper",
+    capabilities: ["images", "battery"],
+    schema,
+    settings: defaultsOf(schema),
+    settingsRev: 7,
+    settingsBy: "server",
+    state: { volts: 4.05 },
+    lastSeenAt: NOW - 132_000,
+    nextFetchAt: NOW + 190_000,
+    testMode: null,
+    testCard: false,
+    photoLooks: {},
+    pictureActions: [],
+    render: { id: KEY("a"), guid: "AAAA-1", look: "natural", mixing: "jarvis-judice-ninke", state: "ready", progress: 1, etaMs: null, error: null },
+    comparison: null,
+    ...more,
+  };
+}
+
+/** @param {Record<string, unknown>} [more] @returns {any} a frame with a comparison up */
+const comparing = (more = {}) =>
+  paper({
+    testCard: true,
+    comparison: { id: KEY("c"), guid: "AAAA-1", taken: "2026-08-14", methods: ["feedback", "balance", "print", "jarvis-judice-ninke"], state: "rendering", progress: 0.4, etaMs: 12_000, error: null, offered: false, deliveredAt: null, ...more },
+  });
+
+/** `GET /render-cache`: one render runs, two wait, one failed. @returns {any} */
+function busyStats() {
+  const job = (/** @type {Record<string, unknown>} */ more) => ({ frame: "living-room", look: "natural", mixing: "feedback", kind: "photo", state: "queued", progress: null, startedAt: null, etaMs: null, ...more });
+  return {
+    bytes: 64 * 960_630,
+    limitBytes: 1024 ** 3,
+    entries: 64,
+    photos: 24,
+    queue: [
+      job({ id: KEY("1"), guid: "AAAA-1", taken: "2026-08-14", reason: "current", state: "rendering", progress: 0.4, startedAt: NOW - 8000, etaMs: 12_000 }),
+      job({ id: KEY("2"), guid: "AAAA-2", taken: "2026-08-03", reason: "next" }),
+      job({ id: KEY("3"), frame: "hallway", guid: "AAAA-3", taken: "2026-07-11", mixing: "jarvis-judice-ninke", reason: "sample" }),
+    ],
+    recent: [
+      { id: KEY("4"), guid: "AAAA-1", taken: "2026-08-14", look: "natural", mixing: "balance", kind: "photo", frame: "living-room", ms: 60_000, at: NOW - 95_000, ok: false, error: "Render timed out" },
+      { id: KEY("5"), guid: "AAAA-2", taken: "2026-08-03", look: "natural", mixing: "jarvis-judice-ninke", kind: "photo", frame: "living-room", ms: 2380, at: NOW - 760_000, ok: true },
+      { id: KEY("6"), guid: "AAAA-2", taken: "2026-08-03", look: "natural", mixing: "feedback", kind: "photo", frame: "living-room", ms: 14_200, at: NOW - 900_000, ok: true },
+      { id: KEY("7"), guid: "AAAA-3", taken: "2026-07-11", look: "natural", mixing: "feedback", kind: "photo", frame: "hallway", ms: 13_000, at: NOW - 950_000, ok: true },
+      { id: KEY("8"), guid: "AAAA-3", taken: "2026-07-11", look: "natural", mixing: "feedback", kind: "comparison", frame: "hallway", ms: 30_000, at: NOW - 990_000, ok: true },
+    ],
+    failures: [{ id: KEY("4"), guid: "AAAA-1", taken: "2026-08-14", look: "natural", mixing: "balance", kind: "photo", frame: "living-room", error: "Render timed out", count: 1, at: NOW - 95_000 }],
+  };
+}
+
+/** `GET /render-cache/photos`: two groups of 24. @returns {any} */
+function cacheList() {
+  const render = (/** @type {string} */ key, /** @type {string} */ look, /** @type {string} */ mixing, /** @type {string} */ kind = "photo", /** @type {string[]} */ frames = []) => ({ key, look, mixing, kind, bytes: 960_630, at: NOW, frames });
+  return {
+    total: 24,
+    offset: 0,
+    limit: 6,
+    photos: [
+      {
+        guid: "AAAA-1",
+        taken: "2026-08-14",
+        bytes: 5 * 960_630,
+        renders: [render("k1", "natural", "jarvis-judice-ninke", "photo", ["living-room"]), render("k2", "natural", "feedback"), render("k3", "natural", "feedback"), render("k4", "natural", "feedback", "comparison"), render("k5", "vivid", "jarvis-judice-ninke")],
+      },
+      { guid: "test-card", taken: null, bytes: 960_630, renders: [render("k6", "natural", "jarvis-judice-ninke", "card")] },
+    ],
+  };
+}
+
+const CLIENTS = [paper(), { name: "hallway", displayName: "Hallway frame", type: "openpaper", render: { state: "ready" } }, { name: "ipad-mini", type: "ipad" }];
+/** The quarters as pixdcon says them (src/frames/looks.js): the page's own reckoning must give the same. */
+const SERVER_COMPARISON = comparisonMethods;
+
+test("looks: the page's looks and methods are pixdcon's, new methods first; what a look sets comes from the answer, never from a copy", () => {
+  assert.deepEqual(looks.LOOKS.map((/** @type {any} */ look) => look.id), SERVER_LOOKS, "the looks, in pixdcon's order");
+  assert.deepEqual([...looks.METHODS.map((/** @type {any} */ method) => method.id)].sort(), [...SERVER_METHODS].sort(), "every method has its words");
+  assert.deepEqual(looks.METHODS.filter((/** @type {any} */ method) => method.group === "new").map((/** @type {any} */ method) => method.id), RESEARCH, "the new ones are the research methods");
+  assert.deepEqual(looks.METHODS.slice(0, 3).map((/** @type {any} */ method) => method.id), RESEARCH, "and they come first");
+  assert.ok(looks.LOOKS.every((/** @type {any} */ look) => look.name && look.desc) && looks.METHODS.every((/** @type {any} */ method) => method.name && method.short && method.desc));
+  // The two-tone colours are the panel's inks, in the calibration's colours.
+  for (const [id, , colour] of looks.INKS) {
+    const ink = CALIBRATION.inks.find((/** @type {any} */ entry) => entry.name === id);
+    assert.ok(ink, id);
+    assert.equal(colour, `#${ink.rgb.map((/** @type {number} */ c) => c.toString(16).padStart(2, "0")).join("")}`, id);
+  }
+  assert.deepEqual([...looks.INKS.map((/** @type {any} */ ink) => ink[0])].sort(), [.../** @type {any} */ (CLIENT_TYPES.openpaper.settings.accent).values].sort());
+  assert.doesNotMatch(looks.pictureHtml.toString() + looks.tuned.toString(), /1\.3|1\.1/, "no preset value lives in the page");
+  // A look or method the page does not know yet reads in its own word.
+  assert.deepEqual([looks.lookOf("soft_glow").name, looks.methodOf("stucki-2").name, looks.methodOf("stucki-2").group], ["Soft glow", "Stucki 2", "plain"]);
+  assert.equal(looks.isNew("balance") && !looks.isNew("atkinson") && looks.isClassic("sierra-2") && !looks.isClassic("bayer"), true);
+});
+
+test("looks: Fine-tune says how it stands against the look; a new method's preparation, the custom inks out of use and the two-tone colour are no change", () => {
+  const { tuned, tunedText } = looks;
+  const natural = { ...preset("natural") };
+  assert.deepEqual(tuned(natural, PRESETS.natural), []);
+  assert.deepEqual(tunedText(natural, PRESETS.natural), { text: "As Natural sets it", changed: 0 });
+  // One change is named; a research method brings the ink mixtures with it.
+  const feedback = { ...natural, dither: "feedback", prepare: "mixtures" };
+  assert.deepEqual(tuned(feedback, PRESETS.natural), ["dither"]);
+  assert.deepEqual(tunedText(feedback, PRESETS.natural), { text: "Mixing method changed from Natural", changed: 1 });
+  // … but the mixtures chosen for a classic method are a change of their own.
+  assert.deepEqual(tuned({ ...natural, prepare: "mixtures" }, PRESETS.natural), ["prepare"]);
+  assert.deepEqual(tuned({ ...feedback, prepare: "calibrated" }, PRESETS.natural), ["dither", "prepare"]);
+  const three = { ...natural, dither: "atkinson", brightness: 1.1, optimize: true };
+  assert.deepEqual(tunedText(three, PRESETS.natural), { text: "3 changes to Natural", changed: 3 });
+  // Vivid's own tone is no change of Vivid's.
+  assert.deepEqual(tuned({ ...preset("vivid") }, PRESETS.vivid), []);
+  assert.deepEqual(tuned({ ...preset("vivid"), saturation: 1 }, PRESETS.vivid), ["saturation"]);
+  // The colour stays across looks; the custom inks count while they are in use, in any order.
+  assert.deepEqual(tuned({ ...natural, accent: "blue", custom_inks: ["red"] }, PRESETS.natural), []);
+  assert.deepEqual(tuned({ ...natural, inks: "custom", custom_inks: ["red"] }, PRESETS.natural), ["inks", "custom_inks"]);
+  assert.deepEqual(tuned({ ...natural, inks: "custom", custom_inks: ["yellow", "red", "green", "blue"] }, PRESETS.natural), ["inks"]);
+  // Without the presets (an older answer) the page claims nothing.
+  assert.deepEqual([tuned(three, undefined), tunedText(three, undefined)], [[], { text: "", changed: 0 }]);
+  // What follows the method: the scan is the classic methods', the preparation is fixed for the new ones.
+  assert.deepEqual(looks.methodRules("jarvis-judice-ninke", "calibrated"), { serpentine: { off: false, hint: "Alternate the scan direction on each row." }, prepare: { off: false, hint: "Each ink by its measured colour, as until now." } });
+  assert.equal(looks.methodRules("atkinson", "mixtures").prepare.hint, "Colours are chosen from the ink mixtures measured on this panel.");
+  assert.deepEqual(looks.methodRules("balance", "mixtures"), { serpentine: { off: true, hint: "Only the four classic methods scan row by row." }, prepare: { off: true, hint: "Balance always uses the ink mixtures." } });
+  assert.equal(looks.methodRules("blue-noise", "calibrated").serpentine.off, true);
+});
+
+test("looks: a render's name is its look, with the method where it is not the look's own; a look is sent with the two-tone colour", () => {
+  const { renderName, lookPatch, sampleSrc } = looks;
+  assert.equal(renderName("natural", "jarvis-judice-ninke", PRESETS), "Natural");
+  assert.equal(renderName("natural", "feedback", PRESETS), "Natural · Feedback");
+  assert.equal(renderName("newspaper", "bayer", PRESETS), "Newspaper");
+  assert.equal(renderName("newspaper", "jarvis-judice-ninke", PRESETS), "Newspaper · JJN");
+  assert.equal(renderName("twotone-warm", "none", PRESETS), "Two-tone warm · No mixing");
+  assert.equal(renderName("natural", "feedback", PRESETS, "comparison"), "Comparison");
+  assert.equal(renderName("natural", "jarvis-judice-ninke", PRESETS, "card"), "Test card");
+  assert.equal(renderName("vivid", "jarvis-judice-ninke", undefined), "Vivid · JJN", "without the presets the method is always said");
+  assert.equal(renderName("vivid", null, PRESETS), "Vivid");
+  // The colour goes with a look, and only with a look that goes without one.
+  assert.deepEqual(lookPatch({ look: "vivid" }, "blue"), { look: "vivid", accent: "blue" });
+  assert.deepEqual(lookPatch({ look: "twotone", accent: "green" }, "blue"), { look: "twotone", accent: "green" });
+  assert.deepEqual(lookPatch({ dither: "feedback" }, "blue"), { dither: "feedback" });
+  assert.deepEqual(lookPatch({ look: "vivid" }, undefined), { look: "vivid" });
+  assert.equal(lookPatch(undefined, "blue"), undefined);
+  // A sample's two pictures are addresses that say all of the picture.
+  assert.equal(sampleSrc(KEY("a"), 90), `/api/v2/frames/renders/${KEY("a")}.webp?turn=90`);
+  assert.equal(sampleSrc(KEY("a"), 0, true), `/api/v2/frames/renders/${KEY("a")}.png?turn=0`);
+  const routes = routesOf();
+  assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(sampleSrc(KEY("a"), 0).replace(/\?.*$/, ""))), "a declared frames route");
+});
+
+/** Routes the frames API declares, without starting it. */
+function routesOf() {
+  const server = new HttpServer({ port: 0, webRoot, logger: quiet, position: () => "e-0" });
+  registerFrameRoutes(server, /** @type {any} */ ({ clients: {} }));
+  return server.routes().map(({ method, path }) => ({
+    method,
+    regex: new RegExp(`^${path.split("/").map((part) => (part.startsWith(":") ? "[^/]+" : part.replace(/[.]/g, "\\."))).join("/")}$`),
+  }));
+}
+
+test("settings form (OpenPaper): Picture opens with nine look cards and Fine-tune; each is a row of the form; Rendering and Render cache follow", () => {
+  const frame = paper();
+  const html = settings.formHtml(frame, "fx1", "Europe/Vienna", { looks: PRESETS });
+  // The groups, in the page's order: the picture first (Slideshow is the Shows tab's), then the renders, then the rest.
+  assert.deepEqual([...html.matchAll(/class="fs-g[^"]*" data-group="([a-z]+)"/g)].map(([, group]) => group), ["show", "picture", "rendering", "cache", "night", "screen", "frame"]);
+  assert.doesNotMatch(html, /data-group="fine"|<legend>Fine-tune/, "Fine-tune is no group of its own any more");
+  // Every setting is still a row the form reads, saves and marks; the looks and the methods are no dropdown.
+  const rows = [...html.matchAll(/class="[^"]*fs-row[^"]*" data-key="([^"]+)" data-kind="([a-z]+)"/g)].map(([, key, kind]) => `${key}:${kind}`);
+  for (const row of ["look:enum", "accent:enum", "dither:enum", "serpentine:bool", "prepare:enum", "inks:enum", "custom_inks:set", "brightness:range", "contrast:range", "saturation:range", "optimize:bool", "fit:enum", "orientation:enum"]) assert.ok(rows.includes(row), row);
+  assert.equal(new Set(rows).size, rows.length, "no setting has two rows");
+  assert.equal((html.match(/<select/g) ?? []).length, 1, "one dropdown is left: the inks");
+  assert.match(html, /data-key="inks" data-kind="enum">[\s\S]*?<select id="fx1-inks">/);
+  // The look's row: nine cards in pixdcon's order, one choice, each with a sample slot that is kept across a rebuild.
+  const look = html.slice(html.indexOf('class="lk-row fs-row"'), html.indexOf("<details"));
+  assert.match(look, /^class="lk-row fs-row" data-key="look" data-kind="enum" data-radio="fx1-look">/);
+  assert.match(look, /<div class="lk-grid" role="radiogroup" aria-labelledby="fx1-look-l">/);
+  const cards = [...look.matchAll(/<div class="lk" data-look="([^"]+)"><label class="lk-pick"><input class="vh" type="radio" id="fx1-look-(\d)" name="fx1-look" value="([^"]+)"( checked)?><span class="lk-box"><span class="lk-sw" data-sample="([^"]+)" data-keep="([^"]+)"><img class="lk-img" alt="" decoding="async"><span class="lk-loupe" aria-hidden="true"><img alt="" decoding="async"><\/span><span class="lk-wait" aria-hidden="true"><\/span><\/span><span class="lk-tick" aria-hidden="true">.*?<\/span><\/span><span class="lk-n">([^<]+)<\/span><span class="lk-d">([^<]+)<\/span><\/label>/g)];
+  assert.deepEqual(cards.map(([, id]) => id), SERVER_LOOKS);
+  assert.deepEqual(cards.map(([, , , value]) => JSON.parse(value.replaceAll("&quot;", '"'))), SERVER_LOOKS, "the values are read back as JSON, like every choice");
+  assert.deepEqual(cards.filter(([, , , , checked]) => checked).map(([, id]) => id), ["natural"]);
+  assert.ok(cards.every(([, id, , , , sample, keep]) => sample === `look:${id}` && keep === sample));
+  assert.deepEqual(cards.map(([, , , , , , , name]) => name), ["Natural", "Vivid", "Black and white", "No dither", "Ink drawing", "Two-tone", "Two-tone warm", "Newspaper", "Grain"]);
+  // Its own mark stands before any other row's (the page takes a row's first).
+  assert.ok(look.indexOf('class="fs-mark"') < look.indexOf('class="lk-grid"'));
+  // The two-tone card carries its colour: a row of its own inside the card, with the panel's four inks.
+  const ink = look.slice(look.indexOf('class="lk-ink fs-row"'));
+  assert.match(ink, /^class="lk-ink fs-row" data-key="accent" data-kind="enum" role="radiogroup" aria-label="Two-tone colour">/);
+  assert.deepEqual([...ink.matchAll(/<label title="(\w+)"><input class="vh" type="radio" id="fx1-accent-\d" name="fx1-accent" value="&quot;(\w+)&quot;" aria-label="\w+"( checked)?><i style="--ink:(#[0-9a-f]{6})"><\/i><\/label>/g)].map(([, word, value, checked]) => `${word}:${value}${checked ? "*" : ""}`), ["Blue:blue", "Green:green", "Red:red*", "Yellow:yellow"]);
+  assert.equal(look.split('data-look="twotone"')[1].split('data-look="twotone-warm"')[0].includes("lk-ink"), true, "on the Two-tone card, and only there");
+  assert.equal((look.match(/lk-ink fs-row/g) ?? []).length, 1);
+  // The sections after the picture: slots the page fills, kept across a rebuild; the heading takes the focus when jumped to.
+  assert.match(html, /<\/fieldset><section class="fs-g rg" data-group="rendering" data-keep="rendering" aria-labelledby="fx1-rq-h"><div class="rg-h"><h5 id="fx1-rq-h" tabindex="-1">Rendering<\/h5><span class="rg-sum"><\/span><\/div><div class="rq"><\/div><details class="rq-recent" hidden><summary><span>Last renders<\/span><span class="t3 num rq-recent-n"><\/span><svg class="i sm" aria-hidden="true"><use href="#i-down"\/><\/svg><\/summary><ul><\/ul><\/details><\/section>\s*<section class="fs-g rg" data-group="cache" data-keep="cache" aria-labelledby="fx1-rc-h"><div class="rg-h"><h5 id="fx1-rc-h">Render cache<\/h5><span class="rg-sum"><\/span><\/div><div class="rc-slot"><\/div><p class="vh rg-live" aria-live="polite"><\/p><\/section><fieldset class="fs-g" data-group="night">/);
+  // Other frames' forms are as they were: no looks, no sections, their groups in their order.
+  const ink6 = settings.formHtml({ name: "inkplate6", type: "inkplate", capabilities: ["images"], schema: CLIENT_TYPES.inkplate.settings, settings: defaultsOf(CLIENT_TYPES.inkplate.settings) }, "fx2", "Europe/Vienna", { looks: PRESETS });
+  assert.doesNotMatch(ink6, /lk-|mx-|data-keep|class="ft"|data-group="rendering"/);
+  const others = [...ink6.matchAll(/data-group="([a-z]+)"/g)].map(([, group]) => group);
+  assert.deepEqual(others.filter((group) => group === "night" || group === "picture"), ["night", "picture"], "their night stays before their picture");
+});
+
+test("settings form (OpenPaper): Fine-tune folds while it is as the look sets it, lists the methods in three groups with the new ones first, and says what does not apply", () => {
+  const plain = settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS });
+  const fine = (/** @type {string} */ html) => html.slice(html.indexOf("<details"), html.indexOf("</details>"));
+  assert.match(fine(plain), /^<details class="ft">\s*<summary><span class="ft-t">Fine-tune<\/span><span class="ft-sum">As Natural sets it<\/span>/);
+  assert.match(fine(plain), /<button class="link" type="button" data-act="ft-reset" data-name="living-room" disabled>.*Reset to Natural<\/button>/);
+  // Changed: unfolded, and its line says what; as the person left it wins either way.
+  const frame = paper({ settings: { ...defaultsOf(CLIENT_TYPES.openpaper.settings), ...preset("vivid"), dither: "feedback", prepare: "mixtures", brightness: 1.1 } });
+  const changed = settings.formHtml(frame, "fx1", undefined, { looks: PRESETS });
+  assert.match(fine(changed), /^<details class="ft" open>\s*<summary><span class="ft-t">Fine-tune<\/span><span class="ft-sum chg">2 changes to Vivid<\/span>/);
+  assert.match(fine(changed), /data-act="ft-reset" data-name="living-room">.*Reset to Vivid<\/button>/);
+  assert.match(settings.formHtml(frame, "fx1", undefined, { looks: PRESETS, fineOpen: false }), /<details class="ft">/);
+  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS, fineOpen: true }), /<details class="ft" open>/);
+  // The rows, in Fine-tune's order, the mixing method first.
+  assert.deepEqual([...fine(changed).matchAll(/class="[^"]*fs-row[^"]*" data-key="([^"]+)"/g)].map(([, key]) => key), ["dither", "serpentine", "prepare", "inks", "custom_inks", "brightness", "contrast", "saturation", "optimize"]);
+  // The methods: a list of radios in three groups; the first group's heading carries the columns of the two pictures.
+  const list = fine(changed).slice(fine(changed).indexOf('class="mx-row fs-row"'), fine(changed).indexOf('data-key="serpentine"'));
+  assert.match(list, /^class="mx-row fs-row" data-key="dither" data-kind="enum">\s*<div class="ft-k"><span class="fs-label" id="fx1-dither-l">Mixing method<\/span><span class="fs-hint">How the six inks are placed to make every other colour\. The pictures show this photo as Vivid sets it, with each method\.<\/span><span class="ft-cp"><\/span><span class="fs-mark" role="status"><\/span><\/div>\s*<div class="mx" role="radiogroup" aria-labelledby="fx1-dither-l">/);
+  assert.deepEqual([...list.matchAll(/<div class="mx-g"><span>([^<]+)<\/span>(<span class="mx-cols" aria-hidden="true"><span>1 m<\/span><span>Dots<\/span><\/span>)?<\/div>/g)].map(([, title, cols]) => `${title}${cols ? " +cols" : ""}`), ["New: tuned to how this panel's inks really mix +cols", "Classic error diffusion", "Without diffusion"]);
+  const methods = [...list.matchAll(/<label class="mx-o" data-m="([^"]+)"><input class="vh" type="radio" id="fx1-dither-\d" name="fx1-dither" value="&quot;[^&]+&quot;"( checked)?><span class="mx-r"><span class="mx-rd" aria-hidden="true"><\/span><span class="mx-t"><span class="mx-n"><span>([^<]+)<\/span>(<span class="tag-new">New<\/span>)?<svg class="mx-q" data-m="[^"]+" viewBox="0 0 14 14" role="img" hidden>.*?<\/svg><\/span><span class="mx-d">([^<]+)<\/span><span class="mx-st"><\/span><\/span><span class="mx-ms num" title="[^"]+"><\/span><span class="mx-pv" data-sample="dither:([^"]+)" data-keep="dither:[^"]+" aria-hidden="true"><span class="mx-view"><img alt="" decoding="async"><\/span><span class="mx-dots"><img alt="" decoding="async"><\/span><\/span><\/span><\/label>/g)];
+  assert.deepEqual(methods.map(([, id]) => id), ["feedback", "balance", "print", "jarvis-judice-ninke", "floyd-steinberg", "atkinson", "sierra-2", "bayer", "blue-noise", "none"]);
+  assert.deepEqual(methods.filter(([, , checked]) => checked).map(([, id]) => id), ["feedback"]);
+  assert.deepEqual(methods.filter(([, , , , fresh]) => fresh).map(([, id]) => id), RESEARCH);
+  assert.ok(methods.every(([, id, , , , , sample]) => sample === id));
+  assert.match(list, /Sierra 2/);
+  // With a new method the scan does not apply and the preparation is fixed: dimmed, no input, and the hint says why.
+  assert.match(fine(changed), /<div class="fs-row off" data-key="serpentine" data-kind="bool">\s*<div class="fs-k"><span class="fs-label" id="fx1-serpentine-l">Serpentine scan<\/span><span class="fs-hint">Only the four classic methods scan row by row\.<\/span><\/div>\s*<div class="fs-c"><label class="sw"><input disabled class="vh" type="checkbox"/);
+  assert.match(fine(changed), /<div class="fs-row off" data-key="prepare" data-kind="enum">[\s\S]*?<span class="fs-hint">Feedback always uses the ink mixtures\.<\/span>[\s\S]*?<input disabled class="vh" type="radio" id="fx1-prepare-0" name="fx1-prepare" value="&quot;calibrated&quot;"><span>Calibrated<\/span><\/label><label class="ch-o"><input disabled class="vh" type="radio" id="fx1-prepare-1" name="fx1-prepare" value="&quot;mixtures&quot;" checked><span>Ink mixtures<span class="tag-new">New<\/span><\/span>/);
+  // With a classic one both take input; the custom inks say when they are used.
+  assert.match(fine(plain), /<div class="fs-row" data-key="serpentine" data-kind="bool">[\s\S]*?<span class="fs-hint">Alternate the scan direction on each row\.<\/span>/);
+  assert.match(fine(plain), /<div class="fs-row" data-key="prepare" data-kind="enum">[\s\S]*?Each ink by its measured colour, as until now\./);
+  assert.match(fine(plain), /<div class="fs-row off" data-key="custom_inks" data-kind="set">[\s\S]*?Used with the inks set to Custom\. Black and white are always included\./);
+  assert.match(fine(plain), /data-key="optimize" data-kind="bool">[\s\S]*?Sets exposure and contrast from each photo\./);
+  assert.match(fine(plain), /data-key="brightness" data-kind="range">[\s\S]*?<output class="val num" for="fx1-brightness">100 %<\/output>/);
+  assert.equal(settings.labelOf("dither"), "Mixing method", "the word an owner reads, in the status line's list of changes too");
+});
+
+test("settings form (OpenPaper): a row that holds another row's choices reads its own; a colour picks Two-tone; a method brings its preparation", async () => {
+  // readForm, on stand-ins for the rows: what each row is asked for is what counts.
+  /** @type {string[]} */
+  const asked = [];
+  const row = (/** @type {Record<string, string>} */ dataset, /** @type {Record<string, any>} */ answers) => ({ dataset, querySelector: (/** @type {string} */ selector) => (asked.push(selector), answers[selector] ?? null) });
+  const g = /** @type {any} */ (globalThis);
+  const had = g.HTMLSelectElement;
+  g.HTMLSelectElement = class {};
+  try {
+    const form = {
+      querySelectorAll: () => [
+        row({ key: "look", kind: "enum", radio: "fx1-look" }, { 'input[type=radio][name="fx1-look"]:checked': { value: '"grain"' }, "input[type=radio]:checked": { value: '"red"' } }),
+        row({ key: "accent", kind: "enum" }, { "input[type=radio]:checked": { value: '"red"' } }),
+      ],
+    };
+    assert.deepEqual(settings.readForm(form), { look: "grain", accent: "red" }, "the look, not the colour that stands before it in the card");
+    assert.ok(asked.includes('input[type=radio][name="fx1-look"]:checked'));
+  } finally {
+    if (had === undefined) delete g.HTMLSelectElement;
+    else g.HTMLSelectElement = had;
+  }
+  const source = await readFile(resolve(webRoot, "frames/settings.js"), "utf8");
+  const sync = functionSource(source, "syncPicture");
+  assert.match(sync, /if \(key === "accent"\) choose\("look", "twotone"\);/);
+  assert.match(sync, /if \(key === "dither"\) \{\s*choose\("prepare", isNew\(values\.dither\) \? "mixtures" : \(looks\?\.\[String\(values\.look\)\]\?\.prepare \?\? "calibrated"\)\);/);
+  assert.match(sync, /row\.classList\.toggle\("off", rule\.off\);\s*for \(const input of row\.querySelectorAll\("input"\)\) input\.disabled = rule\.off;/);
+  assert.match(sync, /if \(key === "look" \|\| key === "accent"\) return;/, "a look just chosen: Fine-tune's line follows with pixdcon's answer");
+  // The page runs it on every input of an OpenPaper form, before the change is read and sent; a click on a colour that
+  // is chosen already still picks Two-tone.
+  const page = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(functionSource(page, "onInput"), /if \(row instanceof HTMLElement\) syncRow\(row\);\s*(?:\/\/[^\n]*\n\s*)*if \(card\.frame\.type === "openpaper" && card\.form\) syncPicture\(card\.form, looksOf\(\), row instanceof HTMLElement \? \(row\.dataset\.key \?\? ""\) : ""\);[\s\S]*card\.saver\.edited\(/);
+  assert.match(functionSource(page, "onClick"), /if \(event\.target instanceof Element && event\.target\.matches\?\.\("\.lk-ink input"\)\) \{\s*pickTwoTone\(event\.target\);\s*return;\s*\}/);
+  /** @type {string[]} */
+  const edited = [];
+  const look = { checked: false };
+  const card = { saver: { edited: (/** @type {string} */ key, /** @type {boolean} */ typed) => void edited.push(`${key}:${typed}`) } };
+  class Input {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value === look;
+    }
+  }
+  const form = { dataset: { name: "living-room" }, querySelector: (/** @type {string} */ selector) => (assert.equal(selector, `.fs-row[data-key="look"] input[type=radio][value='"twotone"']`), look) };
+  const pickTwoTone = runInNewContext(`${functionSource(page, "pickTwoTone")}\npickTwoTone`, { cards: new Map([["living-room", card]]), HTMLElement: class { static [Symbol.hasInstance](/** @type {any} */ v) { return v === form; } }, HTMLInputElement: Input });
+  pickTwoTone({ closest: () => form });
+  assert.deepEqual([look.checked, edited], [true, ["look:false"]]);
+  pickTwoTone({ closest: () => form });
+  assert.deepEqual(edited, ["look:false"], "Two-tone is the look already: nothing more to send");
+});
+
+test("frame status (OpenPaper): the next picture in the status line, the chips and what a screen reader hears, in every state", () => {
+  const { nextPictureItem, openPaperStatusHtml, openPaperLiveText } = openpaper;
+  const render = (/** @type {Record<string, unknown>} */ more) => ({ id: KEY("a"), guid: "AAAA-1", look: "natural", mixing: "balance", state: "ready", progress: null, etaMs: null, error: null, ...more });
+  assert.equal(nextPictureItem(null), "");
+  assert.equal(nextPictureItem(render({})), '<span class="fp-s"><span class="fp-k">Next picture</span><span class="fp-v">ready</span></span>');
+  // Rendering: a row of its own, with how far it is when pixdcon knows, and a meter for the share.
+  assert.equal(text(nextPictureItem(render({ state: "rendering", progress: 0.4, etaMs: 11_200 }))), "Next picture rendering… 40 % · ~12 s");
+  assert.match(nextPictureItem(render({ state: "rendering", progress: 0.4, etaMs: 11_200 })), /^<span class="fp-s fp-change fp-next wait"><svg class="i sm spin".*<b>Next picture<\/b><span>rendering… <span class="num">40 %<\/span> · <span class="num">~12 s<\/span><\/span><span class="chip-m" aria-hidden="true"><i style="width:40%"><\/i><\/span><\/span>$/);
+  assert.equal(text(nextPictureItem(render({ state: "rendering", progress: 0.4 }))), "Next picture rendering… 40 %");
+  assert.equal(text(nextPictureItem(render({ state: "rendering" }))), "Next picture rendering…", "neither figure: neither is made up");
+  assert.doesNotMatch(nextPictureItem(render({ state: "rendering" })), /chip-m|NaN|null|undefined/);
+  assert.equal(text(nextPictureItem(render({ state: "queued" }))), "Next picture queued");
+  assert.match(nextPictureItem(render({ state: "missing" })), /^<span class="fp-s" title="It has no render\. One is made before the frame gets it; until then the frame keeps its picture\."><span class="fp-k">Next picture<\/span><span class="fp-v">not rendered yet<\/span><\/span>$/);
+  // Failed: red, and what it means for the frame; after three failures the frame gets the method until now.
+  assert.match(nextPictureItem(render({ state: "failed", error: "Render timed out" })), /^<span class="fp-s fp-change fp-next bad"><svg class="i sm" aria-hidden="true"><use href="#i-alert"\/><\/svg><b>Next picture<\/b><span>not rendered · the frame keeps its picture<\/span><\/span>$/);
+  assert.equal(text(nextPictureItem(render({ state: "failed", error: "Render timed out", fallback: true }))), "Next picture comes with Jarvis–Judice–Ninke · Balance failed three times");
+  // In the line: after the battery, before what waits for the frame.
+  const line = openPaperStatusHtml(paper({ render: render({ state: "queued" }), pictureActions: [{ kind: "Settings: dither", status: "pending" }] }), NOW);
+  assert.match(text(line), /^Seen Next fetch 14:32 · in 3:10 Battery 4\.05 V · low Next picture queued Settings changed waiting for the frame$/);
+  assert.doesNotMatch(openPaperStatusHtml(paper({ render: null }), NOW), /Next picture/);
+  // The screen reader hears the state, never a percentage: it is said again only when it changes.
+  assert.equal(openPaperLiveText(paper({ render: render({ state: "rendering", progress: 0.1 }) }), NOW), "Normal operation. The next picture is being rendered.");
+  assert.equal(openPaperLiveText(paper({ render: render({ state: "rendering", progress: 0.9 }) }), NOW), "Normal operation. The next picture is being rendered.");
+  assert.equal(openPaperLiveText(paper({ render: render({ state: "failed" }), testMode: { startedAt: NOW, until: NOW + 60_000 }, pictureActions: [{ kind: "Next photo", status: "pending" }] }), NOW), "Test mode is on. 1 change waiting for the frame. The next picture was not rendered.");
+  assert.deepEqual(["ready", "queued", "missing"].map((state) => openPaperLiveText(paper({ render: render({ state }) }), NOW)), ["Normal operation. The next picture is ready.", "Normal operation. The next picture is queued.", "Normal operation. The next picture is not rendered yet."]);
+  assert.equal(openPaperLiveText(paper({ render: null }), NOW), "Normal operation.");
+  // The chips (the card's head and the Display Admin's): only while it is not simply ready.
+  const chips = (/** @type {Record<string, unknown>} */ more) => parts.chipsHtml(paper(more), {}, NOW);
+  assert.doesNotMatch(chips({}), /Next picture|next picture|Test mode/);
+  assert.match(chips({ render: render({ state: "rendering", progress: 0.4 }) }), /<span class="chip" title="The picture this frame gets next"><svg class="i sm spin".*<span class="num">40 %<\/span><span class="chip-d">next picture rendering<\/span><span class="chip-m" aria-hidden="true"><i style="width:40%"><\/i><\/span><\/span>$/);
+  assert.match(chips({ render: render({ state: "rendering" }) }), /<span class="chip-d">next picture rendering<\/span><\/span>$/);
+  assert.match(chips({ render: render({ state: "queued" }) }), /Next picture<span class="chip-d">queued<\/span><\/span>$/);
+  assert.match(chips({ render: render({ state: "missing" }) }), /Next picture<span class="chip-d">not rendered yet<\/span><\/span>$/);
+  assert.match(chips({ render: render({ state: "failed" }) }), /<span class="chip bad" title="The picture this frame gets next">.*Next picture not rendered<\/span>$/);
+  assert.match(chips({ testMode: { startedAt: NOW, until: NOW + 1 } }), /<span class="chip">.*Test mode<\/span>$/);
+  assert.doesNotMatch(chips({ testMode: { startedAt: NOW - 2, until: NOW } }), /Test mode/);
+  assert.doesNotMatch(parts.chipsHtml({ ...paper({ render: render({ state: "failed" }) }), type: "inkplate" }, {}, NOW), /Next picture/);
+});
+
+test("frame caption and alert (OpenPaper): what the drawing shows and in which look; the alert when the next picture was not rendered", () => {
+  const { paperCaptionHtml, renderAlertHtml } = renders;
+  const view = { looks: PRESETS, total: 24, now: NOW };
+  const showing = { guid: "AAAA-1", taken: "2026-08-14", nextChangeAt: NOW + 3_600_000 };
+  assert.equal(text(paperCaptionHtml(paper(), { showing }, view)), "Offered to the frame · taken 14 Aug 2026 Natural · next change 15:28");
+  assert.equal(text(paperCaptionHtml(paper(), { showing: { ...showing, nextChangeAt: NOW - 1 } }, view)), "Offered to the frame · taken 14 Aug 2026 Natural", "a change that is overdue is not promised");
+  // New settings: the frame keeps what it has until the new picture is ready.
+  for (const state of ["rendering", "queued", "missing"])
+    assert.equal(text(paperCaptionHtml(paper({ render: { ...paper().render, mixing: "feedback", state } }), { showing }, view)), "Offered to the frame · taken 14 Aug 2026 Natural · Feedback · kept until the new picture is ready", state);
+  // A photo chosen to come, with its way back; without its render it is rendered first.
+  const next = { guid: "AAAA-2", taken: "2026-08-03", index: 5 };
+  assert.equal(text(paperCaptionHtml(paper(), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 Natural · comes on the frame's next fetch Keep its own order");
+  assert.match(paperCaptionHtml(paper(), { showing, next }, view), /<button class="link" type="button" data-act="pick" data-step="clear" data-name="living-room">Keep its own order<\/button>/);
+  assert.equal(text(paperCaptionHtml(paper({ render: { ...paper().render, state: "queued" } }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 Natural · rendered first, then it comes Keep its own order");
+  assert.equal(text(paperCaptionHtml(paper({ render: { ...paper().render, state: "failed" } }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 Natural · not rendered Keep its own order");
+  // B5: no line of a caption ends in a separator, however it wraps. The way back is an item of its own beside the
+  // words (a gap, no dot); every other line is joined from what it has to say, and from nothing else.
+  assert.match(paperCaptionHtml(paper(), { showing, next }, view), /<span class="cap-act"><span>Natural · comes on the frame's next fetch<\/span><button class="link"/);
+  const dangling = /·\s*(?:<\/span>|<button|$)|<span>\s*·/;
+  for (const [name, html] of /** @type {Array<[string, string]>} */ ([
+    ["up next", paperCaptionHtml(paper(), { showing, next }, view)],
+    ["up next, no look known", paperCaptionHtml(paper({ render: null }), { showing, next }, view)],
+    ["up next, no day", paperCaptionHtml(paper(), { showing, next: { guid: "AAAA-2", taken: "", index: 0 } }, view)],
+    ["offered", paperCaptionHtml(paper(), { showing }, view)],
+    ["offered, change overdue", paperCaptionHtml(paper(), { showing: { ...showing, nextChangeAt: NOW - 1 } }, view)],
+    ["offered, no render", paperCaptionHtml(paper({ render: null }), { showing: { guid: "AAAA-1", taken: "" } }, view)],
+    ["offered, pending", paperCaptionHtml(paper({ render: { ...paper().render, state: "missing" } }), { showing }, view)],
+    ["comparison", paperCaptionHtml(comparing(), { showing }, view)],
+    ["comparison, no day", paperCaptionHtml(comparing({ taken: null }), { showing }, view)],
+    ["test card", paperCaptionHtml(paper({ testCard: true }), { showing }, view)],
+    ["inkplate", parts.nextCaptionHtml({ name: "inkplate6", settings: {} }, { taken: "2023-12-05", index: 57 }, 196)],
+  ])) {
+    assert.doesNotMatch(html, dangling, name);
+    assert.doesNotMatch(text(html), /·$|^·|· ·/, name);
+  }
+  assert.equal(text(paperCaptionHtml(paper({ render: null }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 comes on the frame's next fetch Keep its own order");
+  // A comparison, as it stands; a test card.
+  assert.equal(text(paperCaptionHtml(comparing(), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · being rendered");
+  assert.equal(text(paperCaptionHtml(comparing({ state: "ready" }), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · comes on the frame's next fetch");
+  assert.equal(text(paperCaptionHtml(comparing({ state: "ready", offered: true }), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · on the frame");
+  assert.equal(text(paperCaptionHtml(comparing({ state: "failed" }), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · not rendered");
+  assert.equal(text(paperCaptionHtml(paper({ testCard: true, render: { ...paper().render, guid: "test-card" } }), { showing }, view)), "Test card Stays until a photo is chosen here or at the frame");
+  assert.equal(paperCaptionHtml(paper({ render: null }), {}, view), "", "a frame that was offered nothing yet");
+  assert.equal(paperCaptionHtml(paper({ render: null }), undefined), "");
+  // The alert: only for a failure; what failed, why, what the frame does, and the two ways on.
+  for (const state of ["ready", "rendering", "queued", "missing"]) assert.equal(renderAlertHtml(paper({ render: { ...paper().render, state } }), PRESETS), "", state);
+  assert.equal(renderAlertHtml(paper({ render: null }), PRESETS), "");
+  const failed = paper({ render: { ...paper().render, mixing: "balance", state: "failed", error: "Render timed out" } });
+  assert.equal(text(renderAlertHtml(failed, PRESETS)), "The next picture was not rendered. Natural · Balance: Render timed out. The frame keeps the picture it shows; pixdcon tries again by itself. Try again · See Rendering");
+  assert.match(renderAlertHtml(failed, PRESETS), new RegExp(`<button class="link" type="button" data-act="rq-retry" data-name="living-room" data-id="${KEY("a")}">Try again</button> · <button class="link" type="button" data-act="rq-show" data-name="living-room">See Rendering</button></span>$`));
+  assert.equal(text(renderAlertHtml({ ...failed, render: { ...failed.render, fallback: true } }, PRESETS)), "The next picture comes with Jarvis–Judice–Ninke. Natural · Balance failed three times (Render timed out); the look stays as it is set. Try again · See Rendering");
+  assert.match(text(renderAlertHtml({ ...failed, render: { ...failed.render, error: "<b>x</b>" } }, PRESETS)), /Natural · Balance: &lt;b&gt;x&lt;\/b&gt;\./, "pixdcon's words are escaped");
+});
+
+test("Compare on the frame: one block that sends the comparison, says where it is, and takes the winner once the frame has it", () => {
+  const { compareHtml, comparePointerHtml, compareState, quarterOf, quarterText } = renders;
+  // Nothing up: the four quarters as they lie on the panel, the frame's own method last, and the one primary action.
+  const idle = compareHtml(paper(), NOW);
+  assert.equal(compareState(paper()), "idle");
+  assert.equal(text(idle), "Compare on the frame The photo on the frame in four quarters, each labelled with its method. Feedback New Balance New Print New JJN Current Send the comparison");
+  assert.match(idle, /<div class="cp-q" role="group" aria-label="The four quarters, as they lie on the panel"><span class="cp-c"><span>Feedback<\/span><small>New<\/small><\/span>/);
+  assert.match(idle, /<div class="cp-a"><button class="btn primary" type="button" data-act="op-comparison" data-name="living-room">Send the comparison<\/button><p class="cp-s slot"><\/p><\/div>$/);
+  assert.equal((idle.match(/<button/g) ?? []).length, 1);
+  // B1: no method lies in two quarters. With one of the three new methods as the photo's own, the last quarter is the
+  // method until now (as pixdcon renders it), and "Current" marks the photo's own method where it lies.
+  assert.match(text(compareHtml(paper({ settings: { ...paper().settings, dither: "print" } }), NOW)), /Feedback New Balance New Print Current JJN Send the comparison$/);
+  for (const dither of ["feedback", "balance", "print", "jarvis-judice-ninke", "atkinson", "none"]) {
+    const frame = paper({ settings: { ...paper().settings, dither } });
+    for (const html of [compareHtml(frame, NOW), compareHtml({ ...frame, testCard: true, comparison: { ...comparing().comparison, methods: SERVER_COMPARISON(dither), current: dither, state: "ready", offered: true } }, NOW)]) {
+      const cells = [...html.matchAll(/class="cp-c"[^>]*>(?:<span>)?(?:Use |Keep )?([^<]+)<\/span>(?:<small>(\w+)<\/small>)?/g)].map(([, word, tag]) => `${word}${tag ? `:${tag}` : ""}`);
+      assert.equal(cells.length, 4, dither);
+      assert.equal(new Set(cells.map((cell) => cell.split(":")[0])).size, 4, `${dither}: ${cells.join(" · ")}`);
+      assert.deepEqual(cells.filter((cell) => cell.endsWith(":Current")), [`${looks.methodOf(dither).short}:Current`], dither);
+    }
+  }
+  // The caption under the drawing says the same four, none twice.
+  assert.equal(text(renders.paperCaptionHtml({ ...paper({ settings: { ...paper().settings, dither: "feedback" } }), testCard: true, comparison: { ...comparing().comparison, methods: SERVER_COMPARISON("feedback"), current: "feedback" } }, {}, {})), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · being rendered");
+  // The photo a comparison would be of has a look of its own: its method is the look's, whatever the frame's is.
+  assert.match(text(compareHtml(paper({ settings: { ...paper().settings, dither: "feedback" } }), NOW, { current: "jarvis-judice-ninke" })), /Feedback New Balance New Print New JJN Current Send/);
+  assert.deepEqual([renders.compareCurrent(paper()), renders.compareCurrent(paper(), "bayer"), renders.compareCurrent(comparing({ current: "print" }), "bayer")], ["jarvis-judice-ninke", "bayer", "print"]);
+  // On its way: where it is, in pixdcon's figures when it has them; the button takes it back.
+  const rendering = compareHtml(comparing(), NOW);
+  assert.equal(compareState(comparing()), "rendering");
+  assert.match(text(rendering), /JJN Current Cancel Rendering the four quarters… 40 % · about 12 s left$/);
+  assert.match(rendering, /<button class="btn" type="button" data-act="cp-back" data-name="living-room">Cancel<\/button><p class="cp-s slot wait">/);
+  assert.match(text(compareHtml(comparing({ progress: null, etaMs: null }), NOW)), /Cancel Rendering the four quarters…$/);
+  assert.match(text(compareHtml(comparing({ state: "queued", progress: null, etaMs: null }), NOW)), /Cancel Queued: it is rendered as soon as the renderer is free\.$/);
+  assert.match(text(compareHtml(comparing({ state: "missing", progress: null, etaMs: null }), NOW)), /Cancel Not rendered yet\.$/);
+  // Not rendered: why, what the frame does, and the two ways on.
+  const failed = compareHtml(comparing({ state: "failed", error: "Not enough memory" }), NOW);
+  assert.equal(compareState(comparing({ state: "failed" })), "failed");
+  assert.match(text(failed), /Try again Back to the photos Not rendered: Not enough memory\. The frame keeps the picture it shows\.$/);
+  assert.match(failed, new RegExp(`data-act="rq-retry" data-name="living-room" data-id="${KEY("c")}">`));
+  assert.match(failed, /<p class="cp-s slot bad">/);
+  // Rendered: it waits for the frame's fetch, with the time when that is known and ahead.
+  const waiting = compareHtml(comparing({ state: "ready", progress: 1 }), NOW);
+  assert.equal(compareState(comparing({ state: "ready" })), "waiting");
+  assert.match(text(waiting), /Back to the photos Rendered\. It comes on the frame's next fetch, 14:32 · in 3:10\.$/);
+  assert.match(waiting, new RegExp(`<span class="num" data-op-countdown="${NOW + 190_000}">3:10</span>`), "the countdown is the page's ticker's");
+  assert.match(text(compareHtml({ ...comparing({ state: "ready" }), nextFetchAt: null }, NOW)), /Rendered\. It comes on the frame's next fetch\.$/);
+  assert.match(text(compareHtml({ ...comparing({ state: "ready" }), nextFetchAt: NOW - 5 }, NOW)), /Rendered\. It comes on the frame's next fetch\.$/);
+  // On the frame: the four cells are the buttons that take the winner; the frame's own method is kept.
+  const shown = compareHtml(comparing({ state: "ready", offered: true }), NOW);
+  assert.equal(compareState(comparing({ state: "ready", offered: true })), "shown");
+  assert.equal(compareState(comparing({ state: "ready", deliveredAt: NOW })), "shown");
+  assert.equal(text(shown), "Compare on the frame On the frame now. Judge from across the room, then look at faces and sky up close. Which quarter wins? Use Feedback New Use Balance New Use Print New Keep JJN Current Back to the photos");
+  assert.deepEqual([...shown.matchAll(/<button class="cp-c" type="button" data-act="cp-use" data-name="living-room" data-method="([^"]+)" data-q="(\d)" aria-label="([^"]+)">/g)].map(([, method, q, label]) => `${q}:${method}:${label}`), [
+    "0:feedback:Use Feedback, the top left quarter",
+    "1:balance:Use Balance, the top right quarter",
+    "2:print:Use Print, the bottom left quarter",
+    "3:jarvis-judice-ninke:Keep Jarvis–Judice–Ninke, the bottom right quarter",
+  ]);
+  assert.match(shown, /<div class="cp-q" role="group" aria-label="Choose the method that wins">/);
+  assert.match(shown, /<button class="btn" type="button" data-act="cp-back" data-name="living-room">Back to the photos<\/button>/);
+  // With Feedback as the photo's own: it is kept where it lies, and the method until now can be taken like the others.
+  const mine = compareHtml({ ...paper({ settings: { ...paper().settings, dither: "feedback" } }), testCard: true, comparison: { ...comparing().comparison, methods: SERVER_COMPARISON("feedback"), current: "feedback", state: "ready", offered: true } }, NOW);
+  assert.deepEqual([...mine.matchAll(/data-method="([^"]+)" data-q="(\d)" aria-label="([^"]+)"><span>([^<]+)<\/span>(?:<small>(\w+)<\/small>)?/g)].map(([, method, q, label, word, tag]) => `${q}:${method}:${label}:${word}:${tag ?? ""}`), [
+    "0:feedback:Keep Feedback, the top left quarter:Keep Feedback:Current",
+    "1:balance:Use Balance, the top right quarter:Use Balance:New",
+    "2:print:Use Print, the bottom left quarter:Use Print:New",
+    "3:jarvis-judice-ninke:Use Jarvis–Judice–Ninke, the bottom right quarter:Use JJN:",
+  ]);
+  // A5: a photo with a look of its own says before the click what taking another method does to it.
+  const owned = compareHtml({ ...comparing({ state: "ready", offered: true }), photoLooks: { "AAAA-1": "vivid" } }, NOW);
+  assert.match(text(owned), /Which quarter wins\? This photo has a look of its own \(Vivid\), which sets its method: taking another method removes that look\. Use Feedback/);
+  assert.doesNotMatch(text(compareHtml({ ...comparing({ state: "ready", offered: true }), photoLooks: { "AAAA-9": "vivid" } }, NOW)), /look of its own/, "another photo's look says nothing here");
+  assert.doesNotMatch(text(compareHtml({ ...comparing({ state: "ready" }), photoLooks: { "AAAA-1": "vivid" } }, NOW)), /look of its own/, "not before it is on the frame");
+  // How the last step went stands in the block's line, whatever the state.
+  assert.match(text(compareHtml(paper(), NOW, { note: { text: "Feedback it is. The photo returns in it on the frame's next fetch.", tone: "ok" } })), /Send the comparison Feedback it is\. The photo returns in it on the frame's next fetch\.$/);
+  assert.match(compareHtml(comparing({ state: "ready", offered: true }), NOW, { note: { text: "pixdcon did not answer in time", tone: "bad" } }), /<p class="cp-s slot bad">.*<span>pixdcon did not answer in time<\/span><\/p>/);
+  // Beside "Mixing method": the same send, or where the comparison is.
+  assert.match(comparePointerHtml(paper()), /^<button class="link" type="button" data-act="op-comparison" data-name="living-room">.*Compare on the frame<\/button>$/);
+  assert.deepEqual([comparing(), comparing({ state: "failed" }), comparing({ state: "ready" }), comparing({ state: "ready", offered: true })].map((frame) => text(comparePointerHtml(frame))), ["Rendering the comparison…", "Comparison not rendered", "Comparison on its way to the frame", "Comparison on the frame"]);
+  // While it is on its way to the frame or on it, each compared method's row shows its quarter.
+  const up = comparing({ state: "ready", offered: true });
+  assert.deepEqual(["feedback", "balance", "print", "jarvis-judice-ninke", "atkinson"].map((method) => quarterOf(up, method)), [0, 1, 2, 3, -1]);
+  assert.deepEqual(["feedback", "jarvis-judice-ninke"].map((method) => quarterOf(comparing(), method)), [-1, -1], "not while it is still being rendered");
+  assert.equal(quarterOf(paper(), "feedback"), -1);
+  // The photo's own method is one of the first three: it has that quarter, and the last one is the method until now.
+  const own = comparing({ state: "ready", methods: SERVER_COMPARISON("balance"), current: "balance" });
+  assert.deepEqual(["balance", "jarvis-judice-ninke", "atkinson"].map((method) => quarterOf(own, method)), [1, 3, -1]);
+  assert.equal(quarterText(2), "The bottom left quarter of the comparison");
+  // The block's line moves with every answer (percent, countdown), so it is no live region; what a screen reader hears
+  // is a sentence per state, in a line of the card that stays.
+  for (const html of [idle, rendering, failed, waiting, shown]) assert.doesNotMatch(html, /aria-live|role="status"/);
+  const { compareLiveText } = renders;
+  assert.deepEqual(
+    [paper(), comparing(), comparing({ progress: 0.9 }), comparing({ state: "failed" }), comparing({ state: "ready" }), comparing({ state: "ready", offered: true })].map((frame) => compareLiveText(frame, null)),
+    ["", "The comparison is being rendered.", "The comparison is being rendered.", "The comparison was not rendered.", "The comparison is rendered. It comes on the frame's next fetch.", "The comparison is on the frame. Choose the method that wins."],
+  );
+  assert.equal(compareLiveText(paper(), { text: "Print it is.", tone: "ok" }), "Print it is.");
+});
+
+test("Rendering section: loading, idle, a render that runs, what waits, a failure with Try again, and the last renders", () => {
+  const { queueHtml, queueSummary, recentHtml, typicalMs, seconds, progressText } = renders;
+  const view = { name: "living-room", clients: CLIENTS, looks: PRESETS };
+  // Before the first answer, and when it could not be had.
+  assert.equal(text(queueHtml(null, view)), "Loading…");
+  assert.equal(text(queueHtml(null, { ...view, error: "pixdcon did not answer in time" })), "How the renders stand could not be loaded: pixdcon did not answer in time");
+  assert.equal(queueSummary(null), "");
+  // Idle: said as far as it is known.
+  const idle = { ...busyStats(), queue: [], failures: [], recent: [] };
+  assert.equal(queueSummary(idle), "All frames · idle");
+  assert.equal(text(queueHtml(idle, view)), "Nothing to render. The next picture of every frame is ready.");
+  assert.equal(text(queueHtml(idle, { ...view, clients: [paper({ render: { state: "missing" } })] })), "Nothing to render.", "not every next picture is there: not claimed");
+  assert.equal(text(queueHtml(idle, { ...view, clients: [paper()] })), "Nothing to render. The next picture of the frame is ready.");
+  assert.doesNotMatch(queueHtml(idle, view), /rq-recent|rq-fail|rq-now|rq-list/);
+  // Busy: the failure first, then what runs with its bar, then what waits, each with whose it is and what for.
+  const stats = busyStats();
+  assert.equal(queueSummary(stats), "All frames · 1 rendering · 2 waiting · 1 not rendered");
+  const html = queueHtml(stats, view);
+  assert.deepEqual([html.indexOf('class="rq-fail"'), html.indexOf('class="rq-now"'), html.indexOf('class="rq-list"')].map((at, i, all) => at > (all[i - 1] ?? -1)), [true, true, true]);
+  const fail = html.slice(html.indexOf('<div class="rq-fail"'), html.indexOf('<div class="rq-now"'));
+  assert.equal(text(fail), "Not rendered · Taken 14 Aug 2026 · Natural · Balance Render timed out · for Living room frame. pixdcon tries again by itself after a pause; a frame that waits for it keeps its picture. Try again");
+  assert.match(fail, new RegExp(`<button class="btn" type="button" data-act="rq-retry" data-name="living-room" data-id="${KEY("4")}">`));
+  assert.match(fail, /<img class="rq-th" alt="" loading="lazy" decoding="async" src="\/api\/v2\/frames\/photos\/AAAA-1\.jpg">/);
+  const now = html.slice(html.indexOf('<div class="rq-now"'), html.indexOf('<ol class="rq-list"'));
+  assert.equal(text(now), "Taken 14 Aug 2026 Living room frame · the picture it gets next Natural · Feedback 40 % rendered about 12 s left");
+  assert.match(now, /<div class="fa-bar" role="progressbar" aria-label="Rendering: Taken 14 Aug 2026" aria-valuemin="0" aria-valuemax="100" aria-valuenow="40"><span class="fa-fill" style="width:40%"><\/span><\/div>/);
+  const list = html.slice(html.indexOf('<ol class="rq-list"'));
+  assert.deepEqual([...list.matchAll(/<li class="rq-row">.*?<\/li>/g)].map(([row]) => text(row)), ["Taken 3 Aug 2026 Living room frame · next picture, rendered ahead Natural · Feedback", "Taken 11 Jul 2026 Hallway frame · a sample for the looks Natural"]);
+  // A render pixdcon has no figures for yet: an indeterminate bar, no percent, no time.
+  const unknown = queueHtml({ ...stats, queue: [{ ...stats.queue[0], progress: null, etaMs: null }], failures: [] }, view);
+  assert.match(unknown, /<div class="fa-bar ind" role="progressbar" aria-label="Rendering: Taken 14 Aug 2026" aria-valuemin="0" aria-valuemax="100"><span class="fa-fill"><\/span><\/div>\s*<div class="fa-phase"><span>Rendering…<\/span><span class="num"><\/span><\/div>/);
+  assert.doesNotMatch(unknown, /aria-valuenow|NaN|null|undefined/);
+  // What a job is for: a fetch, the page's preview, a comparison with its four methods, a test card.
+  const kinds = queueHtml({ ...stats, failures: [], recent: [], queue: [
+    { ...stats.queue[1], reason: "fetch" }, { ...stats.queue[1], reason: "preview" },
+    { ...stats.queue[1], kind: "comparison", reason: null }, { ...stats.queue[1], kind: "card", guid: "test-card", taken: null, reason: null }, { ...stats.queue[1], taken: null, reason: null },
+  ] }, { ...view, clients: [comparing()] });
+  assert.deepEqual([...kinds.matchAll(/<li class="rq-row">.*?<\/li>/g)].map(([row]) => text(row)), [
+    "Taken 3 Aug 2026 Living room frame · the frame is waiting for it Natural · Feedback",
+    "Taken 3 Aug 2026 Living room frame · for the picture on this page Natural · Feedback",
+    "Comparison card Living room frame · the photo on the frame, four ways Feedback Balance Print JJN",
+    "Test card Living room frame · test card Test card",
+    "A photo no longer in the album Living room frame Natural · Feedback",
+  ]);
+  assert.match(kinds, /<li class="rq-row"><span class="rq-th" aria-hidden="true"><\/span><span class="rq-rt"><span class="rq-n">Test card<\/span>/, "a card has no photo to show");
+  // Failures: after three the frame gets the method until now; one recovered after a restart is named as far as it is known; more than four are counted.
+  const third = queueHtml({ ...stats, queue: [], failures: [{ ...stats.failures[0], count: 3 }] }, view);
+  assert.match(text(third), /Render timed out · 3 times · for Living room frame\. A frame that needs it gets this photo with Jarvis–Judice–Ninke instead\. Try again/);
+  assert.match(text(queueHtml({ ...stats, queue: [], failures: [{ id: KEY("9"), guid: "AAAA-9", taken: null, look: null, mixing: null, kind: null, frame: null, error: "Render interrupted", count: 2, at: NOW }] }, view)), /^Not rendered · A photo no longer in the album Render interrupted · 2 times\. pixdcon tries again by itself/);
+  const many = queueHtml({ ...stats, queue: [], failures: Array.from({ length: 6 }, (_, i) => ({ ...stats.failures[0], id: KEY(String(i)) })) }, view);
+  assert.equal((many.match(/class="rq-fail"/g) ?? []).length, 4);
+  assert.match(many, /<p class="rq-more">and 2 more renders not rendered<\/p>/);
+  // The last renders are no part of what is written anew with every answer (A7): the queue holds no <details>, so
+  // nothing the keyboard can stand on goes when a percent changes. They are the rows of a list that stays (settings.js
+  // writes its element once, frames.js fills it): how many, and the newest eight; a failure reads as one.
+  assert.doesNotMatch(html, /<details|<summary|rq-recent/);
+  const recent = recentHtml(stats, view);
+  assert.equal(recent.count, 5);
+  assert.deepEqual(recentHtml(null, view), { count: 0, rows: "" });
+  assert.deepEqual(recentHtml({ ...stats, recent: [] }, view), { count: 0, rows: "" });
+  assert.deepEqual([...recent.rows.matchAll(/<li( class="bad")?>(.*?)<\/li>/g)].map(([, bad, row]) => `${bad ? "!" : ""}${text(row)}`), [
+    "!Taken 14 Aug 2026 · Render timed out Natural · Balance 60 s 14:27",
+    "Taken 3 Aug 2026 Natural 2.4 s 14:16",
+    "Taken 3 Aug 2026 Natural · Feedback 14 s 14:13",
+    "Taken 11 Jul 2026 Natural · Feedback 13 s 14:13",
+    "Comparison card Comparison 30 s 14:12",
+  ]);
+  const twenty = recentHtml({ ...stats, recent: Array.from({ length: 20 }, () => stats.recent[1]) }, view);
+  assert.deepEqual([twenty.count, (twenty.rows.match(/<li>/g) ?? []).length], [20, 8], "the newest eight; the count is all pixdcon remembers");
+  // How long one picture takes per method: the median of the photo renders that went through; none for a method without one.
+  const typical = typicalMs(stats.recent);
+  assert.deepEqual([...typical].sort(), [["feedback", 13_000], ["jarvis-judice-ninke", 2380]]);
+  assert.equal(typical.get("balance"), undefined, "a failure is no figure");
+  assert.deepEqual([...typicalMs(undefined)], []);
+  assert.deepEqual([seconds(2380), seconds(9999), seconds(14_200), seconds(0)], ["2.4 s", "10.0 s", "14 s", "0.0 s"]);
+  assert.deepEqual([text(progressText({ progress: 0.4, etaMs: 11_200 })), text(progressText({ progress: 0.4, etaMs: 11_200 }, true)), progressText({ progress: null, etaMs: null }), text(progressText({ progress: 1.7, etaMs: -5 }))], ["40 % · about 12 s left", "40 % · ~12 s", "", "100 %"]);
+});
+
+test("Render cache section: how full, the photos with their renders as chips, the limit's warning, the two deletions that ask in place, and the empty cache", () => {
+  const { cacheHtml, renderGroups, CACHE_FEW, CACHE_MANY, CACHE_WARN_SHARE } = renders;
+  const view = { name: "living-room", clients: CLIENTS, looks: PRESETS };
+  const stats = busyStats();
+  const list = cacheList();
+  assert.equal(text(cacheHtml(null, null, view)), "Loading…");
+  assert.equal(text(cacheHtml(null, null, { ...view, error: "pixdcon answered 500" })), "The render cache could not be loaded: pixdcon answered 500");
+  // One figure and a meter, neutral below the share where the limit matters.
+  const html = cacheHtml(stats, list, view);
+  assert.match(html, /^<div class="rc" data-level="">/);
+  assert.match(html, /<p class="rc-fig"><b class="num">58\.6 MB<\/b><span>of 1\.0 GB<\/span><span class="rc-pct num">6 %<\/span><\/p>\s*<div class="rc-meter" role="meter" aria-label="Render cache in use" aria-valuemin="0" aria-valuemax="100" aria-valuenow="6" aria-valuetext="58\.6 MB of 1\.0 GB"><i style="width:5\.7%"><\/i><\/div>/);
+  assert.match(html, /<dl class="rc-facts"><div><dt>Renders<\/dt><dd class="num">64<\/dd><\/div><div><dt>Photos<\/dt><dd class="num">24<\/dd><\/div><\/dl>/);
+  assert.doesNotMatch(html, /rc-warn/);
+  // A photo's renders by name: the one that fits a frame's settings first and marked, equal names counted, a comparison
+  // as what it is. A9: the mark says what pixdcon's answer says (`frames`: whose settings give that render for this
+  // photo), never that a frame shows the photo: it may never have.
+  const row = html.slice(html.indexOf('<li class="rc-row">'), html.indexOf("</li>"));
+  assert.equal(text(row), "Taken 14 Aug 2026 fits Living room frame Natural Natural · Feedback ×2 Comparison Vivid 4.6 MB");
+  assert.match(row, /<span class="rk use" title="Fits the settings of Living room frame: the render it gets of this photo">Natural<\/span><span class="rk" title="2 renders that differ in tone, crop or caption">Natural · Feedback ×2<\/span><span class="rk" title="Kept; fits no frame&#39;s settings now">Comparison<\/span>/);
+  const shared = cacheHtml(stats, { ...list, photos: [{ ...list.photos[0], renders: [{ ...list.photos[0].renders[0], frames: ["living-room", "hallway"] }] }] }, view);
+  assert.match(shared, /title="Fits the settings of Living room frame and Hallway frame: the render they get of this photo"/);
+  for (const piece of [html, shared, cacheHtml(stats, list, { ...view, ask: "AAAA-1" }), cacheHtml(stats, list, { ...view, ask: "all" })])
+    assert.doesNotMatch(text(piece) + piece, /shows? this render|shown by a frame|a frame shows this/i, "nothing claims a frame shows a render");
+  assert.match(row, /<button class="btn fb-sq rc-del" type="button" data-act="rc-ask" data-name="living-room" data-guid="AAAA-1" aria-label="Delete the renders of the photo taken 14 Aug 2026" title="Delete this photo's renders"><span class="fb-i">/);
+  assert.deepEqual(renderGroups(list.photos[0].renders, PRESETS).map((/** @type {any} */ group) => `${group.name}×${group.n}${group.frames.length ? "*" : ""}`), ["Natural×1*", "Natural · Feedback×2", "Comparison×1", "Vivid×1"]);
+  // A test card's renders are a group of their own, without a photo.
+  assert.match(html, /<li class="rc-row"><span class="rc-th" aria-hidden="true"><\/span><div class="rc-t"><span class="rc-d">Test card<\/span>.*?aria-label="Delete the renders of the test card"/);
+  // The list's line says how much of it is shown; "Show all" when the answer can hold all, else the largest.
+  assert.match(html, /<div class="rc-lh"><span>The 2 largest of 24 photos<\/span><span class="rc-key">fits a frame's settings now<\/span><\/div>/);
+  assert.match(html, /<button class="btn" type="button" data-act="rc-more" data-name="living-room" aria-expanded="false">Show all 24 photos<\/button><p class="slot"><\/p><button class="btn rc-all" type="button" data-act="rc-all-ask" data-name="living-room">Delete all renders…<\/button>/);
+  assert.match(cacheHtml(stats, { ...list, total: 200 }, view), new RegExp(`>Show the ${CACHE_MANY} largest</button>`));
+  assert.match(cacheHtml(stats, list, { ...view, many: true }), new RegExp(`aria-expanded="true">Show the ${CACHE_FEW} largest</button>`));
+  assert.match(cacheHtml(stats, { ...list, total: 2 }, view), /<div class="rc-lh"><span>Photos, the largest first<\/span>/);
+  assert.doesNotMatch(cacheHtml(stats, { ...list, total: 2 }, view), /rc-more/);
+  // Near the limit: amber, with what the limit does.
+  assert.equal(CACHE_WARN_SHARE, 0.9);
+  const full = cacheHtml({ ...stats, bytes: 951 * 1_048_576, entries: 1038 }, list, view);
+  assert.match(full, /^<div class="rc" data-level="warn">/);
+  assert.match(text(full), /951 MB of 1\.0 GB 93 % Renders 1 038 Photos 24 Nearly full\. At the limit the renders used longest ago are deleted to make room\. A photo without its render is rendered again before it shows\./);
+  assert.doesNotMatch(cacheHtml({ ...stats, bytes: Math.floor(0.89 * 1024 ** 3) }, list, view), /rc-warn/);
+  // The question before one photo's renders are deleted: in its row, Cancel first; what follows depends on whether a frame shows one.
+  const ask = cacheHtml(stats, list, { ...view, ask: "AAAA-1" });
+  assert.match(ask, /<li class="rc-row ask"><img class="rc-th"[^>]*><div class="fx-confirm" role="group" aria-label="Delete the renders of the photo taken 14 Aug 2026"><span>Delete the <b>5 renders<\/b> of the photo taken 14 Aug 2026 \(4\.6 MB\)\? A frame keeps the picture it shows; this photo is rendered again when a frame needs it\.<\/span><span class="fx-confirm-b"><button class="btn" type="button" data-act="rc-no" data-name="living-room">Cancel<\/button><button class="btn danger" type="button" data-act="rc-yes" data-name="living-room" data-guid="AAAA-1">.*Delete renders<\/button><\/span><\/div><\/li>/);
+  assert.equal((ask.match(/class="rc-row ask"/g) ?? []).length, 1);
+  assert.match(text(cacheHtml(stats, list, { ...view, ask: "test-card" })), /Delete the 1 render of the test card \(938 kB\)\? It is rendered again when a frame needs it\. Cancel Delete renders/);
+  // … and before all are deleted: in place of the foot.
+  const all = cacheHtml(stats, list, { ...view, ask: "all" });
+  assert.match(all, /<div class="fx-confirm" role="group" aria-label="Delete all renders"><span>Delete all <b>64 renders<\/b> \(58\.6 MB\)\? The frames keep the picture they show\. Their next pictures are rendered again\.<\/span><span class="fx-confirm-b"><button class="btn" type="button" data-act="rc-no" data-name="living-room">Cancel<\/button><button class="btn danger" type="button" data-act="rc-all-yes" data-name="living-room">.*Delete all renders<\/button><\/span><\/div>\s*<\/div>$/);
+  assert.doesNotMatch(all, /rc-foot|rc-all-ask/);
+  // While it runs the question stays, its buttons marked (not disabled: the keyboard stays where it is).
+  const busy = cacheHtml(stats, list, { ...view, busy: "AAAA-1" });
+  assert.match(busy, /data-act="rc-no" data-name="living-room" aria-disabled="true">Cancel<\/button><button class="btn danger" type="button" data-act="rc-yes" data-name="living-room" data-guid="AAAA-1" aria-disabled="true">.*Deleting…<\/button>/);
+  assert.match(cacheHtml(stats, list, { ...view, busy: "all" }), /data-act="rc-all-yes" data-name="living-room" aria-disabled="true">.*Deleting…<\/button>/);
+  assert.doesNotMatch(busy, /\sdisabled[\s>]/);
+  // The outcome is one line; a failure is said in the same place.
+  assert.match(cacheHtml(stats, list, { ...view, note: { text: "Deleted 5 renders · 4.6 MB freed", tone: "ok" } }), /<p class="slot">.*<span>Deleted 5 renders · 4\.6 MB freed<\/span><\/p>/);
+  assert.match(cacheHtml(stats, list, { ...view, note: { text: "Not deleted: pixdcon answered 500", tone: "bad" } }), /<p class="slot bad">/);
+  // Empty: what the cache is for, no list, nothing to delete; the meter draws no bar.
+  const empty = cacheHtml({ ...stats, bytes: 0, entries: 0, photos: 0 }, { total: 0, offset: 0, limit: 6, photos: [] }, { ...view, note: { text: "Deleted 64 renders · 58.6 MB freed", tone: "ok" } });
+  assert.match(empty, /^<div class="rc" data-level="none">/);
+  assert.equal(text(empty), "0 kB of 1.0 GB 0 % Renders 0 Photos 0 No renders. The picture each frame gets next is rendered ahead and kept here, so the frame never waits for it. Deleted 64 renders · 58.6 MB freed");
+  assert.doesNotMatch(empty, /rc-list|rc-all-ask|rc-more/);
+  // The totals are there before the list: the list's place waits, nothing is claimed empty.
+  assert.doesNotMatch(cacheHtml(stats, null, view), /rc-list|rc-empty/);
+  // Names from pixdcon are escaped.
+  assert.match(cacheHtml(stats, { total: 1, photos: [{ guid: 'x"<y', taken: "2026-01-01", bytes: 1, renders: [{ key: "k", look: "<i>", mixing: "none", kind: "photo", frames: [] }] }] }, view), /data-guid="x&quot;&lt;y"[\s\S]*|&lt;i&gt;/);
+});
+
+test("photo chooser (OpenPaper): each tile says which renders the photo has, the picked photo what choosing it does, and it takes a look of its own", async () => {
+  const { tileRenders, pickedText } = renders;
+  // A photo's line: the render that fits this frame's look first and marked, the rest counted; or that it has none.
+  const fits = [{ look: "natural", mixing: "feedback", kind: "photo", fits: false }, { look: "natural", mixing: "jarvis-judice-ninke", kind: "photo", fits: true }, { look: "vivid", mixing: "jarvis-judice-ninke", kind: "photo", fits: false }];
+  assert.deepEqual(tileRenders(fits, PRESETS), { html: '<span class="rk use">Natural</span><span class="rk more" title="Natural · Feedback, Vivid">+2</span>', label: "rendered for this frame's look" });
+  assert.deepEqual(tileRenders([fits[0]], PRESETS), { html: '<span class="rk">Natural · Feedback</span>', label: "rendered in other looks" });
+  assert.deepEqual(tileRenders([], PRESETS), { html: '<span class="rk none">Not rendered yet</span>', label: "not rendered yet" });
+  assert.deepEqual(tileRenders(undefined, PRESETS).label, "not rendered yet");
+  assert.equal(pickedText(fits, 14_000), "rendered: it comes on the frame's next fetch");
+  assert.equal(pickedText([fits[0]], 14_000), "rendered first, about 14 s, then it comes on a fetch");
+  assert.equal(pickedText([], undefined), "rendered first, then it comes on a fetch", "no figure without a render to go by");
+  // The list: an OpenPaper answer's renders go with their photos (none: an empty list); another frame's photos carry none.
+  const photos = [{ guid: "AAAA-1", taken: "2026-08-14" }, { guid: "AAAA-2", taken: "2026-08-03" }];
+  assert.deepEqual(picker.pickerPhotos(photos, { "AAAA-2": [fits[1]] }), [{ guid: "AAAA-1", taken: "2026-08-14", renders: [] }, { guid: "AAAA-2", taken: "2026-08-03", renders: [fits[1]] }]);
+  assert.deepEqual(picker.pickerPhotos(photos, {}), photos.map((photo) => ({ ...photo, renders: [] })));
+  assert.deepEqual(picker.pickerPhotos(photos), photos);
+  assert.deepEqual(picker.pickerPhotos(photos, ["x"]), photos, "only a map of renders counts");
+  // A tile of a photo that carries its renders has the two slots; the others are as they were.
+  const plain = picker.tilesHtml(photos, 0, "living-room");
+  const withRenders = picker.tilesHtml(picker.pickerPhotos(photos, {}), 0, "living-room");
+  assert.doesNotMatch(plain, /pp-rk|pp-own/);
+  assert.equal(withRenders, plain.replaceAll('<span class="pp-badge"></span></span></button>', '<span class="pp-own"></span><span class="pp-badge"></span></span><span class="pp-rk"></span></button>'));
+  // The dialog: an OpenPaper frame's has "Look for this photo" with the frame's looks; another frame's has not.
+  const dialog = picker.pickerHtml(paper(), "fx1");
+  assert.match(dialog, /<label class="pp-look"><span>Look for this photo<\/span><span class="select"><select class="pp-look-s" data-name="living-room" disabled><option value="">As the frame<\/option><option value="natural">Natural<\/option><option value="vivid">Vivid<\/option>.*<option value="grain">Grain<\/option><\/select>/);
+  assert.equal((dialog.match(/<option /g) ?? []).length, 10);
+  assert.doesNotMatch(picker.pickerHtml({ name: "inkplate6", type: "inkplate" }, "fx2"), /pp-look/);
+  // The page fills the tile's slots and names it for a screen reader; its own look stands beside its date.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const slots = { ".pp-rk": fakeEl(), ".pp-own": fakeEl() };
+  const tile = { querySelector: (/** @type {".pp-rk"|".pp-own"} */ selector) => slots[selector] };
+  const data = { types: { openpaper: { looks: PRESETS } } };
+  const paintPickerTile = runInNewContext(`${functionSource(source, "paintPickerTile")}\npaintPickerTile`, { data, setHtml, tileRenders, lookOf: looks.lookOf });
+  const card = { frame: paper({ photoLooks: { "AAAA-2": "vivid" } }) };
+  assert.equal(paintPickerTile(card, tile, { guid: "AAAA-1", renders: fits }, "Photo taken 14 Aug 2026, on the frame now"), "Photo taken 14 Aug 2026, on the frame now, rendered for this frame's look");
+  assert.equal(slots[".pp-rk"].innerHTML, tileRenders(fits, PRESETS).html);
+  assert.equal(slots[".pp-own"].textContent, "");
+  assert.equal(paintPickerTile(card, tile, { guid: "AAAA-2", renders: [] }, "Photo taken 3 Aug 2026"), "Photo taken 3 Aug 2026, not rendered yet, its own look: Vivid");
+  assert.equal(slots[".pp-own"].textContent, " · Vivid");
+  assert.equal(paintPickerTile(card, tile, { guid: "AAAA-3" }, "Photo"), "Photo", "a photo without the list of its renders is left as it is");
+  // The picked photo's own look: one PATCH of the photo's route (sent from one place), the answer shown at once, the
+  // list's renders asked for quietly; the field is the frame's look until a photo is picked.
+  const setPhotoLook = functionSource(source, "setPhotoLook");
+  const sendPhotoLook = functionSource(source, "sendPhotoLook");
+  assert.match(sendPhotoLook, /return call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/photos\/\$\{encodeURIComponent\(guid\)\}\/look`, \{ look \}\);/);
+  assert.match(setPhotoLook, /const answer = await sendPhotoLook\(name, guid, mine\.want\);/);
+  assert.match(setPhotoLook, /const list = await call\("GET", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/photos`\);\s*if \(card\.picker\) for \(const photo of card\.picker\.photos\) if \(Array\.isArray\(photo\.renders\)\) photo\.renders = list\.renders\?\.\[photo\.guid\] \?\? \[\];/);
+  /** The chooser's look, run from the page's source: requests are recorded, and a PATCH may be held or failed. */
+  const lookRig = () => {
+    /** @type {Array<[string, string, unknown]>} */
+    const requests = [];
+    /** @type {Array<{path: string, release: (fail?: string) => void}>} */
+    const held = [];
+    const state = { hold: false, fail: "", painted: 0, refreshed: 0 };
+    const run = runInNewContext(`${sendPhotoLook}\n${setPhotoLook}\nsetPhotoLook`, {
+      call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
+        requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+        if (method === "PATCH" && state.hold) {
+          const failed = await new Promise((release) => held.push({ path, release: (fail = "") => release(fail) }));
+          if (failed) throw new Error(String(failed));
+        }
+        if (state.fail) throw new Error(state.fail);
+        return method === "PATCH" ? { guid: path.split("/").at(-2), look: body.look } : { photos: [], renders: { "AAAA-1": [fits[1]] } };
+      },
+      paintPicker: () => void (state.painted += 1), refresh: async () => void (state.refreshed += 1), say() {}, reason: (/** @type {Error} */ error) => error.message, taken: parts.taken,
+    });
+    /** @type {any} */
+    const chooser = { selected: "AAAA-1", error: "", photos: [{ guid: "AAAA-1", taken: "2026-08-14", renders: [] }, { guid: "AAAA-2", taken: "2026-08-03", renders: [] }] };
+    /** @type {any} */
+    const own = { frame: paper(), picker: chooser, looks: new Map() };
+    const turn = () => new Promise((done) => setImmediate(done));
+    return { run, requests, held, state, chooser, own, turn };
+  };
+  const one = lookRig();
+  const select = { value: "vivid" };
+  await one.run(one.own, select);
+  assert.deepEqual(one.requests, [["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: "vivid" }], ["GET", "/api/v2/frames/clients/living-room/photos", undefined]]);
+  assert.deepEqual([here(one.own.frame.photoLooks), one.own.looks.size, one.chooser.photos[0].renders.length, one.state.painted, one.state.refreshed], [{ "AAAA-1": "vivid" }, 0, 1, 2, 1]);
+  // Back to the frame's look: null; a failure is said in the chooser, and nothing of it is kept as the photo's.
+  select.value = "";
+  await one.run(one.own, select);
+  assert.deepEqual([one.requests[2], here(one.own.frame.photoLooks)], [["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: null }], {}]);
+  one.state.fail = "Unknown look";
+  select.value = "grain";
+  const asked = one.requests.length;
+  await one.run(one.own, select);
+  assert.deepEqual([one.chooser.error, here(one.own.frame.photoLooks), one.own.looks.size, one.requests.length - asked], ["The look was not saved: Unknown look", {}, 0, 1], "no list is asked for after a failure");
+  // Nothing picked: nothing is sent.
+  const before = one.requests.length;
+  await one.run({ ...one.own, picker: { ...one.chooser, selected: "" } }, select);
+  assert.equal(one.requests.length, before);
+
+  // A6: what is wanted is kept per photo. While A's save runs, B is picked and given a look: B's own request goes at
+  // once (A's does not hold it up, and A's loop does not swallow it), and both photos end with what was chosen.
+  const two = lookRig();
+  two.state.hold = true;
+  const field = { value: "vivid" };
+  const savingA = two.run(two.own, field);
+  await two.turn();
+  assert.deepEqual([two.requests.length, [...two.own.looks.keys()]], [1, ["AAAA-1"]]);
+  two.chooser.selected = "AAAA-2";
+  field.value = "grain";
+  const savingB = two.run(two.own, field);
+  await two.turn();
+  assert.deepEqual(two.requests.map(([method, path, body]) => `${method} ${path.split("/").at(-2)} ${JSON.stringify(body)}`), ['PATCH AAAA-1 {"look":"vivid"}', 'PATCH AAAA-2 {"look":"grain"}'], "B's choice is sent while A's request still runs");
+  assert.deepEqual([...two.own.looks].map(([guid, each]) => `${guid}:${each.want}`), ["AAAA-1:vivid", "AAAA-2:grain"]);
+  // … and a second choice for A, made while B is the picked photo and A's first request still runs, goes when that is through.
+  two.chooser.selected = "AAAA-1";
+  field.value = "bw";
+  await two.run(two.own, field);
+  assert.equal(two.requests.length, 2, "one request at a time per photo: it waits");
+  two.chooser.selected = "AAAA-2";
+  two.held[0].release();
+  await two.turn();
+  assert.deepEqual(two.requests.at(-1), ["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: "bw" }], "A's newer choice follows its first, whichever photo is picked now");
+  two.held[1].release();
+  two.held[2].release();
+  await Promise.all([savingA, savingB]);
+  assert.deepEqual([here(two.own.frame.photoLooks), two.own.looks.size, two.chooser.error], [{ "AAAA-1": "bw", "AAAA-2": "grain" }, 0, ""]);
+  assert.equal(two.requests.filter(([method]) => method === "PATCH").length, 3, "each choice once, none dropped");
+  // A choice that fails while a newer one for the same photo waits is not an error: the newer one counts. One that
+  // fails for a photo that is no longer the picked one is said with which photo it was.
+  const three = lookRig();
+  three.state.hold = true;
+  const other = { value: "vivid" };
+  const first = three.run(three.own, other);
+  await three.turn();
+  other.value = "grain";
+  await three.run(three.own, other);
+  three.held[0].release("pixdcon answered 500");
+  await three.turn();
+  three.held[1].release();
+  await first;
+  assert.deepEqual([here(three.own.frame.photoLooks), three.chooser.error], [{ "AAAA-1": "grain" }, ""]);
+  other.value = "ink";
+  const late = three.run(three.own, other);
+  await three.turn();
+  three.chooser.selected = "AAAA-2";
+  three.held[2].release("pixdcon answered 500");
+  await late;
+  assert.deepEqual([three.chooser.error, here(three.own.frame.photoLooks)], ["The look of the photo taken 14 Aug 2026 was not saved: pixdcon answered 500", { "AAAA-1": "grain" }]);
+  // The field shows the picked photo's own state: what was chosen for it while its save runs, else what pixdcon has;
+  // another photo's save neither freezes it nor shows in it.
+  class Select {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.isSelect === true;
+    }
+  }
+  const shownField = { isSelect: true, value: "vivid", disabled: true, options: [{ textContent: "" }] };
+  const paintPickerLook = runInNewContext(`${functionSource(source, "paintPickerLook")}\npaintPickerLook`, { HTMLSelectElement: Select, lookOf: looks.lookOf });
+  /** @type {any} */
+  const shownCard = { frame: paper({ photoLooks: { "AAAA-2": "grain" } }), looks: new Map([["AAAA-1", { want: "vivid", dirty: false }]]), picker: { selected: "AAAA-2", dialog: { querySelector: () => shownField } } };
+  paintPickerLook(shownCard, true);
+  assert.deepEqual([shownField.value, shownField.disabled, shownField.options[0].textContent], ["grain", false, "As the frame: Natural"], "B is picked: B's look, and the field takes a choice although A's save runs");
+  shownCard.picker.selected = "AAAA-1";
+  shownField.disabled = false;
+  paintPickerLook(shownCard, false);
+  assert.deepEqual([shownField.value, shownField.disabled], ["vivid", false], "A again: what was chosen for it; the field stays as it is while its own save runs");
+  shownCard.looks.clear();
+  paintPickerLook(shownCard, false);
+  assert.deepEqual([shownField.value, shownField.disabled], ["", true]);
+});
+
+/**
+ * A card's samples as frames.js handles them, run from its source: the form's sample slots as looks.js writes them
+ * (two pictures, the word; a method's slot in a row with a line for its state), requests recorded, and a clock the
+ * test moves.
+ *
+ * @param {string} source frames.js
+ */
+function sampleRig(source) {
+  class Details {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.details === true;
+    }
+  }
+  /** @type {Array<[string, string]>} */
+  const requests = [];
+  const world = { answer: /** @type {any} */ ({}), now: NOW };
+  const fine = { details: true, open: false };
+  const grid = fakeEl();
+  const line = fakeEl();
+  const cardEl = fakeEl();
+  cardEl.setAttribute("data-frame", "living-room");
+  /** @type {any[]} */
+  const boxes = [];
+  const form = { querySelector: (/** @type {string} */ selector) => (selector === "details.ft" ? fine : selector === ".lk-grid" ? grid : selector === ".lk-of" ? line : null), querySelectorAll: () => boxes };
+  /** @type {any} */
+  const card = { frame: paper(), form, samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "", again: false, pics: new Map() } };
+  const data = { render: { frames: { "living-room": { showing: { guid: "AAAA-1" }, next: null } } } };
+  /** A sample's slot. @param {string} name "look:vivid", "dither:feedback" */
+  const slot = (name) => {
+    const wait = name.startsWith("look:") ? fakeEl() : null;
+    const said = fakeEl();
+    const row = name.startsWith("dither:") ? fakeEl({ said, querySelector: (/** @type {string} */ selector) => (selector === ".mx-st" ? said : null) }) : null;
+    /** @type {any} */
+    const box = fakeEl({ wait, row, said, querySelectorAll: () => box.imgs, querySelector: (/** @type {string} */ selector) => (selector === "img" ? box.imgs[0] : selector === ".lk-wait" ? wait : null), closest: (/** @type {string} */ selector) => (selector === ".mx-o" ? row : null) });
+    box.imgs = [0, 1].map(() => fakeEl({ closest: (/** @type {string} */ selector) => (selector === "[data-sample]" ? box : selector === "[data-frame]" ? cardEl : null) }));
+    box.setAttribute("data-sample", name);
+    boxes.push(box);
+    return box;
+  };
+  const names = ["inSight", "sampleWord", "paintSamples", "sampleSig", "samplesDue", "askSamples", "samplePicture"];
+  class FakeDate extends Date {
+    static now() {
+      return world.now;
+    }
+  }
+  const api = runInNewContext(`const POLL_BUSY_MS = 2000; const SAMPLE_PIC_RETRY_MS = 2000; const SAMPLE_PIC_RETRY_MAX_MS = 60000; const CONSUMER = "page-0123abcd";\n${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
+    data, cards: new Map([["living-room", card]]), root: { isConnected: true }, Date: FakeDate,
+    HTMLElement: class { static [Symbol.hasInstance](/** @type {any} */ v) { return typeof v?.getAttribute === "function"; } }, HTMLDetailsElement: Details,
+    setAttr, taken: parts.taken, lookOf: looks.lookOf, sampleSrc: looks.sampleSrc, reason: (/** @type {Error} */ error) => error.message,
+    call: async (/** @type {string} */ method, /** @type {string} */ path) => {
+      requests.push([method, path]);
+      if (world.answer instanceof Error) throw world.answer;
+      return world.answer;
+    },
+  });
+  const sample = (/** @type {string} */ id, /** @type {string} */ state, /** @type {Record<string, unknown>} */ more = {}) => ({ id: KEY(id), state, progress: state === "ready" ? 1 : null, etaMs: null, error: null, ...more });
+  return { api, card, world, requests, fine, grid, line, slot, sample, boxes };
+}
+
+test("page wiring (OpenPaper): samples are asked for while the looks are in sight, shown when their render is ready, and never shown for another setting", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const { api, card, world, requests, fine, grid, line, slot, sample } = sampleRig(source);
+  const boxes = [slot("look:natural"), slot("look:vivid"), slot("dither:feedback")];
+  // Not in sight (another tab, a closed card): nothing is asked.
+  grid.offsetParent = null;
+  assert.equal(api.samplesDue(card, NOW), false);
+  grid.offsetParent = {};
+  assert.equal(api.samplesDue({ ...card, frame: { ...card.frame, type: "inkplate" } }, NOW), false);
+  // In sight and never asked: asked, for the looks alone while Fine-tune is folded; the page says who it is (A2).
+  assert.equal(api.samplesDue(card, NOW), true);
+  world.answer = { guid: "AAAA-1", taken: "2026-08-14", turn: 90, looks: { natural: sample("a", "ready"), vivid: sample("b", "rendering", { progress: 0.4 }) } };
+  await api.askSamples(card);
+  assert.deepEqual(requests, [["GET", "/api/v2/frames/clients/living-room/samples?consumer=page-0123abcd"]]);
+  // A sample whose render is ready gets its two pictures, upright by the frame's turn; one on its way says how it stands.
+  assert.deepEqual(boxes[0].imgs.map((/** @type {any} */ img) => img.getAttribute("src")), [`/api/v2/frames/renders/${KEY("a")}.webp?turn=90`, `/api/v2/frames/renders/${KEY("a")}.png?turn=90`]);
+  assert.deepEqual([boxes[0].getAttribute("data-state"), boxes[0].wait.textContent], ["ready", ""]);
+  assert.deepEqual([boxes[1].imgs[0].getAttribute("src"), boxes[1].getAttribute("data-state"), boxes[1].wait.textContent], [null, "rendering", "Rendering… 40 %"]);
+  assert.deepEqual([boxes[2].imgs[0].getAttribute("src"), boxes[2].getAttribute("data-state")], [null, "wait"], "the methods were not asked for");
+  assert.equal(line.textContent, "Samples: the photo taken 14 Aug 2026.");
+  // One is still on its way: asked again with the busy rhythm, not before.
+  card.samples.askedAt = NOW;
+  assert.deepEqual([api.samplesDue(card, NOW + 1999), api.samplesDue(card, NOW + 2000)], [false, true]);
+  // It arrives; the picture that loaded is marked by the page's picture listener (onPicture → samplePicture).
+  api.samplePicture(boxes[0].imgs[0], false);
+  assert.equal(boxes[0].hasAttribute("data-loaded"), true);
+  world.answer = { ...world.answer, looks: { natural: sample("a", "ready"), vivid: sample("b", "ready") } };
+  await api.askSamples(card);
+  assert.equal(boxes[1].imgs[0].getAttribute("src"), `/api/v2/frames/renders/${KEY("b")}.webp?turn=90`);
+  assert.equal(boxes[0].hasAttribute("data-loaded"), true, "the same render: nothing is loaded anew");
+  card.samples.askedAt = NOW;
+  assert.equal(api.samplesDue(card, NOW + 30_000), false, "all there: nothing more to ask");
+  // Fine-tune unfolded: what is asked for changed, and the methods come with it.
+  fine.open = true;
+  assert.equal(api.samplesDue(card, NOW), true);
+  world.answer = { ...world.answer, methods: { feedback: sample("f", "queued") } };
+  await api.askSamples(card);
+  assert.deepEqual(requests.at(-1), ["GET", "/api/v2/frames/clients/living-room/samples?consumer=page-0123abcd&methods=1"]);
+  assert.deepEqual([boxes[2].getAttribute("data-state"), boxes[2].getAttribute("title")], ["queued", "It is rendered when the renderer is free"]);
+  // Other settings: the render is another one. Until it is ready no picture of the old setting stays.
+  card.frame = { ...card.frame, settingsRev: 8, photoLooks: { "AAAA-1": "bw" } };
+  assert.equal(api.samplesDue(card, NOW), true);
+  world.answer = { ...world.answer, looks: { natural: sample("z", "missing"), vivid: sample("b", "ready") } };
+  await api.askSamples(card);
+  assert.deepEqual([boxes[0].imgs[0].getAttribute("src"), boxes[0].hasAttribute("data-loaded"), boxes[0].wait.textContent], [null, false, "Waiting"]);
+  assert.equal(line.textContent, "Samples: the photo taken 14 Aug 2026. It has a look of its own (Black and white); the frame's look applies to the other photos.");
+  // A sample that was not rendered says so with pixdcon's reason, in sight (not only for the pointer), and is asked
+  // for again only after a while.
+  world.answer = { ...world.answer, looks: { natural: sample("z", "failed", { error: "Render timed out" }), vivid: sample("b", "ready") }, methods: { feedback: sample("f", "ready") } };
+  await api.askSamples(card);
+  assert.deepEqual([boxes[0].wait.textContent, boxes[0].getAttribute("title"), boxes[0].getAttribute("data-state")], ["Not rendered: Render timed out", "pixdcon tries again by itself after a pause", "failed"]);
+  card.samples.askedAt = NOW;
+  assert.deepEqual([api.samplesDue(card, NOW + 59_000), api.samplesDue(card, NOW + 60_000)], [false, true]);
+  // The answer could not be had: for the same settings the last one stays; for other ones nothing is shown as theirs.
+  world.answer = new Error("No photos for this frame");
+  await api.askSamples(card);
+  assert.equal(card.samples.error, "No photos for this frame");
+  assert.ok(card.samples.answer, "the same question: the last answer stays on screen");
+  card.frame = { ...card.frame, settingsRev: 9 };
+  await api.askSamples(card);
+  assert.equal(card.samples.answer, null);
+  assert.deepEqual([boxes[1].imgs[0].getAttribute("src"), boxes[1].wait.textContent, boxes[1].getAttribute("title"), line.textContent], [null, "No sample", "No photos for this frame", "No samples: No photos for this frame"]);
+  // A question that runs is not asked twice; the picture listener hands a sample's picture on.
+  card.samples.asking = true;
+  assert.equal(api.samplesDue(card, NOW + 600_000), false);
+  assert.match(functionSource(source, "onPicture"), /else if \(img\.closest\("\[data-sample\]"\)\) samplePicture\(img, failed\);/);
+  assert.match(functionSource(source, "tick"), /if \(data && !document\.hidden && samplesDue\(card, now\)\) void askSamples\(card\);/);
+  // Who the page is: made once per page load, and nothing but letters, digits and dashes (what pixdcon takes).
+  assert.match(source, /^const CONSUMER = typeof crypto\?\.randomUUID === "function" \? crypto\.randomUUID\(\) : `page-\$\{Date\.now\(\)\.toString\(36\)\}-\$\{Math\.random\(\)\.toString\(36\)\.slice\(2, 10\)\}`;$/m);
+  // A rebuilt form keeps the samples' elements (and the two sections), so nothing is loaded anew.
+  assert.match(functionSource(source, "buildForm"), /for \(const element of host\.querySelectorAll\("\[data-keep\]"\)\) kept\.set\(element\.getAttribute\("data-keep"\) \?\? "", element\);[\s\S]*?const old = kept\.get\(element\.getAttribute\("data-keep"\) \?\? ""\);\s*if \(old\) element\.replaceWith\(old\);/);
+  assert.match(functionSource(source, "buildForm"), /fineOpen: fine instanceof HTMLDetailsElement \? fine\.open : null,/);
+});
+
+test("page wiring (OpenPaper, B3): a mixing method's row says how its sample stands while it is not there, as a look's card does", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const { api, card, world, fine, slot, sample } = sampleRig(source);
+  fine.open = true;
+  const [natural, feedback, balance, print, atkinson] = [slot("look:natural"), slot("dither:feedback"), slot("dither:balance"), slot("dither:print"), slot("dither:atkinson")];
+  world.answer = {
+    guid: "AAAA-1", taken: "2026-08-14", turn: 0,
+    looks: { natural: sample("a", "ready") },
+    methods: { feedback: sample("f", "queued"), balance: sample("g", "rendering", { progress: 0.4 }), print: sample("h", "failed", { error: "Not enough memory" }), atkinson: sample("i", "ready") },
+  };
+  await api.askSamples(card);
+  // The words a look's card would carry, under the method's sentence; the row is marked for its colour.
+  assert.deepEqual([feedback, balance, print].map((box) => [box.said.textContent, box.row.getAttribute("data-sample-state"), box.getAttribute("data-state")]), [
+    ["Queued", "queued", "queued"],
+    ["Rendering… 40 %", "rendering", "rendering"],
+    ["Not rendered: Not enough memory", "failed", "failed"],
+  ]);
+  assert.deepEqual([atkinson.said.textContent, atkinson.row.getAttribute("data-sample-state"), atkinson.imgs[0].getAttribute("src")], ["", null, `/api/v2/frames/renders/${KEY("i")}.webp?turn=0`], "a sample that is there says nothing: its pictures do");
+  assert.equal(natural.wait.textContent, "");
+  // Deferred (the first minutes after a start, or held back after a failure): not rendered yet, said too.
+  world.answer = { ...world.answer, methods: { ...world.answer.methods, feedback: sample("f", "missing") } };
+  await api.askSamples(card);
+  assert.deepEqual([feedback.said.textContent, feedback.row.getAttribute("data-sample-state")], ["Waiting", "missing"]);
+  // Once it is there the line is empty again (and takes no room: frames.css).
+  world.answer = { ...world.answer, methods: { ...world.answer.methods, print: sample("h", "ready") } };
+  await api.askSamples(card);
+  assert.deepEqual([print.said.textContent, print.row.getAttribute("data-sample-state")], ["", null]);
+  // The row has the line (looks.js), and the stylesheet shows it only when it says something.
+  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS, fineOpen: true }), /<span class="mx-d">[^<]+<\/span><span class="mx-st"><\/span><\/span>/);
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /\.p-frames \.mx-st:empty\{display:none\}/);
+  assert.match(css, /\.p-frames \.mx-o:is\(\[data-sample-state="failed"\],\[data-sample-state="nopic"\]\) \.mx-st\{color:var\(--bad\)\}/);
+});
+
+test("page wiring (OpenPaper, A8): a sample's small picture that could not be loaded is said as that, asked about at once, and tried again while in sight", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const { api, card, world, requests, grid, slot, sample } = sampleRig(source);
+  const natural = slot("look:natural");
+  const [view, dots] = natural.imgs;
+  const address = `/api/v2/frames/renders/${KEY("a")}.webp?turn=0`;
+  world.answer = { guid: "AAAA-1", taken: "2026-08-14", turn: 0, looks: { natural: sample("a", "ready") } };
+  await api.askSamples(card);
+  api.samplePicture(dots, false);
+  assert.equal(api.samplesDue(card, world.now + 86_400_000), false, "all ready: nothing to ask, as before");
+  // The view's request fails (a busy renderer, a render that left the cache, the network).
+  api.samplePicture(view, true);
+  // Nothing broken stays on screen, the card says what is so, and nothing shimmers as if it were on its way.
+  assert.deepEqual([view.getAttribute("src"), natural.hasAttribute("data-loaded"), natural.getAttribute("data-state"), natural.wait.textContent, natural.getAttribute("title")], [null, false, "nopic", "Picture not loaded", "Its small picture could not be loaded; it is tried again"]);
+  assert.equal(natural.hasAttribute("data-dots"), true, "the other picture of the sample is not taken down with it");
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /\.lk-sw:is\(\[data-state="wait"\],\[data-state="ready"\],\[data-state="queued"\],\[data-state="rendering"\]\):not\(\[data-loaded\]\)\{animation:fx-shimmer/, "no shimmer for nopic or failed");
+  // pixdcon is asked at once whether the render is still there …
+  assert.equal(api.samplesDue(card, world.now), true);
+  const asked = requests.length;
+  await api.askSamples(card);
+  assert.equal(requests.length, asked + 1);
+  assert.equal(view.getAttribute("src"), null, "still there: the picture waits for its pause, no request in between");
+  assert.deepEqual([api.samplesDue(card, world.now + 1999), api.samplesDue(card, world.now + 2000)], [false, true], "2 s after the first failure");
+  // … and when the pause is over the picture is asked for again, under an address of its own.
+  world.now += 2000;
+  await api.askSamples(card);
+  assert.equal(view.getAttribute("src"), `${address}&t=1`);
+  assert.equal(api.samplesDue(card, world.now + 30_000), false, "one try at a time");
+  // It fails again: the pause doubles, up to a minute; it is never given up while the looks are in sight.
+  api.samplePicture(view, true);
+  await api.askSamples(card);
+  assert.deepEqual([api.samplesDue(card, world.now + 3999), api.samplesDue(card, world.now + 4000)], [false, true]);
+  for (let fails = 2; fails < 9; fails++) {
+    world.now += 120_000;
+    await api.askSamples(card);
+    assert.equal(view.getAttribute("src"), `${address}&t=${fails}`);
+    api.samplePicture(view, true);
+  }
+  const bad = card.samples.pics.get(address);
+  assert.deepEqual([bad.fails, bad.retryAt - world.now], [9, 60_000], "the pause is a minute at most");
+  // Out of sight nothing is asked and nothing is tried.
+  await api.askSamples(card);
+  grid.offsetParent = null;
+  assert.equal(api.samplesDue(card, world.now + 600_000), false);
+  grid.offsetParent = {};
+  // A try goes through: the picture shows, its address stays (nothing is loaded anew), and nothing more is asked.
+  world.now += 60_000;
+  await api.askSamples(card);
+  api.samplePicture(view, false);
+  assert.deepEqual([natural.hasAttribute("data-loaded"), natural.getAttribute("data-state"), natural.wait.textContent, view.getAttribute("src")], [true, "ready", "", `${address}&t=9`]);
+  await api.askSamples(card);
+  assert.deepEqual([view.getAttribute("src"), natural.hasAttribute("data-loaded")], [`${address}&t=9`, true]);
+  card.samples.askedAt = world.now;
+  assert.equal(api.samplesDue(card, world.now + 86_400_000), false);
+
+  // The render left the cache (the picture's 404): pixdcon's answer says "not rendered yet", the sample says so and
+  // is rendered again; the picture that failed is forgotten with the render it was of.
+  const vivid = slot("look:vivid");
+  world.answer = { ...world.answer, looks: { natural: sample("a", "ready"), vivid: sample("b", "ready") } };
+  await api.askSamples(card);
+  api.samplePicture(vivid.imgs[0], true);
+  world.answer = { ...world.answer, looks: { natural: sample("a", "ready"), vivid: sample("b", "missing") } };
+  assert.equal(api.samplesDue(card, world.now), true);
+  await api.askSamples(card);
+  assert.deepEqual([vivid.getAttribute("data-state"), vivid.wait.textContent, vivid.imgs[0].getAttribute("src")], ["missing", "Waiting", null]);
+  assert.equal(card.samples.pics.has(`/api/v2/frames/renders/${KEY("b")}.webp?turn=0`), false);
+  card.samples.askedAt = world.now;
+  assert.equal(api.samplesDue(card, world.now + 2000), true, "it is on its way again: asked with the busy rhythm");
+  // A picture's load that is not a sample's own (no address: the slot was emptied meanwhile) marks nothing.
+  const empty = slot("look:bw");
+  api.samplePicture(empty.imgs[0], true);
+  assert.deepEqual([empty.hasAttribute("data-loaded"), card.samples.pics.size], [false, 1]);
+});
+
+test("page wiring (OpenPaper): the comparison's steps, a render tried again and the cache's deletions send the declared requests, once, and say how they went", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  /** @param {Record<string, unknown>} [more] */
+  const rig = (more = {}) => {
+    /** @type {Array<[string, string, unknown]>} */
+    const requests = [];
+    /** @type {string[]} */
+    const said = [];
+    /** @type {any[]} */
+    const sent = [];
+    const buttons = [fakeEl(), fakeEl()];
+    const opener = fakeEl();
+    const cancel = fakeEl();
+    /** @type {any} */
+    const renderState = { stats: { bytes: 64 * 960_630, entries: 64 }, list: cacheList(), listSig: "x", error: "", asking: false, askedAt: 0, many: false, ask: "", askOn: "", busy: "", note: null };
+    /** What pixdcon holds, as far as these steps go: the frame's method, the compared photo's own look, and whether a
+     * comparison is up. What the photo gets is the look's method while it has one (every look here sets JJN). */
+    const world = { dither: "jarvis-judice-ninke", own: /** @type {string|null} */ (null), up: true, render: /** @type {any} */ (null) };
+    /** @type {any} */
+    const card = {
+      frame: comparing({ state: "ready", offered: true, current: "jarvis-judice-ninke" }),
+      picking: false, removing: false, cpNote: null,
+      el: fakeEl({ querySelectorAll: () => buttons, querySelector: () => opener, contains: () => false }),
+      form: { querySelector: (/** @type {string} */ selector) => (selector === '[data-act="rc-no"]' ? cancel : opener) },
+      saver: { busy: false, note: /** @type {string|null} */ (null), flushNow: async () => {}, resend: async (/** @type {any} */ body) => {
+        sent.push(body);
+        if (typeof body.settings?.dither === "string") world.dither = body.settings.dither;
+      } },
+    };
+    let fail = /** @type {string} */ ("");
+    const seen = { refreshed: 0, asked: 0, painted: 0 };
+    const names = ["sendSettings", "sendPhotoLook", "compareAction", "retryRender", "resetLook", "closeCacheAsk", "cacheAction"];
+    const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
+      renders: renderState, cards: new Map([["living-room", card]]), document: { activeElement: null }, CSS: { escape: (/** @type {string} */ value) => value },
+      methodOf: looks.methodOf, lookOf: looks.lookOf, compareCurrent: renders.compareCurrent, plural: parts.plural, bytes: parts.bytes, reason: (/** @type {Error} */ error) => error.message,
+      say: (/** @type {string} */ words, /** @type {string} */ tone) => void said.push(`${tone}: ${words}`),
+      refresh: async () => void (seen.refreshed += 1),
+      askRenders: async () => void (seen.asked += 1),
+      paintAllRenders: () => void (seen.painted += 1),
+      call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
+        requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+        if (fail && path.includes(fail)) throw new Error("pixdcon answered 500");
+        if (method === "PATCH" && path.endsWith("/look")) {
+          world.own = body.look;
+          return { guid: "AAAA-1", look: body.look };
+        }
+        if (method === "GET" && path === "/api/v2/frames")
+          return { clients: [{ name: "living-room", render: world.render, comparison: world.up ? { guid: "AAAA-1", current: world.own ? "jarvis-judice-ninke" : world.dither } : null }] };
+        return method === "DELETE" && path.endsWith("/comparison-card") ? { ok: true, ended: true } : method === "DELETE" ? { deleted: path.endsWith("render-cache") ? 64 : 5 } : { ok: true };
+      },
+      ...more,
+    });
+    return { api, card, requests, said, sent, buttons, opener, cancel, seen, world, renders: renderState, failOn: (/** @type {string} */ part) => void (fail = part) };
+  };
+  const button = (/** @type {Record<string, string>} */ dataset) => fakeEl({ dataset });
+  const routes = routesOf();
+  const declared = (/** @type {Array<[string, string, unknown]>} */ requests) => requests.every(([method, path]) => routes.some((route) => route.method === method && route.regex.test(path)));
+
+  // The winner: its method goes through the settings' save queue; pixdcon is asked what the photo gets now; only then
+  // the comparison ends and the block says what was chosen.
+  const use = rig();
+  await use.api.compareAction("cp-use", use.card, button({ method: "balance" }));
+  assert.deepEqual(here(use.sent), [{ settings: { dither: "balance" } }]);
+  assert.deepEqual(use.requests, [["GET", "/api/v2/frames", undefined], ["DELETE", "/api/v2/frames/clients/living-room/comparison-card", undefined]]);
+  assert.ok(declared(use.requests));
+  assert.deepEqual([use.card.cpNote.text, use.card.cpNote.tone, use.card.picking, use.seen.refreshed], ["Balance it is. The photo returns in it on the frame's next fetch.", "ok", false, 1]);
+  assert.deepEqual(use.buttons.map((each) => each.getAttribute("aria-disabled")), [null, null], "marked while it ran, not after");
+  assert.equal(use.opener.focused, 1, "the keyboard goes to the button that sends a comparison");
+  // Keeping the photo's own method changes no setting.
+  const keep = rig();
+  await keep.api.compareAction("cp-use", keep.card, button({ method: "jarvis-judice-ninke" }));
+  assert.deepEqual([keep.sent, keep.requests.length, keep.card.cpNote.text], [[], 1, "Jarvis–Judice–Ninke it is. The photo returns on the frame's next fetch."]);
+
+  // A5: the compared photo has a look of its own (Vivid, which sets JJN for it whatever the frame's method is). The
+  // frame's method alone would leave the photo as it is while the block said "Balance". So the look is taken off the
+  // photo, pixdcon confirms what the photo gets, and the block says all of it.
+  const vivid = (/** @type {Record<string, unknown>} */ more = {}) => {
+    const own = rig();
+    own.world.own = "vivid";
+    own.card.frame = { ...own.card.frame, photoLooks: { "AAAA-1": "vivid" }, ...more };
+    return own;
+  };
+  const taken = vivid();
+  await taken.api.compareAction("cp-use", taken.card, button({ method: "balance" }));
+  assert.deepEqual(here(taken.sent), [{ settings: { dither: "balance" } }]);
+  assert.deepEqual(taken.requests, [
+    ["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: null }],
+    ["GET", "/api/v2/frames", undefined],
+    ["DELETE", "/api/v2/frames/clients/living-room/comparison-card", undefined],
+  ]);
+  assert.ok(declared(taken.requests));
+  assert.deepEqual([taken.card.cpNote.text, taken.card.cpNote.tone, taken.world.own], ["Balance it is. The photo returns in it on the frame's next fetch. Its own look (Vivid) was removed.", "ok", null]);
+  // The look could not be taken off: nothing is claimed, the comparison stays up, and the block says what is so.
+  const stuck = vivid();
+  stuck.failOn("/look");
+  await stuck.api.compareAction("cp-use", stuck.card, button({ method: "balance" }));
+  assert.deepEqual(stuck.requests.map(([method]) => method), ["PATCH"], "no question, and the comparison is not ended");
+  assert.deepEqual([stuck.card.cpNote.text, stuck.card.cpNote.tone, stuck.card.picking], ["Balance is the frame's method now, but this photo keeps its own look (Vivid) and the method that sets: pixdcon answered 500", "bad", false]);
+  // pixdcon says the photo gets another method than the one taken (here: its look is still on it, as when another
+  // page put it back): that is said, and the comparison stays up.
+  const other = rig();
+  other.world.own = "vivid";
+  await other.api.compareAction("cp-use", other.card, button({ method: "balance" }));
+  assert.deepEqual(other.requests, [["GET", "/api/v2/frames", undefined]]);
+  assert.deepEqual([other.card.cpNote.text, other.card.cpNote.tone], ["Balance was not taken for this photo: pixdcon renders it with Jarvis–Judice–Ninke.", "bad"]);
+  // The frame's method is the winner already and only the photo's look stood before it: no setting is sent, the look goes.
+  const already = vivid({ settings: { ...paper().settings, dither: "balance" } });
+  already.world.dither = "balance";
+  await already.api.compareAction("cp-use", already.card, button({ method: "balance" }));
+  assert.deepEqual([already.sent, already.requests.map(([method, path]) => `${method} ${path.split("/").at(-1)}`)], [[], ["PATCH look", "GET frames", "DELETE comparison-card"]]);
+  assert.match(already.card.cpNote.text, /^Balance it is\. The photo returns in it/);
+  // What the photo gets could not be asked: nothing is claimed and the comparison stays up.
+  const mute = rig();
+  mute.failOn("/api/v2/frames");
+  await mute.api.compareAction("cp-use", mute.card, button({ method: "print" }));
+  assert.deepEqual([mute.requests.length, mute.card.cpNote.tone, mute.card.cpNote.text], [1, "bad", "pixdcon answered 500"]);
+  // The comparison ended by itself meanwhile (a button at the frame): pixdcon's word for the photo is its next
+  // picture's render when that is this photo; when it is not, only what is known is said.
+  const gone = rig();
+  gone.world.up = false;
+  gone.world.render = { guid: "AAAA-1", mixing: "print" };
+  await gone.api.compareAction("cp-use", gone.card, button({ method: "print" }));
+  assert.equal(gone.card.cpNote.text, "Print it is. The photo returns in it on the frame's next fetch.");
+  const unknown = rig();
+  unknown.world.up = false;
+  unknown.world.render = { guid: "AAAA-7", mixing: "jarvis-judice-ninke" };
+  await unknown.api.compareAction("cp-use", unknown.card, button({ method: "print" }));
+  assert.deepEqual([unknown.card.cpNote.text, unknown.card.cpNote.tone], ["Print is the frame's method now.", "ok"]);
+  // Back to the photos, and Cancel while it renders: the comparison ends, nothing else.
+  const back = rig();
+  await back.api.compareAction("cp-back", back.card, button({}));
+  assert.deepEqual([back.sent, back.requests, back.card.cpNote], [[], [["DELETE", "/api/v2/frames/clients/living-room/comparison-card", undefined]], null]);
+  // The method was not saved: the comparison stays up, and the block says why.
+  const unsaved = rig();
+  unsaved.card.saver.resend = async () => void (unsaved.card.saver.note = "pixdcon did not answer in time");
+  await unsaved.api.compareAction("cp-use", unsaved.card, button({ method: "print" }));
+  assert.deepEqual([unsaved.requests, unsaved.card.cpNote.text, unsaved.card.cpNote.tone], [[], "Print was not set: pixdcon did not answer in time", "bad"]);
+  const saving = rig();
+  saving.card.saver.busy = true;
+  await saving.api.compareAction("cp-use", saving.card, button({ method: "print" }));
+  assert.deepEqual([saving.sent, saving.requests, saving.card.cpNote.text], [[], [], "Print was not set: another change is still being saved"]);
+  // Ending it failed: said in the block. One request about the frame's picture at a time; none for a frame being removed.
+  const failing = rig();
+  failing.failOn("comparison-card");
+  await failing.api.compareAction("cp-back", failing.card, button({}));
+  assert.deepEqual([failing.card.cpNote.text, failing.card.cpNote.tone, failing.card.picking], ["pixdcon answered 500", "bad", false]);
+  for (const state of [{ picking: true }, { removing: true }]) {
+    const held = rig();
+    Object.assign(held.card, state);
+    await held.api.compareAction("cp-use", held.card, button({ method: "print" }));
+    assert.deepEqual([held.sent, held.requests], [[], []]);
+  }
+  const nothing = rig();
+  await nothing.api.compareAction("cp-use", nothing.card, button({}));
+  assert.deepEqual(nothing.requests, [], "a cell without a method takes nothing");
+
+  // Try again: the render's key; then both answers are asked for anew. Why it did not go through is the page's line.
+  const retry = rig();
+  await retry.api.retryRender(retry.card, KEY("4"));
+  assert.deepEqual(retry.requests, [["POST", `/api/v2/frames/renders/${KEY("4")}/retry`, undefined]]);
+  assert.ok(declared(retry.requests));
+  assert.deepEqual([retry.seen.asked, retry.seen.refreshed, retry.said, retry.card.picking], [1, 1, [], false]);
+  retry.failOn("retry");
+  await retry.api.retryRender(retry.card, KEY("4"));
+  assert.deepEqual(retry.said, ["bad: Not tried again: pixdcon answered 500"]);
+  await retry.api.retryRender(retry.card, "");
+  assert.equal(retry.requests.length, 2, "no key, no request");
+
+  // Fine-tune's reset: the look again with the two-tone colour as it is, through the queue.
+  const reset = rig();
+  reset.card.frame = paper({ settings: { ...paper().settings, look: "vivid", accent: "green" } });
+  await reset.api.resetLook(reset.card);
+  assert.deepEqual([here(reset.sent), reset.requests, reset.card.picking], [[{ settings: { look: "vivid", accent: "green" } }], [], false]);
+
+  // The cache: a deletion asks first, in place, with the keyboard on Cancel; Cancel takes it back to the button that asked.
+  const cache = rig();
+  await cache.api.cacheAction("rc-ask", cache.card, button({ guid: "AAAA-1" }));
+  assert.deepEqual([cache.renders.ask, cache.renders.askOn, cache.requests, cache.cancel.focused], ["AAAA-1", "living-room", [], 1]);
+  await cache.api.cacheAction("rc-no", cache.card, button({}));
+  assert.deepEqual([cache.renders.ask, cache.renders.askOn, cache.opener.focused, cache.requests], ["", "", 1, []]);
+  assert.equal(cache.api.closeCacheAsk(), false, "nothing open: Escape is someone else's");
+  // Only the open question's own button deletes, and once; the outcome is one line with what was freed.
+  await cache.api.cacheAction("rc-yes", cache.card, button({ guid: "AAAA-1" }));
+  assert.deepEqual(cache.requests, [], "no question open: nothing is deleted");
+  await cache.api.cacheAction("rc-ask", cache.card, button({ guid: "AAAA-1" }));
+  await cache.api.cacheAction("rc-yes", cache.card, button({ guid: "AAAA-2" }));
+  assert.deepEqual(cache.requests, [], "another photo's button: nothing is deleted");
+  await cache.api.cacheAction("rc-yes", cache.card, button({ guid: "AAAA-1" }));
+  assert.deepEqual(cache.requests, [["DELETE", "/api/v2/frames/photos/AAAA-1/renders", undefined]]);
+  assert.ok(declared(cache.requests));
+  assert.deepEqual([cache.renders.note.text, cache.renders.note.tone, cache.renders.busy, cache.renders.ask, cache.renders.listSig], ["Deleted 5 renders · 4.6 MB freed", "ok", "", "", ""]);
+  assert.deepEqual([cache.seen.asked, cache.seen.refreshed], [1, 1], "the cache and the frames are asked for anew");
+  await cache.api.cacheAction("rc-yes", cache.card, button({ guid: "AAAA-1" }));
+  assert.equal(cache.requests.length, 1, "the question is used up");
+  // All of them.
+  await cache.api.cacheAction("rc-all-ask", cache.card, button({}));
+  assert.equal(cache.renders.ask, "all");
+  assert.equal(cache.api.closeCacheAsk(), true);
+  await cache.api.cacheAction("rc-all-yes", cache.card, button({}));
+  assert.equal(cache.requests.length, 1);
+  await cache.api.cacheAction("rc-all-ask", cache.card, button({}));
+  await cache.api.cacheAction("rc-all-yes", cache.card, button({}));
+  assert.deepEqual(cache.requests.at(-1), ["DELETE", "/api/v2/frames/render-cache", undefined]);
+  assert.equal(cache.renders.note.text, "Deleted 64 renders · 58.6 MB freed");
+  // It did not go through: said in the same line.
+  cache.failOn("render-cache");
+  await cache.api.cacheAction("rc-all-ask", cache.card, button({}));
+  await cache.api.cacheAction("rc-all-yes", cache.card, button({}));
+  assert.deepEqual([cache.renders.note.text, cache.renders.note.tone, cache.renders.busy], ["Not deleted: pixdcon answered 500", "bad", ""]);
+  // While a deletion runs nothing else of the cache is taken; the long list is asked for at once.
+  cache.renders.busy = "all";
+  await cache.api.cacheAction("rc-more", cache.card, button({}));
+  assert.equal(cache.renders.many, false);
+  cache.renders.busy = "";
+  const asked = cache.seen.asked;
+  await cache.api.cacheAction("rc-more", cache.card, button({}));
+  assert.deepEqual([cache.renders.many, cache.seen.asked], [true, asked + 1]);
+
+  // The click handler hands each action to its function; Escape takes back the cache's question first.
+  const onClick = functionSource(source, "onClick");
+  for (const wiring of [
+    /else if \(act === "cp-back" \|\| act === "cp-use"\) await compareAction\(act, card, button\);/,
+    /else if \(act === "rq-retry"\) await retryRender\(card, button\.dataset\.id \?\? ""\);/,
+    /else if \(act === "rq-show"\) showRendering\(card\);/,
+    /else if \(act\?\.startsWith\("rc-"\)\) await cacheAction\(act, card, button\);/,
+    /else if \(act === "ft-reset"\) await resetLook\(card\);/,
+  ])
+    assert.match(onClick, wiring);
+  assert.match(functionSource(source, "onKeydown"), /key === "Escape" && \(closeCacheAsk\(\) \|\| closeOpen\(\)\)/);
+  // The renders of all frames are asked for only while a card shows them, with the overview's rhythm; one question at a time.
+  const due = functionSource(source, "rendersDue");
+  assert.match(due, /if \(renders\.asking \|\| !data\) return false;/);
+  assert.match(due, /inSight\(card, '\[data-group="rendering"\]'\)/);
+  assert.match(due, /return now - renders\.askedAt >= \(busy \? POLL_BUSY_MS : POLL_MS\);/);
+  const ask = functionSource(source, "askRenders");
+  assert.match(ask, /const stats = await call\("GET", "\/api\/v2\/frames\/render-cache"\);/);
+  assert.match(ask, /if \(sig !== renders\.listSig \|\| !renders\.list\) \{\s*renders\.list = renders\.many\s*\? await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_MANY\}`\)\s*: await call\("GET", `\/api\/v2\/frames\/render-cache\/photos\?limit=\$\{CACHE_FEW\}`\);/);
+  assert.match(functionSource(source, "tick"), /if \(!document\.hidden && rendersDue\(now\)\) void askRenders\(\);/);
+  // The frames are polled faster while a comparison is on its way, like a picture that is being rendered.
+  assert.match(functionSource(source, "pollEvery"), /\["rendering","queued"\]\.includes\(c\.comparison\?\.state\)/);
+});
+
+test("page wiring (OpenPaper): the card's painter writes the caption, the alert, the comparison, the quarter marks and each method's time", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  /** @type {Record<string, any>} */
+  const slots = {};
+  const pointer = fakeEl();
+  const fill = fakeEl();
+  const title = fakeEl();
+  const marks = ["feedback", "balance", "print", "jarvis-judice-ninke", "atkinson"].map((method) => {
+    const mark = fakeEl({ querySelector: (/** @type {string} */ selector) => (selector === "title" ? title : fill) });
+    mark.setAttribute("data-m", method);
+    mark.setAttribute("hidden", "");
+    return mark;
+  });
+  const times = ["feedback", "jarvis-judice-ninke", "balance"].map((method) => {
+    const ms = fakeEl();
+    const row = fakeEl({ ms, querySelector: () => ms });
+    row.setAttribute("data-m", method);
+    return row;
+  });
+  const form = { querySelector: (/** @type {string} */ selector) => (selector === ".ft-cp" ? pointer : null), querySelectorAll: (/** @type {string} */ selector) => (selector === ".mx-q" ? marks : selector === ".mx-o" ? times : []) };
+  /** @type {string[]} */
+  const painted = [];
+  const data = { album: { photos: 24 }, render: { frames: { "living-room": { showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null } } }, types: { openpaper: { looks: PRESETS } } };
+  const paintPaper = runInNewContext(`${functionSource(source, "looksOf")}\n${functionSource(source, "paintPaper")}\npaintPaper`, {
+    data, renders: { stats: busyStats() },
+    ...renders,
+    setAttr, setHtml,
+    cq: (/** @type {any} */ _card, /** @type {string} */ selector) => (slots[selector] ??= fakeEl()),
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    paintSamples: () => void painted.push("samples"),
+    paintRenders: () => void painted.push("renders"),
+    inSight: () => null,
+    showRendering: () => void painted.push("show"),
+  });
+  /** @type {any} */
+  const card = { frame: paper(), form, cpNote: null, cpSaid: null, el: fakeEl() };
+  paintPaper(card, NOW);
+  assert.equal(".cp-live" in slots, false, "how the card appears is not news");
+  assert.equal(text(slots[".dv-cap"].innerHTML), "Offered to the frame · taken 14 Aug 2026 Natural");
+  assert.deepEqual([slots[".fc-ralert"].innerHTML, slots[".fc-ralert"].hidden], ["", true]);
+  assert.match(slots[".cp"].innerHTML, /data-act="op-comparison" data-name="living-room">Send the comparison</);
+  assert.match(pointer.innerHTML, /Compare on the frame<\/button>$/);
+  assert.ok(marks.every((mark) => mark.hasAttribute("hidden")), "no comparison: no quarter marks");
+  // The time per method comes from the last renders; a method none of them used says nothing.
+  assert.deepEqual(times.map((row) => row.ms.textContent), ["~13 s", "~2 s", ""]);
+  assert.deepEqual(painted, ["samples", "renders"]);
+  // A comparison on the frame: the block takes the winner, and each compared method's row shows its quarter.
+  card.frame = comparing({ state: "ready", offered: true });
+  card.cpNote = null;
+  paintPaper(card, NOW);
+  assert.match(slots[".cp"].innerHTML, /data-act="cp-use"/);
+  assert.match(text(slots[".dv-cap"].innerHTML), /^Comparison · taken 14 Aug 2026/);
+  assert.deepEqual(marks.map((mark) => mark.hasAttribute("hidden")), [false, false, false, false, true]);
+  assert.deepEqual([fill.getAttribute("x"), fill.getAttribute("y"), title.textContent], ["7", "7", "The bottom right quarter of the comparison"], "the last one painted: the fourth quarter");
+  assert.match(pointer.innerHTML, /Comparison on the frame/);
+  // What the screen reader hears: nothing for the state the card appeared with, then each change of the state, once.
+  assert.equal(slots[".cp-live"].textContent, "The comparison is on the frame. Choose the method that wins.");
+  slots[".cp-live"].textContent = "";
+  paintPaper(card, NOW + 2000);
+  assert.equal(slots[".cp-live"].textContent, "", "the same state: not said again");
+  // A choice's note gives way to a comparison that is up; why a step failed stays in sight.
+  card.cpNote = { text: "Feedback it is.", tone: "ok", until: 0 };
+  paintPaper(card, NOW);
+  assert.doesNotMatch(slots[".cp"].innerHTML, /Feedback it is/);
+  card.cpNote = { text: "pixdcon did not answer in time", tone: "bad", until: 0 };
+  paintPaper(card, NOW);
+  assert.match(slots[".cp"].innerHTML, /pixdcon did not answer in time/);
+  assert.equal(slots[".cp-live"].textContent, "pixdcon did not answer in time");
+  card.cpNote = null;
+  // The next picture was not rendered: the alert shows, with what to do.
+  card.frame = paper({ render: { ...paper().render, state: "failed", error: "Render timed out" } });
+  paintPaper(card, NOW);
+  assert.equal(slots[".fc-ralert"].hidden, false);
+  assert.match(slots[".fc-ralert"].innerHTML, /data-act="rq-retry"/);
+  // A card without its form yet paints what is outside the form and stops there.
+  painted.length = 0;
+  paintPaper({ ...card, form: null }, NOW);
+  assert.deepEqual(painted, []);
+  // It runs last in the card's update, for OpenPaper only; the plain caption is the other frames'.
+  const update = functionSource(source, "updateCard");
+  assert.match(update, /paintStatus\(card\);\s*(?:\/\/[^\n]*\n\s*)*if \(frame\.type === "openpaper"\) paintPaper\(card, now\);\s*\}$/);
+  assert.match(update, /if \(frame\.type !== "openpaper"\)\s*setHtml\(\s*cq\(card, "\.dv-cap"\),/);
+  // "See Rendering" brings the section into view; from another tab of the Display Admin its Settings tab opens first.
+  const show = functionSource(source, "showRendering");
+  assert.match(show, /window\.location\.hash = `#\/displays\/\$\{encodeURIComponent\(`~\$\{card\.frame\.name\}`\)\.replace\("%7E", "~"\)\}\/settings`;/);
+  assert.match(show, /section\.scrollIntoView\(\{ block: "start", behavior: window\.matchMedia\?\.\("\(prefers-reduced-motion: reduce\)"\)\.matches \? "auto" : "smooth" \}\);/);
+});
+
+test("stylesheet and sprite: every class the new parts write has a rule, every icon they use is in the sprite, their markup is well formed", async () => {
+  const css = `${await readFile(resolve(webRoot, "frames/frames.css"), "utf8")}\n${await readFile(resolve(webRoot, "app.css"), "utf8")}\n${await readFile(resolve(webRoot, "admin.css"), "utf8")}`;
+  const index = await readFile(resolve(webRoot, "index.html"), "utf8");
+  const stats = busyStats();
+  const list = cacheList();
+  const view = { name: "living-room", clients: CLIENTS, looks: PRESETS };
+  const changed = paper({ settings: { ...defaultsOf(CLIENT_TYPES.openpaper.settings), dither: "feedback", prepare: "mixtures" } });
+  /** Everything the new parts can write, in every state. @type {Record<string, string>} */
+  const pieces = {
+    form: settings.formHtml(changed, "fx1", "Europe/Vienna", { looks: PRESETS }),
+    compareIdle: renders.compareHtml(paper(), NOW),
+    compareRendering: renders.compareHtml(comparing(), NOW),
+    compareFailed: renders.compareHtml(comparing({ state: "failed", error: "x" }), NOW),
+    compareWaiting: renders.compareHtml(comparing({ state: "ready" }), NOW),
+    compareShown: renders.compareHtml(comparing({ state: "ready", offered: true }), NOW, { note: { text: "x", tone: "ok" } }),
+    pointer: renders.comparePointerHtml(paper()) + renders.comparePointerHtml(comparing({ state: "ready" })),
+    caption: `<p>${renders.paperCaptionHtml(paper(), { showing: { guid: "a", taken: "2026-08-14" }, next: { guid: "b", taken: "2026-08-03", index: 2 } }, { looks: PRESETS, total: 9, now: NOW })}</p>`,
+    alert: `<p>${renders.renderAlertHtml(paper({ render: { ...paper().render, state: "failed", error: "x" } }), PRESETS)}</p>`,
+    status: openpaper.openPaperStatusHtml(paper({ render: { ...paper().render, state: "rendering", progress: 0.4, etaMs: 9000 } }), NOW) + openpaper.nextPictureItem({ state: "failed" }),
+    recent: `<ul>${renders.recentHtml(stats, view).rows}</ul>`,
+    placeholders: ["queued", "missing", "failed", "rendering", "ready"].map((state) => `<div>${parts.deviceEmptyHtml(paper({ render: { ...paper().render, state, error: state === "failed" ? "x" : null } }), { set: true, photos: 3 }, "failed", { showing: { guid: "AAAA-1" } })}</div>`).join(""),
+    chips: parts.chipsHtml(paper({ render: { state: "rendering", progress: 0.4 }, testMode: { until: NOW + 9 } }), {}, NOW) + parts.chipsHtml(paper({ render: { state: "failed" } }), {}, NOW),
+    queue: renders.queueHtml(stats, view) + renders.queueHtml({ ...stats, queue: [], failures: Array.from({ length: 5 }, () => stats.failures[0]), recent: [] }, view),
+    queueIdle: renders.queueHtml({ ...stats, queue: [], failures: [], recent: [] }, view) + renders.queueHtml(null, view) + renders.queueHtml(null, { ...view, error: "x" }),
+    cache: renders.cacheHtml({ ...stats, bytes: 951 * 1_048_576 }, list, { ...view, note: { text: "x", tone: "bad" } }),
+    cacheAsk: renders.cacheHtml(stats, list, { ...view, ask: "AAAA-1" }) + renders.cacheHtml(stats, list, { ...view, ask: "all" }),
+    cacheEmpty: renders.cacheHtml({ ...stats, bytes: 0, entries: 0, photos: 0 }, { total: 0, photos: [] }, view),
+    tiles: picker.tilesHtml(picker.pickerPhotos([{ guid: "AAAA-1", taken: "2026-08-14" }], {}), 0, "living-room") + renders.tileRenders([{ look: "natural", mixing: "feedback", kind: "photo", fits: true }, { look: "vivid", mixing: "none", kind: "photo" }], PRESETS).html + renders.tileRenders([], PRESETS).html,
+    chooser: picker.pickerHtml(paper(), "fx1"),
+  };
+  const all = Object.values(pieces).join("\n");
+  // Classes: each one the markup carries is named by a rule of the page's stylesheets, or is a hook the page's scripts and
+  // tests use and no rule needs (said here, one by one).
+  // (dv-wait is the drawing's own waiting line, there since PIXD-136: its look is the drawing's, .dv-empty.)
+  const hooks = new Set(["pp-look-s", "pp-go", "pp-date", "rg-live", "rq-recent-n", "dv-wait"]);
+  const classes = new Set([...all.matchAll(/class="([^"]+)"/g)].flatMap(([, names]) => names.split(/\s+/).filter(Boolean)));
+  const missing = [...classes].filter((name) => !new RegExp(`\\.${name.replace(/[-]/g, "\\-")}(?![\\w-])`).test(css) && !hooks.has(name));
+  assert.deepEqual(missing, [], "a class without a rule");
+  for (const name of ["lk-grid", "lk-sw", "lk-loupe", "lk-wait", "lk-tick", "lk-ink", "ft", "mx-o", "mx-pv", "mx-q", "mx-st", "tag-new", "cp", "cp-c", "cp-s", "cap-act", "fp-next", "rg", "rq-now", "rq-row", "rq-fail", "rq-idle", "rq-recent", "rq-more", "rc", "rc-meter", "rc-row", "rc-foot", "rc-empty", "rc-warn", "rk", "pp-rk", "pp-look", "fc-ralert"])
+    assert.ok(classes.has(name) || ["cp", "fc-ralert"].includes(name), `${name} is written`);
+  // (The comparison's block and the render alert are slots of the card's skeleton, frames.js cardHtml.)
+  const page = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(page, /<p class="fc-alert fc-ralert" role="alert" hidden><\/p>/);
+  assert.match(page, /<div class="cp" role="group" aria-label="Compare on the frame"><\/div><p class="vh cp-live" aria-live="polite"><\/p>/);
+  assert.match(css, /\.p-frames \.cp\{display:grid;/);
+  // (… and the chooser's legend for the marked render is written by its painter.)
+  assert.match(page, /<span class="pp-why pp-key">rendered for this frame's look: it comes without waiting<\/span>/);
+  assert.match(css, /\.pp-key::before\{/);
+  assert.match(css, /\.p-frames \.fc-ralert\{grid-column:1 \/ -1;margin:0\}/);
+  // B2: the status line's row for the next picture keeps its name on one line; what it says goes under the name where
+  // the panel (320 px) has no room beside it. Without these the name is a flex item that shrinks and breaks in two.
+  assert.match(css, /\.p-frames \.fp-next\{flex-wrap:wrap;row-gap:0\}/);
+  assert.match(css, /\.p-frames \.fp-next b\{flex:none;white-space:nowrap;overflow-wrap:normal\}/);
+  assert.match(css, /\.p-frames \.fp-next > span:not\(\.chip-m\)\{min-width:0\}/);
+  for (const state of ["rendering", "queued", "failed"]) assert.match(openpaper.nextPictureItem({ state, mixing: "balance" }), /^<span class="fp-s fp-change fp-next (?:wait|bad)">.*<b>Next picture<\/b><span>/, state);
+  assert.match(openpaper.nextPictureItem({ state: "failed", mixing: "balance", fallback: true }), /^<span class="fp-s fp-change fp-next bad">/);
+  // B5: a caption's action stands beside its words, apart by a gap, in the open card and in the closed one.
+  assert.match(css, /\.p-frames \.dv-cap > \.cap-act\{display:flex;flex-wrap:wrap;justify-content:center;gap:0 10px\}/);
+  assert.match(css, /\.p-frames \.fx-card:not\(\[data-open\]\) \.dv-cap > \.cap-act\{justify-content:flex-start\}/);
+  // States the scripts set as attributes have their rules too.
+  for (const selector of ['.lk-sw[data-loaded] .lk-img', '.lk-sw[data-loaded][data-dots] .lk-loupe', '.mx-pv[data-loaded] .mx-view img', '.rc[data-level="warn"] .rc-meter i', '.rc[data-level="none"] .rc-meter i', ".fs-row.off .fs-c", ".fp-change.bad", ".rk.use::before", ".lk:has(.lk-pick input:checked)", ".mx-o input:checked + .mx-r"])
+    assert.ok(css.includes(selector), selector);
+  // Wide or narrow, the pane holds: two columns from 1321 px, the frame beside its panel above the settings down to 901 px.
+  assert.match(css, /@media \(min-width:901px\) and \(max-width:1320px\)\{\s*\.adm-fslot \.p-frames \.fx-card:has\(\.dv\[data-kind="openpaper"\]\) \.fc-body\{grid-template-columns:minmax\(0,1fr\)\}\s*\.adm-fslot \.p-frames \.fx-card:has\(\.dv\[data-kind="openpaper"\]\) \.fc-device\{display:grid;grid-template-columns:184px minmax\(0,360px\);/);
+  const own = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.doesNotMatch(own.slice(own.indexOf("PIXD-190; looks.js")), /\border\s*:|!important/, "no flex order and nothing forced in the new rules");
+  // Icons: all from the sprite; the one this design adds sits on the same grid, centred.
+  const icons = new Set([...all.matchAll(/<use href="#i-([a-z]+)"\/>/g)].map(([, name]) => name));
+  for (const name of icons) assert.ok(index.includes(`<symbol id="i-${name}" viewBox="0 0 24 24">`), `icon ${name}`);
+  assert.ok(["quarters", "check", "alert", "spinner", "clock", "reload", "trash", "down", "undo"].every((name) => icons.has(name)), [...icons].join());
+  assert.match(index, /<symbol id="i-quarters" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1\.5"\/><path d="M12 4v16M4 12h16"\/><\/symbol>/);
+  // Nothing unfinished reaches the page, and every piece parses as HTML.
+  assert.doesNotMatch(all, /undefined|NaN|\[object Object\]|>null<|="null"/);
+  const prettier = await import("prettier");
+  for (const [name, html] of Object.entries(pieces)) await assert.doesNotReject(prettier.format(`<div>${html}</div>`, { parser: "html" }), name);
+  // Buttons are buttons: typed, and none is disabled except the two that say so by design (a reset with nothing to reset).
+  for (const [tag] of all.matchAll(/<button [^>]*>/g)) assert.match(tag, / type="button"/, tag);
+  assert.deepEqual([...all.matchAll(/<button [^>]* disabled>/g)].map(([tag]) => /data-act="([^"]+)"/.exec(tag)?.[1]), []);
+  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS }), /data-act="ft-reset" data-name="living-room" disabled>/);
+  // Every live region is a status with a text of its own; decorations are hidden from a screen reader.
+  for (const [tag] of all.matchAll(/<svg class="i[^>]*>/g)) assert.match(tag, /aria-hidden="true"/);
+  assert.equal(esc("<"), "&lt;");
+  assert.equal(typeof icon("quarters"), "string");
+  assert.equal(typeof setClass, "function");
+});
+
+/**
+ * Elements as far as a repaint and the keyboard's place need them: a tree whose children leave the document when
+ * their parent's content is written anew (as `innerHTML =` does it), and a document that knows which one has the
+ * focus. Enough to run the page's own `keepFocus` and `setHtml`, which the other painter tests stand in for.
+ */
+function miniDom() {
+  /** @type {any} */
+  const document = { activeElement: null };
+  /** @param {string} [selectorName] the selector it answers to @param {Record<string, unknown>} [extra] @returns {any} */
+  const element = (selectorName = "", extra = {}) => {
+    const attrs = new Map();
+    let html = "";
+    /** @type {any} */
+    const self = {
+      selectorName,
+      parent: null,
+      children: /** @type {any[]} */ ([]),
+      dataset: {},
+      id: "",
+      textContent: "",
+      focused: 0,
+      isElement: true,
+      get isConnected() {
+        for (let at = self; at; at = at.parent) if (at.detached) return false;
+        return true;
+      },
+      get innerHTML() {
+        return html;
+      },
+      set innerHTML(value) {
+        html = value;
+        for (const child of self.children) child.detached = true;
+        self.children = [];
+      },
+      append(/** @type {any} */ child) {
+        child.parent = self;
+        self.children.push(child);
+        return child;
+      },
+      contains: (/** @type {any} */ other) => {
+        for (let at = other; at; at = at.parent) if (at === self) return true;
+        return false;
+      },
+      querySelector: (/** @type {string} */ selector) => {
+        /** @type {any[]} */
+        const queue = [...self.children];
+        while (queue.length) {
+          const at = queue.shift();
+          if (at.selectorName === selector) return at;
+          queue.push(...at.children);
+        }
+        return null;
+      },
+      getAttribute: (/** @type {string} */ name) => attrs.get(name) ?? null,
+      hasAttribute: (/** @type {string} */ name) => attrs.has(name),
+      setAttribute: (/** @type {string} */ name, /** @type {unknown} */ value) => void attrs.set(name, String(value)),
+      removeAttribute: (/** @type {string} */ name) => void attrs.delete(name),
+      focus() {
+        self.focused += 1;
+        if (self.isConnected) document.activeElement = self;
+      },
+      ...extra,
+    };
+    return self;
+  };
+  class Html {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.isElement === true;
+    }
+  }
+  return { document, element, HTMLElement: Html };
+}
+
+test("page wiring (OpenPaper): the two sections are painted from what the page knows of the renders; the cache's question shows on the card that asked; a deletion's outcome is announced once", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const dom = miniDom();
+  class Details {
+    /** @param {any} value */
+    static [Symbol.hasInstance](value) {
+      return value?.details === true;
+    }
+  }
+  // The Rendering section as settings.js writes it once: the queue's slot, and "Last renders" beside it.
+  const rendering = dom.element('[data-group="rendering"]');
+  const queueSum = rendering.append(dom.element(".rg-sum"));
+  const queueSlot = rendering.append(dom.element(".rq"));
+  const recent = rendering.append(dom.element("details.rq-recent", { details: true, open: false }));
+  recent.setAttribute("hidden", "");
+  const summary = recent.append(dom.element("summary"));
+  const count = summary.append(dom.element(".rq-recent-n"));
+  const rows = recent.append(dom.element("ul"));
+  const cache = dom.element('[data-group="cache"]');
+  const cacheSum = cache.append(dom.element(".rg-sum"));
+  const cacheSlot = cache.append(dom.element(".rc-slot"));
+  const live = cache.append(dom.element(".rg-live"));
+  const form = dom.element("form");
+  form.append(rendering);
+  form.append(cache);
+  /** @type {any} */
+  const state = { stats: null, list: null, error: "", ask: "", askOn: "", many: false, busy: "", note: null };
+  const data = { clients: CLIENTS, types: { openpaper: { looks: PRESETS } } };
+  // The page's own keepFocus and setHtml: no stand-in (A7).
+  const paintRenders = runInNewContext(`${functionSource(source, "keepFocus")}\n${functionSource(source, "looksOf")}\n${functionSource(source, "paintRenders")}\npaintRenders`, {
+    data, renders: state, HTMLDetailsElement: Details, HTMLElement: dom.HTMLElement, document: dom.document, CSS: { escape: (/** @type {string} */ value) => value }, setHtml, setAttr,
+    queueHtml: renders.queueHtml, queueSummary: renders.queueSummary, recentHtml: renders.recentHtml, cacheHtml: renders.cacheHtml,
+  });
+  const card = { frame: paper(), form };
+  // Before the first answer both sections say so; nothing is announced, and "Last renders" is out of sight.
+  paintRenders(card);
+  assert.deepEqual([text(queueSlot.innerHTML), text(cacheSlot.innerHTML), queueSum.textContent, cacheSum.textContent, live.textContent, recent.hasAttribute("hidden")], ["Loading…", "Loading…", "", "Shared by all frames", "", true]);
+  // With the answers: the summary in the section's line, the queue and the cache in their slots, for this card's frame.
+  state.stats = busyStats();
+  state.list = cacheList();
+  paintRenders(card);
+  assert.equal(queueSum.textContent, "All frames · 1 rendering · 2 waiting · 1 not rendered");
+  assert.match(queueSlot.innerHTML, /data-act="rq-retry" data-name="living-room"/);
+  assert.match(cacheSlot.innerHTML, /data-act="rc-ask" data-name="living-room" data-guid="AAAA-1"/);
+  // "Last renders": its rows and its count, in the element that was there; it comes into sight with the first one.
+  assert.deepEqual([recent.hasAttribute("hidden"), count.textContent, (rows.innerHTML.match(/<li/g) ?? []).length], [false, "5", 5]);
+  assert.doesNotMatch(queueSlot.innerHTML, /<details|<summary/);
+
+  // A7: the keyboard is on "Last renders" while a render runs. Every answer writes the queue anew (the percent
+  // moved); the summary is no part of that, so it stays in the document, keeps the focus without being given it
+  // again, and the list stays folded or unfolded as it was left.
+  summary.focus();
+  recent.open = true;
+  const focusedBefore = summary.focused;
+  const running = queueSlot.innerHTML;
+  for (const progress of [0.6, 0.8]) {
+    state.stats = { ...busyStats(), queue: busyStats().queue.map((/** @type {any} */ job, /** @type {number} */ i) => (i === 0 ? { ...job, progress, etaMs: 4000 } : job)) };
+    paintRenders(card);
+  }
+  assert.notEqual(queueSlot.innerHTML, running, "the queue was written anew");
+  assert.match(queueSlot.innerHTML, /80 %<\/span> rendered/);
+  assert.deepEqual([dom.document.activeElement === summary, summary.isConnected, summary.focused - focusedBefore, recent.open, rows.isConnected], [true, true, 0, true, true]);
+  // … also when a render went through meanwhile and the list got a new row: its rows change, its summary does not.
+  const done = busyStats();
+  state.stats = { ...done, queue: [], recent: [{ ...done.recent[1], id: KEY("9"), at: NOW }, ...done.recent] };
+  paintRenders(card);
+  assert.deepEqual([count.textContent, (rows.innerHTML.match(/<li/g) ?? []).length, dom.document.activeElement === summary, summary.isConnected, recent.open], ["6", 6, true, true, true]);
+  // (What this guards against, in the same stand-ins: an element inside the queue's slot does leave the document when
+  // the slot is written anew. Round 1 had the summary there, with nothing keepFocus could find it by again.)
+  const inside = queueSlot.append(dom.element("summary"));
+  inside.focus();
+  state.stats = busyStats();
+  paintRenders(card);
+  assert.deepEqual([inside.isConnected, dom.document.activeElement === inside], [false, true], "gone from the page, the focus with it");
+  summary.focus();
+  // No renders remembered any more (a restart): the list goes out of sight, empty.
+  state.stats = { ...busyStats(), recent: [] };
+  paintRenders(card);
+  assert.deepEqual([recent.hasAttribute("hidden"), rows.innerHTML], [true, ""]);
+  state.stats = busyStats();
+  paintRenders(card);
+  // The question before a deletion shows on the card that asked, not on another frame's.
+  state.ask = "AAAA-1";
+  state.askOn = "hallway";
+  paintRenders(card);
+  assert.doesNotMatch(cacheSlot.innerHTML, /rc-row ask/);
+  state.askOn = "living-room";
+  paintRenders(card);
+  assert.match(cacheSlot.innerHTML, /<li class="rc-row ask">/);
+  // How the deletion went: in the foot's line, and once in the section's live line (an element that stays).
+  state.ask = "";
+  state.note = { text: "Deleted 5 renders · 4.6 MB freed", tone: "ok", until: 0 };
+  paintRenders(card);
+  assert.match(cacheSlot.innerHTML, /<span>Deleted 5 renders · 4\.6 MB freed<\/span>/);
+  assert.equal(live.textContent, "Deleted 5 renders · 4.6 MB freed");
+  state.note = null;
+  paintRenders(card);
+  assert.equal(live.textContent, "");
+  // The answer could not be had before a first one: said in both sections.
+  state.stats = null;
+  state.error = "pixdcon did not answer in time";
+  paintRenders(card);
+  assert.match(text(queueSlot.innerHTML), /^How the renders stand could not be loaded: pixdcon did not answer in time$/);
+  assert.match(text(cacheSlot.innerHTML), /^The render cache could not be loaded: pixdcon did not answer in time$/);
+  // A card without its form has nothing to paint.
+  assert.doesNotThrow(() => paintRenders({ frame: paper(), form: null }));
+  // The section's element is carried over when the form is built anew (data-keep), "Last renders" with it.
+  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS }), /data-group="rendering" data-keep="rendering"[^>]*>.*?<div class="rq"><\/div><details class="rq-recent" hidden><summary>/);
+});
+
+test("frame drawing (OpenPaper, B7): without a picture it says how that picture's render stands, never \"rendering\" of one that failed or has not begun", async () => {
+  const { deviceEmptyHtml } = parts;
+  const album = { set: true, photos: 24 };
+  const showing = { showing: { guid: "AAAA-1" }, next: null };
+  const drawn = (/** @type {Record<string, unknown>} */ render, /** @type {string} */ state = "failed", /** @type {any} */ rendering = showing, /** @type {Record<string, unknown>} */ more = {}) =>
+    text(deviceEmptyHtml(paper({ render: { ...paper().render, ...render }, ...more }), album, state, rendering));
+  // Not rendered: pixdcon's reason and what the frame does, whether the preview was asked for and failed or is being asked for.
+  for (const state of ["failed", "loading", "empty"])
+    assert.equal(drawn({ state: "failed", error: "Not enough memory" }, state), "Not rendered Not enough memory. The frame keeps the picture it shows; pixdcon tries again by itself.", state);
+  assert.equal(drawn({ state: "failed", error: "Render timed out", fallback: true }), "Not rendered Render timed out. The frame gets this photo with the method until now.");
+  assert.equal(drawn({ state: "failed", error: null }), "Not rendered The render failed. The frame keeps the picture it shows; pixdcon tries again by itself.");
+  // Not begun: queued, or no render yet.
+  assert.equal(drawn({ state: "queued" }), "Queued This picture is rendered as soon as the renderer is free.");
+  assert.equal(drawn({ state: "missing" }), "Not rendered yet pixdcon renders this picture before the frame gets it.");
+  // Being rendered: said as that, with pixdcon's percent when it has one.
+  assert.equal(drawn({ state: "rendering", progress: 0.4 }), "Rendering this picture… 40 %");
+  assert.equal(drawn({ state: "rendering", progress: null }, "loading"), "Rendering this picture…");
+  // In none of these states the old sentence, which was only ever true of one of them.
+  for (const state of ["failed", "queued", "missing"])
+    for (const picture of ["failed", "loading"]) assert.doesNotMatch(drawn({ state, error: "x" }, picture), /still rendering|Rendering the preview|Preview not ready/, `${state}/${picture}`);
+  // Rendered, and its preview could not be loaded: that is what is said.
+  assert.equal(drawn({ state: "ready" }), "No preview This picture's preview could not be loaded. Trying again shortly.");
+  assert.equal(drawn({ state: "ready" }, "loading"), "Rendering the preview…");
+  assert.equal(drawn({ state: "ready" }, "ready"), "");
+  // The render pixdcon reports is another picture's (the next one is due, the drawing shows the one offered): nothing
+  // of it is said of this picture.
+  assert.equal(drawn({ state: "failed", error: "x", guid: "AAAA-2" }), "No preview This picture's preview could not be loaded. Trying again shortly.");
+  // The drawn picture is the one chosen to come, a comparison's photo, or the test card: the render that is that picture's.
+  assert.match(drawn({ state: "queued", guid: "AAAA-2" }, "failed", { showing: { guid: "AAAA-1" }, next: { guid: "AAAA-2" } }), /^Queued/);
+  assert.match(drawn({ state: "missing", guid: "AAAA-3" }, "failed", showing, { testCard: true, comparison: { guid: "AAAA-3" } }), /^Not rendered yet/);
+  assert.match(drawn({ state: "failed", error: "Render timed out", guid: "test-card" }, "failed", showing, { testCard: true, comparison: null }), /^Not rendered Render timed out/);
+  // pixdcon's words are escaped; the other frames' drawings say what they said.
+  assert.match(deviceEmptyHtml(paper({ render: { ...paper().render, state: "failed", error: "<b>x</b>" } }), album, "failed", showing), /&lt;b&gt;x&lt;\/b&gt;\./);
+  const ink = { name: "inkplate6", type: "inkplate", capabilities: ["images"], render: { guid: "AAAA-1", state: "failed" } };
+  assert.equal(text(deviceEmptyHtml(ink, album, "failed", showing)), "Preview not ready pixdcon is still rendering this picture. Trying again shortly.");
+  assert.equal(text(deviceEmptyHtml(paper(), { set: false }, "empty", showing)), "No album yet Set the album link above and this frame gets its pictures.");
+  // The page hands the drawing which picture it is of, and asks for a preview that failed again once its render is there.
+  const page = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const paint = functionSource(page, "paintDevice");
+  assert.match(paint, /setHtml\(cq\(card, "\.dv-empty"\), deviceEmptyHtml\(frame, data\.album, card\.imgState, data\.render\?\.frames\?\.\[frame\.name\]\)\);/);
+  assert.match(paint, /if \(renderNow === "ready" && card\.imgRender !== "ready" && card\.imgState === "failed"\) card\.retryAt = 0;/);
+});

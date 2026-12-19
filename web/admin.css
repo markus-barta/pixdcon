@@ -34,6 +34,9 @@
 .adm-thumb img{display:block;max-width:64px;max-height:44px;border-radius:4px;box-shadow:0 0 0 1px var(--line);object-fit:cover}
 .adm-thumb[data-look="pad"] img{width:60px;height:44px;border:3px solid #f2efe9;border-radius:6px}
 .adm-thumb[data-look="paper"] img{width:58px;height:44px;border:4px solid #1c1c1e;border-radius:4px;filter:grayscale(1)}
+/* A frame without its picture (none yet, not rendered, not to be had): the frame alone, drawn; never a broken image (displays.js paintThumb). */
+.adm-thumb[data-pic="none"]::before{content:"";display:block;box-sizing:border-box;width:60px;height:44px;border:3px solid #f2efe9;border-radius:6px;background:var(--tint-2);box-shadow:0 0 0 1px var(--line)}
+.adm-thumb[data-look="paper"][data-pic="none"]::before{width:58px;border:4px solid #1c1c1e;border-radius:4px}
 .adm-row-t{display:grid;gap:3px;min-width:0}
 .adm-row-n{font-size:14px;line-height:19px;font-weight:550;overflow-wrap:anywhere}
 .adm-row-s{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--text-3)}

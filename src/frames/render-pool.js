@@ -6,10 +6,13 @@
  *  - the worker starts with the first job and is reused
  *  - at most `maxPending` jobs wait; one more is refused at once ("busy"),
  *    so a frame that retries cannot pile up work
+ *  - the last `reserve` of those places are a frame's alone (its own fetch:
+ *    `delivery`, or an Inkplate GET): whatever the page asks for, and
+ *    however much of it, a frame that fetches finds room
  *  - a job that takes longer than `timeoutMs` fails, and the worker is
  *    ended and started again with the next job (a picture that hangs the
  *    renderer cannot block the others for ever)
- *  - a worker that dies fails its jobs; the next job starts a new one
+ *  - a worker that dies fails only its active job, queued jobs survive
  *  - stop() fails what waits and ends the worker
  *
  * Owner: frames worker.
@@ -20,7 +23,26 @@ import { Worker } from "node:worker_threads";
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
 
+/** Control stays on the controller. Only the options cross the thread boundary.
+ * `delivery`: the job is for a frame that fetches its picture now (OpenPaper's
+ * current.bmp); with `inkplate` (an Inkplate GET) it may take a reserved place.
+ * @typedef {{background:boolean, inkplate?:boolean, delivery?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
+
+/** @param {RenderControl} control @param {boolean} [inkplate] */
+export function promote(control, inkplate = false) {
+  if (!control.background && (!inkplate || control.inkplate)) return;
+  control.background = false;
+  if (inkplate) control.inkplate = true;
+  control.promote?.();
+}
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
+// Full-panel research renders sampled below 40 MiB of live JS heap.
+// Leave room for face detection and varied inputs. V8 limits exclude
+// ArrayBuffers and native allocations, so this is not a process RSS cap.
+export const RENDER_WORKER_LIMITS = Object.freeze({
+  maxOldGenerationSizeMb: 96,
+  maxYoungGenerationSizeMb: 16,
+});
 
 /**
  * The pool could not run the job (busy, stopped, or the job failed with a
@@ -36,22 +58,31 @@ function unavailable(message) {
 
 export class RenderPool {
   /**
-   * @param {{clock: Clock, logger: Logger, maxPending?: number, timeoutMs?: number}} deps
+   * @param {{clock: Clock, logger: Logger, maxPending?: number, reserve?: number, timeoutMs?: number}} deps
    */
   constructor(deps) {
     this.deps = deps;
     this.maxPending = deps.maxPending ?? 64;
+    // An eighth of the queue, eight places at most: a few frames' fetches
+    // (one at a time per frame: a face job and a render each).
+    this.reserve = deps.reserve ?? Math.min(8, Math.floor(this.maxPending / 8));
     this.timeoutMs = deps.timeoutMs ?? 60_000;
     /** @type {Worker|null} */
     this.worker = null;
-    /** @type {Map<number, {resolve: (value: any) => void, reject: (error: Error) => void, timer: AbortController}>} */
+    /** @type {Map<number, {resolve: (value: any) => void, reject: (error: Error) => void, timer: AbortController, op:string, args:Record<string,unknown>, control?:RenderControl}>} */
     this.pending = new Map();
     this.nextId = 1;
+    this.active = 0;
+    this.progress = 0;
+    this.preparing = false;
+    /** @type {Promise<number>|null} */
+    this.retiring = null;
     this.stopped = false;
   }
 
   /** @param {string} reason */
   #failAll(reason) {
+    this.active = 0;
     for (const [id, job] of this.pending) {
       this.pending.delete(id);
       job.timer.abort();
@@ -62,69 +93,239 @@ export class RenderPool {
   /** @returns {Worker} */
   #start() {
     if (this.worker) return this.worker;
-    const worker = new Worker(WORKER_URL);
-    worker.unref();
-    worker.on("message", (/** @type {{id: number, ok: boolean, bytes?: ArrayBuffer, value?: unknown, error?: string, code?: string}} */ message) => {
-      const job = this.pending.get(message.id);
-      if (!job) return; // timed out or failed already
-      this.pending.delete(message.id);
-      job.timer.abort();
-      if (!message.ok) job.reject(Object.assign(new Error(message.error ?? "render failed"), {code:message.code}));
-      else job.resolve(message.bytes ? Buffer.from(message.bytes) : message.value);
+    const worker = new Worker(WORKER_URL, {
+      resourceLimits: RENDER_WORKER_LIMITS,
     });
+    worker.unref();
+    worker.on(
+      "message",
+      (
+        /** @type {{id: number, ok: boolean, progress?:number, bytes?: ArrayBuffer, value?: unknown, error?: string, code?: string}} */ message,
+      ) => {
+        const job = this.pending.get(message.id);
+        if (!job || this.worker !== worker || message.id !== this.active)
+          return;
+        if (message.progress !== undefined) {
+          this.progress = message.progress;
+          job.control?.progress(message.progress);
+          return;
+        }
+        this.active = 0;
+        this.pending.delete(message.id);
+        job.timer.abort();
+        if (!message.ok)
+          job.reject(
+            Object.assign(new Error(message.error ?? "render failed"), {
+              code: message.code,
+            }),
+          );
+        else
+          job.resolve(
+            message.bytes ? Buffer.from(message.bytes) : message.value,
+          );
+        this.#pump();
+      },
+    );
     worker.on("error", (error) => {
       this.deps.logger.error(`[Frames] render worker failed: ${error.message}`);
       // A worker that was already replaced (timeout) has no jobs any more;
       // its late error must not fail the jobs of its successor.
       if (this.worker !== worker) return;
-      this.worker = null;
-      this.#failAll(`render worker failed: ${error.message}`);
+      this.#failActive(error);
     });
     worker.on("exit", (code) => {
       if (this.worker !== worker) return;
-      this.worker = null;
-      if (!this.stopped) this.#failAll(`render worker ended (exit code ${code})`);
+      this.#failActive(new Error(`render worker ended (exit code ${code})`));
     });
     this.worker = worker;
     return worker;
   }
 
-  /**
-   * @param {string} op @param {Record<string, unknown>} args
-   * @returns {Promise<any>}
-   */
-  #call(op, args) {
+  /** @param {Error} error */
+  #failActive(error) {
+    const job = this.pending.get(this.active);
+    this.pending.delete(this.active);
+    job?.timer.abort();
+    job?.reject(
+      Object.assign(error, {
+        code:
+          /** @type {NodeJS.ErrnoException} */ (error).code ??
+          "RENDER_WORKER_FAILED",
+      }),
+    );
+    void this.#interrupt();
+  }
+
+  /** Focus is needed before a cold request can even submit its render.
+   * Preserve more advanced work for this short first step. An Inkplate GET
+   * has no pending/retry protocol and takes priority over research work.
+   * @param {string} op @param {RenderControl} [control] */
+  #canPreempt(op, control) {
+    const active = this.pending.get(this.active);
+    if (control?.inkplate && active?.control?.research) return true;
+    return (
+      active?.control?.background &&
+      active.op !== "focus" &&
+      // A decode is over sooner than a worker is replaced.
+      active.op !== "spectra-preview" &&
+      this.progress < (op === "focus" ? 0.2 : 0.5) &&
+      op !== "spectra-preview"
+    );
+  }
+
+  // A CPU-bound JS sweep cannot receive a cancel message. Retire that
+  // worker before starting another, keeping speculative work in the queue.
+  async #interrupt() {
+    const worker = this.worker;
+    if (!worker) return;
+    const job = this.pending.get(this.active);
+    job?.timer.abort();
+    job?.control?.research?.pause();
+    job?.control?.progress(null);
+    this.active = 0;
+    this.worker = null;
+    this.retiring = worker.terminate();
+    try {
+      await this.retiring;
+    } finally {
+      this.retiring = null;
+      this.#pump();
+    }
+  }
+
+  /** @returns {Promise<void>} */
+  async #pump() {
+    if (this.stopped || this.retiring || this.preparing || !this.pending.size)
+      return;
+    const entries = [...this.pending];
+    // Of what nobody waits for, a small picture's decode goes before a
+    // render: it is short, bounded in number by who asks for it
+    // (openpaper-admin.js), and shows a render that is there already.
+    const [id, job] =
+      entries.find(([, j]) => j.control?.inkplate) ??
+      entries.find(([, j]) => !j.control?.background) ??
+      entries.find(([, j]) => j.op === "spectra-preview") ??
+      entries[0];
+    if (this.active) {
+      if (
+        entries.some(
+          ([, j]) =>
+            !j.control?.background && this.#canPreempt(j.op, j.control),
+        )
+      )
+        void this.#interrupt();
+      return;
+    }
+    if (job.control?.research) {
+      // Check at dispatch, including on resumption. Never mark a queued
+      // job as running while another render occupies the worker.
+      this.preparing = true;
+      try {
+        await job.control.research.start();
+      } catch (error) {
+        this.pending.delete(id);
+        job.reject(/** @type {Error} */ (error));
+      } finally {
+        this.preparing = false;
+      }
+      if (!this.pending.has(id)) return this.#pump();
+      if (
+        [...this.pending.values()].some(
+          (j) =>
+            j !== job &&
+            (j.control?.inkplate ||
+              (job.control?.background && !j.control?.background)),
+        )
+      ) {
+        job.control.research.pause();
+        return this.#pump();
+      }
+    }
+    let worker;
+    try {
+      worker = this.#start();
+    } catch (error) {
+      this.pending.delete(id);
+      job.reject(/** @type {Error} */ (error));
+      return this.#pump();
+    }
+    this.active = id;
+    this.progress = 0;
+    const timer = (job.timer = new AbortController());
+    job.control?.progress(0);
+    void this.deps.clock.sleep(this.timeoutMs, timer.signal).then((elapsed) => {
+      if (!elapsed || this.active !== id || job.timer !== timer) return;
+      this.deps.logger.warn(
+        "[Frames] render worker restarted after a job ran too long",
+      );
+      this.#failActive(
+        Object.assign(
+          new Error(`rendering took longer than ${this.timeoutMs} ms`),
+          { code: "RENDER_TIMEOUT" },
+        ),
+      );
+    });
+    try {
+      worker.postMessage({ id, op: job.op, args: job.args });
+    } catch (error) {
+      this.#failActive(/** @type {Error} */ (error));
+    }
+  }
+
+  /** @param {string} op @param {Record<string,unknown>} args
+   * @param {RenderControl} [control] @returns {Promise<any>} */
+  #call(op, args, control) {
     if (this.stopped) return Promise.reject(unavailable("render pool stopped"));
-    if (this.pending.size >= this.maxPending)
+    // The page's work and what is rendered ahead share the queue up to the
+    // reserve. Only a frame's own fetch takes the places beyond it.
+    const room =
+      control?.delivery || control?.inkplate
+        ? this.maxPending
+        : this.maxPending - this.reserve;
+    // At capacity, shed the newest speculative job before refusing a
+    // preview, card or device fetch. Prefer a job that hasn't started.
+    if (this.pending.size >= room && !control?.background) {
+      const candidates = [...this.pending]
+        .reverse()
+        .filter(([, job]) => job.control?.background);
+      const victim =
+        candidates.find(([id]) => id !== this.active) ??
+        (this.#canPreempt(op, control) ? candidates[0] : undefined);
+      victim?.[1].control?.cancel?.();
+    }
+    if (this.pending.size >= room)
       return Promise.reject(unavailable("render pool busy"));
-    const worker = this.#start();
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = new AbortController();
-      this.pending.set(id, { resolve, reject, timer });
-      void this.deps.clock.sleep(this.timeoutMs, timer.signal).then((elapsed) => {
-        if (!elapsed || !this.pending.has(id)) return;
-        this.pending.delete(id);
-        reject(new Error(`rendering took longer than ${this.timeoutMs} ms`));
-        this.deps.logger.warn("[Frames] render worker restarted after a job ran too long");
-        if (this.worker === worker) {
-          this.worker = null;
-          // Its other jobs fail with it; the next job starts a new worker.
-          for (const [other, job] of this.pending) {
-            this.pending.delete(other);
-            job.timer.abort();
-            job.reject(unavailable("render worker restarted"));
-          }
-          void worker.terminate();
-        }
+      this.pending.set(id, {
+        resolve,
+        reject,
+        op,
+        args,
+        control,
+        timer: new AbortController(),
       });
-      worker.postMessage({ id, op, args });
+      if (control) {
+        control.promote = () => {
+          control.background = false;
+          this.#pump();
+        };
+        control.cancel = (stopping = false) => {
+          if (!this.pending.has(id)) return;
+          if (!stopping && this.active === id && this.progress >= 0.5) return;
+          if (this.active === id) void this.#interrupt();
+          this.pending.delete(id);
+          reject(unavailable("render cancelled"));
+        };
+        control.progress(null);
+      }
+      this.#pump();
     });
   }
 
-  /** @param {string} file JPEG/PNG path @param {Record<string, unknown>} options see eink.js @returns {Promise<Buffer>} */
-  renderEink(file, options) {
-    return this.#call("render", { file, options });
+  /** @param {string} file JPEG/PNG path @param {Record<string, unknown>} options see eink.js @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderEink(file, options, control) {
+    return this.#call("render", { file, options }, control);
   }
 
   /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
@@ -132,23 +333,31 @@ export class RenderPool {
     return this.#call("wedge", { options });
   }
 
-  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
-  renderSpectra(file, options) { return this.#call("spectra", { file, options }); }
-  /** @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
-  renderSpectraCard(options) { return this.#call("spectra-card", { options }); }
-  /** @param {string} file @param {Record<string, unknown>} options @returns {Promise<Buffer>} */
-  renderSpectraComparison(file, options) { return this.#call("spectra-comparison", { file, options }); }
-  /** @param {Buffer} bmp @returns {Promise<Buffer>} */
-  spectraPreview(bmp) { return this.#call("spectra-preview", { bmp }); }
+  /** @param {string} file @param {Record<string, unknown>} options @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderSpectra(file, options, control) {
+    return this.#call("spectra", { file, options }, control);
+  }
+  /** @param {Record<string, unknown>} options @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderSpectraCard(options, control) {
+    return this.#call("spectra-card", { options }, control);
+  }
+  /** @param {string} file @param {Record<string, unknown>} options @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  renderSpectraComparison(file, options, control) {
+    return this.#call("spectra-comparison", { file, options }, control);
+  }
+  /** @param {Buffer} bmp @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  spectraPreview(bmp, control) {
+    return this.#call("spectra-preview", { bmp }, control);
+  }
 
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).
    *
-   * @param {string} file @param {number} width @param {number} height
+   * @param {string} file @param {number} width @param {number} height @param {RenderControl} [control]
    * @returns {Promise<{box: {x: number, y: number, w: number, h: number}|null, faces: number, detections?: import("./faces.js").Face[]}>}
    */
-  focus(file, width, height) {
-    return this.#call("focus", { file, width, height });
+  focus(file, width, height, control) {
+    return this.#call("focus", { file, width, height }, control);
   }
 
   async stop() {
@@ -157,5 +366,6 @@ export class RenderPool {
     const worker = this.worker;
     this.worker = null;
     if (worker) await worker.terminate();
+    await this.retiring;
   }
 }

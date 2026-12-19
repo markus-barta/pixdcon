@@ -275,9 +275,9 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
 - **Under the picture (PIXD-186):** one status line (seen, next fetch or sync, battery, and what
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
   (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
-  the way back from a test card or a dither comparison; the iPad's group is **Slideshow**:
+  the way back from a test card or a comparison; the iPad's group is **Slideshow**:
   previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
-  smart crops; for OpenPaper also Test card, Compare dithers and the Test mode switch) and
+  smart crops; for OpenPaper also **Compare on the frame**, Test card and the Test mode switch) and
   **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
   acts, in place, one question at a time (opening one takes the other back, and each Cancel takes
   back its own); its answer sends one request, however often it is clicked. It shows on the
@@ -421,7 +421,7 @@ neither request has a validator. The probe window covers the observed ~1-second 
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
 preserved across restart. This covers failures late in the ~9-second body transfer, a 15-second
 stall and the 1–3-second retry gaps. A new wake following a successful 200 needs about 46 seconds
-for transfer, conversion and drawing; buttons never get 304, and a new unconditional probe
+for transfer, conversion and drawing. A new unconditional probe
 cannot match a conditional real leg. Error backoff takes at least 5 minutes. A probe alone
 still expires after 10 seconds. The snapshot lasts the full probe window so an orphan probe
 followed by another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
@@ -438,7 +438,8 @@ it never advances early across the night pause. Days late still advances once. A
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
-without a tag fetches the same picture again. Settings change its ETag without stepping before the change is due; an acknowledged due timer
+without a tag fetches the same picture again. Settings change its ETag without
+stepping early, except that inactive ink colours leave the ETag alone. An acknowledged due timer
 still steps after a settings change or a numbered album addition. An overdue unacknowledged
 timer retries its photo with a full new interval, counted from the real request. An error clears
 the firmware's stored validator (and replaces the picture with its error screen); recovery
@@ -447,9 +448,12 @@ Left-out photos and photos removed from the album are skipped; no album or no el
 returns 404 `no_images`. The preview says **Offered to the frame**: the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
-It works without an album or with all photos left out. **Compare dithers** holds one visible album
-photo in four labelled quarters with the same crop: Jarvis–Judice–Ninke and Sierra 2, each at
-saturation 1 and 1.3, using the current contrast, orientation, fit, focus and serpentine setting.
+It works without an album or with all photos left out. **Compare on the frame** holds one visible album
+photo in four labelled quarters until Next, Choose a photo, a button wake or **Back to the photos**. **Feedback**, **Balance**, **Print** and **Current**
+share the same crop, orientation, tone controls and scan setting. The first three use
+the measured mixture model and all six inks. Current uses that photo’s effective settings;
+when its method is one of the three, the last quarter shows **Jarvis–Judice–Ninke** on the
+calibrated inks instead, under that name, so no method is shown twice.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
 shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
@@ -460,8 +464,34 @@ from other tags for that frame, including same-second changes, cards and restart
 validator that decides whether a timer can advance; Last-Modified prevents the firmware's
 empty-validator comparison from suppressing a recovery draw.
 Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
-night to its local end, including DST. Current and next pictures are warmed ahead; CPU work
-runs in the existing worker pool and a cold fetch waiting 8 s returns 503 `render_pending`.
+night to its local end, including DST. Current and next pictures are warmed ahead.
+One worker runs CPU jobs serially. An interactive request promotes any matching
+warm-up, including shared face detection. Interactive renders can interrupt
+background renders below 50% progress, face detection below 20%. An Inkplate
+photo GET takes priority over even an active research render. Interrupted work
+restarts after the GET's worker jobs. Preview PNG conversion waits its turn.
+
+When a render needs another wake, the server holds the picture with 304. A button or
+unconditional request can instead repeat the exact previous eligible BMP and validators.
+Without an eligible repeat, a cold research photo can be delivered in calibrated JJN
+first. A later timer upgrades that same photo, even in test mode. If bytes are still
+unavailable, even a button can get 304. A pending 304 without a known request validator
+uses a neutral warming tag and the epoch date. It cannot acknowledge an unseen picture.
+Pending replies preserve the playlist, choice, held card and delivery pointer. A real
+pending button survives restart. A timer retries its step, motion leaves it pending.
+Uncached research photos get 150 ms to finish. A cached BMP has the ordinary
+5.5 s allowance. The 8 s deadline covers queueing and persistence. A stall can
+return 503 `render_pending`.
+
+Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
+the scheduled sleep (one fresh interval if overdue), night end and the firmware's
+60 s minimum. Test mode keeps its 60 s poll. Failed keys also suppress early render
+attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
+for that photo, preserving crop, allowed inks, tone and captions. The chosen method
+stays configured. A cache write failure after a pending reply counts toward the
+same limit. The server tracks up to 4096 failed keys. Interrupted research
+attempts survive restart. Other failures stay in memory. A new key or clearing
+the affected cache permits a fresh attempt.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
 contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
@@ -470,12 +500,224 @@ especially in shadows, and compresses gradually near the panel's gamut limit. Pu
 use black and white. Each ink's coverage error diffuses separately to keep the dot mix
 stable across gradients. Binary black captions with a white ring follow dithering.
 Sierra 2 is the two-row, divisor-16 kernel. Serpentine applies to
-all four methods. Atkinson distributes six eighths of the error, giving a stronger
+the diffusion scan. Atkinson distributes six eighths of the error, giving a stronger
 tone change than the full-error kernels. Ink palette, mixing and tone are separate renderer
 inputs; renderer version, calibration hash and source identity invalidate every cached variant.
 The preview uses the six RGB values from epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
 Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-docs
 `1c0dc71` (2026-11-10). Actual colours depend on the panel and lighting.
+
+#### OpenPaper looks and render cache (PIXD-190)
+
+In the page a frame's settings open with the nine looks as cards, each with a sample of the
+photo on the frame: the panel seen from a distance, and in a circle a crop of its ink dots.
+**Fine-tune** under them holds what the look set: the **mixing method** (a list in three groups,
+the three methods tuned to this panel first, each with what it is good at, how long one picture
+took here lately and two small pictures), the serpentine scan (the four classic methods only),
+the colour preparation (fixed to the ink mixtures for the new methods), the inks and the tone.
+Its line says how it stands against the look ("As Natural sets it", "3 changes to Natural") and
+**Reset** sends the look again. The two-tone colour sits on the Two-tone card and stays as chosen
+across looks: the page sends it with every look, since a look alone resets it to red.
+
+A sample is not a small render: it is the full picture the frame would get, kept in the render
+cache under the key that picture has, so choosing what a sample shows finds its render there.
+Samples are rendered only while the looks are in sight (the methods' once Fine-tune is unfolded),
+at background priority and under the same guards as every render. Each open page holds the
+samples it asks for while it keeps asking: a page that is closed or hidden lets go of them, and
+two pages never take each other's. A sample that is not there says how it stands, on a look's
+card and in a method's row alike (queued, rendering with pixdcon's percent, not rendered with
+pixdcon's reason; a small picture that could not be loaded is said as that and tried again). The
+circle's crop is taken where the picture has dots to show: at the middle of what the card shows
+while it has, else at the nearest place that has (a look with flat areas of one ink would show an
+empty circle otherwise).
+
+Under the frame's picture, **Try out** begins with **Compare on the frame**: one block that sends
+the comparison, says where it is (rendering with pixdcon's own percent and time left, rendered and
+due at the next fetch, on the frame), and once the frame fetched it turns its four cells into the
+buttons that take the winner ("Use Feedback", "Keep JJN"). No method lies in two quarters: when
+the photo's own method is one of the three new ones, the last quarter shows the method until now
+(Jarvis–Judice–Ninke) under its name, and "Current" marks the photo's own where it lies. Taking a
+method makes it the frame's and, for a photo with a look of its own (which sets that photo's
+method), takes that look off the photo; the block says so beforehand, asks pixdcon what the photo
+gets afterwards and reports only that. **Back to the photos** and Cancel end it, and stop its
+render when that still waits or runs. What
+the frame waits for is said where its state is said: the status line ("Next picture ready",
+"rendering… 40 % · ~12 s", "queued", "not rendered · the frame keeps its picture"), a chip in the
+header, the caption under the drawing, and the card's alert when the next picture was not
+rendered. After the picture's settings come two sections for all frames: **Rendering** (what
+failed, with Try again; what runs; what waits and what for; the last renders) and **Render
+cache** (how full, amber from 90 % with what the limit does; the photos by size with their
+renders as chips, a green dot on a render that fits a frame's settings as they are now; deletion
+of one photo's renders or of all, each asking in place). **Choose a photo** says on each tile which renders the photo has
+(marked: rendered for this frame's look, so it comes without waiting) and offers a look of the
+photo's own.
+
+Choose a **Look** first, then adjust **Fine-tune**. Natural preserves the previous
+calibrated JJN rendering. Vivid raises contrast and saturation. Black and white
+diffuses grey into black and white dots. Poster and Ink drawing use solid areas of
+six inks or two respectively. Two-tone adds a selectable accent to black and white.
+Warm uses red and yellow. Newspaper uses an 8×8 Bayer screen, Grain a repeatable
+64×64 blue-noise screen. Captions always use black and white.
+
+`PATCH /api/v2/frames/clients/<name>` accepts the following keys inside `settings`
+for OpenPaper. Sending a look resets the picture controls below to its preset, then
+applies any other controls in the same request. Send `{"settings":{"look":"natural"}}`
+to reset. Geometry, captions and the slideshow schedule stay as configured.
+
+- `look` accepts `natural`, `vivid`, `bw`, `poster`, `ink`, `twotone`, `twotone-warm`,
+  `newspaper` or `grain`.
+- `dither` accepts `jarvis-judice-ninke`, `floyd-steinberg`, `atkinson`, `sierra-2`,
+  `feedback`, `balance`, `print`, `none`, `bayer` or `blue-noise`. PATCH also accepts
+  `mixing` as an alias. Responses and the form use `dither`. `serpentine` is boolean.
+- A method change selects `prepare: "mixtures"` for Feedback, Balance and Print,
+  `"calibrated"` for the others. Pass `prepare` explicitly to override. Mixtures
+  predicts colour from the measured panel solids and pair interactions. Feedback
+  refines individual dots and swaps neighbours, Balance alternates pair changes
+  with swaps and blends three panel predictions, Print adds stronger contrast,
+  sharpening and chroma to Feedback.
+- `inks` accepts `calibrated`, `original` (palette RGB in the calibrated mapper),
+  `custom`, `bw`, `accent` or `warm`. The `accent` colour and entries in the
+  `custom_inks` array are `blue`, `green`, `red` or `yellow`. Black and white
+  remain available. The BMP always uses the same legal six panel codes.
+- `brightness` and `contrast` range from 0.5 to 1.5, `saturation` from 0 to 2,
+  all in steps of 0.05. `optimize` applies automatic exposure and contrast.
+- `PATCH /api/v2/frames/clients/<name>/photos/<guid>/look` takes `{look}` and
+  returns `{guid,look,warning?}`. A preset overrides that frame’s fine-tuning
+  for this photo, using its selected accent. Send `null` for the frame default.
+  Frame views expose the overrides as `photoLooks`, keyed by album guid.
+
+The preview decodes the selected BMP, including a failure fallback. A cold panel
+may still be showing the interim JJN version. Rendered variants share a
+1 GiB least-recently-used cache in `frames/spectra/`. Each `.s6` file contains a 512-byte
+metadata header followed by the BMP. Restart retains the cache. Source identity,
+renderer version, calibration, effective settings, caption and Smart fill inputs
+identify variants. Only the matching ink mode includes `accent` or `custom_inks`
+in the key. The resolved focus or crop is checked again on lookup.
+
+| Admin route under `/api/v2/frames` | Response |
+| --- | --- |
+| `GET /render-cache` | `{bytes,limitBytes,entries,photos,queue,recent,failures}` |
+| `GET /render-cache/photos?offset=&limit=` | `{total,offset,limit,photos:[{guid,taken,bytes,renders}]}`: the cache by photo, the largest first; `limit` 1 to 60 (default 20); `renders` as in the next row; a test card's renders are the group `test-card` |
+| `GET /photos/<guid>/renders` | `[{key,look,mixing,kind,bytes,at,frames}]` with the names of matching frames |
+| `DELETE /photos/<guid>/renders` | `{deleted}` across all frames |
+| `DELETE /render-cache` | `{deleted}` for the whole OpenPaper cache |
+| `POST /renders/<key>/retry` | `{ok:true}`: a failed render is tried again now; 404 `unknown_render` unless that key has a recorded failure |
+| `GET /clients/<name>/samples[?methods=1][&consumer=<id>]` | `{guid,taken,turn,looks:{<look>:{id,state,progress,etaMs,error}},methods?}`: the frame's photo in every look, with `methods=1` in every mixing method too; `consumer` (8 to 64 letters, digits, dashes, underscores) is what the asking page calls itself |
+| `GET /renders/<key>.webp?turn=` and `<key>.png?turn=` | a small picture of a cached render: the panel from a distance (long side 640 px), and 28 × 28 of its ink dots; `turn` (0, 90, 180, 270) is the frame's buffer turn; 503 `render_pending` while too many are being made (ask again) |
+| `DELETE /clients/<name>/comparison-card` | `{ok:true,ended}`: Back to the photos; a comparison render that waits or runs stops |
+
+Queue entries carry `{id,frame,guid,taken,mixing,look,kind,reason,state,progress,startedAt,etaMs}`.
+`kind` is `photo`, `comparison` or `card`; `reason` says what the render is for: `current` (the
+picture the frame gets next), `next` (rendered ahead), `fetch` (a frame is waiting for it),
+`preview` (the page's picture) or `sample`; `taken` is the photo's day, null for a card.
+Recent outcomes keep the last 32 distinct render keys as `{id,guid,taken,mixing,look,kind,frame,ms,at,ok,error?}`.
+`failures` lists every key with a failure on record, newest first, as
+`{id,guid,taken,look,mixing,kind,frame,error,count,at}`: the retry delay is in force for it, and
+from `count` 3 the fallback. `look`, `mixing`, `kind` and `frame` are null for a failure recovered
+from an interrupted-render marker after a restart. `id` is the render key everywhere.
+Timestamps are epoch milliseconds. Progress is a fraction from 0 to 1. Unknown
+progress, start time and estimated remaining milliseconds are null. A frame’s
+`render` describes its expected next picture with `{id,guid,mixing,look,state,progress,etaMs,error}`
+or is null without a candidate. States are `queued`, `rendering`, `ready`, `failed`
+and `missing`. A failure fallback reports `state: "failed"`, a safe `error` message
+and `fallback: true` for the requested method. Both DELETE routes schedule a fresh
+warm-up of the OpenPaper frames. Cache controls never move the playlist.
+
+**What the page asks beyond that (PIXD-190 UI).** None of these routes moves a frame's pointer,
+playlist or schedule.
+
+- **Retry.** `POST /renders/<key>/retry` forgets the key's failure history (the retry delay, and
+  the fallback to the calibrated method after three failures) and its failed outcome, then warms
+  every OpenPaper frame as a settings change does. A render nobody needs any more is simply
+  forgotten.
+- **Samples.** `GET /clients/<name>/samples` answers for the photo the frame's preview shows (a
+  comparison's, the one chosen to come, the one on the frame, else the first of its order). The
+  selected look is the frame's settings as they are, fine-tuning included; every other look is
+  what a PATCH of that look (with the frame's two-tone colour) would give. A method is the
+  frame's look as the look sets it, with that method and the preparation it brings: the methods
+  are compared on equal terms, and a tone slider renders one picture anew, not ten. So `id` is
+  the key of the render the frame itself would use for a look, and for a method while Fine-tune
+  is otherwise as the look sets it. A look of the photo's own does not apply. Asking starts the missing renders at background priority,
+  through the same path as every render (joined by key, memory guard, failure backoff, queue
+  limits; the research methods not in the first two minutes after a start; none for a key that
+  already fell back). A question holds the sample renders it names for 15 s, in place of what
+  the same `consumer` asked for before; the page asks again every 2 s while one renders. A sample
+  render of the frame that no consumer holds any more is cancelled: at the next question, or when
+  the last lease on it ends (a closed or hidden page asks nothing and so lets go). Pages that give
+  no `consumer` share one lease. `turn` is the frame's buffer turn. 404 `no_images` without a
+  photo, 409 `wrong_type` for another frame type, 400 `invalid_request` for any other query.
+- **Small pictures.** `GET /renders/<key>.webp` and `.png` read one cache entry (the read counts
+  as a use) and answer `Cache-Control: private, max-age=31536000, immutable`: key, turn and
+  extension say all of the picture. Unknown or evicted keys answer 404 `unknown_render`. Each is
+  one decode in the frames' one render worker: two are made at a time, at background priority
+  (behind whatever a frame or the page waits for, before a render nobody waits for), 32 more wait
+  their turn, and one more answers 503 `render_pending`, as does a decode the renderer had to
+  shed. The page asks again after a pause. The dot crop is the 28 × 28 place nearest the middle
+  of what a look card shows that has at least half as much change from dot to dot as the
+  liveliest place there.
+- **A frame's fetch comes first.** The render pool keeps the last eighth of its queue (8 of 64
+  places) for a frame that fetches (`current.bmp`, an Inkplate GET), and the render jobs the last
+  4 of their 64; whatever the page asks for cannot take them. Should the renderer still have no
+  room (pool or queue full, the job shed), `current.bmp` answers as for a render that is still
+  running: the frame keeps its picture (304, or the last picture again) and comes back in 60 s.
+  No failure is counted, since nothing is wrong with the photo, and it is never an HTTP error.
+- **The cache by photo** and **the chooser.** `GET /render-cache/photos` pages through the cache
+  grouped by photo. `GET /clients/<name>/photos` adds, for OpenPaper only, `renders:
+  {<guid>: [{look,mixing,kind,fits}]}` for the listed photos that have any; `fits` marks the
+  render this frame would show of the photo now. Other frame types answer `{photos}` as before.
+- **Comparison.** An OpenPaper frame view carries `comparison: null |
+  {id,guid,taken,methods,current,state,progress,etaMs,error,offered,deliveredAt}`: `methods` are
+  the four quarters in the card's order, none twice (Feedback, Balance, Print, then the photo's
+  own method; when that is one of the three, `jarvis-judice-ninke`, and the card is rendered so),
+  `current` is the method the photo has now (its own look counts), `state` is the card's render.
+  `offered` and `deliveredAt` are said of this render alone (`id`): the last real fetch was
+  answered with it, and a later request named that answer. A comparison whose settings changed
+  is another render; until the frame fetched that one, neither holds, whatever the panel shows.
+  `DELETE /clients/<name>/comparison-card` ends a comparison (a plain test card stays) as a page
+  picture action named `Photo again`, so the next wake decides afresh, in test mode too; a photo
+  chosen to come stays chosen. Its render stops if it still waits or runs, as it does when the
+  frame is given another picture or the comparison is sent anew with other settings (a render
+  another frame shares goes on). It is idempotent.
+- **Looks.** `GET /api/v2/frames` lists what each look sets once per type, in
+  `types.openpaper.looks` (`{<look>: {dither, prepare, inks, accent, custom_inks, brightness,
+  contrast, saturation, optimize, serpentine}}`), so the page says what was changed from a look
+  without a copy of that table.
+
+**Memory and release checks.** Calibrated JJN remains the default. Only effective
+research settings or an explicit comparison select the expensive methods. Startup,
+sync and cache clearing defer their automatic research warm-up until two minutes
+after start. Explicit choices and requests can run immediately. The worker's
+`RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
+Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
+the queue. These limits exclude typed-array storage and native allocations.
+
+Before each research render or comparison, including resumed work, the server
+checks what the process may still take: `process.availableMemory()` first, which
+knows a container's memory limit on Linux and counts reclaimable memory on macOS.
+Under a cgroup limit that figure is limit minus usage, and usage includes the
+page cache of every file the service read; the cgroup's `inactive_file` (cgroup
+v2 `memory.stat`) is added back, or a long-running container with a large album
+would refuse every render. On Linux the host's `MemAvailable` in `/proc/meminfo`
+counts as well when it is lower. A source that answers nothing is left out; with
+none, `os.freemem()`. Below `MIN_RESEARCH_MEMORY` (600 MiB, the measured 334 MiB
+process peak plus 266 MiB headroom), the attempt fails with `Not enough memory`.
+Availability can change during a render. The check and the marker write below
+may hold the renderer for 5 s at most: a volume that stalls longer fails the
+attempt as `Render could not start`, which counts like any failure, and every
+other job goes on.
+
+The server writes a small `<key>.running` marker in `frames/spectra/` before
+dispatch. Completion, failure, preemption and cancellation remove it. Startup
+converts a leftover marker into a `.interrupted` record with the attempt count
+and start time. Each interruption counts once as `Render interrupted`, so three
+process kills on the same photo key select JJN. Success or cache deletion clears
+that key's record.
+
+Before enabling research methods on a battery frame, the coordinator and owner
+must verify first pairing and cold button wakes on a real panel with no cached BMP.
+Check the initial draw, any bodyless 304, validator recovery and the next timer's
+upgrade without a skipped photo. On hsb1, check peak container memory and render
+time for Balance under normal display load before release.
 
 Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user, password}`;
 `POST /api/v2/frames/clients/<name>/password` → replacement credentials (both `no-store`);
@@ -493,7 +735,7 @@ that supports OpenPaper.
 Test mode answers picture requests with a 60-second sleep, including during night hours.
 Timer wakes keep the current photo: matching ETags receive 304 without a redraw.
 Fresh sensor readings and album metadata alone do not redraw an acknowledged picture.
-Next, Previous, Choose, render settings, Smart fill overrides, Test card and Compare dithers
+Next, Previous, Choose, render settings, Smart fill overrides, Test card, a comparison and Back to the photos
 request a new picture on the next fetch. Firmware button wakes retain their usual behavior.
 Each page picture action extends an absolute idle deadline by 15 minutes; frame fetches,
 previews and firmware buttons do not extend it. Mode and deadline survive restarts.
@@ -510,7 +752,7 @@ cannot combine stale readings to end test mode.
 The card's status line shows idle time left, last seen, expected next fetch with a countdown, voltage,
 USB/charging and what waits for the frame; its last item unfolds to each recent picture action's
 delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
-Settings changed, Smart fill, Test card, Dither comparison), whatever spelling the `kind` has; a kind
+Settings changed, Smart fill, Test card, Comparison, Photo again), whatever spelling the `kind` has; a kind
 it has no name for is shown in its own words, capitalised. “Change waiting for the frame”
 becomes “delivered” when a real GET acknowledges that action's offered ETag, including
 on the first 304 when the action leaves the picture unchanged; probes

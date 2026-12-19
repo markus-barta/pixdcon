@@ -1,4 +1,4 @@
-/* global document, location, HTMLElement, HTMLFormElement, HTMLInputElement */
+/* global document, location, HTMLElement, HTMLFormElement, HTMLImageElement, HTMLInputElement */
 /**
  * Page: Display Admin (PIXD-138, first version). Every display of the house
  * as one kind of thing: a sidebar grouped by room, and a pane for the
@@ -126,6 +126,49 @@ function frameThumb(frame) {
   return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) ? `/api/v2/frames/photos/${encodeURIComponent(id)}.jpg?r=1` : "";
 }
 
+/**
+ * A frame's picture in the sidebar, by what the page knows of it: shown once it loaded, and never a broken image.
+ * While it is not there (not asked for yet, not rendered, pixdcon busy) the row shows the drawn frame alone
+ * (admin.css `.adm-thumb[data-pic]`). A picture that could not be had is asked for again after a pause that
+ * doubles (8 s to about a minute), and at once when its address changes: a new render has a new one.
+ *
+ * @param {HTMLImageElement} img the row's picture @param {string} src its address, "" without one @param {number} now
+ */
+export function paintThumb(img, src, now) {
+  const slot = img.parentElement;
+  const state = img.dataset;
+  if (state.want !== src) {
+    state.want = src;
+    state.fails = "0";
+    state.retry = "0";
+    if (src) img.src = src;
+    else img.removeAttribute("src");
+    state.pic = src ? "loading" : "none";
+  } else if (state.pic === "failed" && now >= Number(state.retry)) {
+    state.pic = "loading";
+    img.src = `${src}${src.includes("?") ? "&" : "?"}t=${state.fails}`;
+  }
+  // The picture on screen stays until its successor loaded; one that failed, or none yet, shows nothing of an image.
+  img.hidden = state.pic !== "ready" && !(state.pic === "loading" && state.shown === "1");
+  if (slot) setAttr(slot, "data-pic", img.hidden ? "none" : "ready");
+}
+
+/** @param {Event} event a sidebar picture arrived or could not be had: the row is painted for it at once */
+function onThumb(event) {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !img.hasAttribute("src")) return;
+  const failed = event.type === "error";
+  const state = img.dataset;
+  state.pic = failed ? "failed" : "ready";
+  state.shown = failed ? "0" : "1";
+  if (failed) {
+    const fails = Number(state.fails) + 1;
+    state.fails = String(fails);
+    state.retry = String(Date.now() + Math.min(64_000, 8000 * 2 ** (fails - 1)));
+  }
+  paintThumb(img, state.want ?? "", Date.now());
+}
+
 // --- the sidebar ---------------------------------------------------------------
 
 /** @param {import("../view/displays-model.js").DisplayEntry[]} list */
@@ -155,6 +198,11 @@ function paintList(list) {
       )
       .join("");
     const built = rowsOf(host);
+    // A picture's load and error do not bubble: each row's own picture says them (paintThumb).
+    for (const img of host.querySelectorAll(".adm-thumb img")) {
+      img.addEventListener("load", onThumb);
+      img.addEventListener("error", onThumb);
+    }
     for (const e of list)
       if (e.kind === "pixel") {
         const slot = /** @type {HTMLElement|null} */ (built.get(e.id)?.querySelector(".adm-thumb") ?? null);
@@ -185,12 +233,7 @@ function paintList(list) {
     } else {
       const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === e.name);
       const img = /** @type {HTMLImageElement|null} */ (row.querySelector(".adm-thumb img"));
-      const src = frame ? frameThumb(frame) : "";
-      if (img && img.getAttribute("src") !== (src || null)) {
-        if (src) img.src = src;
-        else img.removeAttribute("src");
-      }
-      if (img) img.hidden = !src;
+      if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now());
     }
   }
 }

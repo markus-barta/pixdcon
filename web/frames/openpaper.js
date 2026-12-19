@@ -5,6 +5,7 @@
 import { call } from "./api.js";
 import { icon } from "../js/dom.js";
 import { clockShort, duration, esc } from "../js/format.js";
+import { methodOf } from "./looks.js";
 import { agoHtml, plural, statusItem } from "./parts.js";
 import { labelOf } from "./settings.js";
 
@@ -32,7 +33,7 @@ export function openPaperCostText(wakeSeconds = TEST_WAKE_MEASURED_SECONDS, batt
 /**
  * What the page calls each kind of picture change. The server names a kind
  * in words of its own (clients.js `openPaperAction`: "Next photo", "Choose
- * photo", "Comparison card", "Settings: dither, fit", …); a kind is matched
+ * photo", "Comparison card", "Photo again", "Settings: dither, fit", …); a kind is matched
  * whatever its case and whether its words are joined by spaces, dashes or
  * underscores, by what stands before a colon.
  */
@@ -51,9 +52,11 @@ const ACTION_LABELS = /** @type {Record<string, string>} */ ({
   "smart fill": "Smart fill",
   "smart crop": "Smart fill",
   "test card": "Test card",
-  "comparison": "Dither comparison",
-  "comparison card": "Dither comparison",
-  "dither comparison": "Dither comparison",
+  "comparison": "Comparison",
+  "comparison card": "Comparison",
+  "dither comparison": "Comparison",
+  // "Back to the photos" ended a comparison (PIXD-190): the frame gets its photo again.
+  "photo again": "Photo again",
   "test mode": "Test mode on",
   "test mode on": "Test mode on",
   "test mode off": "Test mode off",
@@ -80,7 +83,7 @@ export function pictureActionLabel(kind) {
 
 /**
  * The same, with what a change of settings changed, for the unfolded list:
- * "Settings changed (Dither, Colour saturation)". The settings are named as
+ * "Settings changed (Mixing method, Colour saturation)". The settings are named as
  * their form names them (settings.js).
  *
  * @param {unknown} kind @returns {string}
@@ -99,6 +102,36 @@ export function openPaperCountdown(at, now) {
   const seconds = Math.max(0, Math.ceil((at - now) / 1000));
   if (seconds >= 3600) return duration(seconds * 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/**
+ * How the picture the frame gets next stands (PIXD-190; `frame.render`), as an item of its status line: ready; being
+ * rendered, with how far it is when pixdcon knows; queued; not rendered yet; or not rendered, with what that means
+ * for the frame (it keeps its picture; after three failures it gets the photo with the method until now). A row of
+ * its own (`fp-next`): its name stays on one line, and what it says goes under the name where it has no room beside.
+ *
+ * @param {any} render `frame.render`
+ * @returns {string} HTML of one item, "" without a candidate
+ */
+export function nextPictureItem(render) {
+  if (!render || typeof render !== "object") return "";
+  const item = (/** @type {string} */ tone, /** @type {string} */ mark, /** @type {string} */ text, /** @type {string} */ more = "") =>
+    `<span class="fp-s fp-change fp-next ${tone}">${icon(mark)}<b>Next picture</b><span>${text}</span>${more}</span>`;
+  if (render.state === "ready") return statusItem("Next picture", "ready");
+  if (render.state === "rendering") {
+    const pct = typeof render.progress === "number" ? Math.max(0, Math.min(100, Math.round(render.progress * 100))) : null;
+    const left = typeof render.etaMs === "number" && render.etaMs > 0 ? Math.max(1, Math.ceil(render.etaMs / 1000)) : null;
+    const figures = [pct === null ? "" : `<span class="num">${pct} %</span>`, left === null ? "" : `<span class="num">~${left} s</span>`].filter(Boolean).join(" · ");
+    return item("wait", "spinner", `rendering…${figures ? ` ${figures}` : ""}`, pct === null ? "" : `<span class="chip-m" aria-hidden="true"><i style="width:${pct}%"></i></span>`);
+  }
+  if (render.state === "queued") return item("wait", "clock", "queued");
+  if (render.state === "missing")
+    return statusItem("Next picture", "not rendered yet", "", "It has no render. One is made before the frame gets it; until then the frame keeps its picture.");
+  if (render.state === "failed")
+    return render.fallback
+      ? item("bad", "alert", `comes with ${esc(methodOf("jarvis-judice-ninke").name)} · ${esc(methodOf(render.mixing).name)} failed three times`)
+      : item("bad", "alert", "not rendered · the frame keeps its picture");
+  return "";
 }
 
 /** @param {any} frame @param {number} now @returns {boolean} the frame is in test mode */
@@ -137,6 +170,8 @@ export function openPaperStatusHtml(frame, now, view = {}) {
     const more = [low ? "low" : "", state.usb === true ? "USB" : "", state.charging === true ? "charging" : ""].filter(Boolean).join(" · ");
     items.push(statusItem("Battery", `<span class="num">${state.volts.toFixed(2)} V</span>${more ? ` · ${more}` : ""}`, low ? "warn" : ""));
   }
+  const next = nextPictureItem(frame.render);
+  if (next) items.push(next);
   const actions = /** @type {any[]} */ (frame.pictureActions ?? []);
   if (actions.length) {
     const pending = actions.filter((action) => action.status !== "delivered");
@@ -172,7 +207,15 @@ export function openPaperLiveText(frame, now) {
   if (frame.type !== "openpaper") return "";
   const pending = /** @type {any[]} */ (frame.pictureActions ?? []).filter((action) => action.status !== "delivered").length;
   const mode = openPaperTesting(frame, now) ? "Test mode is on." : "Normal operation.";
-  return `${mode}${pending ? ` ${plural(pending, "change")} waiting for the frame.` : ""}`;
+  // How its next picture stands (PIXD-190), in a sentence per state: never a percentage.
+  const next = /** @type {Record<string, string>} */ ({
+    ready: " The next picture is ready.",
+    rendering: " The next picture is being rendered.",
+    queued: " The next picture is queued.",
+    missing: " The next picture is not rendered yet.",
+    failed: " The next picture was not rendered.",
+  })[String(frame.render?.state)] ?? "";
+  return `${mode}${pending ? ` ${plural(pending, "change")} waiting for the frame.` : ""}${next}`;
 }
 
 /**

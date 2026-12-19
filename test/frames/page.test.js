@@ -33,6 +33,10 @@ const { icon, setAttr, setClass, setHtml } = await import(new URL("../../web/js/
 const picker = await import(new URL("../../web/frames/picker.js", import.meta.url).href);
 /** @type {any} */
 const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+/** @type {any} */
+const looksPart = await import(new URL("../../web/frames/looks.js", import.meta.url).href);
+/** @type {any} */
+const rendersPart = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -67,7 +71,7 @@ test("frames page: OpenPaper status line (test mode's time left, fetch countdown
   assert.match(html, /<span class="fp-k">Battery<\/span><span class="fp-v"><span class="num">4\.05 V<\/span> · low · USB<\/span>/);
   // What waits for the frame leads; every recent change with how it stands unfolds from it, newest first.
   assert.match(html, /<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper">.*<b>Next photo<\/b><span>waiting for the frame<\/span>/);
-  assert.match(html, /<li>Settings changed \(Dither\) · delivered<\/li><li>Next photo · change waiting for the frame<\/li>/);
+  assert.match(html, /<li>Settings changed \(Mixing method\) · delivered<\/li><li>Next photo · change waiting for the frame<\/li>/);
   assert.match(openPaperStatusHtml(frame, now, { changesOpen: true }), /<details class="fp-s fp-change fp-more wait" open>/);
   const two = { ...frame, pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Test card", status: "pending" }] };
   assert.match(openPaperStatusHtml(two, now), /<b>2 changes<\/b><span>waiting for the frame<\/span>/);
@@ -134,8 +138,8 @@ test("frames page: every call(method, path) of the page is a declared frames rou
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const calls = [...source.matchAll(/call\("([A-Z]+)",\s*(?:`([^`]+)`|"([^"]+)")/g)].map(([, method, template, plain]) => ({
     method,
-    // ${…} parts are names: any one segment
-    path: (template ?? plain).replace(/\$\{[^}]+\}/g, "x"),
+    // ${…} parts are names: any one segment; a query never selects a route
+    path: (template ?? plain).replace(/\$\{[^}]+\}/g, "x").replace(/\?.*$/, ""),
   }));
   assert.ok(calls.length >= 8, `found ${calls.length} calls`);
   // The photo chooser's two requests are the page's: what the frame may show, and the choice (the route Previous and
@@ -227,8 +231,9 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   assert.match(functionSource(source, "onSubmit"), /if \(typedField\(active\) && active instanceof HTMLElement && form\.contains\(active\)\) \{[\s\S]*?card\.saver\.edited\([\s\S]*?false\);[\s\S]*?await card\.saver\.flushNow\(\);/);
   // The form is not drawn anew while a person types in it.
   assert.match(source, /const typing = typedField\(document\.activeElement\) && Boolean\(card\.form\?\.contains\(/);
-  // The queue's PATCH is the frame's route; it is the page's only PATCH.
-  assert.match(source, /patch: async \(body\) => \{\n\s+const answer = await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, body\);/);
+  // The queue's PATCH is the frame's route. For OpenPaper a look goes with the two-tone colour as it is chosen
+  // (PIXD-190: pixdcon resets a look's controls, the colour too), and nothing else is added to what the queue sends.
+  assert.match(source, /patch: async \(body\) => \{\n\s+\/\/[^\n]*\n\s+const sent = card\.frame\.type === "openpaper" && card\.form && body\.settings \? \{ \.\.\.body, settings: lookPatch\(body\.settings, readForm\(card\.form\)\.accent\) \} : body;\n\s+const answer = await call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(card\.frame\.name\)\}`, sent\);/);
   // Pairing answers and removals say how they went in the pairing block, which is visible whichever display is
   // selected; the block stays visible while it says so (PIXD-168).
   assert.match(source, /said: \(what, name, answer\) => wallDone\(/);
@@ -245,7 +250,11 @@ test("frames page: settings save on change through the save queue; no Save, Reve
   assert.equal((source.match(/q\("\.fx-msg"\)/g) ?? []).length, 0, "no other plain .fx-msg lookup");
   // A change that went through but is not on disk yet says so (PIXD-158).
   assert.match(source, /if \(typeof answer\?\.warning === "string"\) say\(answer\.warning, "bad"\);/);
-  assert.equal([...source.matchAll(/call\("PATCH"/g)].length, 1, "one place sends a frame's settings");
+  assert.equal([...source.matchAll(/call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{[^}]+\}`,/g)].length, 1, "one place sends a frame's settings");
+  // What changes them without an edit of the form (the comparison's winner, Fine-tune's reset; PIXD-190) goes through
+  // the same queue; the page's only other PATCH is a photo's own look, which is no setting of the frame.
+  assert.match(functionSource(source, "sendSettings"), /await card\.saver\.flushNow\(\);\s*if \(card\.saver\.busy\) return "[^"]+";\s*await card\.saver\.resend\(\{ settings \}\);\s*return card\.saver\.note \?\? "";/);
+  assert.deepEqual([...source.matchAll(/call\("PATCH", `([^`]+)`/g)].map(([, path]) => path.replace(/\$\{[^}]+\}/g, "x")), ["/api/v2/frames/clients/x", "/api/v2/frames/clients/x/photos/x/look"]);
   // Enter, Retry and "Send again" go through the same queue (gate PR #56, 1: what is edited meanwhile is drained by it).
   assert.match(source, /await card\.saver\.flushNow\(\);/);
   assert.match(source, /act === "retry"\) await card\.saver\.retry\(button\.dataset\.key \?\? ""\);/);
@@ -287,6 +296,8 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
       pictureOf: () => ({ key: "sensor-2", src: "/api/v2/frames/clients/paper/preview.png?r=sensor-2" }),
       deviceEmptyHtml: blank, chipsHtml: blank, captionHtml: blank, factsHtml: blank,
       paintCommands: noop, paintPanel: noop, paintRemove: noop, paintStatus: noop,
+      // OpenPaper's renders (PIXD-190): its caption, comparison and sections have a painter of their own.
+      paintPaper: noop,
       typedField: () => false, sigOf: blank,
     },
   );
@@ -658,17 +669,22 @@ async function chooserRig(options = {}) {
     return answer ?? {};
   };
   const names = [
-    "pickerMarks", "pickerWhy", "paintPicker", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "pickerClick", "pickerKey",
-    "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
+    "pickerMarks", "pickerWhy", "paintPicker", "paintPickerTile", "paintPickerLook", "setPhotoLook", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "pickerClick", "pickerKey",
+    "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeCacheAsk", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
   ];
   /** @type {any} */
   const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
     ...picker,
     PICKER_PAGE: picker.PAGE,
     data, ui, cards,
+    // How the OpenPaper renders stand (PIXD-190): nothing asked, nothing answered.
+    renders: { stats: null, list: null, ask: "", askOn: "", busy: "", note: null },
+    tileRenders: rendersPart.tileRenders, pickedText: rendersPart.pickedText, typicalMs: rendersPart.typicalMs, lookOf: looksPart.lookOf,
+    paintAllRenders() {},
     document: doc,
     Element: Duck,
     HTMLElement: Duck,
+    HTMLSelectElement: class {},
     esc, icon, setAttr, setClass, setHtml, taken,
     plural: parts.plural,
     reason,
@@ -903,7 +919,7 @@ test("photo chooser: opens from the card as a dialog, lists what the frame's own
   // The head says whose photos, how many, and why the album has more.
   const sub = dialog.slot(".pp-sub").innerHTML;
   assert.match(sub, new RegExp(`^<span>Paper &lt;L&gt; · ${offered.length} photos, newest first</span>`));
-  assert.match(sub, /<span class="pp-why">Not offered: 3 left out of this frame · 1 not readable · 20 in another format\.<\/span>$/);
+  assert.match(sub, /<span class="pp-why">Not offered: 3 left out of this frame · 1 not readable · 20 in another format\.<\/span><span class="pp-why pp-key">rendered for this frame's look: it comes without waiting<\/span>$/);
   assert.equal(album.length - offered.length, 24);
   // More than one page: the pager shows, with the newer end marked as the end on the first page only.
   assert.equal(dialog.slot(".pp-pager").hidden, false);
@@ -1157,7 +1173,7 @@ test("photo chooser keyboard in the page: arrows move and pick (turning the page
   // The page hands every key in the chooser to it, and to nothing behind it; a page change closes it.
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const onKeydown = functionSource(source, "onKeydown");
-  assert.match(onKeydown, /const chooser = event\.target instanceof Element \? event\.target\.closest\("dialog\.pp"\) : null;\s*if \(chooser\) \{\s*const card = cards\.get\(chooser\.getAttribute\("data-name"\) \?\? ""\);\s*if \(card\) pickerKey\(card, keyboard\);\s*\} else if \(key === "Escape" && closeOpen\(\)\) event\.preventDefault\(\);/);
+  assert.match(onKeydown, /const chooser = event\.target instanceof Element \? event\.target\.closest\("dialog\.pp"\) : null;\s*if \(chooser\) \{\s*const card = cards\.get\(chooser\.getAttribute\("data-name"\) \?\? ""\);\s*if \(card\) pickerKey\(card, keyboard\);\s*\} else if \(key === "Escape" && \(closeCacheAsk\(\) \|\| closeOpen\(\)\)\) event\.preventDefault\(\);/);
   assert.match(functionSource(source, "place"), /for \(const card of cards\.values\(\)\) closePicker\(card\);/);
   // Its pictures fade in, or give way to a drawn box, through the part's one picture listener.
   assert.match(functionSource(source, "onPicture"), /img\.parentElement\?\.classList\.contains\("pp-img"\)\)\s*img\.parentElement\.setAttribute\(failed \? "data-failed" : "data-loaded", ""\);/);
@@ -1234,7 +1250,9 @@ test("photo chooser keyboard: every move brings the photo in focus fully into vi
   assert.match(reveal, /tile\.focus\(\{ preventScroll: true \}\);\s*tile\.scrollIntoView\(\{ block: "nearest", inline: "nearest" \}\);/);
   assert.match(functionSource(source, "loadPicker"), /paintPicker\(card\);\s*focusPicked\(card\);\s*\}$/);
   assert.match(functionSource(source, "pickerKey"), /picker\.page = Math\.floor\(to \/ PICKER_PAGE\);\s*paintPicker\(card\);\s*focusPicked\(card\);\s*\}$/);
-  assert.equal((source.match(/\.scrollIntoView\(/g) ?? []).length, 1);
+  assert.equal((source.match(/tile\.scrollIntoView\(/g) ?? []).length, 1);
+  // (The page's only other one brings the Rendering section into view, from the alert's "See Rendering"; PIXD-190.)
+  assert.equal((source.match(/\.scrollIntoView\(/g) ?? []).length, 2);
   assert.doesNotMatch(source, /\.pp-tile[^\n]*\)\)\?\.focus\(\)/, "no bare focus on a tile is left");
   // The scroller is the dialog's body; a tile brought into view keeps the body's own edge round it (and with it the
   // room for its focus ring), so the first row scrolls to the very top and the last to the very end.
@@ -1290,14 +1308,19 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     const order = ['class="dv"', 'class="dv-cap"', 'class="fp-status"', 'class="fp-g fp-pic"', 'class="fp-g fp-try"', 'class="fc-facts"', 'class="fp-g fp-admin"', 'class="fc-settings"'].map((mark) => html.indexOf(mark));
     assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), `${type}: ${order}`);
     assert.deepEqual([...html.matchAll(/<h4 class="fp-h" id="fx1-g-\w+">([^<]+)<\/h4>/g)].map(([, title]) => title), [type === "ipad" ? "Slideshow" : "Picture", "Try out", "Device"]);
-    // Trying things out: the smart crops review on every card; the test card, the dither comparison and the test
-    // mode switch on OpenPaper's alone.
+    // Trying things out: the smart crops review on every card; on OpenPaper's alone the comparison's block first
+    // (PIXD-190: one block that sends it, says where it is and takes the winner; its buttons are painted into it),
+    // then the test card beside the smart crops, and the test mode switch.
     const tryOut = html.slice(html.indexOf('class="fp-g fp-try"'), html.indexOf('class="fc-facts"'));
-    assert.deepEqual(acts(tryOut), type === "openpaper" ? ["op-card", "op-comparison", "crops", "op-mode"] : ["crops"], type);
+    assert.deepEqual(acts(tryOut), type === "openpaper" ? ["op-card", "crops", "op-mode"] : ["crops"], type);
     assert.match(tryOut, new RegExp(`<button class="btn sc-open" type="button" data-act="crops" data-name="${name}">Review smart crops</button>`));
+    assert.equal(tryOut.includes('<div class="cp" role="group" aria-label="Compare on the frame"></div><p class="vh cp-live" aria-live="polite"></p>'), type === "openpaper", type);
+    assert.equal(html.includes('<p class="fc-alert fc-ralert" role="alert" hidden></p>'), type === "openpaper", `${type}: the alert for a picture that was not rendered`);
     if (type === "openpaper") {
-      assert.match(tryOut, /<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="paper">Test card<\/button><button class="btn" type="button" data-act="op-comparison" data-name="paper">Compare dithers<\/button><\/div>/);
+      assert.ok(tryOut.indexOf('class="cp"') < tryOut.indexOf('class="fp-row"'), "the comparison comes first");
+      assert.match(tryOut, /<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="paper">Test card<\/button><button class="btn sc-open" type="button" data-act="crops" data-name="paper">Review smart crops<\/button><\/div>/);
       assert.match(tryOut, /role="switch" aria-checked="false" data-act="op-mode" data-name="paper"/);
+      assert.doesNotMatch(html, /Compare dithers|fp-render/, "the old button and the old render line are gone");
     }
     // The device's matters: Remove frame on every card, a new password (and the sheet that shows it) on OpenPaper's.
     const device = html.slice(html.indexOf('class="fp-g fp-admin"'), html.indexOf('class="fc-settings"'));
@@ -1824,7 +1847,8 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
     "Previous photo": "Previous photo",
     "Choose photo": "Chosen photo",
     "Test card": "Test card",
-    "Comparison card": "Dither comparison",
+    "Comparison card": "Comparison",
+    "Photo again": "Photo again",
     "Smart fill": "Smart fill",
     "Settings: dither": "Settings changed",
     "Settings: dither, match_orientation, saturation": "Settings changed",
@@ -1853,8 +1877,9 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
     ["  choose   photo ", "Chosen photo"],
     ["choose", "Chosen photo"],
     ["test-card", "Test card"],
-    ["comparison", "Dither comparison"],
-    ["comparison_card", "Dither comparison"],
+    ["comparison", "Comparison"],
+    ["comparison_card", "Comparison"],
+    ["photo-again", "Photo again"],
     ["smart_fill", "Smart fill"],
     ["test_mode", "Test mode on"],
     ["Test mode on", "Test mode on"],
@@ -1880,7 +1905,7 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
     assert.equal(pictureActionLabel(kind), label, String(kind));
   for (const kind of [...Object.keys(named), "settings", "next_photo", "firmware_update", "reboot", ""]) assert.match(pictureActionLabel(kind), /^[A-Z]/, kind);
   // In the unfolded list a change of settings says which, named as the settings form names them.
-  assert.equal(pictureActionText("Settings: dither, match_orientation, some_new_key"), "Settings changed (Dither, Matching photos only, Some new key)");
+  assert.equal(pictureActionText("Settings: dither, match_orientation, some_new_key"), "Settings changed (Mixing method, Matching photos only, Some new key)");
   assert.equal(pictureActionText("Settings: , "), "Settings changed");
   assert.equal(pictureActionText("settings"), "Settings changed");
   assert.equal(pictureActionText("Choose photo"), "Chosen photo");
@@ -1894,7 +1919,7 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
   const line = (pictureActions) => openPaperStatusHtml({ ...frame, pictureActions }, now, { changesOpen: true });
   assert.match(line([{ kind: "settings", status: "pending" }]), /<span class="fp-s fp-change wait">.*<b>Settings changed<\/b><span>waiting for the frame<\/span><\/span>$/);
   assert.match(line([{ kind: "Settings: dither", status: "pending" }]), /<b>Settings changed<\/b><span>waiting for the frame<\/span>/);
-  assert.match(line([{ kind: "Comparison card", status: "delivered", deliveredAt: now - 1000 }]), /<b>Dither comparison<\/b><span>delivered /);
+  assert.match(line([{ kind: "Comparison card", status: "delivered", deliveredAt: now - 1000 }]), /<b>Comparison<\/b><span>delivered /);
   assert.match(line([{ kind: "Choose photo", status: "pending" }]), /<b>Chosen photo<\/b>/);
   const list = line([{ kind: "choose", status: "delivered", deliveredAt: now }, { kind: "Settings: dither, fit", status: "delivered", deliveredAt: now }, { kind: "smart_fill", status: "delivered", deliveredAt: now }, { kind: "<img src=x>", status: "pending" }]);
   assert.match(list, /<summary [^>]*>.*<b>&lt;img src=x&gt;<\/b><span>waiting for the frame<\/span>/, "a kind without a name is still text, not markup");

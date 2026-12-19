@@ -418,7 +418,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:819",
+      "site": "web/js/pages/displays.js:862",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -426,7 +426,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:820",
+      "site": "web/js/pages/displays.js:863",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -434,7 +434,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:821",
+      "site": "web/js/pages/displays.js:864",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -443,7 +443,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:822",
+      "site": "web/js/pages/displays.js:865",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -452,7 +452,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:823",
+      "site": "web/js/pages/displays.js:866",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -460,12 +460,30 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:824",
+      "site": "web/js/pages/displays.js:867",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",
       "fence": "store.js: a subscriber is called only after the store applied a change, and the store applies nothing unless the fence (ordering.js) answered apply; the frames' answer is the frames part's own, kept only when it is newer than the one before (frames.js refresh: mine > answered)",
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
+    },
+    {
+      "site": "web/js/pages/displays.js:203",
+      "id": "listener:img.addEventListener(\"load\")#1",
+      "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
+      "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",
+      "fence": "none",
+      "why": "marks that one <img> (shown once loaded; hidden with the drawn frame in its place when it failed, and when it is asked for again); no request of the page's own, nothing outside that row's picture",
+      "test": "test/frames/admin.test.js: admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded"
+    },
+    {
+      "site": "web/js/pages/displays.js:204",
+      "id": "listener:img.addEventListener(\"error\")#1",
+      "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
+      "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",
+      "fence": "none",
+      "why": "marks that one <img> (shown once loaded; hidden with the drawn frame in its place when it failed, and when it is asked for again); no request of the page's own, nothing outside that row's picture",
+      "test": "test/frames/admin.test.js: admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded"
     }
   ],
   "none": [],

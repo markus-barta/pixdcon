@@ -96,6 +96,18 @@ export function chipsHtml(frame, rendering, now) {
     if (typeof state.volts === "number") chips.push(`<span class="chip${low ? " warn" : ""}"><span class="num">${state.volts.toFixed(2)} V</span>${low ? " · low" : ""}</span>`);
     if (state.usb === true) chips.push('<span class="chip">USB</span>');
     if (state.charging === true) chips.push('<span class="chip">Charging</span>');
+    if (frame.testMode?.until > now) chips.push(`<span class="chip">${icon("clock")}Test mode</span>`);
+    // How the picture it gets next stands (PIXD-190), while that is not simply "ready".
+    const render = frame.render;
+    const about = ' title="The picture this frame gets next"';
+    if (render?.state === "rendering") {
+      const pct = typeof render.progress === "number" ? Math.max(0, Math.min(100, Math.round(render.progress * 100))) : null;
+      chips.push(
+        `<span class="chip"${about}>${icon("spinner")}${pct === null ? "" : `<span class="num">${pct} %</span>`}<span class="chip-d">next picture rendering</span>${pct === null ? "" : `<span class="chip-m" aria-hidden="true"><i style="width:${pct}%"></i></span>`}</span>`,
+      );
+    } else if (render?.state === "queued") chips.push(`<span class="chip"${about}>${icon("clock")}Next picture<span class="chip-d">queued</span></span>`);
+    else if (render?.state === "missing") chips.push(`<span class="chip"${about}>${icon("clock")}Next picture<span class="chip-d">not rendered yet</span></span>`);
+    else if (render?.state === "failed") chips.push(`<span class="chip bad"${about}>${icon("alert")}Next picture not rendered</span>`);
   }
   const battery = state.battery ?? {};
   if (typeof battery.pct === "number") {
@@ -248,7 +260,9 @@ export function nextCaptionHtml(frame, next, total) {
   const syncAt = typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : "";
   const when = frame.type === "openpaper" ? "Comes on the frame's next fetch" : next.handed ? "The frame has it; it comes at its next change" : `Comes after the next sync${syncAt}, or at once with a long press on the frame`;
   const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
-  return `<span>${first}</span><span>${when} · ${back}</span>`;
+  // The way back is an item of its own beside the words, apart by a gap (frames.css .cap-act): a separator before it
+  // would end the line above it whenever it wraps.
+  return `<span>${first}</span><span class="cap-act"><span>${when}</span>${back}</span>`;
 }
 
 /**
@@ -334,16 +348,59 @@ export function factsHtml(frame, rendering) {
 }
 
 /**
+ * The picture an OpenPaper frame's drawing is of, by its photo: a
+ * comparison's or the test card ("test-card"), the photo chosen to come,
+ * else the one offered to the frame.
+ *
+ * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
+ * @returns {string|null}
+ */
+function drawnGuid(frame, rendering) {
+  if (frame.testCard) return frame.comparison?.guid ?? "test-card";
+  const guid = rendering?.next?.guid ?? rendering?.showing?.guid;
+  return typeof guid === "string" ? guid : null;
+}
+
+/**
+ * What an OpenPaper frame's drawing says while it has no picture to show,
+ * from how that picture's render stands (`frame.render`, when it is the
+ * render of the drawn picture): queued, being rendered, not rendered yet,
+ * or not rendered with pixdcon's reason. Nothing here says "rendering" of a
+ * render that failed or has not begun.
+ *
+ * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering
+ * @param {(title: string, text: string) => string} lines
+ * @returns {string|null} HTML; null when the render's state says nothing of this picture
+ */
+function paperEmptyHtml(frame, rendering, lines) {
+  const render = frame.render;
+  if (!render || typeof render !== "object" || render.guid !== drawnGuid(frame, rendering)) return null;
+  if (render.state === "rendering") {
+    const pct = typeof render.progress === "number" ? ` ${Math.max(0, Math.min(100, Math.round(render.progress * 100)))} %` : "";
+    return `<span class="dv-wait">Rendering this picture…${pct}</span>`;
+  }
+  if (render.state === "queued") return lines("Queued", "This picture is rendered as soon as the renderer is free.");
+  if (render.state === "missing") return lines("Not rendered yet", "pixdcon renders this picture before the frame gets it.");
+  if (render.state === "failed")
+    return lines("Not rendered", `${render.error ?? "The render failed"}. ${render.fallback ? "The frame gets this photo with the method until now." : "The frame keeps the picture it shows; pixdcon tries again by itself."}`);
+  return null;
+}
+
+/**
  * What the device shows in place of a picture.
  *
  * @param {any} frame @param {any} album
  * @param {"empty"|"loading"|"ready"|"failed"} state of the picture
+ * @param {{showing?: any, next?: any}} [rendering] `render.frames[name]`: which picture an OpenPaper frame's drawing is of
  * @returns {string} HTML
  */
-export function deviceEmptyHtml(frame, album, state) {
+export function deviceEmptyHtml(frame, album, state, rendering) {
   const lines = (/** @type {string} */ title, /** @type {string} */ text) =>
     `${icon("photo", "")}<b>${esc(title)}</b><span>${esc(text)}</span>`;
   if (state === "ready") return "";
+  // OpenPaper: how the picture's render stands is known, so that is said, whether its preview is asked for or failed.
+  const paper = frame.type === "openpaper" && (album?.photos || frame.testCard) ? paperEmptyHtml(frame, rendering, lines) : null;
+  if (paper !== null) return paper;
   if (state === "loading") return `<span class="dv-wait">${frame.capabilities.includes("images") ? "Rendering the preview…" : "Loading the photo…"}</span>`;
   if (!frame.capabilities.includes("images"))
     return state === "failed"
@@ -356,6 +413,9 @@ export function deviceEmptyHtml(frame, album, state) {
       ? lines("First pictures on their way", progress?.total ? `${grouped(Number(progress.done) || 0)} of ${grouped(progress.total)} photos downloaded.` : "The album is syncing.")
       : lines("No pictures yet", "The album has no photos so far.");
   }
+  // OpenPaper, and nothing known of this picture's render (rendered, or another picture's render is the one pixdcon
+  // reports): the preview itself could not be had.
+  if (frame.type === "openpaper") return lines("No preview", "This picture's preview could not be loaded. Trying again shortly.");
   return lines("Preview not ready", "pixdcon is still rendering this picture. Trying again shortly.");
 }
 

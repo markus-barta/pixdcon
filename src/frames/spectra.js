@@ -16,6 +16,15 @@
  * Compose upright, turn counter-clockwise into the fixed portrait buffer.
  * CPU work belongs in render-worker.js, never the controller event loop.
  */
+import {
+  inks as solids,
+  interaction,
+  tone as paperTone,
+  separate,
+} from "./mixtures.js";
+import { diffuse, search } from "./placement.js";
+import { METHODS, RESEARCH, comparisonMethods, preset } from "./looks.js";
+import { threshold } from "./thresholds.js";
 import sharp from "sharp";
 import { createHash } from "node:crypto";
 import { drawCoverage, measure } from "./caption-font.js";
@@ -80,15 +89,16 @@ const linear = (/** @type {number} */ v) =>
 const LUT = Float32Array.from({ length: 256 }, (_, i) => linear(i / 255));
 const INKS = CALIBRATION.inks;
 
-export const RENDERER_VERSION = 4;
+// 6: a comparison whose photo has a research method shows the method until now in its last quarter.
+export const RENDERER_VERSION = 6;
 export const CALIBRATION_HASH = createHash("sha256")
-  .update(JSON.stringify(CALIBRATION))
+  .update(JSON.stringify([CALIBRATION, solids, interaction]))
   .digest("hex");
-/** @typedef {"jarvis-judice-ninke"|"floyd-steinberg"|"atkinson"|"sierra-2"} Dither */
+/** @typedef {"jarvis-judice-ninke"|"floyd-steinberg"|"atkinson"|"sierra-2"|"feedback"|"balance"|"print"|"none"|"bayer"|"blue-noise"} Dither */
 /** @typedef {{name: string, index: number, rgb: number[], mixLab?: number[]}} Ink */
 /** @typedef {{saturation?: number, contrast?: number}} Tone */
 /** @typedef {{method?: Dither, serpentine?: boolean}} Mixing */
-/** @typedef {{orientation?: 0|90|180|270, fit?: "fit"|"fill"|"smart", crop?: import("./smart-crop.js").Rect|null, focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
+/** @typedef {{look?:string, inks?:string, accent?:string, custom_inks?:string[], brightness?:number, optimize?:boolean, prepare?:string, comparison?:string, progress?:(value:number)=>void, orientation?: 0|90|180|270, fit?: "fit"|"fill"|"smart", crop?: import("./smart-crop.js").Rect|null, focus?: import('./photo-layout.js').Box|null, saturation?: number, contrast?: number, dither?: Dither, serpentine?: boolean, caption_inset?: number, orientation_label?: string, date?: import('./caption-text.js').DateMode, taken?: string, number?: string}} Options */
 const KERNELS = Object.freeze({
   "jarvis-judice-ninke": {
     divisor: 48,
@@ -247,12 +257,16 @@ export function colourMapper(inks = CALIBRATION.inks, tone = {}) {
 
 /** @param {Options} o */
 function settings(o) {
+  const defaults = preset(o.look ?? "natural");
+  const dither = o.dither ?? /** @type {Dither} */ (defaults.dither);
+  const prepare =
+    o.prepare ?? (RESEARCH.includes(dither) ? "mixtures" : "calibrated");
+  o = { ...defaults, ...o, dither, prepare };
   const orientation = o.orientation ?? 0,
     saturation = o.saturation ?? 1,
     contrast = o.contrast ?? 1,
     inset = o.caption_inset ?? 36;
-  const dither = o.dither ?? "jarvis-judice-ninke",
-    serpentine = o.serpentine ?? true;
+  const serpentine = o.serpentine ?? true;
   if (![0, 90, 180, 270].includes(orientation))
     throw new RangeError("invalid orientation");
   if (
@@ -267,11 +281,19 @@ function settings(o) {
     inset > 240
   )
     throw new RangeError("invalid Spectra tone or inset");
-  if (!Object.hasOwn(KERNELS, dither) || typeof serpentine !== "boolean")
+  if (
+    !METHODS.includes(dither) ||
+    !["calibrated", "mixtures"].includes(prepare) ||
+    !Number.isFinite(o.brightness) ||
+    (o.brightness ?? 1) < 0.5 ||
+    (o.brightness ?? 1) > 1.5 ||
+    typeof serpentine !== "boolean"
+  )
     throw new RangeError("invalid Spectra mixing");
   if (o.fit !== undefined && !["fit", "fill", "smart"].includes(o.fit))
     throw new RangeError("invalid fit");
   return {
+    ...o,
     orientation,
     saturation,
     contrast,
@@ -284,20 +306,69 @@ function settings(o) {
   };
 }
 
+/** Flat poster regions use the nearest single ink. A saturated yellow
+ * can be bright enough for its continuous recipe to be mostly white.
+ * @param {Uint8Array} rgb @param {Ink[]} inks @param {Tone} tone */
+function poster(rgb, inks, tone) {
+  const coords = inks.map(
+    (ink) =>
+      ink.mixLab ?? lab(LUT[ink.rgb[0]], LUT[ink.rgb[1]], LUT[ink.rgb[2]]),
+  );
+  const table = Float64Array.from({ length: 256 }, (_, v) =>
+    linear(clamp((v / 255 - 0.5) * (tone.contrast ?? 1) + 0.5)),
+  );
+  const pixels = new Uint8Array(rgb.length / 3);
+  const low = coords[0][0],
+    span = coords[1][0] - low;
+  for (let i = 0; i < pixels.length; i++) {
+    const [l, a, b] = lab(
+      table[rgb[3 * i]],
+      table[rgb[3 * i + 1]],
+      table[rgb[3 * i + 2]],
+    );
+    const gain = ((tone.saturation ?? 1) * span) / 100;
+    let best = Infinity;
+    for (let j = 0; j < inks.length; j++) {
+      if (j >= 2 && (a * a + b * b) * gain * gain < 16) continue;
+      const [L, A, B] = coords[j];
+      const cost =
+        (L - low - (span * l) / 100) ** 2 +
+        (A - gain * a) ** 2 +
+        (B - gain * b) ** 2;
+      if (cost < best) {
+        best = cost;
+        pixels[i] = inks[j].index;
+      }
+    }
+  }
+  return pixels;
+}
+
 /** Independent palette, mixing and tone; geometry belongs to the caller.
  * @param {Buffer|Uint8Array} rgb @param {number} width @param {number} height
- * @param {{inks?: Ink[], mixing?: Mixing, tone?: Tone}} [config]
+ * @param {{inks?: Ink[], mixing?: Mixing, tone?: Tone, fractions?:Float32Array, progress?:(value:number)=>void}} [config]
  */
 export function ditherSpectra(
   rgb,
   width,
   height,
-  { inks = CALIBRATION.inks, mixing = {}, tone = {} } = {},
+  { inks = CALIBRATION.inks, mixing = {}, tone = {}, fractions, progress } = {},
 ) {
   if (rgb.length !== width * height * 3)
     throw new RangeError("RGB size mismatch");
-  const kernel = KERNELS[mixing.method ?? "jarvis-judice-ninke"];
-  if (!kernel) throw new RangeError("invalid dither");
+  const method = mixing.method ?? "jarvis-judice-ninke";
+  if (RESEARCH.includes(method))
+    return renderPixels(rgb, width, height, {
+      dither: method,
+      serpentine: mixing.serpentine,
+      inks: "custom",
+      custom_inks: inks.map((ink) => ink.name),
+      ...tone,
+      progress,
+    });
+  if (method === "none" && !fractions) return poster(rgb, inks, tone);
+  const kernel = KERNELS[/** @type {keyof typeof KERNELS} */ (method)];
+  if (!METHODS.includes(method)) throw new RangeError("invalid dither");
   const map = colourMapper(inks, tone);
   const count = inks.length;
   const errors = new Float32Array(3 * width * count);
@@ -305,8 +376,11 @@ export function ditherSpectra(
   // Repeated source colours (cards, skies, resized synthetic fixtures) share mapping.
   /** @type {Map<number, number[]>} */
   const mapped = new Map();
+  const shares = new Array(count).fill(0);
+  const slots = inks.map((ink) => INKS.findIndex((v) => v.index === ink.index));
   let seed = 123;
   for (let y = 0; y < height; y++) {
+    if (!(y % 64)) progress?.(0.25 + (0.7 * y) / height);
     const step = (mixing.serpentine ?? true) && y & 1 ? -1 : 1;
     for (let k = 0; k < width; k++) {
       const x = step === 1 ? k : width - 1 - k,
@@ -315,11 +389,26 @@ export function ditherSpectra(
         e = ((y % 3) * width + x) * count;
       const key = (rgb[p] << 16) | (rgb[p + 1] << 8) | rgb[p + 2];
       let coverage = mapped.get(key);
+      if (fractions) {
+        for (let j = 0; j < count; j++) shares[j] = fractions[6 * i + slots[j]];
+        coverage = shares;
+      }
       if (!coverage) {
         coverage = map(rgb[p], rgb[p + 1], rgb[p + 2]).coverage;
         if (mapped.size < 65536) mapped.set(key, coverage);
       }
 
+      if (!kernel) {
+        let j = 0;
+        if (method === "none") {
+          for (let t = 1; t < count; t++) if (coverage[t] > coverage[j]) j = t;
+        } else {
+          let cut = threshold(x, y, method === "blue-noise");
+          while (j < count - 1 && cut >= coverage[j]) cut -= coverage[j++];
+        }
+        pixels[i] = inks[j].index;
+        continue;
+      }
       // Print the ink with the largest outstanding share. Small repeatable
       // threshold jitter breaks periodic patterns on smooth ramps. It never
       // enters the error itself. Drop debt for absent inks at colour edges.
@@ -353,11 +442,139 @@ export function ditherSpectra(
   }
   return pixels;
 }
-/** @param {Options} s */
-const ditherConfig = (s) => ({
-  mixing: { method: s.dither, serpentine: s.serpentine },
-  tone: { saturation: s.saturation, contrast: s.contrast },
-});
+/** Gentle exposure and contrast correction from the central 98% of luma.
+ * @param {Uint8Array} rgb @param {Options} s */
+function adjusted(rgb, s) {
+  let gain = s.brightness ?? 1,
+    contrast = s.contrast ?? 1;
+  if (s.optimize) {
+    const histogram = new Uint32Array(256);
+    let sum = 0;
+    for (let i = 0; i < rgb.length; i += 3) {
+      const l = (54 * rgb[i] + 183 * rgb[i + 1] + 19 * rgb[i + 2]) >> 8;
+      histogram[l]++;
+      sum += l;
+    }
+    const n = rgb.length / 3;
+    let low = 0,
+      high = 255;
+    for (let count = 0; count + histogram[low] < n * 0.01; low++)
+      count += histogram[low];
+    for (let count = 0; count + histogram[high] < n * 0.01; high--)
+      count += histogram[high];
+    gain *= Math.max(0.85, Math.min(1.2, 1 + (125 - sum / n) / 300));
+    contrast *= Math.max(1, Math.min(1.2, 220 / Math.max(1, high - low)));
+  }
+  if (gain === 1 && contrast === 1) return rgb;
+  const lut = Uint8Array.from({ length: 256 }, (_, i) =>
+    Math.round(255 * clamp(((i * gain) / 255 - 0.5) * contrast + 0.5)),
+  );
+  const adjusted = new Uint8Array(rgb.length);
+  for (let i = 0; i < rgb.length; i++) adjusted[i] = lut[rgb[i]];
+  return adjusted;
+}
+
+/** One upright raster, no caption or frame geometry. Black and white are
+ * always available, including for custom palettes and caption backgrounds.
+ * @param {Uint8Array} rgb @param {number} width @param {number} height
+ * @param {Options} options @returns {Uint8Array} */
+export function renderPixels(rgb, width, height, options) {
+  const s = settings(options),
+    progress = s.progress ?? (() => {});
+  if (
+    rgb.length !== width * height * 3 ||
+    width * height > WIDTH * HEIGHT ||
+    width < 1 ||
+    height < 1
+  )
+    throw new RangeError("Invalid Spectra raster");
+  const colours =
+    s.inks === "bw"
+      ? []
+      : s.inks === "accent"
+        ? [s.accent]
+        : s.inks === "warm"
+          ? ["red", "yellow"]
+          : s.inks === "custom"
+            ? s.custom_inks
+            : undefined;
+  const inks = INKS.filter(
+    (ink, i) => i < 2 || !colours || colours.includes(ink.name),
+  ).map((ink) => (s.inks === "original" ? { ...ink, mixLab: undefined } : ink));
+  const mixing = { method: s.dither, serpentine: s.serpentine };
+  const refined = RESEARCH.includes(s.dither);
+  const measured = s.prepare === "mixtures";
+  // Preserve the deployed mapper's unrounded contrast for existing frames.
+  const source = adjusted(rgb, {
+    ...s,
+    contrast: measured || refined ? s.contrast : 1,
+  });
+  const tone = {
+    saturation: s.saturation,
+    contrast: measured || refined ? 1 : s.contrast,
+  };
+  const allowed = inks.reduce(
+    (bits, ink) => bits | (1 << INKS.findIndex((v) => v.index === ink.index)),
+    0,
+  );
+  if (
+    !refined &&
+    !measured &&
+    (s.dither === "none" ||
+      !["accent", "warm", "custom"].includes(s.inks ?? ""))
+  )
+    return ditherSpectra(source, width, height, {
+      inks,
+      mixing,
+      tone,
+      progress,
+    });
+  progress(0.03);
+  const target = paperTone(
+    { rgb: source, width, height, saturation: s.saturation },
+    s.dither,
+    allowed,
+  );
+  progress(0.09);
+  let fractions;
+  if (measured) fractions = separate(target);
+  else {
+    fractions = new Float32Array(6 * width * height);
+    const map = colourMapper(s.inks === "original" ? inks : INKS, tone);
+    for (let i = 0; i < width * height; i++) {
+      const { coverage } = map(
+        source[3 * i],
+        source[3 * i + 1],
+        source[3 * i + 2],
+      );
+      // Project omitted inks onto equal-lightness grey. A single chromatic
+      // ink alone cannot span a hue sector in the calibrated mapper.
+      for (let j = 2; j < 6; j++)
+        if (!(target.allowed & (1 << j))) {
+          const level =
+            (INKS[j].mixLab[0] - INKS[0].mixLab[0]) /
+            (INKS[1].mixLab[0] - INKS[0].mixLab[0]);
+          coverage[0] += coverage[j] * (1 - level);
+          coverage[1] += coverage[j] * level;
+          coverage[j] = 0;
+        }
+      fractions.set(coverage, 6 * i);
+    }
+  }
+  if (!refined)
+    return ditherSpectra(source, width, height, {
+      inks,
+      mixing,
+      tone,
+      fractions,
+      progress,
+    });
+  const dots = diffuse(fractions, width, target.allowed, s.serpentine);
+  search(dots, fractions, target, width, s.dither, progress);
+  for (let i = 0; i < dots.length; i++) dots[i] = INKS[dots[i]].index;
+  progress(0.99);
+  return dots;
+}
 
 /** @param {Uint8Array} picture @param {number} w @param {number} h @param {string} text @param {number} inset @param {boolean} right */
 function caption(picture, w, h, text, inset, right) {
@@ -443,7 +660,7 @@ export async function renderSpectra(input, options = {}) {
   const w = sideways ? HEIGHT : WIDTH;
   const h = sideways ? WIDTH : HEIGHT;
   const { rgb, width, height } = await photoRaster(input, w, h, s);
-  const photo = ditherSpectra(rgb, width, height, ditherConfig(s));
+  const photo = renderPixels(rgb, width, height, s);
   const picture = new Uint8Array(w * h).fill(6);
   const ox = Math.floor((w - width) / 2);
   const oy = Math.floor((h - height) / 2);
@@ -483,7 +700,7 @@ export async function renderSpectraCard(options = {}) {
       for (let c = 0; c < 3; c++)
         rgb[p + c] = Math.round(low[c] + t * (high[c] - low[c]));
     }
-  picture.set(ditherSpectra(rgb, w, h - flatH, ditherConfig(s)), w * flatH);
+  picture.set(renderPixels(rgb, w, h - flatH, s), w * flatH);
   for (let x = 0; x < w; x++) {
     picture[x] = 0;
     picture[(h - 1) * w + x] = 0;
@@ -546,6 +763,10 @@ export async function renderSpectraCard(options = {}) {
 
 /** Same face-focused crop in every quarter; labels use binary caption inks.
  * Comparison uses current contrast/scan and fixed JJN/Sierra 2 × saturation 1/1.3.
+ * The research comparison shows Feedback, Balance and Print on the measured
+ * mixtures, then the photo as it is set ("Current"). When that is one of the
+ * three, the last quarter is the method until now on the calibrated inks,
+ * under its name: no method shows twice (looks.js comparisonMethods).
  * @param {Buffer|string} input @param {Options} [options]
  */
 export async function renderSpectraComparison(input, options = {}) {
@@ -560,10 +781,27 @@ export async function renderSpectraComparison(input, options = {}) {
   for (let quarter = 0; quarter < 4; quarter++) {
     const method = quarter < 2 ? "jarvis-judice-ninke" : "sierra-2";
     const saturation = quarter % 2 ? 1.3 : 1;
-    const photo = ditherSpectra(rgb, width, height, {
-      mixing: { method, serpentine: s.serpentine },
-      tone: { saturation, contrast: s.contrast },
-    });
+    const modern = options.comparison === "research";
+    const methodName = RESEARCH[quarter];
+    const until = !methodName && comparisonMethods(s.dither)[3] !== s.dither;
+    const photo = modern
+      ? renderPixels(rgb, width, height, {
+          ...s,
+          ...(methodName
+            ? {
+                dither: /** @type {Dither} */ (methodName),
+                prepare: "mixtures",
+                inks: "calibrated",
+              }
+            : until
+              ? { dither: /** @type {Dither} */ (METHODS[0]), prepare: "calibrated" }
+              : {}),
+          progress: (value) => s.progress?.((quarter + value) / 4),
+        })
+      : ditherSpectra(rgb, width, height, {
+          mixing: { method, serpentine: s.serpentine },
+          tone: { saturation, contrast: s.contrast },
+        });
     const tile = new Uint8Array(qw * qh).fill(6);
     const ox = Math.floor((qw - width) / 2),
       oy = Math.floor((qh - height) / 2);
@@ -573,7 +811,9 @@ export async function renderSpectraComparison(input, options = {}) {
       tile,
       qw,
       qh,
-      `${quarter < 2 ? "Jarvis–Judice–Ninke" : "Sierra 2"} / ${saturation}`,
+      modern
+        ? ["Feedback", "Balance", "Print", until ? "Jarvis–Judice–Ninke" : "Current"][quarter]
+        : `${quarter < 2 ? "Jarvis–Judice–Ninke" : "Sierra 2"} / ${saturation}`,
       s.inset,
       false,
     );

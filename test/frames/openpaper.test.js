@@ -34,6 +34,8 @@ import {
 import { requireNetGuard, startStack, waitFor } from "../helpers/harness.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+const photoTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(6));
+const cardTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(5));
 /** @param {import('node:test').TestContext} t @param {string} [start] */
 async function stack(t, start = "2026-12-10T09:00:00Z") {
   requireNetGuard();
@@ -107,17 +109,18 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
         throw Object.assign(new Error("synthetic decode failure"), {
           code: "PHOTO_DECODE_FAILED",
         });
-      const pixels = new Uint8Array(1200 * 1600).fill(6);
+      const bmp = Buffer.from(photoTemplate);
       const hash = createHash("sha256")
         .update(JSON.stringify([file, options]))
         .digest();
-      for (let i = 0; i < 256; i++)
-        pixels[2400 + i] = [0, 1, 2, 3, 5, 6][hash[i % 32] % 6];
-      return encodeBmp(pixels);
+      const ink = (/** @type {number} */ i) => [0, 1, 2, 3, 5, 6][hash[i % 32] % 6];
+      for (let i = 0; i < 256; i += 2)
+        bmp[118 + (2400 + i) / 2] = (ink(i) << 4) | ink(i + 1);
+      return bmp;
     },
     /** @param {Record<string, unknown>} [_options] @returns {Promise<Buffer>} */
     renderSpectraCard: async (_options = {}) =>
-      encodeBmp(new Uint8Array(1200 * 1600).fill(5)),
+      Buffer.from(cardTemplate),
     renderSpectraComparison: async (
       /** @type {string} */ file,
       /** @type {Record<string,unknown>} */ options,
@@ -1094,8 +1097,13 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
     },
   });
   const frames = app.modules.frames;
-  // Only the album is synthetic: exercise the exact render object built by
-  // createApp, so a missing delivery/preview function cannot hide in a fake.
+  // Keep the worker and guard wired by createApp. Give this success-path
+  // fixture deterministic headroom regardless of the test host's free RAM.
+  let checks = 0;
+  frames.openpaper.jobs.guard.memory = async () => {
+    checks++;
+    return 1024 ** 3;
+  };
   const file = join(dataDir, "synthetic.png");
   await sharp({
     create: { width: 80, height: 120, channels: 3, background: "#d2a381" },
@@ -1136,6 +1144,13 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
     added.body.user,
     added.body.password,
   );
+  // Pin the buffer turn for this wiring test so a changing probe sensor
+  // doesn't start a second full comparison. Auto has separate geometry tests.
+  const fixed = await api("/api/v2/frames/clients/paper", {
+    method: "PATCH",
+    body: { settings: { orientation: 0 } },
+  });
+  assert.equal(fixed.status, 200);
   const tags = new Set();
   for (const mode of ["photo", "test-card", "comparison-card"]) {
     if (mode !== "photo")
@@ -1165,6 +1180,7 @@ test("OpenPaper: createApp's render object delivers photos, both cards and previ
     );
     assert.equal((await device.wake()).status, 304, `${mode} stays held`);
   }
+  assert.equal(checks, 1, "only the uncached comparison needs research memory");
   assert.equal(tags.size, 3);
 });
 
@@ -2352,7 +2368,7 @@ test("OpenPaper orientation: real server/BMP geometry for four sensor directions
     assert.deepEqual(corners(reply.body), expected[sensor], `sensor ${sensor}`);
     tags.add(reply.headers.get("etag"));
   }
-  assert.equal(tags.size, 4, "sensor label changes render identity even where photo bytes match");
+  assert.equal(tags.size, 2, "only the two physical photo orientations affect identity");
   const held = await get("3");
   for (const invalid of [undefined, "-1", "4", "bad", "2.5", ""]) {
     const reply = await get(invalid);
@@ -2612,4 +2628,628 @@ test("OpenPaper matching: Auto follows physical shape, inclusive square boundari
   s.frames().clients.hide("paper", "B", "device");
   assert.deepEqual(await list(), []);
   assert.equal((await s.frames().overview()).clients[0].orientationFallback, false);
+});
+
+test("OpenPaper v3: a cold due render holds the panel and playlist, retries and delivers once", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  await s.device.wake();
+  const first = structuredClone(s.current());
+  const bmp = s.device.bmp;
+  const tag = s.device.etag;
+  const op = s.frames().openpaper;
+  const gate = Promise.withResolvers();
+  const original = s.render.renderSpectra;
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "balance") await gate.promise;
+    return original(file, options);
+  };
+  await s.clock.advance(300000);
+  await s.patch({ mixing: "balance" });
+  await op.warm("paper");
+  const previous = structuredClone(op.client("paper").playlist);
+  const rendered = op.rendered.bind(op);
+  let legs = 0;
+  op.rendered = async (name, guid, card, background) => {
+    legs++;
+    return rendered(name, guid, card, background);
+  };
+  try {
+    const start = s.clock.now();
+    const wake = s.device.wake();
+    for (let i = 1; i <= 2; i++) {
+      await waitFor(() => legs >= i);
+      await s.clock.advance(200);
+    }
+    const waiting = await wake;
+    assert.equal(waiting.status, 304);
+    assert.ok(s.clock.now() - start < 8000);
+    assert.equal(s.device.etag, tag);
+    assert.equal(s.device.sleep, 60);
+    assert.equal(s.device.bmp, bmp);
+    assert.deepEqual(s.current(), first);
+    assert.deepEqual(op.client("paper").playlist, previous);
+    assert.equal(op.renderStatus("paper")?.guid, "b");
+    assert.ok(
+      op.jobs
+        .stats()
+        .queue.some((q) => q.guid === "b" && q.mixing === "balance"),
+    );
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 300);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "b");
+  assert.deepEqual(
+    (await s.call("GET", "/api/v2/frames/clients/paper/preview.png?photo=b"))
+      .body,
+    await spectraPreview(/** @type {Buffer} */ (s.device.bmp)),
+  );
+});
+
+test("OpenPaper v3: a renderer with no room is pending for the frame, never an HTTP error; it counts nothing and the picture comes on a later wake (PIXD-190 A1)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  assert.equal((await s.device.wake()).status, 200);
+  const first = structuredClone(s.current());
+  const bmp = s.device.bmp;
+  const tag = s.device.etag;
+  const op = s.frames().openpaper;
+  op.prewarm = () => {};
+  const original = s.render.renderSpectra;
+  // The page's work filled the render pool: the pool refuses the frame's cold render at once. Nothing is wrong with
+  // the photo; before, this left the frame with HTTP 500 and nothing that would bring the picture later.
+  let refused = 0;
+  s.render.renderSpectra = async () => {
+    refused++;
+    throw Object.assign(new Error("render pool busy"), { code: "POOL_UNAVAILABLE" });
+  };
+  await s.clock.advance(300000);
+  // (Another method: nothing of it is rendered yet, the next photo's picture is cold.)
+  await s.patch({ dither: "atkinson" });
+  const previous = structuredClone(op.client("paper").playlist);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const waiting = await s.device.wake();
+    assert.equal(waiting.status, 304, `wake ${attempt}: the frame keeps its picture`);
+    assert.deepEqual([s.device.etag, s.device.sleep, s.device.bmp === bmp], [tag, 60, true], "its validators, and a retry in a minute: no growing pause, the photo did not fail");
+    assert.deepEqual(s.current(), first);
+    assert.deepEqual(op.client("paper").playlist, previous);
+    assert.equal(op.jobs.failures.size, 0, "no room says nothing about the photo: no failure, no fallback");
+    assert.equal(op.jobs.pending.size, 0);
+    await s.clock.advance(60000);
+  }
+  assert.ok(refused >= 3);
+  // The same when the jobs' own queue has no room left, which answered 503 before: 64 renders wait, the frame's is
+  // refused, and the frame is told to keep its picture and come back.
+  s.render.renderSpectra = original;
+  const hold = Promise.withResolvers();
+  const fillers = Array.from({ length: 64 }, (_, i) =>
+    op.jobs.run({ key: createHash("sha256").update(`filler ${i}`).digest("hex"), guid: "a", look: "natural", mixing: "atkinson", kind: "photo", frame: "other", reason: "preview" }, i < 56, async () => {
+      await hold.promise;
+      return Buffer.from("x");
+    }).catch(() => {}),
+  );
+  // (The page's own interactive renders stop at 60: the last four places are a frame's.)
+  assert.equal(op.jobs.pending.size, 60);
+  for (let i = 0; i < 4; i++)
+    void op.jobs.run({ key: createHash("sha256").update(`fetch ${i}`).digest("hex"), guid: "a", look: "natural", mixing: "atkinson", kind: "photo", frame: "other", reason: "fetch" }, false, async () => {
+      await hold.promise;
+      return Buffer.from("x");
+    }).catch(() => {});
+  assert.equal(op.jobs.pending.size, 64);
+  const full = await s.device.wake();
+  assert.deepEqual([full.status, s.device.sleep, op.jobs.failures.size], [304, 60, 0]);
+  assert.deepEqual(s.current(), first);
+  hold.resolve(undefined);
+  await Promise.all(fillers);
+  await waitFor(() => !op.jobs.pending.size);
+  // Room again: the next wake brings the picture that was due, once.
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 300);
+  assert.notEqual(s.device.etag, tag);
+  // A cold frame without any picture to keep (first pairing) is told the same: 304, a minute, no error.
+  const t2 = await stack(t);
+  const op2 = t2.frames().openpaper;
+  op2.prewarm = () => {};
+  await waitFor(() => !op2.jobs.pending.size);
+  await op2.jobs.clear();
+  t2.render.renderSpectra = async () => {
+    throw Object.assign(new Error("render pool busy"), { code: "POOL_UNAVAILABLE" });
+  };
+  // (Asked as the firmware asks, without its simulator: that one holds a 304 against a picture it has, and here there
+  // is none. What a physical frame does with a first bodyless 304 is the open hardware check of the backend rounds.)
+  const path = new URL(t2.device.url).pathname;
+  const cold = await t2.call("GET", path, undefined, t2.device.headers());
+  assert.deepEqual([cold.status, cold.headers.get("x-openpaper-sleep-seconds"), cold.body.length, t2.current() ?? null, op2.jobs.failures.size], [304, "60", 0, null, 0]);
+  // An error that is the renderer's own (not "no room") is still the frame's HTTP error, as before.
+  t2.render.renderSpectra = async () => {
+    throw new Error("synthetic render failure");
+  };
+  await t2.clock.advance(60000);
+  assert.equal((await t2.call("GET", path, undefined, t2.device.headers())).status, 500);
+});
+
+test("OpenPaper v3: test mode photo override survives restart, holds until ready and never advances", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const path = "/api/v2/frames/clients/paper";
+  await s.call("POST", path + "/test-mode", { enabled: true });
+  await s.call("PATCH", path + "/photos/a/look", { look: "ink" });
+  const tag = s.device.etag;
+  await s.restart();
+  assert.equal(s.frames().openpaper.options("paper", "a").dither, "none");
+  assert.equal(s.frames().openpaper.options("paper", "b").look, "natural");
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, tag);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal(s.device.sleep, 60);
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "a");
+});
+
+test("OpenPaper v3: every pixel setting participates in identity, non-picture settings share the cache", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const client = op.client("paper");
+  const base = op.key("paper", "a");
+  for (const [key, value] of Object.entries({
+    look: "vivid",
+    dither: "feedback",
+    prepare: "mixtures",
+    inks: "custom",
+    optimize: true,
+    saturation: 1.2,
+    contrast: 1.2,
+    brightness: 0.8,
+    serpentine: false,
+    caption_inset: 42,
+    orientation: 90,
+    date: "day",
+    number: "x",
+    fit: "fill",
+    interval_min: 5,
+    night: null,
+    order: "random",
+  })) {
+    const old = client.settings[key];
+    client.settings[key] = value;
+    assert.equal(
+      op.key("paper", "a") !== base,
+      CLIENT_TYPES.openpaper.renderKeys.includes(key),
+      key,
+    );
+    client.settings[key] = old;
+  }
+  for (const [mode, key, value] of /** @type {const} */ ([
+    ["accent", "accent", "blue"],
+    ["custom", "custom_inks", ["blue"]],
+  ])) {
+    const old = client.settings[key];
+    client.settings[key] = value;
+    assert.equal(op.key("paper", "a"), base, `inactive ${key}`);
+    client.settings.inks = mode;
+    const active = op.key("paper", "a");
+    client.settings[key] = old;
+    assert.notEqual(op.key("paper", "a"), active, `active ${key}`);
+    client.settings.inks = "calibrated";
+  }
+  const input = op.options("paper", "a").smart;
+  assert.ok(input);
+  client.crops ??= {};
+  client.crops[input.slot] = {
+    source: input.source,
+    crop: { left: 1, top: 2, width: 15, height: 20 },
+  };
+  assert.notEqual(op.key("paper", "a"), base);
+});
+
+test("OpenPaper v3: a cold button preserves a held card and retries the step on the next test timer", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", {
+    enabled: true,
+  });
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card");
+  await s.device.wake();
+  const previous = s.device.bmp;
+  const gate = Promise.withResolvers();
+  const render = s.render.renderSpectra;
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "feedback") await gate.promise;
+    return render(file, options);
+  };
+  await s.patch({ dither: "feedback" });
+  const op = s.frames().openpaper;
+  await op.warm("paper");
+  const rendered = op.rendered.bind(op);
+  let legs = 0;
+  op.rendered = async (name, guid, card, background) => {
+    legs++;
+    return rendered(name, guid, card, background);
+  };
+  try {
+    const wake = s.device.wake({ wake: "button" });
+    for (let i = 1; i <= 2; i++) {
+      await waitFor(() => legs >= i);
+      await s.clock.advance(200);
+    }
+    const waiting = await wake;
+    assert.equal(waiting.status, 200);
+    assert.deepEqual(waiting.body, previous);
+    assert.equal(s.current()?.guid, "a");
+    assert.equal(op.client("paper").testCard, true);
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.restart();
+  await s.device.wake({ wake: "motion" });
+  assert.equal(s.current()?.guid, "a", "motion does not consume the pending button");
+  assert.equal(s.frames().openpaper.client("paper").testCard, true);
+  await s.clock.advance(60000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.frames().openpaper.client("paper").testCard, false);
+  assert.equal(s.device.sleep, 60);
+});
+
+test("OpenPaper v3: late failures back off, stop at three and serve the same photo in calibrated JJN",
+  t => lateFailure(t, "Render timed out"));
+test("OpenPaper v3: a late cache write failure backs off and reaches JJN after three attempts",
+  t => lateFailure(t, "Cannot store render"));
+
+/** @param {import("node:test").TestContext} t @param {"Render timed out"|"Cannot store render"} fault */
+async function lateFailure(t, fault) {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  await waitFor(() => !op.jobs.pending.size);
+  op.prewarm = () => {};
+  await s.patch({ mixing: "balance", brightness: 1.1 });
+  await s.clock.advance(30 * 60_000);
+  const original = s.render.renderSpectra;
+  const put = op.cache.put.bind(op.cache);
+  op.cache.put = async (variant, bmp, geometry) => {
+    if (fault === "Cannot store render" && variant.mixing === "balance")
+      throw new Error("storage fault");
+    return put(variant, bmp, geometry);
+  };
+  let attempts = 0;
+  let gate = Promise.withResolvers();
+  s.render.renderSpectra = async (file, options) => {
+    if (file !== "b") return original(file, options);
+    if (options.dither === "balance") {
+      attempts++;
+      await gate.promise;
+      if (fault === "Cannot store render") return original(file, options);
+      throw Object.assign(new Error("late"), { code: "RENDER_TIMEOUT" });
+    }
+    assert.equal(file, "b");
+    assert.equal(options.dither, "jarvis-judice-ninke");
+    assert.equal(options.prepare, "calibrated");
+    assert.equal(options.brightness, 1.1);
+    return original(file, options);
+  };
+  const wanted = op.key("paper", "b");
+  for (const [i, seconds] of [60, 120, 240].entries()) {
+    gate = Promise.withResolvers();
+    try {
+      const wake = s.device.real();
+      await waitFor(() => attempts === i + 1);
+      await s.clock.advance(151);
+      assert.equal((await wake).status, 304);
+      assert.equal(s.device.sleep, seconds);
+      assert.equal(s.current()?.guid, "a");
+    } finally {
+      gate.resolve(undefined);
+    }
+    await waitFor(() => !op.jobs.pending.size);
+    assert.deepEqual(op.jobs.failures.get(wanted), {
+      guid: "b", count: i + 1, last: s.clock.now(), kind: fault,
+    });
+    if (i < 2) {
+      await op.warm("paper");
+      await waitFor(() => !op.jobs.pending.size);
+      assert.equal(attempts, i + 1, "warm-up cannot bypass the retry delay");
+      assert.equal((await s.device.real()).status, 304);
+      assert.equal(s.device.sleep, seconds * 2);
+    }
+    await s.clock.advance(seconds * 1000);
+  }
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.equal(s.device.sleep, 1800);
+  const fallback = op.request("paper", "b", false, true);
+  assert.equal(s.current()?.renderKey, fallback.key);
+  assert.equal(op.cache.entries.has(wanted), false);
+  assert.deepEqual(s.device.bmp, await op.rendered("paper", "b"));
+  const view = (await s.call("GET", "/api/v2/frames")).body.clients[0].render;
+  assert.equal(view.guid, "b");
+  assert.equal(view.state, "failed");
+  assert.equal(view.error, fault);
+  assert.equal(view.fallback, true);
+  assert.equal(attempts, 3);
+}
+
+test("OpenPaper v3: three interrupted attempts survive restarts, select JJN and reset on DELETE", async (t) => {
+  const s = await stack(t);
+  let op = s.frames().openpaper;
+  op.prewarm = () => {};
+  await s.patch({ mixing: "balance", night: null });
+  const request = op.request("paper", "a");
+  const path = join(s.dir, "spectra", request.key + ".running");
+  for (let count = 1; count <= 3; count++) {
+    const started = s.clock.now();
+    op.jobs.guard.memory = async () => 1024 ** 3;
+    // Capture a real in-flight marker and restore just that disk state
+    // after a normal cleanup, simulating a process kill without an OOM.
+    let marker = "";
+    await assert.rejects(op.jobs.run(request, false, async control => {
+      await control.research?.start();
+      marker = await readFile(path, "utf8");
+      throw new Error("simulated failure");
+    }), /simulated failure/);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+    await writeFile(path, marker);
+    await s.restart();
+    op = s.frames().openpaper;
+    assert.deepEqual(op.jobs.failures.get(request.key),
+      { guid: "a", count, last: started, kind: "Render interrupted" });
+    assert.equal(op.fallback(request), count === 3);
+    await assert.rejects(readFile(path), { code: "ENOENT" });
+    if (count < 3) await assert.rejects(op.rendered("paper", "a"), { code: "render_pending" });
+  }
+  await s.restart();
+  op = s.frames().openpaper;
+  assert.equal(op.jobs.failures.get(request.key)?.count, 3);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key);
+  await op.jobs.clear("a");
+  await s.restart();
+  assert.equal(s.frames().openpaper.jobs.failures.has(request.key), false);
+});
+
+test("OpenPaper v3: cold JJN promotes the shared background face detection", async (t) => {
+  const s = await stack(t);
+  const frames = s.frames(), op = frames.openpaper;
+  op.prewarm = () => {};
+  await s.patch({ mixing: "balance", fit: "fill" });
+  await waitFor(() => !op.jobs.pending.size);
+  delete frames.faces.a;
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  let calls = 0, promotions = 0;
+  frames.deps.render.focus = async (_file, _width, _height, control) => {
+    calls++;
+    assert.ok(control?.background);
+    control.promote = () => { promotions++; };
+    started.resolve(undefined);
+    await resume.promise;
+    assert.equal(control.background, false);
+    return { box: null, faces: 0 };
+  };
+  const warm = op.rendered("paper", "a", false, true);
+  await started.promise;
+  const cold = op.rendered("paper", "a", false, false, true);
+  resume.resolve(undefined);
+  await Promise.all([warm, cold]);
+  assert.equal(calls, 1);
+  assert.equal(promotions, 1);
+});
+
+test("OpenPaper v3: a cached research BMP can take longer than 150 ms to read", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  await s.patch({ mixing: "feedback" });
+  const expected = await op.rendered("paper", "a");
+  const get = op.cache.get.bind(op.cache);
+  const reading = Promise.withResolvers(), resume = Promise.withResolvers();
+  op.cache.get = async (key, geometry) => {
+    if (key === op.key("paper", "a")) {
+      reading.resolve(undefined);
+      await resume.promise;
+    }
+    return get(key, geometry);
+  };
+  const wake = s.device.real();
+  await reading.promise;
+  await s.clock.advance(200);
+  resume.resolve(undefined);
+  assert.equal((await wake).status, 200);
+  assert.deepEqual(s.device.bmp, expected);
+});
+
+test("OpenPaper v3: first pairing serves JJN, then upgrades the same photo even in test mode", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "print") await gate.promise;
+    return original(file, options);
+  };
+  await s.patch({ mixing: "print" });
+  try {
+    assert.equal((await s.device.wake()).status, 200);
+    assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key);
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  const initial = s.device.etag;
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, initial);
+  assert.equal(s.current()?.renderKey, op.key("paper", "a"));
+  assert.equal(s.current()?.guid, "a");
+});
+
+test("OpenPaper v3: a validator-less pending button never borrows a lost picture's validators", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  await waitFor(() => !op.jobs.pending.size);
+  await op.jobs.clear();
+  const gate = Promise.withResolvers();
+  const original = s.render.renderSpectra;
+  let started = false;
+  s.render.renderSpectra = async (file, options) => {
+    started = true;
+    await gate.promise;
+    return original(file, options);
+  };
+  try {
+    const wake = s.device.probe({ wake: "button" });
+    await waitFor(() => started);
+    await s.clock.advance(5501);
+    const pending = await wake;
+    assert.equal(pending.status, 304);
+    assert.notEqual(pending.headers.get("etag"), s.device.etag);
+    assert.equal(pending.headers.get("last-modified"), new Date(0).toUTCString());
+    assert.equal(s.current()?.guid, "a");
+  } finally {
+    gate.resolve(undefined);
+  }
+});
+
+test("OpenPaper v3: startup and DELETE defer research and respect the effective per-photo look", async (t) => {
+  const s = await stack(t);
+  await s.patch({ mixing: "feedback" });
+  await s.call("PATCH", "/api/v2/frames/clients/paper/photos/a/look", { look: "ink" });
+  const before = s.frames().openpaper;
+  await waitFor(() => !before.jobs.pending.size);
+  await before.jobs.clear();
+  const original = s.render.renderSpectra;
+  /** @type {string[]} */
+  const calls = [];
+  s.render.renderSpectra = async (file, options) => {
+    calls.push(file + "/" + options.dither);
+    return original(file, options);
+  };
+  await s.restart();
+  const op = s.frames().openpaper;
+  await waitFor(() => op.cache.entries.size === 1);
+  await s.call("DELETE", "/api/v2/frames/render-cache");
+  await waitFor(() => op.cache.entries.size === 1);
+  await s.clock.advance(119999);
+  assert.deepEqual(calls, ["a/none", "a/none"]);
+  await s.clock.advance(1);
+  await waitFor(() => op.cache.entries.size === 2);
+  assert.deepEqual(calls, ["a/none", "a/none", "b/feedback"]);
+  await s.call("DELETE", "/api/v2/frames/photos/b/renders");
+  await waitFor(() => op.cache.entries.size === 2);
+  assert.equal(calls.filter((v) => v === "b/feedback").length, 2);
+});
+
+test("OpenPaper v3: inactive ink colours persist without a redraw, active colours change the ETag", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const tag = s.device.etag;
+  const key = s.current()?.renderKey;
+  assert.equal((await s.patch({ accent: "blue", custom_inks: ["red"] })).status, 200);
+  await s.restart();
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.etag, tag);
+  assert.equal(s.current()?.renderKey, key);
+  assert.equal(s.frames().openpaper.client("paper").settings.accent, "blue");
+  await s.patch({ inks: "accent" });
+  assert.equal((await s.device.wake()).status, 200);
+  const blue = s.device.etag;
+  await s.patch({ custom_inks: ["green"] });
+  assert.equal((await s.device.wake()).status, 304);
+  await s.patch({ accent: "red" });
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, blue);
+});
+
+test("OpenPaper v3: equivalent custom ink sets and sensor rotations share photo keys, labelled cards differ", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  await s.patch({ orientation: "auto", inks: "custom", custom_inks: ["red", "blue"] });
+  const c = op.client("paper");
+  c.state = { orientation: 0 };
+  const key = op.key("paper", "a");
+  const card = op.request("paper", "test-card", true).key;
+  const rev = c.rev;
+  await s.patch({ custom_inks: ["blue", "red", "blue"] });
+  c.state = { orientation: 2 };
+  assert.equal(c.rev, rev);
+  assert.equal(op.key("paper", "a"), key);
+  assert.notEqual(op.request("paper", "test-card", true).key, card);
+});
+
+test("OpenPaper v3: DELETE during a render re-warms only after the discarded result settles", async (t) => {
+  const s = await stack(t);
+  const op = s.frames().openpaper;
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  let calls = 0;
+  s.render.renderSpectra = async (file, options) => {
+    if (file === "a" && ++calls === 1) await gate.promise;
+    return original(file, options);
+  };
+  await s.patch({ brightness: 1.15 });
+  const key = op.key("paper", "a");
+  try {
+    await waitFor(() => calls === 1);
+    const preview = op.rendered("paper", "a");
+    const result = await s.call("DELETE", "/api/v2/frames/photos/a/renders");
+    assert.equal(result.status, 200);
+    assert.equal(op.cache.entries.has(key), false);
+    gate.resolve(undefined);
+    await preview;
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => op.cache.entries.has(key));
+  assert.equal(calls, 2);
+});
+
+test("OpenPaper v3: retry sleeps respect night end, normal interval and test mode", async (t) => {
+  const s = await stack(t, "2026-12-10T05:58:30Z");
+  const op = s.frames().openpaper;
+  assert.equal(op.retrySeconds("paper", 2), 90);
+  await s.patch({ interval_min: 5, night: null });
+  assert.equal(op.retrySeconds("paper", 5), 300);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  assert.equal(op.retrySeconds("paper", 2), 60);
+});
+
+test("OpenPaper v3: a cold button with an evicted repeat source immediately offers JJN and upgrades once", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  const original = s.render.renderSpectra;
+  const gate = Promise.withResolvers();
+  await waitFor(() => !op.jobs.pending.size);
+  await op.jobs.clear();
+  s.render.renderSpectra = async (file, options) => {
+    if (options.dither === "feedback") await gate.promise;
+    return original(file, options);
+  };
+  await s.patch({ mixing: "feedback" });
+  try {
+    assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+    assert.equal(s.current()?.renderKey, op.request("paper", "b", false, true).key);
+    assert.equal(s.device.sleep, 60);
+  } finally {
+    gate.resolve(undefined);
+  }
+  await waitFor(() => !op.jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.renderKey, op.key("paper", "b"));
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.current()?.guid, "b");
 });
