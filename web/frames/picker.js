@@ -23,7 +23,8 @@
  * The keyboard: the grid is one tab stop (roving tabindex). The arrow keys
  * move through the photos, across pages too; Home and End go to the ends of
  * the page (with Ctrl: of the list), Page Up and Page Down a page on. Enter
- * chooses the photo in focus; Escape closes.
+ * chooses the photo in focus; Escape closes. The photo in focus is always
+ * scrolled fully into view, on opening too (frames.js: focusPicked).
  *
  * Owner: UI worker.
  */

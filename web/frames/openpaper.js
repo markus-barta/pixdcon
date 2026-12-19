@@ -6,10 +6,89 @@ import { call } from "./api.js";
 import { icon } from "../js/dom.js";
 import { clockShort, duration, esc } from "../js/format.js";
 import { agoHtml, plural, statusItem } from "./parts.js";
+import { labelOf } from "./settings.js";
 
 // PIXD-185: replace only after real-frame measurements, never inferred estimates.
+// Until each is a number the page says nothing of what test mode costs (openPaperCostText).
 export const TEST_WAKE_MEASURED_SECONDS = "N (to be measured)";
 export const TEST_BATTERY_MEASURED_PERCENT_PER_HOUR = "X (to be measured)";
+
+/**
+ * What test mode costs, said only once it was measured on a real frame: a
+ * placeholder in either constant leaves no sentence, not one with a gap in it.
+ *
+ * @param {unknown} [wakeSeconds] @param {unknown} [batteryPercentPerHour]
+ * @returns {string} "" unless both are real numbers
+ */
+export function openPaperCostText(wakeSeconds = TEST_WAKE_MEASURED_SECONDS, batteryPercentPerHour = TEST_BATTERY_MEASURED_PERCENT_PER_HOUR) {
+  const measured = (/** @type {unknown} */ value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+  return measured(wakeSeconds) && measured(batteryPercentPerHour)
+    ? `In test mode the frame wakes every ~${wakeSeconds} s and uses ~${batteryPercentPerHour} % battery per hour.`
+    : "";
+}
+
+/**
+ * What the page calls each kind of picture change. The server names a kind
+ * in words of its own (clients.js `openPaperAction`: "Next photo", "Choose
+ * photo", "Comparison card", "Settings: dither, fit", …); a kind is matched
+ * whatever its case and whether its words are joined by spaces, dashes or
+ * underscores, by what stands before a colon.
+ */
+const ACTION_LABELS = /** @type {Record<string, string>} */ ({
+  "next": "Next photo",
+  "next photo": "Next photo",
+  "prev": "Previous photo",
+  "previous": "Previous photo",
+  "previous photo": "Previous photo",
+  "choose": "Chosen photo",
+  "choose photo": "Chosen photo",
+  "chosen photo": "Chosen photo",
+  "setting": "Settings changed",
+  "settings": "Settings changed",
+  "settings changed": "Settings changed",
+  "smart fill": "Smart fill",
+  "smart crop": "Smart fill",
+  "test card": "Test card",
+  "comparison": "Dither comparison",
+  "comparison card": "Dither comparison",
+  "dither comparison": "Dither comparison",
+  "test mode": "Test mode on",
+  "test mode on": "Test mode on",
+  "test mode off": "Test mode off",
+});
+
+/** @param {unknown} text @returns {string} its words, apart by single spaces */
+function words(text) {
+  return (typeof text === "string" ? text : "").replace(/[\s_-]+/g, " ").trim();
+}
+
+/**
+ * The name of a picture change in the status line: "Next photo", "Chosen
+ * photo", "Settings changed", … A kind this page has no name for is said in
+ * its own words, capitalised ("firmware_update" → "Firmware update").
+ *
+ * @param {unknown} kind `pictureActions[].kind` @returns {string} never empty
+ */
+export function pictureActionLabel(kind) {
+  const all = words(kind);
+  const head = words(all.split(":")[0]).toLowerCase();
+  if (Object.hasOwn(ACTION_LABELS, head)) return ACTION_LABELS[head];
+  return all ? all.charAt(0).toUpperCase() + all.slice(1) : "Change";
+}
+
+/**
+ * The same, with what a change of settings changed, for the unfolded list:
+ * "Settings changed (Dither, Colour saturation)". The settings are named as
+ * their form names them (settings.js).
+ *
+ * @param {unknown} kind @returns {string}
+ */
+export function pictureActionText(kind) {
+  const label = pictureActionLabel(kind);
+  if (label !== "Settings changed" || typeof kind !== "string" || !kind.includes(":")) return label;
+  const keys = kind.slice(kind.indexOf(":") + 1).split(",").map((key) => key.trim()).filter(Boolean);
+  return keys.length ? `${label} (${keys.map(labelOf).join(", ")})` : label;
+}
 
 /**
  * How long until `at`: "14:32" (minutes and seconds) within the hour, "3 h 12 min" beyond it.
@@ -62,10 +141,10 @@ export function openPaperStatusHtml(frame, now, view = {}) {
     const latest = actions[actions.length - 1];
     const summary =
       pending.length === 1
-        ? `${icon("spinner")}<b>${esc(pending[0].kind)}</b><span>waiting for the frame</span>`
+        ? `${icon("spinner")}<b>${esc(pictureActionLabel(pending[0].kind))}</b><span>waiting for the frame</span>`
         : pending.length > 1
           ? `${icon("spinner")}<b>${plural(pending.length, "change")}</b><span>waiting for the frame</span>`
-          : `${icon("check")}<b>${esc(latest.kind)}</b><span>delivered${typeof latest.deliveredAt === "number" ? ` ${agoHtml(latest.deliveredAt)}` : ""}</span>`;
+          : `${icon("check")}<b>${esc(pictureActionLabel(latest.kind))}</b><span>delivered${typeof latest.deliveredAt === "number" ? ` ${agoHtml(latest.deliveredAt)}` : ""}</span>`;
     const tone = pending.length ? "wait" : "ok";
     // One change says it all in its line; more of them unfold, newest first.
     items.push(
@@ -73,7 +152,7 @@ export function openPaperStatusHtml(frame, now, view = {}) {
         ? `<span class="fp-s fp-change ${tone}">${summary}</span>`
         : `<details class="fp-s fp-change fp-more ${tone}"${view.changesOpen ? " open" : ""}><summary data-act="fp-changes" data-name="${esc(frame.name)}">${summary}${icon("down")}</summary><ul aria-label="Picture changes">${[...actions]
             .reverse()
-            .map((action) => `<li>${esc(action.kind)} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`)
+            .map((action) => `<li>${esc(pictureActionText(action.kind))} · ${action.status === "delivered" ? "delivered" : "change waiting for the frame"}</li>`)
             .join("")}</ul></details>`,
     );
   }
@@ -96,16 +175,19 @@ export function openPaperLiveText(frame, now) {
 
 /**
  * Under the test mode switch: that a sleeping frame takes the mode only at
- * its next wake (and how to wake it), and what the mode costs.
+ * its next wake (and how to wake it), and, once it was measured, what the
+ * mode costs. Nothing to say: nothing, and the place takes no room.
  *
- * @param {any} frame @param {number} now @returns {string} HTML
+ * @param {any} frame @param {number} now
+ * @param {string} [cost] what the mode costs; by default what was measured (openPaperCostText), "" until then
+ * @returns {string} HTML, "" when there is nothing to say
  */
-export function openPaperModeHintHtml(frame, now) {
+export function openPaperModeHintHtml(frame, now, cost = openPaperCostText()) {
   if (frame.type !== "openpaper") return "";
   const fetchAt = frame.nextFetchAt;
   const asleep = openPaperTesting(frame, now) && (typeof fetchAt !== "number" || fetchAt > now + 60_000) &&
     (frame.lastSeenAt ?? 0) <= frame.testMode.startedAt;
-  return `${asleep ? `<p class="fp-hint warn">${icon("info")}<span>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</span></p>` : ""}<p class="fp-hint">In test mode the frame wakes every ~${TEST_WAKE_MEASURED_SECONDS} s and uses ~${TEST_BATTERY_MEASURED_PERCENT_PER_HOUR} % battery per hour.</p>`;
+  return `${asleep ? `<p class="fp-hint warn">${icon("info")}<span>The frame sleeps${typeof fetchAt === "number" ? ` until ${esc(clockShort(fetchAt))}` : ""} — press reset once to take test mode now.</span></p>` : ""}${cost ? `<p class="fp-hint">${esc(cost)}</p>` : ""}`;
 }
 
 /** @param {string} path @param {string} origin */

@@ -66,12 +66,12 @@ test("frames page: OpenPaper status line (test mode's time left, fetch countdown
   assert.match(html, /<span class="fp-k">Battery<\/span><span class="fp-v"><span class="num">4\.05 V<\/span> · low · USB<\/span>/);
   // What waits for the frame leads; every recent change with how it stands unfolds from it, newest first.
   assert.match(html, /<details class="fp-s fp-change fp-more wait"><summary data-act="fp-changes" data-name="paper">.*<b>Next photo<\/b><span>waiting for the frame<\/span>/);
-  assert.match(html, /<li>Settings: dither · delivered<\/li><li>Next photo · change waiting for the frame<\/li>/);
+  assert.match(html, /<li>Settings changed \(Dither\) · delivered<\/li><li>Next photo · change waiting for the frame<\/li>/);
   assert.match(openPaperStatusHtml(frame, now, { changesOpen: true }), /<details class="fp-s fp-change fp-more wait" open>/);
   const two = { ...frame, pictureActions: [{ kind: "Next photo", status: "pending" }, { kind: "Test card", status: "pending" }] };
   assert.match(openPaperStatusHtml(two, now), /<b>2 changes<\/b><span>waiting for the frame<\/span>/);
   const done = { ...frame, pictureActions: [{ kind: "Choose photo", status: "delivered", deliveredAt: now - 5000 }] };
-  assert.match(openPaperStatusHtml(done, now), /<span class="fp-s fp-change ok">.*<b>Choose photo<\/b><span>delivered <span class="num" data-ago="\d+"><\/span><\/span><\/span>$/);
+  assert.match(openPaperStatusHtml(done, now), /<span class="fp-s fp-change ok">.*<b>Chosen photo<\/b><span>delivered <span class="num" data-ago="\d+"><\/span><\/span><\/span>$/);
   assert.doesNotMatch(openPaperStatusHtml(done, now), /<details/, "one change needs no list");
   assert.doesNotMatch(openPaperStatusHtml({ ...frame, pictureActions: [] }, now), /fp-change/);
   assert.doesNotMatch(openPaperStatusHtml({ ...frame, state: {} }, now), /Battery/);
@@ -81,10 +81,11 @@ test("frames page: OpenPaper status line (test mode's time left, fetch countdown
   assert.equal(openPaperCountdown(now, now + 1), "0:00");
   assert.equal(openPaperCountdown(now + 59 * 60_000 + 59_000, now), "59:59");
   assert.equal(openPaperCountdown(now + 3 * 3600_000 + 12 * 60_000, now), "3 h 12 min");
-  // The hint under the switch: a sleeping frame takes test mode only when it wakes; and what the mode costs.
+  // The hint under the switch: a sleeping frame takes test mode only when it wakes. What the mode costs is not
+  // said while it is not measured (its own test below): the hint is that one line.
   const hint = openPaperModeHintHtml(frame, now);
-  assert.match(hint, /The frame sleeps until \d\d:\d\d — press reset once to take test mode now\./);
-  assert.match(hint, /N \(to be measured\).*X \(to be measured\)/);
+  assert.match(hint, /^<p class="fp-hint warn">.*<span>The frame sleeps until \d\d:\d\d — press reset once to take test mode now\.<\/span><\/p>$/);
+  assert.doesNotMatch(hint, /to be measured|battery per hour|wakes every/);
   for (const nextFetchAt of [null, undefined]) {
     assert.match(openPaperStatusHtml({ ...frame, nextFetchAt }, now), /title="Known once the frame has fetched a picture"><span class="fp-k">Next fetch<\/span><span class="fp-v">unknown</);
     const unknown = openPaperModeHintHtml({ ...frame, nextFetchAt }, now);
@@ -480,8 +481,15 @@ function fakeEl(extra = {}) {
     querySelector: () => null,
     querySelectorAll: () => [],
     closest: () => null,
-    focus() {
+    /** What the last focus was asked with, and every scroll into view (as objects of this realm, not the VM's). */
+    focusOptions: /** @type {unknown} */ (undefined),
+    scrolled: /** @type {unknown[]} */ ([]),
+    focus(/** @type {unknown} */ options) {
       this.focused += 1;
+      this.focusOptions = options === undefined ? undefined : JSON.parse(JSON.stringify(options));
+    },
+    scrollIntoView(/** @type {unknown} */ options) {
+      this.scrolled.push(options === undefined ? undefined : JSON.parse(JSON.stringify(options)));
     },
     ...extra,
   };
@@ -1019,6 +1027,86 @@ test("photo chooser keyboard in the page: arrows move and pick (turning the page
   assert.match(functionSource(source, "onPicture"), /img\.parentElement\?\.classList\.contains\("pp-img"\)\)\s*img\.parentElement\.setAttribute\(failed \? "data-failed" : "data-loaded", ""\);/);
 });
 
+test("photo chooser keyboard: every move brings the photo in focus fully into view, and so does opening", async () => {
+  // As it was found (round 2): the chooser opens on the page of the photo on the frame, some rows down; two steps to
+  // the right named the new photo in the foot while its tile lay under the dialog's edge.
+  const album = syntheticPhotos(130);
+  const showing = [...album].reverse()[20]; // newest first: the third photo of the fourth row of six
+  const data = { album: { set: true, photos: album.length }, hidden: [], render: { frames: { paper: { showing: { guid: showing.guid }, next: null } } } };
+  const rig = await chooserRig({ data, answer: () => ({ photos: album }) });
+  const { api, card } = rig;
+  await api.openPicker(card);
+  const dialog = rig.seen.dialogs[0];
+  const nearest = { block: "nearest", inline: "nearest" };
+  const focused = () => dialog.tiles().find((/** @type {any} */ tile) => tile.getAttribute("tabindex") === "0");
+  // Opening: the keyboard is on the photo the frame shows and its tile is scrolled into view, by the least that
+  // shows all of it. One scroll, the page's own: the focus brings none of the browser's with it.
+  assert.equal(card.picker.active, 20);
+  assert.equal(focused().dataset.guid, showing.guid);
+  assert.equal(focused().focused, 1);
+  assert.deepEqual(focused().focusOptions, { preventScroll: true });
+  assert.deepEqual(focused().scrolled, [nearest]);
+  /** How often each tile was scrolled to so far: a move scrolls to its tile once more, and to no other. */
+  const counted = new Map([[focused(), 1]]);
+  /** @param {string} key @param {number} to @param {Record<string, unknown>} [more] */
+  const move = (key, to, more = {}) => {
+    api.pickerKey(card, { key, target: focused(), preventDefault() {}, ...more });
+    const tile = focused();
+    assert.equal(card.picker.active, to, key);
+    assert.equal(tile.dataset.i, String(to), `${key}: the tab stop`);
+    assert.equal(tile.scrolled.length, (counted.get(tile) ?? 0) + 1, `${key}: scrolled to`);
+    assert.deepEqual(tile.scrolled.at(-1), nearest, key);
+    assert.deepEqual(tile.focusOptions, { preventScroll: true }, key);
+    assert.equal(tile.focused, tile.scrolled.length, `${key}: the keyboard is on it`);
+    counted.set(tile, tile.scrolled.length);
+    const others = dialog.tiles().filter((/** @type {any} */ other) => other !== tile);
+    assert.ok(others.every((/** @type {any} */ other) => other.scrolled.length === (counted.get(other) ?? 0)), `${key}: no other tile`);
+  };
+  move("ArrowRight", 21);
+  move("ArrowRight", 22);
+  // Every key that moves: the arrows, the ends of the page and of the list, a page on and back (a page turned by
+  // the keyboard is written anew; its tile is scrolled to all the same).
+  move("ArrowDown", 28);
+  move("ArrowLeft", 27);
+  move("ArrowUp", 21);
+  move("End", 59);
+  move("Home", 0);
+  move("ArrowLeft", 0); // at the list's start: nothing to move to, and the tile stays in view
+  move("PageDown", 60);
+  assert.equal(card.picker.page, 1);
+  move("PageUp", 0);
+  move("End", 129, { ctrlKey: true });
+  assert.equal(card.picker.page, 2);
+  move("Home", 0, { metaKey: true });
+  // A key that moves nothing scrolls nothing; neither does turning the page with its buttons (that starts at the top).
+  const still = focused();
+  for (const key of ["Tab", "a", " "]) api.pickerKey(card, { key, target: still, preventDefault() {} });
+  assert.equal(still.scrolled.length, counted.get(still));
+  await api.pickerClick(card, dialog.pages[1], 1);
+  assert.equal(card.picker.page, 1);
+  assert.equal(dialog.slot(".pp-body").scrollTop, 0);
+  assert.ok(dialog.tiles().every((/** @type {any} */ tile) => tile.scrolled.length === 0 && tile.focused === 0));
+  // A pick with the pointer puts the keyboard on its tile the same way.
+  await api.pickerClick(card, dialog.tiles()[4], 1);
+  assert.deepEqual(dialog.tiles()[4].scrolled, [nearest]);
+  assert.equal(rig.requests.length, 1, "none of it sent anything");
+
+  // The one place that does it, and who calls it: the list when it arrives (opening, Try again), every moving key,
+  // every pick.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const reveal = functionSource(source, "focusPicked");
+  assert.match(reveal, /tile\.focus\(\{ preventScroll: true \}\);\s*tile\.scrollIntoView\(\{ block: "nearest", inline: "nearest" \}\);/);
+  assert.match(functionSource(source, "loadPicker"), /paintPicker\(card\);\s*focusPicked\(card\);\s*\}$/);
+  assert.match(functionSource(source, "pickerKey"), /picker\.page = Math\.floor\(to \/ PICKER_PAGE\);\s*paintPicker\(card\);\s*focusPicked\(card\);\s*\}$/);
+  assert.equal((source.match(/\.scrollIntoView\(/g) ?? []).length, 1);
+  assert.doesNotMatch(source, /\.pp-tile[^\n]*\)\)\?\.focus\(\)/, "no bare focus on a tile is left");
+  // The scroller is the dialog's body; a tile brought into view keeps the body's own edge round it (and with it the
+  // room for its focus ring), so the first row scrolls to the very top and the last to the very end.
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /\.pp-body\{overflow-y:auto;padding:16px 20px 20px;/);
+  assert.match(css, /\.pp-tile\{scroll-margin:16px 0 20px\}/);
+});
+
 /** A card for the picture row's painter: its slots by selector, the halves of its picture, a toggle to write on. @param {any} frame @returns {any} */
 function panelCard(frame) {
   const halves = ["prev", "next"].map((side) => {
@@ -1126,11 +1214,29 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
       assert.equal(card.slot(".fp-cmds2").hidden, true);
       assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-step")]), [["pick", "-1"], ["pick", "1"]]);
     }
-    // How the last one went is said under the row.
+    // How the last one went. With nothing to say the note is empty (and so takes no room: its own test below).
+    const note = card.slot(".dv-note");
+    assert.equal(note.innerHTML, "", `${type}: nothing to say`);
+    assert.equal(note.className.endsWith(" bad"), false);
+    assert.equal(note.hasAttribute("title"), false);
+    // What went through is said beside the group's name, in one line; the pointer gets all of it.
+    card.cmdNote = { text: "Next sent to the frame", tone: "ok", until: 0 };
+    paintCommands(card);
+    assert.match(note.innerHTML, /^<svg class="i sm" aria-hidden="true"><use href="#i-check"\/><\/svg><span>Next sent to the frame<\/span>$/);
+    assert.equal(note.className.endsWith(" bad"), false);
+    assert.equal(note.getAttribute("title"), "Next sent to the frame");
+    // What went wrong is marked as such (a line of its own under the buttons), in full, without a title.
     card.cmdNote = { text: "Not chosen: <why>", tone: "bad", until: 0 };
     paintCommands(card);
-    assert.match(card.slot(".dv-note").innerHTML, /<span>Not chosen: &lt;why&gt;<\/span>$/);
-    assert.equal(card.slot(".dv-note").className.endsWith(" bad"), true);
+    assert.match(note.innerHTML, /<span>Not chosen: &lt;why&gt;<\/span>$/);
+    assert.equal(note.className.endsWith(" bad"), true);
+    assert.equal(note.hasAttribute("title"), false);
+    // The note had its time: empty again, and nothing of it is left on the slot.
+    card.cmdNote = null;
+    paintCommands(card);
+    assert.equal(note.innerHTML, "");
+    assert.equal(note.className.endsWith(" bad"), false);
+    assert.equal(note.hasAttribute("title"), false);
   }
   // Nothing to step through or choose from (no album, or one photo): no picture row, as before.
   for (const album of [{ set: false, photos: 0 }, { set: true, photos: 1 }]) {
@@ -1190,7 +1296,7 @@ test("frame panel: the panel's painter writes the status line (its own per type)
   assert.match(paper.slots[".fp-status"].innerHTML, /<span class="fp-k">Next fetch<\/span>/);
   assert.equal(paper.slots[".fp-status"].hidden, false);
   assert.equal(paper.slots['[data-act="op-mode"]'].getAttribute("aria-checked"), "false");
-  assert.match(paper.slots[".fp-mode-hint"].innerHTML, /battery per hour/);
+  assert.equal(paper.slots[".fp-mode-hint"].innerHTML, "", "normal operation, nothing measured: nothing under the switch");
   assert.ok(!(".fp-live" in paper.slots), "nothing is announced for the state the card appears with");
   assert.deepEqual(painted, ["admin", "picker"]);
   // Test mode switched on: the switch says so, the line leads with it, and now the screen reader hears it.
@@ -1497,4 +1603,186 @@ test("frame panel in the Display Admin: the device's own matters are Advanced's,
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   assert.match(functionSource(source, "paintRemove"), /data-act="confirm-no" data-name="\$\{name\}">Cancel<\/button><button class="btn danger" type="button" data-act="remove-yes"/);
   assert.match(functionSource(source, "paintRemove"), /<button class="btn fx-remove" type="button" data-act="remove" data-name="\$\{name\}">\$\{icon\("trash"\)\}Remove frame…<\/button>/);
+});
+
+test("frame panel: what test mode costs is said only once both figures are real numbers; until then there is no such sentence and no room for one", async () => {
+  const openpaper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const { openPaperCostText, openPaperModeHintHtml, TEST_WAKE_MEASURED_SECONDS: wake, TEST_BATTERY_MEASURED_PERCENT_PER_HOUR: battery } = openpaper;
+  const sentence = "In test mode the frame wakes every ~62 s and uses ~1.5 % battery per hour.";
+  assert.equal(openPaperCostText(62, 1.5), sentence);
+  // A placeholder, a number as text, nothing, or no real number, in either place: no sentence at all.
+  for (const not of ["N (to be measured)", "X (to be measured)", "62", "", null, NaN, Infinity, -Infinity, 0, -3, true, {}, [62]]) {
+    assert.equal(openPaperCostText(not, 1.5), "", `wake ${String(not)}`);
+    assert.equal(openPaperCostText(62, not), "", `battery ${String(not)}`);
+  }
+  // The constants are kept (PIXD-185: real-frame measurements only). As they stand the page says nothing; the day
+  // both are numbers it says the sentence, with them.
+  const measured = typeof wake === "number" && typeof battery === "number";
+  assert.equal(openPaperCostText(), measured ? openPaperCostText(wake, battery) : "");
+  assert.equal(openPaperCostText() !== "", measured && wake > 0 && battery > 0);
+  if (!measured) assert.equal(openPaperCostText(wake, battery), "", "placeholders");
+
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const normal = { name: "paper", type: "openpaper", lastSeenAt: now - 60_000, testMode: null, nextFetchAt: now + 3 * 60 * 60_000 };
+  const asleep = { ...normal, testMode: { startedAt: now, until: now + 15 * 60_000 } };
+  // Under the switch, by default: what was measured. Nothing measured and nothing else to say: nothing.
+  assert.equal(openPaperModeHintHtml(normal, now), openPaperCostText() ? `<p class="fp-hint">${openPaperCostText()}</p>` : "");
+  assert.equal(openPaperModeHintHtml(normal, now, ""), "");
+  assert.equal(openPaperModeHintHtml(normal, now, openPaperCostText("N (to be measured)", "X (to be measured)")), "");
+  assert.match(openPaperModeHintHtml(asleep, now, ""), /^<p class="fp-hint warn">.*press reset once to take test mode now\.<\/span><\/p>$/);
+  for (const frame of [normal, asleep]) assert.doesNotMatch(openPaperModeHintHtml(frame, now, ""), /to be measured|battery per hour|wakes every|~/);
+  // Measured: the sentence, once, after the hint of a sleeping frame; never on another type's card.
+  assert.equal(openPaperModeHintHtml(normal, now, sentence), `<p class="fp-hint">${sentence}</p>`);
+  assert.match(openPaperModeHintHtml(asleep, now, sentence), new RegExp(`^<p class="fp-hint warn">.*</p><p class="fp-hint">${sentence.replace(/[.]/g, "\\.")}</p>$`));
+  assert.equal(openPaperModeHintHtml(normal, now, "a < b"), '<p class="fp-hint">a &lt; b</p>');
+  for (const type of ["ipad", "inkplate"]) assert.equal(openPaperModeHintHtml({ ...normal, type }, now, sentence), "");
+
+  // The page asks for the default (what was measured), and writes the placeholders nowhere else.
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  assert.match(functionSource(source, "paintPanel"), /setHtml\(cq\(card, "\.fp-mode-hint"\), openPaperModeHintHtml\(frame, now\)\);/);
+  const module = await readFile(resolve(webRoot, "frames/openpaper.js"), "utf8");
+  const constants = /^export const TEST_(?:WAKE_MEASURED_SECONDS|BATTERY_MEASURED_PERCENT_PER_HOUR) = [^\n]+;\n/gm;
+  assert.equal((module.match(constants) ?? []).length, 2, "both constants are kept");
+  assert.doesNotMatch(`${module.replace(constants, "")}${source}`, /to be measured/i);
+  assert.equal((module.match(/battery per hour/g) ?? []).length, 1, "the sentence is written in one place: openPaperCostText");
+  assert.doesNotMatch(source, /battery per hour|wakes every/);
+  // With nothing under the switch its place takes no room (the group's gap is not kept for it).
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  assert.match(css, /\.fp-mode\{display:grid;gap:4px;justify-items:start\}/);
+  assert.match(css, /\.fp-mode-hint:empty\{display:none\}/);
+});
+
+test("frame panel: a picture change is named in the page's words, whatever kind the server wrote; a kind without a name reads in its own words, capitalised", async () => {
+  const { pictureActionLabel, pictureActionText, openPaperStatusHtml } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  // Every kind the server writes (clients.js, openpaper.js: openPaperAction) has a name here.
+  const named = {
+    "Next photo": "Next photo",
+    "Previous photo": "Previous photo",
+    "Choose photo": "Chosen photo",
+    "Test card": "Test card",
+    "Comparison card": "Dither comparison",
+    "Smart fill": "Smart fill",
+    "Settings: dither": "Settings changed",
+    "Settings: dither, match_orientation, saturation": "Settings changed",
+  };
+  for (const [kind, label] of Object.entries(named)) assert.equal(pictureActionLabel(kind), label, kind);
+  const serverRoot = resolve(webRoot, "../src/frames");
+  const server = `${await readFile(resolve(serverRoot, "clients.js"), "utf8")}\n${await readFile(resolve(serverRoot, "openpaper.js"), "utf8")}`;
+  // The words of each call's kind: its string literals, a template's without what it fills in ("Settings: ${…}").
+  const written = [...server.matchAll(/openPaperAction\(name, ([^;]+)\);/g)].flatMap(([, argument]) =>
+    [...argument.replace(/\$\{[^}]*\}/g, "").matchAll(/"([^"]+)"|`([^`]+)`/g)].map(([, plain, template]) => (plain ?? template).replace(/:\s*$/, "")),
+  );
+  assert.equal(written.length, 7, "three steps, two cards, the smart fill, the settings");
+  assert.deepEqual([...new Set(written)].sort(), ["Choose photo", "Comparison card", "Next photo", "Previous photo", "Settings", "Smart fill", "Test card"], "a kind the server writes that this page has no name for: name it in ACTION_LABELS");
+  for (const kind of written) assert.equal(pictureActionLabel(kind), /** @type {Record<string, string>} */ (named)[kind] ?? "Settings changed", kind);
+  // The same kind in another spelling (lower case, dashes, underscores, loose spaces), and kinds to come.
+  for (const [kind, label] of [
+    ["settings", "Settings changed"],
+    ["SETTINGS", "Settings changed"],
+    ["settings: fit", "Settings changed"],
+    ["Settings:", "Settings changed"],
+    ["next", "Next photo"],
+    ["next_photo", "Next photo"],
+    ["NEXT-PHOTO", "Next photo"],
+    ["prev", "Previous photo"],
+    ["previous", "Previous photo"],
+    ["  choose   photo ", "Chosen photo"],
+    ["choose", "Chosen photo"],
+    ["test-card", "Test card"],
+    ["comparison", "Dither comparison"],
+    ["comparison_card", "Dither comparison"],
+    ["smart_fill", "Smart fill"],
+    ["test_mode", "Test mode on"],
+    ["Test mode on", "Test mode on"],
+    ["test-mode-off", "Test mode off"],
+  ])
+    assert.equal(pictureActionLabel(kind), label, kind);
+  // A kind without a name: its own words, readable and capitalised; never empty, never a property of the table.
+  for (const [kind, label] of [
+    ["firmware_update", "Firmware update"],
+    ["reboot", "Reboot"],
+    ["OTA: v2", "OTA: v2"],
+    ["wake-up  call", "Wake up call"],
+    ["constructor", "Constructor"],
+    ["toString", "ToString"],
+    ["__proto__", "Proto"],
+    ["", "Change"],
+    ["  _ ", "Change"],
+    [null, "Change"],
+    [undefined, "Change"],
+    [42, "Change"],
+    [{}, "Change"],
+  ])
+    assert.equal(pictureActionLabel(kind), label, String(kind));
+  for (const kind of [...Object.keys(named), "settings", "next_photo", "firmware_update", "reboot", ""]) assert.match(pictureActionLabel(kind), /^[A-Z]/, kind);
+  // In the unfolded list a change of settings says which, named as the settings form names them.
+  assert.equal(pictureActionText("Settings: dither, match_orientation, some_new_key"), "Settings changed (Dither, Matching photos only, Some new key)");
+  assert.equal(pictureActionText("Settings: , "), "Settings changed");
+  assert.equal(pictureActionText("settings"), "Settings changed");
+  assert.equal(pictureActionText("Choose photo"), "Chosen photo");
+  assert.equal(pictureActionText("firmware_update"), "Firmware update");
+  assert.equal(pictureActionText(null), "Change");
+
+  // The status line: the name, never the raw kind ("settings waiting for the frame"), whether it waits or arrived.
+  const now = Date.parse("2026-12-18T12:00:00Z");
+  const frame = { name: "paper", type: "openpaper", lastSeenAt: now, nextFetchAt: now + 60_000, testMode: null, state: {} };
+  /** @param {any[]} pictureActions */
+  const line = (pictureActions) => openPaperStatusHtml({ ...frame, pictureActions }, now, { changesOpen: true });
+  assert.match(line([{ kind: "settings", status: "pending" }]), /<span class="fp-s fp-change wait">.*<b>Settings changed<\/b><span>waiting for the frame<\/span><\/span>$/);
+  assert.match(line([{ kind: "Settings: dither", status: "pending" }]), /<b>Settings changed<\/b><span>waiting for the frame<\/span>/);
+  assert.match(line([{ kind: "Comparison card", status: "delivered", deliveredAt: now - 1000 }]), /<b>Dither comparison<\/b><span>delivered /);
+  assert.match(line([{ kind: "Choose photo", status: "pending" }]), /<b>Chosen photo<\/b>/);
+  const list = line([{ kind: "choose", status: "delivered", deliveredAt: now }, { kind: "Settings: dither, fit", status: "delivered", deliveredAt: now }, { kind: "smart_fill", status: "delivered", deliveredAt: now }, { kind: "<img src=x>", status: "pending" }]);
+  assert.match(list, /<summary [^>]*>.*<b>&lt;img src=x&gt;<\/b><span>waiting for the frame<\/span>/, "a kind without a name is still text, not markup");
+  assert.match(list, /<ul aria-label="Picture changes"><li>&lt;img src=x&gt; · change waiting for the frame<\/li><li>Smart fill · delivered<\/li><li>Settings changed \([^)]+, [^)]+\) · delivered<\/li><li>Chosen photo · delivered<\/li><\/ul>/);
+  for (const html of [list, line([{ kind: "settings", status: "pending" }]), line([{ kind: "next_photo", status: "pending" }, { kind: "test-card", status: "pending" }])])
+    assert.doesNotMatch(html, /<(?:b|li)>(?:settings|choose|smart_fill|next_photo|test-card)\b|Settings: /, "no raw kind is shown");
+});
+
+test("frame panel: a note with nothing to say takes no room, and what went through is said without moving anything", async () => {
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  const app = await readFile(resolve(webRoot, "app.css"), "utf8");
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  // The app's slot keeps a line's height for what fills it later. That was the empty gap under the picture's row.
+  assert.match(app, /\.slot\{min-height:20px;/);
+  // The panel's notes are written empty: nothing in them, so `:empty` holds until a note is painted.
+  const cardHtml = runInNewContext(`${functionSource(source, "cardHtml")}\ncardHtml`, { esc, icon });
+  for (const frame of [
+    { name: "paper", type: "openpaper", capabilities: ["images"] },
+    { name: "inkplate6", type: "inkplate", capabilities: ["images"] },
+    { name: "ipad-wz", type: "ipad", capabilities: ["commands"] },
+  ]) {
+    const html = cardHtml(frame, "fx1");
+    assert.deepEqual(
+      [...html.matchAll(/<p class="((?:dv|fp)-note[^"]*)" role="status" aria-live="polite">([^<]*)<\/p>/g)].map(([, cls, inside]) => [cls, inside]),
+      [["dv-note slot", ""], ["fp-note fp-try-note slot", ""], ["fp-note fp-admin-note slot", ""]],
+      frame.type,
+    );
+    // The picture's note is a child of its group, after the group's name and its buttons (the order it is read in).
+    const group = html.slice(html.indexOf('class="fp-g fp-pic"'), html.indexOf('class="fp-g fp-try"'));
+    const order = ['<h4 class="fp-h"', 'class="dv-cmds"', 'class="fp-row fp-cmds2"', '<p class="dv-note slot"'].map((mark) => group.indexOf(mark));
+    assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), `${frame.type}: ${order}`);
+  }
+  // Empty, a note of the opened card is out of the flow: its group (a grid with a gap) has neither a row nor a gap
+  // for it, and no height is kept. It is not taken out of the page (`display:none`): a status that appears together
+  // with its text can go unheard.
+  assert.match(css, /\.fp-g\{display:grid;gap:8px;min-width:0;width:100%\}/);
+  assert.match(css, /\.fx-card\[data-open\] \.dv-note:empty,\.fp-note:empty\{position:absolute;min-height:0\}/);
+  assert.doesNotMatch(css, /\.fp-note:empty\{display:none\}/);
+  // What went through on the picture sits beside the group's name: the first row, second column, as high as the
+  // name's own line, in one line. So that row is as high with it as without it, and nothing below moves.
+  assert.match(css, /\.fp-h\{font-size:12px;line-height:18px;/);
+  assert.match(css, /\.fx-card\[data-open\] \.fp-pic\{grid-template-columns:auto minmax\(0,1fr\)\}/);
+  assert.match(css, /\.fx-card\[data-open\] \.fp-pic > \*\{grid-column:1 \/ -1\}/);
+  assert.match(css, /\.fx-card\[data-open\] \.fp-pic > \.fp-h\{grid-area:1 \/ 1\}/);
+  assert.match(css, /\.fx-card\[data-open\] \.fp-pic > \.dv-note\{[^}]*min-height:0;line-height:18px;[^}]*\}/);
+  assert.match(css, /\.fx-card\[data-open\] \.fp-pic > \.dv-note:not\(\.bad,:empty\)\{grid-area:1 \/ 2;justify-self:end;max-width:100%;white-space:nowrap\}/);
+  assert.match(css, /\.fx-card\[data-open\] \.fp-pic > \.dv-note:not\(\.bad\) > span\{min-width:0;overflow:hidden;text-overflow:ellipsis\}/);
+  // What went wrong keeps the group's full width under the buttons (every other child spans both columns), in full.
+  assert.doesNotMatch(css, /\.dv-note\.bad\{[^}]*(?:nowrap|ellipsis)/);
+  // The note that is said most (a command to an iPad) is short enough for that line, and is still a sentence of its own.
+  assert.match(functionSource(source, "sendCommand"), /card\.cmdNote = \{ text: `\$\{sent\} sent to the frame`, tone: "ok", until: Date\.now\(\) \+ 4000 \};/);
+  assert.doesNotMatch(source, /It reaches the frame within seconds/);
+  // The painter marks what went wrong on the slot itself (`bad`), which is what the stylesheet places it by.
+  assert.match(functionSource(source, "paintNote"), /note\?\.tone === "bad" \? " bad" : ""/);
 });

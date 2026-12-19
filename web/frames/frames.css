@@ -263,16 +263,29 @@
   .fb-bare:not([data-state]) .fb-i{display:none}
   .dv-note{justify-content:center;text-align:center}
   .fp-note{align-items:flex-start;min-height:0;line-height:18px}
-  .fp-note:empty{display:none}
   .fp-note .i{margin-top:2px}
+  /* A note with nothing to say takes no room: it is out of the flow, so its group has neither a line nor a gap for
+     it. It stays in the page: a status that appears together with its text can go unheard by a screen reader. */
+  .fx-card[data-open] .dv-note:empty,.fp-note:empty{position:absolute;min-height:0}
+  /* How the last action on the picture went: beside the group's name, in a line that is there anyway, so nothing
+     moves when it comes and when it goes. What went wrong is said in full, in a line of its own under the buttons. */
+  .fx-card[data-open] .fp-pic{grid-template-columns:auto minmax(0,1fr)}
+  .fx-card[data-open] .fp-pic > *{grid-column:1 / -1}
+  .fx-card[data-open] .fp-pic > .fp-h{grid-area:1 / 1}
+  .fx-card[data-open] .fp-pic > .dv-note{justify-content:flex-start;align-items:flex-start;min-width:0;min-height:0;line-height:18px;text-align:left}
+  .fx-card[data-open] .fp-pic > .dv-note .i{margin-top:1px}
+  .fx-card[data-open] .fp-pic > .dv-note:not(.bad,:empty){grid-area:1 / 2;justify-self:end;max-width:100%;white-space:nowrap}
+  .fx-card[data-open] .fp-pic > .dv-note:not(.bad) > span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 
-  /* test mode: a switch that says what it is, and under it what it costs */
+  /* test mode: a switch that says what it is; under it what a sleeping frame needs and, once it was measured, what
+     the mode costs. With neither to say, the place under the switch takes no room. */
   .fp-mode{display:grid;gap:4px;justify-items:start}
   .fp-sw{display:inline-flex;align-items:center;gap:10px;height:32px;padding:0;border:0;border-radius:6px;background:none;color:var(--text);font-size:13px;font-weight:500;cursor:pointer}
   .fp-sw[aria-checked="true"] .sw-t{background:var(--accent)}
   .fp-sw[aria-checked="true"] .sw-t::after{transform:translateX(16px)}
   .fp-sw[aria-disabled="true"]{opacity:.55;cursor:progress}
   .fp-mode-hint{display:grid;gap:4px}
+  .fp-mode-hint:empty{display:none}
   .fp-hint{display:flex;align-items:flex-start;gap:6px;margin:0;font-size:12px;line-height:17px;color:var(--text-3);text-wrap:pretty}
   .fp-hint.warn{color:var(--warn)}
   .fp-hint .i{flex:none;margin-top:1.5px}
@@ -639,6 +652,8 @@
 .pp-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px 10px}
 .pp-tile{position:relative;display:grid;gap:6px;min-width:0;padding:0;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .pp-tile:focus-visible{outline-offset:4px}
+/* brought into view by the keyboard (frames.js: focusPicked), a photo keeps the grid's own edge round it */
+.pp-tile{scroll-margin:16px 0 20px}
 .pp-img{display:block;aspect-ratio:1;border-radius:8px;overflow:hidden;background-color:var(--tint);box-shadow:0 0 0 1px var(--line);transition:box-shadow .12s ease}
 .pp-img img{display:block;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s ease}
 .pp-img[data-loaded] img{opacity:1}

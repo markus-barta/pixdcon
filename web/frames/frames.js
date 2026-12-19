@@ -66,7 +66,10 @@
  * test mode), and the device's own matters (a new password, which asks
  * first, in place). "Choose a photo" opens a grid of the album's thumbnails
  * (picker.js) for every frame that gets its pictures from pixdcon; its
- * clicks and keys come through this part's own listeners.
+ * clicks and keys come through this part's own listeners. How an action
+ * went is said in its group and keeps no line free for it: what went through
+ * on the picture stands beside the group's name, what did not gets a line
+ * of its own under the buttons.
  *
  * Contract of the frames: PAIMOS knowledge `guideline photo-frame-client-api`.
  *
@@ -811,8 +814,13 @@ function paintCommands(card) {
     setAttr(each, "aria-label", `${COMMANDS[command].label}${wakes(command)}`);
     setAttr(each, "title", `${COMMANDS[command].label}${wakes(command)}`);
   }
-  // How the last one went. That commands are still on their way is the status line's.
-  paintNote(cq(card, ".dv-note"), card.cmdNote);
+  // How the last one went: beside the group's name (frames.css), so no line waits for it and nothing moves when it
+  // comes; a failure in a line of its own under the buttons. With nothing to say the slot is empty and takes no
+  // room. That commands are still on their way is the status line's.
+  const note = cq(card, ".dv-note");
+  paintNote(note, card.cmdNote);
+  // Beside the name there is one line: should a note ever be longer, the pointer still gets all of it.
+  setAttr(note, "title", card.cmdNote && card.cmdNote.tone !== "bad" ? card.cmdNote.text : null);
 }
 
 /**
@@ -991,9 +999,19 @@ function paintPicker(card) {
   setHtml(go, picker.busy ? `${icon("spinner")}Choosing…` : "Choose photo");
 }
 
-/** @param {Card} card put the keyboard on the grid's tab stop (the browser scrolls it into view) */
+/**
+ * Put the keyboard on the grid's tab stop and bring that photo fully into view: on opening, after every move of the
+ * keyboard (arrows, Home, End, Page Up and Down, across pages too) and after a pick. The grid's scroller moves by
+ * the least that shows the whole tile ("nearest"), and not at all when it is in view. Focusing alone is not enough:
+ * how far a browser scrolls for it is its own matter, and a tile half under the dialog's foot stayed there.
+ *
+ * @param {Card} card
+ */
 function focusPicked(card) {
-  /** @type {HTMLElement|null} */ (card.picker?.dialog.querySelector('.pp-tile[tabindex="0"]'))?.focus();
+  const tile = /** @type {HTMLElement|null} */ (card.picker?.dialog.querySelector('.pp-tile[tabindex="0"]'));
+  if (!tile) return;
+  tile.focus({ preventScroll: true });
+  tile.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 /** @param {Card} card @param {boolean} [refocus] close the chooser; the keyboard goes back to the button that opened it */
@@ -1435,7 +1453,8 @@ async function sendCommand(button, name) {
     await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/commands`, { name: command });
     button.dataset.state = "sent";
     const sent = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].sent : command;
-    card.cmdNote = { text: `${sent} sent. It reaches the frame within seconds.`, tone: "ok", until: Date.now() + 4000 };
+    // Short: it is said beside the group's name. That the frame has yet to take it is the status line's.
+    card.cmdNote = { text: `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000 };
   } catch (error) {
     button.removeAttribute("data-state");
     card.cmdNote = { text: `Not sent: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };

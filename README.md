@@ -278,14 +278,17 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   resume, next, and under them Night now and Fetch album), **Try out** (Review smart crops; for
   OpenPaper also Test card, Compare dithers and the Test mode switch) and **Device** (Remove
   frame; for OpenPaper also New password). The Device group asks before it acts, in place, and
-  shows on the Display Admin's **Advanced** tab.
+  shows on the Display Admin's **Advanced** tab. How the last action on the picture went is said
+  beside the group's name (no line is kept for it); a failure gets a line of its own under the
+  buttons.
 - **Choose a photo** (Inkplate and OpenPaper) opens a grid of the album's thumbnails, newest
   first, 60 to a page, with the date taken under each. It lists what the frame would show:
   photos left out of it are not in the grid, nor, for OpenPaper with **Matching photos only**,
   photos of the other format; the head says how many are not offered and why. The photo on the
   frame is marked **Now**, the one chosen to come **Up next**. Click a photo and **Choose
   photo**, or double-click it. Keyboard: the arrow keys move (across pages too), Home and End go
-  to the ends of the page, Page Up and Page Down a page on, Enter chooses, Escape closes.
+  to the ends of the page, Page Up and Page Down a page on, Enter chooses, Escape closes. The
+  photo the keyboard is on is always scrolled fully into view, on opening too.
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
 display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
@@ -501,7 +504,9 @@ cannot combine stale readings to end test mode.
 
 The card's status line shows idle time left, last seen, expected next fetch with a countdown, voltage,
 USB/charging and what waits for the frame; its last item unfolds to each recent picture action's
-delivery status. “Change waiting for the frame”
+delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
+Settings changed, Smart fill, Test card, Dither comparison), whatever spelling the `kind` has; a kind
+it has no name for is shown in its own words, capitalised. “Change waiting for the frame”
 becomes “delivered” when a real GET acknowledges that action's offered ETag, including
 on the first 304 when the action leaves the picture unchanged; probes
 and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw.
@@ -510,8 +515,9 @@ a 304 adds only the requested sleep. Enabling test mode cannot wake a sleeping f
 until it connects, a long or unknown sleep shows a hint to press reset once, with the
 expected time when known. Picture errors carry the 60-second sleep header only while
 test mode is active; normal operation retains the firmware's error backoff.
-Actual wake timing and battery consumption remain marked
-“to be measured”, without numeric estimates.
+Actual wake timing and battery consumption are not measured yet: the two constants in
+`web/frames/openpaper.js` stay placeholders, without numeric estimates, and the page says what
+test mode costs only once both are real numbers.
 
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;
 non-OpenPaper clients receive 409 `wrong_type`, non-boolean input 400 `invalid_request`.
