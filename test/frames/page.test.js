@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { HttpServer } from "../../src/api/http-server.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
+import { TRANSFER_DRAW_MS } from "../../src/frames/openpaper.js";
 import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
 import { tabletStyle } from "../../web/frames/crop-preview.js";
 import { taken, tileDate } from "../../web/frames/dates.js";
@@ -47,7 +48,7 @@ function declared() {
 }
 
 test("frames page: OpenPaper status line (test mode's time left, fetch countdown, delivery state), the switch's sleeping hint; none of it for other types", async () => {
-  const { openPaperStatusHtml, openPaperModeHintHtml, openPaperLiveText, openPaperTesting, openPaperCountdown } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const { openPaperStatusHtml, openPaperModeHintHtml, openPaperLiveText, openPaperTesting, openPaperCountdown, OPENPAPER_TRANSFER_DRAW_MS } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
   const now = Date.parse("2026-12-18T12:00:00Z");
   const frame = {
     name: "paper", type: "openpaper", lastSeenAt: now - 60_000,
@@ -93,7 +94,11 @@ test("frames page: OpenPaper status line (test mode's time left, fetch countdown
     assert.doesNotMatch(unknown, /sleeps until/);
   }
   assert.match(openPaperModeHintHtml({ ...frame, lastSeenAt: now }, now), /press reset/);
-  assert.doesNotMatch(openPaperModeHintHtml({ ...frame, nextFetchAt: now + 60_000 }, now), /press reset/);
+  assert.equal(OPENPAPER_TRANSFER_DRAW_MS, TRANSFER_DRAW_MS, "the page's transfer/draw allowance mirrors the server");
+  for (const delay of [60_000, 60_001, 60_000 + TRANSFER_DRAW_MS]) {
+    assert.doesNotMatch(openPaperModeHintHtml({ ...frame, nextFetchAt: now + delay }, now), /press reset/, `a fetch in ${delay} ms needs no reset`);
+  }
+  assert.match(openPaperModeHintHtml({ ...frame, nextFetchAt: now + 60_000 + TRANSFER_DRAW_MS + 1 }, now), /press reset/);
   assert.doesNotMatch(openPaperModeHintHtml({ ...frame, lastSeenAt: now + 1000 }, now), /press reset/);
   assert.doesNotMatch(openPaperModeHintHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: null }, now), /press reset/);
   assert.doesNotMatch(openPaperModeHintHtml({ ...frame, lastSeenAt: now + 1000, nextFetchAt: now + 60_000 }, now), /press reset/);
@@ -917,7 +922,21 @@ test("photo chooser: opens from the card as a dialog, lists what the frame's own
   assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4 }), "Not offered: 4 left out of this frame · 6 not available.");
   assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2 }), "Not offered: 1 left out of this frame.", "never more than are missing");
   assert.equal(notOfferedText({ album: 200, offered: 210 }), "", "an album that grew since the overview");
-  assert.equal(notOfferedText({ album: 200, offered: 197, fallback: true, matching: true }), "No photo matches the frame's format, so every photo is offered.");
+  const fallback = "No photo matches the frame's format, so all otherwise eligible photos are offered.";
+  assert.equal(notOfferedText({ album: 200, offered: 200, fallback: true, matching: true }), fallback);
+  assert.equal(notOfferedText({ album: 200, offered: 197, fallback: true, matching: true }), `${fallback} Not offered: 3 not available.`);
+  assert.equal(notOfferedText({ album: 200, offered: 197, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 left out of this frame · 1 not readable.`);
+  assert.equal(notOfferedText({ album: 200, offered: 196, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 left out of this frame · 1 not readable · 1 not available.`);
+  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2, fallback: true, matching: true }), `${fallback} Not offered: 1 left out of this frame.`, "fallback still caps exclusions at the missing count");
+
+  // With no matching format, the actual dialog keeps the hidden/unreadable counts.
+  const excluded = new Set([...hidden, ...unreadable].map((photo) => photo.guid));
+  const eligible = album.filter((photo) => !excluded.has(photo.guid));
+  const fallbackRig = await chooserRig({ frame: { ...frame, orientationFallback: true }, data, answer: () => ({ photos: eligible }) });
+  await fallbackRig.api.openPicker(fallbackRig.card);
+  assert.equal(fallbackRig.card.picker.photos.length, 196);
+  assert.match(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /all otherwise eligible photos are offered\. Not offered: 3 left out of this frame · 1 not readable\./);
+  assert.doesNotMatch(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /every photo is offered|in another format/);
 
   // A frame with no photo to offer, and a list that could not be had: said in the dialog, with a way to try again.
   const empty = await chooserRig({ answer: () => ({ photos: [] }) });

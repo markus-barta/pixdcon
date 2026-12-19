@@ -132,6 +132,13 @@ async function stack(t, options = {}) {
   return { dir, clock, frames, render, call, pair, base, album };
 }
 
+test("frames: test-mode route summary qualifies the first normal wake by a fetch in test mode", () => {
+  const server = new HttpServer({ port: 0, webRoot, logger: quiet });
+  registerFrameRoutes(server, /** @type {any} */ ({ clients: {} }));
+  const route = server.routes().find(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/:name/test-mode");
+  assert.match(route?.meta.summary ?? "", /First normal wake holds its picture only if the frame fetched in test mode; otherwise its existing schedule stays due\./);
+});
+
 test("frames: OpenPaper test-mode action and view have strict shapes; other types reject it", async (t) => {
   const { call, clock, frames, pair } = await stack(t);
   const created = await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } });

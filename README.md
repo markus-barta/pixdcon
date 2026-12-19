@@ -517,7 +517,8 @@ on the first 304 when the action leaves the picture unchanged; probes
 and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw.
 The expected fetch includes a provisional 46-second transfer/draw allowance after a 200;
 a 304 adds only the requested sleep. Enabling test mode cannot wake a sleeping frame:
-until it connects, a long or unknown sleep shows a hint to press reset once, with the
+until it connects, a sleep longer than 60 seconds plus that allowance, or an unknown sleep,
+shows a hint to press reset once, with the
 expected time when known. Picture errors carry the 60-second sleep header only while
 test mode is active; normal operation retains the firmware's error backoff.
 Actual wake timing and battery consumption are not measured yet: the two constants in

@@ -544,6 +544,87 @@ test("OpenPaper test mode: old or malformed served flags revive false; probes, H
   assert.equal(s.frames().clients.get("paper").resumeNormal, false);
 });
 
+for (const path of ["304 shortcut", "rendered delivery"]) {
+  for (const action of ["none", "manual end", "deadline extension"]) {
+    test(`OpenPaper test mode: failed ${path} save rolls back served but preserves a concurrent ${action}`, async (t) => {
+      const s = await stack(t);
+      await s.device.wake();
+      await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+      const clients = s.frames().clients;
+      const client = clients.get("paper");
+      const before = { testMode: client.testMode, resumeNormal: client.resumeNormal, normalSince: client.normalSince };
+      assert.equal(before.testMode?.served, false);
+      const save = clients.save.bind(clients);
+      let blocked = false;
+      let fail = () => {};
+      /** @type {Promise<void>} */
+      const pending = new Promise((_, reject) => {
+        fail = () => reject(new Error("synthetic delivery save failure"));
+      });
+      clients.save = () => {
+        if (!blocked && client.testMode !== before.testMode && client.testMode?.served) {
+          blocked = true;
+          return pending;
+        }
+        return save();
+      };
+      const failed = s.device.real({ wake: path === "304 shortcut" ? "timer" : "button" });
+      try {
+        await waitFor(() => blocked);
+        assert.equal(client.testMode?.served, true, "the real GET wrote served before saving");
+        await s.clock.advance(1000);
+        if (action === "manual end") {
+          assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false })).status, 200);
+          assert.equal(client.testMode, null);
+          assert.equal(client.resumeNormal, true);
+          assert.equal(client.normalSince, s.clock.now());
+        } else if (action === "deadline extension") {
+          assert.equal((await s.patch({ dither: "sierra-2" })).status, 200);
+          assert.equal(client.testMode?.until, s.clock.now() + OPENPAPER_TEST_IDLE_MS);
+        }
+        const expected = action === "none" ? before : {
+          testMode: client.testMode, resumeNormal: client.resumeNormal, normalSince: client.normalSince,
+        };
+        fail();
+        assert.equal((await failed).status, 500);
+        assert.equal(client.testMode, expected.testMode, "rollback owns only the test-mode object it wrote");
+        assert.equal(client.resumeNormal, expected.resumeNormal);
+        assert.equal(client.normalSince, expected.normalSince);
+        if (action === "none") assert.equal(client.testMode?.served, false, "a failed real GET did not serve test mode");
+      } finally {
+        fail();
+        clients.save = save;
+        await failed;
+      }
+    });
+  }
+}
+
+test("OpenPaper test mode: a failed first normal delivery restores the resume flag and schedule anchor", async (t) => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
+  await s.device.wake();
+  await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: false });
+  const clients = s.frames().clients;
+  const client = clients.get("paper");
+  const normalSince = client.normalSince;
+  assert.equal(client.resumeNormal, true);
+  await s.clock.advance(60_000);
+  const save = clients.save.bind(clients);
+  clients.save = () => client.resumeNormal === false
+    ? Promise.reject(new Error("synthetic resume save failure"))
+    : save();
+  try {
+    assert.equal((await s.device.real()).status, 500);
+    assert.equal(client.testMode, null);
+    assert.equal(client.resumeNormal, true);
+    assert.equal(client.normalSince, normalSince);
+  } finally {
+    clients.save = save;
+  }
+});
+
 test("OpenPaper test mode: restart keeps the deadline, pending choice and probe/real snapshot; buttons still step once", async (t) => {
   const s = await stack(t);
   await s.patch({ interval_min: 5, night: null });
