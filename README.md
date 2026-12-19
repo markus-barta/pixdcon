@@ -839,7 +839,10 @@ Settings changed, Smart fill, Test card, Comparison, Photo again), whatever spel
 it has no name for is shown in its own words, capitalised. An action has three states (PIXD-191).
 “Waiting for the frame” (`pending`): no answer has carried it yet. “Sent 15:21, confirmed at the next
 fetch” (`sent`): a real GET was answered with it, and `sentAt` is the time of that answer, the newest one
-when it went out more than once; a probe, a HEAD and a fetch answered with an error send nothing. pixdcon
+when it went out more than once; a probe, a HEAD and a fetch answered with an error send nothing. That
+includes the 503 of an answer that was ready but could not be written down within the 8 s deadline: once
+the write is through, each action gets back the answer and the time it went out with before (none, when it
+never did), and that is saved; a delivery the request's validator confirmed stays confirmed. pixdcon
 cannot see a download the frame loses, so such an action stays sent and goes out again at the next fetch.
 It becomes “delivered” only when a later real GET acknowledges that action's offered ETag, including
 on the first 304 when the action leaves the picture unchanged (then without ever being sent); probes

@@ -1351,6 +1351,26 @@ export class OpenPaperFrames {
       if (c.normalSince === savedMode.normalSince) c.normalSince = normalSince;
       throw error;
     }
+    // The 8 s cover this write too: when it outlasted them, the frame was
+    // told 503 and no picture went out with this answer. So nothing was
+    // sent: every change it stamped gets back the etag and time it had
+    // before (none, or those of an earlier answer, which a validator can
+    // still name), and that is written down. `deliveredAt` stays as set
+    // above: a validator that named an earlier answer is the frame's word,
+    // whatever became of this answer. A change made on the page during the
+    // write is not in `old` and carries no stamp.
+    if (!request.active && !head && !probe) {
+      const before = new Map(
+        (old.pictureActions ?? []).map((action) => [action.id, action]),
+      );
+      c.pictureActions = (c.pictureActions ?? []).map((action) => {
+        const prior = before.get(action.id);
+        return prior && prior.deliveredAt === null
+          ? { ...action, etag: prior.etag, sentAt: prior.sentAt ?? null }
+          : action;
+      });
+      await this.deps.clients.save();
+    }
     this.prewarm(name);
     return {
       bmp,

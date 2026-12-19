@@ -172,12 +172,22 @@ async function stack(t, start = "2026-12-10T09:00:00Z") {
         : bytes,
     };
   };
+  // The frame's first warm-up waits for the fixture's settings (the PATCH
+  // below starts it). Started at creation it renders the first photos with
+  // the new frame's method, Feedback, and whichever of them the pool had
+  // begun before the PATCH stayed in the cache: then a test that holds
+  // Feedback's renders back found the one it waits for already there, about
+  // every second run (PIXD-191 r3; test/contract/frames-api.test.js
+  // `addPaper` does the same).
+  const warming = /** @type {any} */ (frames.openpaper);
+  warming.prewarm = () => {};
   const credentials = (
     await call("POST", "/api/v2/frames/openpaper", {
       name: "paper",
       room: "Room",
     })
   ).body;
+  delete warming.prewarm;
   // These schedule/auth/retry fixtures hold a fixed physical orientation.
   // Auto, changing headers and their geometry are exercised separately below.
   // They hold the classic method too. A new frame is Natural, which mixes with
@@ -462,6 +472,120 @@ test("OpenPaper picture changes: a HEAD, a probe and a fetch pixdcon could not a
   await s.clock.advance(60_000);
   assert.equal((await s.device.wake()).status, 304);
   assert.deepEqual(change(), { ...waiting, sentAt: answered[3], deliveredAt: answered[4], status: "delivered" });
+});
+
+test("OpenPaper picture changes: an answer whose write outlasts the request's 8 s is a 503 and sends nothing; its stamp is taken back and written down, an earlier send and a validator's confirmation stand (PIXD-191)", async (t) => {
+  const s = await stack(t);
+  const clients = s.frames().clients;
+  const last = (/** @type {number} */ n) => (clients.view("paper").pictureActions ?? []).slice(-n).map(({ kind, status, sentAt, deliveredAt }) => [kind, status, sentAt, deliveredAt]);
+  const stored = async (/** @type {number} */ n) => (await s.disk()).clients.paper.pictureActions.slice(-n).map((/** @type {any} */ a) => [a.kind, a.etag, a.sentAt, a.deliveredAt]);
+  /**
+   * The frame's next wake. The picture is there at once; writing the answer down is held until the request's eight
+   * seconds are over, so the frame is told 503. Then the write goes through and the delivery ends behind the answer.
+   */
+  const late = async () => {
+    const save = clients.save.bind(clients);
+    const from = s.clock.now();
+    let held = false;
+    let release = () => {};
+    /** @type {Promise<void>} */
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    // The write of a real answer: the first one after that answer stamped a change as sent.
+    clients.save = () => {
+      if (held || !(clients.get("paper").pictureActions ?? []).some((action) => action.deliveredAt === null && typeof action.sentAt === "number" && action.sentAt >= from)) return save();
+      held = true;
+      return gate.then(save);
+    };
+    try {
+      const fetching = s.device.wake();
+      await waitFor(() => held, "the answer's write is held");
+      await s.clock.advance(8001);
+      const reply = await fetching;
+      release();
+      await waitFor(() => s.frames().openpaper.locks.size === 0, "the delivery ended behind its answer");
+      return reply;
+    } finally {
+      release();
+      clients.save = save;
+    }
+  };
+  // The frame has a picture and named it once: what the setup changed is delivered.
+  await s.patch({ night: null });
+  await s.device.wake();
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+
+  // 1. A change no answer carried yet. The answer that would carry it is written too late: the frame gets 503.
+  await s.clock.advance(60_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" })).status, 200);
+  assert.deepEqual(last(1), [["Choose photo", "pending", null, null]]);
+  await s.clock.advance(60_000);
+  assert.equal((await late()).status, 503);
+  assert.deepEqual(last(1), [["Choose photo", "pending", null, null]], "no picture went out: nothing was sent");
+  assert.deepEqual(await stored(1), [["Choose photo", null, null, null]], "and that is what is written down");
+  // The frame comes again and gets the picture: sent then, with that answer's time, and delivered once it names it.
+  await s.clock.advance(5 * 60_000);
+  const second = s.clock.now();
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "c");
+  assert.deepEqual(last(1), [["Choose photo", "sent", second, null]]);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual(last(1), [["Choose photo", "delivered", second, s.clock.now()]]);
+
+  // 2. The request names the answer that carried an earlier change: that one is delivered, by the frame's word. The
+  // change made after it would have gone out with this answer, which never left: it still waits.
+  await s.clock.advance(60_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  const went = s.clock.now();
+  const carried = await s.device.wake();
+  assert.equal(carried.status, 200);
+  assert.deepEqual(last(1), [["Next photo", "sent", went, null]]);
+  await s.clock.advance(60_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { step: 1 })).status, 200);
+  const named = s.clock.now();
+  assert.equal(s.device.etag, carried.headers.get("etag"));
+  assert.equal((await late()).status, 503);
+  assert.deepEqual(last(2), [["Next photo", "delivered", went, named], ["Next photo", "pending", null, null]]);
+  // On disk the delivered change keeps the answer the frame named, not the one that never left.
+  assert.deepEqual(await stored(2), [["Next photo", carried.headers.get("etag"), went, named], ["Next photo", null, null, null]]);
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual(last(2).map(([, status]) => status), ["delivered", "delivered"]);
+
+  // 3. A change that went out before, in a download the frame lost: sent, at that answer. The next answer carries
+  // another picture and never leaves: the first change keeps the answer and the time it went out with, the second
+  // one waits. (Left stamped, the first would read "sent" at a time when nothing was sent, under an answer no frame got.)
+  await s.clock.advance(60_000);
+  assert.equal(s.current()?.guid, "a");
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" })).status, 200);
+  const lost = await s.device.wake({ failDownload: true });
+  assert.deepEqual([lost.status, lost.failed, s.device.etag], [200, true, null]);
+  const [[, tag, first]] = await stored(1);
+  assert.deepEqual([typeof tag, tag, typeof first], ["string", lost.headers.get("etag"), "number"]);
+  assert.deepEqual(last(1), [["Choose photo", "sent", first, null]]);
+  await s.clock.advance(5 * 60_000);
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" })).status, 200);
+  assert.ok(s.clock.now() > first);
+  assert.equal((await late()).status, 503);
+  assert.deepEqual(last(2), [["Choose photo", "sent", first, null], ["Choose photo", "pending", null, null]]);
+  assert.deepEqual(await stored(2), [["Choose photo", tag, first, null], ["Choose photo", null, null, null]]);
+  // Both go out with the answer the frame does get, and are delivered when it names that one.
+  await s.clock.advance(5 * 60_000);
+  const third = s.clock.now();
+  const got = await s.device.wake();
+  assert.equal(got.status, 200);
+  assert.equal(s.current()?.guid, "b");
+  assert.notEqual(got.headers.get("etag"), tag);
+  assert.deepEqual(last(2), [["Choose photo", "sent", third, null], ["Choose photo", "sent", third, null]]);
+  assert.deepEqual((await stored(2)).map((/** @type {any[]} */ row) => row[1]), [got.headers.get("etag"), got.headers.get("etag")]);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.deepEqual(last(2), [["Choose photo", "delivered", third, s.clock.now()], ["Choose photo", "delivered", third, s.clock.now()]]);
 });
 
 test("OpenPaper picture changes: a store written before PIXD-191 loads; a change stamped then is sent without a time, a malformed time drops the entry", async (t) => {

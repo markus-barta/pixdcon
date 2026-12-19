@@ -1607,6 +1607,8 @@ function sampleWord(sample, error, nopic = false) {
  * shows; its sample says "Picture not loaded", and it is asked for again when its pause is over, while the looks
  * are in sight and its own box is too: a narrow form shows the looks and hides the methods' pictures (frames.css,
  * below 340 px), and a picture nobody sees is not tried again (`away`; samplesDue asks nothing for its sake either).
+ * A render that is the sample of two boxes has one address for both: it is tried again while one of them is in
+ * sight, and only a box in sight is given the try.
  *
  * @param {Card} card
  */
@@ -1621,6 +1623,10 @@ function paintSamples(card) {
   const shown = inSight(card, ".lk-grid") !== null;
   /** @type {Set<string>} */
   const wanted = new Set();
+  // One render can be the sample of two boxes (Natural and its own method, Feedback), so two boxes can ask for one
+  // address, and one of them may be out of sight. The address is in sight when one of its boxes is: every box in
+  // sight says so below.
+  for (const bad of pics.values()) bad.away = true;
   for (const box of form.querySelectorAll("[data-sample]")) {
     // The box itself may be out of sight while the looks are not (the methods' pictures in a narrow form).
     const seen = shown && !(box instanceof HTMLElement && box.offsetParent === null);
@@ -1640,9 +1646,11 @@ function paintSamples(card) {
       if (own && bad) {
         // Its pause is over: one more try, under an address of its own (the failed one is not asked for from memory).
         // A try that went through stays the picture's address: it is on screen, and nothing is loaded anew.
-        bad.away = !seen;
+        if (seen) bad.away = false;
         if (seen && !bad.ok && !bad.trying && now >= bad.retryAt) bad.trying = `${own}&t=${bad.fails}`;
-        src = bad.trying || null;
+        // A box out of sight is given no try, also not the one another box of the same render started. One it has
+        // stays (it began in sight, and its picture may be on its way).
+        src = (seen || img.getAttribute("src") === bad.trying) && bad.trying ? bad.trying : null;
         if (!bad.ok && mark === "data-loaded") nopic = true;
       }
       if (img.getAttribute("src") === src) continue;
@@ -1694,7 +1702,7 @@ function sampleSig(card) {
 /**
  * Whether a card's samples are to be asked for now: only while its looks are in sight; when what they are asked for
  * changed; while one is on its way, with the overview's busy rhythm; when a small picture could not be loaded (at
- * once: its render may be gone, and pixdcon says so; and again for each new try, unless its box is out of sight:
+ * once: its render may be gone, and pixdcon says so; and again for each new try, unless no box of it is in sight:
  * no try starts for it then, so there is nothing to ask for); and after a while when one failed or the answer
  * could not be had.
  *

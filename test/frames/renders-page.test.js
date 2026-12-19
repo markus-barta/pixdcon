@@ -2417,9 +2417,12 @@ test("PIXD-192 r2 (LOW 1): a method's small picture that failed is not tried aga
   assert.deepEqual([view.getAttribute("src"), card.samples.pics.get(address).away], [`${address}&t=1`, false]);
   api.samplePicture(view, true);
   assert.equal(card.samples.pics.get(address).fails, 2);
-  // Must-fail: with only the looks' grid checked (the code before this fix) the hidden picture is tried again.
-  const before = source.replace("if (seen && !bad.ok && !bad.trying && now >= bad.retryAt)", "if (shown && !bad.ok && !bad.trying && now >= bad.retryAt)");
-  assert.notEqual(before, source, "the anchor of the must-fail is in the source");
+  // Must-fail: with only the looks' grid checked (the code before this fix) the hidden picture is tried again. (That
+  // code also handed every box whatever try there was; PIXD-191 r3 gives a box out of sight none, so both lines are
+  // put back.)
+  const handed = 'src = (seen || img.getAttribute("src") === bad.trying) && bad.trying ? bad.trying : null;';
+  const before = source.replace("if (seen && !bad.ok && !bad.trying && now >= bad.retryAt)", "if (shown && !bad.ok && !bad.trying && now >= bad.retryAt)").replace(handed, "src = bad.trying || null;");
+  assert.equal(before.includes("if (shown && !bad.ok") && source.includes(handed) && !before.includes(handed), true, "the anchors of the must-fail are in the source");
   const old = sampleRig(before);
   old.fine.open = true;
   const hidden = old.slot("dither:feedback");
@@ -2430,6 +2433,109 @@ test("PIXD-192 r2 (LOW 1): a method's small picture that failed is not tried aga
   old.world.now += 2000;
   old.api.paintSamples(old.card);
   assert.equal(hidden.imgs[0].getAttribute("src"), `${address}&t=1`, "the old check retried it out of sight");
+});
+
+test("PIXD-191 r3 (LOW): a render that is the sample of a look in sight and of a method out of sight is tried again in the look's box alone, and for the look's sake", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  // Natural's own method is Feedback (PIXD-193): the look's sample and the method's are one render, under one address.
+  assert.equal(preset("natural").dither, "feedback");
+  const address = `/api/v2/frames/renders/${KEY("a")}.webp?turn=0`;
+  const answer = { guid: "AAAA-1", taken: "2026-08-14", turn: 0, looks: { natural: { id: KEY("a"), state: "ready" } }, methods: { feedback: { id: KEY("a"), state: "ready" } } };
+  /** A card with the two boxes in the form's order or the other way round, Fine-tune unfolded, both pictures asked for. @param {string} src @param {boolean} [methodFirst] */
+  const shared = async (src, methodFirst = false) => {
+    const rig = sampleRig(src);
+    rig.fine.open = true;
+    const [first, second] = (methodFirst ? ["dither:feedback", "look:natural"] : ["look:natural", "dither:feedback"]).map((name) => rig.slot(name));
+    const [natural, feedback] = methodFirst ? [second, first] : [first, second];
+    rig.world.answer = answer;
+    await rig.api.askSamples(rig.card);
+    const [look] = natural.imgs;
+    const [view] = feedback.imgs;
+    assert.deepEqual([look.getAttribute("src"), view.getAttribute("src")], [address, address]);
+    return { ...rig, natural, feedback, look, view, bad: () => rig.card.samples.pics.get(address) };
+  };
+  for (const methodFirst of [false, true]) {
+    const { api, card, world, requests, grid, natural, feedback, look, view, bad } = await shared(source, methodFirst);
+    const where = methodFirst ? "the method's box before the look's" : "the look's box before the method's";
+    // The form is narrow: the methods' pictures are hidden (frames.css, below 340 px), the looks are not.
+    feedback.offsetParent = null;
+    // The picture cannot be loaded, in either box. Nothing broken shows; it is in sight, through the look's box.
+    api.samplePicture(look, true);
+    api.samplePicture(view, true);
+    assert.deepEqual([look.getAttribute("src"), view.getAttribute("src"), bad().fails, bad().away], [null, null, 1, false], where);
+    assert.deepEqual([natural.getAttribute("data-state"), natural.wait.textContent, feedback.said.textContent], ["nopic", "Picture not loaded", "Picture not loaded"]);
+    await api.askSamples(card);
+    // Its pause runs out: pixdcon is asked for the look's sake (the hidden box does not stand in its way) …
+    assert.deepEqual([api.samplesDue(card, world.now + 1999), api.samplesDue(card, world.now + 2000)], [false, true], where);
+    world.now += 2000;
+    // … and the try starts in the look's box, with any paint, however often it is painted. The hidden box gets none.
+    for (const paint of [1, 2, 3]) {
+      api.paintSamples(card);
+      assert.deepEqual([look.getAttribute("src"), view.getAttribute("src"), bad().away], [`${address}&t=1`, null, false], `${where}, paint ${paint}`);
+    }
+    assert.equal(api.samplesDue(card, world.now + 30_000), false, "one try at a time");
+    // It fails again: counted once, and the next try is the look's again.
+    api.samplePicture(look, true);
+    assert.deepEqual([look.getAttribute("src"), view.getAttribute("src"), bad().fails, bad().away], [null, null, 2, false]);
+    await api.askSamples(card);
+    world.now += 4000;
+    assert.equal(api.samplesDue(card, world.now), true);
+    await api.askSamples(card);
+    assert.deepEqual([look.getAttribute("src"), view.getAttribute("src")], [`${address}&t=2`, null]);
+    // It goes through: the look shows it, and the hidden box is still given nothing to load.
+    api.samplePicture(look, false);
+    api.paintSamples(card);
+    assert.deepEqual([natural.hasAttribute("data-loaded"), natural.getAttribute("data-state"), look.getAttribute("src"), view.getAttribute("src")], [true, "ready", `${address}&t=2`, null]);
+    card.samples.askedAt = world.now;
+    assert.equal(api.samplesDue(card, world.now + 86_400_000), false);
+    // The form is wide again: the method's box takes the address that is the picture's now, and its picture shows.
+    const asked = requests.length;
+    feedback.offsetParent = {};
+    api.paintSamples(card);
+    assert.equal(view.getAttribute("src"), `${address}&t=2`);
+    api.samplePicture(view, false);
+    assert.deepEqual([feedback.hasAttribute("data-loaded"), feedback.getAttribute("data-state"), look.getAttribute("src"), requests.length], [true, "ready", `${address}&t=2`, asked]);
+    // Neither box in sight (another tab): the address is out of sight, as for a picture of one box.
+    api.samplePicture(look, true);
+    grid.offsetParent = null;
+    world.now += 600_000;
+    api.paintSamples(card);
+    assert.deepEqual([look.getAttribute("src"), view.getAttribute("src"), bad().trying, bad().away, api.samplesDue(card, world.now)], [null, null, "", true, false]);
+  }
+
+  // Both boxes in sight share the try. One that runs when the method's box goes out of sight is not taken back (its
+  // picture may be on its way); after it failed, the next one is the look's alone.
+  const wide = await shared(source);
+  wide.api.samplePicture(wide.look, true);
+  wide.api.samplePicture(wide.view, true);
+  assert.equal(wide.bad().fails, 1, "one picture, counted once");
+  wide.world.now += 2000;
+  wide.api.paintSamples(wide.card);
+  assert.deepEqual([wide.look.getAttribute("src"), wide.view.getAttribute("src")], [`${address}&t=1`, `${address}&t=1`]);
+  wide.feedback.offsetParent = null;
+  wide.api.paintSamples(wide.card);
+  assert.deepEqual([wide.look.getAttribute("src"), wide.view.getAttribute("src"), wide.bad().away], [`${address}&t=1`, `${address}&t=1`, false]);
+  wide.api.samplePicture(wide.view, true);
+  wide.api.samplePicture(wide.look, true);
+  assert.deepEqual([wide.look.getAttribute("src"), wide.view.getAttribute("src"), wide.bad().fails], [null, null, 2]);
+  wide.world.now += 4000;
+  wide.api.paintSamples(wide.card);
+  assert.deepEqual([wide.look.getAttribute("src"), wide.view.getAttribute("src")], [`${address}&t=2`, null]);
+
+  // Must-fail: as it was (each box wrote `away` for the address and took whatever try there was), the hidden box
+  // hid the address from the question and was given the look's try.
+  const before = source
+    .replace("        if (seen) bad.away = false;\n", "        bad.away = !seen;\n")
+    .replace('src = (seen || img.getAttribute("src") === bad.trying) && bad.trying ? bad.trying : null;', "src = bad.trying || null;");
+  assert.equal(before.includes("bad.away = !seen;") && before.includes("src = bad.trying || null;"), true, "the anchors of the must-fail are in the source");
+  const old = await shared(before);
+  old.feedback.offsetParent = null;
+  old.api.samplePicture(old.look, true);
+  await old.api.askSamples(old.card);
+  old.world.now += 2000;
+  assert.deepEqual([old.bad().away, old.api.samplesDue(old.card, old.world.now)], [true, false], "the old code did not ask for the look's due try");
+  old.api.paintSamples(old.card);
+  assert.deepEqual([old.look.getAttribute("src"), old.view.getAttribute("src")], [`${address}&t=1`, `${address}&t=1`], "and gave the hidden box the try");
 });
 
 test("PIXD-192 (7): a comparison cell shows its method in full, its mark under it, whichever method is the photo's", async () => {
