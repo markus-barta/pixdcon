@@ -2303,9 +2303,9 @@ test("PIXD-191: a picture change's view is {id, kind, at, sentAt, deliveredAt, s
   const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
   registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
   const route = declared.routes().find(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/:name/test-mode");
-  assert.match(route?.meta.ok ?? "", /pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: pending\|sent\|delivered\}\]/);
+  assert.match(route?.meta.ok ?? "", /pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: pending\|sent\|delivered\|cancelled\}\]/);
   const readme = await readFile(resolve("README.md"), "utf8");
-  assert.match(readme, /`pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: "pending"\|"sent"\|"delivered"\}\]` \(latest 16\)/);
+  assert.match(readme, /`pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: "pending"\|"sent"\|"delivered"\|"cancelled"\}\]` \(latest 16\)/);
   assert.match(readme, /`sent`[^.]*`sentAt`/, "the README says what sent means and where its time is");
 });
 

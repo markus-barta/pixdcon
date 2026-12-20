@@ -70,6 +70,10 @@ import { HttpError } from "../core/errors.js";
 export const frameHolder = (frame) => `frame/${frame}`;
 const MAX_FAILED_KEYS = 4096;
 export const FALLBACK_AFTER = 3;
+/** Comparisons run the research methods whatever the fourth quarter uses.
+ * @param {Pick<Request, "kind"|"mixing">} request */
+export const researchRender = ({ kind, mixing }) =>
+  kind === "comparison" || RESEARCH.includes(mixing);
 const FAILURE_KINDS = new Map([
   ["RENDER_TIMEOUT", "Render timed out"],
   ["ERR_WORKER_OUT_OF_MEMORY", "Render worker out of memory"],
@@ -467,7 +471,7 @@ export class RenderJobs {
       this.#admit(job);
       const run = () => render(job.control, geometry);
       const bmp =
-        kind === "comparison" || RESEARCH.includes(mixing)
+        researchRender(job)
           ? await this.guard.protect(
               job.control,
               () => ({

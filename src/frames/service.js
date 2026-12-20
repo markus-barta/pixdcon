@@ -921,12 +921,6 @@ export class FramesService {
       if (this.clients.unhide(name, key, scope, true)) this.#logHidden(`${name} shows again`, key, scope === "all" ? "on every frame and itself" : "on itself");
     } else {
       if (this.clients.hide(name, key, scope)) this.#logHidden(`${name} leaves out`, key, scope === "all" ? "of every frame" : "of itself");
-      // A photo chosen in the page to come next on an inkplate, now left out of it: the choice is taken back as
-      // the page takes it back (its playlist goes on as before it, when it has not moved on yet).
-      for (const other of scope === "all" ? this.clients.list().map((client) => client.name) : [name]) {
-        const next = this.clients.get(other).playlist?.next;
-        if (next && this.clients.hiddenKey(keyOfGuid(next)) === this.clients.hiddenKey(key)) this.clients.chooseNext(other, null);
-      }
     }
     return { ok: true, photo: this.#guidOfKey(key), scope };
   }
@@ -1130,8 +1124,16 @@ export class FramesService {
     // Pausing shortens the list on the device to one picture. Its round
     // still has the neighbours that Previous, Next and Resume should use.
     const p = client.playlist;
-    const round = p.paused && p.order === "random" ? p.rounds[p.handed[0]?.round ?? 0] : undefined;
-    const order = (round ?? p.handed.map((item) => item.guid)).filter((guid) => inAlbum.has(guid));
+    if (p.paused) {
+      // Reconcile against the whole album before filtering, just as a
+      // one-photo sync does. New additions follow the round's saved seed.
+      const round = buildPlaylist({
+        photos: this.deps.album.photos(), order: "random", state: p.resume ?? p,
+        lastShown: p.handed[0]?.guid ?? null, count: 0,
+      }).state.rounds[0] ?? [];
+      return round.filter(guid => inAlbum.has(guid));
+    }
+    const order = p.handed.map((item) => item.guid).filter((guid) => inAlbum.has(guid));
     const listed = new Set(order);
     return [...order, ...byDate.filter((guid) => !listed.has(guid))];
   }

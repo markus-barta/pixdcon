@@ -74,6 +74,9 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
 /** @typedef {import("./schema.js").ClientTypeName} ClientTypeName */
+/** @typedef {{kind:"photo"|"card"|"comparison", guid:string|null}} PictureTarget */
+/** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
+/** @typedef {Pick<ClientRecord,"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture">} Playback */
 
 /**
  * @typedef {object} ClientRecord
@@ -111,7 +114,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
  * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
- * @property {Array<{id: number, kind: string, at: number, etag: string|null, sentAt?: number|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; `etag` and `sentAt` say the real answer that carried one and when it went out (the newest, while unconfirmed); only a real validator acknowledges delivery
+ * @property {PictureAction[]} [pictureActions] Recent page changes. Navigation and cards require their own content. Only a real validator acknowledges an offer.
  * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"retryButton">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
@@ -166,7 +169,7 @@ export function openPaperWakeKey(c, hiddenRev) {
 /** Carry forward only a snapshot that matched before the revisions changed.
  * The real leg still checks eligibility and renders the effective variant.
  * @param {ClientRecord} c @param {number} hiddenRev
- * @param {{rev?:number,pictureRevision?:number,hiddenRev?:number}} before */
+ * @param {{hiddenRev?:number} & Partial<Pick<ClientRecord,"rev"|"pictureRevision"|"testMode"|"normalSince"|"resumeNormal">>} before */
 function keepWake(c, hiddenRev, before) {
   const { hiddenRev: previous = hiddenRev, ...revisions } = before;
   if (c.wake && c.wake.expected === openPaperWakeKey({ ...c, ...revisions }, previous))
@@ -227,6 +230,26 @@ const GUID_KEY = /^[A-Z0-9_]{1,64}$/;
 /** @param {string} guid */
 const legacyKey = (guid) => guid.replace(/-/g, "").toUpperCase();
 
+/** Navigation and cards name content. Settings apply to the effective
+ * picture, including an unchanged photo after editing another photo's look.
+ * @param {Playback} c @param {string} kind @returns {PictureTarget|undefined} */
+function pictureTarget(c, kind) {
+  if (kind === "Test card") return { kind: "card", guid: null };
+  if (kind === "Comparison card") return { kind: "comparison", guid: c.comparisonPhoto ?? null };
+  if (kind === "Photo again") return { kind: "photo", guid: null };
+  if (["Choose photo", "Next photo", "Previous photo"].includes(kind))
+    return { kind: "photo", guid: c.playlist.next ?? null };
+}
+
+/** Retire an unsent request. An answer already sent can still be named by
+ * the next validator, even after another page change.
+ * @param {Playback} c @param {(target:PictureTarget)=>boolean} matches */
+function cancelPending(c, matches) {
+  c.pictureActions = c.pictureActions?.map(a =>
+    !a.cancelled && a.etag === null && a.deliveredAt === null && a.target && matches(a.target)
+      ? { ...a, cancelled: true } : a);
+}
+
 export class FrameClients {
   /**
    * @param {{dir: string, clock: Clock, logger: Logger}} deps
@@ -236,6 +259,10 @@ export class FrameClients {
     this.file = join(deps.dir, "clients.json");
     /** @type {Map<string, ClientRecord>} */
     this.clients = new Map();
+    // During the final delivery write, the page sees committed stamps.
+    // Page edits must apply both if the write succeeds and if it rolls back.
+    /** @type {WeakMap<ClientRecord, Playback>} */
+    this.beforeOffer = new WeakMap();
     /** @type {PairingRequest[]} */
     this.pairing = [];
     /** @type {Map<string, {resolve: (commands: Array<{id: string, name: string, args?: Record<string, unknown>}>) => void, wake: AbortController}>} */
@@ -422,6 +449,22 @@ export class FrameClients {
     // Neither can turn a committed offer into a new button press.
     if (client.wake && changed)
       keepWake(client, hiddenRev, { rev, pictureRevision: previousRevision });
+    // A live-format file has no action targets. Only the latest unsent
+    // request in each slot can own the saved choice or card. An older
+    // sent action still has its exact validator, never guess a new target.
+    const slots = new Set();
+    for (const action of [...(client.pictureActions ?? [])].reverse()) {
+      if (action.cancelled || action.deliveredAt !== null || action.target || action.etag !== null) continue;
+      const target = pictureTarget(client, action.kind);
+      if (!target) continue;
+      const slot = target.kind === "photo" ? "photo" : "card";
+      if (slots.has(slot) ||
+          (slot === "card" && (!client.testCard || !!client.comparisonPhoto !== (target.kind === "comparison"))) ||
+          (slot === "photo" && !target.guid && action.kind !== "Photo again")) {
+        action.cancelled = true;
+      } else action.target = target;
+      slots.add(slot);
+    }
     return client;
   }
 
@@ -620,12 +663,21 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /** @param {ClientRecord} client */
+  #playbacks(client) {
+    const before = this.beforeOffer.get(client);
+    return before ? [client, before] : [client];
+  }
+
   /** @param {string} name @param {boolean} enabled @param {string|null} [photo] */
   openPaperCard(name, enabled, photo = null) {
     const client = this.get(name);
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Only OpenPaper has this test card");
-    client.testCard = enabled;
-    client.comparisonPhoto = enabled ? photo : null;
+    for (const state of this.#playbacks(client)) {
+      cancelPending(state, target => target.kind !== "photo" || (enabled && !target.guid));
+      state.testCard = enabled;
+      state.comparisonPhoto = enabled ? photo : null;
+    }
     if (enabled) this.openPaperAction(name, photo ? "Comparison card" : "Test card");
     this.#dirty();
   }
@@ -643,11 +695,15 @@ export class FrameClients {
     this.refreshOpenPaperMode(name);
     const now = this.deps.clock.now();
     if (client.testMode) client.testMode = { ...client.testMode, until: now + OPENPAPER_TEST_IDLE_MS };
-    client.retryButton = false;
     client.pictureRevision = (client.pictureRevision ?? 0) + 1;
-    client.pictureActions = [...(client.pictureActions ?? []), {
+    const action = {
       id: client.pictureRevision, kind, at: now, etag: null, sentAt: null, deliveredAt: null,
-    }].slice(-16);
+      target: pictureTarget(client, kind),
+    };
+    for (const state of this.#playbacks(client)) {
+      state.retryButton = false;
+      state.pictureActions = [...(state.pictureActions ?? []), action].slice(-16);
+    }
     this.#dirty();
   }
 
@@ -671,11 +727,16 @@ export class FrameClients {
     if (enabled) {
       client.testMode = { startedAt: now, until: now + OPENPAPER_TEST_IDLE_MS, served: client.testMode?.served === true };
     } else if (client.testMode) {
+      const { testMode, normalSince, resumeNormal } = client;
       if (client.testMode.served) {
         client.normalSince = now;
         client.resumeNormal = true;
       }
       client.testMode = null;
+      // Leaving test mode changes the alarm, not the identity of a button
+      // whose committed answer the firmware is still downloading.
+      if (client.wake?.offered && client.wake.real)
+        keepWake(client, this.hidden.rev, { testMode, normalSince, resumeNormal });
     }
     this.#dirty();
   }
@@ -808,6 +869,18 @@ export class FrameClients {
     if (list.has(guid)) return false;
     list.set(guid, this.deps.clock.now());
     if (scope === "device") this.hidden.frames.set(name, list);
+    for (const [other, client] of this.clients) {
+      if (scope === "device" && other !== name) continue;
+      for (const state of this.#playbacks(client)) {
+        const next = state.playlist.next;
+        if (next && this.hiddenKey(legacyKey(next)) === guid) this.#choose(state, null);
+        if (state.comparisonPhoto && this.hiddenKey(legacyKey(state.comparisonPhoto)) === guid) {
+          cancelPending(state, target => target.kind === "comparison");
+          state.testCard = false;
+          state.comparisonPhoto = null;
+        }
+      }
+    }
     this.#hiddenChanged();
     return true;
   }
@@ -1397,9 +1470,11 @@ export class FrameClients {
         testCard: client.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: client.nextFetchAt ?? null,
-        // Three states (PIXD-191): not in any answer yet; in a real answer that went out (`sentAt`, null for one stamped
-        // before that time was kept) and waits for the validator that names it; named by one.
-        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, etag, sentAt, deliveredAt }) => ({ id, kind, at, sentAt: sentAt ?? null, deliveredAt, status: deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending" })),
+        pictureActions: ((this.beforeOffer.get(client) ?? client).pictureActions ?? []).map(
+          ({ id, kind, at, etag, sentAt, deliveredAt, cancelled }) => ({
+            id, kind, at, sentAt: sentAt ?? null, deliveredAt,
+            status: cancelled ? "cancelled" : deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending",
+          })),
       } : {}),
     };
   }
@@ -1437,7 +1512,13 @@ export class FrameClients {
    * @param {string} name @param {string|null} guid
    */
   chooseNext(name, guid) {
-    const client = this.get(name);
+    for (const state of this.#playbacks(this.get(name))) this.#choose(state, guid);
+    this.#dirty();
+  }
+
+  /** @param {Playback} client @param {string|null} guid */
+  #choose(client, guid) {
+    cancelPending(client, target => target.kind === "photo");
     // A choice that went out but the frame has not moved on from is taken
     // back (or replaced): the next sync goes on from the playlist as it was
     // before it (its rounds, and where in them the frame stood). The list it
@@ -1448,7 +1529,6 @@ export class FrameClients {
     client.playlist.nextHanded = false;
     client.playlist.nextFrom = null;
     client.playlist.nextHandedAt = null;
-    this.#dirty();
   }
 
   /**

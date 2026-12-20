@@ -148,7 +148,7 @@ export function pictureChanges(frame) {
   const sent = actions.filter((action) => action.status === "sent");
   const times = sent.map((action) => action.sentAt).filter((at) => typeof at === "number" && Number.isFinite(at));
   return {
-    waiting: actions.filter((action) => action.status !== "sent" && action.status !== "delivered"),
+    waiting: actions.filter((action) => !["sent", "delivered", "cancelled"].includes(action.status)),
     sent,
     sentAt: times.length ? Math.max(...times) : null,
   };
@@ -215,12 +215,15 @@ export function openPaperStatusHtml(frame, now, view = {}) {
       ...(waiting.length ? [`${icon("spinner")}<b>${named(waiting)}</b><span>waiting for the frame</span>`] : []),
       ...(sent.length ? [`${icon("arrowr")}<b>${named(sent)}</b><span>${sentHtml(sentAt)}, confirmed at the next fetch</span>`] : []),
     ];
-    const tone = lines.length ? "wait" : "ok";
-    if (!lines.length)
+    const tone = lines.length ? "wait" : latest.status === "cancelled" ? "" : "ok";
+    if (!lines.length && latest.status === "cancelled")
+      lines.push(`${icon("x")}<b>${esc(pictureActionLabel(latest.kind))}</b><span>cancelled</span>`);
+    else if (!lines.length)
       lines.push(`${icon("check")}<b>${esc(pictureActionLabel(latest.kind))}</b><span>delivered${typeof latest.deliveredAt === "number" ? ` ${agoHtml(latest.deliveredAt)}` : ""}</span>`);
     // A line (`fp-l`) keeps its name whole: what is said of it stands beside the name or, without room, under it.
     const summary = lines.map((line) => `<span class="fp-l">${line}</span>`).join("");
     const how = (/** @type {any} */ action) =>
+      action.status === "cancelled" ? "cancelled" :
       action.status === "delivered" ? "delivered" : action.status === "sent" ? `${sentHtml(action.sentAt)} · confirmed at next fetch` : "waiting for the frame";
     // One change says it all in its line; more of them unfold, newest first.
     items.push(

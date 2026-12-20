@@ -1533,6 +1533,11 @@ test("frames page: OpenPaper picture changes say what waits for the frame, what 
   assert.equal(item(line([{ kind: "Next photo", status: "offered", sentAt }])), `<span class="fp-s fp-change wait"><span class="fp-l">${spinner}<b>Next photo</b><span>waiting for the frame</span></span></span>`);
   assert.deepEqual(pictureChanges({ pictureActions: [went("a", 5), waits("b"), arrived("c"), went("d", 9), went("e", null), { kind: "f" }] }), { waiting: [waits("b"), { kind: "f" }], sent: [went("a", 5), went("d", 9), went("e", null)], sentAt: 9 });
   assert.deepEqual(pictureChanges({}), { waiting: [], sent: [], sentAt: null });
+  const cancelled = { ...waits("Comparison card"), status: "cancelled" };
+  assert.deepEqual(pictureChanges({ pictureActions: [cancelled] }), { waiting: [], sent: [], sentAt: null });
+  assert.match(item(line([cancelled])), /<b>Comparison<\/b><span>cancelled<\/span>/);
+  assert.doesNotMatch(item(line([cancelled])), /delivered|waiting for the frame/);
+  assert.match(item(line([cancelled, waits("Choose photo")])), /<li>Comparison · cancelled<\/li>/);
 
   // Delivered: the last change, green, and when; in the list each one "delivered". Nothing waits and nothing is "sent".
   const delivered = `<span class="fp-l">${check}<b>Chosen photo</b><span>delivered <span class="num" data-ago="${now - 5000}"></span></span></span>`;

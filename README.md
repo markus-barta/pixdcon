@@ -344,7 +344,8 @@ often as before, so all of that reaches it as soon as before.
   its next sync (03:30, or at once with a long press). From then on its list is one picture: the
   one it shows, or the photo chosen in the page, or the next of its order when the one it shows is
   left out. If the frame already reached the chosen photo, that choice is complete.
-  Previous and Next follow the saved shuffle while paused. The pictures rendered for
+  Previous and Next follow the saved shuffle while paused. New photos join the end
+  in the same seeded order the next sync will use. The pictures rendered for
   its round are kept. The sync after Resume hands a whole round
   again, from the photo after the one it shows. Until that sync the page says that the pause, or
   the resume, waits for it. The firmware and the frame's settings are untouched: the list is the
@@ -446,8 +447,9 @@ both. If none of the available photos match, all available photos are used and t
 says so. A paused photo stays when a new match arrives. The preview, look samples and
 comparison use that held photo until another eligible photo is chosen. An active
 comparison keeps its own source through Resume, even if it no longer matches the
-orientation. If that source is hidden, removed or skipped after decode failures,
-the next successful photo delivery ends the comparison. Auto still updates the
+orientation. Hiding that source cancels the comparison. Removal and decode exclusions
+also make it ineligible. If this happens during a render, pixdcon discards the result
+and reselects within the same request budget. Auto still updates the
 picture when the frame turns. The test card adds a
 “This way up” arrow and effective orientation text. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
@@ -470,7 +472,7 @@ neither request has a validator. The probe window covers the observed ~1-second 
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
 preserved across restart. An eligible successor already offered keeps its place and display
-time through album sync and migration. A cold retry can repeat those bytes while
+time through album sync, migration and the end of test mode. A cold retry can repeat those bytes while
 the new variant renders. Only a button still waiting for its first successful offer
 can leave a step for the following timer. This covers failures late in the
 ~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
@@ -491,8 +493,10 @@ it never advances early across the night pause. Days late still advances once. W
 slideshow is paused (PIXD-193, above) no timer advances; the rest of this paragraph holds. A button or
 **Next** / **Choose a photo** requests a change. A choice waits for the next eligible
 photo fetch. While filtered out or behind a comparison it stays pending. Another
-photo's validator cannot confirm it. A new choice replaces it and clearing it
-returns the frame to its own order.
+photo's validator cannot confirm it. Previous and Next start from the eligible
+choice or the current picture. A new choice replaces the old one and clearing it
+returns the frame to its own order. A failed delivery write preserves page changes
+made during the write.
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
@@ -532,21 +536,23 @@ restarts after the GET's worker jobs. Preview PNG conversion waits its turn.
 
 When a render needs another wake, the server holds the picture with 304. A button or
 unconditional request can instead repeat the exact previous eligible BMP and validators.
-Without an eligible repeat, a cold research photo or a first direction card can be
+Without an eligible repeat, a cold research photo or direction card can be
 delivered in calibrated JJN first. A later timer upgrades that picture, even in test
-mode. A comparison always uses its labelled methods. If bytes are still
-unavailable, even a button can get 304. A pending 304 without a known request validator
-uses a neutral warming tag and the epoch date. It cannot acknowledge an unseen picture.
+mode. A comparison always uses its labelled methods. A discarded probe can get a
+neutral 304. The real GET needs bytes when the frame has lost its validator, even
+if pixdcon remembers an earlier offer. When neither a render nor a repeat is available,
+that GET gets a “Preparing picture” BMP with a short retry. Its validator keeps the
+waiting screen steady until the picture is ready. It confirms no page actions.
 Pending replies preserve the playlist, choice, held card and delivery pointer. A real
 pending button survives restart. A timer retries its step, motion leaves it pending.
-Uncached research photos get 150 ms to finish. A cached BMP has the ordinary
+Uncached research photos and all uncached comparisons get 150 ms to finish. A cached BMP has the ordinary
 5.5 s allowance. The 8 s deadline covers queueing and persistence. A stall can
 return 503 `render_pending`.
 
 Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
 60 s minimum. A paused frame with a picture keeps its full interval or sleeps to
-night end even on a cache miss. An empty first response keeps the retry schedule.
+night end even on a cache miss. A waiting screen keeps the retry schedule.
 The night check allows for the final save, the 9 s download of a repeated body
 with a matching validator and the full 46 s transfer and draw for a changed picture.
 If a clock change skips the next daylight window or puts morning beyond 24 hours,
@@ -885,14 +891,17 @@ The card's status line shows idle time left, last seen, expected next fetch with
 USB/charging and what has not reached the frame; its last item unfolds to each recent picture action's
 delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
 Settings changed, Smart fill, Test card, Comparison, Photo again), whatever spelling the `kind` has; a kind
-it has no name for is shown in its own words, capitalised. An action has three states (PIXD-191).
+it has no name for is shown in its own words, capitalised. An action has four states.
 “Waiting for the frame” (`pending`): no answer has carried it yet. “Sent 15:21, confirmed at the next
 fetch” (`sent`): a real GET was answered with it, and `sentAt` is the time of that answer, the newest one
 when it went out more than once; a probe, a HEAD and a fetch answered with an error send nothing. That
 includes the 503 of an answer that was ready but could not be written down within the 8 s deadline: once
 the write is through, each action gets back the answer and the time it went out with before (none, when it
 never did), and that is saved; a delivery the request's validator confirmed stays confirmed. pixdcon
-cannot see a download the frame loses, so such an action stays sent and goes out again at the next fetch.
+cannot see a download the frame loses, so such an action stays sent while its target is retried.
+While a delivery write is pending, the page shows the previous stamps. A choice or card
+withdrawn before it goes out is marked “cancelled” (`cancelled`). If it already went out,
+the next real fetch can still confirm its own ETag. A replacement picture cannot confirm it.
 It becomes “delivered” only when a later real GET acknowledges that action's offered ETag, including
 on the first 304 when the action leaves the picture unchanged (then without ever being sent); probes
 and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw. When some actions
@@ -911,7 +920,7 @@ test mode costs only once both are real numbers.
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;
 non-OpenPaper clients receive 409 `wrong_type`, non-boolean input 400 `invalid_request`.
 OpenPaper page views add `testMode: {startedAt, until}|null`, `nextFetchAt: epoch ms|null`
-and `pictureActions: [{id, kind, at, sentAt, deliveredAt, status: "pending"|"sent"|"delivered"}]` (latest 16).
+and `pictureActions: [{id, kind, at, sentAt, deliveredAt, status: "pending"|"sent"|"delivered"|"cancelled"}]` (latest 16).
 `sentAt` is null until a real answer carried the action, and for one stamped before pixdcon kept that time.
 Times are epoch milliseconds; `nextFetchAt` estimates from the last real answer's sleep,
 not an assurance that an offline frame will connect. Existing Inkplate/iPad shapes stay unchanged.
