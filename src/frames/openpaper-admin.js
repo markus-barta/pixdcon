@@ -355,10 +355,7 @@ export class OpenPaperAdmin {
     const op = this.op;
     await op.refreshAspects(name);
     const c = op.client(name);
-    const visible = new Set(op.photos(name).map((photo) => photo.guid));
-    const guid =
-      [c.comparisonPhoto, c.playlist.next, c.current?.guid].find((candidate) => typeof candidate === "string" && visible.has(candidate)) ??
-      (op.deps.album.status().set ? op.plan(name).items[0]?.guid : undefined);
+    const guid = op.previewPhoto(name);
     if (!guid || !op.deps.album.photo(guid)) throw new HttpError(404, "no_images", "No photos for this frame");
     const numbering = op.numbering();
     const settings = c.settings;

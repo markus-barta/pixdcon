@@ -1978,6 +1978,14 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   api.onInput({ target: opened });
   assert.equal(requests.length, 0, "ignore a delayed event from the detached field");
   assert.deepEqual([select.getAttribute("data-guid"), select.value], ["AAAA-2", ""]);
+  // The fake DOM doesn't mirror data-* attributes into dataset.
+  select.dataset.guid = select.getAttribute("data-guid");
+  select.value = "natural";
+  api.onInput({ target: select });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, [["PATCH", "/api/v2/frames/clients/paper/photos/AAAA-2/look", { look: "natural" }]]);
+  assert.equal(card.frame.photoLooks["AAAA-2"], "natural");
+  requests.length = state.updated = state.refreshed = 0;
   data.render.frames.paper.next = null;
   // A test card or a comparison is no photo: no field. Nor before the frame was offered one.
   for (const [more, rendering] of /** @type {Array<[Record<string, unknown>, any]>} */ ([[{ testCard: true }, data.render.frames.paper], [{ testCard: true, comparison: { guid: "AAAA-1" } }, data.render.frames.paper], [{}, { showing: null, next: null }]])) {

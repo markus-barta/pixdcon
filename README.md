@@ -443,8 +443,10 @@ Fill crops with face focus; Whole photo preserves the complete EXIF-upright imag
 panel-white borders. Matching photos only (`match_orientation`, off by default) filters
 playback, Next/Previous and Choose by the effective frame shape; aspect 0.9…1.1 matches
 both. If none of the available photos match, all available photos are used and the card
-says so. A paused photo stays when a new match arrives. Hidden, removed and repeatedly
-undecodable photos stay excluded. The test card adds a
+says so. A paused photo stays when a new match arrives. The preview, look samples and
+comparison use that held photo until another eligible photo is chosen. Auto still
+updates the picture when the frame turns. Hidden, removed and repeatedly undecodable
+photos stay excluded. The test card adds a
 “This way up” arrow and effective orientation text. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
 percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
@@ -454,8 +456,9 @@ request, with `If-None-Match` when it still has a validator. pixdcon pairs them 
 10-second wake session, measured at request arrival before the per-frame lock. Pairing uses
 only wake reason, battery, USB, charging, firmware and display: those stay fixed during a wake.
 Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
-without changing the pairing. The probe offers a picture without changing the schedule, pointer,
-pending page choice or held card; the real request decides from that untouched state. Both
+without changing the pairing. The probe leaves the schedule, pointer, pending page choice and
+held card untouched. For an unchanged paused timer it repeats the cached offer or returns 304
+on eviction, leaving any fresh rendering to the real request. Both legs
 offer the same photo unless the real request's ETag acknowledges a due timer or orientation
 matching excludes that photo after the sensor changes. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
@@ -463,8 +466,10 @@ neither request has a validator. The probe window covers the observed ~1-second 
 8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
-preserved across restart. This covers failures late in the ~9-second body transfer, a 15-second
-stall and the 1–3-second retry gaps. A new wake following a successful 200 needs about 46 seconds
+preserved across restart. An eligible successor already offered keeps its place and display
+time even when an album sync inserts a photo before it. This covers failures late in the
+~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
+following a successful 200 needs about 46 seconds
 for transfer, conversion and drawing. A new unconditional probe
 cannot match a conditional real leg. Error backoff takes at least 5 minutes. A probe alone
 still expires after 10 seconds. The snapshot lasts the full probe window so an orphan probe
@@ -519,8 +524,9 @@ restarts after the GET's worker jobs. Preview PNG conversion waits its turn.
 
 When a render needs another wake, the server holds the picture with 304. A button or
 unconditional request can instead repeat the exact previous eligible BMP and validators.
-Without an eligible repeat, a cold research photo can be delivered in calibrated JJN
-first. A later timer upgrades that same photo, even in test mode. If bytes are still
+Without an eligible repeat, a cold research photo or a first direction card can be
+delivered in calibrated JJN first. A later timer upgrades that picture, even in test
+mode. A comparison always uses its labelled methods. If bytes are still
 unavailable, even a button can get 304. A pending 304 without a known request validator
 uses a neutral warming tag and the epoch date. It cannot acknowledge an unseen picture.
 Pending replies preserve the playlist, choice, held card and delivery pointer. A real
@@ -531,9 +537,11 @@ return 503 `render_pending`.
 
 Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
-60 s minimum. A paused frame keeps its full interval or sleeps to night end even
-on a cache miss. The night check includes transfer and drawing time for a changed
-picture. Test mode keeps its 60 s poll. Failed keys also suppress early render
+60 s minimum. A paused frame with a picture keeps its full interval or sleeps to
+night end even on a cache miss. An empty first response keeps the retry schedule.
+The night check allows for the final save, the 9 s download of a repeated body
+and the full 46 s transfer and draw for a changed picture. Test mode keeps its
+60 s poll. Failed keys also suppress early render
 attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
 for that photo, preserving crop, allowed inks, tone and captions. The chosen method
 stays configured. A cache write failure after a pending reply counts toward the
@@ -794,7 +802,8 @@ explicit comparison select them. Startup,
 sync and cache clearing defer their automatic research warm-up until two minutes
 after start, including research selected by a photo's own look. A pending picture
 change on an established frame, including a caption migration, gets an immediate
-start. Explicit choices and requests can run immediately. The worker's
+start. When the expected timer will advance during that delay, the successor gets
+priority. Explicit choices and requests can run immediately. The worker's
 `RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
 Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
 the queue. These limits exclude typed-array storage and native allocations.

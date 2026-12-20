@@ -164,13 +164,11 @@ export function registerFrameRoutes(server, frames) {
   }, { summary: "OpenPaper test card with this-way-up arrow and effective orientation, without an album on its next fetch; full sleep interval or night end; stays until Next, Choose or button", ok: "{ok: true}", errors: "409 wrong_type" });
 
   server.route("POST", "/api/v2/frames/clients/:name/comparison-card", async (ctx) => {
-    const name=ctx.params.name;
-    const client=frames.openpaper.client(name);
+    const name = ctx.params.name;
     await frames.openpaper.refreshAspects(name);
-    const photos=frames.openpaper.photos(name);
-    const photo=photos.find(p=>p.guid===(client.playlist.next??client.current?.guid))??photos[0];
-    if(!photo) throw new HttpError(404,"no_images","Choose an album photo for the comparison card");
-    clients.openPaperCard(name,true,photo.guid);
+    const guid = frames.openpaper.previewPhoto(name);
+    if (!guid) throw new HttpError(404, "no_images", "Choose an album photo for the comparison card");
+    clients.openPaperCard(name, true, guid);
     await clients.save();
     frames.openpaper.prewarm(name, true);
     return server.answer({ok:true});
