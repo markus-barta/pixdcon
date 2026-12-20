@@ -444,9 +444,11 @@ panel-white borders. Matching photos only (`match_orientation`, off by default) 
 playback, Next/Previous and Choose by the effective frame shape; aspect 0.9…1.1 matches
 both. If none of the available photos match, all available photos are used and the card
 says so. A paused photo stays when a new match arrives. The preview, look samples and
-comparison use that held photo until another eligible photo is chosen. Auto still
-updates the picture when the frame turns. Hidden, removed and repeatedly undecodable
-photos stay excluded. The test card adds a
+comparison use that held photo until another eligible photo is chosen. An active
+comparison keeps its own source through Resume, even if it no longer matches the
+orientation. If that source is hidden, removed or skipped after decode failures,
+the next successful photo delivery ends the comparison. Auto still updates the
+picture when the frame turns. The test card adds a
 “This way up” arrow and effective orientation text. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
 percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
@@ -457,8 +459,9 @@ request, with `If-None-Match` when it still has a validator. pixdcon pairs them 
 only wake reason, battery, USB, charging, firmware and display: those stay fixed during a wake.
 Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
 without changing the pairing. The probe leaves the schedule, pointer, pending page choice and
-held card untouched. For an unchanged paused timer it repeats the cached offer or returns 304
-on eviction, leaving any fresh rendering to the real request. Both legs
+held card untouched. A paused timer probe can repeat the held offer from cache or return
+304 on eviction, even after a hide on another frame. The real request checks the
+effective render and the frame's validator before confirming the picture. Both legs
 offer the same photo unless the real request's ETag acknowledges a due timer or orientation
 matching excludes that photo after the sensor changes. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
@@ -467,7 +470,9 @@ neither request has a validator. The probe window covers the observed ~1-second 
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
 preserved across restart. An eligible successor already offered keeps its place and display
-time even when an album sync inserts a photo before it. This covers failures late in the
+time through album sync and migration. A cold retry can repeat those bytes while
+the new variant renders. Only a button still waiting for its first successful offer
+can leave a step for the following timer. This covers failures late in the
 ~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
 following a successful 200 needs about 46 seconds
 for transfer, conversion and drawing. A new unconditional probe
@@ -484,7 +489,10 @@ retries; an HTTP error such as 404, 500 or 503 ends that wake.
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
 it never advances early across the night pause. Days late still advances once. While the
 slideshow is paused (PIXD-193, above) no timer advances; the rest of this paragraph holds. A button or
-**Next** / **Choose a photo** requests a change; page choices apply on the next fetch.
+**Next** / **Choose a photo** requests a change. A choice waits for the next eligible
+photo fetch. While filtered out or behind a comparison it stays pending. Another
+photo's validator cannot confirm it. A new choice replaces it and clearing it
+returns the frame to its own order.
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
@@ -540,7 +548,11 @@ the scheduled sleep (one fresh interval if overdue), night end and the firmware'
 60 s minimum. A paused frame with a picture keeps its full interval or sleeps to
 night end even on a cache miss. An empty first response keeps the retry schedule.
 The night check allows for the final save, the 9 s download of a repeated body
-and the full 46 s transfer and draw for a changed picture. Test mode keeps its
+with a matching validator and the full 46 s transfer and draw for a changed picture.
+If a clock change skips the next daylight window or puts morning beyond 24 hours,
+pixdcon looks for an earlier safe minute. If the entire firmware range lacks a
+safe alarm, it logs a warning and uses the 24-hour maximum. This can happen when
+the only daylight hour falls in the spring clock gap. Test mode keeps its
 60 s poll. Failed keys also suppress early render
 attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
 for that photo, preserving crop, allowed inks, tone and captions. The chosen method

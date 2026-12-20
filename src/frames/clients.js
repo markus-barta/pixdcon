@@ -163,11 +163,13 @@ export function openPaperWakeKey(c, hiddenRev) {
   ]);
 }
 
-/** A caption migration can change the bytes but never the button decision.
- * Carry forward only a snapshot that matched before the revisions changed.
- * @param {ClientRecord} c @param {number} hiddenRev @param {number} rev @param {number} [pictureRevision] */
-function keepWake(c, hiddenRev, rev, pictureRevision) {
-  if (c.wake && c.wake.expected === openPaperWakeKey({ ...c, rev, pictureRevision }, hiddenRev))
+/** Carry forward only a snapshot that matched before the revisions changed.
+ * The real leg still checks eligibility and renders the effective variant.
+ * @param {ClientRecord} c @param {number} hiddenRev
+ * @param {{rev?:number,pictureRevision?:number,hiddenRev?:number}} before */
+function keepWake(c, hiddenRev, before) {
+  const { hiddenRev: previous = hiddenRev, ...revisions } = before;
+  if (c.wake && c.wake.expected === openPaperWakeKey({ ...c, ...revisions }, previous))
     c.wake.expected = openPaperWakeKey(c, hiddenRev);
 }
 
@@ -416,7 +418,10 @@ export class FrameClients {
         resume: storedPlaylist(raw.playlist?.resume),
       },
     };
-    if (lettersOnly) keepWake(client, hiddenRev, rev, previousRevision);
+    // Both the Natural preset and caption migrations affect rendering.
+    // Neither can turn a committed offer into a new button press.
+    if (client.wake && changed)
+      keepWake(client, hiddenRev, { rev, pictureRevision: previousRevision });
     return client;
   }
 
@@ -843,10 +848,18 @@ export class FrameClients {
     else this.#dirty();
   }
 
+  // The list revision is global. Changing it cannot turn a failed download
+  // into a new press, even when the change was on a different frame.
+  #advanceHiddenRevision() {
+    const previous = this.hidden.rev++;
+    for (const client of this.clients.values())
+      if (client.wake) keepWake(client, this.hidden.rev, { hiddenRev: previous });
+  }
+
   /** The left-out lists changed: a new rev, saved, and every waiting command poll answers now, so a frame that
    *  takes the lists from its answers (the iPad) has them at once (PIXD-139, contract 2.3.0). */
   #hiddenChanged() {
-    this.hidden.rev += 1;
+    this.#advanceHiddenRevision();
     this.#dirty();
     for (const [name, entry] of [...this.polls]) {
       this.polls.delete(name);
@@ -913,7 +926,7 @@ export class FrameClients {
     if (!this.clients.delete(name))
       throw new HttpError(404, "unknown_client", `No frame named ${name}`);
     // Its own left-out photos go with it; those left out for every frame stay.
-    if (this.hidden.frames.delete(name)) this.hidden.rev += 1;
+    if (this.hidden.frames.delete(name)) this.#advanceHiddenRevision();
     const poll = this.polls.get(name);
     if (poll) {
       poll.wake.abort();
@@ -1018,7 +1031,7 @@ export class FrameClients {
         }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
-        if (inactive) keepWake(client, this.hidden.rev, client.rev - 1, client.pictureRevision);
+        if (inactive) keepWake(client, this.hidden.rev, { rev: client.rev - 1 });
         else if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);
       }
     }

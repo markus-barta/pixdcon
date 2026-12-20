@@ -761,9 +761,8 @@ export class FramesService {
       if (client.type === "openpaper") {
         await this.openpaper.refreshAspects(name);
         const photo = client.current ? this.openpaper.photoView(name, client.current.guid) : null;
-        const available = new Set(this.openpaper.playbackPhotos(name).map(p => p.guid));
-        const pending = client.playlist.next && available.has(client.playlist.next) ? client.playlist.next :
-          (!client.current || !available.has(client.current.guid) ? this.openpaper.plan(name).items[0]?.guid : null);
+        const { choice, current } = this.openpaper.playback(name);
+        const pending = choice ?? (current ? null : this.openpaper.plan(name).items[0]?.guid);
         frames[name] = { total: 0, ready: 0, queued: 0,
           showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt: this.openpaper.nextAt(name), offered: true } : null,
           next: pending ? this.openpaper.photoView(name, pending) : null };

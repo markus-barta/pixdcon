@@ -185,7 +185,7 @@ export class OpenPaperAdmin {
   comparison(name) {
     const op = this.op;
     const c = op.client(name);
-    if (!c.testCard || !c.comparisonPhoto) return null;
+    if (!c.comparisonPhoto || !op.playback(name).card) return null;
     const guid = c.comparisonPhoto;
     const request = op.request(name, guid, true);
     const { state, progress, etaMs, error } = op.jobs.status(request);
