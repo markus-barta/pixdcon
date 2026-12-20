@@ -336,7 +336,9 @@ often as before, so all of that reaches it as soon as before.
 
 - **OpenPaper:** it takes effect at once. A timer wake keeps its picture: the frame names it
   (`If-None-Match`), gets 304 and sleeps a full interval, to the night's end when that would fall
-  into the night. The pointer and its time stay, so after Resume a picture whose time has passed
+  into the night. Pause changes nothing else about its sleep: a button step, a page change or an
+  upgrade whose render is not ready at a wake is asked for again a minute later, as without pause.
+  The pointer and its time stay, so after Resume a picture whose time has passed
   changes at the next timer wake, and one whose time has not changes when it would have. The real
   fetch decides by the pause as it stands then: paused between a wake's probe and its real fetch,
   the picture stays; resumed there, a due timer steps.
@@ -465,8 +467,10 @@ without changing the pairing. The probe leaves the schedule, pointer, pending pa
 held card untouched. A paused timer probe repeats the held offer from cache or returns
 the built-in waiting picture on eviction, without starting a render. If the probe
 never arrived, the server cannot distinguish a real GET without a validator from
-a probe. Either way the frame gets a usable BMP. A page edit or mode expiry between
-legs changes the playback decision while preserving the pair. The real request
+a probe. Either way the frame gets a usable BMP. The pair is made of the device's
+facts alone: no setting, revision, mode or left-out list is part of it. A page edit,
+a hide on any frame, a mode change, a restart or a migration between two legs can
+change what is answered, never which wake a request belongs to. The real request
 checks the current selection, render and validator. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
 neither request has a validator. The probe window covers the observed ~1-second pair and the
@@ -474,7 +478,12 @@ neither request has a validator. The probe window covers the observed ~1-second 
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
 preserved across restart. An eligible successor already offered keeps its place and display
-time through album sync, migration, look and settings edits and mode changes. A cold retry can repeat those bytes while
+time through album sync, migration, look and settings edits and mode changes, in the variant
+valid at the retry. Three things replace it: the photo stopped being eligible, the page
+asked for a card since, or the page queued a choice the wake did not start with. Selection
+then runs again from where the wake started, so the press or the due timer still counts
+once. A press leaves only the card it found: a card requested after the press, or after
+its answer, is shown. A cold retry can repeat those bytes while
 the new variant renders. Only a button still waiting for its first successful offer
 can leave a step for the following timer. This covers failures late in the
 ~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
@@ -512,7 +521,9 @@ offers the same photo again, without skipping ahead.
 Left-out photos and photos removed from the album are skipped. First delivery with
 no eligible picture returns 404 `no_images`. If an established frame loses its
 album, a conditional GET keeps the panel with 304. An unconditional GET can get
-the waiting picture. Neither sends excluded photo bytes. The preview says
+the waiting picture. Neither sends excluded photo bytes. The frame then sleeps one
+interval (to night end at night, 60 s in test mode): no render is outstanding, so
+there is nothing to ask again for in a minute. The preview says
 **Offered to the frame** because the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
@@ -551,15 +562,21 @@ if pixdcon remembers an earlier offer. When neither a render nor a repeat is ava
 that GET gets a “Preparing picture” BMP with a short retry. Its validator keeps the
 waiting screen steady until the picture is ready. It confirms no page actions.
 Pending replies preserve the playlist, choice, held card and delivery pointer. A real
-pending button survives restart. A timer retries its step, motion leaves it pending.
+pending button survives restart. A timer retries its step, motion leaves it pending
+and keeps the short retry, so a wake by motion or reset in between cannot postpone
+the step to the next scheduled change.
 Uncached research photos and all uncached comparisons get 150 ms to finish. A cached BMP has the ordinary
 5.5 s allowance. The 8 s deadline covers queueing and persistence. A stall can
 return 503 `render_pending`.
 
-Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
+Sleep follows what is outstanding after the answer, and pause has no say in it.
+Pending sleep (a render not ready, a button step owed, an upgrade, a waiting screen)
+starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
-60 s minimum. A paused frame with a picture keeps its full interval or sleeps to
-night end even on a cache miss. A waiting screen keeps the retry schedule.
+60 s minimum. An unchanged picture is never pending: when the validator names the
+last offer and that offer's render key is still the effective one, the answer is 304
+with the scheduled sleep and without a render, on a cache miss too, in every mode
+and for timer, motion and reset wakes alike.
 The night check allows for the final save, the 9 s download of a repeated body
 with a matching validator and the full 46 s transfer and draw for a changed picture.
 If a clock change skips the next daylight window or puts morning beyond 24 hours,

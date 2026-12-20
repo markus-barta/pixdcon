@@ -867,6 +867,9 @@ test("OpenPaper test mode: old or malformed served flags revive false; probes, H
     await s.frames().clients.load();
     assert.equal(s.frames().clients.get("paper").testMode?.served, false);
   }
+  // The frame's next wake: inside the 10 s of the wake before, an
+  // unconditional GET would be a retry of that wake's real leg.
+  await s.clock.advance(60_000);
   await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
   await s.device.probe();
   assert.equal(s.frames().clients.get("paper").testMode?.served, false);
@@ -1235,6 +1238,10 @@ test("OpenPaper: failed first download and failed render never skip; settings re
   assert.equal(s.device.sleep, 300);
   const oldEtag = s.device.etag;
   await s.patch({ saturation: 0.6 });
+  // A minute on, as the frame's shortest sleep. A validator that names A
+  // within 10 s of the validator-less leg would say the frame held A all
+  // along, which makes the overdue pointer step (the orphan-probe rule).
+  await s.clock.advance(60_000);
   await s.device.wake();
   assert.equal(s.current()?.guid, "a");
   assert.equal(s.current()?.since, first?.since);
@@ -2495,6 +2502,9 @@ test("OpenPaper real firmware: probe only preserves initial, chosen, due and car
     "comparison-card",
   ]) {
     if (mode === "due") await s.clock.advance(5 * 60_000);
+    // Each mode is a wake of its own, at least the shortest sleep after the
+    // one before. Inside 10 s an unconditional GET is a leg of that wake.
+    else if (mode !== "initial") await s.clock.advance(60_000);
     if (mode === "choice")
       await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "d" });
     if (mode.endsWith("card"))
@@ -4119,6 +4129,7 @@ test("OpenPaper v3: a paused validator survives eviction, pending changes sleep 
   op.prewarm = () => {};
   await op.jobs.clear();
   let attempts = 0;
+  const render = s.render.renderSpectra;
   s.render.renderSpectra = async () => {
     attempts++;
     throw Object.assign(new Error("busy"), { code: "POOL_UNAVAILABLE" });
@@ -4137,8 +4148,12 @@ test("OpenPaper v3: a paused validator survives eviction, pending changes sleep 
   assert.equal(op.client("paper").nextFetchAt, morning);
   assert.equal(op.retrySeconds("paper", 0), 60, "job backoff is independent");
   await s.clock.advance(morning - s.clock.now());
-  await s.device.wake();
-  assert.equal(s.device.sleep, 10800);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.sleep, 60, "by day the outstanding change is asked for again in a minute, paused or not");
+  s.render.renderSpectra = render;
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.device.sleep, 10800, "nothing outstanding: a full interval");
 });
 
 test("OpenPaper pause: a 24-hour alarm stays outside the night when the clocks go back", async (t) => {
@@ -4386,7 +4401,9 @@ test("OpenPaper pause: a repeated 200 downloads without drawing, its alarm still
   op.prewarm = () => {};
   await op.jobs.clear("b");
   s.render.renderSpectra = async () => { throw Object.assign(new Error("busy"), { code: "POOL_UNAVAILABLE" }); };
-  const at = Date.parse("2026-12-10T18:59:55Z"); // 19:59:55 in Vienna
+  // The step is owed, so the frame asks again after a minute (as without
+  // pause). 22:58:55 in Vienna: that minute and the nine-second body end at 23:00:04.
+  const at = Date.parse("2026-12-10T21:58:55Z");
   await s.clock.advance(at - s.clock.now());
   const tag = s.device.etag;
   const result = await s.device.wake({ wake: "button" });
@@ -4394,6 +4411,7 @@ test("OpenPaper pause: a repeated 200 downloads without drawing, its alarm still
   const alarm = s.clock.now() + s.device.sleep * 1000;
   assert.ok(alarm >= Date.parse("2026-12-11T06:00:00Z"), "the nine-second body crosses 23:00");
   assert.equal((await s.disk()).clients.paper.nextFetchAt, alarm);
+  assert.equal(op.client("paper").retryButton, true);
 });
 
 for (const changed of [true, false])
@@ -4454,7 +4472,7 @@ wakeMatrix.push({ name: "changing inactive Edge during the real button render pr
   }
   assert.equal((await real).status, 200);
   assert.deepEqual([s.current()?.guid, s.device.draws, s.current()?.etag], ["b", 2, s.device.etag]);
-  assert.equal(op.client("paper").wake?.expected, op.wakeKey(op.client("paper")));
+  assert.equal(op.client("paper").wake?.offered?.guid, "b", "the wake holds its answer for a retry");
   s.frames().clients.pause("paper", true);
   return { guid: "b", status: 304, headers: button.headers };
 } });
@@ -4873,7 +4891,9 @@ for (const classic of [true, false])
       await op.jobs.clear("b");
       const render = s.render.renderSpectra;
       s.render.renderSpectra = async () => { throw busy(); };
-      await s.clock.advance(Date.parse("2026-12-10T18:59:55Z") - s.clock.now());
+      // 22:58:55 in Vienna. The owed step is retried after a minute, and
+      // that minute with the repeated body's nine seconds ends in the night.
+      await s.clock.advance(Date.parse("2026-12-10T21:58:55Z") - s.clock.now());
       const tag = s.device.etag;
       const repeat = await s.device.wake({ wake: "button" });
       assert.deepEqual([repeat.status, s.device.draws, s.device.etag, op.client("paper").retryButton], [200, 1, tag, true]);
@@ -5144,7 +5164,7 @@ wakeMatrix.push({
     };
     await s.call("POST", paperPath + "/test-card");
     const recovered = await s.device.wake();
-    assert.deepEqual([recovered.status, quick, s.device.sleep], [200, 1, 10800]);
+    assert.deepEqual([recovered.status, quick, s.device.sleep], [200, 1, 60]);
     assert.deepEqual(recovered.body, cardTemplate);
     assert.equal(op.client("paper").lastPicture?.key, op.request("paper", "test-card", true, true).key);
     s.render.renderSpectraCard = render;
@@ -5770,7 +5790,7 @@ wakeMatrix.push({
     await s.clock.advance(60_000);
     const deliveredAt = s.clock.now();
     const held = await s.device.wake({ between: async () => assert.deepEqual(states(), ["sent", "pending"]) });
-    assert.deepEqual([held.status, held.headers.get("etag"), s.device.sleep], [304, previous, 10800]);
+    assert.deepEqual([held.status, held.headers.get("etag"), s.device.sleep], [304, previous, 60]);
     assert.deepEqual(playback(s), before);
     assert.deepEqual(states(), ["delivered", "pending"]);
     const [choice, card] = (await s.disk()).clients.paper.pictureActions.slice(-2);
@@ -5859,6 +5879,478 @@ for (const result of ["success", "failure", "deferred"])
       assert.equal(clients.get("paper").nextFetchAt === before[3], result === "failure");
       return { guid: "b", status: success ? 304 : 200 };
     },
+  });
+
+// Fable round. Sleep follows what is outstanding, never pause. A wake is
+// its device facts. An unchanged picture has one definition.
+for (const work of ["button", "setting", "upgrade"])
+  wakeMatrix.push({
+    name: `paused with a ${work} outstanding retries within a minute`,
+    async run(s) {
+      const { clients, openpaper: op } = s.frames();
+      clients.pause("paper", true);
+      if (work === "upgrade") await s.patch({ look: "natural" });
+      else await s.device.wake();
+      await waitFor(() => !op.jobs.pending.size);
+      op.prewarm = () => {};
+      await op.jobs.clear(work === "button" ? "b" : undefined);
+      const render = s.render.renderSpectra;
+      s.render.renderSpectra = async (file, options) => {
+        if (work !== "upgrade" || options.dither === "feedback") throw busy();
+        return render(file, options);
+      };
+      await s.clock.advance(600_000);
+      if (work === "setting") await s.patch({ brightness: 1.1 });
+      const tag = s.device.etag;
+      const reply = await s.device.wake(work === "button" ? { wake: "button" } : {});
+      // A repeated body and its validator, a held picture, or the calibrated first picture.
+      assert.deepEqual([reply.status, s.device.draws], work === "setting" ? [304, 1] : [200, 1]);
+      if (work !== "upgrade") assert.equal(s.device.etag, tag);
+      assert.equal(s.device.sleep, 60, "outstanding work is retried, paused or not");
+      assert.equal(clients.get("paper").retryButton, work === "button");
+      assert.equal(!!clients.get("paper").lastPicture?.upgrade, work === "upgrade");
+      s.render.renderSpectra = render;
+      const guid = work === "button" ? "b" : "a";
+      await op.rendered("paper", guid);
+      return { guid, status: 200, check() {
+        assert.equal(s.current()?.renderKey, op.key("paper", guid));
+        assert.equal(s.device.sleep, 10800, "nothing outstanding: the paused frame sleeps its interval");
+      } };
+    },
+  });
+
+for (const between of ["motion", "reset"])
+  wakeMatrix.push({
+    name: `an owed button step keeps its short retry through a ${between} wake`,
+    async run(s) {
+      const { clients, openpaper: op } = s.frames();
+      await s.device.wake();
+      await waitFor(() => !op.jobs.pending.size);
+      op.prewarm = () => {};
+      await op.jobs.clear("b");
+      const render = s.render.renderSpectra;
+      s.render.renderSpectra = async () => { throw busy(); };
+      await s.clock.advance(600_000);
+      const tag = s.device.etag;
+      assert.equal((await s.device.wake({ wake: "button" })).status, 200);
+      assert.deepEqual([s.device.etag, s.device.sleep, clients.get("paper").retryButton], [tag, 60, true]);
+      // Someone still stands at the frame: it wakes again before its minute is over.
+      await s.clock.advance(20_000);
+      const before = playback(s);
+      assert.equal((await s.device.wake({ wake: between })).status, 304);
+      assert.deepEqual(playback(s), before, "motion and reset never pay the step");
+      assert.deepEqual([s.device.sleep, clients.get("paper").retryButton], [60, true],
+        "the step is still owed, so the alarm stays short");
+      s.render.renderSpectra = render;
+      return { guid: "b", status: 200, check() {
+        assert.equal(s.device.sleep, 10800);
+      } };
+    },
+  });
+
+for (const cause of ["album unset", "all left out", "album unset and the panel lost its picture"])
+  wakeMatrix.push({
+    name: `nothing eligible keeps the panel and sleeps an interval, ${cause}`,
+    async run(s) {
+      const { clients, openpaper: op } = s.frames();
+      await s.device.wake();
+      const before = playback(s);
+      const keys = ["A", "B", "C", "D"];
+      if (cause === "all left out") for (const key of keys) clients.hide("paper", key, "device");
+      else s.album.setSource(null);
+      const lost = cause.endsWith("picture");
+      if (lost) s.device.error();
+      await s.clock.advance(600_000);
+      const tag = s.device.etag;
+      const reply = await s.device.wake();
+      // Nothing is being rendered, so there is nothing to ask again for in a minute.
+      assert.deepEqual([reply.status, s.device.sleep], [lost ? 200 : 304, 10800]);
+      if (lost) readOpenPaperBmp(reply.body);
+      else assert.equal(s.device.etag, tag);
+      assert.deepEqual(playback(s).current, before.current);
+      assert.equal(op.client("paper").nextFetchAt, s.clock.now() + 10_800_000 + (lost ? TRANSFER_DRAW_MS - BODY_TRANSFER_MS : 0));
+      if (cause === "all left out") for (const key of keys) clients.unhide("paper", key, "device");
+      else s.album.setSource("synthetic");
+      // The picture's time passed while nothing could be shown: an acknowledged timer steps, a lost one redraws.
+      return { guid: lost ? "a" : "b", status: 200 };
+    },
+  });
+
+for (const wake of ["motion", "reset", "early timer"])
+  wakeMatrix.push({
+    name: `a running frame's unchanged picture needs no render after eviction, ${wake}`,
+    async run(s) {
+      const { openpaper: op } = s.frames();
+      await s.patch({ look: "natural" });
+      await op.rendered("paper", "a");
+      await s.device.wake();
+      await waitFor(() => !op.jobs.pending.size);
+      op.prewarm = () => {};
+      await op.jobs.clear();
+      const rendered = op.rendered.bind(op);
+      let attempts = 0;
+      op.rendered = async () => { attempts++; throw busy(); };
+      await s.clock.advance(600_000);
+      const tag = s.device.etag;
+      const before = playback(s);
+      const options = wake === "early timer" ? {} : { wake };
+      await s.device.probe(options);
+      const probes = attempts;
+      const reply = await s.device.real(options);
+      assert.deepEqual([reply.status, attempts - probes, s.device.etag], [304, 0, tag]);
+      assert.equal(s.device.sleep, 10800 - 600 - BODY_TRANSFER_MS / 1000, "the rest of its interval, no render retry");
+      assert.deepEqual(playback(s).current, before.current);
+      op.rendered = rendered;
+      await op.rendered("paper", "b");
+      return { guid: "b", status: 200 };
+    },
+  });
+
+for (const order of ["after the failed body", "between probe and fetch", "again after the press left it"])
+  wakeMatrix.push({
+    name: `a Test card requested ${order} of a button wake is shown, the press steps at most once`,
+    async run(s) {
+      const { clients } = s.frames();
+      clients.pause("paper", true);
+      await s.device.wake();
+      const again = order.startsWith("again");
+      if (again) {
+        // The card is on the panel when the button is pressed.
+        await s.call("POST", paperPath + "/test-card");
+        await s.clock.advance(60_000);
+        assert.equal((await s.device.wake()).body.equals(cardTemplate), true);
+      }
+      await s.clock.advance(600_000);
+      const button = { wake: "button" };
+      const retried = order !== "between probe and fetch";
+      await s.device.probe(button);
+      if (retried) {
+        const failed = await s.device.real({ ...button, failDownload: true });
+        assert.deepEqual([failed.retryable, s.current()?.guid, clients.get("paper").testCard], [true, "b", false]);
+      }
+      const card = await s.call("POST", paperPath + "/test-card");
+      assert.deepEqual([card.status, card.body.ok], [200, true]);
+      await s.clock.advance(1000);
+      const draws = s.device.draws;
+      const reply = await s.device.real(button);
+      // The page was told the card is coming. A panel that still shows it keeps it.
+      assert.equal(reply.status, again ? 304 : 200);
+      if (!again) assert.equal(reply.body.equals(cardTemplate), true);
+      assert.equal(s.device.bmp?.equals(cardTemplate), true);
+      assert.equal(s.device.draws, draws + Number(!again));
+      const guid = retried ? "b" : "a";
+      assert.deepEqual([s.current()?.guid, clients.get("paper").testCard, clients.get("paper").retryButton], [guid, true, false]);
+      await s.restart();
+      return { guid, status: 304, check() {
+        const c = s.frames().clients;
+        assert.equal(c.view("paper").pictureActions?.at(-1)?.status, "delivered");
+        assert.equal(c.get("paper").testCard, true);
+      } };
+    },
+  });
+
+wakeMatrix.push({
+  name: "the offered photo is left out before the retry: the press moves on once, from where it started",
+  async run(s) {
+    const { clients } = s.frames();
+    clients.pause("paper", true);
+    await s.device.wake();
+    await s.clock.advance(600_000);
+    const button = { wake: "button" };
+    await s.device.probe(button);
+    const failed = await s.device.real({ ...button, failDownload: true });
+    assert.deepEqual([failed.retryable, s.current()?.guid], [true, "b"]);
+    clients.hide("paper", "B", "device");
+    await s.clock.advance(1000);
+    assert.equal((await s.device.real(button)).status, 200);
+    assert.deepEqual([s.current()?.guid, s.device.draws, clients.get("paper").retryButton], ["c", 2, false]);
+    return { guid: "c", status: 304 };
+  },
+});
+
+wakeMatrix.push({
+  name: "a page choice between a failed button body and its retry is delivered instead, once",
+  async run(s) {
+    const { clients } = s.frames();
+    clients.pause("paper", true);
+    await s.device.wake();
+    await s.clock.advance(600_000);
+    const button = { wake: "button" };
+    await s.device.probe(button);
+    const failed = await s.device.real({ ...button, failDownload: true });
+    assert.deepEqual([failed.retryable, s.current()?.guid], [true, "b"]);
+    assert.equal((await s.call("POST", paperPath + "/next", { photo: "d" })).status, 200);
+    await s.clock.advance(1000);
+    assert.equal((await s.device.real(button)).status, 200);
+    assert.deepEqual([s.current()?.guid, clients.get("paper").playlist.next, s.device.draws], ["d", null, 2]);
+    await s.restart();
+    return { guid: "d", status: 304, check() {
+      assert.equal(s.frames().clients.view("paper").pictureActions?.at(-1)?.status, "delivered");
+      assert.equal(s.frames().openpaper.plan("paper").items[0].guid, "a", "D closed the date round");
+    } };
+  },
+});
+
+wakeMatrix.push({
+  name: "a choice queued before the wake cannot replace its committed offer on the retry",
+  async run(s) {
+    const match = await fallbackFrame(s);
+    const { clients, openpaper: op } = s.frames();
+    assert.equal((await s.call("POST", paperPath + "/next", { photo: "b" })).status, 200);
+    match(); // E is the first match: the queued B is filtered, the paused A stays.
+    await op.rendered("paper", "e");
+    const button = { wake: "button" };
+    await s.device.probe(button);
+    const failed = await s.device.real({ ...button, failDownload: true });
+    assert.deepEqual([failed.retryable, s.current()?.guid, clients.get("paper").playlist.next], [true, "e", "b"]);
+    // E stops matching: every photo is eligible again, the older choice too.
+    Object.assign(s.photos[4], { width: 60, bytes: 2 });
+    await op.refreshAspects("paper");
+    assert.equal(op.playback("paper").choice, "b");
+    await op.rendered("paper", "e");
+    await s.clock.advance(1000);
+    assert.equal((await s.device.real(button)).status, 200);
+    assert.deepEqual([s.current()?.guid, clients.get("paper").playlist.next, s.device.draws], ["e", "b", 2]);
+    await op.rendered("paper", "b");
+    return { guid: "b", status: 200, check() {
+      assert.equal(clients.get("paper").playlist.next, null);
+      assert.equal(clients.view("paper").pictureActions?.find(a => a.kind === "Choose photo")?.status, "sent");
+    } };
+  },
+});
+
+// Fable round. The matrix names cases. These seeded sequences do not: wakes
+// of every reason with lost bodies and retries, page actions before a wake and
+// between its legs, restarts, evictions, a renderer without room, a hidden or
+// removed photo, pause and test mode, in an order nobody chose. After every
+// leg they check what must hold whatever came before:
+//   1. every answer is 200 or 304, and a 304 never meets an empty panel (the firmware double asserts that);
+//   2. a probe commits nothing, and a page action alone never moves the pointer;
+//   3. one wake moves the pointer at most once, plus once per navigation, hide or removal made during it;
+//   4. on a paused or test-mode frame a wake moves it only for a reason: a person's navigation, a photo that
+//      left, or (a timer) a step a press is owed; motion and reset never pay that step;
+//   5. a card asked for during a wake outlives it and leaves no step owed; no other wake drops a card, except
+//      a timer paying the step of a press that found it, or a comparison whose source left;
+//   6. a chosen photo comes with the next answered 200 unless a card covers it;
+//   7. no alarm falls into the night outside test mode, with the draw counted;
+//   8. the panel never redraws the bytes it shows;
+//   9. sleep follows what is outstanding: 60 s while a step or an upgrade is owed, the interval on a paused
+//      frame that confirmed its picture with nothing open;
+//  10. with the renderer back the frame ends on the server's last offer, nothing owed, on an eligible photo.
+// A second wake starts at least 31 s after the one before: two presses inside the wake windows share one
+// decision by contract (tested by name above).
+const SEQUENCE_SEEDS = 16;
+const SEQUENCE_STEPS = 40;
+const viennaClock = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Vienna", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const inDefaultNight = (/** @type {number} */ at) => { const time = viennaClock.format(at); return time >= "23:00" || time < "07:00"; };
+
+for (let seed = 1; seed <= SEQUENCE_SEEDS; seed++)
+  test(`OpenPaper sequences: seed ${seed} keeps the delivery invariants`, async (t) => {
+    const s = await stack(t);
+    let state = (seed * 7919 + 13) >>> 0;
+    const random = () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let v = Math.imul(state ^ (state >>> 15), 1 | state);
+      v = (v + Math.imul(v ^ (v >>> 7), 61 | v)) ^ v;
+      return ((v ^ (v >>> 14)) >>> 0) / 4294967296;
+    };
+    /** @template T @param {T[]} list @returns {T} */
+    const pick = (list) => list[Math.floor(random() * list.length)];
+    /** @type {string[]} */
+    const trail = [];
+    const note = (/** @type {string} */ line) => trail.push(`${new Date(s.clock.now()).toISOString().slice(11, 19)} ${line}`);
+    const fail = (/** @type {string} */ message) => assert.fail(`${message}\n  seed ${seed}, last steps:\n  ${trail.slice(-30).join("\n  ")}`);
+    const client = () => s.frames().clients.get("paper");
+    const pointer = () => client().current?.guid ?? null;
+    const paused = () => client().paused === true;
+    const testing = () => { const mode = client().testMode; return !!mode && mode.until > s.clock.now(); };
+    const card = () => s.frames().openpaper.playback("paper").card !== null;
+    const renderer = { photo: s.render.renderSpectra, card: s.render.renderSpectraCard };
+    let noRoom = false;
+    s.render.renderSpectra = async (file, options) => { if (noRoom) throw busy(); return renderer.photo(file, options); };
+    s.render.renderSpectraCard = async (options) => { if (noRoom) throw busy(); return renderer.card(options); };
+    await s.patch({ interval_min: 30 });
+    // What the checks need to know of the past. `nav`: a person's request, a hide or a removal that may move
+    // the pointer at a later wake. `owed`: a press answered without its step. `choice`: a photo asked for.
+    /** @type {{nav: boolean, owed: boolean, choice: string|null, card: boolean, established: boolean, left: Set<string>, removed: WakeStack["photos"][number]|null}} */
+    const model = { nav: false, owed: false, choice: null, card: false, established: false, left: new Set(), removed: null };
+    const page = async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body = undefined) => {
+      const reply = await s.call(method, paperPath + path, body);
+      note(`page ${method} ${path || "/"} ${body === undefined ? "" : JSON.stringify(body)} -> ${reply.status}`);
+      return reply;
+    };
+    /** One thing a person or the surroundings do. @param {boolean} inWake @returns {Promise<number>} pointer moves it may explain */
+    const act = async (inWake) => {
+      const kind = pick(["setting", "setting", "look", "frame look", "choose", "step", "clear", "test card", "comparison", "back",
+        "pause", "test mode", "hide", "show", "evict", "no room", "restart", "lost picture", "album"]);
+      if (kind === "setting") await page("PATCH", "", { settings: { brightness: pick([0.9, 1, 1.1, 1.2]) } });
+      else if (kind === "look") await page("PATCH", `/photos/${pick(["a", "b", "c", "d"])}/look`, { look: pick(["vivid", "natural", null]) });
+      else if (kind === "frame look") await page("PATCH", "", { settings: { look: pick(["natural", "vivid"]) } });
+      else if (kind === "choose" || kind === "step") {
+        const reply = await page("POST", "/next", kind === "step" ? { step: pick([1, -1]) } : { photo: pick(["a", "b", "c", "d"]) });
+        if (reply.status !== 200) return 0;
+        Object.assign(model, { nav: true, owed: false, card: false, choice: reply.body?.next?.guid ?? null });
+        return 1;
+      } else if (kind === "clear") {
+        await page("POST", "/next", { photo: null });
+        Object.assign(model, { owed: false, card: false, choice: null });
+      } else if (kind === "test card" || kind === "comparison") {
+        // A card replaces a step a press is owed, as every request with a target does.
+        if ((await page("POST", kind === "comparison" ? "/comparison-card" : "/test-card")).status === 200)
+          Object.assign(model, { owed: false, card: true });
+      } else if (kind === "back") {
+        if ((await page("DELETE", "/comparison-card")).body?.ended) model.owed = false;
+        model.card = card();
+      } else if (kind === "pause") await page("POST", "/commands", { name: paused() ? "resume" : "pause" });
+      else if (kind === "test mode") await page("POST", "/test-mode", { enabled: !testing() });
+      else if (kind === "hide" && model.left.size < 2) {
+        const guid = pick(["a", "b", "c", "d"]);
+        if (!s.frames().clients.hide("paper", guid.toUpperCase(), "device")) return 0;
+        note(`left out ${guid}`);
+        model.left.add(guid);
+        Object.assign(model, { nav: true, card: card(), choice: model.choice === guid ? null : model.choice });
+        return 1;
+      } else if (kind === "show") {
+        const guid = [...model.left].find(key => key !== model.removed?.guid);
+        if (guid && s.frames().clients.unhide("paper", guid.toUpperCase(), "device")) { note(`shown again ${guid}`); model.left.delete(guid); }
+      } else if (kind === "evict") { await s.frames().openpaper.jobs.clear(); note("render cache cleared"); }
+      else if (kind === "no room") { noRoom = !noRoom; note(`renderer ${noRoom ? "has no room" : "is back"}`); }
+      else if (kind === "restart") { await s.restart(); note("restart"); }
+      else if (kind === "lost picture" && !inWake) { s.device.error(); note("the panel lost its picture"); }
+      else if (kind === "album") {
+        const at = s.photos.findIndex(photo => photo.guid === "d");
+        if (at >= 0 && model.left.size < 2) {
+          model.removed = s.photos.splice(at, 1)[0];
+          note("the album lost d");
+          model.left.add("d");
+          Object.assign(model, { nav: true, card: false, choice: model.choice === "d" ? null : model.choice });
+          return 1;
+        }
+        if (at < 0 && model.removed) {
+          s.photos.push(model.removed);
+          model.removed = null;
+          note("the album has d again");
+          if (!s.frames().clients.hiddenFor("paper").has("D")) model.left.delete("d");
+        }
+      }
+      return 0;
+    };
+    /** One wake as the firmware makes it: probe, real GET, up to two retries of a lost body.
+     * @param {string} reason @param {number} lostBodies @param {boolean} interleave page actions between its legs */
+    const wake = async (reason, lostBodies, interleave) => {
+      const device = s.device;
+      device.wakes++;
+      const options = { wake: reason };
+      const from = pointer();
+      const owedAtStart = model.owed;
+      const shown = device.bmp;
+      const drawn = device.draws;
+      let at = from, moves = 0, allowed = 1, movedWhileHeld = false, navAfterMove = false, cardAskedInside = false;
+      let withoutRoom = noRoom;
+      const before = playback(s);
+      const probe = await device.probe(options).catch(() => null);
+      if (probe && model.established && probe.status !== 200 && probe.status !== 304) fail(`the probe was answered ${probe.status}`);
+      assert.deepEqual(playback(s), before, `seed ${seed}: a probe commits nothing`);
+      const between = async () => {
+        if (!interleave || random() >= 0.45) return;
+        const hadCard = model.card;
+        const explains = await act(true);
+        allowed += explains;
+        if (explains) navAfterMove = true;
+        if (!hadCard && model.card) cardAskedInside = true;
+        if (pointer() !== at) fail(`a page action alone moved the pointer from ${at} to ${pointer()}`);
+      };
+      await between();
+      /** @type {Awaited<ReturnType<typeof device.real>>|null} */
+      let last = null;
+      for (let attempt = 0; ; attempt++) {
+        const reply = last = await device.real({ ...options, failDownload: attempt < lostBodies,
+          headers: { "X-OpenPaper-WiFi-RSSI": String(-68 - attempt) } });
+        const c = client();
+        note(`${reason} leg ${attempt}: ${reply.status}${reply.retryable ? ", body lost" : ""}, sleep ${device.sleep}, pointer ${pointer()}` +
+          `${c.testCard ? ", card" : ""}${c.retryButton ? ", step owed" : ""}`);
+        if (reply.status !== 200 && reply.status !== 304) fail(`a ${reason} fetch was answered HTTP ${reply.status}`);
+        if (pointer() !== at) {
+          moves++;
+          at = pointer();
+          navAfterMove = false;
+          movedWhileHeld ||= paused() || testing();
+        }
+        withoutRoom ||= noRoom;
+        const answered = !reply.retryable;
+        if (answered && reply.status === 200 && device.draws > drawn && shown && device.bmp && shown.equals(device.bmp) &&
+            !device.bmp.equals(cardTemplate)) // the synthetic card ignores its settings, the real one does not
+          fail("the panel redrew the bytes it showed");
+        if (!testing()) {
+          const alarm = s.clock.now() + device.sleep * 1000;
+          for (const draw of [0, answered && reply.status === 200 ? 37_000 : 0])
+            if (inDefaultNight(alarm + draw)) fail(`the alarm falls into the night: ${viennaClock.format(alarm + draw)}`);
+          const morning = viennaClock.format(alarm) === "07:00";
+          const outstanding = c.retryButton || c.lastPicture?.upgrade;
+          if (answered && outstanding && device.sleep !== 60 && !morning && !inDefaultNight(s.clock.now() + 114_000))
+            fail(`a step or an upgrade is outstanding but the frame sleeps ${device.sleep} s`);
+          const open = (c.pictureActions ?? []).some(action => !action.cancelled && action.deliveredAt === null);
+          if (answered && paused() && !withoutRoom && reply.status === 304 && device.etag === c.lastPicture?.etag &&
+              !outstanding && !open && device.sleep !== 1800 && !morning)
+            fail(`nothing is outstanding on a paused frame but it sleeps ${device.sleep} s`);
+        }
+        if (answered || attempt === 2) {
+          if (reply.failed) device.error();
+          break;
+        }
+        await between();
+        await s.clock.advance(attempt === 0 ? 1000 : 3000);
+      }
+      if (moves > allowed) fail(`${moves} pointer moves in one ${reason} wake, ${allowed} explained: ${from} -> ${at}`);
+      if (reason !== "button" && moves && from !== null && !model.nav &&
+          !(reason === "timer" && (owedAtStart || model.owed || !movedWhileHeld)))
+        fail(`a ${reason} wake moved a held frame without a reason: ${from} -> ${at}`);
+      if (cardAskedInside && model.card && !client().testCard) fail("a card the page asked for during the wake was dropped by it");
+      if (cardAskedInside && model.card && client().retryButton) fail("a press superseded by a card left a step owed");
+      if (reason !== "button" && model.card && !client().testCard && !(reason === "timer" && owedAtStart))
+        fail(`a ${reason} wake dropped the card the page asked for`);
+      if (!cardAskedInside) model.card = card();
+      const answered = last && !last.retryable;
+      if (answered && last?.status === 200 && model.choice && !withoutRoom && !client().testCard &&
+          !model.left.has(model.choice) && pointer() !== model.choice)
+        fail(`the chosen ${model.choice} did not come: pointer ${pointer()}`);
+      if (pointer() === model.choice) model.choice = null;
+      if (moves) {
+        model.nav = navAfterMove;
+        if (reason === "button" || reason === "timer") model.owed = false;
+      }
+      if (reason === "button" && !moves && !cardAskedInside) model.owed = true;
+      if (answered && device.bmp) model.established = true;
+    };
+
+    for (let step = 0; step < SEQUENCE_STEPS; step++) {
+      const what = pick(["wake", "wake", "wake", "act", "act", "time"]);
+      if (what === "act") await act(false);
+      else if (what === "time") {
+        const alarm = Number(client().nextFetchAt);
+        await s.clock.advance(pick([5000, 61_000, 600_000, 3 * 3_600_000, alarm > s.clock.now() ? alarm - s.clock.now() : 61_000]));
+      } else {
+        const reason = pick(["timer", "timer", "timer", "button", "button", "motion", "reset"]);
+        await s.clock.advance(reason === "button" ? 31_000 : 61_000);
+        await wake(reason, pick([0, 0, 0, 1, 2, 3]), random() < 0.6);
+      }
+    }
+    noRoom = false;
+    if (testing()) await page("POST", "/test-mode", { enabled: false });
+    note("settling");
+    let settled = false;
+    for (let n = 0; n < 12 && !settled; n++) {
+      const alarm = Number(client().nextFetchAt);
+      await s.clock.advance(alarm > s.clock.now() ? alarm - s.clock.now() : 61_000);
+      const held = pointer();
+      await wake("timer", 0, false);
+      const c = client();
+      settled = s.device.etag === c.lastPicture?.etag && !c.retryButton && !c.lastPicture?.upgrade &&
+        (!paused() || pointer() === held);
+    }
+    if (!settled) fail("the frame did not settle on the server's last offer");
+    const end = client();
+    if (!end.testCard && end.current && model.left.has(end.current.guid)) fail(`settled on ${end.current.guid}, which the frame leaves out`);
   });
 
 for (const row of wakeMatrix)

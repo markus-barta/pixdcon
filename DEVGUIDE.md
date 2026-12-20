@@ -682,7 +682,9 @@ only loopback network and holds a hard deadline.
   properties and OpenPaper page checks), and `test:frames:openpaper` (OpenPaper
   server contracts, a second run for firmware, late retries, v3 delivery,
   orientation and fit, then a third for legacy BMP and direction-card
-  regressions). Complementary name filters partition the
+  regressions and the seeded delivery sequences: random orders of wakes, lost
+  bodies, page actions and restarts checked against the delivery invariants).
+  Complementary name filters partition the
   Spectra and OpenPaper tests without changing their deadlines or omitting
   tests. `npm test` and CI use the same six runs.
 - **Scripts** (`test/scripts/`): `version.json` validator, versioning bundle,
