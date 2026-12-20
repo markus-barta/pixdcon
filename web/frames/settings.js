@@ -102,6 +102,9 @@ const FIELDS = {
   date: { label: "Date on the picture", group: "screen", hint: "When the photo was taken, in a corner.", options: { off: "Off", year: "Year", month: "Month", day: "Day" } },
   overlay_style: { label: "Date, number and status marks", group: "screen", hint: "How the date, the photo number and the frame's battery and status marks sit on the photo.", options: { fade: "Dark fade", soft: "Soft outline", outline: "Outline", raster: "Raster", tint: "Grey tint", plate: "White plate" } },
   number: { label: "Photo number", group: "screen", hint: "The photo's place in the album by date, small, bottom right.", options: { off: "Off", x: "#15", "x/y": "15/196" } },
+  // OpenPaper's caption letters (PIXD-194): its date and number, beside them.
+  caption_font: { label: "Caption", group: "screen", hint: "Tiny and Small are white pixel letters, 5 and 7 dots high.", options: { classic: "Classic", tiny: "Tiny", small: "Small" } },
+  caption_edge: { label: "Edge", group: "screen", hint: "Black dots round the letters: Shadow lower right, Ring all round.", options: { none: "None", shadow: "Shadow", ring: "Ring" } },
   mark_battery: { label: "Battery mark", group: "screen", hint: "Top right while the frame runs on its battery (or on USB once full); at 15 % or less it shows anyway." },
   mark_charging: { label: "Charging mark", group: "screen", hint: "Top right while it charges: the battery with “lädt” and the time to full." },
   // The looks and the mixing methods are named in looks.js, which draws their rows for OpenPaper (PIXD-190).
@@ -323,10 +326,14 @@ function row(id, key, kind, label, hint, body, ignored, off = false) {
   </div>`;
 }
 
-/** What a row of Fine-tune says that follows the form's other values: whether it applies, and its hint. @param {string} key @param {Record<string, any>} values */
+/** OpenPaper's rows outside Fine-tune that follow another row too: the caption's edge is the pixel letters' (PIXD-194). */
+const FOLLOWING = ["caption_edge"];
+
+/** What a row of Fine-tune, or one of FOLLOWING, says that follows the form's other values: whether it applies, and its hint. @param {string} key @param {Record<string, any>} values */
 function fineRule(key, values) {
   if (key === "serpentine" || key === "prepare") return methodRules(values.dither, values.prepare)[key];
   if (key === "custom_inks") return { off: values.inks !== "custom", hint: values.inks === "custom" ? "Black and white are always included." : "Used with the inks set to Custom. Black and white are always included." };
+  if (key === "caption_edge") return { off: values.caption_font === "classic", hint: values.caption_font === "classic" ? "Used with Tiny and Small." : (FIELDS.caption_edge.hint ?? "") };
   return null;
 }
 
@@ -374,7 +381,7 @@ export function formHtml(frame, uid, zone, view = {}) {
     const hint = key === "fit" && frame.schema.fit.values?.includes("smart") ? "Smart fill protects faces and shows the whole photo when they don’t fit." : frame.type === "openpaper" && key === "orientation" ? "Auto follows the latest valid sensor reading. Sensor 0 also means flat or unclear and selects landscape. Keep Auto Rotation on in the frame settings." : field.valueHint ? field.valueHint(frame.settings?.[key], new Date()) : (field.hint ?? "");
     // OpenPaper's look, its two-tone colour and its mixing method are drawn by looks.js; the rest of Fine-tune are plain rows it places.
     if (paper && OWN_ROWS.includes(key)) continue;
-    const rule = paper && FINE_ROWS.includes(key) ? fineRule(key, frame.settings ?? {}) : null;
+    const rule = paper && (FINE_ROWS.includes(key) || FOLLOWING.includes(key)) ? fineRule(key, frame.settings ?? {}) : null;
     const html = row(id, key, isSwitch(spec) ? "bool" : spec.kind, labelOf(key), `${rule?.hint ?? hint}${clock}`.trim() || undefined, body, (frame.ignored ?? []).includes(key), rule?.off === true);
     if (paper && FINE_ROWS.includes(key)) fine[key] = html;
     else groups[field.group].push(html);
@@ -518,7 +525,8 @@ export function markChanged(form, changed) {
  *  - a mixing method brings its colour preparation (pixdcon selects it with
  *    the method: here the form shows it at once, and both go together);
  *  - the rows that follow the method say whether they apply (the serpentine
- *    scan, the preparation, the custom inks);
+ *    scan, the preparation, the custom inks), and so does the caption's edge
+ *    (Tiny and Small have one, Classic its own ring);
  *  - Fine-tune's line says how it stands against the look.
  *
  * @param {HTMLElement} form the frame's settings form
@@ -538,7 +546,7 @@ export function syncPicture(form, looks, key = "") {
     choose("prepare", preparationOf(values.dither, looks?.[String(values.look)]));
     values = /** @type {Record<string, any>} */ (readForm(form));
   }
-  for (const name of FINE_ROWS) {
+  for (const name of [...FINE_ROWS, ...FOLLOWING]) {
     const rule = fineRule(name, values);
     const row = rowOf(name);
     if (!rule || !row) continue;

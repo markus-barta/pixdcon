@@ -2563,3 +2563,71 @@ test("PIXD-192 (7): a comparison cell shows its method in full, its mark under i
     assert.deepEqual(idle.filter(([, , mark]) => mark === "Current").map(([, words]) => words), [method.short], method.id);
   }
 });
+
+test("settings form (OpenPaper, PIXD-194): Caption (Classic, Tiny, Small) and Edge (None, Shadow, Ring) stand with the date and the number; Edge is off for Classic and follows the choice before it is sent", async () => {
+  const html = settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS });
+  const screen = html.slice(html.indexOf('data-group="screen"'), html.indexOf("</fieldset>", html.indexOf('data-group="screen"')));
+  const keys = [...screen.matchAll(/class="[^"]*fs-row[^"]*" data-key="([^"]+)"/g)].map(([, key]) => key);
+  assert.deepEqual(keys.slice(keys.indexOf("date"), keys.indexOf("date") + 4), ["date", "number", "caption_font", "caption_edge"], "beside the date and the number");
+  /** The choices of a row: their words, the checked one starred. @param {string} source @param {string} key */
+  const choices = (source, key) => {
+    const row = source.slice(source.indexOf(`data-key="${key}"`), source.indexOf("</div>\n  </div>", source.indexOf(`data-key="${key}"`)));
+    return [...row.matchAll(/<input( disabled)? class="vh" type="radio" id="fx1-[a-z_]+-\d" name="fx1-[a-z_]+" value="&quot;([a-z]+)&quot;"( checked)?><span>([^<]+)<\/span>/g)].map(([, off, value, checked, word]) => `${value}:${word}${checked ? "*" : ""}${off ? " (off)" : ""}`);
+  };
+  // The same segmented control as the date's and the number's; a new frame is on Tiny with a ring, and Edge applies.
+  assert.match(screen, /<div class="fs-row" data-key="caption_font" data-kind="enum">\s*<div class="fs-k"><span class="fs-label" id="fx1-caption_font-l">Caption<\/span><span class="fs-hint">Tiny and Small are white pixel letters, 5 and 7 dots high\.<\/span><\/div>\s*<div class="fs-c"><div class="ch fs-seg" role="radiogroup" aria-labelledby="fx1-caption_font-l">/);
+  assert.deepEqual(choices(screen, "caption_font"), ["classic:Classic", "tiny:Tiny*", "small:Small"]);
+  assert.match(screen, /<div class="fs-row" data-key="caption_edge" data-kind="enum">\s*<div class="fs-k"><span class="fs-label" id="fx1-caption_edge-l">Edge<\/span><span class="fs-hint">Black dots round the letters: Shadow lower right, Ring all round\.<\/span>/);
+  assert.deepEqual(choices(screen, "caption_edge"), ["none:None", "shadow:Shadow", "ring:Ring*"]);
+  assert.match(settings.formHtml(paper(), "fx1", undefined, { looks: PRESETS }), /data-key="date" data-kind="enum">[\s\S]*class="ch fs-seg" role="radiogroup"/, "the date's control is the same kind");
+  // Classic: Edge is dimmed, takes no input, and its hint says why; its value stays as stored.
+  const classicForm = settings.formHtml(paper({ settings: { ...defaultsOf(CLIENT_TYPES.openpaper.settings), caption_font: "classic", caption_edge: "shadow" } }), "fx1", undefined, { looks: PRESETS });
+  assert.match(classicForm, /<div class="fs-row off" data-key="caption_edge" data-kind="enum">\s*<div class="fs-k"><span class="fs-label" id="fx1-caption_edge-l">Edge<\/span><span class="fs-hint">Used with Tiny and Small\.<\/span>/);
+  assert.deepEqual(choices(classicForm, "caption_edge"), ["none:None (off)", "shadow:Shadow* (off)", "ring:Ring (off)"]);
+  assert.deepEqual(choices(classicForm, "caption_font"), ["classic:Classic*", "tiny:Tiny", "small:Small"]);
+  // The words of a change on record (a stored frame from before gets one, PIXD-194).
+  assert.equal(openpaper.pictureActionText("Settings: caption_font, caption_edge"), "Settings changed (Caption, Edge)");
+  // Other frames have no such rows (the Inkplate's own date and number style stay).
+  const ink6 = settings.formHtml({ name: "inkplate6", type: "inkplate", capabilities: ["images"], schema: CLIENT_TYPES.inkplate.settings, settings: defaultsOf(CLIENT_TYPES.inkplate.settings) }, "fx2", "Europe/Vienna", { looks: PRESETS });
+  assert.doesNotMatch(ink6, /caption_font|caption_edge/);
+
+  // Before the change is read and sent, syncPicture sets Edge's state from the chosen letters (frames.js onInput runs
+  // it on every input of an OpenPaper form; pinned in the Fine-tune test above). Stand-ins for the two rows.
+  const g = /** @type {any} */ (globalThis);
+  const had = { select: g.HTMLSelectElement, button: g.HTMLButtonElement, input: g.HTMLInputElement };
+  g.HTMLSelectElement = class {};
+  g.HTMLButtonElement = class {};
+  g.HTMLInputElement = class {};
+  try {
+    let font = '"classic"';
+    const inputs = [{ disabled: false }, { disabled: false }, { disabled: false }];
+    const hint = { textContent: "Black dots round the letters: Shadow lower right, Ring all round." };
+    /** @type {Set<string>} */
+    const classes = new Set();
+    const rows = {
+      caption_font: { dataset: { key: "caption_font", kind: "enum" }, querySelector: (/** @type {string} */ q) => (q === "input[type=radio]:checked" ? { value: font } : null), querySelectorAll: () => [] },
+      caption_edge: {
+        dataset: { key: "caption_edge", kind: "enum" },
+        classList: { toggle: (/** @type {string} */ name, /** @type {boolean} */ on) => void (on ? classes.add(name) : classes.delete(name)) },
+        querySelector: (/** @type {string} */ q) => (q === "input[type=radio]:checked" ? { value: '"ring"' } : q === ".fs-hint" ? hint : null),
+        querySelectorAll: (/** @type {string} */ q) => (q === "input" ? inputs : []),
+      },
+    };
+    const form = {
+      querySelectorAll: () => Object.values(rows),
+      querySelector: (/** @type {string} */ q) => {
+        const key = /^\.fs-row\[data-key="([a-z_]+)"\]$/.exec(q)?.[1];
+        return key && Object.hasOwn(rows, key) ? rows[/** @type {keyof typeof rows} */ (key)] : null;
+      },
+    };
+    settings.syncPicture(form, PRESETS, "caption_font");
+    assert.deepEqual([classes.has("off"), inputs.map((i) => i.disabled), hint.textContent], [true, [true, true, true], "Used with Tiny and Small."]);
+    font = '"small"';
+    settings.syncPicture(form, PRESETS, "caption_font");
+    assert.deepEqual([classes.has("off"), inputs.map((i) => i.disabled), hint.textContent], [false, [false, false, false], "Black dots round the letters: Shadow lower right, Ring all round."]);
+  } finally {
+    for (const [name, value] of /** @type {const} */ ([["HTMLSelectElement", had.select], ["HTMLButtonElement", had.button], ["HTMLInputElement", had.input]]))
+      if (value === undefined) delete g[name];
+      else g[name] = value;
+  }
+});

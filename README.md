@@ -422,7 +422,8 @@ pixdcon owns the photo pointer and settings: interval 5…1440 minutes (default 
 pause, date or shuffled order, Smart fill, Fill or Whole photo, orientation, date and photo number, the look
 with its mixing method (`dither`: Feedback for a new frame, as the look Natural sets it; the nine others are
 listed below), saturation, contrast, serpentine
-scan (on by default), and caption inset (default 36 px for the mat). New frames default to
+scan (on by default), the caption's letters (below; Tiny with a ring by default) and caption inset
+(default 36 px for the mat). New frames default to
 Auto (latest valid `X-OpenPaper-Orientation`; absent, −1 and malformed readings retain the
 last valid reading, initially portrait). Overrides: Portrait (0), Portrait 180 (180),
 Landscape (90), Landscape 180 (270). Previously saved numeric choices retain exactly
@@ -539,7 +540,10 @@ contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and c
 ink proportions from measured solids and mixtures. Colour fades smoothly near grey,
 especially in shadows, and compresses gradually near the panel's gamut limit. Pure greys
 use black and white. Each ink's coverage error diffuses separately to keep the dot mix
-stable across gradients. Binary black captions with a white ring follow dithering.
+stable across gradients. Captions follow dithering, in black and white only: Classic is black
+Cormorant Garamond Italic with a white ring; Tiny (3×5 dots) and Small (5×7) are white pixel
+letters, upper case, set dot by dot, with a black edge of one dot or none. The date sits bottom
+left and the number bottom right, inside the caption inset, upright in every orientation.
 Sierra 2 is the two-row, divisor-16 kernel. Serpentine applies to
 the diffusion scan. Atkinson distributes six eighths of the error, giving a stronger
 tone change than the full-error kernels. Ink palette, mixing and tone are separate renderer
@@ -643,6 +647,14 @@ to reset. Geometry, captions and the slideshow schedule stay as configured.
   remain available. The BMP always uses the same legal six panel codes.
 - `brightness` and `contrast` range from 0.5 to 1.5, `saturation` from 0 to 2,
   all in steps of 0.05. `optimize` applies automatic exposure and contrast.
+- `caption_font` accepts `classic`, `tiny` or `small` (default `tiny`): how the date and
+  the number are drawn. `classic` is the Cormorant caption with its white ring, as before
+  there was a choice; `tiny` and `small` are white pixel letters 5 and 7 dots high.
+  `caption_edge` accepts `none`, `shadow` or `ring` (default `ring`): black dots one dot
+  right and down, or all round, the pixel letters; Classic ignores it. `date` and `number`
+  still switch each caption off. A frame stored before these settings existed gets the
+  defaults, and where it shows a date or a number that is a change of its picture: one
+  settings change waits for the frame, and its next wake brings the new picture.
 - `PATCH /api/v2/frames/clients/<name>/photos/<guid>/look` takes `{look}` and
   returns `{guid,look,warning?}`. A preset overrides that frame’s fine-tuning
   for this photo, using its selected accent. Send `null` for the frame default.
@@ -654,7 +666,9 @@ may still be showing the interim JJN version. Rendered variants share a
 metadata header followed by the BMP. Restart retains the cache. Source identity,
 renderer version, calibration, effective settings, caption and Smart fill inputs
 identify variants. Only the matching ink mode includes `accent` or `custom_inks`
-in the key. The resolved focus or crop is checked again on lookup.
+in the key, and only a frame that shows a caption (a date, a number or a comparison's
+labels) in Tiny or Small includes `caption_font` and `caption_edge`: Classic, and a
+frame without a caption, keep the key and the cached picture they had. The resolved focus or crop is checked again on lookup.
 
 | Admin route under `/api/v2/frames` | Response |
 | --- | --- |

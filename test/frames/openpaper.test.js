@@ -2709,7 +2709,8 @@ for (const orientation of [0, 90, 180, 270])
 test(`OpenPaper legacy regression: explicit ${orientation} BMP retains fd76be6 semantics across headers and restart`, async (t) => {
   const s = await stack(t);
   await useRealRenderer(s, t);
-  await s.patch({ date: "month", orientation });
+  // fd76be6 drew the Classic caption; a frame that names it gets that picture (PIXD-194).
+  await s.patch({ date: "month", caption_font: "classic", orientation });
   const legacy = await legacyPhoto(s, orientation);
   let tag;
   for (const sensor of [undefined, "0", "1", "2", "3", "-1", "bad"]) {
@@ -2727,7 +2728,7 @@ test(`OpenPaper legacy regression: explicit ${orientation} BMP retains fd76be6 s
 test("OpenPaper legacy regression: Auto 0/2 equals fd76be6 explicit 90 and 1/3 equals explicit 0", async (t) => {
   const s = await stack(t);
   await useRealRenderer(s, t);
-  await s.patch({ date: "month" });
+  await s.patch({ date: "month", caption_font: "classic" });
   /** @type {Map<number, Buffer>} */
   const legacy = new Map();
   for (const orientation of [0, 90]) legacy.set(orientation, await legacyPhoto(s, orientation));
@@ -3108,6 +3109,8 @@ test("OpenPaper v3: every pixel setting participates in identity, non-picture se
     brightness: 0.8,
     serpentine: false,
     caption_inset: 42,
+    caption_font: "small",
+    caption_edge: "shadow",
     orientation: 90,
     date: "day",
     number: "x",
@@ -3856,4 +3859,151 @@ test("OpenPaper preset: a stored frame that follows Natural as it was takes Feed
   const chosen = view();
   await s.restart();
   assert.deepEqual([view().settings.dither, view().settings.prepare, view().settingsRev, view().pictureActions.length], ["jarvis-judice-ninke", "calibrated", chosen.settingsRev, chosen.pictureActions.length]);
+});
+
+test("OpenPaper caption (PIXD-194): a new frame has Tiny with a ring, named in its render and its key; Classic is the renderer's own and keeps the key of before; with neither date nor number the letters change nothing, but a comparison's labels follow them", async (t) => {
+  const s = await stack(t);
+  const op = () => s.frames().openpaper;
+  const view = (/** @type {string} */ name = "paper") => /** @type {any} */ (s.frames().clients.view(name));
+  /** The frame's render options. @param {string} guid @param {boolean} [card] */
+  const opts = (guid, card = false) => /** @type {Record<string, unknown>} */ (op().options("paper", guid, card));
+  /** The key as it was before PIXD-194: the frame's options without the caption's letters. @param {string} guid */
+  const before = (guid) => {
+    const rest = opts(guid);
+    delete rest.caption_font;
+    delete rest.caption_edge;
+    return op().key("paper", guid, rest);
+  };
+  const defaults = /** @type {Record<string, unknown>} */ (defaultsOf(CLIENT_TYPES.openpaper.settings));
+  assert.deepEqual([defaults.caption_font, defaults.caption_edge], ["tiny", "ring"]);
+  assert.ok(["caption_font", "caption_edge"].every((key) => CLIENT_TYPES.openpaper.renderKeys.includes(key)));
+  assert.deepEqual([view().settings.caption_font, view().settings.caption_edge], ["tiny", "ring"]);
+  assert.deepEqual([opts("a").caption_font, opts("a").caption_edge], ["tiny", "ring"]);
+  assert.notEqual(op().key("paper", "a"), before("a"));
+  // Each choice is a picture of its own.
+  const keys = new Set();
+  for (const caption_font of ["tiny", "small"])
+    for (const caption_edge of ["none", "shadow", "ring"]) {
+      await s.patch({ caption_font, caption_edge });
+      keys.add(op().key("paper", "a"));
+    }
+  assert.equal(keys.size, 6);
+  // Classic: not named, so the key (and the cached picture) of before; its edge is its own ring, whatever is stored.
+  await s.patch({ caption_font: "classic" });
+  assert.deepEqual(["caption_font" in opts("a"), "caption_edge" in opts("a")], [false, false]);
+  const classic = op().key("paper", "a");
+  assert.equal(classic, before("a"));
+  await s.patch({ caption_edge: "shadow" });
+  assert.equal(op().key("paper", "a"), classic);
+  // Neither date nor number: no caption, so the letters are not in the key.
+  await s.patch({ date: "off", number: "off", caption_font: "small" });
+  assert.equal("caption_font" in opts("a"), false);
+  assert.equal(op().key("paper", "a"), before("a"));
+  await s.patch({ number: "x/y" });
+  assert.equal(opts("a").caption_font, "small", "a number alone is a caption");
+  await s.patch({ number: "off" });
+  // A comparison writes its labels in the frame's letters, with or without a date.
+  s.frames().clients.get("paper").comparisonPhoto = "a";
+  assert.deepEqual([opts("a", true).caption_font, opts("a", true).caption_edge], ["small", "shadow"]);
+  assert.equal(op().request("paper", "a", true).kind, "comparison");
+  s.frames().clients.get("paper").comparisonPhoto = null;
+  // The direction card draws no caption: with a date on, its key still has no letters (PIXD-194 gate LOW).
+  await s.patch({ date: "day" });
+  assert.equal(opts("a").caption_font, "small");
+  assert.equal("caption_font" in opts("a", true), false);
+  assert.equal("caption_edge" in opts("a", true), false);
+  // Refused as any setting outside its choices.
+  for (const bad of [{ caption_font: "huge" }, { caption_edge: "glow" }, { caption_font: null }]) {
+    const refused = await s.patch(bad);
+    assert.deepEqual([refused.status, refused.body.code], [400, "invalid_setting"], JSON.stringify(bad));
+  }
+});
+
+test("OpenPaper caption (PIXD-194): a stored frame from before gets Tiny with a ring, a new revision and one change that waits for the frame; its next wake brings the photo with the new letters, in test mode too; a frame without a caption keeps its key and gets no change", async (t) => {
+  const s = await stack(t);
+  const op = () => s.frames().openpaper;
+  const view = (/** @type {string} */ name = "paper") => /** @type {any} */ (s.frames().clients.view(name));
+  const file = join(s.dir, "clients.json");
+  /** Write the store as the release before wrote it (no caption keys), and start from it. */
+  const fromBefore = async () => {
+    await waitFor(() => !op().jobs.pending.size);
+    await s.frames().stop();
+    const stored = JSON.parse(await readFile(file, "utf8"));
+    for (const client of Object.values(stored.clients)) {
+      delete client.settings.caption_font;
+      delete client.settings.caption_edge;
+    }
+    await writeFile(file, JSON.stringify(stored));
+    await s.restart();
+    return stored.clients;
+  };
+  /** @type {Array<Record<string, unknown>>} */
+  const seen = [];
+  const original = s.render.renderSpectra;
+  s.render.renderSpectra = async (file, options) => (seen.push(options), original(file, options));
+  t.after(() => {
+    s.render.renderSpectra = original;
+  });
+
+  // Before the release every frame drew Classic: its key and picture are those of a frame on Classic now.
+  await s.patch({ interval_min: 5, night: null, caption_font: "classic" });
+  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { name: "plain" })).status, 201);
+  assert.equal((await s.call("PATCH", "/api/v2/frames/clients/plain", { settings: { date: "off", number: "off" } })).status, 200);
+  assert.equal((await s.device.wake()).status, 200);
+  const pointer = structuredClone(s.current());
+  assert.ok(pointer);
+  const tag = s.device.etag;
+  const plainKey = op().key("plain", "a");
+  const was = await fromBefore();
+  const loadedAt = s.clock.now();
+
+  // The frame on the defaults: Tiny with a ring, a new revision, one change of the picture on record, a new key.
+  const paper = view();
+  assert.deepEqual([paper.settings.caption_font, paper.settings.caption_edge, paper.settingsRev], ["tiny", "ring", was.paper.rev + 1]);
+  assert.deepEqual(paper.pictureActions.at(-1), { id: was.paper.pictureRevision + 1, kind: "Settings: caption_font, caption_edge", at: loadedAt, sentAt: null, deliveredAt: null, status: "pending" });
+  assert.notEqual(op().key("paper", pointer.guid), pointer.renderKey);
+  // A frame that shows no caption: the defaults and a new revision, as every added setting, but no change and the same key.
+  const plain = view("plain");
+  assert.deepEqual([plain.settings.caption_font, plain.settingsRev, plain.pictureActions.length], ["tiny", was.plain.rev + 1, was.plain.pictureActions.length]);
+  assert.ok(plain.pictureActions.every((/** @type {any} */ action) => !action.kind.includes("caption")));
+  assert.equal(op().key("plain", "a"), plainKey);
+  // ... and the same ETag identity, so its next wake gets a 304, not the same picture redrawn (PIXD-194 gate MEDIUM).
+  const plainRecord = /** @type {any} */ (s.frames().clients.get("plain"));
+  assert.equal(plainRecord.etagRev ?? plainRecord.rev, was.plain.etagRev ?? was.plain.rev);
+  assert.notEqual(/** @type {any} */ (s.frames().clients.get("paper")).etagRev ?? view().settingsRev, was.paper.etagRev ?? was.paper.rev);
+  // Written with them: the next start finds nothing to add.
+  await s.frames().clients.save();
+  assert.deepEqual([(await s.disk()).clients.paper.settings.caption_font, (await s.disk()).clients.paper.settings.caption_edge], ["tiny", "ring"]);
+
+  // The next wake, not due yet: the same photo, rendered with the pixel letters, under a new ETag; it is sent, and
+  // delivered once the frame's validator says so.
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([s.current()?.guid, s.current()?.renderKey], [pointer.guid, op().key("paper", pointer.guid)]);
+  assert.notEqual(s.device.etag, tag);
+  assert.ok(seen.some((options) => options.caption_font === "tiny" && options.caption_edge === "ring"));
+  assert.equal(view().pictureActions.at(-1).status, "sent");
+  await waitFor(() => !op().jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(view().pictureActions.at(-1).status, "delivered");
+  const settled = { rev: view().settingsRev, actions: view().pictureActions.length };
+  await s.restart();
+  assert.deepEqual([view().settingsRev, view().pictureActions.length, view().settings.caption_font], [settled.rev, settled.actions, "tiny"], "once");
+
+  // In test mode a timer that confirms the picture keeps it; the change on record still brings the new letters.
+  await s.patch({ caption_font: "classic" });
+  assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true })).status, 200);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  await waitFor(() => !op().jobs.pending.size);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 304, "held, as test mode holds");
+  const held = s.device.etag;
+  await fromBefore();
+  assert.notEqual(view().testMode, null, "still in test mode");
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.notEqual(s.device.etag, held);
+  assert.equal(s.current()?.renderKey, op().key("paper", s.current()?.guid ?? ""));
 });

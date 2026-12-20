@@ -1432,6 +1432,37 @@ test("frames (PIXD-193): a new OpenPaper frame is Natural as Natural sets it, wi
   assert.doesNotMatch(readme, /Natural preserves the previous\s+calibrated JJN rendering|Calibrated JJN remains the default|Jarvis–Judice–Ninke by default/);
 });
 
+test("frames (PIXD-194): OpenPaper's caption_font (classic | tiny | small, default tiny) and caption_edge (none | shadow | ring, default ring) are in the schema, the view and clients.json; PATCH takes them and refuses anything else; the README says so", async (t) => {
+  const { call, dir } = await stack(t);
+  const spec = CLIENT_TYPES.openpaper.settings;
+  assert.deepEqual([spec.caption_font, spec.caption_edge], [
+    { kind: "enum", values: ["classic", "tiny", "small"], default: "tiny" },
+    { kind: "enum", values: ["none", "shadow", "ring"], default: "ring" },
+  ]);
+  assert.ok(["caption_font", "caption_edge"].every((key) => CLIENT_TYPES.openpaper.renderKeys.includes(key)), "render keys");
+  assert.ok(!("caption_font" in CLIENT_TYPES.inkplate.settings) && !("caption_font" in CLIENT_TYPES.ipad.settings), "OpenPaper only");
+  assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
+  const view = async () => (await call("GET", "/api/v2/frames")).body.clients.find((/** @type {any} */ c) => c.name === "paper");
+  const paper = await view();
+  assert.deepEqual([paper.settings.caption_font, paper.settings.caption_edge, paper.settings.date, paper.settings.number], ["tiny", "ring", "month", "off"]);
+  assert.deepEqual([paper.schema.caption_font, paper.schema.caption_edge], [spec.caption_font, spec.caption_edge]);
+  const changed = await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { caption_font: "small", caption_edge: "shadow" } } });
+  assert.deepEqual([changed.status, changed.body.settings.caption_font, changed.body.settings.caption_edge, changed.body.settingsRev], [200, "small", "shadow", paper.settingsRev + 1]);
+  assert.deepEqual(changed.body.pictureActions.at(-1).kind, "Settings: caption_font, caption_edge");
+  const disk = JSON.parse(await readFile(join(dir, "clients.json"), "utf8")).clients.paper.settings;
+  assert.deepEqual([disk.caption_font, disk.caption_edge], ["small", "shadow"]);
+  for (const bad of [{ caption_font: "Tiny" }, { caption_font: 1 }, { caption_edge: "outline" }, { caption_edge: null }]) {
+    const refused = await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: bad } });
+    assert.deepEqual([refused.status, refused.body.code], [400, "invalid_setting"], JSON.stringify(bad));
+  }
+  assert.deepEqual([(await view()).settings.caption_font, (await view()).settings.caption_edge], ["small", "shadow"], "a refused change leaves them");
+  // Classic with any stored edge: taken (the edge is the pixel letters' alone).
+  assert.equal((await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { caption_font: "classic", caption_edge: "none" } } })).status, 200);
+  const readme = await readFile(resolve(webRoot, "../README.md"), "utf8");
+  assert.match(readme, /- `caption_font` accepts `classic`, `tiny` or `small`/);
+  assert.match(readme, /`caption_edge` accepts `none`, `shadow` or `ring`/);
+});
+
 test("frames: the album link is accepted, shown to the page, never logged; clients.json holds hashes only", async (t) => {
   const { call, pair, frames, dir } = await stack(t);
   const link = "https://www.icloud.com/sharedalbum/#B0aGWZuqDGKD9Ba";
