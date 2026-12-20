@@ -30,13 +30,19 @@ import { Worker } from "node:worker_threads";
  * past halfway and was not told to stop for good, or it is through already).
  * @typedef {{background:boolean, inkplate?:boolean, delivery?:boolean, progress:(fraction:number|null)=>void, promote?:()=>void, cancel?:(stopping?:boolean)=>boolean|void, research?:{start:()=>Promise<void>,pause:()=>void}}} RenderControl */
 
-/** @param {RenderControl} control @param {boolean} [inkplate] */
-export function promote(control, inkplate = false) {
-  if (!control.background && (!inkplate || control.inkplate)) return;
+/** @param {RenderControl} control @param {boolean} [inkplate] @param {boolean} [delivery] */
+export function promote(control, inkplate = false, delivery = false) {
+  if (!control.background && (!inkplate || control.inkplate) && (!delivery || control.delivery)) return;
   control.background = false;
   if (inkplate) control.inkplate = true;
+  if (delivery) control.delivery = true;
   control.promote?.();
 }
+/** A frame needs initial bytes within this request. Its short render and
+ * shared focus may interrupt even foreground research. Never let a long
+ * delivery interrupt another long render (including itself).
+ * @param {RenderControl} [control] */
+const urgent = (control) => control?.inkplate || (control?.delivery && !control.research);
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
 // Full-panel research renders sampled below 40 MiB of live JS heap.
 // Leave room for face detection and varied inputs. V8 limits exclude
@@ -164,7 +170,7 @@ export class RenderPool {
    * @param {string} op @param {RenderControl} [control] */
   #canPreempt(op, control) {
     const active = this.pending.get(this.active);
-    if (control?.inkplate && active?.control?.research) return true;
+    if (urgent(control) && active?.control?.research) return true;
     return (
       active?.control?.background &&
       active.op !== "focus" &&
@@ -205,6 +211,7 @@ export class RenderPool {
     // (openpaper-admin.js), and shows a render that is there already.
     const [id, job] =
       entries.find(([, j]) => j.control?.inkplate) ??
+      entries.find(([, j]) => urgent(j.control)) ??
       entries.find(([, j]) => !j.control?.background) ??
       entries.find(([, j]) => j.op === "spectra-preview") ??
       entries[0];
@@ -235,7 +242,7 @@ export class RenderPool {
         [...this.pending.values()].some(
           (j) =>
             j !== job &&
-            (j.control?.inkplate ||
+            (urgent(j.control) ||
               (job.control?.background && !j.control?.background)),
         )
       ) {

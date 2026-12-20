@@ -58,7 +58,7 @@ import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
-import { OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
+import { OPENPAPER_TEST_SLEEP_SECONDS, openPaperWakeKey, pixelCaption } from "./clients.js";
 import {
   buildPlaylist,
   framePosition,
@@ -174,6 +174,10 @@ export class OpenPaperFrames {
     this.deps = deps;
     /** @type {Map<string, Promise<unknown>>} */
     this.locks = new Map();
+    // The prospective offer must be persisted before answering. During
+    // that write the page may only report the previous successful offer.
+    /** @type {WeakMap<import("./clients.js").ClientRecord, import("./clients.js").ClientRecord["lastPicture"]>} */
+    this.previousOffer = new WeakMap();
     this.jobs = new RenderJobs(deps, `${RENDERER_VERSION}/${CALIBRATION_HASH}`);
     this.cache = this.jobs.cache;
     /** @type {Map<string, {fingerprint: string, aspect: number}>} */
@@ -193,6 +197,10 @@ export class OpenPaperFrames {
         "Only OpenPaper uses this picture route",
       );
     return c;
+  }
+  /** @param {import("./clients.js").ClientRecord} client */
+  offeredPicture(client) {
+    return this.previousOffer.has(client) ? this.previousOffer.get(client) : client.lastPicture;
   }
   /** File identity changes when sync replaces the bytes, even at the same path/size.
    * @param {string} guid
@@ -255,13 +263,17 @@ export class OpenPaperFrames {
       this.aspects.set(photo.guid, { fingerprint, aspect });
     }
   }
-  /** @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
-  selection(name, review) {
+  /** @param {string} name */
+  permitted(name) {
     const left = this.deps.clients.hiddenFor(name);
     const skipped = new Set(this.skipped(name).map((p) => p.guid));
-    const all = this.deps.album
+    return this.deps.album
       .photos()
       .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
+  }
+  /** @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
+  selection(name, review) {
+    const all = this.permitted(name);
     const c = this.client(name);
     if (!c.settings.match_orientation) return { photos: all, fallback: false };
     const landscape = review
@@ -284,6 +296,19 @@ export class OpenPaperFrames {
   /** @param {string} name */
   photos(name) {
     return this.selection(name).photos;
+  }
+  /** Orientation matching filters candidates for navigation. A paused photo
+   * can outlive the fallback that selected it, but never a hide or removal.
+   * @param {string} name */
+  playbackPhotos(name) {
+    const photos = this.photos(name);
+    const c = this.client(name);
+    const guid = c.paused && c.current?.guid;
+    if (guid && !photos.some((photo) => photo.guid === guid)) {
+      const held = this.permitted(name).find((photo) => photo.guid === guid);
+      if (held) return [...photos, held];
+    }
+    return photos;
   }
   /** @param {string} name @param {number} [since] */
   nextAt(
@@ -459,9 +484,8 @@ export class OpenPaperFrames {
     // comparison's labels. Classic is the renderer's own caption, the one before there was a choice; a frame on it,
     // or one that shows no caption, keeps the key and the picture it had.
     // A card draws only a comparison's labels; the direction card's mark is not a caption.
-    const captioned = card ? !!c.comparisonPhoto : raw.date !== "off" || raw.number !== "off";
     const letters = /** @type {Record<string, unknown>} */ (settings);
-    if (!captioned || raw.caption_font === "classic") delete letters.caption_font;
+    if (!pixelCaption(raw, card, !!c.comparisonPhoto)) delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;
     return {
       ...settings,
@@ -575,7 +599,7 @@ export class OpenPaperFrames {
   /** @param {string} name */
   renderStatus(name) {
     const c = this.client(name);
-    const visible = new Set(this.photos(name).map((p) => p.guid));
+    const visible = new Set(this.playbackPhotos(name).map((p) => p.guid));
     const due = this.nextAt(name);
     // Keep an active fallback visible until the next picture is due.
     const holding = c.current && visible.has(c.current.guid) && this.fallback(this.request(name, c.current.guid));
@@ -614,6 +638,31 @@ export class OpenPaperFrames {
     const due = this.nextAt(name);
     const cap = this.sleepSeconds(name, due !== null && due <= now ? now : undefined);
     return Math.min(cap, RENDER_RETRY_SECONDS * 2 ** Math.min(failures, 11));
+  }
+
+  /** Render backoff controls jobs, not a paused frame's alarm. Check the
+   * actual wake estimate too: even a daytime interval can cross into night
+   * while a new picture downloads and draws.
+   * @param {string} name @param {number} seconds @param {number} [transfer] */
+  deviceSleep(name, seconds, transfer = 0) {
+    const c = this.client(name);
+    const now = this.deps.clock.now();
+    if (c.testMode && c.testMode.until > now) return OPENPAPER_TEST_SLEEP_SECONDS;
+    if (c.paused) seconds = this.sleepSeconds(name);
+    const night = /** @type {{start:string,end:string}|null} */ (c.settings.night);
+    if (!night) return seconds;
+    const wake = now + seconds * 1000 + transfer;
+    const local = localParts(wake, this.deps.zone);
+    if (!inNight(local.hour * 60 + local.minute, night)) return seconds;
+    const end = nextLocalTime(wake, night.end, this.deps.zone, 0);
+    if (end - now <= 86_400_000) return Math.ceil((end - now) / 1000);
+    // The device accepts at most 24 h. Use the nearer morning if possible.
+    // On a 25-hour day even that can be out of range, so wake just before
+    // night instead of clipping the alarm to a time inside it.
+    const morning = nextLocalTime(now, night.end, this.deps.zone, 60_000 + transfer);
+    if (morning - now <= 86_400_000) return Math.ceil((morning - now) / 1000);
+    const before = nextLocalTime(now, night.start, this.deps.zone, 0) - 60_000;
+    return Math.max(60, Math.min(86400, Math.floor((before - now - transfer) / 1000)));
   }
 
   /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [background] @param {boolean} [calibrated] @param {As} [as] */
@@ -679,18 +728,24 @@ export class OpenPaperFrames {
   prewarmAll() {
     if (this.stopped) return;
     const remaining = this.warmAfter - this.deps.clock.now();
-    let research = false;
     for (const [name, client] of this.deps.clients.clients) {
       if (client.type !== "openpaper") continue;
-      research ||= !!client.comparisonPhoto || RESEARCH.includes(String(client.settings.dither));
       this.prewarm(name, false, remaining > 0);
     }
-    if (research && remaining > 0 && !this.deferred) {
+  }
+
+  /** Schedule the second pass where work is actually deferred. A photo's
+   * own look can require research even on a calibrated frame. */
+  #deferResearch() {
+    const remaining = this.warmAfter - this.deps.clock.now();
+    if (remaining <= 0) return false;
+    if (!this.deferred) {
       this.deferred = true;
       void this.deps.clock.sleep(remaining, this.startup.signal).then((elapsed) => {
         if (elapsed) this.prewarmAll();
       });
     }
+    return true;
   }
 
   /** @param {string} [guid] */
@@ -718,8 +773,11 @@ export class OpenPaperFrames {
     await this.refreshAspects(name);
     if (this.stopped) return;
     const c = this.client(name);
+    // An established frame can wake in a minute. Warm a changed picture
+    // (including a migration) now, leaving speculative research deferred.
+    const changed = (c.current || c.testCard) && (c.pictureRevision ?? 0) > (c.lastPicture?.pictureRevision ?? 0);
     if (c.testCard && !c.retryButton) {
-      if (deferResearch && (c.comparisonPhoto || RESEARCH.includes(String(c.settings.dither)))) return;
+      if (deferResearch && !changed && (c.comparisonPhoto || RESEARCH.includes(String(c.settings.dither))) && this.#deferResearch()) return;
       this.jobs.retain(
         name,
         new Set([
@@ -736,7 +794,7 @@ export class OpenPaperFrames {
     }
     if (!this.deps.album.status().set) return;
     const initial = this.plan(name);
-    const current = this.photos(name).some((p) => p.guid === c.current?.guid)
+    const current = this.playbackPhotos(name).some((p) => p.guid === c.current?.guid)
       ? c.current?.guid
       : initial.items[0]?.guid;
     const visible = new Set(this.photos(name).map((photo) => photo.guid));
@@ -767,15 +825,18 @@ export class OpenPaperFrames {
       keys.add(this.fallback(request) ? this.request(name, guid, false, true).key : request.key);
     }
     this.jobs.retain(name, keys);
-    for (const guid of wanted)
-      if (guid && !(deferResearch && RESEARCH.includes(String(this.options(name, guid).dither))))
-        void this.rendered(name, guid, false, true, false, { reason: guid === current ? "current" : "next" }).catch(() => {});
+    const priority = changed ? (c.retryButton || c.playlist.next ? next : current) : null;
+    for (const guid of wanted) {
+      if (!guid) continue;
+      if (deferResearch && guid !== priority && RESEARCH.includes(String(this.options(name, guid).dither)) && this.#deferResearch()) continue;
+      void this.rendered(name, guid, false, true, false, { reason: guid === current ? "current" : "next" }).catch(() => {});
+    }
   }
   /** @param {string} name @param {string|null} [guid] */
   async preview(name, guid = null) {
     await this.refreshAspects(name);
     const c = this.client(name);
-    const available = new Set(this.photos(name).map((p) => p.guid));
+    const available = new Set(this.playbackPhotos(name).map((p) => p.guid));
     const wanted =
       guid ??
       (c.testCard ? (c.comparisonPhoto ?? "test-card") : null) ??
@@ -811,26 +872,7 @@ export class OpenPaperFrames {
    * @param {import('./clients.js').ClientRecord} c
    */
   wakeKey(c) {
-    const p = c.playlist;
-    return JSON.stringify([
-      c.rev,
-      c.current ? [c.current.guid, c.current.since, c.current.etag] : null,
-      p.seed,
-      p.order ?? null,
-      p.rounds,
-      p.seeds ?? [],
-      p.handed,
-      p.at ?? null,
-      p.next ?? null,
-      c.testCard ?? false,
-      c.comparisonPhoto ?? null,
-      c.testMode ?? null,
-      c.normalSince ?? null,
-      c.resumeNormal ?? false,
-      c.retryButton ?? false,
-      c.pictureRevision ?? 0,
-      this.deps.clients.hidden.rev,
-    ]);
+    return openPaperWakeKey(c, this.deps.clients.hidden.rev);
   }
   /** @param {string} name @param {import('node:http').IncomingHttpHeaders} headers @param {boolean} head */
   async current(name, headers, head) {
@@ -993,7 +1035,9 @@ export class OpenPaperFrames {
       !probe &&
       !state.retryButton &&
       !c.lastPicture?.upgrade &&
-      c.testMode &&
+      (c.testMode || (c.paused && !c.resumeNormal && !c.playlist.next &&
+        (c.testCard || (this.deps.album.status().set &&
+          this.permitted(name).some((photo) => photo.guid === c.current?.guid))))) &&
       telemetry.wakeup === "timer" &&
       lastPicture &&
       lastPicture.pictureRevision === (c.pictureRevision ?? 0) &&
@@ -1008,13 +1052,14 @@ export class OpenPaperFrames {
         testMode: c.testMode,
       };
       const now = this.deps.clock.now();
-      c.testMode = { ...c.testMode, served: true };
+      if (c.testMode) c.testMode = { ...c.testMode, served: true };
       c.pictureActions = (c.pictureActions ?? []).map((action) => ({
         ...action,
         deliveredAt:
           action.deliveredAt ?? (action.etag === lastPicture.etag ? now : null),
       }));
-      c.nextFetchAt = now + OPENPAPER_TEST_SLEEP_SECONDS * 1000;
+      const sleep = this.deviceSleep(name, OPENPAPER_TEST_SLEEP_SECONDS);
+      c.nextFetchAt = now + sleep * 1000;
       if (wake) c.wake = { ...wake, expected: this.wakeKey(c) };
       const savedTestMode = c.testMode;
       try {
@@ -1029,7 +1074,7 @@ export class OpenPaperFrames {
         bmp: Buffer.alloc(0),
         etag: lastPicture.etag,
         modified: new Date(lastModified * 1000).toUTCString(),
-        sleep: OPENPAPER_TEST_SLEEP_SECONDS,
+        sleep,
       };
     }
     await this.refreshAspects(name);
@@ -1073,7 +1118,7 @@ export class OpenPaperFrames {
           !atNight &&
           due !== null &&
           now >= due - drift));
-    const visible = this.photos(name);
+    const visible = this.playbackPhotos(name);
     const validCurrent =
       state.current && visible.some((p) => p.guid === state.current?.guid);
     const chosen =
@@ -1169,7 +1214,7 @@ export class OpenPaperFrames {
       this.deps.clients.hidden.rev !== hiddenRev ||
       this.wakeKey(c) !== decisionKey ||
       ((!card || comparisonPhoto) &&
-        !this.photos(name).some((p) => p.guid === guid))
+        !this.playbackPhotos(name).some((p) => p.guid === guid))
     )
       throw new HttpError(
         503,
@@ -1203,7 +1248,9 @@ export class OpenPaperFrames {
       // exit a card or consume a page choice. Remember a real button press
       // so its next timer still requests the successor, also in test mode.
       const retryAt = this.deps.clock.now();
-      const sleep = this.retrySeconds(name, this.jobs.failures.get(variant.key)?.count ?? 0);
+      const transfer = repeat && !validator ? TRANSFER_DRAW_MS : 0;
+      const retry = this.retrySeconds(name, this.jobs.failures.get(variant.key)?.count ?? 0);
+      const sleep = this.deviceSleep(name, retry, transfer);
       if (!head && !probe) {
         const previous = {
           retryButton: c.retryButton,
@@ -1211,7 +1258,7 @@ export class OpenPaperFrames {
           wake: c.wake,
         };
         if (telemetry.wakeup === "button") c.retryButton = true;
-        c.nextFetchAt = retryAt + 1000 * sleep;
+        c.nextFetchAt = retryAt + 1000 * sleep + transfer;
         if (wake) c.wake = { ...wake, expected: this.wakeKey(c) };
         try {
           await this.deps.clients.save();
@@ -1329,13 +1376,14 @@ export class OpenPaperFrames {
         c.normalSince = card ? now : (c.current?.since ?? now);
       }
     }
-    const sleep = upgrade ? this.retrySeconds(name, 0) : this.sleepSeconds(
+    const interval = upgrade ? this.retrySeconds(name, 0) : this.sleepSeconds(
       name,
       probe && (change || resuming) && !card ? now : undefined,
     );
+    const transfer = etag === validator ? 0 : TRANSFER_DRAW_MS;
+    const sleep = this.deviceSleep(name, interval, transfer);
     if (!head && !probe)
-      c.nextFetchAt =
-        now + sleep * 1000 + (etag === validator ? 0 : TRANSFER_DRAW_MS);
+      c.nextFetchAt = this.deps.clock.now() + sleep * 1000 + transfer;
     if (!head && !probe && wake)
       c.wake = {
         ...wake,
@@ -1347,6 +1395,7 @@ export class OpenPaperFrames {
       resumeNormal: c.resumeNormal,
       normalSince: c.normalSince,
     };
+    if (!head && !probe) this.previousOffer.set(c, old.lastPicture);
     try {
       await this.deps.clients.save();
     } catch (error) {
@@ -1358,6 +1407,8 @@ export class OpenPaperFrames {
         c.resumeNormal = resumeNormal;
       if (c.normalSince === savedMode.normalSince) c.normalSince = normalSince;
       throw error;
+    } finally {
+      this.previousOffer.delete(c);
     }
     // The 8 s cover this write too: when it outlasted them, the frame was
     // told 503 and no picture went out with this answer. So nothing was
@@ -1368,6 +1419,9 @@ export class OpenPaperFrames {
     // whatever became of this answer. A change made on the page during the
     // write is not in `old` and carries no stamp.
     if (!request.active && !head && !probe) {
+      // Keep the committed playback decision (current and wake) for
+      // retries. A comparison that missed the deadline was never offered.
+      if (card && comparisonPhoto) c.lastPicture = old.lastPicture;
       const before = new Map(
         (old.pictureActions ?? []).map((action) => [action.id, action]),
       );

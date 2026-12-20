@@ -343,7 +343,9 @@ often as before, so all of that reaches it as soon as before.
 - **Inkplate:** it steps through its list by itself between two syncs, so a pause reaches it with
   its next sync (03:30, or at once with a long press). From then on its list is one picture: the
   one it shows, or the photo chosen in the page, or the next of its order when the one it shows is
-  left out. The pictures rendered for its round are kept. The sync after Resume hands a whole round
+  left out. If the frame already reached the chosen photo, that choice is complete.
+  Previous and Next follow the saved shuffle while paused. The pictures rendered for
+  its round are kept. The sync after Resume hands a whole round
   again, from the photo after the one it shows. Until that sync the page says that the pause, or
   the resume, waits for it. The firmware and the frame's settings are untouched: the list is the
   contract's list, here of one.
@@ -441,7 +443,8 @@ Fill crops with face focus; Whole photo preserves the complete EXIF-upright imag
 panel-white borders. Matching photos only (`match_orientation`, off by default) filters
 playback, Next/Previous and Choose by the effective frame shape; aspect 0.9…1.1 matches
 both. If none of the available photos match, all available photos are used and the card
-says so; hidden and repeatedly undecodable photos stay excluded. The test card adds a
+says so. A paused photo stays when a new match arrives. Hidden, removed and repeatedly
+undecodable photos stay excluded. The test card adds a
 “This way up” arrow and effective orientation text. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
 percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
@@ -481,7 +484,7 @@ Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved b
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
 without a tag fetches the same picture again. Settings change its ETag without
-stepping early, except that inactive ink colours leave the ETag alone. An acknowledged due timer
+stepping early, except that inactive ink colours and caption preferences leave the ETag alone. An acknowledged due timer
 still steps after a settings change or a numbered album addition. An overdue unacknowledged
 timer retries its photo with a full new interval, counted from the real request. An error clears
 the firmware's stored validator (and replaces the picture with its error screen); recovery
@@ -509,8 +512,9 @@ Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping
 night to its local end, including DST. Current and next pictures are warmed ahead.
 One worker runs CPU jobs serially. An interactive request promotes any matching
 warm-up, including shared face detection. Interactive renders can interrupt
-background renders below 50% progress, face detection below 20%. An Inkplate
-photo GET takes priority over even an active research render. Interrupted work
+background renders below 50% progress, face detection below 20%. Inkplate photo GETs
+and short OpenPaper delivery jobs, including the first calibrated picture,
+take priority even over active research previews. Interrupted work
 restarts after the GET's worker jobs. Preview PNG conversion waits its turn.
 
 When a render needs another wake, the server holds the picture with 304. A button or
@@ -527,7 +531,9 @@ return 503 `render_pending`.
 
 Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
-60 s minimum. Test mode keeps its 60 s poll. Failed keys also suppress early render
+60 s minimum. A paused frame keeps its full interval or sleeps to night end even
+on a cache miss. The night check includes transfer and drawing time for a changed
+picture. Test mode keeps its 60 s poll. Failed keys also suppress early render
 attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
 for that photo, preserving crop, allowed inks, tone and captions. The chosen method
 stays configured. A cache write failure after a pending reply counts toward the
@@ -538,8 +544,9 @@ The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the f
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
 contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
 ink proportions from measured solids and mixtures. Colour fades smoothly near grey,
-especially in shadows, and compresses gradually near the panel's gamut limit. Pure greys
-use black and white. Each ink's coverage error diffuses separately to keep the dot mix
+especially in shadows, and compresses gradually near the panel's gamut limit. Calibrated
+JJN uses black and white for pure greys. Natural with Feedback can use all six inks
+in a grey. Each ink's coverage error diffuses separately to keep the dot mix
 stable across gradients. Captions follow dithering, in black and white only: Classic is black
 Cormorant Garamond Italic with a white ring; Tiny (3×5 dots) and Small (5×7) are white pixel
 letters, upper case, set dot by dot, with a black edge of one dot or none. The date sits bottom
@@ -603,7 +610,8 @@ photo's own.
 
 **One photo's own look (PIXD-193).** The frame's look is the default for all its photos. A single
 photo can have its own, set with **Look for this photo**: in **Choose a photo** for the picked
-photo, and under the frame's picture (the Picture group) for the photo drawn there. Both are the
+photo, and under the frame's picture (the Picture group) for the photo drawn there.
+When the preview changes, the selector closes until the new photo has loaded. Both are the
 same field and the same request; its first choice, "As the frame: Natural", is the way back. The
 caption under the drawing says whose look the photo has: "as the frame · Natural" (with the
 method where it is not the look's own: "as the frame · Natural · JJN"), or "own look · Vivid" with
@@ -653,8 +661,9 @@ to reset. Geometry, captions and the slideshow schedule stay as configured.
   `caption_edge` accepts `none`, `shadow` or `ring` (default `ring`): black dots one dot
   right and down, or all round, the pixel letters; Classic ignores it. `date` and `number`
   still switch each caption off. A frame stored before these settings existed gets the
-  defaults, and where it shows a date or a number that is a change of its picture: one
-  settings change waits for the frame, and its next wake brings the new picture.
+  defaults. A date, number or comparison label triggers one picture change. A direction
+  card stays unchanged. Rendering starts at startup so the first wake can receive the
+  change. If the render is still running, the frame keeps its picture and retries.
 - `PATCH /api/v2/frames/clients/<name>/photos/<guid>/look` takes `{look}` and
   returns `{guid,look,warning?}`. A preset overrides that frame’s fine-tuning
   for this photo, using its selected accent. Send `null` for the frame default.
@@ -783,7 +792,9 @@ playlist or schedule.
 Natural's and so a new frame's (PIXD-193); they run only where a frame's effective settings or an
 explicit comparison select them. Startup,
 sync and cache clearing defer their automatic research warm-up until two minutes
-after start. Explicit choices and requests can run immediately. The worker's
+after start, including research selected by a photo's own look. A pending picture
+change on an established frame, including a caption migration, gets an immediate
+start. Explicit choices and requests can run immediately. The worker's
 `RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
 Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
 the queue. These limits exclude typed-array storage and native allocations.
@@ -822,7 +833,10 @@ Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user
 `POST …/<name>/next`, `GET …/<name>/preview.png`, and `DELETE …/<name>` manage the frame.
 Like the rest of the page, these admin routes use the controller's existing LAN access model.
 
-Before updating, back up `clients.json` from the frames data directory. A rollback to a version
+Before updating, back up `clients.json`, `faces.json` and the album together as a snapshot
+of the frames state. To roll back `pixdcon2-edge`, stop the controller and restore that
+pre-pin snapshot with the previous image, since older releases drop unknown settings on save.
+A rollback to a version
 without OpenPaper support drops unknown OpenPaper entries on its next save; Inkplate and iPad
 entries survive. Keep the backup for a later upgrade, or add OpenPaper again and enter its
 new password on the device. Restore a backup only with the controller stopped and a version

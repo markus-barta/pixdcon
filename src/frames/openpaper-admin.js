@@ -189,7 +189,8 @@ export class OpenPaperAdmin {
     const guid = c.comparisonPhoto;
     const request = op.request(name, guid, true);
     const { state, progress, etaMs, error } = op.jobs.status(request);
-    const last = c.lastPicture?.key === request.key ? c.lastPicture : null;
+    const offered = op.offeredPicture(c);
+    const last = offered?.key === request.key ? offered : null;
     // The frame's validator named the answer that carried this render: the action that waited for it then says when.
     const named = last ? (c.pictureActions ?? []).findLast((entry) => entry.deliveredAt !== null && entry.etag === last.etag) : undefined;
     return {

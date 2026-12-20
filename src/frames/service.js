@@ -296,7 +296,8 @@ export class FramesService {
       : 0;
     // A photo chosen in the page comes first and the photo shown now is
     // left out, so the frame's next change is the chosen one (playlist.js).
-    const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
+    const chosen = client.playlist.next && client.playlist.next !== shownGuid &&
+      photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
     const paused = client.paused === true;
     // Paused on the photo it shows: nothing is handed beyond it (count 0 gives the round it is in, untouched).
     const stays = paused && chosen === null && shownGuid !== null && !left(shownGuid) ? all.find((photo) => photo.guid === shownGuid) : undefined;
@@ -549,8 +550,8 @@ export class FramesService {
     };
     const work = pending?.work ?? this.#detect(photo, source, control);
     if (!pending) this.detecting.set(source, { work, control });
-    else if (!parent?.background) promote(control, parent?.inkplate);
-    if (parent) parent.promote = () => promote(control, parent.inkplate);
+    else if (!parent?.background) promote(control, parent?.inkplate, parent?.delivery);
+    if (parent) parent.promote = () => promote(control, parent.inkplate, parent.delivery);
     let entry;
     try { entry = await work; }
     finally {
@@ -760,7 +761,7 @@ export class FramesService {
       if (client.type === "openpaper") {
         await this.openpaper.refreshAspects(name);
         const photo = client.current ? this.openpaper.photoView(name, client.current.guid) : null;
-        const available = new Set(this.openpaper.photos(name).map(p => p.guid));
+        const available = new Set(this.openpaper.playbackPhotos(name).map(p => p.guid));
         const pending = client.playlist.next && available.has(client.playlist.next) ? client.playlist.next :
           (!client.current || !available.has(client.current.guid) ? this.openpaper.plan(name).items[0]?.guid : null);
         frames[name] = { total: 0, ready: 0, queued: 0,
@@ -1127,9 +1128,13 @@ export class FramesService {
     const byDate = [...this.#numbering().keys()].filter((guid) => !left(guid));
     if (client.settings.order !== "random") return byDate;
     const inAlbum = new Set(byDate);
-    const handed = client.playlist.handed.map((item) => item.guid).filter((guid) => inAlbum.has(guid));
-    const listed = new Set(handed);
-    return [...handed, ...byDate.filter((guid) => !listed.has(guid))];
+    // Pausing shortens the list on the device to one picture. Its round
+    // still has the neighbours that Previous, Next and Resume should use.
+    const p = client.playlist;
+    const round = p.paused && p.order === "random" ? p.rounds[p.handed[0]?.round ?? 0] : undefined;
+    const order = (round ?? p.handed.map((item) => item.guid)).filter((guid) => inAlbum.has(guid));
+    const listed = new Set(order);
+    return [...order, ...byDate.filter((guid) => !listed.has(guid))];
   }
 
   /**

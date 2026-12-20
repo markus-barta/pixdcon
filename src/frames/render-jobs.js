@@ -388,10 +388,9 @@ export class RenderJobs {
     const waits = request.reason === "sample" ? [] : [request.frame];
     if (existing && !leaving) {
       for (const frame of waits) existing.waits.add(frame);
-      if (request.reason === "fetch") existing.control.delivery = true;
       if (!background) {
         existing.callers.add(request.frame);
-        promote(existing.control);
+        promote(existing.control, false, request.reason === "fetch");
         // Promoted work is said to be for whoever waits for it now.
         if (request.reason) existing.reason = request.reason;
       } else if (existing.reason === "sample" && request.reason && request.reason !== "sample")

@@ -296,7 +296,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:414",
+      "site": "src/frames/clients.js:460",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -304,7 +304,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:415",
+      "site": "src/frames/clients.js:461",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -312,7 +312,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:421",
+      "site": "src/frames/clients.js:467",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -320,7 +320,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:445",
+      "site": "src/frames/clients.js:491",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1278",
+      "site": "src/frames/clients.js:1333",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1279",
+      "site": "src/frames/clients.js:1334",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1279",
+      "site": "src/frames/clients.js:1334",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -516,7 +516,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:514",
+      "site": "src/frames/service.js:515",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -524,7 +524,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:514",
+      "site": "src/frames/service.js:515",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -532,7 +532,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:637",
+      "site": "src/frames/service.js:638",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -548,7 +548,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:3017",
+      "site": "web/frames/frames.js:3025",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, the photo chooser's dialog included (PIXD-186: it sits inside a frame's card)",
       "metadata": "none",
@@ -564,7 +564,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:3018",
+      "site": "web/frames/frames.js:3026",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -572,7 +572,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3019",
+      "site": "web/frames/frames.js:3027",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -580,7 +580,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3020",
+      "site": "web/frames/frames.js:3028",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here)",
       "metadata": "none",
@@ -588,7 +588,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3021",
+      "site": "web/frames/frames.js:3029",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the link editor or the photo chooser), Enter in a typed settings field, and in the photo chooser the arrow, Home, End and page keys and Enter (PIXD-186)",
       "metadata": "none",
@@ -596,7 +596,7 @@
       "test": "test/frames/page.test.js: photo chooser keyboard in the page:"
     },
     {
-      "site": "web/frames/frames.js:3022",
+      "site": "web/frames/frames.js:3030",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -605,7 +605,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3023",
+      "site": "web/frames/frames.js:3031",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -614,7 +614,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3034",
+      "site": "web/frames/frames.js:3042",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -630,7 +630,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:3068",
+      "site": "web/frames/frames.js:3076",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",
@@ -639,7 +639,7 @@
       "test": "test/frames/page.test.js: frames page: the Devices page loads the frames module"
     },
     {
-      "site": "src/frames/render-pool.js:98",
+      "site": "src/frames/render-pool.js:104",
       "id": "stream:new Worker#1",
       "input": "the render worker thread: answers to render, wedge and focus jobs",
       "metadata": "job id per message; the pool's current worker",
@@ -647,7 +647,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/render-pool.js:102",
+      "site": "src/frames/render-pool.js:108",
       "id": "listener:worker.on(\"message\")#1",
       "input": "a finished job from the render worker",
       "metadata": "job id",
@@ -655,7 +655,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/render-pool.js:131",
+      "site": "src/frames/render-pool.js:137",
       "id": "listener:worker.on(\"error\")#1",
       "input": "the render worker failed",
       "metadata": "worker identity",
@@ -663,7 +663,7 @@
       "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
     },
     {
-      "site": "src/frames/render-pool.js:138",
+      "site": "src/frames/render-pool.js:144",
       "id": "listener:worker.on(\"exit\")#1",
       "input": "the render worker ended",
       "metadata": "worker identity; stopped flag",
@@ -671,7 +671,7 @@
       "test": "test/frames/pool.test.js: render pool: stop fails what waits"
     },
     {
-      "site": "src/frames/render-pool.js:258",
+      "site": "src/frames/render-pool.js:265",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "a job's time limit expires or is cancelled",
       "metadata": "job id; the job's AbortController",
@@ -679,7 +679,7 @@
       "test": "test/frames/pool.test.js: render pool: a job that runs too long fails"
     },
     {
-      "site": "src/frames/render-pool.js:258",
+      "site": "src/frames/render-pool.js:265",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "a job's time limit expires or is cancelled",
       "metadata": "job id; the job's AbortController",
@@ -696,7 +696,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:356",
+      "site": "src/frames/service.js:357",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -704,7 +704,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:637",
+      "site": "src/frames/service.js:638",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",
@@ -712,7 +712,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/clients.js:460",
+      "site": "src/frames/clients.js:506",
       "id": "then:this.ackChain.catch#1",
       "input": "an earlier acknowledgement check finished, possibly with a failed write",
       "metadata": "the acknowledgement chain",
@@ -720,7 +720,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/clients.js:461",
+      "site": "src/frames/clients.js:507",
       "id": "then:this.ackChain.catch().then#1",
       "input": "this report's turn to make sure its acknowledgement is on disk",
       "metadata": "ackPending flag; strict order of the chain",
@@ -746,7 +746,7 @@
       "test": "test/contract/frames-api.test.js: frames: hide a photo"
     },
     {
-      "site": "src/frames/openpaper.js:734",
+      "site": "src/frames/openpaper.js:792",
       "id": "then:this.rendered().catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -754,7 +754,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:842",
+      "site": "src/frames/openpaper.js:884",
       "id": "then:previous.catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -762,7 +762,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:843",
+      "site": "src/frames/openpaper.js:885",
       "id": "then:previous.catch().then#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -770,7 +770,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:690",
+      "site": "src/frames/openpaper.js:744",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -778,7 +778,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:690",
+      "site": "src/frames/openpaper.js:744",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -786,7 +786,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:943",
+      "site": "src/frames/openpaper.js:985",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -794,7 +794,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:944",
+      "site": "src/frames/openpaper.js:986",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -866,7 +866,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: comparison card requires a visible photo"
     },
     {
-      "site": "src/frames/openpaper.js:772",
+      "site": "src/frames/openpaper.js:832",
       "id": "then:this.rendered().catch#2",
       "input": "Speculative current/next render completion or decode failure",
       "metadata": "Frame identity, renderer/calibration/source key and current selection",
@@ -874,7 +874,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: decode failures skip at three"
     },
     {
-      "site": "src/frames/openpaper.js:713",
+      "site": "src/frames/openpaper.js:768",
       "id": "then:this.warm().catch#1",
       "input": "Speculative EXIF metadata inspection and warm completion or failure",
       "metadata": "Frame identity, source fingerprint and current orientation/filter settings",
@@ -1026,7 +1026,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/openpaper.js:1132",
+      "site": "src/frames/openpaper.js:1177",
       "id": "timer:this.deps.clock.sleep#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1034,7 +1034,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/openpaper.js:1139",
+      "site": "src/frames/openpaper.js:1184",
       "id": "then:this.deps.clock.sleep().then#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1084,7 +1084,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: the cache by photo in pages"
     },
     {
-      "site": "src/frames/openpaper-admin.js:320",
+      "site": "src/frames/openpaper-admin.js:321",
       "id": "timer:clock.sleep#1",
       "input": "the end of a page's hold on a frame's sample renders (15 s after its last question for them)",
       "metadata": "one sleep for all leases, with its AbortController; each lease's frame, keys and end; the service's stopped flag",
@@ -1092,7 +1092,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI r2 (A2): a page's sample renders are held"
     },
     {
-      "site": "src/frames/openpaper-admin.js:320",
+      "site": "src/frames/openpaper-admin.js:321",
       "id": "then:clock.sleep().then#1",
       "input": "the end of a page's hold on a frame's sample renders (15 s after its last question for them)",
       "metadata": "one sleep for all leases, with its AbortController; each lease's frame, keys and end; the service's stopped flag",
@@ -1100,7 +1100,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI r2 (A2): a page's sample renders are held"
     },
     {
-      "site": "src/frames/openpaper-admin.js:485",
+      "site": "src/frames/openpaper-admin.js:486",
       "id": "then:dotsAt().then#1",
       "input": "where a cached render's dot crop is taken, worked out from that render's own pixels",
       "metadata": "the render's key and turn (the small picture's whole address)",
@@ -1109,7 +1109,7 @@
       "test": "test/frames/spectra-samples.test.js: Spectra samples (B6): the dot crop is taken where the picture has dots to show"
     },
     {
-      "site": "src/frames/render-jobs.js:451",
+      "site": "src/frames/render-jobs.js:450",
       "id": "then:after.work.catch#1",
       "input": "a render that was let go and stopped has settled. Its marker is removed by then, or one of two things left it: the volume held the removal longer than the guard waits (5 s), so the marker is still there and its removal stays owed for the key (render-guard.js `owed`); or the removal itself failed (an I/O error other than \"not there\", EIO for one), which the guard logs (\"Cannot clear OpenPaper render marker\") and swallows (render-guard.js `remove`), so the marker is still there and nothing is owed for it",
       "metadata": "the render key, and the job that took the stopped one's place in the queue when its picture was asked for again: its own claims (the frames its requests are for, the frames a caller waits for), its priority",

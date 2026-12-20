@@ -369,6 +369,8 @@ test("OpenPaper page: list/card preview identity changes with delivered photo an
   const a = openPaperPreview(frame, { showing: { previewKey: "a" } });
   const b = openPaperPreview(frame, { showing: { previewKey: "b" } });
   assert.notEqual(a.src, b.src);
+  assert.match(openPaperPreview(frame, { showing: { guid: "A", previewKey: "a" } }).src, /photo=A&/,
+    "the preview stays bound to A even if the pointer changes before GET");
   assert.equal(
     openPaperPreview({ ...frame, testCard: true, cardKey: "card" }, {}).key,
     "card",

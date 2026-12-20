@@ -190,7 +190,7 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {Picker|null} picker the photo chooser, while it is open
  * @property {string} imgKey the picture asked for
  * @property {"empty"|"loading"|"ready"|"failed"} imgState
- * @property {boolean} imgShown a picture is on screen (it stays until the next one loaded)
+ * @property {boolean} imgShown a picture is on screen (OpenPaper only shows the requested preview)
  * @property {number} imgFails
  * @property {number} retryAt
  * @property {Note|null} cpNote how the last step of "Compare on the frame" went (the method chosen, or why not)
@@ -828,6 +828,10 @@ function paintDevice(card, now) {
   } else if (want.key !== card.imgKey || (card.imgState === "failed" && now >= card.retryAt)) {
     const again = want.key === card.imgKey;
     if (!again) card.imgFails = 0;
+    if (frame.type === "openpaper") {
+      img.hidden = true;
+      card.imgShown = false;
+    }
     card.imgKey = want.key;
     card.imgState = card.imgShown ? "ready" : "loading";
     img.src = again ? `${want.src}&t=${card.imgFails}` : want.src;
@@ -1176,9 +1180,8 @@ function lookField(card, select, guid, can) {
  * caption above says which it is, with the way back. Not while a test card or a comparison is up: no photo's look is
  * in question then.
  *
- * The field is written once, while the frame's looks are what they were, and set in place afterwards (it may be
- * open, or hold the keyboard); it carries the photo it stands for, so a choice made as the drawing changes is that
- * photo's.
+ * Keep an open field only while its photo remains on screen. Destroy it on
+ * a change of target so an outstanding selection can never address a new photo.
  *
  * @param {Card} card
  */
@@ -1186,8 +1189,10 @@ function paintLook(card) {
   const frame = card.frame;
   const slot = cq(card, ".fp-look");
   const guid = drawnPhoto(frame, data?.render?.frames?.[frame.name]);
-  const field = guid ? lookFieldHtml(frame, "fp-look-s") : "";
+  const field = guid && card.imgShown ? lookFieldHtml(frame, "fp-look-s") : "";
   slot.hidden = !field;
+  const previous = slot.querySelector("select");
+  if (previous && (!field || previous.getAttribute("data-guid") !== guid)) setHtml(slot, "");
   if (!field) return;
   // (The same markup is not written again: setHtml.)
   keepFocus(slot, () => setHtml(slot, field));
@@ -1297,7 +1302,7 @@ async function setDrawnLook(card, guid, want) {
   if (failed === null) return;
   card.cmdNote = failed
     ? { text: `The look was not saved: ${failed}`, tone: "bad", until: Date.now() + 10_000 }
-    : { text: want ? "Own look saved" : "The frame's look again", tone: "ok", until: Date.now() + 4000 };
+    : { text: card.frame.photoLooks?.[guid] ? "Own look saved" : "The frame's look again", tone: "ok", until: Date.now() + 4000 };
   // The answer is shown at once (card.frame has it); the overview follows.
   if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
   await refresh();
@@ -2847,7 +2852,8 @@ function onInput(event) {
   // The same field under an OpenPaper frame's picture (PIXD-193): the drawn photo's own look.
   if (target instanceof HTMLSelectElement && target.classList.contains("fp-look-s")) {
     const shown = cards.get(target.dataset.name ?? "");
-    if (shown) void setDrawnLook(shown, target.dataset.guid ?? "", target.value || null);
+    if (shown && cq(shown, ".fp-look").querySelector("select") === target)
+      void setDrawnLook(shown, target.dataset.guid ?? "", target.value || null);
     return;
   }
   const form = target.closest("form.fs");
@@ -2925,6 +2931,7 @@ function onPicture(event) {
   if (img.classList.contains("dv-img")) {
     const card = cards.get(img.closest("[data-frame]")?.getAttribute("data-frame") ?? "");
     if (!card || !img.hasAttribute("src")) return;
+    if (card.frame.type === "openpaper" && (!img.complete || (!failed && img.currentSrc !== img.src))) return;
     card.imgState = failed ? "failed" : "ready";
     card.imgShown = !failed;
     img.hidden = failed;
@@ -2933,6 +2940,7 @@ function onPicture(event) {
       card.retryAt = Date.now() + Math.min(60_000, 4000 * 2 ** (card.imgFails - 1));
     }
     if (data && root?.isConnected) paintDevice(card, Date.now());
+    if (data && root?.isConnected && card.frame.type === "openpaper") paintLook(card);
   } else if (img.parentElement?.classList.contains("mz") || img.parentElement?.classList.contains("pp-img"))
     img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
   // A sample's picture (PIXD-190): it shows once it is there; one that could not be had is counted and tried again.

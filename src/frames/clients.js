@@ -86,7 +86,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} rev
  * @property {boolean} [paused] the page paused the slideshow (e-paper types; absent: it runs)
  * @property {number} [presetsRev] OpenPaper: the looks.js PRESETS_REV these settings were last brought to
- * @property {number} [etagRev] OpenPaper revision before the latest ink-colour-only changes
+ * @property {number} [etagRev] OpenPaper revision before preferences whose effective values are in the render key
  * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
  * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
@@ -126,6 +126,50 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {string} release
  * @property {number} at
  */
+
+/** Only these pictures draw the pixel letters. Classic has its own fixed edge.
+ * @param {Record<string,unknown>} settings @param {boolean} card @param {boolean} comparison */
+export function pixelCaption(settings, card, comparison) {
+  return settings.caption_font !== "classic" &&
+    (card ? comparison : settings.date !== "off" || settings.number !== "off");
+}
+
+/** @param {string} key */
+const letterSetting = (key) => key === "caption_font" || key === "caption_edge";
+
+/** Playback inputs, normalised across clients.json revival. The order is part
+ * of the persisted wake contract.
+ * @param {ClientRecord} c @param {number} hiddenRev */
+export function openPaperWakeKey(c, hiddenRev) {
+  const p = c.playlist;
+  return JSON.stringify([
+    c.rev,
+    c.current ? [c.current.guid, c.current.since, c.current.etag] : null,
+    p.seed,
+    p.order ?? null,
+    p.rounds,
+    p.seeds ?? [],
+    p.handed,
+    p.at ?? null,
+    p.next ?? null,
+    c.testCard ?? false,
+    c.comparisonPhoto ?? null,
+    c.testMode ?? null,
+    c.normalSince ?? null,
+    c.resumeNormal ?? false,
+    c.retryButton ?? false,
+    c.pictureRevision ?? 0,
+    hiddenRev,
+  ]);
+}
+
+/** A caption migration can change the bytes but never the button decision.
+ * Carry forward only a snapshot that matched before the revisions changed.
+ * @param {ClientRecord} c @param {number} hiddenRev @param {number} rev @param {number} [pictureRevision] */
+function keepWake(c, hiddenRev, rev, pictureRevision) {
+  if (c.wake && c.wake.expected === openPaperWakeKey({ ...c, rev, pictureRevision }, hiddenRev))
+    c.wake.expected = openPaperWakeKey(c, hiddenRev);
+}
 
 /** @param {string} token */
 export function tokenHash(token) {
@@ -238,7 +282,7 @@ export class FrameClients {
       this.revived = false;
       for (const [name, raw] of Object.entries(data.clients ?? {})) {
         if (!NAME.test(name) || !isClientType(/** @type {any} */ (raw)?.type)) continue;
-        this.clients.set(name, this.#revive(/** @type {any} */ (raw)));
+        this.clients.set(name, this.#revive(/** @type {any} */ (raw), data.hidden?.rev ?? 0));
       }
       if (this.revived) this.#dirty();
       this.hidden = reviveHidden(data.hidden, new Set(this.clients.keys()));
@@ -259,8 +303,8 @@ export class FrameClients {
     }
   }
 
-  /** @param {any} raw @returns {ClientRecord} */
-  #revive(raw) {
+  /** @param {any} raw @param {number} [hiddenRev] @returns {ClientRecord} */
+  #revive(raw, hiddenRev = this.hidden.rev) {
     const type = /** @type {ClientTypeName} */ (raw.type);
     const schema = schemaFor(type, raw.reported?.settings);
     const serverOwned = CLIENT_TYPES[type].settingsBy === "server";
@@ -286,20 +330,20 @@ export class FrameClients {
     // waits for the frame. (A value the file never had is a setting added, as ever: a new revision, nothing more.)
     // PIXD-194: a frame that never chose a caption style gets the pixel letters, a change of its picture wherever it
     // shows a caption (Markus 2026-12-19: switch now). Like the preset step, one action, so the next real fetch
-    // decides afresh in test mode too; a frame without a date or a number keeps its picture and gets none.
-    const captions = type === "openpaper" && stored.caption_font === undefined && settings.caption_font !== "classic" &&
-      (settings.date !== "off" || settings.number !== "off") ? ["caption_font", "caption_edge"] : [];
-    // Only the caption's letters were added and the frame shows no caption (PIXD-194 gate): its key and its bytes are
-    // the ones on the panel, so its ETag stays too, as for an ink-colour-only change; a new one would redraw the same
-    // picture (a full flash and battery) at the next wake.
-    const lettersOnly = changed && !captions.length && Object.keys(settings).every((key) =>
-      key === "caption_font" || key === "caption_edge" || JSON.stringify(settings[key]) === JSON.stringify(raw.settings?.[key]));
+    // decides afresh in test mode too. A comparison always draws labels, a direction card never does.
+    const captions = type === "openpaper" && stored.caption_font === undefined &&
+      pixelCaption(settings, raw.testCard === true, !!raw.comparisonPhoto) ? ["caption_font", "caption_edge"] : [];
+    // The render key already distinguishes visible changes of letters.
+    const lettersOnly = type === "openpaper" && changed && Object.keys(settings).every((key) =>
+      letterSetting(key) || JSON.stringify(settings[key]) === JSON.stringify(stored[key]));
     const preset = [
       ...(followed !== stored ? ["dither", "prepare"].filter((key) => stored[key] !== undefined && settings[key] !== stored[key]) : []),
       ...captions,
     ];
-    const pictureRevision = (Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0) + (preset.length ? 1 : 0);
-    return {
+    const previousRevision = Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0;
+    const pictureRevision = previousRevision + (preset.length ? 1 : 0);
+    /** @type {ClientRecord} */
+    const client = {
       type,
       // Paused by the page (e-paper types): exactly true, or the slideshow runs.
       ...(serverOwned && raw.paused === true ? { paused: true } : {}),
@@ -372,6 +416,8 @@ export class FrameClients {
         resume: storedPlaylist(raw.playlist?.resume),
       },
     };
+    if (lettersOnly) keepWake(client, hiddenRev, rev, previousRevision);
+    return client;
   }
 
   /** @param {() => void} listener called after every change @returns {() => void} */
@@ -959,16 +1005,21 @@ export class FrameClients {
     if (taken && !byFrame) {
       const changed = Object.keys(taken).filter((key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]));
       if (changed.length) {
-        // The effective render key already covers active ink colours, even
-        // for per-photo presets. Keep the settings revision visible to the
-        // page without forcing a redraw for an inactive colour preference.
+        // A stored preference need not change the panel. Keep its revision
+        // visible to the page without cancelling a pending button or
+        // extending test mode when no letters change.
+        let inactive = false;
         if (client.type === "openpaper") {
-          if (changed.every(key => key === "accent" || key === "custom_inks")) client.etagRev ??= client.rev;
+          if (changed.every(key => key === "accent" || key === "custom_inks" || letterSetting(key))) client.etagRev ??= client.rev;
           else delete client.etagRev;
+          inactive = changed.every(letterSetting) &&
+            !pixelCaption(client.settings, !!client.testCard, !!client.comparisonPhoto) &&
+            !pixelCaption({ ...client.settings, ...taken }, !!client.testCard, !!client.comparisonPhoto);
         }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
-        if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);
+        if (inactive) keepWake(client, this.hidden.rev, client.rev - 1, client.pictureRevision);
+        else if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);
       }
     }
     this.#dirty();
@@ -1111,12 +1162,16 @@ export class FrameClients {
     // reports the chosen photo, another photo than the one it showed when
     // the list went out, or a picture drawn after that.
     const chosen = client.playlist;
-    if (chosen?.next && chosen.nextHanded) {
+    if (chosen?.next) {
       const flat = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
       const shown = String(state?.photo?.id ?? "").split("-")[0].toUpperCase();
-      const moved = shown !== "" && (shown === flat(chosen.next) || (chosen.nextFrom !== null && chosen.nextFrom !== undefined && shown !== flat(chosen.nextFrom)));
+      // The old playlist can have reached the choice before its first
+      // handout. Only a fresh report counts, never inherited telemetry.
+      const reported = text(/** @type {any} */ (body.photo)?.id, 64) ?? text(body.showing, 64);
+      const reached = reported && (shown === flat(chosen.next) || flat(reported) === flat(chosen.next));
+      const moved = shown !== "" && chosen.nextFrom != null && shown !== flat(chosen.nextFrom);
       const drawnSince = typeof state?.photo?.shownAt === "number" && typeof chosen.nextHandedAt === "number" && state.photo.shownAt > chosen.nextHandedAt;
-      if (moved || drawnSince) {
+      if (reached || (chosen.nextHanded && (moved || drawnSince))) {
         chosen.next = null;
         chosen.nextHanded = false;
         chosen.nextFrom = null;

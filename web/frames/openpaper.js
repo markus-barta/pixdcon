@@ -413,9 +413,12 @@ export function openPaperPreview(frame, render) {
     ? frame.cardKey
     : (next?.previewKey ?? render?.showing?.previewKey);
   if (typeof key !== "string") return null;
+  // Pin even the current photo: the pointer can advance between overview
+  // and GET, while the look selector still belongs to this overview.
+  const guid = next?.guid ?? render?.showing?.guid;
   const photo =
-    !frame.testCard && typeof next?.guid === "string"
-      ? `photo=${encodeURIComponent(next.guid)}&`
+    !frame.testCard && typeof guid === "string"
+      ? `photo=${encodeURIComponent(guid)}&`
       : "";
   return {
     key,
