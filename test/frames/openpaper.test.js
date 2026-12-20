@@ -3907,6 +3907,11 @@ test("OpenPaper caption (PIXD-194): a new frame has Tiny with a ring, named in i
   assert.deepEqual([opts("a", true).caption_font, opts("a", true).caption_edge], ["small", "shadow"]);
   assert.equal(op().request("paper", "a", true).kind, "comparison");
   s.frames().clients.get("paper").comparisonPhoto = null;
+  // The direction card draws no caption: with a date on, its key still has no letters (PIXD-194 gate LOW).
+  await s.patch({ date: "day" });
+  assert.equal(opts("a").caption_font, "small");
+  assert.equal("caption_font" in opts("a", true), false);
+  assert.equal("caption_edge" in opts("a", true), false);
   // Refused as any setting outside its choices.
   for (const bad of [{ caption_font: "huge" }, { caption_edge: "glow" }, { caption_font: null }]) {
     const refused = await s.patch(bad);
@@ -3962,6 +3967,10 @@ test("OpenPaper caption (PIXD-194): a stored frame from before gets Tiny with a 
   assert.deepEqual([plain.settings.caption_font, plain.settingsRev, plain.pictureActions.length], ["tiny", was.plain.rev + 1, was.plain.pictureActions.length]);
   assert.ok(plain.pictureActions.every((/** @type {any} */ action) => !action.kind.includes("caption")));
   assert.equal(op().key("plain", "a"), plainKey);
+  // ... and the same ETag identity, so its next wake gets a 304, not the same picture redrawn (PIXD-194 gate MEDIUM).
+  const plainRecord = /** @type {any} */ (s.frames().clients.get("plain"));
+  assert.equal(plainRecord.etagRev ?? plainRecord.rev, was.plain.etagRev ?? was.plain.rev);
+  assert.notEqual(/** @type {any} */ (s.frames().clients.get("paper")).etagRev ?? view().settingsRev, was.paper.etagRev ?? was.paper.rev);
   // Written with them: the next start finds nothing to add.
   await s.frames().clients.save();
   assert.deepEqual([(await s.disk()).clients.paper.settings.caption_font, (await s.disk()).clients.paper.settings.caption_edge], ["tiny", "ring"]);

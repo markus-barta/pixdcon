@@ -458,7 +458,8 @@ export class OpenPaperFrames {
     // The caption's letters are in the key only where they are in the picture (PIXD-194): a date, a number or a
     // comparison's labels. Classic is the renderer's own caption, the one before there was a choice; a frame on it,
     // or one that shows no caption, keeps the key and the picture it had.
-    const captioned = raw.date !== "off" || raw.number !== "off" || (card && !!c.comparisonPhoto);
+    // A card draws only a comparison's labels; the direction card's mark is not a caption.
+    const captioned = card ? !!c.comparisonPhoto : raw.date !== "off" || raw.number !== "off";
     const letters = /** @type {Record<string, unknown>} */ (settings);
     if (!captioned || raw.caption_font === "classic") delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;

@@ -289,6 +289,11 @@ export class FrameClients {
     // decides afresh in test mode too; a frame without a date or a number keeps its picture and gets none.
     const captions = type === "openpaper" && stored.caption_font === undefined && settings.caption_font !== "classic" &&
       (settings.date !== "off" || settings.number !== "off") ? ["caption_font", "caption_edge"] : [];
+    // Only the caption's letters were added and the frame shows no caption (PIXD-194 gate): its key and its bytes are
+    // the ones on the panel, so its ETag stays too, as for an ink-colour-only change; a new one would redraw the same
+    // picture (a full flash and battery) at the next wake.
+    const lettersOnly = changed && !captions.length && Object.keys(settings).every((key) =>
+      key === "caption_font" || key === "caption_edge" || JSON.stringify(settings[key]) === JSON.stringify(raw.settings?.[key]));
     const preset = [
       ...(followed !== stored ? ["dither", "prepare"].filter((key) => stored[key] !== undefined && settings[key] !== stored[key]) : []),
       ...captions,
@@ -300,7 +305,7 @@ export class FrameClients {
       ...(serverOwned && raw.paused === true ? { paused: true } : {}),
       ...(type === "openpaper" ? {
         presetsRev: PRESETS_REV,
-        etagRev: !changed && Number.isSafeInteger(raw.etagRev) && raw.etagRev >= 0 && raw.etagRev <= rev ? raw.etagRev : undefined,
+        etagRev: (!changed || lettersOnly) && Number.isSafeInteger(raw.etagRev) && raw.etagRev >= 0 && raw.etagRev <= rev ? raw.etagRev : lettersOnly ? rev : undefined,
         current: raw.current && typeof raw.current.guid === "string" && Number.isFinite(raw.current.since) && typeof raw.current.etag === "string" ? raw.current : null,
         photoLooks: Object.fromEntries(Object.entries(raw.photoLooks ?? {}).filter(([,look])=>typeof look==="string" && LOOKS.includes(look))),
         retryButton: raw.retryButton === true,
