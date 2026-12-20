@@ -76,7 +76,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {import("./schema.js").ClientTypeName} ClientTypeName */
 /** @typedef {{kind:"photo"|"card"|"comparison", guid:string|null}} PictureTarget */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
-/** @typedef {Pick<ClientRecord,"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture">} Playback */
+/** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"nextFetchAt">} Playback */
 
 /**
  * @typedef {object} ClientRecord
@@ -89,7 +89,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} rev
  * @property {boolean} [paused] the page paused the slideshow (e-paper types; absent: it runs)
  * @property {number} [presetsRev] OpenPaper: the looks.js PRESETS_REV these settings were last brought to
- * @property {number} [etagRev] OpenPaper revision before preferences whose effective values are in the render key
+ * @property {number} [etagRev] OpenPaper revision kept for compatibility with the deployed panel tag
  * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
  * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
@@ -174,6 +174,15 @@ function keepWake(c, hiddenRev, before) {
   const { hiddenRev: previous = hiddenRev, ...revisions } = before;
   if (c.wake && c.wake.expected === openPaperWakeKey({ ...c, ...revisions }, previous))
     c.wake.expected = openPaperWakeKey(c, hiddenRev);
+}
+
+/** A first photo or an unchanged timer hold has no step to repeat. Carrying
+ * either into a new mode could count its first probe as a served wake.
+ * @param {ClientRecord} client */
+function committedMove(client) {
+  const wake = client.wake;
+  return wake?.offered && (client.state?.wakeup === "button" || wake.base.retryButton ||
+    (wake.base.current && wake.offered.guid !== wake.base.current.guid));
 }
 
 /** @param {string} token */
@@ -457,10 +466,12 @@ export class FrameClients {
       if (action.cancelled || action.deliveredAt !== null || action.target || action.etag !== null) continue;
       const target = pictureTarget(client, action.kind);
       if (!target) continue;
-      const slot = target.kind === "photo" ? "photo" : "card";
+      // Back to the photos ends a comparison without withdrawing a choice.
+      const slot = target.kind === "photo" ? (action.kind === "Photo again" ? "exit" : "choice") : "card";
       if (slots.has(slot) ||
           (slot === "card" && (!client.testCard || !!client.comparisonPhoto !== (target.kind === "comparison"))) ||
-          (slot === "photo" && !target.guid && action.kind !== "Photo again")) {
+          (slot === "exit" && client.testCard) ||
+          (slot === "choice" && !target.guid)) {
         action.cancelled = true;
       } else action.target = target;
       slots.add(slot);
@@ -694,14 +705,19 @@ export class FrameClients {
     if (client.type !== "openpaper") return;
     this.refreshOpenPaperMode(name);
     const now = this.deps.clock.now();
-    if (client.testMode) client.testMode = { ...client.testMode, until: now + OPENPAPER_TEST_IDLE_MS };
+    const { testMode, pictureRevision } = client;
+    if (testMode) client.testMode = { ...testMode, until: now + OPENPAPER_TEST_IDLE_MS };
     client.pictureRevision = (client.pictureRevision ?? 0) + 1;
     const action = {
       id: client.pictureRevision, kind, at: now, etag: null, sentAt: null, deliveredAt: null,
       target: pictureTarget(client, kind),
     };
+    // Only navigation and card requests replace movement. Settings, a crop
+    // or an own look change the render of the same step, even on a retry.
+    if (!action.target && committedMove(client))
+      keepWake(client, this.hidden.rev, { testMode, pictureRevision });
     for (const state of this.#playbacks(client)) {
-      state.retryButton = false;
+      if (action.target) state.retryButton = false;
       state.pictureActions = [...(state.pictureActions ?? []), action].slice(-16);
     }
     this.#dirty();
@@ -724,20 +740,18 @@ export class FrameClients {
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Test mode is only available for OpenPaper frames");
     if (typeof enabled !== "boolean") throw new HttpError(400, "invalid_request", "enabled must be true or false");
     const now = this.deps.clock.now();
+    const { testMode, normalSince, resumeNormal } = client;
     if (enabled) {
       client.testMode = { startedAt: now, until: now + OPENPAPER_TEST_IDLE_MS, served: client.testMode?.served === true };
     } else if (client.testMode) {
-      const { testMode, normalSince, resumeNormal } = client;
       if (client.testMode.served) {
         client.normalSince = now;
         client.resumeNormal = true;
       }
       client.testMode = null;
-      // Leaving test mode changes the alarm, not the identity of a button
-      // whose committed answer the firmware is still downloading.
-      if (client.wake?.offered && client.wake.real)
-        keepWake(client, this.hidden.rev, { testMode, normalSince, resumeNormal });
     }
+    if (enabled ? committedMove(client) : client.wake?.offered && client.wake.real)
+      keepWake(client, this.hidden.rev, { testMode, normalSince, resumeNormal });
     this.#dirty();
   }
 
@@ -1096,16 +1110,19 @@ export class FrameClients {
         // extending test mode when no letters change.
         let inactive = false;
         if (client.type === "openpaper") {
-          if (changed.every(key => key === "accent" || key === "custom_inks" || letterSetting(key))) client.etagRev ??= client.rev;
-          else delete client.etagRev;
+          // Keep the deployed tag salt. The variant key and BMP already
+          // include the effective picture, independently of schedule edits.
+          client.etagRev ??= client.rev;
           inactive = changed.every(letterSetting) &&
             !pixelCaption(client.settings, !!client.testCard, !!client.comparisonPhoto) &&
             !pixelCaption({ ...client.settings, ...taken }, !!client.testCard, !!client.comparisonPhoto);
         }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
-        if (inactive) keepWake(client, this.hidden.rev, { rev: client.rev - 1 });
-        else if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);
+        if (client.type === "openpaper") {
+          keepWake(client, this.hidden.rev, { rev: client.rev - 1 });
+          if (!inactive) this.openPaperSettingsChanged(name, changed);
+        }
       }
     }
     this.#dirty();
@@ -1439,6 +1456,7 @@ export class FrameClients {
     // A set the frame never fetched lapses after 30 s, also while nobody polls.
     this.#dropExpired(name, client);
     const type = CLIENT_TYPES[client.type];
+    const committed = this.beforeOffer.get(client) ?? client;
     return {
       name,
       type: client.type,
@@ -1467,10 +1485,10 @@ export class FrameClients {
       } : {}),
       ...(client.type === "openpaper" ? {
         photoLooks: client.photoLooks ?? {},
-        testCard: client.testCard === true,
+        testCard: committed.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
-        nextFetchAt: client.nextFetchAt ?? null,
-        pictureActions: ((this.beforeOffer.get(client) ?? client).pictureActions ?? []).map(
+        nextFetchAt: committed.nextFetchAt ?? null,
+        pictureActions: (committed.pictureActions ?? []).map(
           ({ id, kind, at, etag, sentAt, deliveredAt, cancelled }) => ({
             id, kind, at, sentAt: sentAt ?? null, deliveredAt,
             status: cancelled ? "cancelled" : deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending",

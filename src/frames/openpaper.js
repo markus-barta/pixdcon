@@ -27,10 +27,10 @@
  * Pending work leaves playback untouched. Buttons and unconditional legs
  * can repeat the last eligible BMP with its original validators. Without a
  * repeat, cold research photos and direction cards can start with
- * calibrated JJN and upgrade on a later wake. Otherwise pending means 304
- * (even on a button), with a known request validator or a neutral warming
- * tag on a probe. A real GET with no validator needs a BMP even when the
- * worker is unavailable. The waiting screen never counts as an offer.
+ * calibrated JJN and upgrade on a later wake. Otherwise a conditional GET
+ * can keep its picture with 304. An unconditional GET could be recovery
+ * after a lost probe and needs a BMP even when the worker is unavailable.
+ * The waiting screen never counts as an offer.
  * Remember a real pending button across restart. Its timer retries the
  * step, motion does not.
  * Once the step commits, a missing body or a pending upgrade can only
@@ -329,13 +329,12 @@ export class OpenPaperFrames {
   }
   /** Orientation limits navigation. A paused photo and a comparison each
    * have their own hold, subject to removal, hiding and decode exclusions.
-   * @param {string} name */
-  playback(name) {
-    const c = this.client(name);
+   * @param {string} name @param {import("./clients.js").Playback} [c] */
+  playback(name, c = this.client(name)) {
     const { all, photos } = this.selection(name);
     const permitted = new Set(all.map(p => p.guid));
     const visible = new Set(photos.map(p => p.guid));
-    const current = c.current && (c.paused ? permitted : visible).has(c.current.guid)
+    const current = c.current && (this.client(name).paused ? permitted : visible).has(c.current.guid)
       ? c.current.guid : null;
     const choice = c.playlist.next && visible.has(c.playlist.next) ? c.playlist.next : null;
     const card = c.testCard && (!c.comparisonPhoto || permitted.has(c.comparisonPhoto))
@@ -673,7 +672,16 @@ export class OpenPaperFrames {
     const state = wake?.base ?? c;
     const { visible, permitted, current, choice, card } = this.playback(name);
     const timer = !head && reason === "timer";
-    const button = !head && (reason === "button" || (timer && !!state.retryButton));
+    // A card or page choice can supersede an unpaid step during rendering.
+    // Only committed movement belongs to the wake snapshot.
+    const button = !head && (reason === "button" || (timer && !!c.retryButton));
+    // A press can exit only the card it found. A new card requested during
+    // a render also takes precedence over a retransmission of an old photo.
+    const sameCard = state.testCard && state.comparisonPhoto === c.comparisonPhoto;
+    if (card && (!button || !sameCard))
+      return { guid: card, card: true, playlist: c.playlist, since: now,
+        replay: false, button: false, held: true };
+
     const offered = wake?.offered;
     const acknowledged = !!validator && (validator === state.current?.etag ||
       (offered?.guid === state.current?.guid && validator === offered?.etag));
@@ -687,17 +695,12 @@ export class OpenPaperFrames {
       return { guid: offered.guid, card: false, playlist: c.playlist, since: offered.since,
         replay: true, button: false, held: false };
 
-    if (card && !button)
-      return { guid: card, card: true, playlist: c.playlist, since: now,
-        replay: false, button: false, held: true };
-
     const testHold = timer && c.testMode && c.current && permitted.has(c.current.guid) &&
       c.lastPicture?.pictureRevision === (c.pictureRevision ?? 0);
     const keep = testHold ? c.current?.guid : current;
     const move = !keep || button || timerStep || (!head && choice !== null);
     const plan = move ? this.plan(name, choice, state, visible) : null;
     const guid = plan ? plan.items[0]?.guid : keep;
-    if (!guid) throw new HttpError(404, "no_images", "No photos for this frame");
     // An ineligible explicit choice is still pending. Navigation, a card
     // or a new match must not silently consume it.
     const playlist = plan ? { ...plan.state, next: choice ? null : c.playlist.next } : c.playlist;
@@ -994,7 +997,7 @@ export class OpenPaperFrames {
               .digest("hex");
             const pending = c.wake;
             const validator = headers["if-none-match"] ?? null;
-            const paired =
+            const sameWake =
               pending &&
               pending.signature === signature &&
               ((arrivedAt >= pending.at &&
@@ -1003,8 +1006,8 @@ export class OpenPaperFrames {
                   Number.isFinite(pending.real.at) &&
                   pending.real.validator === validator &&
                   arrivedAt >= pending.real.at &&
-                  arrivedAt - pending.real.at <= REAL_RETRY_WINDOW_MS)) &&
-              pending.expected === this.wakeKey(c);
+                  arrivedAt - pending.real.at <= REAL_RETRY_WINDOW_MS));
+            const paired = sameWake && pending.expected === this.wakeKey(c);
             const newButton =
               paired &&
               headers["x-openpaper-wakeup"] === "button" &&
@@ -1012,7 +1015,9 @@ export class OpenPaperFrames {
               headers["if-none-match"] === pending.offered.etag &&
               pending.offered.etag !== pending.base.current?.etag;
             if (!paired || newButton) {
-              probe = !headers["if-none-match"];
+              // An edit can invalidate the playback snapshot, but cannot
+              // make the second leg of a probe pair another probe.
+              probe = !validator && !(sameWake && !pending.real);
               wake = {
                 at: arrivedAt,
                 signature,
@@ -1028,11 +1033,24 @@ export class OpenPaperFrames {
               };
             } else wake = pending;
             c.wake = wake;
+            // A real validator attests to an earlier answer independently
+            // of what can be selected or rendered for this request. Persist
+            // that fact with pairing, before waiting for a replacement.
+            const before = { ...c };
+            if (validator && headers["x-openpaper-display"] !== "epd7") {
+              this.deps.clients.beforeOffer.set(c, before);
+              c.pictureActions = before.pictureActions?.map(action =>
+                !action.cancelled && action.deliveredAt === null && action.etag === validator
+                  ? { ...action, deliveredAt: arrivedAt } : action);
+            }
             try {
               await this.deps.clients.save();
             } catch (error) {
               c.wake = pending;
+              if (this.deps.clients.beforeOffer.has(c)) c.pictureActions = before.pictureActions;
               throw error;
+            } finally {
+              this.deps.clients.beforeOffer.delete(c);
             }
           }
           return await this.deliver(
@@ -1087,24 +1105,27 @@ export class OpenPaperFrames {
     const c = this.client(name);
     const { validator, button, head, probe, failures } = leg;
     const real = !head && !probe;
-    const waiting = real && !validator && !repeat ? waitingPicture(c) : null;
+    const waiting = !head && !validator && !repeat ? waitingPicture(c) : null;
     const transfer = waiting ? TRANSFER_DRAW_MS
       : repeat ? (validator === repeat.etag ? BODY_TRANSFER_MS : TRANSFER_DRAW_MS) : 0;
     const holding = repeat || (validator && c.modified?.[validator] !== undefined);
     const retry = c.paused && holding ? this.sleepSeconds(name) : this.retrySeconds(name, failures);
     const sleep = this.deviceSleep(name, retry, transfer);
     if (real) {
-      const { retryButton, nextFetchAt, wake: previous, pictureRevision } = c;
+      const before = { ...c };
+      this.deps.clients.beforeOffer.set(c, before);
       if (button) c.retryButton = true;
       c.nextFetchAt = this.deps.clock.now() + 1000 * sleep + transfer;
       if (wake) c.wake = { ...wake, expected: this.wakeKey(c) };
       try {
         await this.deps.clients.save();
       } catch (error) {
-        if (c.pictureRevision === pictureRevision) c.retryButton = retryButton;
-        c.nextFetchAt = nextFetchAt;
-        c.wake = previous;
+        c.retryButton = before.retryButton;
+        c.nextFetchAt = before.nextFetchAt;
+        c.wake = before.wake;
         throw error;
+      } finally {
+        this.deps.clients.beforeOffer.delete(c);
       }
       if (repeat && repeat.kind !== "card" && !this.permitted(name).some(p => p.guid === repeat.guid))
         return this.#defer(name, wake, leg);
@@ -1148,6 +1169,14 @@ export class OpenPaperFrames {
     const validator = headers["if-none-match"];
     const decision = this.#decision(name, wake, telemetry.wakeup, validator, head, now);
     const { guid, card, button, replay } = decision;
+    const leg = { head, probe, button: button && telemetry.wakeup === "button", validator, failures: 0 };
+    if (!guid) {
+      // No eligible replacement. Never send excluded bytes or destroy a
+      // retained picture. First delivery without an album is still an error.
+      if (!head && (c.lastPicture || c.current || validator))
+        return this.#defer(name, wake, leg);
+      throw new HttpError(404, "no_images", "No photos for this frame");
+    }
     const comparisonPhoto = c.comparisonPhoto;
     const wanted = this.request(name, guid, card);
     // Old test-mode stores can use their photo pointer once.
@@ -1164,11 +1193,9 @@ export class OpenPaperFrames {
       const bmp = row && await this.cache.get(row.key, row.geometry);
       const modified = c.modified?.[lastPicture.etag];
       checkOwner();
-      if (bmp && modified !== undefined && (wanted.kind === "card" || this.permitted(name).some(p => p.guid === guid)))
-        return { bmp, etag: lastPicture.etag, modified: new Date(modified * 1000).toUTCString(),
-          sleep: this.deviceSleep(name, this.sleepSeconds(name)) };
-      return { pending: true, bmp: Buffer.alloc(0), etag: WARMING_TAG,
-        modified: new Date(0).toUTCString(), sleep: this.deviceSleep(name, RENDER_RETRY_SECONDS) };
+      const repeat = bmp && modified !== undefined && (wanted.kind === "card" || this.permitted(name).some(p => p.guid === guid))
+        ? { bmp, etag: lastPicture.etag, guid, kind: wanted.kind } : null;
+      return this.#defer(name, wake, leg, repeat);
     }
     const repeatSource = prior &&
       (prior.kind === "card" || this.permitted(name).some(p => p.guid === prior.guid)) &&
@@ -1209,15 +1236,15 @@ export class OpenPaperFrames {
       const selected = this.#decision(name, wake, telemetry.wakeup, validator, head, now);
       return !selected.card && selected.guid === guid;
     };
-    const leg = { head, probe, button, validator, failures: 0 };
     const reselect = () => {
       // Re-read live eligibility on the original budget. Bound repeated
       // invalidations even on an album that changes on every read.
-      const live = this.playback(name);
       request.changes = (request.changes ?? 0) + 1;
-      if (request.changes <= 3 && this.deps.clock.now() < request.arrivedAt + FAST_GRACE_MS &&
-          (live.visible.size || (live.card && !button)))
+      if (request.changes <= 3 && this.deps.clock.now() < request.arrivedAt + FAST_GRACE_MS)
         return this.deliver(name, headers, head, request, probe, wake);
+      // Recheck even without render time. A page request may have
+      // superseded the button while the old job used up the allowance.
+      leg.button &&= this.#decision(name, wake, telemetry.wakeup, validator, head, now).button;
       return this.#defer(name, wake, leg);
     };
     let bmp;
@@ -1234,7 +1261,10 @@ export class OpenPaperFrames {
       ]);
     } catch (error) {
       if (!stillSelected()) return reselect();
-      if (!this.jobs.failures.has(variant.key) && !noRoom(error)) throw error;
+      // Decode failures have their own per-source counter. On the third,
+      // stillSelected above already excluded it and selected again.
+      const decode = /** @type {{code?:string}} */ (error)?.code === "PHOTO_DECODE_FAILED";
+      if (!decode && !this.jobs.failures.has(variant.key) && !noRoom(error)) throw error;
       bmp = null;
     } finally {
       wait.abort();
@@ -1330,8 +1360,6 @@ export class OpenPaperFrames {
       // the frame already held the picture (the first 304).
       c.pictureActions = (c.pictureActions ?? []).map((action) => {
         if (action.cancelled || action.deliveredAt !== null) return action;
-        if (action.etag !== null && action.etag === validator)
-          return { ...action, deliveredAt: now };
         // A filtered or card-covered choice keeps waiting. A superseded
         // offer that went unacknowledged cannot transfer to another photo.
         const target = action.target;

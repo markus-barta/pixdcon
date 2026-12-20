@@ -344,8 +344,9 @@ often as before, so all of that reaches it as soon as before.
   its next sync (03:30, or at once with a long press). From then on its list is one picture: the
   one it shows, or the photo chosen in the page, or the next of its order when the one it shows is
   left out. If the frame already reached the chosen photo, that choice is complete.
-  Previous and Next follow the saved shuffle while paused. New photos join the end
-  in the same seeded order the next sync will use. The pictures rendered for
+  Previous and Next follow the saved shuffle while paused. At the end of a
+  round, Next starts the same seeded round as Resume. New photos join the end
+  in the order the next sync will use. The pictures rendered for
   its round are kept. The sync after Resume hands a whole round
   again, from the photo after the one it shows. Until that sync the page says that the pause, or
   the resume, waits for it. The firmware and the frame's settings are untouched: the list is the
@@ -461,18 +462,19 @@ request, with `If-None-Match` when it still has a validator. pixdcon pairs them 
 only wake reason, battery, USB, charging, firmware and display: those stay fixed during a wake.
 Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
 without changing the pairing. The probe leaves the schedule, pointer, pending page choice and
-held card untouched. A paused timer probe can repeat the held offer from cache or return
-304 on eviction, even after a hide on another frame. The real request checks the
-effective render and the frame's validator before confirming the picture. Both legs
-offer the same photo unless the real request's ETag acknowledges a due timer or orientation
-matching excludes that photo after the sensor changes. A lone probe
+held card untouched. A paused timer probe repeats the held offer from cache or returns
+the built-in waiting picture on eviction, without starting a render. If the probe
+never arrived, the server cannot distinguish a real GET without a validator from
+a probe. Either way the frame gets a usable BMP. A page edit or mode expiry between
+legs changes the playback decision while preserving the pair. The real request
+checks the current selection, render and validator. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
 neither request has a validator. The probe window covers the observed ~1-second pair and the
 8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
 reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
 preserved across restart. An eligible successor already offered keeps its place and display
-time through album sync, migration and the end of test mode. A cold retry can repeat those bytes while
+time through album sync, migration, look and settings edits and mode changes. A cold retry can repeat those bytes while
 the new variant renders. Only a button still waiting for its first successful offer
 can leave a step for the following timer. This covers failures late in the
 ~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
@@ -495,19 +497,23 @@ slideshow is paused (PIXD-193, above) no timer advances; the rest of this paragr
 photo fetch. While filtered out or behind a comparison it stays pending. Another
 photo's validator cannot confirm it. Previous and Next start from the eligible
 choice or the current picture. A new choice replaces the old one and clearing it
-returns the frame to its own order. A failed delivery write preserves page changes
-made during the write.
+returns the frame to its own order. A new card or choice replaces an outstanding
+button move. Editing a photo's look keeps that move. A failed delivery write
+preserves page changes made during the write.
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
-without a tag fetches the same picture again. Settings change its ETag without
-stepping early, except that inactive ink colours and caption preferences leave the ETag alone. An acknowledged due timer
+without a tag fetches the same picture again. The ETag follows the effective
+render. Schedule, order and inactive preferences leave it unchanged. An acknowledged due timer
 still steps after a settings change or a numbered album addition. An overdue unacknowledged
 timer retries its photo with a full new interval, counted from the real request. An error clears
 the firmware's stored validator (and replaces the picture with its error screen); recovery
 offers the same photo again, without skipping ahead.
-Left-out photos and photos removed from the album are skipped; no album or no eligible photos
-returns 404 `no_images`. The preview says **Offered to the frame**: the server cannot confirm
+Left-out photos and photos removed from the album are skipped. First delivery with
+no eligible picture returns 404 `no_images`. If an established frame loses its
+album, a conditional GET keeps the panel with 304. An unconditional GET can get
+the waiting picture. Neither sends excluded photo bytes. The preview says
+**Offered to the frame** because the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
 It works without an album or with all photos left out. **Compare on the frame** holds one visible album
@@ -517,7 +523,8 @@ the measured mixture model and all six inks. Current uses that photo’s effecti
 when its method is one of the three, the last quarter shows **Jarvis–Judice–Ninke** on the
 calibrated inks instead, under that name, so no method is shown twice.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
-shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
+shorten sleep because the held photo is overdue. A decode failure keeps the last
+picture and the requested move pending. After three decode failures a photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
 album sync does not retry it. A changed source file or metadata makes it eligible again.
 
@@ -538,8 +545,8 @@ When a render needs another wake, the server holds the picture with 304. A butto
 unconditional request can instead repeat the exact previous eligible BMP and validators.
 Without an eligible repeat, a cold research photo or direction card can be
 delivered in calibrated JJN first. A later timer upgrades that picture, even in test
-mode. A comparison always uses its labelled methods. A discarded probe can get a
-neutral 304. The real GET needs bytes when the frame has lost its validator, even
+mode. A comparison always uses its labelled methods. An unconditional GET needs bytes
+when the frame has lost its validator, even
 if pixdcon remembers an earlier offer. When neither a render nor a repeat is available,
 that GET gets a “Preparing picture” BMP with a short retry. Its validator keeps the
 waiting screen steady until the picture is ready. It confirms no page actions.
@@ -899,7 +906,9 @@ includes the 503 of an answer that was ready but could not be written down withi
 the write is through, each action gets back the answer and the time it went out with before (none, when it
 never did), and that is saved; a delivery the request's validator confirmed stays confirmed. pixdcon
 cannot see a download the frame loses, so such an action stays sent while its target is retried.
-While a delivery write is pending, the page shows the previous stamps. A choice or card
+While a delivery write is pending, the page shows the committed photo, alarm and action
+times. A real validator confirms its earlier offer even while a replacement is
+still rendering. A choice or card
 withdrawn before it goes out is marked “cancelled” (`cancelled`). If it already went out,
 the next real fetch can still confirm its own ETag. A replacement picture cannot confirm it.
 It becomes “delivered” only when a later real GET acknowledges that action's offered ETag, including
