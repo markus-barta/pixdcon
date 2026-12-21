@@ -218,6 +218,22 @@ function cancelPending(c, matches) {
       ? { ...a, cancelled: true } : a);
 }
 
+/** HTTP dates run backwards on same-second changes. Use insertion order
+ * (preserved for quoted ETags in JSON) for recency, never the date itself.
+ * @param {ClientRecord} c */
+export function pruneModified(c) {
+  const dates = c.modified;
+  if (!dates) return;
+  const older = Object.keys(dates).slice(0, -32);
+  if (!older.length) return;
+  const keep = new Set([
+    c.current?.etag, c.lastPicture?.etag, c.validatedPicture?.etag,
+    c.wake?.base.current?.etag, c.wake?.offered?.etag, c.wake?.real?.validator,
+    ...(c.pictureActions ?? []).map(action => action.etag),
+  ]);
+  for (const tag of older) if (!keep.has(tag)) delete dates[tag];
+}
+
 export class FrameClients {
   /**
    * @param {{dir: string, clock: Clock, logger: Logger}} deps
@@ -415,6 +431,7 @@ export class FrameClients {
         resume: storedPlaylist(raw.playlist?.resume),
       },
     };
+    pruneModified(client);
     // A live-format file has no action targets. Only the latest unsent
     // request in each slot can own the saved choice or card. An older
     // sent action still has its exact validator, never guess a new target.
@@ -455,7 +472,7 @@ export class FrameClients {
         this.deps.logger.warn(`[Frames] change listener failed: ${String(error)}`);
       }
     }
-    this.#saveSoon(kind);
+    this.saveSoon(kind);
   }
 
   /**
@@ -464,7 +481,7 @@ export class FrameClients {
    *
    * @param {"state"|"change"} [kind]
    */
-  #saveSoon(kind = "change") {
+  saveSoon(kind = "change") {
     if (this.stopped) return;
     const due = this.deps.clock.now() + (kind === "state" ? STATE_SAVE_MS : SAVE_MS);
     if (this.saveDue !== null && this.saveDue <= due) return;
@@ -1339,7 +1356,7 @@ export class FrameClients {
     client.commands = client.commands.filter((command) => now - command.at <= COMMAND_TTL_MS);
     // Written soon, so a restart does not find the lapsed command again (and
     // log its expiry twice).
-    if (client.commands.length !== before) this.#saveSoon();
+    if (client.commands.length !== before) this.saveSoon();
     if (
       client.lastSet?.status === "pending" &&
       !client.commands.some((command) => command.id === client.lastSet?.id)

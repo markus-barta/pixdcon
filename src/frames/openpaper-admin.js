@@ -185,11 +185,11 @@ export class OpenPaperAdmin {
   comparison(name) {
     const op = this.op;
     const c = op.client(name);
-    if (!c.comparisonPhoto || !op.playback(name).card) return null;
-    const guid = c.comparisonPhoto;
+    const committed = op.deps.clients.beforeOffer.get(c) ?? c;
+    if (!committed.comparisonPhoto || !op.playback(name, committed).card) return null;
+    const guid = committed.comparisonPhoto;
     const request = op.request(name, guid, true);
     const { state, progress, etaMs, error } = op.jobs.status(request);
-    const committed = op.deps.clients.beforeOffer.get(c) ?? c;
     const offered = committed.lastPicture;
     const last = offered?.key === request.key && offered.geometry &&
       offered.geometry === op.geometryFor(name, guid, true) ? offered : null;
@@ -226,8 +226,9 @@ export class OpenPaperAdmin {
   endComparison(name) {
     const op = this.op;
     const c = op.client(name);
-    if (!c.testCard || !c.comparisonPhoto) return { ok: true, ended: false };
-    const { key } = op.request(name, c.comparisonPhoto, true);
+    const committed = op.deps.clients.beforeOffer.get(c) ?? c;
+    if (!committed.testCard || !committed.comparisonPhoto) return { ok: true, ended: false };
+    const { key } = op.request(name, committed.comparisonPhoto, true);
     op.deps.clients.openPaperCard(name, false);
     op.jobs.release(name, key);
     // A page picture action: the wake that follows decides afresh, in test mode too.

@@ -683,13 +683,16 @@ only loopback network and holds a hard deadline.
   server contracts, a second run for firmware, late retries, v3 delivery,
   orientation and fit, then a third for legacy BMP and direction-card
   regressions and the original 16 seeded delivery sequences).
-  `test:frames:properties` runs seeds 1–300 in ten runs, one per last digit of the seed. Each
-  `PIXD195` diagnostic reports the seed, checks, physical draws, missing pictures,
-  unsafe alarms, extra button steps, false deliveries and 503s. To reproduce a
+  `test:frames:properties` runs seeds 1–300 in ten runs, one per last digit of the seed.
+  Each seed emits two `PIXD195` records. Compare only `leg: "real"` for physical draws,
+  missing pictures, unsafe alarms, extra button steps, false deliveries and 503s.
+  The probe record counts discarded requests. Only completed answers set sleep.
+  The test tracks page intent, superseded actions and timer deadlines separately
+  from playback, then checks the BMP the panel actually retained. To reproduce a
   sequence use `node test/helpers/run.js --test-name-pattern='^OpenPaper properties: seed 42$' test/frames/openpaper.test.js`.
   Complementary name filters partition the
   Spectra and OpenPaper tests without changing their deadlines or omitting
-  tests. `npm test` and CI use the same eight runs.
+  tests. `npm test` and CI use the same runs.
 - **Scripts** (`test/scripts/`): `version.json` validator, versioning bundle,
   `awtrix-rescue.sh` (plain `node --test`, they start programs)
 - Scenes in other repositories: `tools/render-scene.js` in the pinned image

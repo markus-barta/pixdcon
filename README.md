@@ -512,7 +512,10 @@ photo's validator cannot confirm it. Previous and Next start from the eligible
 choice or the current picture. A new choice replaces the old one and clearing it
 returns the frame to its own order. A new card or choice replaces an outstanding
 button move. Editing a photo's look keeps that move. A failed delivery write
-preserves page changes made during the write.
+preserves page changes made during the write, including **Back to the photos**.
+The controller schedules the corrected playback for saving and flushes it on stop.
+If the requested picture becomes ready while the controller saves a retry alarm,
+it checks again before sending a 304, a repeat or the waiting picture.
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
@@ -543,9 +546,10 @@ picture and the requested move pending. After three decode failures a photo is s
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
 album sync does not retry it. A changed source file or metadata makes it eligible again.
 
-200 and 304 carry `ETag` and a valid, non-empty `Last-Modified`, stable for each ETag and distinct
-from other tags for that frame, including same-second changes, cards and restarts. ETag is the
-validator that decides whether a timer can advance; Last-Modified prevents the firmware's
+200 and 304 carry `ETag` and a valid, non-empty `Last-Modified`. Each frame keeps distinct,
+stable dates across restarts for tags its playback, pending wake or actions still reference
+and for the 32 most recent tags. An older, unreferenced tag may get a new date on reuse.
+ETag decides whether a timer can advance. Last-Modified prevents the firmware's
 empty-validator comparison from suppressing a recovery draw.
 Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping through
 night to its local end, including DST. Current and next pictures are warmed ahead.
@@ -891,13 +895,17 @@ Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user
 Like the rest of the page, these admin routes use the controller's existing LAN access model.
 
 Before updating, back up `clients.json`, `faces.json` and the album together as a snapshot
-of the frames state. To roll back `pixdcon2-edge`, stop the controller and restore that
-pre-pin snapshot with the previous image, since older releases drop unknown settings on save.
-A rollback to a version
-without OpenPaper support drops unknown OpenPaper entries on its next save; Inkplate and iPad
-entries survive. Keep the backup for a later upgrade, or add OpenPaper again and enter its
-new password on the device. Restore a backup only with the controller stopped and a version
-that supports OpenPaper.
+of the frames state. To roll back `pixdcon2-edge`, stop the controller and copy the current
+`clients.json` aside first. For `1e27b08` or later, keep the current store with the previous
+image so you retain new pairings, password changes, settings, hides and playback position.
+`1e27b08` reads this store but discards the in-progress wake, `choiceId`, `cardId` and
+`validatedPicture` on load. Its page shows cancelled actions as pending or sent.
+
+Restore the pre-pin snapshot only when rolling back to a version before PIXD-194
+that supports OpenPaper. This rewinds all changes since the snapshot. A rollback to a
+version without OpenPaper support drops unknown OpenPaper entries on its next save.
+Inkplate and iPad entries survive. Keep the backup for a later upgrade or add OpenPaper
+again and enter its new password on the device. Restore only with the controller stopped.
 
 **Test mode / Normal operation (PIXD-185)** is an OpenPaper-only switch in the frame card (under **Try out**; off is normal operation).
 Test mode answers picture requests with a 60-second sleep, including during night hours.
