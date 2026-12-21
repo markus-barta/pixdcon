@@ -277,7 +277,7 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
   (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
   the way back from a test card or a comparison; under them **Pause** or **Resume** of an Inkplate's
-  or an OpenPaper frame's slideshow, and for OpenPaper **Look for this photo**; the iPad's group is **Slideshow**:
+  or an OpenPaper frame's slideshow, and for OpenPaper **Send a photo** and **Look for this photo**; the iPad's group is **Slideshow**:
   previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
   smart crops; for OpenPaper also **Compare on the frame**, Test card and the Test mode switch) and
   **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
@@ -296,6 +296,12 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   photo**, or double-click it. Keyboard: the arrow keys move (across pages too), Home and End go
   to the ends of the page, Page Up and Page Down a page on, Enter chooses, Escape closes. The
   photo the keyboard is on is always scrolled fully into view, on opening too.
+- **Send a photo** (OpenPaper, PIXD-174) shows one photo on that frame without adding it to the
+  album; no album is needed. Pick or drop a JPEG, PNG or WebP of at most 32 MB and 52 megapixels
+  (no HEIC: the installed sharp cannot decode it), set its crop (with Fit on **Smart fill**) and its
+  look beside the preview, and **Send photo**. It comes with the frame's next fetch and stays until
+  the frame's next regular change (a pause holds it); then the album goes on where it was. Under
+  the picture **Remove** deletes it. Details: [A photo sent to one frame](#a-photo-sent-to-one-frame-pixd-174).
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
 display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
@@ -618,6 +624,39 @@ inputs; renderer version, calibration hash and source identity invalidate every 
 The preview uses the six RGB values from epdoptimize `spectra6`, commit `eda8588`, Apache-2.0.
 Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-docs
 `1c0dc71` (2026-11-10). Actual colours depend on the panel and lighting.
+
+#### A photo sent to one frame (PIXD-174)
+
+A sent photo is one more photo with an id of its own (`sent-` and 32 hex digits) that **Choose a
+photo** delivers: the same choice, wake, retry and confirmation, and the action **Sent photo** in
+the status line. The rotation, the numbers ("15/196"), the chooser and every other frame never see
+it, and it has no date or number on its picture. From it **Previous** goes back to the album photo
+that was up before it, **Next** to the one after that.
+
+| Route (`/api/v2/frames/clients/<name>`) | |
+| --- | --- |
+| `POST …/photos` | the file's bytes as `application/octet-stream`; 201 `{guid, width, height, bytes, warning?}`. Nothing changes for the frame |
+| `GET`/`PUT …/crops/<guid>`, `PATCH …/photos/<guid>/look`, `GET …/preview.png?photo=<guid>` | as for an album photo, on its own frame alone |
+| `POST …/next {photo: guid}` | sends it |
+| `DELETE …/photos/<guid>` | removes it: file, renders, crop and look. Still to come, it is taken back; on the frame, the album's next photo follows at the next fetch |
+
+The frame's view lists them as `sent: [{guid, at, sentAt, width, height, state:
+"draft"|"waiting"|"showing"|"past"}]`, newest first.
+
+Refused, in words for the page: 400 `upload_incomplete`, 409 `wrong_type` (not an OpenPaper
+frame), 413 `photo_too_large`, 415 `unsupported_photo` or `unsupported_media_type`, 422
+`broken_photo`, 500 `storage_failed`, 503 `upload_busy` (one upload at a time; or less than
+600 MiB free, the renderer's own rule). What a file is, its first bytes, its header and a full decode say, never its name or type; the
+limits are checked on the header, before a pixel is decoded.
+
+pixdcon keeps a new JPEG in `frames/sent/` (folder 0700, files 0600): upright, sRGB, at most
+3200 px, without EXIF, GPS or any other metadata. It keeps the photo last sent, so that it can be sent again,
+and an older one only while the frame or a pending choice still names it. An upload that was never sent goes
+with the next one or after a day. A restart keeps all of this. How long a photo stays is decided in
+one place (`#kept` in `src/frames/sent-photos.js`).
+
+A version of pixdcon before this one ignores the photos: it drops their entries when it next saves `clients.json`, a
+frame that shows one goes on with the album, and the files in `frames/sent/` stay until this version starts again.
 
 #### OpenPaper looks and render cache (PIXD-190)
 

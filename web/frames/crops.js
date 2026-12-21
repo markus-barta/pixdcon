@@ -11,7 +11,8 @@ import {
   position,
 } from "./crop-preview.js";
 
-function makeRow(photo, decision, url, refresh) {
+/** A photo with its crop, to look at and to change. `title` goes before its shape. */
+export function makeRow(title, decision, url, refresh) {
   const row = document.createElement("article");
   let draft,
     drag,
@@ -20,7 +21,7 @@ function makeRow(photo, decision, url, refresh) {
     row.className = "sc-row" + (draft ? " editing" : "");
     row.dataset.exception = String(Number(visibleDecision(decision, true)));
     row.innerHTML = `${previewHtml(decision, draft)}
-      <div class="sc-detail"><b>${esc(photo.taken)} · ${decision.shape.width} × ${decision.shape.height}</b>
+      <div class="sc-detail"><b>${esc(title)} · ${decision.shape.width} × ${decision.shape.height}</b>
       <p>${esc(decisionLine(decision))}</p>
       ${draft ? "<p>Drag to move. Resize from the bottom right. A manual crop may cut faces.</p>" : ""}
       <div class="sc-actions">${draft ? '<button class="btn primary" data-crop="save">Save crop</button><button class="btn" data-crop="cancel">Cancel</button>' : '<button class="btn" data-crop="edit">Edit crop</button>'}
@@ -175,7 +176,7 @@ export async function inspectCrops(host, frame, refresh) {
           const d = await call("GET", url);
           if (!current()) return;
           if (d.exceptions.length) exceptions++;
-          list.append(makeRow(photo, d, url, refresh));
+          list.append(makeRow(photo.taken, d, url, refresh));
         } catch (error) {
           if (!current()) return;
           failed++;

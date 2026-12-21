@@ -46,6 +46,7 @@ const ACTION_LABELS = /** @type {Record<string, string>} */ ({
   "choose": "Chosen photo",
   "choose photo": "Chosen photo",
   "chosen photo": "Chosen photo",
+  "sent photo": "Sent photo",
   "setting": "Settings changed",
   "settings": "Settings changed",
   "settings changed": "Settings changed",

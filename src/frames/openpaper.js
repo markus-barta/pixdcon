@@ -90,6 +90,12 @@
  * whose time has not keeps its time. The real GET decides by the pause as
  * it stands then (a probe commits nothing): paused between a wake's probe
  * and its real GET, the picture stays; resumed there, a due timer steps.
+ *
+ * Sent photo (PIXD-174; sent-photos.js): a photo for this frame alone. It is
+ * a page choice like any other and adds no state here. It differs in what
+ * `playback` finds (eligible, but never in the selection) and in what `plan`
+ * goes on from: its pointer carries the album's `place`, and neither the
+ * rounds nor that place move while it is chosen or shown.
  */
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
@@ -241,7 +247,8 @@ export function openPaperOrientation(client) {
 }
 
 export class OpenPaperFrames {
-  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
+  /** `album` also finds a photo sent to one frame by its id (sent-photos.js); its photos() are the album's alone.
+   * @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').PhotoSource, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
    * geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, control?:import('./render-pool.js').RenderControl) => Promise<object>,
    * knownGeometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => object|undefined}} deps */
   constructor(deps) {
@@ -274,16 +281,31 @@ export class OpenPaperFrames {
   fingerprint(guid) {
     return fingerprint(this.deps.album.photo(guid));
   }
+  /** Three failed decodes of the very file. @param {string} name @param {string} guid */
+  #unreadable(name, guid) {
+    const failure = this.client(name).decodeFailures?.[guid];
+    return !!failure && failure.count >= 3 && failure.fingerprint === this.fingerprint(guid);
+  }
   /** @param {string} name */
   skipped(name) {
-    const failures = this.client(name).decodeFailures ?? {};
-    return this.deps.album
-      .photos()
-      .filter(
-        (p) =>
-          failures[p.guid]?.count >= 3 &&
-          failures[p.guid].fingerprint === this.fingerprint(p.guid),
-      );
+    return this.deps.album.photos().filter((p) => this.#unreadable(name, p.guid));
+  }
+  /** This frame's own sent photos it can show (PIXD-174). Never part of
+   * the selection, so never of the order, the numbers or the chooser.
+   * @param {string} name */
+  sent(name) {
+    return (this.client(name).sent ?? []).map((p) => p.guid).filter((guid) => !this.#unreadable(name, guid));
+  }
+  /** A photo of the album, or one sent to this very frame.
+   * @param {string} name @param {string} guid */
+  photoFor(name, guid) {
+    const photo = this.deps.album.photo(guid);
+    return photo && (photo.frame === undefined || photo.frame === name) ? photo : undefined;
+  }
+  /** May this frame show the photo? Of the album what it is permitted, and
+   * what was sent to it. @param {string} name @param {string} guid */
+  eligible(name, guid) {
+    return this.permitted(name).some((p) => p.guid === guid) || this.sent(name).includes(guid);
   }
   /** @param {string} name @param {string} guid @param {string} fingerprint */
   async decodeFailed(name, guid, fingerprint) {
@@ -367,11 +389,13 @@ export class OpenPaperFrames {
   }
   /** Orientation limits navigation. A paused photo and a comparison each
    * have their own hold, subject to removal, hiding and decode exclusions.
+   * A sent photo was chosen for this frame as it hangs: nothing filters it.
    * @param {string} name @param {import("./clients.js").Playback} [c] */
   playback(name, c = this.client(name)) {
     const { all, photos } = this.selection(name);
-    const permitted = new Set(all.map(p => p.guid));
-    const visible = new Set(photos.map(p => p.guid));
+    const sent = this.sent(name);
+    const permitted = new Set([...all.map(p => p.guid), ...sent]);
+    const visible = new Set([...photos.map(p => p.guid), ...sent]);
     const current = c.current && (this.client(name).paused ? permitted : visible).has(c.current.guid)
       ? c.current.guid : null;
     const choice = c.playlist.next && visible.has(c.playlist.next) ? c.playlist.next : null;
@@ -438,39 +462,64 @@ export class OpenPaperFrames {
         : (this.nextAt(name, since) ?? idle ?? now + interval * 60_000);
     return Math.max(60, Math.min(86400, Math.ceil((at - now) / 1000)));
   }
-  /** @param {string} name @param {string|null} [chosen] @param {Pick<import('./clients.js').ClientRecord, 'current'|'playlist'>} [c] @param {Set<string>} [visible] */
-  plan(name, chosen = null, c = this.client(name), visible = new Set(this.photos(name).map(p => p.guid))) {
+  /** Where a frame stands in the album: at the photo of its pointer, or,
+   * while a sent photo is up, at the album photo before it.
+   * @param {Pick<import('./clients.js').ClientRecord, 'current'>} c @returns {import('./clients.js').AlbumPlace|null} */
+  #place({ current }) {
+    return current?.place !== undefined ? current.place : (current ?? null);
+  }
+  /** Keep a removed photo's place as a left-out tombstone, so its successor
+   * is still next in both date and saved random rounds.
+   * @param {import('./clients.js').AlbumPlace|null} place */
+  #albumAround(place) {
     const all = [...this.deps.album.photos()];
-    // Keep a removed photo's place as a left-out tombstone, so its successor
-    // is still next in both date and saved random rounds.
-    if (c.current && !all.some((p) => p.guid === c.current?.guid))
+    if (place && !all.some((p) => p.guid === place.guid))
       all.push({
-        guid: c.current.guid,
-        taken: c.current.taken ?? "",
+        guid: place.guid,
+        taken: place.taken ?? "",
         width: 0,
         height: 0,
         file: "",
         bytes: 0,
       });
-    return buildPlaylist({
+    return all;
+  }
+  /** What comes next, and the rounds after it. A sent photo leaves the
+   * rounds and the place in them alone: the album goes on after it as if
+   * it had not been there. With no album photo to follow, it stays.
+   * @param {string} name @param {string|null} [chosen] @param {Pick<import('./clients.js').ClientRecord, 'current'|'playlist'>} [c] @param {Set<string>} [visible]
+   * @returns {{items: Array<{guid: string, taken: string}>, state: import('./playlist.js').PlaylistState}} */
+  plan(name, chosen = null, c = this.client(name), visible = this.playback(name).visible) {
+    const own = new Set(this.sent(name));
+    const stay = (/** @type {string} */ guid) => ({ items: [{ guid, taken: "" }], state: c.playlist });
+    if (chosen && own.has(chosen)) return stay(chosen);
+    const place = this.#place(c);
+    const all = this.#albumAround(place);
+    const next = buildPlaylist({
       photos: all,
       leftOut: new Set(
         all.filter((p) => !visible.has(p.guid)).map((p) => p.guid),
       ),
       order: this.client(name).settings.order === "random" ? "random" : "date",
       state: c.playlist,
-      lastShown: chosen === c.current?.guid ? null : (c.current?.guid ?? null),
+      lastShown: chosen === place?.guid ? null : (place?.guid ?? null),
       count: 1,
       startAt: chosen,
     });
+    return !next.items.length && c.current && own.has(c.current.guid) && visible.has(c.current.guid)
+      ? stay(c.current.guid) : next;
   }
   /** @param {string} name @param {{step?: unknown, photo?: unknown}} body */
   choose(name, body) {
     const c = this.client(name);
     const photos = this.photos(name);
+    const own = this.sent(name);
     let guid = /** @type {string|null} */ (null);
     if (body.photo === null) guid = null;
-    else if (typeof body.photo === "string") {
+    else if (typeof body.photo === "string" && own.includes(body.photo)) {
+      guid = body.photo;
+      this.deps.clients.markSent(name, guid);
+    } else if (typeof body.photo === "string") {
       const p = this.deps.album
         .photos()
         .find((p) => keyOf(p.guid) === keyOf(String(body.photo)));
@@ -487,16 +536,21 @@ export class OpenPaperFrames {
       if (!photos.length)
         throw new HttpError(404, "no_images", "No photos for this frame");
       const { choice, current } = this.playback(name);
-      const from = choice ?? current;
-      if (body.step === 1 && from === current)
+      // From a sent photo a step goes back into the album, to the photos
+      // either side of the gap it stands in.
+      const sent = own.includes(choice ?? current ?? "");
+      const place = this.#place(c);
+      const from = sent ? (place?.guid ?? null) : (choice ?? current);
+      if (body.step === 1 && (sent || from === current))
         guid = this.plan(name).items[0]?.guid ?? null;
       else {
         const order = buildPlaylist({
-          photos: this.deps.album.photos(), state: c.playlist, lastShown: current,
+          photos: sent ? this.#albumAround(place) : this.deps.album.photos(), state: c.playlist,
+          lastShown: own.includes(current ?? "") ? (place?.guid ?? null) : current,
           order: c.settings.order === "random" ? "random" : "date", count: 0,
         }).state.rounds[0];
-        const at = from ? order.indexOf(from) : 0;
-        for (let n = 1; n <= order.length; n++) {
+        const at = Math.max(0, from ? order.indexOf(from) : 0);
+        for (let n = sent ? 0 : 1; n <= order.length; n++) {
           const candidate =
             order[
               (((at + Number(body.step) * n) % order.length) + order.length) %
@@ -516,7 +570,8 @@ export class OpenPaperFrames {
       );
     this.deps.clients.chooseNext(name, guid);
     this.deps.clients.openPaperCard(name, false);
-    this.deps.clients.openPaperAction(name, body.step === 1 ? "Next photo" : body.step === -1 ? "Previous photo" : "Choose photo");
+    this.deps.clients.openPaperAction(name, body.step === 1 ? "Next photo" : body.step === -1 ? "Previous photo"
+      : guid && own.includes(guid) ? "Sent photo" : "Choose photo");
     this.prewarm(name);
     return guid ? this.photoView(name, guid) : null;
   }
@@ -531,6 +586,7 @@ export class OpenPaperFrames {
       previewKey: this.key(name, guid),
       index: this.numbering().findIndex((p) => p.guid === guid) + 1,
       handed: false,
+      ...(photo.frame === undefined ? {} : { sent: true }),
     };
   }
   numbering() {
@@ -559,6 +615,7 @@ export class OpenPaperFrames {
       ]),
     );
     const orientation = openPaperOrientation(c);
+    const photo = this.deps.album.photo(guid);
     const look = patch ? undefined : c.photoLooks?.[guid];
     const settings = {
       ...raw,
@@ -579,7 +636,7 @@ export class OpenPaperFrames {
         ? {
             smart: smartInput(
               c,
-              this.deps.album.photo(guid),
+              photo,
               orientation.buffer,
             ),
           }
@@ -587,13 +644,14 @@ export class OpenPaperFrames {
       orientation: orientation.buffer,
       ...(card ? { orientation_label: orientation.label } : {}),
       ...(calibrated ? CALIBRATED : {}),
-      number:
-        c.settings.number === "x"
+      // A sent photo has no place in the album, so no number.
+      number: photo?.frame !== undefined ? ""
+        : c.settings.number === "x"
           ? `#${index}`
           : c.settings.number === "x/y"
             ? `${index}/${all.length}`
             : "",
-      taken: this.deps.album.photo(guid)?.taken ?? "",
+      taken: photo?.taken ?? "",
     };
   }
   /** @param {string} name @param {string} guid @param {object} [options] */
@@ -679,7 +737,7 @@ export class OpenPaperFrames {
   /** @param {string} name @param {string} guid @param {unknown} look */
   setLook(name, guid, look) {
     const client = this.client(name);
-    if (!this.deps.album.photo(guid))
+    if (!this.photoFor(name, guid))
       throw new HttpError(404, "unknown_photo", "No such photo in the album");
     if (look !== null && (typeof look !== "string" || !LOOKS.includes(look)))
       throw new HttpError(400, "invalid_setting", "Unknown look");
@@ -688,6 +746,7 @@ export class OpenPaperFrames {
       client.photoLooks = { ...client.photoLooks };
       if (look === null) delete client.photoLooks[guid];
       else client.photoLooks[guid] = look;
+      if (this.deps.clients.idleSent(name, guid)) return { guid, look };
       this.deps.clients.openPaperSettingsChanged(name, ["look"]);
       this.prewarm(name);
     }
@@ -948,7 +1007,7 @@ export class OpenPaperFrames {
       void this.rendered(name, card, true, !interactiveCard).catch(() => {});
       return;
     }
-    if (!this.deps.album.status().set) return;
+    if (!this.deps.album.status().set && !held && !choice) return;
     const initial = this.plan(name, null, c, visible);
     const current = held ?? initial.items[0]?.guid;
     const nextPlan = c.current
@@ -990,6 +1049,8 @@ export class OpenPaperFrames {
   /** @param {string} name @param {string|null} [guid] */
   async preview(name, guid = null) {
     await this.refreshAspects(name);
+    if (guid && this.deps.album.photo(guid) && !this.photoFor(name, guid))
+      throw new HttpError(404, "unknown_photo", "No such photo for this frame");
     const card = !guid && this.playback(name).card;
     const wanted = guid || card || this.previewPhoto(name);
     if (!wanted)
@@ -1240,7 +1301,7 @@ export class OpenPaperFrames {
       } finally {
         this.deps.clients.beforeOffer.delete(c);
       }
-      if (repeat && repeat.kind !== "card" && !this.permitted(name).some(p => p.guid === repeat.guid))
+      if (repeat && repeat.kind !== "card" && !this.eligible(name, repeat.guid))
         return this.#defer(name, wake, leg);
     } else sleep = this.deviceSleep(name, seconds(), transfer);
     const known = validator && (c.modified?.[validator] !== undefined || WAITING_TAGS.includes(validator));
@@ -1326,7 +1387,7 @@ export class OpenPaperFrames {
     const cacheOnly = probe && !!lastPicture && (key === effective.key ||
       (decision.held && (c.paused || lastPicture.pictureRevision === (c.pictureRevision ?? 0))));
     const repeatSource = prior &&
-      (prior.kind === "card" || this.permitted(name).some(p => p.guid === prior.guid)) &&
+      (prior.kind === "card" || this.eligible(name, prior.guid)) &&
       (!validator || WAITING_TAGS.includes(validator) || replay ||
         (validator === lastPicture?.etag && telemetry.wakeup === "button"))
       ? prior : null;
@@ -1341,7 +1402,7 @@ export class OpenPaperFrames {
       RESEARCH.includes(wanted.mixing) && !ready(wanted.key);
     const calibrated = fallback || upgrade;
     const variant = calibrated ? fast : wanted;
-    const permitted = () => wanted.kind === "card" || this.permitted(name).some(p => p.guid === guid);
+    const permitted = () => wanted.kind === "card" || this.eligible(name, guid);
     // After every await: is this still the answer? Then go on with the
     // decision as it stands now (its playlist, its time, its button). A page
     // request, a hide or a sync that selects something else starts over.
@@ -1420,7 +1481,7 @@ export class OpenPaperFrames {
       // so the device can still get a fast calibrated render.
       const repeat = await this.cache.get(repeatSource.key, repeatSource.geometry);
       if (!stillSelected() || !repeat || (repeatSource.kind !== "card" &&
-          !this.permitted(name).some(p => p.guid === repeatSource.guid)))
+          !this.eligible(name, repeatSource.guid)))
         return reselect();
       // Another render may now occupy the same logical key (e.g. a
       // refreshed face box). Never attach the old ETag to different bytes.
@@ -1473,6 +1534,8 @@ export class OpenPaperFrames {
       if (button) c.retryButton = false;
       c.testCard = false;
       c.comparisonPhoto = null;
+      const photo = this.deps.album.photo(guid);
+      const place = this.#place(state);
       this.deps.clients.deliveredOpenPaper(
         name,
         {
@@ -1482,7 +1545,9 @@ export class OpenPaperFrames {
           etag,
           renderKey: variant.key,
           settingsRev: c.rev,
-          taken: this.deps.album.photo(guid)?.taken,
+          taken: photo?.taken,
+          ...(photo?.frame === undefined ? {}
+            : { place: place && { guid: place.guid, taken: place.taken } }),
         },
         decision.playlist,
       );

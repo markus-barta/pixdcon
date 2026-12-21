@@ -79,12 +79,18 @@ export function frameTitle(clients, name) {
   return frame?.displayName || String(name ?? "");
 }
 
-/** @param {{kind?: unknown, taken?: unknown}} row @returns {string} what a render is of: a photo by its day, or a card */
+/** @param {{kind?: unknown, guid?: unknown, taken?: unknown}} row @returns {string} what a render is of: a photo by its day, or a card */
 export function renderTitle(row) {
   if (row.kind === "comparison") return "Comparison card";
   if (row.kind === "card") return "Test card";
+  if (sentPhoto(row.guid)) return "Sent photo";
   const day = taken(row.taken);
   return day ? `Taken ${day}` : "A photo no longer in the album";
+}
+
+/** @param {unknown} guid @returns {boolean} a photo sent to one frame (PIXD-174): it is in no album and has no date */
+function sentPhoto(guid) {
+  return typeof guid === "string" && guid.startsWith("sent-");
 }
 
 /** @param {{kind?: unknown, guid?: unknown}} row @param {string} cls @returns {string} the photo's thumbnail, or an empty box for a card */
@@ -374,7 +380,7 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
     const look = photoLook(frame, next.guid, view.looks);
     // The way back is an item of its own beside the words, apart by a gap: a separator before it would end the line
     // above it whenever it wraps.
-    return `<span><b>Up next</b>${day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}</span>`;
+    return `<span><b>Up next</b>${next.sent ? " · sent photo" : day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}${removeHtml(frame, next)}</span>`;
   }
   const showing = rendering?.showing;
   if (showing && typeof showing === "object") {
@@ -387,8 +393,8 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
     ]
       .filter(Boolean)
       .join(" · ");
-    const back = frameLookHtml(frame, showing.guid, look);
-    return `<span><b>Offered to the frame</b>${day ? ` · taken ${esc(day)}` : ""}</span>${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
+    const back = frameLookHtml(frame, showing.guid, look) + removeHtml(frame, showing);
+    return `<span><b>Offered to the frame</b>${showing.sent ? " · sent photo" : day ? ` · taken ${esc(day)}` : ""}</span>${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
   }
   return "";
 }
@@ -402,6 +408,11 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
  */
 function frameLookHtml(frame, guid, look) {
   return look?.own ? `<button class="link" type="button" data-act="look-frame" data-name="${esc(frame.name)}" data-guid="${esc(String(guid))}">Use the frame's look</button>` : "";
+}
+
+/** A sent photo can be removed where it is named (PIXD-174). @param {any} frame @param {any} photo @returns {string} HTML */
+function removeHtml(frame, photo) {
+  return photo.sent ? `<button class="link" type="button" data-act="sent-remove" data-name="${esc(frame.name)}" data-guid="${esc(String(photo.guid))}">Remove</button>` : "";
 }
 
 /**
@@ -594,8 +605,8 @@ export function cacheHtml(stats, list, view) {
     .map((/** @type {any} */ photo) => {
       const card = photo.guid === "test-card";
       const day = taken(photo.taken);
-      const title = card ? "Test card" : day ? `Taken ${day}` : "A photo no longer in the album";
-      const of = card ? "the test card" : day ? `the photo taken ${day}` : "this photo";
+      const title = card ? "Test card" : renderTitle(photo);
+      const of = card ? "the test card" : sentPhoto(photo.guid) ? "the sent photo" : day ? `the photo taken ${day}` : "this photo";
       const size = bytes(Number(photo.bytes) || 0);
       const renders = Array.isArray(photo.renders) ? photo.renders : [];
       const groups = renderGroups(renders, view.looks);

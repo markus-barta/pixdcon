@@ -17,6 +17,7 @@ import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
+import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -120,6 +121,8 @@ export function registerFrameRoutes(server, frames) {
       "X-OpenPaper-Sleep-Seconds": result.sleep,
     });
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
+    // The frame has its answer: a sent photo it moved on from may go now.
+    frames.sent.sweep(ctx.params.name);
     return HANDLED;
   }, {
     summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit or Smart fill with protected faces and per-photo overrides; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision for 30 s from response preparation, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
@@ -370,9 +373,11 @@ export function registerFrameRoutes(server, frames) {
     "/api/v2/frames/clients/:name",
     async (ctx) => {
       checkName(ctx.params.name);
+      const sent = clients.get(ctx.params.name).sent ?? [];
       clients.remove(ctx.params.name);
       // Renders only this frame or a page of it needed stop (render-jobs.js: claims).
       frames.renders.forget(ctx.params.name);
+      frames.sent.discard(sent); // the photos sent to it alone go with it
       return server.answer({ ok: true, ...(await persisted()) });
     },
     { summary: "Remove a frame; its token stops working, and renders only it or a page of it needed stop", ok: "{ok: true, warning?} (warning: see accept)" },
@@ -392,7 +397,7 @@ export function registerFrameRoutes(server, frames) {
     {
       summary: "Choose an e-paper frame's next photo: step or guid (null: its own order); Inkplate takes it at sync, OpenPaper at its next fetch",
       body: "{step: 1 | -1} | {photo: guid | null}",
-      ok: "{next: {guid, id, previewKey, taken, index, handed} | null}",
+      ok: "{next: {guid, id, previewKey, taken, index, handed, sent?} | null} (sent: true for a photo sent to this frame alone)",
       errors: "400 invalid_choice, 404 no_images, 404 unknown_photo",
     },
   );
@@ -429,7 +434,8 @@ export function registerFrameRoutes(server, frames) {
       const guid = ctx.params.file.replace(/\.jpg$/, "");
       if (!/^[A-Za-z0-9-]{1,64}$/.test(guid))
         throw new HttpError(404, "unknown_photo", "No such photo");
-      return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", "private, max-age=86400");
+      // A sent photo that was removed is not to stay in the browser's cache.
+      return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", isSent(guid) ? "private, no-store" : "private, max-age=86400");
     },
     { summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page", ok: "image/jpeg" },
   );
@@ -582,5 +588,30 @@ export function registerFrameRoutes(server, frames) {
     summary: "The OpenPaper render cache by photo, the largest first, a page at a time; a test card's renders are the group \"test-card\"",
     ok: "{total, offset, limit, photos: [{guid, taken, bytes, renders: [{key,look,mixing,kind,bytes,at,frames}]}]}",
     errors: "400 invalid_request",
+  });
+
+  // --- PIXD-174, a photo sent to one OpenPaper frame (sent-photos.js). Uploading it changes nothing for the frame:
+  // its crop, its look and its preview are asked for by its guid, as an album photo's, and POST …/next {photo: guid}
+  // sends it. ---
+
+  server.route("POST", "/api/v2/frames/clients/:name/photos", async (ctx) => {
+    checkName(ctx.params.name);
+    const photo = await frames.sent.take(ctx.params.name, ctx.req);
+    return server.answer({ ...photo, ...(await persisted()) }, 201);
+  }, {
+    summary: "Upload one photo for this OpenPaper frame alone; it never joins the album and no other frame shows it. The answer's guid works like an album photo's in …/crops/:guid, …/photos/:guid/look, …/preview.png?photo= and …/next, which sends it: the frame shows it at its next fetch and until its next regular change, then the album goes on where it was. Kept upright, in sRGB and at most 3200 px, without any metadata. pixdcon keeps the latest one sent; one that was never sent goes after a day",
+    takes: "application/octet-stream",
+    body: `the file's bytes: JPEG, PNG or WebP (no HEIC), at most ${MAX_SENT_BYTES / 1024 ** 2} MB and ${MAX_SENT_PIXELS / 1e6} megapixels; its name and type are not asked for`,
+    ok: "201 {guid, width, height, bytes, warning?}",
+    errors: "400 upload_incomplete, 404 unknown_client, 409 wrong_type, 413 photo_too_large, 415 unsupported_photo | unsupported_media_type, 422 broken_photo, 500 storage_failed, 503 upload_busy",
+  });
+  server.route("DELETE", "/api/v2/frames/clients/:name/photos/:guid", async (ctx) => {
+    checkName(ctx.params.name);
+    frames.sent.remove(ctx.params.name, ctx.params.guid);
+    frames.openpaper.prewarm(ctx.params.name);
+    return server.answer({ ok: true, ...(await persisted()) });
+  }, {
+    summary: "Remove a sent photo: its file, its renders, its crop and its look. If it is still to come, the frame's own order goes on; if the frame shows it, its next fetch brings the album's next photo (without an album it keeps the picture it has)",
+    ok: "{ok: true, warning?}", errors: "404 unknown_client | unknown_photo",
   });
 }

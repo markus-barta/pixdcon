@@ -995,3 +995,25 @@
    choice as far as the panel goes. */
 .p-frames .fp-look .select{flex:1 1 0;width:auto;min-width:0}
 @media (max-width:560px){.pp-look{flex-basis:100%}.pp-look .select{flex:1;width:auto}.pp-look select{height:40px}}
+
+/* ---- Send a photo (PIXD-174; send.js): the chooser's dialog, as tall as what is in it: the file first, then the
+   crop beside the frame as it would draw the photo. ---- */
+.sp{height:auto;max-height:90dvh}
+.sp-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:260px;padding:20px;border:1px dashed var(--line-strong);border-radius:10px;color:var(--text-2);font-size:13px;line-height:20px;text-align:center;cursor:pointer}
+.sp-drop .i{width:30px;height:30px;margin-bottom:6px;stroke-width:1.3}
+.sp-drop b{font-weight:600;color:var(--text)}
+.sp-drop:hover,.sp[data-drop] .sp-drop{border-color:var(--accent);background:var(--tint)}
+.sp-drop:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.sp-drop:has(input:disabled){cursor:progress;opacity:.6}
+.sp-last{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:16px;font-size:13px;color:var(--text-2)}
+.sp-last img{width:44px;height:44px;border-radius:6px;object-fit:cover;background:var(--tint)}
+.sp-last > span{flex:1 1 160px;min-width:0;padding-left:4px}
+.sp-last b{font-weight:600;color:var(--text)}
+.sp-edit{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 28px;align-items:start}
+.sp-edit section{display:grid;gap:8px;min-width:0}
+.sp-edit .dv{justify-self:center}
+.sp .dv-screen img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.sp .dv-empty .btn{margin-top:8px;pointer-events:auto}
+.sp-crop p,.sp-off{margin:0}
+.sp-crop,.sp-off{font-size:13px;line-height:20px;color:var(--text-2)}
+@media (max-width:760px){.sp-edit{grid-template-columns:minmax(0,1fr)}}

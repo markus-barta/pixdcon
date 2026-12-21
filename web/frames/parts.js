@@ -450,7 +450,7 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
     `${icon("photo", "")}<b>${esc(title)}</b><span>${esc(text)}</span>`;
   if (state === "ready") return "";
   // OpenPaper: how the picture's render stands is known, so that is said, whether its preview is asked for or failed.
-  const paper = frame.type === "openpaper" && (album?.photos || frame.testCard) ? paperEmptyHtml(frame, rendering, lines) : null;
+  const paper = frame.type === "openpaper" && (album?.photos || frame.testCard || rendering?.next || rendering?.showing) ? paperEmptyHtml(frame, rendering, lines) : null;
   if (paper !== null) return paper;
   if (state === "loading") return `<span class="dv-wait">${frame.capabilities.includes("images") ? "Rendering the preview…" : "Loading the photo…"}</span>`;
   if (!frame.capabilities.includes("images"))

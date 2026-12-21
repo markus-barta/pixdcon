@@ -77,6 +77,8 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {{kind:"photo"|"card"|"comparison", guid:string|null}} PictureTarget */
 /** @typedef {{etag:string, pictureRevision:number, hiddenRev:number, key?:string, geometry?:string, upgrade?:boolean, validatedAt?:number}} PictureOffer */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
+/** @typedef {{guid: string, taken?: string}} AlbumPlace */
+/** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft */
 /** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"validatedPicture"|"nextFetchAt">} Playback */
 
 /**
@@ -103,7 +105,8 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {Array<{id: string, name: string, args?: Record<string, unknown>, at: number}>} commands
  * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
  * @property {number} nextCommand
- * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string}|null} [current] OpenPaper delivery pointer
+ * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string, place?: AlbumPlace|null}|null} [current] OpenPaper delivery pointer. `place`: only on a sent photo (PIXD-174), the album photo that was up before it (null: none yet); the album goes on from there
+ * @property {SentPhoto[]} [sent] OpenPaper: the photos sent to this frame alone, newest last (sent-photos.js)
  * @property {string|null} [comparisonPhoto] Fixed comparison source
  * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
  * @property {Record<string,string>} [photoLooks] OpenPaper photo-specific presets
@@ -205,7 +208,7 @@ function pictureTarget(c, kind) {
   if (kind === "Test card") return { kind: "card", guid: null };
   if (kind === "Comparison card") return { kind: "comparison", guid: c.comparisonPhoto ?? null };
   if (kind === "Photo again") return { kind: "photo", guid: null };
-  if (["Choose photo", "Next photo", "Previous photo"].includes(kind))
+  if (["Choose photo", "Next photo", "Previous photo", "Sent photo"].includes(kind))
     return { kind: "photo", guid: c.playlist.next ?? null };
 }
 
@@ -216,6 +219,18 @@ function cancelPending(c, matches) {
   c.pictureActions = c.pictureActions?.map(a =>
     !a.cancelled && a.etag === null && a.deliveredAt === null && a.target && matches(a.target)
       ? { ...a, cancelled: true } : a);
+}
+
+/** A photo went away: a choice of it is taken back, a comparison of it ends.
+ * @param {Playback} state @param {(guid: string) => boolean} matches @param {(state: Playback, guid: null) => void} choose */
+function withdraw(state, matches, choose) {
+  const next = state.playlist.next;
+  if (next && matches(next)) choose(state, null);
+  if (state.comparisonPhoto && matches(state.comparisonPhoto)) {
+    cancelPending(state, target => target.kind === "comparison");
+    state.testCard = false;
+    state.comparisonPhoto = null;
+  }
 }
 
 /** HTTP dates run backwards on same-second changes. Use insertion order
@@ -382,6 +397,7 @@ export class FrameClients {
         comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
         wake: reviveWake(raw.wake),
         modified: raw.modified && typeof raw.modified === "object" ? Object.fromEntries(Object.entries(raw.modified).filter(([tag, second]) => /^"[a-f0-9]{64}"$/.test(tag) && Number.isSafeInteger(second) && Number.isFinite(new Date(Number(second) * 1000).getTime()))) : {},
+        ...(Array.isArray(raw.sent) ? { sent: raw.sent.filter(sentPhoto) } : {}),
         decodeFailures: raw.decodeFailures && typeof raw.decodeFailures === "object" ? Object.fromEntries(Object.entries(raw.decodeFailures).filter(([,v]) => v && typeof v === "object" && typeof v.fingerprint === "string" && Number.isInteger(v.count) && v.count > 0)) : {},
       } : {}),
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
@@ -856,15 +872,8 @@ export class FrameClients {
     if (scope === "device") this.hidden.frames.set(name, list);
     for (const [other, client] of this.clients) {
       if (scope === "device" && other !== name) continue;
-      for (const state of this.#playbacks(client)) {
-        const next = state.playlist.next;
-        if (next && this.hiddenKey(legacyKey(next)) === guid) this.#choose(state, null);
-        if (state.comparisonPhoto && this.hiddenKey(legacyKey(state.comparisonPhoto)) === guid) {
-          cancelPending(state, target => target.kind === "comparison");
-          state.testCard = false;
-          state.comparisonPhoto = null;
-        }
-      }
+      for (const state of this.#playbacks(client))
+        withdraw(state, (one) => this.hiddenKey(legacyKey(one)) === guid, this.#choose);
     }
     this.#hiddenChanged();
     return true;
@@ -987,13 +996,61 @@ export class FrameClients {
     this.#dirty();
   }
 
+  // --- photos sent to one frame (PIXD-174; sent-photos.js has the files and decides how long one stays) ---------
+
+  /** @param {string} name @param {SentPhoto} photo */
+  addSent(name, photo) {
+    const client = this.get(name);
+    client.sent = [...(client.sent ?? []), photo];
+    this.#dirty();
+  }
+
+  /** The page chose a sent photo for the frame. @param {string} name @param {string} guid */
+  markSent(name, guid) {
+    const client = this.get(name);
+    client.sent = client.sent?.map((photo) => (photo.guid === guid ? { ...photo, sentAt: this.deps.clock.now() } : photo));
+    this.#dirty();
+  }
+
+  /** A sent photo is gone, with what was set for it alone. What still names it is taken back, as when a photo is
+   * hidden. @param {string} name @param {string} guid */
+  dropSent(name, guid) {
+    const client = this.get(name);
+    for (const state of this.#playbacks(client)) withdraw(state, (one) => one === guid, this.#choose);
+    client.sent = client.sent?.filter((photo) => photo.guid !== guid);
+    delete client.photoLooks?.[guid];
+    delete client.decodeFailures?.[guid];
+    for (const slot of Object.keys(client.crops ?? {})) if (slot.startsWith(`${guid}/`)) delete client.crops?.[slot];
+    this.#dirty();
+  }
+
+  /** The photos a frame shows or waits for, and those its current wake started from or offered: a retry can still
+   * ask for them. @param {ClientRecord} client @returns {Set<string>} */
+  photosInUse(client) {
+    /** @type {Set<string>} */
+    const used = new Set();
+    for (const state of [...this.#playbacks(client), client.wake?.base, { current: client.wake?.offered }])
+      for (const guid of [state?.current?.guid, state && "playlist" in state ? state.playlist.next : null,
+        state && "comparisonPhoto" in state ? state.comparisonPhoto : null])
+        if (guid) used.add(guid);
+    return used;
+  }
+
+  /** A sent photo the frame neither shows nor waits for. Its crop and look are the page's until it is sent: no
+   * change of the frame's picture. @param {string} name @param {string} guid */
+  idleSent(name, guid) {
+    const client = this.get(name);
+    return !!client.sent?.some((photo) => photo.guid === guid) && !this.photosInUse(client).has(guid);
+  }
+
   /** @param {string} name @param {import('./smart-crop.js').SmartInput} input @param {import('./smart-crop.js').Rect|null} crop */
   setCrop(name, input, crop) {
     const client = this.get(name);
     const crops = client.crops ??= {};
     if (crop) crops[input.slot] = { source: input.source, crop };
     else delete crops[input.slot];
-    if (client.type === "openpaper" && client.settings.fit === "smart") this.openPaperAction(name, "Smart fill");
+    if (client.type === "openpaper" && client.settings.fit === "smart" && !this.idleSent(name, input.slot.split("/")[0]))
+      this.openPaperAction(name, "Smart fill");
     this.#dirty();
   }
 
@@ -1445,6 +1502,12 @@ export class FrameClients {
       } : {}),
       ...(client.type === "openpaper" ? {
         photoLooks: client.photoLooks ?? {},
+        // Newest first: a draft of the page, on its way, on the frame, or past (kept to be sent again).
+        sent: (client.sent ?? []).map(({ guid, at, sentAt, width, height }) => ({
+          guid, at, sentAt, width, height,
+          state: sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
+            : committed.current?.guid === guid ? "showing" : "past",
+        })).reverse(),
         testCard: committed.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: committed.nextFetchAt ?? null,
@@ -1525,6 +1588,11 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** @param {any} v @returns {boolean} an entry of `sent` as sent-photos.js wrote it (the id is a file name) */
+const sentPhoto = (v) =>
+  v && typeof v.guid === "string" && /^sent-[0-9a-f]{32}$/.test(v.guid) && Number.isFinite(v.at) &&
+  (v.sentAt === null || Number.isFinite(v.sentAt)) && [v.width, v.height, v.bytes].every((n) => Number.isSafeInteger(n) && n > 0);
 
 /** @param {any} v @returns {PictureOffer|null} */
 function reviveOffer(v) {

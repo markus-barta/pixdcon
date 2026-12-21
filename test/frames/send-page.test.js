@@ -1,0 +1,439 @@
+/** PIXD-174: the page's "Send a photo". The page's own code (send.js, the crop row of crops.js, api.js, and frames.js's
+ * requests, run from its source) against the real in-process server, in a document just large enough for it. Not
+ * tested here: what it looks like. Every picture is synthetic. */
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import sharp from "sharp";
+import { MAX_SENT_BYTES } from "../../src/frames/sent-photos.js";
+import { waitFor } from "../helpers/harness.js";
+import { stack } from "../helpers/openpaper-stack.js";
+
+/** @typedef {Awaited<ReturnType<typeof stack>>} Stack */
+
+// --- the document --------------------------------------------------------------------------------------------
+
+const VOID = new Set(["img", "input", "br"]);
+const unescape = (/** @type {string} */ s) => s.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&amp;", "&");
+
+/** An element with attributes, children, listeners (capture, target, bubble) and the selectors the dialog uses. */
+class El {
+  /** @param {string} tag */
+  constructor(tag) {
+    this.tag = tag;
+    /** @type {Map<string, string>} */ this.attrs = new Map();
+    /** @type {Array<El|string>} */ this.nodes = [];
+    /** @type {El|null} */ this.parent = null;
+    /** @type {Array<{type: string, run: (event: any) => unknown, capture: boolean}>} */ this.listeners = [];
+    /** @type {any} */ this.files = [];
+    this.open = false;
+    this.focused = 0;
+    /** @type {Record<string, string>} */
+    this.style = {};
+    this.dataset = new Proxy(/** @type {Record<string, string>} */ ({}), {
+      get: (_, key) => this.attrs.get(`data-${String(key)}`),
+      set: (_, key, value) => Boolean(this.attrs.set(`data-${String(key)}`, String(value))),
+    });
+    const names = () => (this.attrs.get("class") ?? "").split(/\s+/).filter(Boolean);
+    this.classList = {
+      contains: (/** @type {string} */ name) => names().includes(name),
+      toggle: (/** @type {string} */ name, /** @type {boolean} */ on) =>
+        this.attrs.set("class", [...names().filter((one) => one !== name), ...(on ? [name] : [])].join(" ")),
+    };
+    for (const name of ["hidden", "disabled"])
+      Object.defineProperty(this, name, { get: () => this.attrs.has(name), set: (on) => { this.toggleAttribute(name, on); } });
+    for (const [name, attr] of [["className", "class"], ["type", "type"], ["src", "src"], ["alt", "alt"]])
+      Object.defineProperty(this, name, { get: () => this.attrs.get(attr) ?? "", set: (value) => { this.attrs.set(attr, String(value)); } });
+    if (tag !== "select") this.value = "";
+    else
+      Object.defineProperty(this, "value", {
+        get: () => (this.options.find((option) => option.attrs.has("selected")) ?? this.options[0])?.attrs.get("value"),
+        set: (value) => { for (const option of this.options) option.toggleAttribute("selected", option.attrs.get("value") === value); },
+      });
+  }
+  get options() { return this.querySelectorAll("option"); }
+  get content() { return { firstElementChild: this.nodes.find((node) => node instanceof El) }; }
+  get isConnected() { return this.parent !== null; }
+  set innerHTML(/** @type {string} */ html) {
+    this.nodes = [];
+    /** @type {El} */ let at = this;
+    for (const [, close, tag, attrs, self, text] of html.matchAll(/<(\/?)([a-z][a-z0-9]*)((?:\s+[\w-]+(?:="[^"]*")?)*)\s*(\/?)>|([^<]+)/g)) {
+      if (text !== undefined) at.nodes.push(unescape(text));
+      else if (close) {
+        assert.equal(at.tag, tag, `</${tag}> closes <${at.tag}>`);
+        at = /** @type {El} */ (at.parent);
+      } else {
+        const child = new El(tag);
+        for (const [, name, value] of attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) child.attrs.set(name, unescape(value ?? ""));
+        at.append(child);
+        if (!self && !VOID.has(tag)) at = child;
+      }
+    }
+    assert.equal(at, this, `<${at.tag}> is closed`);
+  }
+  get textContent() { return this.nodes.map((/** @type {any} */ node) => node.textContent ?? node).join(""); }
+  set textContent(text) { this.nodes = text ? [text] : []; }
+  append(/** @type {El} */ child) { this.nodes.push(child); child.parent = this; }
+  replaceChildren(/** @type {El[]} */ ...children) { this.nodes = []; children.forEach((child) => this.append(child)); }
+  remove() { if (this.parent) this.parent.nodes = this.parent.nodes.filter((node) => node !== this); this.parent = null; }
+  getAttribute(/** @type {string} */ name) { return this.attrs.get(name) ?? null; }
+  hasAttribute(/** @type {string} */ name) { return this.attrs.has(name); }
+  setAttribute(/** @type {string} */ name, /** @type {string} */ value) { this.attrs.set(name, value); }
+  removeAttribute(/** @type {string} */ name) { this.attrs.delete(name); }
+  toggleAttribute(/** @type {string} */ name, /** @type {boolean} */ on) { if (on) this.attrs.set(name, ""); else this.attrs.delete(name); }
+  /** @param {string} selector one compound, e.g. button.btn[data-send="go"]:not([hidden]) @returns {boolean} */
+  is(selector) {
+    const [, not] = /:not\((.+)\)$/.exec(selector) ?? [];
+    if (not && this.is(not)) return false;
+    return [...selector.replace(/:not\(.+\)$/, "").matchAll(/^[a-z]+|\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]/g)].every(([all, cls, attr, value]) =>
+      cls ? this.classList.contains(cls) : attr ? this.attrs.has(attr) && (value === undefined || this.attrs.get(attr) === value) : this.tag === all);
+  }
+  matches(/** @type {string} */ selector) {
+    const compounds = selector.split(" ");
+    if (!this.is(/** @type {string} */ (compounds.pop()))) return false;
+    for (let up = this.parent; up && compounds.length; up = up.parent) if (up.is(/** @type {string} */ (compounds.at(-1)))) compounds.pop();
+    return compounds.length === 0;
+  }
+  /** @returns {El|null} */
+  closest(/** @type {string} */ selector) { return this.matches(selector) ? this : (this.parent?.closest(selector) ?? null); }
+  contains(/** @type {any} */ other) { for (let at = other; at; at = at.parent) if (at === this) return true; return false; }
+  /** @returns {El[]} */
+  querySelectorAll(/** @type {string} */ selector) {
+    return this.nodes.flatMap((node) => (node instanceof El ? [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)] : []));
+  }
+  /** @returns {any} */
+  querySelector(/** @type {string} */ selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  addEventListener(/** @type {string} */ type, /** @type {any} */ run, capture = false) { this.listeners.push({ type, run, capture }); }
+  /** @param {string} type @param {object} [init] @param {boolean} [bubbles] settles when every listener has */
+  async fire(type, init = {}, bubbles = true) {
+    const event = { type, target: this, prevented: false, preventDefault() { event.prevented = true; }, ...init };
+    /** @type {El[]} */
+    const path = [];
+    for (let at = /** @type {El|null} */ (this); at; at = at.parent) path.push(at);
+    const runs = [];
+    for (const el of [...path].reverse()) for (const one of el.listeners) if (one.type === type && one.capture) runs.push(one.run(event));
+    for (const el of path) for (const one of el.listeners) if (one.type === type && !one.capture && (bubbles || el === this)) runs.push(one.run(event));
+    await Promise.all(runs);
+    return event;
+  }
+  focus() { this.focused++; }
+  click() { this.clicked = true; }
+  showModal() { this.open = true; }
+  close() { if (this.open) { this.open = false; void this.fire("close", {}, false); } }
+}
+const of = (/** @type {string} */ tag) => class { static [Symbol.hasInstance](/** @type {any} */ v) { return v instanceof El && v.tag === tag; } };
+Object.assign(globalThis, {
+  document: { createElement: (/** @type {string} */ tag) => new El(tag) },
+  Element: El, Node: El, HTMLInputElement: of("input"), HTMLSelectElement: of("select"),
+});
+
+/** @type {any} */ const { closeSend, MAX_SENT_MB, openSend, sendHtml } = await import(new URL("../../web/frames/send.js", import.meta.url).href);
+/** @type {any} */ const api = await import(new URL("../../web/frames/api.js", import.meta.url).href);
+/** @type {any} */ const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+/** @type {any} */ const renders = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
+/** @type {any} */ const paper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+const framesSource = await readFile(new URL("../../web/frames/frames.js", import.meta.url), "utf8");
+
+/** @param {string} name @returns {string} the source of a top-level function of frames.js */
+function functionSource(name) {
+  const start = framesSource.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
+  assert.ok(start >= 0, `function ${name}`);
+  return framesSource.slice(start, framesSource.indexOf("\n}\n", start) + 2);
+}
+
+const jpeg = (/** @type {string} */ background = "#d02020") => sharp({ create: { width: 90, height: 40, channels: 3, background } }).jpeg().toBuffer();
+/** @param {Stack} s */
+const view = async (s) => (await s.call("GET", "/api/v2/frames")).body;
+/** @param {Stack} s */
+const files = async (s) => {
+  await Promise.all(s.frames().sent.deleting);
+  return readdir(join(s.dir, "sent")).catch(() => []);
+};
+
+/**
+ * The page on an OpenPaper frame that shows photo a: its requests go to the server, and are listed.
+ *
+ * @param {import("node:test").TestContext} t @param {Record<string, unknown>} [settings]
+ */
+async function page(t, settings = {}) {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null, fit: "smart", ...settings });
+  await s.device.wake();
+  const real = globalThis.fetch;
+  /** @type {Array<{line: string, type: string|null, bytes: number}>} */
+  const requests = [];
+  /** What a request waits for before it goes out. @type {(line: string) => Promise<void>|void} */
+  let hold = () => {};
+  globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
+    if (!String(url).startsWith("/")) return real(url, init);
+    const line = `${init.method} ${url}`;
+    requests.push({ line, type: init.headers["Content-Type"] ?? null, bytes: init.body?.size ?? 0 });
+    await hold(line);
+    return real(s.base() + url, init);
+  });
+  t.after(() => {
+    closeSend();
+    globalThis.fetch = real;
+  });
+  const overview = await view(s);
+  /** @type {any} */
+  const card = { frame: overview.clients[0], picking: false, removing: false, cmdNote: null, looks: new Map(), el: new El("article") };
+  const context = {
+    call: api.call, reason: api.reason, data: overview, cards: new Map([["paper", card]]), Date, Error,
+    openSend, paintPicker() {}, say() {}, updates: 0, updateCard: () => context.updates++,
+    lookOf: (/** @type {string} */ look) => ({ name: look }),
+    refresh: async () => Object.assign(card, { frame: (Object.assign(context.data, await view(s))).clients[0] }),
+  };
+  const run = runInNewContext(["sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "sendPhoto", "removeSent", "removeDrawn"].map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
+  const open = () => {
+    run.openSendFor(card);
+    return /** @type {El} */ (card.el.querySelector("dialog"));
+  };
+  const file = async (/** @type {string} */ background = "#d02020") => new Blob([new Uint8Array(await jpeg(background))]);
+  return {
+    s, card, context, requests, run, open, file,
+    hold: (/** @type {typeof hold} */ next) => (hold = next),
+    lines: () => requests.map(({ line }) => line.replace("/api/v2/frames/clients/paper", "").replace(/sent-[0-9a-f]{32}/g, "ID")),
+    guid: () => s.frames().clients.get("paper").sent?.at(-1)?.guid ?? "",
+  };
+}
+const status = (/** @type {El} */ dialog) => dialog.querySelector(".pp-pick").textContent;
+const button = (/** @type {El} */ dialog, /** @type {string} */ act) => dialog.querySelector(`[data-send="${act}"]`);
+const press = (/** @type {El} */ dialog, /** @type {string} */ act) => button(dialog, act).fire("click");
+/** Pick a file with the file field. @param {El} dialog @param {Blob} blob */
+const pick = (dialog, blob) => {
+  const input = dialog.querySelector("input");
+  input.files = [blob];
+  return input.fire("change");
+};
+/** @param {El} dialog @param {string} type @param {Blob[]} dropped */
+const drag = (dialog, type, dropped = []) => dialog.fire(type, { dataTransfer: { files: dropped }, relatedTarget: null });
+
+// --- the dialog ----------------------------------------------------------------------------------------------
+
+test("send a photo: pick, crop, look, preview, Send; the frame gets it at its next fetch and the page says so as for any choice", async (t) => {
+  const p = await page(t);
+  const dialog = p.open();
+  assert.equal(dialog.open, true);
+  assert.deepEqual([dialog.querySelector(".sp-pick").hidden, dialog.querySelector(".sp-edit").hidden, button(dialog, "other").hidden], [false, true, true]);
+  assert.equal(button(dialog, "go").getAttribute("aria-disabled"), "true", "nothing to send yet");
+  assert.equal(dialog.querySelector(".sp-look-s").disabled, true);
+  assert.equal(dialog.querySelector(".sp-last"), null, "nothing was sent before");
+  await press(dialog, "go");
+  assert.deepEqual(p.lines(), []);
+
+  // The file goes as its bytes alone; then its crop, and after that its preview (one address each).
+  const blob = await p.file();
+  await pick(dialog, blob);
+  assert.deepEqual(p.lines(), ["POST /photos", "GET /crops/ID"]);
+  assert.deepEqual([p.requests[0].type, p.requests[0].bytes], ["application/octet-stream", blob.size]);
+  const guid = p.guid();
+  const crop = dialog.querySelector(".sp-crop");
+  assert.match(crop.querySelector("b").textContent, /^Crop · 1200 × 1600$/);
+  assert.match(crop.querySelector("img").src, new RegExp(`^/api/v2/frames/photos/${guid}\\.jpg\\?`));
+  const img = dialog.querySelector(".dv-screen img");
+  assert.equal(img.src, `/api/v2/frames/clients/paper/preview.png?photo=${guid}&r=1`);
+  assert.deepEqual([dialog.querySelector(".dv").dataset.state, dialog.querySelector(".dv-empty").textContent], ["loading", "Rendering the preview…"]);
+  const png = await fetch(p.s.base() + img.src);
+  assert.deepEqual([png.status, png.headers.get("content-type")], [200, "image/png"]);
+  await img.fire("load", {}, false);
+  assert.equal(dialog.querySelector(".dv").dataset.state, "ready");
+  assert.deepEqual([dialog.querySelector(".sp-pick").hidden, dialog.querySelector(".sp-edit").hidden, button(dialog, "go").getAttribute("aria-disabled")], [true, false, null]);
+
+  // A crop that is not saved holds Send back; saved, it brings a new preview.
+  await crop.querySelector('[data-crop="edit"]').fire("click");
+  await press(dialog, "go");
+  assert.equal(status(dialog), "Save the crop or cancel it first");
+  await crop.querySelector('[data-crop="save"]').fire("click");
+  assert.deepEqual(Object.keys(p.s.frames().clients.get("paper").crops ?? {}).map((slot) => slot.split("/")[0]), [guid], "saved for this photo on this frame");
+  assert.match(dialog.querySelector(".dv-screen img").src, /&r=2$/);
+
+  // Its own look, with the chooser's request; the field says what the frame's is.
+  const look = dialog.querySelector(".sp-look-s");
+  assert.deepEqual([look.disabled, look.options[0].textContent], [false, `As the frame: ${p.card.frame.settings.look}`]);
+  const other = look.options.map((/** @type {El} */ option) => option.getAttribute("value")).find((/** @type {string} */ value) => value && value !== p.card.frame.settings.look);
+  look.value = other;
+  await look.fire("change");
+  assert.equal(p.s.frames().clients.get("paper").photoLooks?.[guid], other);
+  assert.equal(p.card.frame.photoLooks[guid], other);
+  assert.match(dialog.querySelector(".dv-screen img").src, /&r=3$/);
+  // An earlier preview that comes late says nothing about the one in the page.
+  await img.fire("error", {}, false);
+  assert.equal(dialog.querySelector(".dv").dataset.state, "loading");
+  assert.equal(p.s.current()?.guid, "a", "the frame has nothing of it yet");
+  assert.deepEqual((await view(p.s)).clients[0].pictureActions.filter((/** @type {any} */ one) => one.status === "pending"), []);
+
+  await press(dialog, "go");
+  assert.deepEqual([dialog.open, dialog.isConnected, p.card.picking], [false, false, false]);
+  assert.equal(p.lines().includes("DELETE /photos/ID"), false, "what was sent is no draft to delete");
+  assert.equal(p.context.data.render.frames.paper.next.guid, guid);
+  assert.ok(p.context.updates > 0);
+  const looks = p.context.data.types.openpaper.looks;
+  const caption = () => renders.paperCaptionHtml(p.card.frame, p.context.data.render.frames.paper, { looks, total: 2, now: p.s.clock.now() });
+  assert.match(caption(), /^<span><b>Up next<\/b> · sent photo<\/span>/);
+  assert.match(caption(), new RegExp(`data-act="sent-remove" data-name="paper" data-guid="${guid}">Remove</button>`));
+  assert.match(paper.openPaperStatusHtml(p.card.frame, p.s.clock.now()), /Sent photo/);
+  const action = () => p.card.frame.pictureActions.find((/** @type {any} */ one) => one.kind === "Sent photo").status;
+  assert.equal(action(), "pending");
+  await p.s.device.wake({ wake: "button" });
+  await p.context.refresh();
+  assert.equal(p.s.current()?.guid, guid);
+  assert.equal(action(), "sent");
+  assert.match(caption(), /^<span><b>Offered to the frame<\/b> · sent photo<\/span>/);
+  assert.match(caption(), /data-act="sent-remove"/);
+});
+
+test("send a photo: dropped anywhere on the dialog; not two at once, nothing too large, and why pixdcon refused one", async (t) => {
+  const p = await page(t);
+  const dialog = p.open();
+  assert.equal(MAX_SENT_MB * 1024 ** 2, MAX_SENT_BYTES, "the page's limit is the server's");
+  const over = await drag(dialog, "dragover");
+  assert.deepEqual([over.prevented, dialog.hasAttribute("data-drop")], [true, true]);
+  await dialog.fire("dragleave", { relatedTarget: dialog.querySelector(".sp-drop") });
+  assert.equal(dialog.hasAttribute("data-drop"), true, "still over the dialog");
+  await drag(dialog, "dragleave");
+  assert.equal(dialog.hasAttribute("data-drop"), false);
+  await drag(dialog, "drop", [await p.file(), await p.file()]);
+  assert.equal(status(dialog), "One photo at a time");
+  await drag(dialog, "drop", [/** @type {any} */ ({ size: MAX_SENT_BYTES + 1 })]);
+  assert.equal(status(dialog), "The photo is larger than 32 MB");
+  await drag(dialog, "drop");
+  assert.deepEqual(p.lines(), [], "none of these was sent anywhere");
+  const wrong = await drag(dialog, "drop", [new Blob(["not a picture"])]);
+  assert.equal(wrong.prevented, true, "the browser does not open the file");
+  assert.equal(status(dialog), "Not uploaded: Send a JPEG, PNG or WebP photo.");
+  assert.equal(dialog.querySelector(".pp-pick").classList.contains("bad"), true);
+  assert.equal(dialog.querySelector(".sp-pick").hidden, false, "another can be picked");
+  // A good one, then another in its place: pixdcon keeps the newest.
+  await drag(dialog, "drop", [await p.file()]);
+  const first = p.guid();
+  assert.equal(dialog.querySelector(".sp-edit").hidden, false);
+  await press(dialog, "other");
+  assert.equal(dialog.querySelector("input").clicked, true);
+  await pick(dialog, await p.file("#20d040"));
+  assert.notEqual(p.guid(), first);
+  assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(p.guid()));
+  assert.deepEqual(await files(p.s), [`${p.guid()}.jpg`]);
+});
+
+test("send a photo: closed without Send the draft is deleted, also when its upload ends later; nothing else is taken while one runs", async (t) => {
+  const p = await page(t);
+  let dialog = p.open();
+  await pick(dialog, await p.file());
+  assert.equal((await files(p.s)).length, 1);
+  await press(dialog, "close");
+  await waitFor(() => !p.s.frames().clients.get("paper").sent?.length, "the draft is gone");
+  assert.deepEqual([await files(p.s), dialog.isConnected], [[], false]);
+  assert.equal((await view(p.s)).render.frames.paper.next, null);
+
+  // Closed while the bytes are on their way: the upload stops.
+  dialog = p.open();
+  /** @type {() => void} */ let go = () => {};
+  p.hold((line) => (line.startsWith("POST") && line.endsWith("/photos") ? new Promise((done) => (go = done)) : undefined));
+  const blob = await p.file();
+  const running = pick(dialog, blob);
+  assert.equal(status(dialog), "Uploading…");
+  assert.equal(dialog.querySelector("input").disabled, true);
+  const before = p.requests.length;
+  await drag(dialog, "drop", [blob]);
+  assert.equal(p.requests.length, before, "one at a time");
+  closeSend(); // as when the page is left
+  go();
+  await running;
+  assert.deepEqual([await files(p.s), p.s.frames().clients.get("paper").sent ?? []], [[], []]);
+  assert.equal(p.requests.length, before, "nothing was kept, so nothing is deleted");
+
+  // Send runs when the dialog is closed (Escape): the photo is the frame's, and stays.
+  p.hold(() => {});
+  dialog = p.open();
+  await pick(dialog, blob);
+  p.hold((line) => (line.endsWith("/next") ? new Promise((done) => (go = done)) : undefined));
+  const sending = press(dialog, "go");
+  assert.equal(status(dialog), "Sending…");
+  dialog.close();
+  go();
+  await sending;
+  assert.equal(p.context.data.render.frames.paper.next.guid, p.guid());
+  assert.equal((await files(p.s)).length, 1);
+  assert.equal(p.lines().filter((line) => line.startsWith("DELETE")).length, 1, "only the first draft was deleted");
+});
+
+test("send a photo: the last one can be used again or removed; Remove under the picture; one request about the picture at a time", async (t) => {
+  const p = await page(t);
+  let dialog = p.open();
+  await pick(dialog, await p.file());
+  await press(dialog, "go");
+  const guid = p.guid();
+  dialog = p.open();
+  assert.match(dialog.querySelector(".sp-last").textContent, /^Last sent photo · .+ ago/);
+  await press(dialog, "again");
+  assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(guid));
+  // Another choice about this frame's picture runs: this one is not sent, says so, and can be sent after it.
+  p.card.picking = true;
+  await press(dialog, "go");
+  assert.equal(status(dialog), "Not sent: another request about this frame's picture is still running");
+  await p.run.removeDrawn(p.card, guid);
+  assert.equal(p.s.frames().clients.get("paper").sent?.length, 1);
+  p.card.picking = false;
+  dialog.close();
+  assert.equal(p.lines().some((line) => line.startsWith("DELETE")), false, "it was no draft");
+
+  dialog = p.open();
+  await press(dialog, "remove");
+  assert.deepEqual([dialog.querySelector(".sp-last"), status(dialog), dialog.open], [null, "", true]);
+  assert.deepEqual([await files(p.s), p.context.data.render.frames.paper.next], [[], null]);
+  await pick(dialog, await p.file());
+  await press(dialog, "go");
+  await p.run.removeDrawn(p.card, p.guid());
+  assert.deepEqual([await files(p.s), p.card.cmdNote.text, p.context.data.render.frames.paper.next], [[], "Sent photo removed", null]);
+  // Gone already (removed on another page): said under the picture.
+  await p.run.removeDrawn(p.card, guid);
+  assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone], ["Not removed: This frame has no such sent photo", "bad"]);
+});
+
+test("send a photo: without Smart fill there is no crop to choose and the page says where it is; a preview that fails can be asked for again", async (t) => {
+  const p = await page(t, { fit: "fill" });
+  const dialog = p.open();
+  await pick(dialog, await p.file());
+  assert.deepEqual(p.lines(), ["POST /photos"], "no crop is asked for");
+  assert.equal(dialog.querySelector(".sp-off").textContent, "Select Smart fill in Fit to choose a crop.");
+  await dialog.querySelector(".dv-screen img").fire("error", {}, false);
+  assert.deepEqual([dialog.querySelector(".dv").dataset.state, dialog.querySelector(".dv-empty").textContent], ["failed", "No previewTry again"]);
+  await press(dialog, "retry");
+  assert.match(dialog.querySelector(".dv-screen img").src, /&r=2$/);
+  assert.equal(dialog.querySelector(".dv").dataset.state, "loading");
+  // The case hangs as the frame does: the preview is the panel's buffer (frames.css .dv).
+  for (const [buffer, rot] of [[90, "90"], [0, "0"], [undefined, "270"]])
+    assert.match(sendHtml({ ...p.card.frame, settings: { orientation: 270 }, effectiveOrientation: { buffer } }), new RegExp(`data-rot="${rot}"`));
+});
+
+test("send a photo: its upload has a deadline and stops with its dialog", async () => {
+  const real = globalThis.fetch;
+  globalThis.fetch = /** @type {any} */ ((/** @type {string} */ _url, /** @type {RequestInit} */ init) =>
+    new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason))));
+  try {
+    const late = await api.upload("/x", new Blob(["x"]), new AbortController().signal, 20).catch((/** @type {unknown} */ error) => error);
+    assert.equal(api.timedOut(late), true);
+    const stop = new AbortController();
+    const stopped = api.upload("/x", new Blob(["x"]), stop.signal).catch((/** @type {unknown} */ error) => error);
+    stop.abort();
+    assert.equal((await stopped).name, "AbortError");
+    assert.ok(api.UPLOAD_TIMEOUT_MS >= 60_000);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("send a photo: a sent photo is named as one wherever a photo's day would stand", () => {
+  const guid = `sent-${"0".repeat(32)}`;
+  assert.equal(renders.renderTitle({ kind: "photo", guid, taken: "" }), "Sent photo");
+  assert.equal(renders.renderTitle({ kind: "photo", guid: "x", taken: "" }), "A photo no longer in the album");
+  assert.equal(renders.renderTitle({ kind: "comparison", guid }), "Comparison card");
+  assert.equal(paper.pictureActionLabel("Sent photo"), "Sent photo");
+  // A frame without an album that has a sent photo: how its render stands, not that there is no album.
+  const frame = { type: "openpaper", capabilities: ["images"], render: { guid, state: "queued" } };
+  assert.match(parts.deviceEmptyHtml(frame, { set: false, photos: 0 }, "loading", { next: { guid } }), /<b>Queued<\/b>/);
+  assert.match(parts.deviceEmptyHtml({ ...frame, render: null }, { set: false, photos: 0 }, "empty", {}), /<b>No album yet<\/b>/);
+});

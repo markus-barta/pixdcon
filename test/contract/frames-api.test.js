@@ -2024,7 +2024,7 @@ async function paperStack(t, hooks = {}) {
     await s.call("GET", created.body.path, { headers: wake });
     return s.call("GET", created.body.path, { headers: { ...wake, ...headers } });
   };
-  return { ...s, base, rendered, settled, paper, patch, fetchPicture, addPaper };
+  return { ...s, origin: s.base, base, rendered, settled, paper, patch, fetchPicture, addPaper };
 }
 
 test("PIXD-190 UI: the queue says what a render is for, outcomes and failures say what failed, and a failed render is tried again", async (t) => {
@@ -3026,4 +3026,66 @@ test("PIXD-190 UI r2 (A1): small pictures are made a few at a time behind every 
   // … and so is the page's own preview of the frame's picture when the renderer has no room for it.
   const preview = await s.call("GET", `${s.base}/clients/paper/preview.png`);
   assert.deepEqual([preview.status, preview.body.code], [503, "render_pending"]);
+});
+
+test("PIXD-174: a photo sent to one OpenPaper frame: POST …/photos takes its bytes, POST …/next sends it, the view's `sent` says how it stands, DELETE removes it", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  await s.pair("inkplate6", "inkplate", TOKEN_A);
+  const { default: sharp } = await import("sharp");
+  const picture = await sharp({ create: { width: 90, height: 60, channels: 3, background: "#208040" } }).png().toBuffer();
+  const at = `${s.base}/clients/paper`;
+  /** @param {Record<string, string>} headers @param {Buffer} [body] @param {string} [name] */
+  const upload = async (headers, body = picture, name = "paper") => {
+    const response = await fetch(`${s.origin}${s.base}/clients/${name}/photos`, { method: "POST", headers, body: new Uint8Array(body) });
+    return { status: response.status, body: /** @type {any} */ (await response.json()) };
+  };
+  const octets = { "Content-Type": "application/octet-stream" };
+  const made = await upload(octets);
+  assert.equal(made.status, 201);
+  assert.deepEqual(Object.keys(made.body), ["guid", "width", "height", "bytes"]);
+  assert.match(made.body.guid, /^sent-[0-9a-f]{32}$/);
+  assert.deepEqual([made.body.width, made.body.height], [90, 60]);
+  const { guid } = made.body;
+  // Every other type, a JSON body and a picture's own included, is refused; so is another kind of frame, and no picture.
+  for (const headers of [{ "Content-Type": "image/png" }, { "Content-Type": "application/json" }, { "Content-Type": "text/plain" }]) {
+    const refused = await upload(headers);
+    assert.deepEqual([refused.status, refused.body.error?.code ?? refused.body.code], [415, "unsupported_media_type"]);
+  }
+  assert.equal((await upload(octets, picture, "inkplate6")).status, 409);
+  assert.equal((await upload(octets, picture, "nobody")).status, 404);
+  const wrong = await upload(octets, Buffer.from("no picture"));
+  assert.deepEqual([wrong.status, wrong.body.error?.code ?? wrong.body.code], [415, "unsupported_photo"]);
+
+  /** @returns {Promise<any>} */
+  const sent = async () => (await s.paper()).sent;
+  const uploadedAt = s.clock.now();
+  assert.deepEqual(await sent(), [{ guid, at: uploadedAt, sentAt: null, width: 90, height: 60, state: "draft" }]);
+  assert.ok(!(await s.call("GET", `${at}/photos`)).body.photos.some((/** @type {any} */ photo) => photo.guid === guid), "not in the chooser");
+  assert.equal((await s.call("GET", `${at}/preview.png?photo=${guid}`)).status, 200);
+  assert.equal((await s.call("GET", `${s.base}/clients/inkplate6/crops/${guid}`)).status, 404, "no other frame's");
+
+  await s.clock.advance(60_000);
+  const chosen = await s.call("POST", `${at}/next`, { body: { photo: guid } });
+  assert.deepEqual([chosen.status, chosen.body.next.guid, chosen.body.next.sent, chosen.body.next.index, chosen.body.next.taken], [200, guid, true, 0, ""]);
+  assert.deepEqual((await sent()).map((/** @type {any} */ photo) => [photo.state, photo.sentAt]), [["waiting", s.clock.now()]]);
+  assert.deepEqual((await s.paper()).pictureActions.map((/** @type {any} */ one) => [one.kind, one.status]), [["Sent photo", "pending"]]);
+  await s.settled();
+  assert.equal((await s.fetchPicture()).status, 200);
+  assert.deepEqual((await sent()).map((/** @type {any} */ photo) => photo.state), ["showing"]);
+  const showing = (await s.call("GET", s.base)).body.render.frames.paper.showing;
+  assert.deepEqual([showing.guid, showing.sent], [guid, true]);
+
+  const removed = await s.call("DELETE", `${at}/photos/${guid}`);
+  assert.deepEqual([removed.status, removed.body], [200, { ok: true }]);
+  assert.deepEqual(await sent(), []);
+  assert.equal((await s.call("DELETE", `${at}/photos/${guid}`)).status, 404);
+  assert.equal((await s.call("DELETE", `${at}/photos/11111111-AAAA-4000-8000-000000000001`)).status, 404, "an album photo is not removed here");
+
+  const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
+  registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
+  const route = declared.routes().find(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/:name/photos");
+  assert.equal(route?.meta.takes, "application/octet-stream");
+  assert.match(route?.meta.body ?? "", /JPEG, PNG or WebP \(no HEIC\), at most 32 MB and 52 megapixels/);
+  assert.match(await readFile(resolve("README.md"), "utf8"), /JPEG, PNG or WebP of at most 32 MB and 52 megapixels/);
 });

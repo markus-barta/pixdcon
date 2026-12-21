@@ -6,6 +6,7 @@
  * Data directory (<dataDir>/frames, on hsb1 inside the writable /data mount):
  *   album/            the album mirror (album.js): source.json, index.json, photos/
  *   clients.json      frames, settings, pairing (clients.js)
+ *   sent/             photos sent to one OpenPaper frame (sent-photos.js)
  *   faces.json        detections and smart crops by source fingerprint and aspect
  *   render/<client>/  rendered PNGs of the current playlists, pruned after each sync
  *
@@ -25,6 +26,7 @@ import { HttpError } from "../core/errors.js";
 import { OpenPaperFrames, openPaperOrientation } from "./openpaper.js";
 import { OpenPaperAdmin, looksView } from "./openpaper-admin.js";
 import { FrameClients } from "./clients.js";
+import { SentPhotos } from "./sent-photos.js";
 import { POOL_UNAVAILABLE, promote } from "./render-pool.js";
 import {
   buildPlaylist,
@@ -54,7 +56,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 /** @typedef {import("./smart-crop.js").ReviewShape} ReviewShape */
 /** @typedef {import("./smart-crop.js").Decision} Decision */
 /** @typedef {{box: Box|null, faces: number, detections?: import("./faces.js").Face[], failed?: boolean, source?: string, decisions?: Record<string, Decision>}} FaceEntry */
-/** @typedef {{guid: string, taken: string, width: number, height: number, file: string, bytes: number}} AlbumPhoto */
+/** @typedef {{guid: string, taken: string, width: number, height: number, file: string, bytes: number, frame?: string}} AlbumPhoto `frame`: only on a sent photo (sent-photos.js), the one frame it is for */
 
 /**
  * @typedef {object} AlbumLike what album.js AlbumSync offers
@@ -67,6 +69,9 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {(guid: string) => AlbumPhoto|undefined} photo
  * @property {() => Record<string, unknown>} status
  */
+
+/** Where OpenPaper finds photos: the album's, and by id those sent to one frame (sent-photos.js).
+ * @typedef {Pick<AlbumLike, "photos"|"photo"|"status">} PhotoSource */
 
 /**
  * @typedef {object} RenderLike what render-pool.js offers (faces.js and eink.js in a worker thread)
@@ -115,14 +120,17 @@ export function photoKeyOf(id) {
 
 export class FramesService {
   /**
-   * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string}} deps
+   * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>}} deps
    */
   constructor(deps) {
     this.deps = deps;
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
+    this.sent = new SentPhotos({ ...deps, clients: this.clients, forget: (guid) => this.#forgetPhoto(guid) });
+    /** Any photo by its id. Everything that lists photos, and every frame but an OpenPaper, asks the album itself. */
+    this.photos = this.sent.behind(deps.album);
     this.openpaper = new OpenPaperFrames({
-      ...deps, clients: this.clients, zone: this.zone,
+      ...deps, album: this.photos, clients: this.clients, zone: this.zone,
       geometry: (photo, smart, control) => this.#geometry(photo, smart, control),
       knownGeometry: (photo, smart) => this.#knownGeometry(photo, smart),
     });
@@ -160,6 +168,7 @@ export class FramesService {
     } catch {
       this.faces = {};
     }
+    await this.sent.start();
     this.deps.album.start((matches) => {
       if (matches?.size) {
         const forward = this.deps.album.status().source === "photos-shared-album";
@@ -177,6 +186,7 @@ export class FramesService {
     await this.deps.album.stop();
     this.renders.stop();
     await this.openpaper.stop();
+    await this.sent.stop();
     await this.clients.stop();
     // Renders still running are not waited for: one that waits for its face
     // box could hold up the shutdown until the render pool gives up. The pool
@@ -594,7 +604,7 @@ export class FramesService {
     // the former requires an exact source. Retry fill once on replacement.
     if (entry.source !== source) {
       if (required) throw new HttpError(409, "photo_changed", "Photo changed during analysis");
-      const fresh = this.deps.album.photo(photo.guid);
+      const fresh = this.photos.photo(photo.guid);
       if (retry && fresh) return this.#faces(fresh, undefined, false, parent);
     }
     return entry;
@@ -621,11 +631,21 @@ export class FramesService {
       this.faceFailures.delete(source);
     }
     // Never repopulate a pruned entry with an in-flight detection.
-    if (source !== fingerprint(this.deps.album.photo(photo.guid))) return entry;
+    if (source !== fingerprint(this.photos.photo(photo.guid))) return entry;
     entry = { ...entry, source };
     this.faces[photo.guid] = entry;
     this.#saveFaces();
     return entry;
+  }
+
+  /** What is kept of a sent photo beside its file and its record. @param {string} guid */
+  async #forgetPhoto(guid) {
+    if (this.faces[guid]) {
+      delete this.faces[guid];
+      this.#saveFaces();
+    }
+    for (const [source, failure] of this.faceFailures) if (failure.guid === guid) this.faceFailures.delete(source);
+    await this.openpaper.jobs.clear(guid);
   }
 
   /** Use the full mirror, including hidden and orientation-filtered photos.
@@ -635,7 +655,7 @@ export class FramesService {
     const sources = new Map();
     /** @param {string} guid @param {string} [source] */
     const stale = (guid, source) => {
-      if (!sources.has(guid)) sources.set(guid, fingerprint(this.deps.album.photo(guid), true));
+      if (!sources.has(guid)) sources.set(guid, fingerprint(this.photos.photo(guid), true));
       const current = sources.get(guid);
       return current === "missing" || (current !== "unavailable" && source !== undefined && current !== source);
     };
@@ -1024,12 +1044,12 @@ export class FramesService {
    * @param {string} name @param {string} guid @param {Record<string,unknown>} [edit] @param {ReviewShape} [review] */
   async crop(name, guid, edit, review) {
     const client = this.clients.get(name);
-    const photo = this.deps.album.photo(guid) ?? this.deps.album.photos().find(p => keyOfGuid(p.guid) === keyOfGuid(guid));
-    if (!photo || this.#leftOut(name)(photo.guid))
+    const photo = this.photos.photo(guid) ?? this.deps.album.photos().find(p => keyOfGuid(p.guid) === keyOfGuid(guid));
+    if (!photo || (photo.frame !== undefined && photo.frame !== name) || this.#leftOut(name)(photo.guid))
       throw new HttpError(404, "unknown_photo", "No such photo for this frame");
     const input = this.#smart(client, photo, review);
     const decision = await this.#decision(photo, input);
-    const latest = this.#smart(this.clients.get(name), this.deps.album.photo(photo.guid), review);
+    const latest = this.#smart(this.clients.get(name), this.photos.photo(photo.guid), review);
     if (client !== this.clients.get(name) || this.#leftOut(name)(photo.guid) || latest.source !== input.source || latest.aspect !== input.aspect ||
         (edit && (edit.source !== input.source || edit.aspect !== input.aspect)))
       throw new HttpError(409, "photo_changed", "Photo or frame shape changed. Reopen Smart fill.");
@@ -1043,9 +1063,9 @@ export class FramesService {
     return { guid: photo.guid, version: input.version, source: input.source, aspect: latest.aspect, shape: latest.shape, ...applyManual(decision, latest) };
   }
 
-  /** A small JPEG of an album photo, for the page. @param {string} guid */
+  /** A small JPEG of a photo, for the page. @param {string} guid */
   async thumbnail(guid) {
-    const photo = this.deps.album.photo(guid) ??
+    const photo = this.photos.photo(guid) ??
       this.deps.album.photos().find((p) => compact(p.guid) === compact(guid));
     if (!photo) throw new HttpError(404, "unknown_photo", "No such photo in the album");
     return this.deps.render.thumbnail(photo.file, 320);
@@ -1204,7 +1224,11 @@ export class FramesService {
    */
   chooseNext(name, body) {
     const client = this.clients.get(name);
-    if (client.type === "openpaper") return this.openpaper.choose(name, body);
+    if (client.type === "openpaper") {
+      const next = this.openpaper.choose(name, body);
+      this.sent.sweep(name);
+      return next;
+    }
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} steps through its photos itself`);
     const now = this.showing(name).photo?.guid ?? null;
