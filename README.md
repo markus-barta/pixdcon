@@ -464,8 +464,10 @@ request, with `If-None-Match` when it still has a validator. pixdcon pairs them 
 only wake reason, battery, USB, charging, firmware and display: those stay fixed during a wake.
 Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
 without changing the pairing. The probe leaves the schedule, pointer, pending page choice and
-held card untouched. A paused timer probe repeats the held offer from cache or returns
-the built-in waiting picture on eviction, without starting a render. If the probe
+held card untouched. A probe for a held picture checks the cache first, including
+on motion and reset. On a paused frame it starts no render for that picture.
+It prefers the current variant, then a verified eligible repeat, then the built-in
+waiting picture. A stale repeat or waiting picture leaves a short retry. If the probe
 never arrived, the server cannot distinguish a real GET without a validator from
 a probe. Either way the frame gets a usable BMP. The pair is made of the device's
 facts alone: no setting, revision, mode or left-out list is part of it. A page edit,
@@ -476,14 +478,16 @@ expires without consuming a photo; a restart between requests preserves the pair
 neither request has a validator. The probe window covers the observed ~1-second pair and the
 8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
-reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
-preserved across restart. An eligible successor already offered keeps its place and display
+reuse that decision for 30 seconds from preparation of the real response. This includes
+time spent rendering before the retry window starts. Each retry refreshes the window,
+which survives a restart. An eligible successor already offered keeps its place and display
 time through album sync, migration, look and settings edits and mode changes, in the variant
 valid at the retry. Three things replace it: the photo stopped being eligible, the page
 asked for a card since, or the page queued a choice the wake did not start with. Selection
 then runs again from where the wake started, so the press or the due timer still counts
 once. A press leaves only the card it found: a card requested after the press, or after
-its answer, is shown. A cold retry can repeat those bytes while
+its answer, is shown. Asking again for the same card or photo is a new request.
+Re-selecting the photo on the panel consumes the choice even on a 304. A cold retry can repeat those bytes while
 the new variant renders. Only a button still waiting for its first successful offer
 can leave a step for the following timer. This covers failures late in the
 ~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
@@ -560,7 +564,8 @@ mode. A comparison always uses its labelled methods. An unconditional GET needs 
 when the frame has lost its validator, even
 if pixdcon remembers an earlier offer. When neither a render nor a repeat is available,
 that GET gets a “Preparing picture” BMP with a short retry. Its validator keeps the
-waiting screen steady until the picture is ready. It confirms no page actions.
+waiting screen steady until the picture is ready. It confirms no page actions and
+still permits immediate recovery with a ready calibrated picture.
 Pending replies preserve the playlist, choice, held card and delivery pointer. A real
 pending button survives restart. A timer retries its step, motion leaves it pending
 and keeps the short retry, so a wake by motion or reset in between cannot postpone
@@ -573,12 +578,13 @@ Sleep follows what is outstanding after the answer, and pause has no say in it.
 Pending sleep (a render not ready, a button step owed, an upgrade, a waiting screen)
 starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
-60 s minimum. An unchanged picture is never pending: when the validator names the
-last offer and that offer's render key is still the effective one, the answer is 304
-with the scheduled sleep and without a render, on a cache miss too, in every mode
-and for timer, motion and reset wakes alike.
+60 s minimum. When the validator matches the effective render key and crop or focus,
+the frame gets 304 with the scheduled sleep even after cache eviction. This includes
+a button or timer that wraps to the same picture. The server keeps the last validated
+offer separately so a failed replacement cannot force a redraw of the original.
 The night check allows for the final save, the 9 s download of a repeated body
 with a matching validator and the full 46 s transfer and draw for a changed picture.
+Schedule changes during that save also apply to the outgoing alarm.
 If a clock change skips the next daylight window or puts morning beyond 24 hours,
 pixdcon looks for an earlier safe minute. If the entire firmware range lacks a
 safe alarm, it logs a warning and uses the 24-hour maximum. This can happen when
@@ -825,8 +831,8 @@ playlist or schedule.
   own method; when that is one of the three, `jarvis-judice-ninke`, and the card is rendered so),
   `current` is the method the photo has now (its own look counts), `state` is the card's render.
   `offered` and `deliveredAt` are said of this render alone (`id`): the last real fetch was
-  answered with it, and a later request named that answer. A comparison whose settings changed
-  is another render; until the frame fetched that one, neither holds, whatever the panel shows.
+  answered with it, and a later request named that answer. A change to settings or to the
+  actual crop clears both indications until the frame fetches and confirms the new render.
   `DELETE /clients/<name>/comparison-card` ends a comparison (a plain test card stays) as a page
   picture action named `Photo again`, so the next wake decides afresh, in test mode too; a photo
   chosen to come stays chosen. Its render stops if it still waits or runs, as it does when the

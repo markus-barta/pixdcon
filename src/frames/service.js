@@ -121,7 +121,11 @@ export class FramesService {
     this.deps = deps;
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
-    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart, control) => this.#geometry(photo, smart, control) });
+    this.openpaper = new OpenPaperFrames({
+      ...deps, clients: this.clients, zone: this.zone,
+      geometry: (photo, smart, control) => this.#geometry(photo, smart, control),
+      knownGeometry: (photo, smart) => this.#knownGeometry(photo, smart),
+    });
     /** What the page asks of the OpenPaper renders (PIXD-190): samples, the cache by photo, a comparison's state. */
     this.renders = new OpenPaperAdmin(this.openpaper);
     this.facesFile = join(deps.dir, "faces.json");
@@ -529,11 +533,32 @@ export class FramesService {
       ? openPaperOrientation(client).buffer : Number(client.settings.orientation ?? 90), review);
   }
 
+  /** Read the effective focus or crop without starting analysis on a probe
+   * or a cache miss. Smart inspection can replace a legacy Fill box without
+   * changing the file or settings. Unknown geometry cannot confirm an offer.
+   * @param {AlbumPhoto} photo @param {SmartInput} [smart] */
+  #knownGeometry(photo, smart) {
+    const entry = this.faces[photo.guid];
+    if (!entry) return;
+    if (!smart) {
+      if (!entry.source || entry.source === fingerprint(photo)) return { focus: entry.box };
+      return;
+    }
+    if (entry.source !== smart.source || entry.detections?.some(f => f.turns === undefined)) return;
+    const saved = entry.decisions?.[`${smart.version}/${smart.aspect}`];
+    if (saved) return this.#smartGeometry(saved, smart);
+  }
+
+  /** @param {Decision} saved @param {SmartInput} smart */
+  #smartGeometry(saved, smart) {
+    const decision = applyManual(saved, smart);
+    return { crop: decision.mode === "fit" ? null : decision.crop };
+  }
+
   /** @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {Control} [control] */
   async #geometry(photo, smart, control) {
     if (!smart) return { focus: (await this.#faces(photo, undefined, true, control)).box };
-    const decision = applyManual(await this.#decision(photo, smart, control), smart);
-    return { crop: decision.mode === "fit" ? null : decision.crop };
+    return this.#smartGeometry(await this.#decision(photo, smart, control), smart);
   }
 
   /** @param {AlbumPhoto} photo @param {SmartInput} input @param {Control} [control] */

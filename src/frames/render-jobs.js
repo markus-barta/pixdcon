@@ -70,6 +70,10 @@ import { HttpError } from "../core/errors.js";
 export const frameHolder = (frame) => `frame/${frame}`;
 const MAX_FAILED_KEYS = 4096;
 export const FALLBACK_AFTER = 3;
+/** The cache and a frame's last offer must compare exactly the same geometry.
+ * @param {object} geometry */
+export const geometryId = geometry =>
+  createHash("sha256").update(JSON.stringify(geometry)).digest("base64url");
 /** Comparisons run the research methods whatever the fourth quarter uses.
  * @param {Pick<Request, "kind"|"mixing">} request */
 export const researchRender = ({ kind, mixing }) =>
@@ -457,9 +461,7 @@ export class RenderJobs {
       // It waited as a job: what was said meanwhile (`retain`, `release`, `forget`, `clear`) was said of it.
       this.#admit(job);
       const geometry = prepare ? await prepare(job.control) : {};
-      const identity = createHash("sha256")
-        .update(JSON.stringify(geometry))
-        .digest("base64url");
+      const identity = geometryId(geometry);
       const cached = await this.cache.get(key, identity);
       if (cached) {
         hit = true;

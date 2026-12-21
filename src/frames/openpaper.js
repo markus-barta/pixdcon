@@ -13,9 +13,9 @@
  * (wakeup, battery, USB, charging, firmware and display). RSSI is sampled per
  * request and orientation can change or appear between legs, so neither
  * identifies a wake. Ten seconds covers the observed ~1 s pair and our 8 s
- * render budget. After a real GET, retain its arrival and exact If-None-Match
- * (including absence): matching retries are the same wake for 30 s from the
- * latest real arrival. This covers a late failure in the ~9 s body, a 15 s
+ * render budget. Remember each real GET's arrival and exact If-None-Match
+ * (including absence). The 30 s retry window starts when that response is
+ * prepared, before the final save. This covers a late failure in the ~9 s body, a 15 s
  * stall and 1–3 s retry gaps, refreshed on each retry. A successful 200 needs
  * ~46 s to download, convert and draw before another wake. A new
  * unconditional probe cannot match a real leg with a validator. Firmware
@@ -43,9 +43,9 @@
  * The decision runs again after every await. A different answer starts over
  * inside the request's budget instead of failing the request.
  *
- * 3. Does the frame hold it already? Unchanged means: nothing asked the
- * picture to change, the validator names the last offer, and that offer's
- * render key is the effective key now. Then 304 without bytes, in every mode
+ * 3. Does the frame hold it already? Compare the validated offer with the
+ * selected variant and its actual geometry before considering an emergency
+ * render. Navigation can commit without a draw. Then 304 without bytes, in every mode
  * and for every wake reason: an evicted cache costs no render and no retry.
  * Anything else needs bytes, rendered within the budget.
  * Pending work leaves playback untouched. Buttons and unconditional legs
@@ -97,7 +97,7 @@ import { RENDERER_VERSION, CALIBRATION_HASH, encodeBmp, WIDTH, HEIGHT } from "./
 import { intoBuffer } from "./photo-layout.js";
 import { pixelText } from "./pixel-font.js";
 import { createHash } from "node:crypto";
-import { FALLBACK_AFTER, RenderJobs, researchRender } from "./render-jobs.js";
+import { FALLBACK_AFTER, geometryId, RenderJobs, researchRender } from "./render-jobs.js";
 import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
@@ -241,7 +241,9 @@ export function openPaperOrientation(client) {
 }
 
 export class OpenPaperFrames {
-  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string, geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, control?:import('./render-pool.js').RenderControl) => Promise<object>}} deps */
+  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
+   * geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, control?:import('./render-pool.js').RenderControl) => Promise<object>,
+   * knownGeometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => object|undefined}} deps */
   constructor(deps) {
     this.deps = deps;
     /** @type {Map<string, Promise<unknown>>} */
@@ -626,6 +628,18 @@ export class OpenPaperFrames {
       ...(as.reason ? { reason: as.reason } : {}),
     };
   }
+  /** The logical key may outlive the face analysis behind the actual crop.
+   * @param {string} name @param {string} guid @param {boolean} card */
+  geometryFor(name, guid, card) {
+    const client = this.client(name);
+    if (card && !client.comparisonPhoto) return geometryId({});
+    const photo = this.deps.album.photo(guid);
+    if (!photo) return;
+    const smart = client.settings.fit === "smart"
+      ? smartInput(client, photo, openPaperOrientation(client).buffer) : undefined;
+    const known = this.deps.knownGeometry(photo, smart);
+    return known && geometryId(known);
+  }
   /** @param {string} guid */
   variants(guid) {
     const matches = new Map();
@@ -719,7 +733,8 @@ export class OpenPaperFrames {
     const button = !head && (reason === "button" || (timer && !!c.retryButton));
     // A press leaves only the card it found. Once this wake answered with a
     // photo, a card on the record was asked for after that answer.
-    const leaves = button && !offered && state.testCard && state.comparisonPhoto === c.comparisonPhoto;
+    const leaves = button && !offered && state.testCard && state.cardId === c.cardId &&
+      state.comparisonPhoto === c.comparisonPhoto;
     if (card && !leaves)
       return { guid: card, card: true, playlist: c.playlist, since: now,
         replay: false, button: false, held: true };
@@ -733,7 +748,7 @@ export class OpenPaperFrames {
     const promote = timerStep && !button && !state.playlist.next &&
       offered?.guid === state.current?.guid && c.wake?.real?.validator === null;
     // A filtered choice the wake started with is older than its answer.
-    const chosenSince = choice !== null && choice !== state.playlist.next;
+    const chosenSince = choice !== null && (choice !== state.playlist.next || state.choiceId !== c.choiceId);
     if (offered && !promote && !chosenSince && offered.guid === c.current?.guid && permitted.has(offered.guid))
       return { guid: offered.guid, card: false, playlist: c.playlist, since: offered.since,
         replay: true, button: false, held: false };
@@ -1047,7 +1062,7 @@ export class OpenPaperFrames {
                   Number.isFinite(pending.real.at) &&
                   pending.real.validator === validator &&
                   arrivedAt >= pending.real.at &&
-                  arrivedAt - pending.real.at <= REAL_RETRY_WINDOW_MS));
+                  arrivedAt - (pending.real.preparedAt ?? pending.real.at) <= REAL_RETRY_WINDOW_MS));
             // The one device fact that separates two wakes inside a window:
             // a press that names this wake's own offer has drawn it.
             const newButton =
@@ -1064,6 +1079,8 @@ export class OpenPaperFrames {
                 base: structuredClone({
                   current: c.current,
                   playlist: c.playlist,
+                  choiceId: c.choiceId,
+                  cardId: c.cardId,
                   testCard: c.testCard,
                   comparisonPhoto: c.comparisonPhoto,
                   resumeNormal: c.resumeNormal,
@@ -1077,6 +1094,10 @@ export class OpenPaperFrames {
             const before = { ...c };
             if (validator && headers["x-openpaper-display"] !== "epd7") {
               this.deps.clients.beforeOffer.set(c, before);
+              if (validator === c.lastPicture?.etag) c.validatedPicture = {
+                ...c.lastPicture,
+                validatedAt: c.validatedPicture?.etag === validator ? c.validatedPicture.validatedAt ?? arrivedAt : arrivedAt,
+              };
               c.pictureActions = before.pictureActions?.map(action =>
                 !action.cancelled && action.deliveredAt === null && action.etag === validator
                   ? { ...action, deliveredAt: arrivedAt } : action);
@@ -1085,6 +1106,7 @@ export class OpenPaperFrames {
               await this.deps.clients.save();
             } catch (error) {
               c.wake = pending;
+              c.validatedPicture = before.validatedPicture;
               if (this.deps.clients.beforeOffer.has(c)) c.pictureActions = before.pictureActions;
               throw error;
             } finally {
@@ -1133,6 +1155,41 @@ export class OpenPaperFrames {
       timer.abort();
     }
   }
+  /** Save the answer and its alarm together. A page edit may land while
+   * the file is being replaced. Recompute from the current schedule and
+   * persist any correction before sending either a deferred or a ready BMP.
+   * The original 8 s deadline covers corrections too. A slow write that
+   * uses the retry window's 3 s margin (30 - 9 - 15 - 3) needs a fresh
+   * preparation time, including across restart.
+   * @param {string} name @param {boolean} real @param {number} transfer
+   * @param {()=>number} seconds @param {()=>void} rollback */
+  async #saveAnswer(name, real, transfer, seconds, rollback) {
+    const c = this.client(name);
+    const now = this.deps.clock.now;
+    const deadline = (real && c.wake?.real ? c.wake.real.at : now()) + RENDER_BUDGET_MS;
+    const schedule = () => JSON.stringify([c.settings.night, c.settings.interval_min,
+      c.paused, !!c.testMode && c.testMode.until > now()]);
+    for (;;) {
+      const settings = schedule();
+      const sleep = this.deviceSleep(name, seconds(), transfer);
+      const prepared = now();
+      const leg = real && c.wake?.real;
+      if (real) {
+        c.nextFetchAt = prepared + sleep * 1000 + transfer;
+        if (leg && prepared > leg.at) leg.preparedAt = prepared;
+      }
+      try {
+        await this.deps.clients.save();
+      } catch (error) {
+        // Roll back in this continuation, before a queued page save
+        // serializes the record. An extra promise hop would be too late.
+        rollback();
+        throw error;
+      }
+      if (now() >= deadline) return sleep;
+      if (settings === schedule() && (!leg || now() - prepared < 3000)) return sleep;
+    }
+  }
   /** Answer without changing the offered picture, its actions or the
    * playlist: the frame keeps what it has (304 with its own validator),
    * gets the last eligible BMP again (`repeat`), or, with no validator and
@@ -1153,29 +1210,28 @@ export class OpenPaperFrames {
     const waiting = !head && !validator && !repeat ? waitingPicture(c) : null;
     const transfer = waiting ? TRANSFER_DRAW_MS
       : repeat ? (validator === repeat.etag ? BODY_TRANSFER_MS : TRANSFER_DRAW_MS) : 0;
-    const seconds = settled
+    const seconds = () => settled
       ? this.sleepSeconds(name, this.deps.clock.now())
       : this.retrySeconds(name, failures);
-    const sleep = this.deviceSleep(name, seconds, transfer);
+    let sleep;
     if (real) {
       const before = { ...c };
       this.deps.clients.beforeOffer.set(c, before);
       if (button) c.retryButton = true;
-      c.nextFetchAt = this.deps.clock.now() + 1000 * sleep + transfer;
       if (wake) c.wake = wake;
-      try {
-        await this.deps.clients.save();
-      } catch (error) {
+      const rollback = () => {
         c.retryButton = before.retryButton;
         c.nextFetchAt = before.nextFetchAt;
         c.wake = before.wake;
-        throw error;
+      };
+      try {
+        sleep = await this.#saveAnswer(name, real, transfer, seconds, rollback);
       } finally {
         this.deps.clients.beforeOffer.delete(c);
       }
       if (repeat && repeat.kind !== "card" && !this.permitted(name).some(p => p.guid === repeat.guid))
         return this.#defer(name, wake, leg);
-    }
+    } else sleep = this.deviceSleep(name, seconds(), transfer);
     const known = validator && (c.modified?.[validator] !== undefined || WAITING_TAGS.includes(validator));
     const etag = repeat?.etag ?? (waiting ? WAITING_TAGS[openPaperOrientation(c).buffer / 90]
       : known ? validator : WARMING_TAG);
@@ -1235,46 +1291,45 @@ export class OpenPaperFrames {
     const key = c.lastPicture?.key;
     const prior = key ? this.cache.entries.get(key) : undefined;
     const timer = !head && telemetry.wakeup === "timer";
-    // The probe drops the body and its sensor is provisional. It must not
-    // start a render just to repeat a held picture, even during an upgrade.
-    if (probe && timer && decision.held && c.paused && lastPicture) {
-      const row = prior?.guid === guid && prior.kind === wanted.kind ? prior : null;
-      const bmp = row && await this.cache.get(row.key, row.geometry);
-      const modified = c.modified?.[lastPicture.etag];
-      checkOwner();
-      const repeat = bmp && modified !== undefined && (wanted.kind === "card" || this.permitted(name).some(p => p.guid === guid))
-        ? { bmp, etag: lastPicture.etag, guid, kind: wanted.kind } : null;
-      // Without bytes this could be a recovery after a lost probe.
-      return this.#defer(name, wake, { ...leg(), settled: !!repeat }, repeat);
-    }
+    const geometry = () => this.geometryFor(name, guid, card);
+    const shape = geometry();
+    const fallback = this.fallback(wanted);
+    const fast = this.request(name, guid, card, true);
+    const effective = fallback ? fast : wanted;
+    // A move can wrap to the very same picture. Check the intended result
+    // before picking an emergency variant. An old store without geometry
+    // goes through the byte check once. Test timers also intentionally hold
+    // across sensor and source updates until a page action (PIXD-185).
+    const named = validator === c.validatedPicture?.etag ? c.validatedPicture : null;
+    const identical = named?.key === effective.key && shape && shape === named.geometry;
+    const heldInTest = timer && decision.held && c.testMode && !state.resumeNormal && !c.resumeNormal &&
+      (card || lastPicture?.etag === c.current?.etag) && lastPicture?.pictureRevision === (c.pictureRevision ?? 0);
+    const confirmed = !head && !probe && validator && c.modified?.[validator] !== undefined
+      ? identical && !named.upgrade ? named
+        : heldInTest && !c.lastPicture?.upgrade && validator === lastPicture?.etag ? lastPicture : null
+      : null;
+    // A lost probe makes an unconditional real GET indistinguishable from
+    // a discarded leg. Serve the current cached pixels first. An older
+    // repeat or the waiting picture always leaves a short retry.
+    const speculative = probe && !!lastPicture && decision.held;
+    const cacheOnly = probe && !!lastPicture && (key === effective.key ||
+      (decision.held && (c.paused || lastPicture.pictureRevision === (c.pictureRevision ?? 0))));
     const repeatSource = prior &&
       (prior.kind === "card" || this.permitted(name).some(p => p.guid === prior.guid)) &&
-      (!validator || replay || (validator === lastPicture?.etag && telemetry.wakeup === "button"))
+      (!validator || WAITING_TAGS.includes(validator) || replay ||
+        (validator === lastPicture?.etag && telemetry.wakeup === "button"))
       ? prior : null;
-    // A cold device needs real bytes. Queue JJN first, before occupying the
-    // worker with a long render. A validated timer can keep its own image.
-    const fallback = this.fallback(wanted);
-    // A server-side lastPicture can outlive the device's BMP. Direction
-    // cards can recover in JJN too. Comparison labels require all methods.
-    const upgrade = !fallback && !head && !repeatSource &&
-      wanted.kind !== "comparison" &&
-      (!validator || telemetry.wakeup === "button") &&
-      RESEARCH.includes(wanted.mixing) && !this.cache.entries.has(wanted.key);
+    const ready = (/** @type {string} */ id, expected = shape) =>
+      !!expected && this.cache.entries.get(id)?.geometry === expected;
+    const empty = !validator || WAITING_TAGS.includes(validator);
+    const recovering = empty && !replay && (!probe || cacheOnly);
+    // A legacy validator may name the desired full-quality picture without
+    // proving its geometry. Verify those bytes before risking a downgrade.
+    const upgrade = !fallback && !head && !confirmed && named?.key !== wanted.key && wanted.kind !== "comparison" &&
+      (empty || telemetry.wakeup === "button") && (!repeatSource || (recovering && ready(fast.key))) &&
+      RESEARCH.includes(wanted.mixing) && !ready(wanted.key);
     const calibrated = fallback || upgrade;
-    const variant = calibrated ? this.request(name, guid, card, true) : wanted;
-    // Unchanged, by one definition for every mode and wake reason: nothing
-    // asked the picture to change, the validator names the last offer, and
-    // that offer's render key is the effective one now. No bytes are needed
-    // to know it, so an evicted cache costs neither a render nor a retry.
-    // Test mode also holds a timer across sensor and source updates while
-    // no page action is open (PIXD-185). The first normal wake after test
-    // mode and a pending upgrade are answered with bytes as before.
-    const unchanged = !head && !probe && decision.held && lastPicture &&
-      !state.resumeNormal && !c.resumeNormal && !c.lastPicture?.upgrade &&
-      validator === lastPicture.etag && c.modified?.[validator] !== undefined;
-    const confirmed = unchanged && (key === variant.key ||
-      (timer && c.testMode && (card || lastPicture.etag === c.current?.etag) &&
-        lastPicture.pictureRevision === (c.pictureRevision ?? 0))) ? lastPicture : null;
+    const variant = calibrated ? fast : wanted;
     const permitted = () => wanted.kind === "card" || this.permitted(name).some(p => p.guid === guid);
     // After every await: is this still the answer? Then go on with the
     // decision as it stands now (its playlist, its time, its button). A page
@@ -1292,7 +1347,7 @@ export class OpenPaperFrames {
       // Re-read live eligibility on the original budget. Bound repeated
       // invalidations even on an album that changes on every read.
       request.changes = (request.changes ?? 0) + 1;
-      if (request.changes <= 3 && this.deps.clock.now() < request.arrivedAt + FAST_GRACE_MS)
+      if (request.changes <= 3 && this.deps.clock.now() < request.arrivedAt + RENDER_BUDGET_MS)
         return this.deliver(name, headers, head, request, probe, wake);
       // Out of time. A page request may have superseded the button while
       // the old job used up the allowance: only a step still owed is kept.
@@ -1302,10 +1357,15 @@ export class OpenPaperFrames {
     let bmp;
     const wait = new AbortController();
     try {
-      const slow = researchRender(variant) && !this.cache.entries.has(variant.key);
+      const slow = researchRender(variant) && !ready(variant.key);
       const remaining = request.arrivedAt + FAST_GRACE_MS - this.deps.clock.now();
-      const grace = Math.max(0, Math.min(remaining, slow ? SLOW_GRACE_MS : FAST_GRACE_MS));
-      bmp = confirmed ? Buffer.alloc(0) : await Promise.race([
+      const grace = Math.max(0, Math.min(remaining, slow || speculative ? SLOW_GRACE_MS : FAST_GRACE_MS));
+      if (confirmed) bmp = Buffer.alloc(0);
+      // Re-selection shares the original deadline. Once only the short
+      // grace remains, take ready bytes but don't launch a second slow job.
+      else if (cacheOnly || (request.changes && remaining <= SLOW_GRACE_MS))
+        bmp = ready(variant.key) ? await this.cache.get(variant.key, shape) : null;
+      else bmp = await Promise.race([
         // Auto may change orientation between legs. Let the real GET
         // promote this job or preempt the probe's speculative variant.
         this.rendered(name, guid, card, probe && slow, calibrated, { reason: "fetch" }),
@@ -1322,6 +1382,8 @@ export class OpenPaperFrames {
       wait.abort();
     }
     if (!stillSelected()) return reselect();
+    const renderedShape = this.cache.entries.get(variant.key)?.geometry;
+    if (bmp && !confirmed && renderedShape && renderedShape !== geometry()) return reselect();
     if (!bmp) {
       // A third failure inside the grace still leaves time for JJN.
       if (!calibrated && this.fallback(wanted))
@@ -1329,13 +1391,26 @@ export class OpenPaperFrames {
       const job = this.jobs.pending.get(variant.key);
       if (job) job.late = true;
       const failures = this.jobs.failures.get(variant.key)?.count ?? 0;
-      if (!repeatSource || !lastPicture) return this.#defer(name, wake, { ...leg(), failures });
+      const pending = async () => {
+        const answer = await this.#defer(name, wake, { ...leg(), failures });
+        if (head || probe || !empty || !request.active) return answer;
+        // A render can finish during the last write. An empty panel cannot
+        // wait out a night on the placeholder if its picture is now ready.
+        checkOwner();
+        const latest = geometry();
+        return latest && (ready(effective.key, latest) || (upgrade && ready(fast.key, latest))) ? reselect() : answer;
+      };
+      if (!repeatSource || !lastPicture) return pending();
       // A cache entry can disappear during the read. Reselect without it
       // so the device can still get a fast calibrated render.
       const repeat = await this.cache.get(repeatSource.key, repeatSource.geometry);
       if (!stillSelected() || !repeat || (repeatSource.kind !== "card" &&
           !this.permitted(name).some(p => p.guid === repeatSource.guid)))
         return reselect();
+      // Another render may now occupy the same logical key (e.g. a
+      // refreshed face box). Never attach the old ETag to different bytes.
+      if (tagOf(repeat, `${repeatSource.kind}/${repeatSource.key}/${c.etagRev ?? c.rev}`) !== lastPicture.etag)
+        return pending();
       return this.#defer(name, wake, { ...leg(), failures }, {
         guid: repeatSource.guid, kind: repeatSource.kind, bmp: repeat, etag: lastPicture.etag,
       });
@@ -1360,6 +1435,7 @@ export class OpenPaperFrames {
       nextFetchAt: c.nextFetchAt,
       pictureActions: c.pictureActions,
       lastPicture: c.lastPicture,
+      validatedPicture: c.validatedPicture,
       testMode: c.testMode,
     };
     // Firmware also compares Last-Modified with its stored validator (even
@@ -1374,7 +1450,8 @@ export class OpenPaperFrames {
       modified[etag] = second;
     }
     c.modified = modified;
-    if (!head && !probe && !card && !confirmed) {
+    const commitPhoto = !card && (!confirmed || !decision.held || resuming || etag !== c.current?.etag);
+    if (!head && !probe && commitPhoto) {
       if (button) c.retryButton = false;
       c.testCard = false;
       c.comparisonPhoto = null;
@@ -1397,12 +1474,13 @@ export class OpenPaperFrames {
       if (confirmed && c.lastPicture) {
         // The effective variant is unchanged. Test mode must remember the
         // acknowledged revision across a later sensor turn or Resume.
-        c.lastPicture = { ...c.lastPicture, pictureRevision: c.pictureRevision ?? 0 };
+        c.lastPicture = { ...(named ?? c.lastPicture), pictureRevision: c.pictureRevision ?? 0 };
       } else if (!confirmed) c.lastPicture = {
         etag,
         pictureRevision: c.pictureRevision ?? 0,
         hiddenRev: this.deps.clients.hidden.rev,
         key: variant.key,
+        geometry: renderedShape,
         ...(upgrade ? { upgrade: true } : {}),
       };
       // Only a real GET's validator proves the previous offered change was
@@ -1443,18 +1521,16 @@ export class OpenPaperFrames {
     // motion or reset wake cannot pay a step a press is owed: ask again
     // soon, paused or not. Everything else sleeps by the schedule.
     const owed = c.retryButton && !button;
-    const interval = upgrade || owed ? this.retrySeconds(name, 0) : this.sleepSeconds(
+    const interval = () => upgrade || owed ? this.retrySeconds(name, 0) : this.sleepSeconds(
       name,
       probe && (!decision.held || resuming) && !card ? decision.since : undefined,
     );
     const transfer = etag === validator ? 0 : TRANSFER_DRAW_MS;
-    const sleep = this.deviceSleep(name, interval, transfer);
-    if (!head && !probe)
-      c.nextFetchAt = this.deps.clock.now() + sleep * 1000 + transfer;
+    let sleep;
     if (!head && !probe && wake)
       c.wake = {
         ...wake,
-        ...(!card && !confirmed && c.current ? { offered: c.current } : {}),
+        ...(commitPhoto && c.current ? { offered: c.current } : {}),
       };
     const savedMode = {
       testMode: c.testMode,
@@ -1478,18 +1554,17 @@ export class OpenPaperFrames {
     };
     if (!head && !probe) this.deps.clients.beforeOffer.set(c, old);
     try {
-      await this.deps.clients.save();
-    } catch (error) {
-      rollback();
-      throw error;
+      sleep = await this.#saveAnswer(name, !head && !probe, transfer, interval, rollback);
     } finally {
       this.deps.clients.beforeOffer.delete(c);
     }
-    // Saving is another await. A hide here must not leak the result, and
-    // an excluded offer cannot own the move or the prospective stamps.
+    // Saving is another await. A hide or a new focus behind the same
+    // logical key invalidates the answer and its prospective stamps.
     if (request.active) {
       checkOwner();
-      if (!permitted()) {
+      const checkedShape = confirmed ? shape : renderedShape;
+      if (!permitted() || (!heldInTest && checkedShape && checkedShape !== geometry() &&
+          this.request(name, guid, card).key === wanted.key)) {
         rollback();
         await this.deps.clients.save();
         checkOwner();
@@ -1519,7 +1594,7 @@ export class OpenPaperFrames {
       });
       await this.deps.clients.save();
     }
-    if (!confirmed) this.prewarm(name);
+    if (!confirmed && !cacheOnly) this.prewarm(name);
     return {
       bmp,
       etag,

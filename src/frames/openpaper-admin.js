@@ -191,7 +191,8 @@ export class OpenPaperAdmin {
     const { state, progress, etaMs, error } = op.jobs.status(request);
     const committed = op.deps.clients.beforeOffer.get(c) ?? c;
     const offered = committed.lastPicture;
-    const last = offered?.key === request.key ? offered : null;
+    const last = offered?.key === request.key && offered.geometry &&
+      offered.geometry === op.geometryFor(name, guid, true) ? offered : null;
     // The frame's validator named the answer that carried this render: the action that waited for it then says when.
     const named = last ? (committed.pictureActions ?? []).findLast((entry) => entry.deliveredAt !== null && entry.etag === last.etag) : undefined;
     return {
@@ -205,7 +206,9 @@ export class OpenPaperAdmin {
       etaMs,
       error,
       offered: last !== null,
-      deliveredAt: named?.deliveredAt ?? null,
+      // Automatic crop corrections have no page action of their own.
+      deliveredAt: named?.deliveredAt ?? (last && committed.validatedPicture?.etag === last.etag
+        ? committed.validatedPicture.validatedAt ?? null : null),
     };
   }
 

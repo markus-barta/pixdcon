@@ -75,8 +75,9 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {import("../types.js").Logger} Logger */
 /** @typedef {import("./schema.js").ClientTypeName} ClientTypeName */
 /** @typedef {{kind:"photo"|"card"|"comparison", guid:string|null}} PictureTarget */
+/** @typedef {{etag:string, pictureRevision:number, hiddenRev:number, key?:string, geometry?:string, upgrade?:boolean, validatedAt?:number}} PictureOffer */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
-/** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"nextFetchAt">} Playback */
+/** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"validatedPicture"|"nextFetchAt">} Playback */
 
 /**
  * @typedef {object} ClientRecord
@@ -113,9 +114,12 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {boolean} [resumeNormal] First normal real GET must keep the pointer
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
- * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
+ * @property {number} [choiceId] Latest photo choice, even after the 16-entry history rolls over
+ * @property {number} [cardId] Latest card request, including another request for the same card
+ * @property {PictureOffer|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
+ * @property {PictureOffer|null} [validatedPicture] The panel can still hold this offer after a later body failed
  * @property {PictureAction[]} [pictureActions] Recent page changes. Navigation and cards require their own content. Only a real validator acknowledges an offer.
- * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake: the device facts that identify it (signature, arrival, the real leg's validator), the playback it started from and the photo it answered with. No server state identifies a wake, so no edit, migration or mode change can turn a retry into a new one
+ * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"choiceId"|"cardId">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, preparedAt?: number, validator: string|null}}|null} [wake] The device facts that pair the wake, its starting playback and the photo it answered with. Action IDs select content only, never identify a wake.
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -351,7 +355,10 @@ export class FrameClients {
         resumeNormal: raw.resumeNormal === true,
         nextFetchAt: Number.isFinite(raw.nextFetchAt) ? raw.nextFetchAt : null,
         pictureRevision,
-        lastPicture: raw.lastPicture && typeof raw.lastPicture.etag === "string" && Number.isSafeInteger(raw.lastPicture.pictureRevision) && Number.isSafeInteger(raw.lastPicture.hiddenRev) ? raw.lastPicture : null,
+        choiceId: num(raw.choiceId),
+        cardId: num(raw.cardId),
+        lastPicture: reviveOffer(raw.lastPicture),
+        validatedPicture: reviveOffer(raw.validatedPicture),
         pictureActions: [
           ...(Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.sentAt === undefined || a.sentAt === null || Number.isFinite(a.sentAt)) && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))) : []),
           ...(preset.length ? [{ id: pictureRevision, kind: `Settings: ${preset.join(", ")}`, at: this.deps.clock.now(), etag: null, sentAt: null, deliveredAt: null }] : []),
@@ -661,6 +668,9 @@ export class FrameClients {
       id: client.pictureRevision, kind, at: now, etag: null, sentAt: null, deliveredAt: null,
       target: pictureTarget(client, kind),
     };
+    if (action.target?.kind === "photo") {
+      if (kind !== "Photo again") client.choiceId = action.id;
+    } else if (action.target) client.cardId = action.id;
     for (const state of this.#playbacks(client)) {
       // Only navigation and card requests replace a button step that is
       // still owed. Settings, a crop or an own look redraw the same step.
@@ -1498,6 +1508,13 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** @param {any} v @returns {PictureOffer|null} */
+function reviveOffer(v) {
+  return v && typeof v.etag === "string" && Number.isSafeInteger(v.pictureRevision) &&
+    Number.isSafeInteger(v.hiddenRev) ? v : null;
+}
+
 /**
  * A stored OpenPaper wake, or null. A file of the release before carries `expected` (a hash of server state the
  * wake was once compared with) and `base.retryButton`: neither is read any more and neither is written back.
@@ -1513,10 +1530,11 @@ function reviveWake(v) {
     at: v.at,
     signature: v.signature,
     base: { current: current ?? null, playlist, testCard: testCard === true,
+      choiceId: num(v.base.choiceId), cardId: num(v.base.cardId),
       comparisonPhoto: typeof comparisonPhoto === "string" ? comparisonPhoto : null, resumeNormal: resumeNormal === true },
     ...(pointer(v.offered) ? { offered: v.offered } : {}),
     ...(v.real && Number.isFinite(v.real.at) && (v.real.validator === null || typeof v.real.validator === "string")
-      ? { real: { at: v.real.at, validator: v.real.validator } } : {}),
+      ? { real: { at: v.real.at, validator: v.real.validator, preparedAt: num(v.real.preparedAt) } } : {}),
   };
 }
 
