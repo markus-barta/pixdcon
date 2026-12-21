@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
@@ -11,6 +12,7 @@ import {
   renderSpectraComparison,
   spectraPreview,
 } from "../../src/frames/spectra.js";
+import { detectFaces } from "../../src/frames/faces.js";
 import { readOpenPaperBmp } from "../helpers/openpaper-frame.js";
 // Browser modules follow the existing page tests' dynamic-import boundary.
 /** @type {any} */
@@ -30,6 +32,34 @@ const { formHtml } = await import(
   new URL("../../web/frames/settings.js", import.meta.url).href
 );
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
+
+test("Spectra: only bytes that do not decode are a broken photo; a file that cannot be read or a crop outside the photo has its own code (PIXD-178)", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pixd178-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const noise = sharp({ create: { width: 60, height: 80, channels: 3, background: "#808080", noise: { type: "gaussian", mean: 128, sigma: 40 } } });
+  const jpeg = await noise.clone().jpeg().toBuffer();
+  const png = await noise.clone().png().toBuffer();
+  const file = join(dir, "photo.jpg");
+  /** @param {Buffer|string} input @param {object} [options] */
+  const code = (input, options = {}) => renderSpectra(input, options).then(() => "ok", (error) => error.code);
+  await assert.rejects(renderSpectra(file), { code: "PHOTO_READ_FAILED", message: "Photo could not be read (ENOENT)" });
+  await assert.rejects(renderSpectraComparison(file), { code: "PHOTO_READ_FAILED" });
+  await assert.rejects(detectFaces(file), { code: "PHOTO_READ_FAILED" });
+  assert.equal(await code(dir), "PHOTO_READ_FAILED", "any error of the file system (EISDIR)");
+  for (const [name, bytes] of Object.entries({
+    "half a JPEG": jpeg.subarray(0, jpeg.length / 2),
+    "half a PNG": png.subarray(0, png.length / 2),
+    "no picture": Buffer.from("no picture"),
+    "an empty file": Buffer.alloc(0),
+  })) {
+    await writeFile(file, bytes);
+    assert.equal(await code(file), "PHOTO_DECODE_FAILED", name);
+    assert.equal(await code(bytes), "PHOTO_DECODE_FAILED", `${name}, from memory`);
+    await assert.rejects(detectFaces(file), { code: "PHOTO_DECODE_FAILED" }, `${name}, face detection`);
+  }
+  await writeFile(file, jpeg);
+  assert.equal(await code(file, { fit: "smart", crop: { left: 50, top: 0, width: 60, height: 80 } }), "PHOTO_PREPARE_FAILED", "a good photo, a crop outside it");
+});
 
 async function synthetic() {
   const width = 90;

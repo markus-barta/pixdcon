@@ -468,7 +468,7 @@ export function queueHtml(stats, view) {
     const what = failure.look ? ` · ${esc(renderName(failure.look, failure.mixing, view.looks, failure.kind ?? "photo"))}` : "";
     const times = failure.count > 1 ? ` · ${grouped(failure.count)} times` : "";
     const means =
-      failure.count >= 3 && failure.kind !== "comparison" && failure.kind !== "card"
+      failure.count - (failure.unread ?? 0) >= 3 && failure.kind !== "comparison" && failure.kind !== "card"
         ? `A frame that needs it gets this photo with ${esc(methodOf("jarvis-judice-ninke").name)} instead.`
         : "pixdcon tries again by itself after a pause; a frame that waits for it keeps its picture.";
     html += `<div class="rq-fail" role="group" aria-label="A render that failed">${thumbHtml(failure, "rq-th")}<p><b>Not rendered</b> · ${esc(renderTitle(failure))}${what}<span class="rq-m">${esc(failure.error ?? "Render failed")}${times}${failure.frame ? ` · for ${esc(frameTitle(clients, failure.frame))}` : ""}. ${means}</span></p><button class="btn" type="button" data-act="rq-retry" data-name="${name}" data-id="${esc(failure.id)}"${off}>${icon("reload")}Try again</button></div>`;

@@ -1,5 +1,10 @@
 /** Shared EXIF-aware crop, fit and panel rotation. Inkplate pixel rules stay unchanged. */
+import { readFile } from "node:fs/promises";
 import sharp from "sharp";
+/** The photo itself is broken: its bytes were read whole and are no picture. The only failure that may count against a photo. */
+export const PHOTO_DECODE_FAILED = "PHOTO_DECODE_FAILED";
+/** The file could not be read now (too many open files, missing, an I/O error). Says nothing about the photo. */
+export const PHOTO_READ_FAILED = "PHOTO_READ_FAILED";
 /** @typedef {{x: number, y: number, w: number, h: number}} Box */
 /** @typedef {0|90|180|270} Orientation */
 const TOP_SHARE = 0.3;
@@ -80,6 +85,36 @@ export function intoBuffer(picture, pw, ph, orientation, width, height) {
     }
   }
   return buffer;
+}
+
+/**
+ * Read a photo and work on its bytes, so that a failure says what failed
+ * (PIXD-178). The renderer's crop and scaling run in the same pipeline as the
+ * decoder and its errors carry no code: only bytes that do not decode on their
+ * own either are a broken photo. Any other failure is ours, and has a code so
+ * that it is retried with a backoff like every failed render.
+ *
+ * @template T @param {Buffer|string} input a path, or the bytes
+ * @param {(bytes: Buffer) => Promise<T>} work @returns {Promise<T>}
+ */
+export async function withPhoto(input, work) {
+  let bytes;
+  try {
+    bytes = typeof input === "string" ? await readFile(input) : input;
+  } catch (error) {
+    const why = /** @type {NodeJS.ErrnoException} */ (error).code ?? "error";
+    throw Object.assign(new Error(`Photo could not be read (${why})`), { code: PHOTO_READ_FAILED });
+  }
+  try {
+    return await work(bytes);
+  } catch (error) {
+    try {
+      await sharp(bytes, { failOn: "error" }).raw().toBuffer();
+    } catch {
+      throw Object.assign(new Error("Photo could not be decoded"), { code: PHOTO_DECODE_FAILED });
+    }
+    throw Object.assign(new Error(`Photo could not be prepared: ${error instanceof Error ? error.message : String(error)}`), { code: "PHOTO_PREPARE_FAILED" });
+  }
 }
 
 /** Decode upright and apply the shared crop or fit geometry, before either renderer dithers.

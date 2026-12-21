@@ -49,6 +49,7 @@ import { RenderCache } from "./render-cache.js";
 import { POOL_UNAVAILABLE, promote } from "./render-pool.js";
 import { RenderGuard } from "./render-guard.js";
 import { RESEARCH } from "./looks.js";
+import { PHOTO_DECODE_FAILED, PHOTO_READ_FAILED } from "./photo-layout.js";
 import { HttpError } from "../core/errors.js";
 /** @typedef {import("./render-pool.js").RenderControl} Control */
 /** @typedef {(control:Control,geometry:object)=>Promise<Buffer>} Render */
@@ -64,7 +65,9 @@ import { HttpError } from "../core/errors.js";
 /** Who says what it needs: a frame (`page` false) or a page that shows a frame's samples.
  * @typedef {{frame:string, page:boolean, keys:Set<string>}} Holder */
 /** @typedef {{id:string,guid:string,look:string,mixing:string,kind:string,frame:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
-/** @typedef {{guid:string,count:number,last:number,kind:string}} Failure */
+/** `unread`: how many of the `count` attempts could not read the photo's file. They hold a retry back like any other
+ * failure and say nothing about the method (`methodFailures`).
+ * @typedef {{guid:string,count:number,last:number,kind:string,unread?:number}} Failure */
 /** A frame's own holder. A frame's name has no slash (clients.js NAME), so no page's holder is taken for it.
  * @param {string} frame */
 export const frameHolder = (frame) => `frame/${frame}`;
@@ -85,6 +88,7 @@ const FAILURE_KINDS = new Map([
   ["RENDER_LOW_MEMORY", "Not enough memory"],
   ["RENDER_GUARD_TIMEOUT", "Render could not start"],
   ["RENDER_STORAGE_FAILED", "Cannot store render"],
+  [PHOTO_READ_FAILED, "Photo file could not be read"],
 ]);
 
 export class RenderJobs {
@@ -130,6 +134,14 @@ export class RenderJobs {
       await this.#forget(
         /** @type {string} */ (this.failures.keys().next().value),
       );
+  }
+
+  /** Failed attempts that count against the method of a render: after three the frame gets the photo in JJN.
+   * An unreadable file would fail there too, and the chosen look would stay away once it is back (PIXD-178).
+   * @param {string} key */
+  methodFailures(key) {
+    const failure = this.failures.get(key);
+    return failure ? failure.count - (failure.unread ?? 0) : 0;
   }
 
   /** @param {string} key */
@@ -178,6 +190,7 @@ export class RenderJobs {
           frame: this.failed.get(id)?.frame ?? null,
           error: failure.kind,
           count: failure.count,
+          ...(failure.unread ? { unread: failure.unread } : {}),
           at: failure.last,
         }))
         .reverse(),
@@ -480,7 +493,7 @@ export class RenderJobs {
                 key,
                 guid,
                 started: this.deps.clock.now(),
-                count: (this.failures.get(key)?.count ?? 0) + 1,
+                count: this.methodFailures(key) + 1,
               }),
               () => {
                 this.#atDispatch(job);
@@ -521,14 +534,16 @@ export class RenderJobs {
         !discarded &&
         !(error instanceof HttpError) &&
         code !== POOL_UNAVAILABLE &&
-        code !== "PHOTO_DECODE_FAILED"
+        code !== PHOTO_DECODE_FAILED
       ) {
-        const count = (this.failures.get(key)?.count ?? 0) + 1;
+        const before = this.failures.get(key);
+        const unread = (before?.unread ?? 0) + (code === PHOTO_READ_FAILED ? 1 : 0);
         await this.#record(key, {
           guid,
-          count,
+          count: (before?.count ?? 0) + 1,
           last: this.deps.clock.now(),
           kind: FAILURE_KINDS.get(code ?? "") ?? "Render failed",
+          ...(unread ? { unread } : {}),
         });
         this.failed.set(key, { look, mixing, frame: job.frame, kind });
       }

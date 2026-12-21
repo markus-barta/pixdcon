@@ -36,6 +36,7 @@ import {
   serverZone,
 } from "./playlist.js";
 import { captionText } from "./caption-text.js";
+import { PHOTO_READ_FAILED } from "./photo-layout.js";
 import { applyManual, SmartCropCache, fingerprint, manualRect, smartInput } from "./smart-crop.js";
 import { CLIENT_TYPES } from "./schema.js";
 
@@ -613,7 +614,8 @@ export class FramesService {
       // tried again later, and nothing is counted. A failure of the detection
       // itself (or this job running too long) counts; after three, the photo
       // is rendered without faces for good.
-      if (/** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE) throw error;
+      // Nor does a file that could not be read just now (PIXD-178).
+      if ([POOL_UNAVAILABLE, PHOTO_READ_FAILED].includes(String(/** @type {{code?: string}} */ (error)?.code))) throw error;
       const failures = (this.faceFailures.get(source)?.count ?? 0) + 1;
       this.faceFailures.set(source, { guid: photo.guid, count: failures });
       this.deps.logger.warn(`[Frames] face detection failed for ${photo.guid} (${failures}×): ${error instanceof Error ? error.message : String(error)}`);

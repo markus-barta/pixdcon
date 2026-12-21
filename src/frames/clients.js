@@ -42,7 +42,7 @@
 
 import { LOOKS, PRESETS_REV, followPresets, picturePatch } from "./looks.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
 import {
@@ -105,7 +105,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} nextCommand
  * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string}|null} [current] OpenPaper delivery pointer
  * @property {string|null} [comparisonPhoto] Fixed comparison source
- * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
+ * @property {Record<string, {fingerprint: string, count: number, wake?: number}>} [decodeFailures] Failed source revisions; `wake`: the first arrival of the wake counted last
  * @property {Record<string,string>} [photoLooks] OpenPaper photo-specific presets
  * @property {boolean} [retryButton] Real button waiting for a render
  * @property {boolean} [testCard] OpenPaper calibration mode
@@ -253,6 +253,8 @@ export class FrameClients {
     this.polls = new Map();
     /** @type {Promise<void>} */
     this.saving = Promise.resolve();
+    /** What the last successful write put into clients.json, and which file that is (save). @type {{text: string, file: {ino: number, size: number, mtimeMs: number}}|null} */
+    this.written = null;
     this.saveDue = /** @type {number|null} */ (null);
     this.saveTimer = /** @type {AbortController|null} */ (null);
     this.stopped = false;
@@ -502,7 +504,22 @@ export class FrameClients {
       );
   }
 
-  /** Write clients.json now (serialised). */
+  /** Is clients.json still the very file the last write put there, untouched since?
+   * @param {{ino: number, size: number, mtimeMs: number}} file */
+  async #ours({ ino, size, mtimeMs }) {
+    try {
+      const now = await stat(this.file);
+      return now.ino === ino && now.size === size && now.mtimeMs === mtimeMs;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Write clients.json now (serialised). A frame's wake asks for this four
+   * times and once more half a minute later, often with nothing new
+   * (PIXD-177). Only when the same bytes are on disk already, in the file
+   * written last, is there nothing to do: what a caller may rely on after
+   * this is the same either way. */
   save() {
     const run = async () => {
       /** @type {Record<string, unknown>} */
@@ -517,9 +534,13 @@ export class FrameClients {
         frames: Object.fromEntries([...this.hidden.frames].map(([name, list]) => [name, Object.fromEntries(list)])),
       };
       const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden }, null, 1)}\n`;
+      if (this.written?.text === text && (await this.#ours(this.written.file))) return;
+      this.written = null; // unknown until this write has succeeded
       const temp = `${this.file}.tmp-${process.pid}`;
       await writeFile(temp, text, { mode: 0o600 });
+      const file = await stat(temp);
       await rename(temp, this.file);
+      this.written = { text, file };
     };
     this.saving = this.saving.then(run, run);
     return this.saving;
