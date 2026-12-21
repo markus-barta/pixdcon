@@ -579,8 +579,10 @@ test("sent photo: match orientation and a full decode-failure list do not hold b
   await choose(s, guid);
   await timer(s);
   assert.equal(s.current()?.guid, guid, "a landscape photo on a portrait frame");
-  const second = await send(s);
+  // Broken before it is chosen: the choice starts its render at once.
+  const second = await draft(s);
   s.render.bad.add(join(s.dir, "sent", `${second}.jpg`));
+  await choose(s, second);
   for (let i = 0; i < 6 && s.current()?.guid === guid; i++) await timer(s);
   assert.equal(s.current()?.guid, "b", "the frame goes on");
 });
