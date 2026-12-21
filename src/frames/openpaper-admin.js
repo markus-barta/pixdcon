@@ -185,13 +185,16 @@ export class OpenPaperAdmin {
   comparison(name) {
     const op = this.op;
     const c = op.client(name);
-    if (!c.testCard || !c.comparisonPhoto) return null;
+    if (!c.comparisonPhoto || !op.playback(name).card) return null;
     const guid = c.comparisonPhoto;
     const request = op.request(name, guid, true);
     const { state, progress, etaMs, error } = op.jobs.status(request);
-    const last = c.lastPicture?.key === request.key ? c.lastPicture : null;
+    const committed = op.deps.clients.beforeOffer.get(c) ?? c;
+    const offered = committed.lastPicture;
+    const last = offered?.key === request.key && offered.geometry &&
+      offered.geometry === op.geometryFor(name, guid, true) ? offered : null;
     // The frame's validator named the answer that carried this render: the action that waited for it then says when.
-    const named = last ? (c.pictureActions ?? []).findLast((entry) => entry.deliveredAt !== null && entry.etag === last.etag) : undefined;
+    const named = last ? (committed.pictureActions ?? []).findLast((entry) => entry.deliveredAt !== null && entry.etag === last.etag) : undefined;
     return {
       id: request.key,
       guid,
@@ -203,7 +206,9 @@ export class OpenPaperAdmin {
       etaMs,
       error,
       offered: last !== null,
-      deliveredAt: named?.deliveredAt ?? null,
+      // Automatic crop corrections have no page action of their own.
+      deliveredAt: named?.deliveredAt ?? (last && committed.validatedPicture?.etag === last.etag
+        ? committed.validatedPicture.validatedAt ?? null : null),
     };
   }
 
@@ -354,10 +359,7 @@ export class OpenPaperAdmin {
     const op = this.op;
     await op.refreshAspects(name);
     const c = op.client(name);
-    const visible = new Set(op.photos(name).map((photo) => photo.guid));
-    const guid =
-      [c.comparisonPhoto, c.playlist.next, c.current?.guid].find((candidate) => typeof candidate === "string" && visible.has(candidate)) ??
-      (op.deps.album.status().set ? op.plan(name).items[0]?.guid : undefined);
+    const guid = op.previewPhoto(name);
     if (!guid || !op.deps.album.photo(guid)) throw new HttpError(404, "no_images", "No photos for this frame");
     const numbering = op.numbering();
     const settings = c.settings;

@@ -91,13 +91,14 @@ export function preset(look) {
  * picked in Fine-tune stays.
  *
  * @param {Record<string, unknown>} settings as clients.json holds them
- * @returns {Record<string, unknown>} the same object when nothing follows
+ * @returns {Record<string, unknown>}
  */
 export function followPresets(settings) {
-  const was = (/** @type {string} */ key, /** @type {unknown} */ value) =>
-    settings[key] === undefined || settings[key] === value;
-  if (!was("look", "natural") || !was("dither", METHODS[0]) || !was("prepare", "calibrated"))
-    return settings;
+  // Fill missing values as the old schema did before deciding who followed
+  // Natural. The current schema's defaults would change unrelated looks.
+  const legacy = { dither: METHODS[0], prepare: "calibrated", ...settings };
+  if ((settings.look ?? "natural") !== "natural" || legacy.dither !== METHODS[0] || legacy.prepare !== "calibrated")
+    return legacy;
   const { dither, prepare } = preset("natural");
   return { ...settings, dither, prepare };
 }

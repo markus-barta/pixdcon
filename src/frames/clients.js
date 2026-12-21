@@ -74,6 +74,10 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {import("../types.js").Clock} Clock */
 /** @typedef {import("../types.js").Logger} Logger */
 /** @typedef {import("./schema.js").ClientTypeName} ClientTypeName */
+/** @typedef {{kind:"photo"|"card"|"comparison", guid:string|null}} PictureTarget */
+/** @typedef {{etag:string, pictureRevision:number, hiddenRev:number, key?:string, geometry?:string, upgrade?:boolean, validatedAt?:number}} PictureOffer */
+/** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
+/** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"validatedPicture"|"nextFetchAt">} Playback */
 
 /**
  * @typedef {object} ClientRecord
@@ -86,7 +90,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} rev
  * @property {boolean} [paused] the page paused the slideshow (e-paper types; absent: it runs)
  * @property {number} [presetsRev] OpenPaper: the looks.js PRESETS_REV these settings were last brought to
- * @property {number} [etagRev] OpenPaper revision before the latest ink-colour-only changes
+ * @property {number} [etagRev] OpenPaper revision kept for compatibility with the deployed panel tag
  * @property {Record<string,{source:string,crop:import('./smart-crop.js').Rect}>} [crops]
  * @property {{commands?: string[], settings?: Record<string, unknown>, viewport?: import('./smart-crop.js').Size}|null} reported
  * @property {Record<string, unknown>|null} state  the last state the frame reported, normalised
@@ -110,9 +114,12 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {boolean} [resumeNormal] First normal real GET must keep the pointer
  * @property {number|null} [nextFetchAt] Expected fetch from the last real answer's sleep
  * @property {number} [pictureRevision] Explicit page picture actions, independent of settings revision
- * @property {{etag: string, pictureRevision: number, hiddenRev: number, key?:string, upgrade?:boolean}|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
- * @property {Array<{id: number, kind: string, at: number, etag: string|null, sentAt?: number|null, deliveredAt: number|null}>} [pictureActions] Recent page changes; `etag` and `sentAt` say the real answer that carried one and when it went out (the newest, while unconfirmed); only a real validator acknowledges delivery
- * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"retryButton">, expected: string, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, validator: string|null}}|null} [wake] OpenPaper wake snapshot; latest committed real request arrival/validator extends retries beyond the probe window
+ * @property {number} [choiceId] Latest photo choice, even after the 16-entry history rolls over
+ * @property {number} [cardId] Latest card request, including another request for the same card
+ * @property {PictureOffer|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
+ * @property {PictureOffer|null} [validatedPicture] The panel can still hold this offer after a later body failed
+ * @property {PictureAction[]} [pictureActions] Recent page changes. Navigation and cards require their own content. Only a real validator acknowledges an offer.
+ * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"choiceId"|"cardId">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, preparedAt?: number, validator: string|null}}|null} [wake] The device facts that pair the wake, its starting playback and the photo it answered with. Action IDs select content only, never identify a wake.
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -126,6 +133,16 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {string} release
  * @property {number} at
  */
+
+/** Only these pictures draw the pixel letters. Classic has its own fixed edge.
+ * @param {Record<string,unknown>} settings @param {boolean} card @param {boolean} comparison */
+export function pixelCaption(settings, card, comparison) {
+  return settings.caption_font !== "classic" &&
+    (card ? comparison : settings.date !== "off" || settings.number !== "off");
+}
+
+/** @param {string} key */
+const letterSetting = (key) => key === "caption_font" || key === "caption_edge";
 
 /** @param {string} token */
 export function tokenHash(token) {
@@ -181,6 +198,26 @@ const GUID_KEY = /^[A-Z0-9_]{1,64}$/;
 /** @param {string} guid */
 const legacyKey = (guid) => guid.replace(/-/g, "").toUpperCase();
 
+/** Navigation and cards name content. Settings apply to the effective
+ * picture, including an unchanged photo after editing another photo's look.
+ * @param {Playback} c @param {string} kind @returns {PictureTarget|undefined} */
+function pictureTarget(c, kind) {
+  if (kind === "Test card") return { kind: "card", guid: null };
+  if (kind === "Comparison card") return { kind: "comparison", guid: c.comparisonPhoto ?? null };
+  if (kind === "Photo again") return { kind: "photo", guid: null };
+  if (["Choose photo", "Next photo", "Previous photo"].includes(kind))
+    return { kind: "photo", guid: c.playlist.next ?? null };
+}
+
+/** Retire an unsent request. An answer already sent can still be named by
+ * the next validator, even after another page change.
+ * @param {Playback} c @param {(target:PictureTarget)=>boolean} matches */
+function cancelPending(c, matches) {
+  c.pictureActions = c.pictureActions?.map(a =>
+    !a.cancelled && a.etag === null && a.deliveredAt === null && a.target && matches(a.target)
+      ? { ...a, cancelled: true } : a);
+}
+
 export class FrameClients {
   /**
    * @param {{dir: string, clock: Clock, logger: Logger}} deps
@@ -190,6 +227,10 @@ export class FrameClients {
     this.file = join(deps.dir, "clients.json");
     /** @type {Map<string, ClientRecord>} */
     this.clients = new Map();
+    // During the final delivery write, the page sees committed stamps.
+    // Page edits must apply both if the write succeeds and if it rolls back.
+    /** @type {WeakMap<ClientRecord, Playback>} */
+    this.beforeOffer = new WeakMap();
     /** @type {PairingRequest[]} */
     this.pairing = [];
     /** @type {Map<string, {resolve: (commands: Array<{id: string, name: string, args?: Record<string, unknown>}>) => void, wake: AbortController}>} */
@@ -286,20 +327,19 @@ export class FrameClients {
     // waits for the frame. (A value the file never had is a setting added, as ever: a new revision, nothing more.)
     // PIXD-194: a frame that never chose a caption style gets the pixel letters, a change of its picture wherever it
     // shows a caption (Markus 2026-12-19: switch now). Like the preset step, one action, so the next real fetch
-    // decides afresh in test mode too; a frame without a date or a number keeps its picture and gets none.
-    const captions = type === "openpaper" && stored.caption_font === undefined && settings.caption_font !== "classic" &&
-      (settings.date !== "off" || settings.number !== "off") ? ["caption_font", "caption_edge"] : [];
-    // Only the caption's letters were added and the frame shows no caption (PIXD-194 gate): its key and its bytes are
-    // the ones on the panel, so its ETag stays too, as for an ink-colour-only change; a new one would redraw the same
-    // picture (a full flash and battery) at the next wake.
-    const lettersOnly = changed && !captions.length && Object.keys(settings).every((key) =>
-      key === "caption_font" || key === "caption_edge" || JSON.stringify(settings[key]) === JSON.stringify(raw.settings?.[key]));
+    // decides afresh in test mode too. A comparison always draws labels, a direction card never does.
+    const captions = type === "openpaper" && stored.caption_font === undefined &&
+      pixelCaption(settings, raw.testCard === true, !!raw.comparisonPhoto) ? ["caption_font", "caption_edge"] : [];
+    // The render key already distinguishes visible changes of letters.
+    const lettersOnly = type === "openpaper" && changed && Object.keys(settings).every((key) =>
+      letterSetting(key) || JSON.stringify(settings[key]) === JSON.stringify(stored[key]));
     const preset = [
       ...(followed !== stored ? ["dither", "prepare"].filter((key) => stored[key] !== undefined && settings[key] !== stored[key]) : []),
       ...captions,
     ];
     const pictureRevision = (Number.isSafeInteger(raw.pictureRevision) && raw.pictureRevision >= 0 ? raw.pictureRevision : 0) + (preset.length ? 1 : 0);
-    return {
+    /** @type {ClientRecord} */
+    const client = {
       type,
       // Paused by the page (e-paper types): exactly true, or the slideshow runs.
       ...(serverOwned && raw.paused === true ? { paused: true } : {}),
@@ -315,13 +355,16 @@ export class FrameClients {
         resumeNormal: raw.resumeNormal === true,
         nextFetchAt: Number.isFinite(raw.nextFetchAt) ? raw.nextFetchAt : null,
         pictureRevision,
-        lastPicture: raw.lastPicture && typeof raw.lastPicture.etag === "string" && Number.isSafeInteger(raw.lastPicture.pictureRevision) && Number.isSafeInteger(raw.lastPicture.hiddenRev) ? raw.lastPicture : null,
+        choiceId: num(raw.choiceId),
+        cardId: num(raw.cardId),
+        lastPicture: reviveOffer(raw.lastPicture),
+        validatedPicture: reviveOffer(raw.validatedPicture),
         pictureActions: [
           ...(Array.isArray(raw.pictureActions) ? raw.pictureActions.filter((/** @type {any} */ a) => a && Number.isSafeInteger(a.id) && typeof a.kind === "string" && Number.isFinite(a.at) && (a.etag === null || typeof a.etag === "string") && (a.sentAt === undefined || a.sentAt === null || Number.isFinite(a.sentAt)) && (a.deliveredAt === null || Number.isFinite(a.deliveredAt))) : []),
           ...(preset.length ? [{ id: pictureRevision, kind: `Settings: ${preset.join(", ")}`, at: this.deps.clock.now(), etag: null, sentAt: null, deliveredAt: null }] : []),
         ].slice(-16),
         comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
-        wake: raw.wake && Number.isFinite(raw.wake.at) && typeof raw.wake.signature === "string" && typeof raw.wake.expected === "string" && raw.wake.base?.playlist && (!raw.wake.base.current || (typeof raw.wake.base.current.guid === "string" && Number.isFinite(raw.wake.base.current.since) && typeof raw.wake.base.current.etag === "string")) ? raw.wake : null,
+        wake: reviveWake(raw.wake),
         modified: raw.modified && typeof raw.modified === "object" ? Object.fromEntries(Object.entries(raw.modified).filter(([tag, second]) => /^"[a-f0-9]{64}"$/.test(tag) && Number.isSafeInteger(second) && Number.isFinite(new Date(Number(second) * 1000).getTime()))) : {},
         decodeFailures: raw.decodeFailures && typeof raw.decodeFailures === "object" ? Object.fromEntries(Object.entries(raw.decodeFailures).filter(([,v]) => v && typeof v === "object" && typeof v.fingerprint === "string" && Number.isInteger(v.count) && v.count > 0)) : {},
       } : {}),
@@ -372,6 +415,25 @@ export class FrameClients {
         resume: storedPlaylist(raw.playlist?.resume),
       },
     };
+    // A live-format file has no action targets. Only the latest unsent
+    // request in each slot can own the saved choice or card. An older
+    // sent action still has its exact validator, never guess a new target.
+    const slots = new Set();
+    for (const action of [...(client.pictureActions ?? [])].reverse()) {
+      if (action.cancelled || action.deliveredAt !== null || action.target || action.etag !== null) continue;
+      const target = pictureTarget(client, action.kind);
+      if (!target) continue;
+      // Back to the photos ends a comparison without withdrawing a choice.
+      const slot = target.kind === "photo" ? (action.kind === "Photo again" ? "exit" : "choice") : "card";
+      if (slots.has(slot) ||
+          (slot === "card" && (!client.testCard || !!client.comparisonPhoto !== (target.kind === "comparison"))) ||
+          (slot === "exit" && client.testCard) ||
+          (slot === "choice" && !target.guid)) {
+        action.cancelled = true;
+      } else action.target = target;
+      slots.add(slot);
+    }
+    return client;
   }
 
   /** @param {() => void} listener called after every change @returns {() => void} */
@@ -569,12 +631,21 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /** @param {ClientRecord} client */
+  #playbacks(client) {
+    const before = this.beforeOffer.get(client);
+    return before ? [client, before] : [client];
+  }
+
   /** @param {string} name @param {boolean} enabled @param {string|null} [photo] */
   openPaperCard(name, enabled, photo = null) {
     const client = this.get(name);
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Only OpenPaper has this test card");
-    client.testCard = enabled;
-    client.comparisonPhoto = enabled ? photo : null;
+    for (const state of this.#playbacks(client)) {
+      cancelPending(state, target => target.kind !== "photo" || (enabled && !target.guid));
+      state.testCard = enabled;
+      state.comparisonPhoto = enabled ? photo : null;
+    }
     if (enabled) this.openPaperAction(name, photo ? "Comparison card" : "Test card");
     this.#dirty();
   }
@@ -592,11 +663,20 @@ export class FrameClients {
     this.refreshOpenPaperMode(name);
     const now = this.deps.clock.now();
     if (client.testMode) client.testMode = { ...client.testMode, until: now + OPENPAPER_TEST_IDLE_MS };
-    client.retryButton = false;
     client.pictureRevision = (client.pictureRevision ?? 0) + 1;
-    client.pictureActions = [...(client.pictureActions ?? []), {
+    const action = {
       id: client.pictureRevision, kind, at: now, etag: null, sentAt: null, deliveredAt: null,
-    }].slice(-16);
+      target: pictureTarget(client, kind),
+    };
+    if (action.target?.kind === "photo") {
+      if (kind !== "Photo again") client.choiceId = action.id;
+    } else if (action.target) client.cardId = action.id;
+    for (const state of this.#playbacks(client)) {
+      // Only navigation and card requests replace a button step that is
+      // still owed. Settings, a crop or an own look redraw the same step.
+      if (action.target) state.retryButton = false;
+      state.pictureActions = [...(state.pictureActions ?? []), action].slice(-16);
+    }
     this.#dirty();
   }
 
@@ -757,6 +837,18 @@ export class FrameClients {
     if (list.has(guid)) return false;
     list.set(guid, this.deps.clock.now());
     if (scope === "device") this.hidden.frames.set(name, list);
+    for (const [other, client] of this.clients) {
+      if (scope === "device" && other !== name) continue;
+      for (const state of this.#playbacks(client)) {
+        const next = state.playlist.next;
+        if (next && this.hiddenKey(legacyKey(next)) === guid) this.#choose(state, null);
+        if (state.comparisonPhoto && this.hiddenKey(legacyKey(state.comparisonPhoto)) === guid) {
+          cancelPending(state, target => target.kind === "comparison");
+          state.testCard = false;
+          state.comparisonPhoto = null;
+        }
+      }
+    }
     this.#hiddenChanged();
     return true;
   }
@@ -959,16 +1051,21 @@ export class FrameClients {
     if (taken && !byFrame) {
       const changed = Object.keys(taken).filter((key) => JSON.stringify(client.settings[key]) !== JSON.stringify(taken[key]));
       if (changed.length) {
-        // The effective render key already covers active ink colours, even
-        // for per-photo presets. Keep the settings revision visible to the
-        // page without forcing a redraw for an inactive colour preference.
+        // A stored preference need not change the panel. Keep its revision
+        // visible to the page without cancelling a pending button or
+        // extending test mode when no letters change.
+        let inactive = false;
         if (client.type === "openpaper") {
-          if (changed.every(key => key === "accent" || key === "custom_inks")) client.etagRev ??= client.rev;
-          else delete client.etagRev;
+          // Keep the deployed tag salt. The variant key and BMP already
+          // include the effective picture, independently of schedule edits.
+          client.etagRev ??= client.rev;
+          inactive = changed.every(letterSetting) &&
+            !pixelCaption(client.settings, !!client.testCard, !!client.comparisonPhoto) &&
+            !pixelCaption({ ...client.settings, ...taken }, !!client.testCard, !!client.comparisonPhoto);
         }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
-        if (client.type === "openpaper") this.openPaperSettingsChanged(name, changed);
+        if (client.type === "openpaper" && !inactive) this.openPaperSettingsChanged(name, changed);
       }
     }
     this.#dirty();
@@ -1111,12 +1208,16 @@ export class FrameClients {
     // reports the chosen photo, another photo than the one it showed when
     // the list went out, or a picture drawn after that.
     const chosen = client.playlist;
-    if (chosen?.next && chosen.nextHanded) {
+    if (chosen?.next) {
       const flat = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
       const shown = String(state?.photo?.id ?? "").split("-")[0].toUpperCase();
-      const moved = shown !== "" && (shown === flat(chosen.next) || (chosen.nextFrom !== null && chosen.nextFrom !== undefined && shown !== flat(chosen.nextFrom)));
+      // The old playlist can have reached the choice before its first
+      // handout. Only a fresh report counts, never inherited telemetry.
+      const reported = text(/** @type {any} */ (body.photo)?.id, 64) ?? text(body.showing, 64);
+      const reached = reported && (shown === flat(chosen.next) || flat(reported) === flat(chosen.next));
+      const moved = shown !== "" && chosen.nextFrom != null && shown !== flat(chosen.nextFrom);
       const drawnSince = typeof state?.photo?.shownAt === "number" && typeof chosen.nextHandedAt === "number" && state.photo.shownAt > chosen.nextHandedAt;
-      if (moved || drawnSince) {
+      if (reached || (chosen.nextHanded && (moved || drawnSince))) {
         chosen.next = null;
         chosen.nextHanded = false;
         chosen.nextFrom = null;
@@ -1298,6 +1399,7 @@ export class FrameClients {
     // A set the frame never fetched lapses after 30 s, also while nobody polls.
     this.#dropExpired(name, client);
     const type = CLIENT_TYPES[client.type];
+    const committed = this.beforeOffer.get(client) ?? client;
     return {
       name,
       type: client.type,
@@ -1326,12 +1428,14 @@ export class FrameClients {
       } : {}),
       ...(client.type === "openpaper" ? {
         photoLooks: client.photoLooks ?? {},
-        testCard: client.testCard === true,
+        testCard: committed.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
-        nextFetchAt: client.nextFetchAt ?? null,
-        // Three states (PIXD-191): not in any answer yet; in a real answer that went out (`sentAt`, null for one stamped
-        // before that time was kept) and waits for the validator that names it; named by one.
-        pictureActions: (client.pictureActions ?? []).map(({ id, kind, at, etag, sentAt, deliveredAt }) => ({ id, kind, at, sentAt: sentAt ?? null, deliveredAt, status: deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending" })),
+        nextFetchAt: committed.nextFetchAt ?? null,
+        pictureActions: (committed.pictureActions ?? []).map(
+          ({ id, kind, at, etag, sentAt, deliveredAt, cancelled }) => ({
+            id, kind, at, sentAt: sentAt ?? null, deliveredAt,
+            status: cancelled ? "cancelled" : deliveredAt !== null ? "delivered" : etag !== null ? "sent" : "pending",
+          })),
       } : {}),
     };
   }
@@ -1369,7 +1473,13 @@ export class FrameClients {
    * @param {string} name @param {string|null} guid
    */
   chooseNext(name, guid) {
-    const client = this.get(name);
+    for (const state of this.#playbacks(this.get(name))) this.#choose(state, guid);
+    this.#dirty();
+  }
+
+  /** @param {Playback} client @param {string|null} guid */
+  #choose(client, guid) {
+    cancelPending(client, target => target.kind === "photo");
     // A choice that went out but the frame has not moved on from is taken
     // back (or replaced): the next sync goes on from the playlist as it was
     // before it (its rounds, and where in them the frame stood). The list it
@@ -1380,7 +1490,6 @@ export class FrameClients {
     client.playlist.nextHanded = false;
     client.playlist.nextFrom = null;
     client.playlist.nextHandedAt = null;
-    this.#dirty();
   }
 
   /**
@@ -1399,6 +1508,36 @@ export class FrameClients {
 const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : undefined);
 /** @param {unknown} v */
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** @param {any} v @returns {PictureOffer|null} */
+function reviveOffer(v) {
+  return v && typeof v.etag === "string" && Number.isSafeInteger(v.pictureRevision) &&
+    Number.isSafeInteger(v.hiddenRev) ? v : null;
+}
+
+/**
+ * A stored OpenPaper wake, or null. A file of the release before carries `expected` (a hash of server state the
+ * wake was once compared with) and `base.retryButton`: neither is read any more and neither is written back.
+ * @param {any} v @returns {ClientRecord["wake"]}
+ */
+function reviveWake(v) {
+  const pointer = (/** @type {any} */ p) =>
+    p && typeof p.guid === "string" && Number.isFinite(p.since) && typeof p.etag === "string";
+  if (!v || !Number.isFinite(v.at) || typeof v.signature !== "string" || !v.base?.playlist ||
+      (v.base.current && !pointer(v.base.current))) return null;
+  const { current, playlist, testCard, comparisonPhoto, resumeNormal } = v.base;
+  return {
+    at: v.at,
+    signature: v.signature,
+    base: { current: current ?? null, playlist, testCard: testCard === true,
+      choiceId: num(v.base.choiceId), cardId: num(v.base.cardId),
+      comparisonPhoto: typeof comparisonPhoto === "string" ? comparisonPhoto : null, resumeNormal: resumeNormal === true },
+    ...(pointer(v.offered) ? { offered: v.offered } : {}),
+    ...(v.real && Number.isFinite(v.real.at) && (v.real.validator === null || typeof v.real.validator === "string")
+      ? { real: { at: v.real.at, validator: v.real.validator, preparedAt: num(v.real.preparedAt) } } : {}),
+  };
+}
+
 /**
  * A playlist kept to go back to (before a choice of the page), or null.
  * @param {any} v @returns {import("./playlist.js").PlaylistState|null}

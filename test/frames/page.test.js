@@ -1533,6 +1533,11 @@ test("frames page: OpenPaper picture changes say what waits for the frame, what 
   assert.equal(item(line([{ kind: "Next photo", status: "offered", sentAt }])), `<span class="fp-s fp-change wait"><span class="fp-l">${spinner}<b>Next photo</b><span>waiting for the frame</span></span></span>`);
   assert.deepEqual(pictureChanges({ pictureActions: [went("a", 5), waits("b"), arrived("c"), went("d", 9), went("e", null), { kind: "f" }] }), { waiting: [waits("b"), { kind: "f" }], sent: [went("a", 5), went("d", 9), went("e", null)], sentAt: 9 });
   assert.deepEqual(pictureChanges({}), { waiting: [], sent: [], sentAt: null });
+  const cancelled = { ...waits("Comparison card"), status: "cancelled" };
+  assert.deepEqual(pictureChanges({ pictureActions: [cancelled] }), { waiting: [], sent: [], sentAt: null });
+  assert.match(item(line([cancelled])), /<b>Comparison<\/b><span>cancelled<\/span>/);
+  assert.doesNotMatch(item(line([cancelled])), /delivered|waiting for the frame/);
+  assert.match(item(line([cancelled, waits("Choose photo")])), /<li>Comparison · cancelled<\/li>/);
 
   // Delivered: the last change, green, and when; in the list each one "delivered". Nothing waits and nothing is "sent".
   const delivered = `<span class="fp-l">${check}<b>Chosen photo</b><span>delivered <span class="num" data-ago="${now - 5000}"></span></span></span>`;
@@ -1845,6 +1850,29 @@ test("slideshow (PIXD-193): a paused e-paper frame has the iPad's Paused chip an
   assert.match(admin, /setHtml\(chips, frame \? chipsHtml\(frame, answer\?\.render\?\.frames\?\.\[name\], now\) : ""\);/);
 });
 
+test("look: rapidly reverting a pending own look reports the final saved choice", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const gate = Promise.withResolvers();
+  /** @type {Array<string|null>} */
+  const sent = [];
+  const change = runInNewContext([functionSource(source, "savePhotoLook"), functionSource(source, "setDrawnLook"), "setDrawnLook"].join("\n"), {
+    paintPicker() {}, data: null, refresh() {}, reason,
+    sendPhotoLook: async (/** @type {string} */ name, /** @type {string} */ guid, /** @type {string|null} */ look) => {
+      sent.push(look);
+      await gate.promise;
+      return { guid, look };
+    },
+  });
+  const card = /** @type {any} */ ({ frame: { name: "paper" }, looks: new Map() });
+  const first = change(card, "A", "vivid");
+  await change(card, "A", null);
+  gate.resolve(undefined);
+  await first;
+  assert.deepEqual(sent, ["vivid", null]);
+  assert.equal(card.frame.photoLooks.A, undefined);
+  assert.equal(card.cmdNote.text, "The frame's look again");
+});
+
 test("look (PIXD-193): the settings say the look is for all photos and where one photo gets its own; under the picture \"Look for this photo\" is the chooser's field, set in place for the drawn photo, and saves with the chooser's request", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const looksModule = await import(new URL("../../web/frames/looks.js", import.meta.url).href);
@@ -1880,25 +1908,38 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
     }
   }
   /** @type {any} */
-  const select = { isSelect: true, value: "", disabled: true, options: [{ textContent: "As the frame" }], dataset: {}, attrs: new Map(), getAttribute(/** @type {string} */ n) { return this.attrs.get(n) ?? null; }, hasAttribute(/** @type {string} */ n) { return this.attrs.has(n); }, setAttribute(/** @type {string} */ n, /** @type {string} */ v) { this.attrs.set(n, v); }, removeAttribute(/** @type {string} */ n) { this.attrs.delete(n); } };
+  let select;
   let written = 0;
   const slot = fakeEl({ querySelector: (/** @type {string} */ q) => (q === "select" && slot.innerHTML.includes("<select") ? select : null) });
-  Object.defineProperty(slot, "innerHTML", { get() { return this.html ?? ""; }, set(value) { this.html = value; written += 1; } });
+  Object.defineProperty(slot, "innerHTML", { get() { return this.html ?? ""; }, set(value) {
+    this.html = value;
+    written += 1;
+    select = fakeEl({ isSelect: true, value: "", disabled: true, options: [{ textContent: "As the frame" }],
+      dataset: { name: "paper" }, classList: { contains: (/** @type {string} */ cls) => cls === "fp-look-s" } });
+  } });
   const data = { render: { frames: { paper: /** @type {any} */ ({ showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null }) } } };
   /** @type {any} */
-  const card = { frame, looks: new Map(), removing: false, cmdNote: null, picker: null };
+  const card = { frame, looks: new Map(), removing: false, cmdNote: null, picker: null, imgShown: true };
   const cards = new Map([["paper", card]]);
   /** @type {Array<[string, string, unknown]>} */
   const requests = [];
   const state = { fail: "", updated: 0, refreshed: 0, pickerPaints: 0 };
   /** @type {string[]} */
   const said = [];
-  const names = ["sendPhotoLook", "savePhotoLook", "setDrawnLook", "lookField", "paintLook"];
+  const image = Object.assign(fakeEl(), {
+    classList: { contains: (/** @type {string} */ name) => name === "dv-img" },
+    closest: () => ({ getAttribute: () => "paper" }), src: "/A", currentSrc: "/A", complete: true,
+  });
+  image.setAttribute("src", "/A");
+  const names = ["sendPhotoLook", "savePhotoLook", "setDrawnLook", "lookField", "paintLook", "onInput", "paintDevice", "onPicture"];
   const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
-    data, cards, HTMLSelectElement: Select,
+    data, cards, HTMLElement: Select, HTMLInputElement: class {}, HTMLSelectElement: Select,
+    HTMLImageElement: class { static [Symbol.hasInstance](/** @type {unknown} */ target) { return target === image; } },
+    root: { isConnected: true }, deviceEmptyHtml: () => "", pictureOf: () => ({ key: "B", src: "/B" }),
     lookOf: looksModule.lookOf, lookFieldHtml: picker.lookFieldHtml, drawnPhoto: rendersPart.drawnPhoto,
     setHtml, setAttr, reason,
-    cq: () => slot,
+    cq: (/** @type {any} */ _card, /** @type {string} */ selector) =>
+      selector === ".fp-look" ? slot : selector === ".dv-img" ? image : fakeEl(),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
     call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
       requests.push([method, path, JSON.parse(JSON.stringify(body))]);
@@ -1924,9 +1965,32 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   api.paintLook(card);
   assert.deepEqual([written, select.value, select.options[0].textContent], [1, "bw", "As the frame: Vivid"]);
   // The photo chosen to come is the one drawn: the field is that photo's.
+  const opened = select;
   data.render.frames.paper.next = { guid: "AAAA-2", taken: "2026-08-03" };
+  api.paintDevice(card, 0);
   api.paintLook(card);
+  assert.deepEqual([image.src, image.hidden, card.imgShown], ["/B", true, false]);
+  assert.equal(slot.hidden, true, "no field for B until B has loaded");
+  api.onPicture({ target: image, type: "load" });
+  assert.equal(slot.hidden, true, "a late load of A cannot enable B");
+  image.currentSrc = image.src;
+  api.onPicture({ target: image, type: "load" });
+  assert.deepEqual([image.hidden, slot.hidden], [false, false]);
+  assert.notEqual(select, opened, "an open field is never retargeted");
+  assert.equal(opened.getAttribute("data-guid"), "AAAA-1");
+  opened.dataset.guid = opened.getAttribute("data-guid");
+  opened.value = "vivid";
+  api.onInput({ target: opened });
+  assert.equal(requests.length, 0, "ignore a delayed event from the detached field");
   assert.deepEqual([select.getAttribute("data-guid"), select.value], ["AAAA-2", ""]);
+  // The fake DOM doesn't mirror data-* attributes into dataset.
+  select.dataset.guid = select.getAttribute("data-guid");
+  select.value = "natural";
+  api.onInput({ target: select });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, [["PATCH", "/api/v2/frames/clients/paper/photos/AAAA-2/look", { look: "natural" }]]);
+  assert.equal(card.frame.photoLooks["AAAA-2"], "natural");
+  requests.length = state.updated = state.refreshed = 0;
   data.render.frames.paper.next = null;
   // A test card or a comparison is no photo: no field. Nor before the frame was offered one.
   for (const [more, rendering] of /** @type {Array<[Record<string, unknown>, any]>} */ ([[{ testCard: true }, data.render.frames.paper], [{ testCard: true, comparison: { guid: "AAAA-1" } }, data.render.frames.paper], [{}, { showing: null, next: null }]])) {
@@ -1962,7 +2026,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   assert.equal(state.pickerPaints > 0, true, "an open chooser's field follows the same save");
 
   // The page's handlers send it there: the field's input, and the caption's button, each with the photo it carries.
-  assert.match(functionSource(source, "onInput"), /if \(target instanceof HTMLSelectElement && target\.classList\.contains\("fp-look-s"\)\) \{\s*const shown = cards\.get\(target\.dataset\.name \?\? ""\);\s*if \(shown\) void setDrawnLook\(shown, target\.dataset\.guid \?\? "", target\.value \|\| null\);\s*return;\s*\}/);
+  assert.match(functionSource(source, "onInput"), /setDrawnLook\(shown, target\.dataset\.guid \?\? "", target\.value \|\| null\)/);
   assert.match(functionSource(source, "onClick"), /else if \(act === "look-frame"\) await setDrawnLook\(card, button\.dataset\.guid \?\? "", null\);/);
   assert.match(functionSource(source, "paintPaper"), /paperCaptionHtml\([^;]+;\s*(?:\/\/[^\n]*\n\s*)*paintLook\(card\);/, "painted with the caption it belongs to");
   // The wording is one vocabulary in the three places: the settings, the picture, the chooser.

@@ -69,8 +69,11 @@ test("Spectra looks: allowed inks, flat poster and drawing, restricted searches,
     const greys = new Set(pixels.filter((_, i) => i % 112 >= 96));
     // Natural mixes with Feedback (PIXD-193), which places all six inks, in a grey too (as Feedback does wherever
     // it is chosen); the classic looks make a grey of black and white alone.
-    if (look === "natural") assert.ok(greys.size > 2, `${look}: ${greys.size}`);
-    else assert.equal(greys.size, look === "ink" || look === "poster" ? 1 : 2, look);
+    if (look === "natural") {
+      assert.deepEqual([...greys].sort(), [0, 1, 2, 3, 5, 6], "Natural with Feedback");
+      const calibrated = renderPixels(stripes, 112, 64, { look, dither: "jarvis-judice-ninke", prepare: "calibrated" });
+      assert.deepEqual([...new Set(calibrated.filter((_, i) => i % 112 >= 96))].sort(), [0, 6], "Natural with calibrated JJN");
+    } else assert.equal(greys.size, look === "ink" || look === "poster" ? 1 : 2, look);
   }
   for (const method of RESEARCH) {
     const dither = /** @type {import("../../src/frames/spectra.js").Dither} */ (

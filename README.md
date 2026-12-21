@@ -336,14 +336,20 @@ often as before, so all of that reaches it as soon as before.
 
 - **OpenPaper:** it takes effect at once. A timer wake keeps its picture: the frame names it
   (`If-None-Match`), gets 304 and sleeps a full interval, to the night's end when that would fall
-  into the night. The pointer and its time stay, so after Resume a picture whose time has passed
+  into the night. Pause changes nothing else about its sleep: a button step, a page change or an
+  upgrade whose render is not ready at a wake is asked for again a minute later, as without pause.
+  The pointer and its time stay, so after Resume a picture whose time has passed
   changes at the next timer wake, and one whose time has not changes when it would have. The real
   fetch decides by the pause as it stands then: paused between a wake's probe and its real fetch,
   the picture stays; resumed there, a due timer steps.
 - **Inkplate:** it steps through its list by itself between two syncs, so a pause reaches it with
   its next sync (03:30, or at once with a long press). From then on its list is one picture: the
   one it shows, or the photo chosen in the page, or the next of its order when the one it shows is
-  left out. The pictures rendered for its round are kept. The sync after Resume hands a whole round
+  left out. If the frame already reached the chosen photo, that choice is complete.
+  Previous and Next follow the saved shuffle while paused. At the end of a
+  round, Next starts the same seeded round as Resume. New photos join the end
+  in the order the next sync will use. The pictures rendered for
+  its round are kept. The sync after Resume hands a whole round
   again, from the photo after the one it shows. Until that sync the page says that the pause, or
   the resume, waits for it. The firmware and the frame's settings are untouched: the list is the
   contract's list, here of one.
@@ -441,7 +447,13 @@ Fill crops with face focus; Whole photo preserves the complete EXIF-upright imag
 panel-white borders. Matching photos only (`match_orientation`, off by default) filters
 playback, Next/Previous and Choose by the effective frame shape; aspect 0.9…1.1 matches
 both. If none of the available photos match, all available photos are used and the card
-says so; hidden and repeatedly undecodable photos stay excluded. The test card adds a
+says so. A paused photo stays when a new match arrives. The preview, look samples and
+comparison use that held photo until another eligible photo is chosen. An active
+comparison keeps its own source through Resume, even if it no longer matches the
+orientation. Hiding that source cancels the comparison. Removal and decode exclusions
+also make it ineligible. If this happens during a render, pixdcon discards the result
+and reselects within the same request budget. Auto still updates the
+picture when the frame turns. The test card adds a
 “This way up” arrow and effective orientation text. The card shows the measured-colour PNG preview, last seen, voltage (low at ≤4.2 V),
 USB, charging, Wi-Fi, firmware, wake reason, sensor orientation and next change. No battery
 percentage or remaining-time estimate. An `epd7` report produces a notice and 409 `wrong_display`.
@@ -451,17 +463,35 @@ request, with `If-None-Match` when it still has a validator. pixdcon pairs them 
 10-second wake session, measured at request arrival before the per-frame lock. Pairing uses
 only wake reason, battery, USB, charging, firmware and display: those stay fixed during a wake.
 Wi-Fi signal and sensor orientation may change or appear between requests and update telemetry
-without changing the pairing. The probe offers a picture without changing the schedule, pointer,
-pending page choice or held card; the real request decides from that untouched state. Both
-offer the same photo unless the real request's ETag acknowledges a due timer or orientation
-matching excludes that photo after the sensor changes. A lone probe
+without changing the pairing. The probe leaves the schedule, pointer, pending page choice and
+held card untouched. A probe for a held picture checks the cache first, including
+on motion and reset. On a paused frame it starts no render for that picture.
+It prefers the current variant, then a verified eligible repeat, then the built-in
+waiting picture. A stale repeat or waiting picture leaves a short retry. If the probe
+never arrived, the server cannot distinguish a real GET without a validator from
+a probe. Either way the frame gets a usable BMP. The pair is made of the device's
+facts alone: no setting, revision, mode or left-out list is part of it. A page edit,
+a hide on any frame, a mode change, a restart or a migration between two legs can
+change what is answered, never which wake a request belongs to. The real request
+checks the current selection, render and validator. A lone probe
 expires without consuming a photo; a restart between requests preserves the pair, also when
 neither request has a validator. The probe window covers the observed ~1-second pair and the
 8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
-reuse that decision for 30 seconds from the latest real arrival, refreshed on each retry and
-preserved across restart. This covers failures late in the ~9-second body transfer, a 15-second
-stall and the 1–3-second retry gaps. A new wake following a successful 200 needs about 46 seconds
+reuse that decision for 30 seconds from preparation of the real response. This includes
+time spent rendering before the retry window starts. Each retry refreshes the window,
+which survives a restart. An eligible successor already offered keeps its place and display
+time through album sync, migration, look and settings edits and mode changes, in the variant
+valid at the retry. Three things replace it: the photo stopped being eligible, the page
+asked for a card since, or the page queued a choice the wake did not start with. Selection
+then runs again from where the wake started, so the press or the due timer still counts
+once. A press leaves only the card it found: a card requested after the press, or after
+its answer, is shown. Asking again for the same card or photo is a new request.
+Re-selecting the photo on the panel consumes the choice even on a 304. A cold retry can repeat those bytes while
+the new variant renders. Only a button still waiting for its first successful offer
+can leave a step for the following timer. This covers failures late in the
+~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
+following a successful 200 needs about 46 seconds
 for transfer, conversion and drawing. A new unconditional probe
 cannot match a conditional real leg. Error backoff takes at least 5 minutes. A probe alone
 still expires after 10 seconds. The snapshot lasts the full probe window so an orphan probe
@@ -476,18 +506,29 @@ retries; an HTTP error such as 404, 500 or 503 ends that wake.
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
 it never advances early across the night pause. Days late still advances once. While the
 slideshow is paused (PIXD-193, above) no timer advances; the rest of this paragraph holds. A button or
-**Next** / **Choose a photo** requests a change; page choices apply on the next fetch.
+**Next** / **Choose a photo** requests a change. A choice waits for the next eligible
+photo fetch. While filtered out or behind a comparison it stays pending. Another
+photo's validator cannot confirm it. Previous and Next start from the eligible
+choice or the current picture. A new choice replaces the old one and clearing it
+returns the frame to its own order. A new card or choice replaces an outstanding
+button move. Editing a photo's look keeps that move. A failed delivery write
+preserves page changes made during the write.
 Motion, reset, HEAD and a repeat leave the pointer alone. The pointer is saved before the
 answer. `If-None-Match` acknowledges the last delivered picture: a timer with an older tag,
 or none after a failed first download, retries the same photo even when late. A forced reset
-without a tag fetches the same picture again. Settings change its ETag without
-stepping early, except that inactive ink colours leave the ETag alone. An acknowledged due timer
+without a tag fetches the same picture again. The ETag follows the effective
+render. Schedule, order and inactive preferences leave it unchanged. An acknowledged due timer
 still steps after a settings change or a numbered album addition. An overdue unacknowledged
 timer retries its photo with a full new interval, counted from the real request. An error clears
 the firmware's stored validator (and replaces the picture with its error screen); recovery
 offers the same photo again, without skipping ahead.
-Left-out photos and photos removed from the album are skipped; no album or no eligible photos
-returns 404 `no_images`. The preview says **Offered to the frame**: the server cannot confirm
+Left-out photos and photos removed from the album are skipped. First delivery with
+no eligible picture returns 404 `no_images`. If an established frame loses its
+album, a conditional GET keeps the panel with 304. An unconditional GET can get
+the waiting picture. Neither sends excluded photo bytes. The frame then sleeps one
+interval (to night end at night, 60 s in test mode): no render is outstanding, so
+there is nothing to ask again for in a minute. The preview says
+**Offered to the frame** because the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
 It works without an album or with all photos left out. **Compare on the frame** holds one visible album
@@ -497,7 +538,8 @@ the measured mixture model and all six inks. Current uses that photo’s effecti
 when its method is one of the three, the last quarter shows **Jarvis–Judice–Ninke** on the
 calibrated inks instead, under that name, so no method is shown twice.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
-shorten sleep because the held photo is overdue. After three decode failures a photo is skipped,
+shorten sleep because the held photo is overdue. A decode failure keeps the last
+picture and the requested move pending. After three decode failures a photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
 album sync does not retry it. A changed source file or metadata makes it eligible again.
 
@@ -509,25 +551,45 @@ Both carry a freshly computed `X-OpenPaper-Sleep-Seconds` (60…86400), sleeping
 night to its local end, including DST. Current and next pictures are warmed ahead.
 One worker runs CPU jobs serially. An interactive request promotes any matching
 warm-up, including shared face detection. Interactive renders can interrupt
-background renders below 50% progress, face detection below 20%. An Inkplate
-photo GET takes priority over even an active research render. Interrupted work
+background renders below 50% progress, face detection below 20%. Inkplate photo GETs
+and short OpenPaper delivery jobs, including the first calibrated picture,
+take priority even over active research previews. Interrupted work
 restarts after the GET's worker jobs. Preview PNG conversion waits its turn.
 
 When a render needs another wake, the server holds the picture with 304. A button or
 unconditional request can instead repeat the exact previous eligible BMP and validators.
-Without an eligible repeat, a cold research photo can be delivered in calibrated JJN
-first. A later timer upgrades that same photo, even in test mode. If bytes are still
-unavailable, even a button can get 304. A pending 304 without a known request validator
-uses a neutral warming tag and the epoch date. It cannot acknowledge an unseen picture.
+Without an eligible repeat, a cold research photo or direction card can be
+delivered in calibrated JJN first. A later timer upgrades that picture, even in test
+mode. A comparison always uses its labelled methods. An unconditional GET needs bytes
+when the frame has lost its validator, even
+if pixdcon remembers an earlier offer. When neither a render nor a repeat is available,
+that GET gets a “Preparing picture” BMP with a short retry. Its validator keeps the
+waiting screen steady until the picture is ready. It confirms no page actions and
+still permits immediate recovery with a ready calibrated picture.
 Pending replies preserve the playlist, choice, held card and delivery pointer. A real
-pending button survives restart. A timer retries its step, motion leaves it pending.
-Uncached research photos get 150 ms to finish. A cached BMP has the ordinary
+pending button survives restart. A timer retries its step, motion leaves it pending
+and keeps the short retry, so a wake by motion or reset in between cannot postpone
+the step to the next scheduled change.
+Uncached research photos and all uncached comparisons get 150 ms to finish. A cached BMP has the ordinary
 5.5 s allowance. The 8 s deadline covers queueing and persistence. A stall can
 return 503 `render_pending`.
 
-Pending sleep starts at **60 seconds** and doubles on render failure, bounded by
+Sleep follows what is outstanding after the answer, and pause has no say in it.
+Pending sleep (a render not ready, a button step owed, an upgrade, a waiting screen)
+starts at **60 seconds** and doubles on render failure, bounded by
 the scheduled sleep (one fresh interval if overdue), night end and the firmware's
-60 s minimum. Test mode keeps its 60 s poll. Failed keys also suppress early render
+60 s minimum. When the validator matches the effective render key and crop or focus,
+the frame gets 304 with the scheduled sleep even after cache eviction. This includes
+a button or timer that wraps to the same picture. The server keeps the last validated
+offer separately so a failed replacement cannot force a redraw of the original.
+The night check allows for the final save, the 9 s download of a repeated body
+with a matching validator and the full 46 s transfer and draw for a changed picture.
+Schedule changes during that save also apply to the outgoing alarm.
+If a clock change skips the next daylight window or puts morning beyond 24 hours,
+pixdcon looks for an earlier safe minute. If the entire firmware range lacks a
+safe alarm, it logs a warning and uses the 24-hour maximum. This can happen when
+the only daylight hour falls in the spring clock gap. Test mode keeps its
+60 s poll. Failed keys also suppress early render
 attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
 for that photo, preserving crop, allowed inks, tone and captions. The chosen method
 stays configured. A cache write failure after a pending reply counts toward the
@@ -538,8 +600,9 @@ The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the f
 not dither it again. The renderer shares EXIF, crop and face focus with Inkplate. After
 contrast around sRGB mid grey, it maps CIELAB lightness to the paper range and computes
 ink proportions from measured solids and mixtures. Colour fades smoothly near grey,
-especially in shadows, and compresses gradually near the panel's gamut limit. Pure greys
-use black and white. Each ink's coverage error diffuses separately to keep the dot mix
+especially in shadows, and compresses gradually near the panel's gamut limit. Calibrated
+JJN uses black and white for pure greys. Natural with Feedback can use all six inks
+in a grey. Each ink's coverage error diffuses separately to keep the dot mix
 stable across gradients. Captions follow dithering, in black and white only: Classic is black
 Cormorant Garamond Italic with a white ring; Tiny (3×5 dots) and Small (5×7) are white pixel
 letters, upper case, set dot by dot, with a black edge of one dot or none. The date sits bottom
@@ -603,7 +666,8 @@ photo's own.
 
 **One photo's own look (PIXD-193).** The frame's look is the default for all its photos. A single
 photo can have its own, set with **Look for this photo**: in **Choose a photo** for the picked
-photo, and under the frame's picture (the Picture group) for the photo drawn there. Both are the
+photo, and under the frame's picture (the Picture group) for the photo drawn there.
+When the preview changes, the selector closes until the new photo has loaded. Both are the
 same field and the same request; its first choice, "As the frame: Natural", is the way back. The
 caption under the drawing says whose look the photo has: "as the frame · Natural" (with the
 method where it is not the look's own: "as the frame · Natural · JJN"), or "own look · Vivid" with
@@ -653,8 +717,9 @@ to reset. Geometry, captions and the slideshow schedule stay as configured.
   `caption_edge` accepts `none`, `shadow` or `ring` (default `ring`): black dots one dot
   right and down, or all round, the pixel letters; Classic ignores it. `date` and `number`
   still switch each caption off. A frame stored before these settings existed gets the
-  defaults, and where it shows a date or a number that is a change of its picture: one
-  settings change waits for the frame, and its next wake brings the new picture.
+  defaults. A date, number or comparison label triggers one picture change. A direction
+  card stays unchanged. Rendering starts at startup so the first wake can receive the
+  change. If the render is still running, the frame keeps its picture and retries.
 - `PATCH /api/v2/frames/clients/<name>/photos/<guid>/look` takes `{look}` and
   returns `{guid,look,warning?}`. A preset overrides that frame’s fine-tuning
   for this photo, using its selected accent. Send `null` for the frame default.
@@ -766,8 +831,8 @@ playlist or schedule.
   own method; when that is one of the three, `jarvis-judice-ninke`, and the card is rendered so),
   `current` is the method the photo has now (its own look counts), `state` is the card's render.
   `offered` and `deliveredAt` are said of this render alone (`id`): the last real fetch was
-  answered with it, and a later request named that answer. A comparison whose settings changed
-  is another render; until the frame fetched that one, neither holds, whatever the panel shows.
+  answered with it, and a later request named that answer. A change to settings or to the
+  actual crop clears both indications until the frame fetches and confirms the new render.
   `DELETE /clients/<name>/comparison-card` ends a comparison (a plain test card stays) as a page
   picture action named `Photo again`, so the next wake decides afresh, in test mode too; a photo
   chosen to come stays chosen. Its render stops if it still waits or runs, as it does when the
@@ -783,7 +848,10 @@ playlist or schedule.
 Natural's and so a new frame's (PIXD-193); they run only where a frame's effective settings or an
 explicit comparison select them. Startup,
 sync and cache clearing defer their automatic research warm-up until two minutes
-after start. Explicit choices and requests can run immediately. The worker's
+after start, including research selected by a photo's own look. A pending picture
+change on an established frame, including a caption migration, gets an immediate
+start. When the expected timer will advance during that delay, the successor gets
+priority. Explicit choices and requests can run immediately. The worker's
 `RENDER_WORKER_LIMITS` caps V8 old space at 96 MiB and young space at 16 MiB.
 Heap exhaustion or a 60 s timeout fails the active job and a new worker handles
 the queue. These limits exclude typed-array storage and native allocations.
@@ -822,7 +890,10 @@ Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user
 `POST …/<name>/next`, `GET …/<name>/preview.png`, and `DELETE …/<name>` manage the frame.
 Like the rest of the page, these admin routes use the controller's existing LAN access model.
 
-Before updating, back up `clients.json` from the frames data directory. A rollback to a version
+Before updating, back up `clients.json`, `faces.json` and the album together as a snapshot
+of the frames state. To roll back `pixdcon2-edge`, stop the controller and restore that
+pre-pin snapshot with the previous image, since older releases drop unknown settings on save.
+A rollback to a version
 without OpenPaper support drops unknown OpenPaper entries on its next save; Inkplate and iPad
 entries survive. Keep the backup for a later upgrade, or add OpenPaper again and enter its
 new password on the device. Restore a backup only with the controller stopped and a version
@@ -850,14 +921,19 @@ The card's status line shows idle time left, last seen, expected next fetch with
 USB/charging and what has not reached the frame; its last item unfolds to each recent picture action's
 delivery status. The page names each action in its own words (Next photo, Previous photo, Chosen photo,
 Settings changed, Smart fill, Test card, Comparison, Photo again), whatever spelling the `kind` has; a kind
-it has no name for is shown in its own words, capitalised. An action has three states (PIXD-191).
+it has no name for is shown in its own words, capitalised. An action has four states.
 “Waiting for the frame” (`pending`): no answer has carried it yet. “Sent 15:21, confirmed at the next
 fetch” (`sent`): a real GET was answered with it, and `sentAt` is the time of that answer, the newest one
 when it went out more than once; a probe, a HEAD and a fetch answered with an error send nothing. That
 includes the 503 of an answer that was ready but could not be written down within the 8 s deadline: once
 the write is through, each action gets back the answer and the time it went out with before (none, when it
 never did), and that is saved; a delivery the request's validator confirmed stays confirmed. pixdcon
-cannot see a download the frame loses, so such an action stays sent and goes out again at the next fetch.
+cannot see a download the frame loses, so such an action stays sent while its target is retried.
+While a delivery write is pending, the page shows the committed photo, alarm and action
+times. A real validator confirms its earlier offer even while a replacement is
+still rendering. A choice or card
+withdrawn before it goes out is marked “cancelled” (`cancelled`). If it already went out,
+the next real fetch can still confirm its own ETag. A replacement picture cannot confirm it.
 It becomes “delivered” only when a later real GET acknowledges that action's offered ETag, including
 on the first 304 when the action leaves the picture unchanged (then without ever being sent); probes
 and HEAD do not confirm delivery. This confirms receipt, not a physical panel redraw. When some actions
@@ -876,7 +952,7 @@ test mode costs only once both are real numbers.
 `POST /api/v2/frames/clients/<name>/test-mode {enabled: true|false}` returns the frame view;
 non-OpenPaper clients receive 409 `wrong_type`, non-boolean input 400 `invalid_request`.
 OpenPaper page views add `testMode: {startedAt, until}|null`, `nextFetchAt: epoch ms|null`
-and `pictureActions: [{id, kind, at, sentAt, deliveredAt, status: "pending"|"sent"|"delivered"}]` (latest 16).
+and `pictureActions: [{id, kind, at, sentAt, deliveredAt, status: "pending"|"sent"|"delivered"|"cancelled"}]` (latest 16).
 `sentAt` is null until a real answer carried the action, and for one stamped before pixdcon kept that time.
 Times are epoch milliseconds; `nextFetchAt` estimates from the last real answer's sleep,
 not an assurance that an offline frame will connect. Existing Inkplate/iPad shapes stay unchanged.

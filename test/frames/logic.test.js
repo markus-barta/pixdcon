@@ -716,3 +716,43 @@ test("buildPlaylist leftOut (PIXD-139): left-out photos keep their place; a whol
   }
   assert.ok(checked > 5000, `checked ${checked} cases`);
 });
+
+test("Inkplate pause: a choice reached independently before sync is satisfied, never skipped", async (t) => {
+  const { frames, list } = await service(t);
+  const name = "inkplate6";
+  const sync = (/** @type {string} */ photo = "") => /** @type {any} */ (frames.sync(name, new URLSearchParams({ photo }))).images;
+  const [a, b] = sync();
+  sync(a.id);
+  frames.chooseNext(name, { photo: list[1].guid });
+  frames.clients.pause(name, true);
+  const playlist = () => frames.clients.get(name).playlist;
+  assert.equal(playlist().nextHanded, false);
+  assert.deepEqual(sync(b.id), [b]);
+  assert.deepEqual([playlist().next, playlist().nextHanded, playlist().nextFrom, playlist().nextHandedAt, playlist().beforeChoice],
+    [null, false, null, null, null]);
+  assert.deepEqual(sync(b.id), [b]);
+});
+
+test("Inkplate pause: Next and Previous follow the saved shuffle while the device holds one picture", async (t) => {
+  const { frames, list, clock } = await service(t);
+  const name = "inkplate6";
+  list.push({ ...list[0], guid: "44444444-DDDD-4000-8000-000000000004", taken: "2024-04-01" });
+  const [a, b, c, d] = list.map(p => p.guid);
+  const client = frames.clients.update(name, { settings: { order: "random" } });
+  client.playlist = { seed: "r1", order: "random", rounds: [[c, d, b, a]], handed: [] };
+  const id = c.replaceAll("-", "");
+  frames.clients.report(name, { showing: id, shown_at: Math.floor(clock.now() / 1000) });
+  frames.clients.pause(name, true);
+  const sync = () => /** @type {any} */ (frames.sync(name, new URLSearchParams({ photo: id }))).images;
+  assert.equal(sync().length, 1);
+  assert.equal(client.playlist.handed.length, 1);
+  assert.equal(frames.chooseNext(name, { step: 1 })?.guid, d);
+  frames.chooseNext(name, { photo: null });
+  assert.equal(frames.chooseNext(name, { step: -1 })?.guid, a);
+  frames.chooseNext(name, { photo: null });
+  frames.clients.hide(name, d.replaceAll("-", ""), "device");
+  assert.equal(frames.chooseNext(name, { step: 1 })?.guid, b, "skip hidden in shuffle order");
+  frames.chooseNext(name, { photo: null });
+  frames.clients.pause(name, false);
+  assert.ok(sync()[0].id.startsWith(b.replaceAll("-", "")));
+});

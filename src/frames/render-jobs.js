@@ -70,6 +70,14 @@ import { HttpError } from "../core/errors.js";
 export const frameHolder = (frame) => `frame/${frame}`;
 const MAX_FAILED_KEYS = 4096;
 export const FALLBACK_AFTER = 3;
+/** The cache and a frame's last offer must compare exactly the same geometry.
+ * @param {object} geometry */
+export const geometryId = geometry =>
+  createHash("sha256").update(JSON.stringify(geometry)).digest("base64url");
+/** Comparisons run the research methods whatever the fourth quarter uses.
+ * @param {Pick<Request, "kind"|"mixing">} request */
+export const researchRender = ({ kind, mixing }) =>
+  kind === "comparison" || RESEARCH.includes(mixing);
 const FAILURE_KINDS = new Map([
   ["RENDER_TIMEOUT", "Render timed out"],
   ["ERR_WORKER_OUT_OF_MEMORY", "Render worker out of memory"],
@@ -388,10 +396,9 @@ export class RenderJobs {
     const waits = request.reason === "sample" ? [] : [request.frame];
     if (existing && !leaving) {
       for (const frame of waits) existing.waits.add(frame);
-      if (request.reason === "fetch") existing.control.delivery = true;
       if (!background) {
         existing.callers.add(request.frame);
-        promote(existing.control);
+        promote(existing.control, false, request.reason === "fetch");
         // Promoted work is said to be for whoever waits for it now.
         if (request.reason) existing.reason = request.reason;
       } else if (existing.reason === "sample" && request.reason && request.reason !== "sample")
@@ -454,9 +461,7 @@ export class RenderJobs {
       // It waited as a job: what was said meanwhile (`retain`, `release`, `forget`, `clear`) was said of it.
       this.#admit(job);
       const geometry = prepare ? await prepare(job.control) : {};
-      const identity = createHash("sha256")
-        .update(JSON.stringify(geometry))
-        .digest("base64url");
+      const identity = geometryId(geometry);
       const cached = await this.cache.get(key, identity);
       if (cached) {
         hit = true;
@@ -468,7 +473,7 @@ export class RenderJobs {
       this.#admit(job);
       const run = () => render(job.control, geometry);
       const bmp =
-        kind === "comparison" || RESEARCH.includes(mixing)
+        researchRender(job)
           ? await this.guard.protect(
               job.control,
               () => ({

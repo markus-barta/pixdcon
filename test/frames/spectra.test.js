@@ -369,6 +369,8 @@ test("OpenPaper page: list/card preview identity changes with delivered photo an
   const a = openPaperPreview(frame, { showing: { previewKey: "a" } });
   const b = openPaperPreview(frame, { showing: { previewKey: "b" } });
   assert.notEqual(a.src, b.src);
+  assert.match(openPaperPreview(frame, { showing: { guid: "A", previewKey: "a" } }).src, /photo=A&/,
+    "the preview stays bound to A even if the pointer changes before GET");
   assert.equal(
     openPaperPreview({ ...frame, testCard: true, cardKey: "card" }, {}).key,
     "card",
@@ -458,6 +460,8 @@ test("OpenPaper update notes: back up clients.json and explain that rollback dro
   const section =
     readme.split("### OpenPaper L")[1]?.split("## MQTT topics")[0] ?? "";
   assert.match(section, /Before updating, back up `clients\.json`/);
+  assert.match(section, /back up `clients\.json`, `faces\.json` and the album together/);
+  assert.match(section, /roll back `pixdcon2-edge`, stop the controller and restore that\s+pre-pin snapshot with the previous image/);
   assert.match(section, /rollback[\s\S]*drops unknown OpenPaper entries/);
 });
 

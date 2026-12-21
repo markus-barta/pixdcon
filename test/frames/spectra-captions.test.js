@@ -10,6 +10,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -253,8 +254,9 @@ test("Spectra caption: Classic named explicitly is the picture before PIXD-194, 
   const classic = await renderSpectra(source, { ...options, caption_font: "classic", caption_edge: "none" });
   const golden = await sharp(await readFile(join(import.meta.dirname, "frames", "spectra-photo-0.png"))).raw().toBuffer();
   assert.deepEqual(await sharp(await spectraPreview(classic)).raw().toBuffer(), golden, "the golden's pixels");
-  // The BMP's header is fixed (encodeBmp), and its pixels decode to the golden's: the same file as main's.
+  // Full file, including the header. Generated with renderSpectra at 784366f.
   assert.equal(classic.length, 118 + (WIDTH * HEIGHT) / 2);
+  assert.equal(createHash("sha256").update(classic).digest("hex"), "24e7536dba39ee23587cf72d45029e6c2c14b7abbc086f4c8912288385c0536b");
   // Unnamed is Classic too, the renderer's own: the Spectra golden test renders these options against the same file.
   const tiny = readOpenPaperBmp(await renderSpectra(source, { ...options, caption_font: "tiny", caption_edge: "ring" }));
   const before = readOpenPaperBmp(classic);

@@ -24,7 +24,7 @@ import { FramesService } from "../../src/frames/service.js";
 import { PRESETS_REV, preset } from "../../src/frames/looks.js";
 import { looksView } from "../../src/frames/openpaper-admin.js";
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
-import { requireNetGuard } from "../helpers/harness.js";
+import { requireNetGuard, waitFor } from "../helpers/harness.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
@@ -1328,8 +1328,9 @@ test("frames (PIXD-193): a paused inkplate gets one picture from its next sync o
   const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6;
   const command = async (/** @type {string} */ name) => (await call("POST", "/api/v2/frames/clients/inkplate6/commands", { body: { name } })).body;
   const rendered = async () => (await readdir(join(dir, "render", "inkplate6"))).filter((file) => file.endsWith(".png")).length;
-  for (let round = 0; round < 50 && frames.warmPending(); round++) await new Promise((done) => setImmediate(done));
-  for (let round = 0; round < 50 && (await rendered()) < 6; round++) await new Promise((done) => setImmediate(done));
+  // The queue is empty as soon as the last render starts. Wait through
+  // its file write before counting the pictures retained during pause.
+  await waitFor(() => !frames.warming, "Inkplate finished warming the initial round");
   assert.equal(await rendered(), 6, "its round is rendered");
 
   // Paused in the page: the frame has its list until it syncs, so it still steps; the view says the pause waits.
@@ -1393,7 +1394,7 @@ test("frames (PIXD-193): a paused inkplate gets one picture from its next sync o
   assert.deepEqual([(await frame()).paused, (await frame()).pauseTaken, frames.clients.get("inkplate6").playlist.paused], [false, true, undefined]);
   await report(order[3]);
   assert.equal(typeof (await showing()).showing.nextChangeAt, "number");
-  for (let turn = 0; turn < 50 && frames.warmPending(); turn++) await new Promise((done) => setImmediate(done));
+  await waitFor(() => !frames.warming, "Inkplate checked the resumed round");
   assert.equal(render.calls.length, drawn, "its pictures were still there: nothing is rendered again");
 });
 
@@ -2302,9 +2303,9 @@ test("PIXD-191: a picture change's view is {id, kind, at, sentAt, deliveredAt, s
   const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
   registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
   const route = declared.routes().find(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/:name/test-mode");
-  assert.match(route?.meta.ok ?? "", /pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: pending\|sent\|delivered\}\]/);
+  assert.match(route?.meta.ok ?? "", /pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: pending\|sent\|delivered\|cancelled\}\]/);
   const readme = await readFile(resolve("README.md"), "utf8");
-  assert.match(readme, /`pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: "pending"\|"sent"\|"delivered"\}\]` \(latest 16\)/);
+  assert.match(readme, /`pictureActions: \[\{id, kind, at, sentAt, deliveredAt, status: "pending"\|"sent"\|"delivered"\|"cancelled"\}\]` \(latest 16\)/);
   assert.match(readme, /`sent`[^.]*`sentAt`/, "the README says what sent means and where its time is");
 });
 

@@ -121,7 +121,11 @@ export class FramesService {
     this.deps = deps;
     this.zone = deps.zone ?? serverZone();
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
-    this.openpaper = new OpenPaperFrames({ ...deps, clients: this.clients, zone: this.zone, geometry: (photo, smart, control) => this.#geometry(photo, smart, control) });
+    this.openpaper = new OpenPaperFrames({
+      ...deps, clients: this.clients, zone: this.zone,
+      geometry: (photo, smart, control) => this.#geometry(photo, smart, control),
+      knownGeometry: (photo, smart) => this.#knownGeometry(photo, smart),
+    });
     /** What the page asks of the OpenPaper renders (PIXD-190): samples, the cache by photo, a comparison's state. */
     this.renders = new OpenPaperAdmin(this.openpaper);
     this.facesFile = join(deps.dir, "faces.json");
@@ -251,6 +255,26 @@ export class FramesService {
     return client.captions ? { ...answer, total: this.#numbering().size, images } : { ...answer, images };
   }
 
+  /** Shared by sync and paused navigation. A shuffle may enter a new
+   * seeded round when the last visible photo is passed.
+   * @param {string} name @param {string|null} lastShown
+   * @returns {import("./playlist.js").PlaylistInput} */
+  #round(name, lastShown) {
+    const client = this.clients.get(name);
+    const state = client.playlist.resume ?? client.playlist;
+    const photos = this.deps.album.photos();
+    const left = this.#leftOut(name);
+    return {
+      photos, lastShown, state, count: 0,
+      leftOut: new Set(photos.filter(photo => left(photo.guid)).map(photo => photo.guid)),
+      order: client.settings.order === "random" ? "random" : "date",
+      elapsed: state.handedAt
+        ? changesBetween(state.handedAt, this.deps.clock.now(), Number(client.settings.interval_min) || 60,
+            /** @type {any} */ (client.settings.night) ?? null, this.zone)
+        : 0,
+    };
+  }
+
   /**
    * The playlist of an inkplate, from the photo after the one it showed last.
    *
@@ -267,9 +291,9 @@ export class FramesService {
   #playlist(name) {
     const client = this.clients.get(name);
     // What this frame leaves out (every frame's and its own) is not in its playlist until it is shown again.
-    const left = this.#leftOut(name);
-    const all = this.deps.album.photos();
-    const photos = all.filter((photo) => !left(photo.guid));
+    const round = this.#round(name, null);
+    const all = round.photos;
+    const photos = all.filter(photo => !round.leftOut?.has(photo.guid));
     const byCompact = new Map(all.map((photo) => [compact(photo.guid), photo]));
     const shown = String(/** @type {any} */ (client.state?.photo)?.id ?? "");
     // The photo shown is looked up in the whole album: one left out keeps its place, and the list goes on from it
@@ -284,30 +308,18 @@ export class FramesService {
     const now = this.deps.clock.now();
     // A choice taken back before the frame moved on: go on from the
     // playlist as it was before it (its list, and when that went out).
-    const base = client.playlist.resume ?? client.playlist;
-    const elapsed = base.handedAt
-      ? changesBetween(
-          base.handedAt,
-          now,
-          Number(client.settings.interval_min) || 60,
-          /** @type {any} */ (client.settings.night) ?? null,
-          this.zone,
-        )
-      : 0;
+    const base = round.state;
     // A photo chosen in the page comes first and the photo shown now is
     // left out, so the frame's next change is the chosen one (playlist.js).
-    const chosen = client.playlist.next && photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
+    const chosen = client.playlist.next && client.playlist.next !== shownGuid &&
+      photos.some((photo) => photo.guid === client.playlist.next) ? client.playlist.next : null;
     const paused = client.paused === true;
     // Paused on the photo it shows: nothing is handed beyond it (count 0 gives the round it is in, untouched).
-    const stays = paused && chosen === null && shownGuid !== null && !left(shownGuid) ? all.find((photo) => photo.guid === shownGuid) : undefined;
+    const stays = paused && chosen === null ? photos.find(photo => photo.guid === shownGuid) : undefined;
     const built = buildPlaylist({
-      photos: all,
-      leftOut: new Set(all.filter((photo) => left(photo.guid)).map((photo) => photo.guid)),
-      order: client.settings.order === "random" ? "random" : "date",
-      state: base,
+      ...round,
       lastShown: shownGuid,
       count: stays ? 0 : count,
-      elapsed,
       startAt: chosen,
     });
     const items = stays ? [{ guid: stays.guid, taken: stays.taken }] : paused ? built.items.slice(0, 1) : built.items;
@@ -521,11 +533,32 @@ export class FramesService {
       ? openPaperOrientation(client).buffer : Number(client.settings.orientation ?? 90), review);
   }
 
+  /** Read the effective focus or crop without starting analysis on a probe
+   * or a cache miss. Smart inspection can replace a legacy Fill box without
+   * changing the file or settings. Unknown geometry cannot confirm an offer.
+   * @param {AlbumPhoto} photo @param {SmartInput} [smart] */
+  #knownGeometry(photo, smart) {
+    const entry = this.faces[photo.guid];
+    if (!entry) return;
+    if (!smart) {
+      if (!entry.source || entry.source === fingerprint(photo)) return { focus: entry.box };
+      return;
+    }
+    if (entry.source !== smart.source || entry.detections?.some(f => f.turns === undefined)) return;
+    const saved = entry.decisions?.[`${smart.version}/${smart.aspect}`];
+    if (saved) return this.#smartGeometry(saved, smart);
+  }
+
+  /** @param {Decision} saved @param {SmartInput} smart */
+  #smartGeometry(saved, smart) {
+    const decision = applyManual(saved, smart);
+    return { crop: decision.mode === "fit" ? null : decision.crop };
+  }
+
   /** @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {Control} [control] */
   async #geometry(photo, smart, control) {
     if (!smart) return { focus: (await this.#faces(photo, undefined, true, control)).box };
-    const decision = applyManual(await this.#decision(photo, smart, control), smart);
-    return { crop: decision.mode === "fit" ? null : decision.crop };
+    return this.#smartGeometry(await this.#decision(photo, smart, control), smart);
   }
 
   /** @param {AlbumPhoto} photo @param {SmartInput} input @param {Control} [control] */
@@ -549,8 +582,8 @@ export class FramesService {
     };
     const work = pending?.work ?? this.#detect(photo, source, control);
     if (!pending) this.detecting.set(source, { work, control });
-    else if (!parent?.background) promote(control, parent?.inkplate);
-    if (parent) parent.promote = () => promote(control, parent.inkplate);
+    else if (!parent?.background) promote(control, parent?.inkplate, parent?.delivery);
+    if (parent) parent.promote = () => promote(control, parent.inkplate, parent.delivery);
     let entry;
     try { entry = await work; }
     finally {
@@ -759,13 +792,6 @@ export class FramesService {
       if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
       if (client.type === "openpaper") {
         await this.openpaper.refreshAspects(name);
-        const photo = client.current ? this.openpaper.photoView(name, client.current.guid) : null;
-        const available = new Set(this.openpaper.photos(name).map(p => p.guid));
-        const pending = client.playlist.next && available.has(client.playlist.next) ? client.playlist.next :
-          (!client.current || !available.has(client.current.guid) ? this.openpaper.plan(name).items[0]?.guid : null);
-        frames[name] = { total: 0, ready: 0, queued: 0,
-          showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt: this.openpaper.nextAt(name), offered: true } : null,
-          next: pending ? this.openpaper.photoView(name, pending) : null };
         continue;
       }
       const ids = client.playlist.handed.map((item) => this.#idOf(name, item.guid, numbering));
@@ -794,6 +820,20 @@ export class FramesService {
           : null,
         next: this.nextOf(name, numbering, now.photo?.guid ?? null),
       };
+    }
+    // Read the committed pointers and the client list together, after
+    // all asynchronous work. A final delivery write can still roll back.
+    for (const [name, client] of this.clients.clients) {
+      if (client.type !== "openpaper") continue;
+      const state = this.clients.beforeOffer.get(client) ?? client;
+      const { choice, current, visible, permitted } = this.openpaper.playback(name, state);
+      const photo = state.current && permitted.has(state.current.guid)
+        ? this.openpaper.photoView(name, state.current.guid) : null;
+      const pending = choice ?? (current ? null : this.openpaper.plan(name, null, state, visible).items[0]?.guid);
+      const nextChangeAt = this.openpaper.nextAt(name, state.testCard ? this.deps.clock.now() : state.current?.since);
+      frames[name] = { total: 0, ready: 0, queued: 0,
+        showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt, offered: true } : null,
+        next: pending ? this.openpaper.photoView(name, pending) : null };
     }
     return {
       album: { ...this.deps.album.status(), recent },
@@ -921,12 +961,6 @@ export class FramesService {
       if (this.clients.unhide(name, key, scope, true)) this.#logHidden(`${name} shows again`, key, scope === "all" ? "on every frame and itself" : "on itself");
     } else {
       if (this.clients.hide(name, key, scope)) this.#logHidden(`${name} leaves out`, key, scope === "all" ? "of every frame" : "of itself");
-      // A photo chosen in the page to come next on an inkplate, now left out of it: the choice is taken back as
-      // the page takes it back (its playlist goes on as before it, when it has not moved on yet).
-      for (const other of scope === "all" ? this.clients.list().map((client) => client.name) : [name]) {
-        const next = this.clients.get(other).playlist?.next;
-        if (next && this.clients.hiddenKey(keyOfGuid(next)) === this.clients.hiddenKey(key)) this.clients.chooseNext(other, null);
-      }
     }
     return { ok: true, photo: this.#guidOfKey(key), scope };
   }
@@ -1118,18 +1152,20 @@ export class FramesService {
    * An inkplate's photos in the order it steps through them: oldest first,
    * or, shuffled, the list it was handed (photos not in it after it, oldest
    * first).
-   * @param {string} name @returns {string[]} guids
+   * @param {string} name @param {string|null} from @returns {string[]} guids
    */
-  #orderOf(name, all = false) {
+  #orderOf(name, from) {
     const client = this.clients.get(name);
-    // What the frame leaves out is not offered (Previous, Next): its sync would not hand it out.
-    const left = all ? () => false : this.#leftOut(name);
-    const byDate = [...this.#numbering().keys()].filter((guid) => !left(guid));
+    const byDate = [...this.#numbering().keys()];
     if (client.settings.order !== "random") return byDate;
     const inAlbum = new Set(byDate);
-    const handed = client.playlist.handed.map((item) => item.guid).filter((guid) => inAlbum.has(guid));
-    const listed = new Set(handed);
-    return [...handed, ...byDate.filter((guid) => !listed.has(guid))];
+    // Pausing shortens the list on the device to one picture. Its round
+    // still has the neighbours that Previous, Next and Resume should use.
+    const p = client.playlist;
+    if (p.paused) return buildPlaylist(this.#round(name, from)).state.rounds[0] ?? [];
+    const order = p.handed.map((item) => item.guid).filter((guid) => inAlbum.has(guid));
+    const listed = new Set(order);
+    return [...order, ...byDate.filter((guid) => !listed.has(guid))];
   }
 
   /**
@@ -1183,20 +1219,22 @@ export class FramesService {
         throw new HttpError(409, "left_out", "This photo is left out of this frame; show it again first");
       guid = photo.guid;
     } else if (body.step === 1 || body.step === -1) {
-      const order = this.#orderOf(name);
-      if (!order.length) throw new HttpError(503, "not_ready", "The album has no photos yet");
       // From the choice the page shows (a choice that is up already is not shown), else from the photo shown now,
       // also when that one is left out (its place in the whole order); the step skips what the frame leaves out.
-      const visible = this.nextOf(name)?.guid ?? null;
-      const full = this.#orderOf(name, true);
-      const from = visible && order.includes(visible) ? visible : now;
-      const at = from ? full.indexOf(from) : -1;
-      const left = this.#leftOut(name);
-      guid = null;
-      for (let k = 1; k <= full.length && guid === null; k += 1) {
-        const candidate = full[(((at < 0 ? (body.step === 1 ? -1 : 0) : at) + body.step * k) % full.length + full.length) % full.length];
-        if (!left(candidate)) guid = candidate;
+      const from = this.nextOf(name)?.guid ?? now;
+      if (body.step === 1 && client.playlist.paused && client.settings.order === "random") {
+        guid = buildPlaylist({ ...this.#round(name, from), count: 1 }).items[0]?.guid ?? null;
+      } else {
+        const full = this.#orderOf(name, from);
+        const at = from ? full.indexOf(from) : -1;
+        const left = this.#leftOut(name);
+        guid = null;
+        for (let k = 1; k <= full.length && guid === null; k += 1) {
+          const candidate = full[(((at < 0 ? (body.step === 1 ? -1 : 0) : at) + body.step * k) % full.length + full.length) % full.length];
+          if (!left(candidate)) guid = candidate;
+        }
       }
+      if (guid === null) throw new HttpError(503, "not_ready", "The album has no photos yet");
     } else throw new HttpError(400, "invalid_choice", "Send step 1 or -1, or photo: a photo's guid (null: the frame's own order)");
     this.clients.chooseNext(name, guid === now ? null : guid);
     return this.nextOf(name);
