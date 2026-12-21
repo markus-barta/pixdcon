@@ -461,7 +461,9 @@ test("OpenPaper update notes: back up clients.json and explain that rollback dro
     readme.split("### OpenPaper L")[1]?.split("## MQTT topics")[0] ?? "";
   assert.match(section, /Before updating, back up `clients\.json`/);
   assert.match(section, /back up `clients\.json`, `faces\.json` and the album together/);
-  assert.match(section, /roll back `pixdcon2-edge`, stop the controller and restore that\s+pre-pin snapshot with the previous image/);
+  assert.match(section, /stop the controller and copy the current\s+`clients\.json` aside first/);
+  assert.match(section, /1e27b08` or later, keep the current store/);
+  assert.match(section, /Restore the pre-pin snapshot only when rolling back to a version before PIXD-194/);
   assert.match(section, /rollback[\s\S]*drops unknown OpenPaper entries/);
 });
 

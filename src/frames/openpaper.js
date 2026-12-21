@@ -102,7 +102,7 @@ import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
-import { OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption } from "./clients.js";
+import { OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption, pruneModified } from "./clients.js";
 import {
   buildPlaylist,
   framePosition,
@@ -538,6 +538,14 @@ export class OpenPaperFrames {
       (a, b) => a.taken.localeCompare(b.taken) || a.guid.localeCompare(b.guid),
     );
   }
+  /** While a button write is in flight, the page can still inspect or
+   * release the committed comparison. Its key must keep the labels and
+   * comparison kind even if the tentative playback has already left it.
+   * @param {string} name */
+  comparisonPhoto(name) {
+    const c = this.client(name);
+    return (this.deps.clients.beforeOffer.get(c) ?? c).comparisonPhoto;
+  }
   /** @param {string} name @param {string} guid @param {boolean} [card] @param {boolean} [calibrated] @param {As} [as] */
   options(name, guid, card = false, calibrated = false, as = {}) {
     const c = this.client(name);
@@ -563,7 +571,7 @@ export class OpenPaperFrames {
     // or one that shows no caption, keeps the key and the picture it had.
     // A card draws only a comparison's labels; the direction card's mark is not a caption.
     const letters = /** @type {Record<string, unknown>} */ (settings);
-    if (!pixelCaption(raw, card, !!c.comparisonPhoto)) delete letters.caption_font;
+    if (!pixelCaption(raw, card, card && !!this.comparisonPhoto(name))) delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;
     return {
       ...settings,
@@ -606,7 +614,7 @@ export class OpenPaperFrames {
   request(name, guid, card = false, calibrated = false, as = {}) {
     /** @type {"photo"|"card"|"comparison"} */
     const kind = card
-      ? this.client(name).comparisonPhoto
+      ? this.comparisonPhoto(name)
         ? "comparison"
         : "card"
       : "photo";
@@ -632,7 +640,7 @@ export class OpenPaperFrames {
    * @param {string} name @param {string} guid @param {boolean} card */
   geometryFor(name, guid, card) {
     const client = this.client(name);
-    if (card && !client.comparisonPhoto) return geometryId({});
+    if (card && !this.comparisonPhoto(name)) return geometryId({});
     const photo = this.deps.album.photo(guid);
     if (!photo) return;
     const smart = client.settings.fit === "smart"
@@ -1184,6 +1192,9 @@ export class OpenPaperFrames {
         // Roll back in this continuation, before a queued page save
         // serializes the record. An extra promise hop would be too late.
         rollback();
+        // A previous pass may already be on disk. A stop flushes this
+        // correction even if the earlier coalesced save has run.
+        this.deps.clients.saveSoon();
         throw error;
       }
       if (now() >= deadline) return sleep;
@@ -1391,11 +1402,15 @@ export class OpenPaperFrames {
       const job = this.jobs.pending.get(variant.key);
       if (job) job.late = true;
       const failures = this.jobs.failures.get(variant.key)?.count ?? 0;
-      const pending = async () => {
-        const answer = await this.#defer(name, wake, { ...leg(), failures });
-        if (head || probe || !empty || !request.active) return answer;
-        // A render can finish during the last write. An empty panel cannot
-        // wait out a night on the placeholder if its picture is now ready.
+      /** @param {Buffer} [repeat] */
+      const pending = async (repeat) => {
+        const answer = await this.#defer(name, wake, { ...leg(), failures },
+          repeat && repeatSource && lastPicture ? {
+            guid: repeatSource.guid, kind: repeatSource.kind, bmp: repeat, etag: lastPicture.etag,
+          } : null);
+        if (head || probe || !request.active) return answer;
+        // A render can finish during the last write. Recheck before
+        // leaving a frame on a 304, repeat or placeholder through night.
         checkOwner();
         const latest = geometry();
         return latest && (ready(effective.key, latest) || (upgrade && ready(fast.key, latest))) ? reselect() : answer;
@@ -1411,9 +1426,7 @@ export class OpenPaperFrames {
       // refreshed face box). Never attach the old ETag to different bytes.
       if (tagOf(repeat, `${repeatSource.kind}/${repeatSource.key}/${c.etagRev ?? c.rev}`) !== lastPicture.etag)
         return pending();
-      return this.#defer(name, wake, { ...leg(), failures }, {
-        guid: repeatSource.guid, kind: repeatSource.kind, bmp: repeat, etag: lastPicture.etag,
-      });
+      return pending(repeat);
     }
     this.deps.clients.refreshOpenPaperMode(name);
     const resuming = state.resumeNormal || c.resumeNormal;
@@ -1439,17 +1452,22 @@ export class OpenPaperFrames {
       testMode: c.testMode,
     };
     // Firmware also compares Last-Modified with its stored validator (even
-    // empty == empty). Keep an exact persisted ETag/date association, including
-    // revisited photos and cards. Resolve same-second changes backwards so
+    // empty == empty). Keep the date for referenced and recent tags.
+    // Resolve same-second changes backwards so
     // dates are unique, valid HTTP dates and never ahead of the server clock.
     const modified = { ...c.modified };
-    if (modified[etag] === undefined) {
+    let second = modified[etag];
+    if (second === undefined) {
       const used = new Set(Object.values(modified));
-      let second = Math.floor(now / 1000);
+      second = Math.floor(now / 1000);
       while (used.has(second)) second--;
-      modified[etag] = second;
     }
+    // Refresh recency even for a repeated HEAD or probe. Prune before
+    // replacing playback so a failed body can still name the prior offer.
+    delete modified[etag];
+    modified[etag] = second;
     c.modified = modified;
+    pruneModified(c);
     const commitPhoto = !card && (!confirmed || !decision.held || resuming || etag !== c.current?.etag);
     if (!head && !probe && commitPhoto) {
       if (button) c.retryButton = false;

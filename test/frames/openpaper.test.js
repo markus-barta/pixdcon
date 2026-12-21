@@ -33,7 +33,7 @@ import {
   readOpenPaperBmp,
 } from "../helpers/openpaper-frame.js";
 import { requireNetGuard, startStack, waitFor } from "../helpers/harness.js";
-import { propertySequences } from "./openpaper-properties.js";
+import { propertySequences, waitingBmp } from "./openpaper-properties.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const photoTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(6));
@@ -4530,10 +4530,13 @@ test("OpenPaper pause: a waiting BMP gets a bounded retry even on a paused frame
   for (const [at, seconds] of [["2026-12-10T09:05:00Z", 60], ["2026-12-10T21:59:30Z", 28830]]) {
     await s.clock.advance(Date.parse(String(at)) - s.clock.now());
     for (const leg of ["probe", "real"]) {
+      const landscape = leg === "probe";
+      await s.patch({ orientation: landscape ? 90 : 0 });
       const r = await s.call("GET", s.credentials.path, undefined, s.device.headers());
       assert.deepEqual([r.status, r.body.length, Number(r.headers.get("x-openpaper-sleep-seconds"))],
         [200, cardTemplate.length, seconds], leg);
       readOpenPaperBmp(r.body);
+      assert.ok(waitingBmp(r.body, landscape));
     }
     assert.equal(op.client("paper").lastPicture ?? null, null);
   }
@@ -6496,6 +6499,40 @@ for (const waiting of [false, true]) wakeMatrix.push({
   },
 });
 
+for (const wake of ["motion", "button"]) wakeMatrix.push({
+  name: `a render finishing during the pending ${wake} save replaces the stale answer`,
+  async run(s) {
+    const { clients, openpaper: op } = s.frames();
+    op.prewarm = () => {};
+    clients.pause("paper", true);
+    await waitFor(() => !op.jobs.pending.size);
+    await op.jobs.clear();
+    await s.device.wake();
+    const guid = wake === "button" ? "b" : "a";
+    if (wake === "motion") await s.patch({ brightness: 1.1 });
+    await s.clock.advance(60_000);
+    const render = s.render.renderSpectra;
+    s.render.renderSpectra = async () => { throw busy(); };
+    const save = clients.save.bind(clients);
+    const alarm = clients.get("paper").nextFetchAt;
+    let ready;
+    clients.save = async () => {
+      await save();
+      if (clients.get("paper").nextFetchAt === alarm) return;
+      clients.save = save;
+      s.render.renderSpectra = render;
+      ready = await op.rendered("paper", guid);
+    };
+    const answer = await s.device.wake({ wake });
+    assert.ok(ready);
+    assert.equal(answer.status, 200);
+    assert.ok(answer.body.equals(ready), "use the ready picture instead of repeating the old BMP");
+    assert.equal(s.device.draws, 2);
+    assert.equal(clients.get("paper").retryButton, false);
+    return { guid, status: 304 };
+  },
+});
+
 for (const ready of [true, false]) wakeMatrix.push({
   name: `a hide after 5350 ms reselects inside the remaining grace, successor cached ${ready}`,
   async run(s) {
@@ -6521,6 +6558,122 @@ for (const ready of [true, false]) wakeMatrix.push({
       ready ? [200, "c", false] : [304, "a", true]);
     return { guid: "c", status: ready ? 304 : 200 };
   },
+});
+
+wakeMatrix.push({
+  name: "Back to the photos during a failing button write survives rollback and restart",
+  async run(s) {
+    const { clients, openpaper: op } = s.frames();
+    clients.pause("paper", true);
+    await s.device.wake();
+    await s.call("POST", paperPath + "/comparison-card");
+    const key = op.request("paper", "a", true).key;
+    await s.clock.advance(60_000);
+    await s.device.wake();
+    await s.clock.advance(60_000);
+    const save = clients.save.bind(clients);
+    const release = op.jobs.release.bind(op.jobs);
+    let released, click;
+    op.jobs.release = (frame, id) => {
+      released = id;
+      release(frame, id);
+    };
+    clients.save = async () => {
+      if (s.current()?.guid !== "b") return save();
+      clients.save = save;
+      assert.equal(clients.view("paper").testCard, true);
+      click = (await s.call("DELETE", paperPath + "/comparison-card")).body;
+      throw new Error("synthetic delivery write failure");
+    };
+    assert.equal((await s.device.wake({ wake: "button" })).status, 500);
+    assert.deepEqual(click, { ok: true, ended: true });
+    assert.equal(released, key);
+    assert.equal(clients.get("paper").testCard, false);
+    await s.restart();
+    const c = s.frames().clients.get("paper");
+    assert.deepEqual([c.testCard, c.comparisonPhoto, c.pictureActions?.at(-1)?.kind], [false, null, "Photo again"]);
+    return { guid: "a", status: 200 };
+  },
+});
+
+wakeMatrix.push({
+  name: "stop flushes a rolled-back offer after the second answer write fails",
+  async run(s) {
+    const { clients } = s.frames();
+    clients.pause("paper", true);
+    await s.device.wake();
+    await s.clock.advance(60_000);
+    const before = playback(s);
+    const alarm = clients.get("paper").nextFetchAt;
+    const save = clients.save.bind(clients);
+    let pass = 0;
+    const secondPass = async () => {
+      if (s.current()?.guid !== "b") return save();
+      if (++pass === 2) throw new Error("synthetic second pass failure");
+      await save();
+      // The coalesced pointer write runs during pass one. Drain it, so
+      // only a new save scheduled by the rollback can correct the file.
+      clients.save = save;
+      await s.clock.advance(3100);
+      await clients.saving;
+      clients.save = secondPass;
+    };
+    clients.save = secondPass;
+    assert.equal((await s.device.wake({ wake: "button" })).status, 500);
+    clients.save = save;
+    assert.equal(pass, 2);
+    assert.equal((await s.disk()).clients.paper.current.guid, "b");
+    assert.deepEqual(playback(s), before);
+    await s.restart();
+    assert.deepEqual(playback(s), before);
+    const stored = (await s.disk()).clients.paper;
+    assert.equal(stored.nextFetchAt, alarm);
+    assert.equal(stored.lastPicture.etag, before.current?.etag);
+    assert.equal(stored.wake.offered, undefined);
+    return { guid: "a", status: 200 };
+  },
+});
+
+test("OpenPaper: bound Last-Modified history while retaining every referenced tag", async t => {
+  const s = await stack(t);
+  await s.device.wake();
+  await s.clock.advance(60_000);
+  await s.device.wake({ wake: "button" });
+  const client = () => s.frames().clients.get("paper");
+  const c = client();
+  const tag = (/** @type {number} */ n) => '"' + n.toString(16).padStart(64, "0") + '"';
+  const real = s.device.etag;
+  assert.ok(c.current && c.wake?.offered && c.wake.real && c.validatedPicture && c.lastPicture && real);
+  // Distinguish the references even when some coincide on a normal wake.
+  c.current = { ...c.current, etag: tag(1) };
+  c.wake.offered = { ...c.wake.offered, etag: tag(2) };
+  c.wake.real.validator = tag(3);
+  c.wake.base.current = { ...c.current, etag: tag(4) };
+  c.pictureActions = [{ id: 8, kind: "Choose photo", at: s.clock.now(), etag: tag(5), deliveredAt: null }];
+  const keep = { ...c.modified };
+  for (let i = 1; i <= 5; i++) keep[tag(i)] = 100 + i;
+  c.modified = { ...keep };
+  for (let i = 6; i <= 105; i++) c.modified[tag(i)] = 100 + i;
+  await s.frames().clients.save();
+  await s.restart();
+  const check = (/** @type {Record<string,number>} */ dates) => {
+    for (const [id, second] of Object.entries(keep)) assert.equal(dates[id], second, id);
+    assert.equal(dates[tag(6)], undefined);
+    assert.equal(dates[tag(105)], 205);
+    assert.ok(Object.keys(dates).length <= Object.keys(keep).length + 32);
+  };
+  check(client().modified ?? {});
+  const head = await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("etag"), real);
+  assert.equal(head.headers.get("last-modified"), new Date(keep[real] * 1000).toUTCString());
+  // HEAD alone must also evict, including when a known tag becomes recent again.
+  assert.equal(client().modified?.[tag(74)], undefined);
+  await s.patch({ brightness: 1.2 });
+  const fresh = await s.call("HEAD", s.credentials.path, undefined, s.device.headers());
+  assert.notEqual(fresh.headers.get("etag"), real);
+  assert.equal(client().modified?.[tag(75)], undefined);
+  check((await s.disk()).clients.paper.modified);
 });
 
 // Fable round. The matrix names cases. These seeded sequences do not: wakes
