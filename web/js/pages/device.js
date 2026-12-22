@@ -748,9 +748,12 @@ function drawHistory(view, q, frozen) {
   // A day half chosen, on a phone's wheel or typed, stays as it is until another day is shown.
   const box = q(".adm-dayp");
   const held = document.activeElement === input;
-  // A day that was typed and taken is over with its request: from then on the display's day stands there.
-  if (!held || (box.getAttribute("data-typing") === "taken" && !own.busy && !picked)) setAttr(box, "data-typing", null);
-  const moved = box.getAttribute("data-day") !== (day ?? "");
+  const was = box.getAttribute("data-day") ?? "";
+  const moved = !box.hasAttribute("data-day") || was !== (day ?? "");
+  // A day that was typed and taken is over with its request, and a field only walked through holds no edit: the
+  // display's day stands there again.
+  const over = box.getAttribute("data-typing") === "taken" ? !own.busy && !picked : moved && input.value === was && !input.validity?.badInput;
+  if (!held || over) setAttr(box, "data-typing", null);
   setAttr(box, "data-day", day ?? "");
   if ((!held || (moved && !box.hasAttribute("data-typing"))) && input.value !== (day ?? "")) input.value = day ?? "";
   const today = q('[data-act="day-today"]');

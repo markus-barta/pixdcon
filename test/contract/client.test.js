@@ -2285,6 +2285,14 @@ test("History (PIXD-206): a typed day that was taken leaves the field with its r
     applyDefaultEvent({ type: "device", epoch, seq: 14, stream, data: view("d1", { epoch, rev: 6, history: HISTORY }) });
     await settle();
     assert.equal(input.value, "", "back to today, with the focus still in the field");
+    // Walked through with the arrow keys, nothing typed: the field has no day of its own to keep.
+    applyDefaultEvent({ type: "device", epoch, seq: 15, stream, data: view("d1", { epoch, rev: 7, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }) });
+    await settle();
+    input.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" }));
+    assert.deepEqual([typing(), input.value], [true, "2026-11-12"]);
+    applyDefaultEvent({ type: "device", epoch, seq: 16, stream, data: view("d1", { epoch, rev: 8, history: HISTORY }) });
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, ""]);
   } finally {
     devicePage.unmount();
     await drain(calls);
