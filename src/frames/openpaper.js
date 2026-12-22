@@ -104,7 +104,7 @@
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
 import { RENDERER_VERSION, CALIBRATION_HASH, encodeBmp, WIDTH, HEIGHT } from "./spectra.js";
-import { intoBuffer, PHOTO_DECODE_FAILED, PHOTO_PREPARE_FAILED, PHOTO_READ_FAILED, unreadable } from "./photo-layout.js";
+import { intoBuffer, PHOTO_DECODE_FAILED, PHOTO_PREPARE_FAILED, PHOTO_READ_FAILED, unreadable, withPhoto } from "./photo-layout.js";
 import { pixelText } from "./pixel-font.js";
 import { createHash } from "node:crypto";
 import { FALLBACK_AFTER, geometryId, RenderJobs, researchRender } from "./render-jobs.js";
@@ -345,7 +345,10 @@ export class OpenPaperFrames {
     const entry = known?.fingerprint === fingerprint ? known : { fingerprint, wakes: [], passed: false };
     photos.set(guid, entry);
     if (!entry.wakes.includes(wake)) entry.wakes = [...entry.wakes, wake].slice(-WAKES);
-    if (entry.passed || entry.wakes.length < WAKES) return;
+    if (entry.wakes.length < WAKES) return;
+    // Its comparison ends for good, not only until the file is back.
+    if (c.testCard && c.comparisonPhoto === guid) this.deps.clients.openPaperCard(name, false);
+    if (entry.passed) return;
     entry.passed = true;
     this.deps.logger.warn(
       `[Frames] ${name}: passing by photo ${guid}, its file could not be read in 3 wakes; tried again after each album sync`,
@@ -374,9 +377,9 @@ export class OpenPaperFrames {
         this.deps.album.recheck?.(guid);
         continue;
       }
-      // Nothing holds its next render back any more.
+      // That it could not be read holds its next render back no more.
       for (const [key, failure] of [...this.jobs.failures])
-        if (failure.guid === guid && failure.unread) await this.jobs.retry(key);
+        if (failure.guid === guid && failure.unread) await this.jobs.readable(key);
       for (const [other, entry] of passed) if (other === guid) entry.passed = false;
     }
     this.prewarmAll();
@@ -395,13 +398,26 @@ export class OpenPaperFrames {
       const fingerprint = this.fingerprint(photo.guid);
       if (this.aspects.get(photo.guid)?.fingerprint === fingerprint) continue;
       let aspect = photo.width / photo.height;
-      try {
-        const meta = await sharp(photo.file, { failOn: "error" }).metadata();
+      const read = async (/** @type {string|Buffer} */ input) => {
+        const meta = await sharp(input, { failOn: "error" }).metadata();
         aspect =
           (meta.autoOrient?.width ?? meta.width ?? photo.width) /
           (meta.autoOrient?.height ?? meta.height ?? photo.height);
-      } catch {
-        /* A decode failure is counted by the renderer, not metadata inspection. */
+      };
+      try {
+        try {
+          await read(photo.file);
+        } catch {
+          // Sharp reads the header alone, but does not say what failed.
+          await withPhoto(photo.file, read);
+        }
+      } catch (error) {
+        /* A decode failure is counted by the renderer, not metadata inspection.
+         * A file that cannot be read now is asked again the next time. */
+        if (/** @type {{code?:string}} */ (error).code === PHOTO_READ_FAILED) {
+          this.aspects.delete(photo.guid);
+          continue;
+        }
       }
       this.aspects.set(photo.guid, { fingerprint, aspect });
     }
@@ -415,21 +431,22 @@ export class OpenPaperFrames {
       .photos()
       .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
   }
-  /** `all` may be shown, `open` can be read as far as is known (passing by
-   * never leaves the frame without a photo to try), `photos` suit the frame's
-   * orientation as well.
+  /** `all` may be shown, `open` can be read as far as is known, `photos` are
+   * those to choose from: they suit the frame's orientation as well, and
+   * passing by never leaves the frame without one to try. `passed`: how many
+   * of them it takes from the choice.
    * @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
   selection(name, review) {
     const all = this.permitted(name);
     const passed = this.passedBy(name);
-    const readable = all.filter((p) => !passed.has(p.guid));
-    const open = readable.length ? readable : all;
+    const open = all.filter((p) => !passed.has(p.guid));
+    const tried = open.length ? open : all;
     const c = this.client(name);
-    if (!c.settings.match_orientation) return { all, open, photos: open, fallback: false };
+    if (!c.settings.match_orientation) return { all, open, photos: tried, passed: all.length - tried.length, fallback: false };
     const landscape = review
       ? review === "landscape"
       : openPaperOrientation(c).landscape;
-    const matching = open.filter((p) => {
+    const matching = tried.filter((p) => {
       const aspect = this.aspects.get(p.guid)?.aspect ?? p.width / p.height;
       return (
         !Number.isFinite(aspect) ||
@@ -441,7 +458,8 @@ export class OpenPaperFrames {
     return {
       all,
       open,
-      photos: matching.length ? matching : open,
+      photos: matching.length ? matching : tried,
+      passed: all.length - tried.length,
       fallback: all.length > 0 && matching.length === 0,
     };
   }

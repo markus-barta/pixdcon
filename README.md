@@ -556,11 +556,15 @@ A file that cannot be read just now (too many open files, missing until the next
 nothing about the photo and never counts as a decode failure. The frame keeps its picture
 and asks again with the growing delay of a failed render. After three such wakes the
 slideshow passes the photo by for now and goes on with the next, also when it is the one on
-the frame, one chosen on the page (the choice stays pending) or in a comparison (which ends). Passing by never leaves the frame without a
-photo to try, a paused frame keeps its photo, and a restart starts over. After each album
-sync pixdcon reads the file itself and offers the photo again once that works. A changed
+the frame, one chosen on the page (the choice stays pending) or in a comparison (which ends for
+good). Passing by never leaves the frame without a photo to try, though a comparison ends then
+too. A paused frame keeps its photo, and a restart starts over. After each album sync pixdcon
+reads the file itself and offers the photo again once that works; of its failed renders only
+those that could not read the file are forgotten. `GET /api/v2/frames` counts the photos passed
+by as the frame's `unreadablePhotos`, and the chooser calls them not readable. A changed
 file is a new photo. The sync downloads a photo again when its file is there but cannot be
-read.
+read, and replaces the file only with a picture that decodes. If that does not help, the next
+download waits longer each time, a day at most.
 
 200 and 304 carry `ETag` and a valid, non-empty `Last-Modified`. Each frame keeps distinct,
 stable dates across restarts for tags its playback, pending wake or actions still reference

@@ -91,6 +91,8 @@ async function fakeICloud() {
     /** checksum -> HTTP status answered instead of the image */
     broken: /** @type {Map<string, number>} */ (new Map()),
     webstreamDelayMs: 0,
+    /** checksum -> the image served for it, instead of a few bytes that only look like a JPEG */
+    images: /** @type {Map<string, Buffer>} */ (new Map()),
     /** awaited before each image is served, to hold downloads in a test */
     imageGate: /** @type {(() => Promise<void>)|null} */ (null),
     /** checksum -> bytes to stream for it, chunked and without Content-Length (PIXD-161) */
@@ -194,7 +196,7 @@ async function fakeICloud() {
           }
           res.writeHead(200, { "Content-Type": "image/jpeg" });
           return res.end(
-            Buffer.concat([
+            state.images.get(checksum) ?? Buffer.concat([
               state.heic.has(checksum) ? HEIC : JPEG,
               Buffer.from(checksum),
             ]),
@@ -286,6 +288,9 @@ async function setup(t, extra = {}) {
   });
   return { fake, dir, album, lines, make, photosDir: join(dir, "photos") };
 }
+
+/** A picture that decodes. */
+const jpeg = () => sharp({ create: { width: 64, height: 48, channels: 3, background: "#808080", noise: { type: "gaussian", mean: 128, sigma: 40 } } }).jpeg().toBuffer();
 
 /** @param {string} dir */
 async function files(dir) {
@@ -596,6 +601,7 @@ test("incremental: only new photos are downloaded, removed ones are deleted", as
 test("a photo whose file exists but cannot be read is downloaded again once rendering found out, and only then (PIXD-178)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
   const { fake, album, photosDir } = await setup(t);
   fake.state.items = [item("GUID-ONE"), item("GUID-TWO")];
+  fake.state.images.set("GUID-ONE-2048x1536", await jpeg());
   album.setSource(LINK);
   assert.ok((await album.syncNow()).ok);
   const file = join(photosDir, "GUID-ONE.jpg");
@@ -624,6 +630,65 @@ test("a photo whose file exists but cannot be read is downloaded again once rend
   const asked = [fake.count("image"), links()];
   assert.equal((await album.syncNow()).added, 0);
   assert.deepEqual([fake.count("image"), links()], asked, "done");
+});
+
+test("a file that cannot be read gives way only to a download that decodes, and the next try waits (PIXD-198)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
+  let now = Date.parse("2026-12-10T09:00:00Z");
+  const { fake, album, photosDir } = await setup(t, { now: () => now });
+  const whole = await jpeg();
+  const big = "GUID-ONE-2048x1536";
+  fake.state.items = [item("GUID-ONE", { sizes: [[2048, 1536]] })];
+  fake.state.images.set(big, whole);
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const file = join(photosDir, "GUID-ONE.jpg");
+  await chmod(file, 0o000);
+  // Cut off on the way or in the album itself: it still begins as a JPEG does.
+  fake.state.images.set(big, whole.subarray(0, whole.length / 2));
+  album.recheck("GUID-ONE");
+  assert.deepEqual([(await album.syncNow()).ok, fake.count("image")], [false, 2]);
+  await chmod(file, 0o600);
+  assert.ok((await readFile(file)).equals(whole), "the file it had is still whole");
+  assert.deepEqual(await files(photosDir), ["GUID-ONE.jpg"]);
+  // The album has it whole again. The disk could not be told from the album: one sync is left out.
+  await chmod(file, 0o000);
+  fake.state.images.set(big, whole);
+  now += 15 * 60_000;
+  assert.deepEqual([(await album.syncNow()).ok, fake.count("image")], [true, 2]);
+  now += 15 * 60_000;
+  assert.deepEqual(await album.syncNow(), { ok: true, photos: 1, added: 1, removed: 0 });
+  assert.ok((await readFile(file)).equals(whole));
+  assert.deepEqual([album.photo("GUID-ONE")?.width, album.doubted.size], [64, 0]);
+});
+
+test("a photo that cannot be read after its repair either is downloaded again after growing waits, a day at most (PIXD-198)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
+  const HOUR = 3600_000;
+  let now = Date.parse("2026-12-10T09:00:00Z");
+  const { fake, album, photosDir } = await setup(t, { now: () => now, intervalMs: 6 * HOUR });
+  fake.state.items = [item("GUID-ONE", { sizes: [[2048, 1536]] })];
+  fake.state.images.set("GUID-ONE-2048x1536", await jpeg());
+  album.setSource(LINK);
+  await album.syncNow();
+  const file = join(photosDir, "GUID-ONE.jpg");
+  // Every 6 h a sync, and after it the service finds the file unreadable (openpaper.js synced).
+  /** @param {number} syncs @param {boolean} [faulty] the disk */
+  const repairs = async (syncs, faulty = true) => {
+    const at = [];
+    for (let i = 0; i < syncs; i++, now += 6 * HOUR) {
+      if (faulty) {
+        await chmod(file, 0o000);
+        album.recheck("GUID-ONE");
+      }
+      const before = fake.count("image");
+      assert.ok((await album.syncNow()).ok);
+      if (fake.count("image") > before) at.push(i);
+    }
+    return at;
+  };
+  assert.deepEqual(await repairs(20), [0, 2, 6, 10, 14, 18]);
+  await chmod(file, 0o600);
+  assert.deepEqual(await repairs(10, false), [], "it can be read: left alone");
+  assert.deepEqual(await repairs(3), [0, 2], "a new fault, long after, is repaired at once");
 });
 
 test("progress while a sync runs: phase, counts, bytes; photos join the index as they arrive; none when idle", async (t) => {

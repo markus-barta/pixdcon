@@ -15,6 +15,7 @@ import test from "node:test";
 import { manualClock } from "../../src/core/clock.js";
 import { buildPlaylist, framePosition, nextLocalTime, zonedEpoch } from "../../src/frames/playlist.js";
 import { FramesService } from "../../src/frames/service.js";
+import { wholePhoto } from "../helpers/openpaper-frame.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const TOKEN = "logic-token-0123456789abcdefABCD";
@@ -173,12 +174,12 @@ test("shared detection on replacement: only smart rejects a stale fingerprint, f
   const resume = Promise.withResolvers();
   let calls = 0;
   const { frames, list } = await service(t, {
-    focus: async () => {
+    focus: async (_file, width, height) => {
       if (++calls === 1) {
         started.resolve(undefined);
         await resume.promise;
       }
-      return { faces: 0, box: null };
+      return { faces: 0, box: null, decisions: wholePhoto(width, height) };
     },
   });
   const { guid } = list[0];
