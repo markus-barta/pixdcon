@@ -516,7 +516,7 @@ export function registerFrameRoutes(server, frames) {
   server.route("GET", "/api/v2/frames/clients/:name/power", (ctx) => {
     checkName(ctx.params.name);
     const client = clients.get(ctx.params.name);
-    return server.answer({ power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name) });
+    return server.answer({ power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name, client.type) });
   }, {
     summary: "A frame's battery: what is left, what a wake-up and a picture cost, when it is likely empty, and the record it rests on (PIXD-218)",
     ok: "{power: as in the frame view, points: [{at, volts, percent, usb, drew}]}, oldest first, at most 400",

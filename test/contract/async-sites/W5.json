@@ -744,7 +744,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/service.js:185",
+      "site": "src/frames/service.js:186",
       "id": "work:this.clients.load#1",
       "input": "clients.json read at the start",
       "metadata": "none",
@@ -752,7 +752,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:557",
+      "site": "src/frames/service.js:558",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -760,7 +760,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:557",
+      "site": "src/frames/service.js:558",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -768,7 +768,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:713",
+      "site": "src/frames/service.js:714",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -948,7 +948,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:399",
+      "site": "src/frames/service.js:400",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -956,7 +956,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:713",
+      "site": "src/frames/service.js:714",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",
@@ -1449,7 +1449,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:451",
+      "site": "src/frames/power.js:458",
       "id": "then:this.writing.then#1",
       "input": "the previous write of a battery record ends",
       "metadata": "one chain for all frames",
@@ -1457,7 +1457,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:451",
+      "site": "src/frames/power.js:458",
       "id": "then:this.writing.then().catch#1",
       "input": "a write of a battery record fails",
       "metadata": "none",
@@ -1465,7 +1465,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:512",
+      "site": "src/frames/power.js:520",
       "id": "then:unlink().catch#1",
       "input": "the record of a removed frame is deleted, or was never there",
       "metadata": "frame name",
@@ -1473,7 +1473,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:501",
+      "site": "src/frames/power.js:509",
       "id": "then:this.writing.then#2",
       "input": "the writes before what the page said about the batteries end",
       "metadata": "frame name, kind, fresh",
@@ -1481,7 +1481,7 @@
       "test": "test/frames/power.test.js: frame battery: a place that cannot be written never keeps the frames from starting"
     },
     {
-      "site": "src/frames/power.js:502",
+      "site": "src/frames/power.js:510",
       "id": "then:written.catch#1",
       "input": "writing what the page said about the batteries fails",
       "metadata": "none",

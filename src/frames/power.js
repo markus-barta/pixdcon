@@ -189,12 +189,13 @@ export function costOf(points, kind) {
       if (list) list.push(row);
       else byDay.set(Math.floor(age), [row]);
     });
-    const rows = [...byDay.values()].filter((list) => list.every((row) => row[3] / CELLS < curve[0][0]))
-      .map((list) => [0, 1, 2, 3, 4].map((k) => median(list.map((row) => row[k]))));
+    const known = [...byDay.values()].filter((list) => list.every((row) => row[3] / CELLS < curve[0][0]));
+    const rows = known.map((list) => [0, 1, 2, 3, 4].map((k) => median(list.map((row) => row[k]))));
     if (rows.length < 2) continue;
     days += rows[rows.length - 1][2] - rows[0][2];
-    pictures += drawn;
-    wakes += run.length - 1 - drawn;
+    const [first, last] = [known[0][0], /** @type {number[]} */ (known[known.length - 1].at(-1))];
+    pictures += last[1] - first[1];
+    wakes += last[0] - first[0] - (last[1] - first[1]);
     stretchRows.push(rows);
   }
   const floor = typical.map(([mean]) => mean / 10);
@@ -271,6 +272,9 @@ const silentFrom = (at) => at + 3 * DAY;
 /** @param {number} n @param {number} digits */
 const round = (n, digits) => Number(n.toFixed(digits));
 
+/** An OpenPaper tells volts, the others their percentage: a line without it is none of this frame's. @param {boolean} own */
+const tells = (own) => (/** @type {Point} */ p) => (own ? p.percent : p.volts) !== undefined;
+
 /**
  * What the page shows of a frame's battery.
  *
@@ -278,8 +282,7 @@ const round = (n, digits) => Number(n.toFixed(digits));
  */
 export function powerOf(record, { type, settings, paused, now, choices }) {
   const own = type !== "openpaper";
-  // An OpenPaper tells volts, the others their percentage: a line without it is none of this frame's.
-  const points = record.points.filter((p) => (own ? p.percent : p.volts) !== undefined);
+  const points = record.points.filter(tells(own));
   const last = points[points.length - 1];
   if (!last) {
     // Told which batteries are in, or that they are new, and not woken since: the page has something to say already.
@@ -292,6 +295,8 @@ export function powerOf(record, { type, settings, paused, now, choices }) {
       learning: record.kind === null ? { reason: "kind" } : { reason: "few-days", have: 0, need: LEARN_DAYS },
     };
   }
+  // An Inkplate whose battery was taken out.
+  if (own && Number(last.percent) < 0) return null;
   let pictures = 0;
   for (let i = 1; i < points.length; i++) if (drew(points[i - 1], points[i])) pictures++;
   const usb = last.usb ?? null;
@@ -428,21 +433,23 @@ export class FramePower {
     await this.writing;
   }
 
-  /** @param {Record} record @param {any} line */
-  #take(record, line) {
+  /** @param {Record} record @param {any} line @param {number} [before] with new batteries: how many points are of the old ones */
+  #take(record, line, before = record.points.length) {
     if (!line || typeof line !== "object" || !Number.isFinite(line.at)) return;
     if (line.batteries) {
       if (isKind(line.batteries.kind)) record.kind = line.batteries.kind;
       if (line.batteries.fresh === true) {
         record.since = line.at;
-        // One that woke while this was being written is of the new set.
-        record.points = record.points.filter((p) => p.at > line.at);
+        record.points = record.points.slice(before);
       }
       return;
     }
     const number = (/** @type {unknown} */ value) => value === undefined || Number.isFinite(value);
     if (![line.volts, line.percent, line.left].every(number) || (line.volts === undefined && line.percent === undefined)) return;
-    record.points.push(line);
+    const { again, ...point } = line;
+    const last = record.points[record.points.length - 1];
+    if (again === true && last) Object.assign(last, point);
+    else record.points.push(point);
     if (record.points.length > MAX_POINTS) record.points.splice(0, record.points.length - MAX_POINTS);
   }
 
@@ -483,14 +490,14 @@ export class FramePower {
 
   /** A frame with its own percentage reported. @param {string} name @param {Point} point */
   told(name, point) {
-    // Below nothing: an Inkplate without a battery.
-    if (point.percent === undefined || point.percent < 0) return;
+    if (point.percent === undefined) return;
     const { points } = this.#record(name);
     const last = points[points.length - 1];
-    // An Inkplate tells its percentage as it syncs, and the time left a moment later.
-    const news = !last || point.percent !== last.percent || point.charging !== last.charging || (point.left !== undefined && last.left === undefined);
-    if (last && (point.at <= last.at || (!news && point.at - last.at < OWN_EVERY_MS))) return;
-    this.#append(name, point);
+    if (last && point.at <= last.at) return;
+    const same = last && point.percent === last.percent && point.charging === last.charging && point.at - last.at < OWN_EVERY_MS;
+    if (!same) this.#append(name, point);
+    // An Inkplate tells its percentage as it syncs, and the time left a moment later: one wake-up.
+    else if (point.left !== undefined && last.left === undefined) this.#append(name, { ...point, again: true });
   }
 
   /** What the page says about the batteries. It counts once it is written, and fails if it cannot be.
@@ -498,11 +505,12 @@ export class FramePower {
   async batteries(name, batteries) {
     const line = { at: this.deps.clock.now(), batteries };
     const record = this.#record(name);
+    const before = record.points.length;
     const written = this.writing.then(() => appendFile(this.#file(name), `${JSON.stringify(line)}\n`, { mode: 0o600 }));
     this.writing = written.catch(() => {});
     await written;
     // The frame may have been removed meanwhile, and another one have its name.
-    if (this.records.get(name) === record) this.#take(record, line);
+    if (this.records.get(name) === record) this.#take(record, line, before);
   }
 
   /** A removed frame's record goes with it. @param {string} name */
@@ -519,7 +527,7 @@ export class FramePower {
     const record = this.records.get(name);
     if (!record) return null;
     const now = this.deps.clock.now();
-    const last = record.points[record.points.length - 1];
+    const last = record.points.findLast(tells(client.type !== "openpaper"));
     const choices = client.type === "openpaper" ? this.choices(name) : Infinity;
     const key = JSON.stringify([choices < 2, last?.at ?? 0, record.points.length, record.kind, record.since, client.settings.interval_min, client.settings.night, client.paused === true, last !== undefined && now >= silentFrom(last.at)]);
     const known = this.answers.get(name);
@@ -529,15 +537,24 @@ export class FramePower {
     return power;
   }
 
-  /** The curve for the page, oldest first, thinned evenly. @param {string} name @param {number} [most] */
-  curve(name, most = 400) {
-    const { points, kind } = this.#record(name);
+  /** The curve for the page, oldest first, thinned evenly; its percentage is worked out as the one told beside it.
+   * @param {string} name @param {string} type @param {number} [most] */
+  curve(name, type, most = 400) {
+    const record = this.#record(name);
+    const { kind } = record;
+    const own = type !== "openpaper";
+    const points = record.points.filter(tells(own)).filter((p) => !own || Number(p.percent) >= 0);
+    /** @type {Map<Point, number>} */
+    const rested = new Map();
+    if (!own && kind) {
+      const { sag } = costOf(points, kind);
+      for (const run of stretches(points)) for (const { point, volts, load } of run) rested.set(point, Math.round(percentOf(volts + sag * load, kind)));
+    }
     const step = Math.max(1, (points.length - 1) / (most - 1));
     const picked = points.length <= most ? points.map((_, i) => i) : Array.from({ length: most }, (_, i) => Math.round(i * step));
     return picked.map((i) => {
       const p = points[i];
-      const percent = p.percent ?? (kind && p.volts !== undefined && onBatteries(p) ? Math.round(percentOf(p.volts, kind)) : null);
-      return { at: p.at, volts: p.volts ?? null, percent, usb: p.usb ?? p.charging ?? null, drew: i + 1 < points.length && drew(p, points[i + 1]) };
+      return { at: p.at, volts: p.volts ?? null, percent: p.percent ?? rested.get(p) ?? null, usb: p.usb ?? p.charging ?? null, drew: i + 1 < points.length && drew(p, points[i + 1]) };
     });
   }
 

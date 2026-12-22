@@ -114,6 +114,31 @@ test("frame battery: near its end it is told by the voltage at which it will sto
   assert.ok(sagOf(0.4) > 0.25 && sagOf(0) < 0.12, `${sagOf(0.4)} ${sagOf(0)}`);
 });
 
+test("frame battery: the figures behind a date: what is left is counted down to where it stops, the last picture's sag fades in its sleep, held costs move the others", async () => {
+  const { points } = life([[10, 15, true]], [0.02, 0.055, 0.45], { sag: 0.4 });
+  const now = points[points.length - 1].at;
+  const { cost, sag, load } = costOf(points, "alkaline");
+  const steady = 3 * Math.exp(-1 / 32) / (1 - Math.exp(-1 / 32));
+  assert.ok(Math.abs(load - steady) < 0.5, `${load} ${steady}`);
+  const power = powerOf({ kind: "alkaline", since: null, points }, { ...frame, now });
+  assert.ok(power?.empty && power.percent !== null);
+  const rested = percentOf(Number(points[points.length - 1].volts) + sag * load, "alkaline");
+  const days = (rested - percentOf(4 + sag * steady, "alkaline")) / (96 * (cost[0] + cost[1]) + cost[2]);
+  assert.ok(Math.abs((power.empty.likely - now) / DAY - days) < 0.1, `${(power.empty.likely - now) / DAY} ${days}`);
+  // The curve says what the indicator says.
+  const store = new FramePower({ dir: await mkdtemp(join(tmpdir(), "power-")), clock: clock(now), logger: quiet().logger });
+  await store.load([]);
+  await store.batteries("op", { kind: "alkaline" });
+  for (const point of points) store.woke("op", point);
+  assert.ok(Math.abs(Number(store.curve("op", "openpaper").at(-1)?.percent) - power.percent) <= 1);
+  await store.stop();
+  // A frame that spends far less than typical: the day's cost is held at its floor, and the pictures take the rest.
+  const thrifty = life([[20, 60, true], [20, 1440, true]], [0.004, 0.02, 0]);
+  const held = costOf(thrifty.points, "alkaline");
+  assert.ok(held.cost.every((one, i) => one >= held.typical[i] / 10 - 1e-9));
+  assert.ok(Math.abs(24 * (held.cost[0] + held.cost[1]) + held.cost[2] - 24 * 0.024) < 0.15, `${held.cost}`);
+});
+
 test("frame battery: a night's recovery is no new set", () => {
   const { points } = life([[10, 15, true]], [0.02, 0.055, 0.45], { sag: 0.3, night: 480 });
   assert.ok(points.some((p, i) => i > 0 && Number(p.volts) - Number(points[i - 1].volts) > 0.1), "it recovers by more than a jump");
@@ -214,8 +239,8 @@ test("frame battery: the record survives a restart and a line torn by a power cu
   assert.equal(read?.record.pictures, 95);
   assert.equal(read?.batteries?.kind, "alkaline");
   assert.equal((await readFile(file, "utf8")).split("\n").filter((line) => line && !line.endsWith("}")).length, 0, "the torn line is gone");
-  assert.equal(power.curve("op", 40).length, 40);
-  assert.equal(power.curve("op", 40)[39].at, points[95].at);
+  assert.equal(power.curve("op", "openpaper", 40).length, 40);
+  assert.equal(power.curve("op", "openpaper", 40)[39].at, points[95].at);
   await power.batteries("op", { fresh: true });
   power.woke("op", { at: time.at + 900_000, volts: 6.4, usb: false });
   await power.stop();
@@ -233,7 +258,7 @@ test("frame battery: a frame that reports often is recorded when something chang
   const power = new FramePower({ dir: await mkdtemp(join(tmpdir(), "power-")), clock: clock(START), logger: quiet().logger });
   await power.load([]);
   for (let i = 0; i < 4 * 60; i++) power.told("ipad", { at: START + i * 60_000, percent: i < 90 ? 98 : 97, charging: false });
-  assert.deepEqual(power.curve("ipad").map(({ at, percent }) => [(at - START) / 3_600_000, percent]), [[0, 98], [1, 98], [1.5, 97], [2.5, 97], [3.5, 97]]);
+  assert.deepEqual(power.curve("ipad", "ipad").map(({ at, percent }) => [(at - START) / 3_600_000, percent]), [[0, 98], [1, 98], [1.5, 97], [2.5, 97], [3.5, 97]]);
   await power.stop();
 });
 
@@ -247,6 +272,8 @@ test("frame battery: a frame with one photo to show wakes and draws nothing; one
   assert.equal(await plan(), 0);
   s.photos.push(...others);
   assert.equal(await plan(), 48);
+  await s.call("POST", "/api/v2/frames/clients/paper/test-card", { enabled: true });
+  assert.equal(await plan(), 0, "a card stays");
 });
 
 test("frame battery: a real frame's wake-ups through the API: one point each, a drawn picture counted, kind and new batteries told", async (t) => {
@@ -301,15 +328,16 @@ test("frame battery: a place that cannot be written never keeps the frames from 
   await assert.rejects(power.batteries("op", { fresh: true }));
   power.dir = dir;
   const fresh = power.batteries("op", { fresh: true });
-  power.woke("op", { at: START + 1, volts: 6.5, usb: false });
+  power.woke("op", { at: START, volts: 6.5, usb: false });
   await fresh;
-  assert.deepEqual(power.curve("op").map(({ volts }) => volts), [6.5], "one that woke while it was written stays");
+  assert.deepEqual(power.curve("op", "openpaper").map(({ volts }) => volts), [6.5], "one that woke while it was written stays");
   await power.stop();
   await appendFile(join(dir, "op.jsonl"), '{"at":17979,"percent":71}\n{"at":"x"}\n{"at":5,"volts":"6"}\n');
   const again = new FramePower({ dir, clock: clock(START), logger });
   again.dir = dir;
   await again.load(["op"]);
   assert.equal(again.of("op", client)?.volts, 6.5);
+  assert.equal(again.curve("op", "openpaper").length, 1);
 });
 
 test("frame battery: an Inkplate's report without a battery repeats no old reading, and its time left is taken; a failed fetch is no picture; a name used again starts anew", async (t) => {
@@ -318,13 +346,19 @@ test("frame battery: an Inkplate's report without a battery repeats no old readi
   clients.clients.set("ink", /** @type {any} */ ({ ...structuredClone(clients.get("paper")), type: "inkplate", commands: [], tokenSha256: "" }));
   clients.report("ink", { battery_v: 4.1, battery_pct: -1 });
   assert.equal(clients.view("ink").power, null, "none fitted");
+  s.clock.advance(1000);
   clients.report("ink", { battery_v: 4.1, battery_pct: 70 });
   s.clock.advance(5000);
   clients.report("ink", { battery_v: 4.1, battery_pct: 70, battery_left_min: 9000 });
   assert.equal(clients.view("ink").power?.empty?.likely, s.clock.now() + 9000 * 60_000, "the time left comes a moment after the percentage");
   s.clock.advance(7 * 3_600_000);
   clients.report("ink", { done: [] });
-  assert.equal(clients.power.curve("ink").length, 2);
+  assert.equal(clients.power.curve("ink", "inkplate").length, 1, "the two reports of a wake-up are one point");
+  clients.report("ink", { battery_v: 4.1, battery_pct: 69 });
+  assert.ok(clients.view("ink").power?.empty, "the time left told before still counts");
+  s.clock.advance(3_600_000);
+  clients.report("ink", { battery_pct: -1 });
+  assert.equal(clients.view("ink").power, null, "taken out");
   const { power } = clients;
   ["a", "", "b"].forEach((tag, i) => power.woke("paper", { at: START + i * 1000, volts: 6.2, usb: false, tag }));
   assert.equal(power.of("paper", clients.get("paper"))?.record.pictures, 1);
