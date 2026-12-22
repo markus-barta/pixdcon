@@ -30,7 +30,9 @@
  *
  * Data sources:
  *   <price_topic>          Home Assistant EPEX Spot: [{start_time, price_per_kwh}] in EUR, yesterday to tomorrow
- *   https://api.awattar.at/v1/marketdata   the same market price, only while the topic has none for this hour, and for a past day
+ *   https://api.awattar.at/v1/marketdata   the same market price, only while the topic has none for this hour, and for a past day.
+ *                          New prices come once a day, at 14:00 for the next day (awattar.at/services/api; 100 requests a day are
+ *                          fair use): asked for at 14:01, again only while prices are missing, at most every 30 min (PIXD-214)
  *   <solar_topic>          today's yield in kWh, counting up; the hours are its steps, kept in .state/ with those of the last
  *                          60 days, one file per topic. A day is kept only when its last value came near sunset or later:
  *                          the counter is published when it changes, and one that stopped at noon misses the afternoon
@@ -58,8 +60,9 @@ const CHART_X = 12;
 const HOURS_SHOWN = 26;
 const FULL_BAR_CT = 20;
 const BATTERY_STALE = 5 * MINUTE;
-const WEB_RETRY = 5 * MINUTE;
-const WEB_REFRESH = 30 * MINUTE;
+const PRICES_EVERY = 30 * MINUTE; // at most
+const PRICES_NEW = [14, 1]; // a minute after aWATTar has the next day
+const UV_RETRY = 5 * MINUTE;
 const UV_REFRESH = 30 * MINUTE;
 const WEB_TIMEOUT = 8000;
 const SAVE_EVERY = 5 * MINUTE;
@@ -511,8 +514,10 @@ export default {
     const { _web: web, _uv: uv, _cfg: cfg } = this;
     // The broker gets a moment to hand over its list before the web is asked.
     const missing = !this._prices.has(hourOf(now)) && (!cfg.price_topic.trim() || now - this._startedAt >= 10_000);
-    if (!web.busy && now - web.tried >= WEB_RETRY && (missing || (web.at && now - web.at >= WEB_REFRESH))) void this._fetchPrices(web, now);
-    if (cfg.uv_index && !uv.busy && now - uv.tried >= WEB_RETRY && now - uv.at >= UV_REFRESH) void this._fetchUv(uv, now);
+    // The web's list, once it is the one in use, lacks the next day until the afternoon.
+    const next = web.at && now >= new Date(now).setHours(...PRICES_NEW, 0, 0) && !this._prices.has(hourOf(new Date(now).setHours(24, 0, 0, 0)));
+    if (!web.busy && now - web.tried >= PRICES_EVERY && (missing || next)) void this._fetchPrices(web, now);
+    if (cfg.uv_index && !uv.busy && now - uv.tried >= UV_RETRY && now - uv.at >= UV_REFRESH) void this._fetchUv(uv, now);
     if (now - this._savedAt >= SAVE_EVERY) void this._save();
   },
 

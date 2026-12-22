@@ -158,6 +158,36 @@ test("power_price asks awattar.at only while the topic has no price for this hou
   assert.equal(s.warnings.length, 0, "an answer without this hour is no fault");
 });
 
+test("power_price asks awattar.at once for today and once at 14:01 for the next day, and never twice within 30 minutes (PIXD-214)", async (t) => {
+  const today = Date.parse("2026-12-22T00:00:00+01:00");
+  let known = 24;
+  let down = true;
+  const times = [];
+  const web = (url) => {
+    if (!url.includes("awattar")) return null;
+    times.push(new Date().toLocaleTimeString("de-AT", { hour: "2-digit", minute: "2-digit" }));
+    return down ? null : { data: Array.from({ length: known }, (_, i) => ({ start_timestamp: today + i * HOUR, marketprice: 200 })) };
+  };
+  const s = await setup(t, { instant: "2026-12-22T09:00:00+01:00", settings: { uv_index: false, price_topic: "" }, web });
+  const until = async (minutes) => { for (let i = 0; i < minutes * 6; i++) { t.mock.timers.tick(10_000); await s.settle(); } };
+  await until(65);
+  assert.equal(times.length, 3, `no answer: every 30 min (${times})`);
+  down = false;
+  await until(30);
+  assert.equal(times.length, 4);
+  await until(14 * 60 - (9 * 60 + 95)); // 14:00
+  assert.equal(times.length, 4, "today is known: nothing to ask for");
+  await until(2);
+  assert.deepEqual([times.length, times.at(-1)], [5, "14:01"]);
+  await until(28);
+  assert.equal(times.length, 5, "the next day is late: not before half an hour");
+  known = 48;
+  await until(3);
+  assert.deepEqual([times.length, times.at(-1)], [6, "14:31"]);
+  await until(23 * 60); // over midnight, to 13:34 of the next day
+  assert.equal(times.length, 6, "both days are known");
+});
+
 test("power_price: a changed topic is listened to at once, the old one no more", async (t) => {
   const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false } });
   const all = (ct) => topicList("2026-12-22T00:00:00+01:00", Array(24).fill(ct));
