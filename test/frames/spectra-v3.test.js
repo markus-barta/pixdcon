@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { renderPixels } from "../../src/frames/spectra.js";
+import { CALIBRATION, renderPixels } from "../../src/frames/spectra.js";
+import { CONTRAST_KEPT, contrastKept, inks, tone, withinReach } from "../../src/frames/mixtures.js";
 import { LOOKS, METHODS, RESEARCH } from "../../src/frames/looks.js";
 
 const width = 120,
@@ -45,6 +46,74 @@ test("Spectra v3: repeatability, research parity and mixture preparation", () =>
       );
   }
 });
+/** A scene of soft shapes, light to dark, in the light of one colour. @param {number[]} light linear RGB, 1 at most */
+function litBy(light) {
+  const w = 192, h = 192;
+  const pixels = new Uint8Array(3 * w * h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const grey = 0.32 + 0.26 * Math.sin(x / 17) * Math.cos(y / 13) + 0.05 * Math.sin((x + y) / 5);
+      for (let c = 0; c < 3; c++) pixels[3 * (y * w + x) + c] = Math.round(255 * Math.min(1, grey * light[c]) ** (1 / 2.2));
+    }
+  return { rgb: pixels, width: w, height: h };
+}
+/** How well the lightness of 8 by 8 dots goes with the scene's: 1 is all of it. @param {ReturnType<typeof litBy>} scene @param {Uint8Array} dots */
+function match({ rgb: pixels, width: w, height: h }, dots) {
+  const slot = new Map(CALIBRATION.inks.map(({ index }, i) => [index, i]));
+  /** @type {Array<[number, number]>} */
+  const pairs = [];
+  for (let y = 0; y < h; y += 8)
+    for (let x = 0; x < w; x += 8) {
+      let [a, b] = [0, 0];
+      for (let j = 0; j < 8; j++)
+        for (let i = 0; i < 8; i++) {
+          const at = (y + j) * w + x + i;
+          a += pixels[3 * at] + pixels[3 * at + 1] + pixels[3 * at + 2];
+          b += inks[slot.get(dots[at]) ?? 0][0];
+        }
+      pairs.push([a, b]);
+    }
+  const [ma, mb] = [0, 1].map((k) => pairs.reduce((sum, pair) => sum + pair[k], 0) / pairs.length);
+  let [ab, aa, bb] = [0, 0, 0];
+  for (const [a, b] of pairs) {
+    ab += (a - ma) * (b - mb);
+    aa += (a - ma) ** 2;
+    bb += (b - mb) ** 2;
+  }
+  return ab / Math.sqrt(aa * bb);
+}
+
+test("Spectra (PIXD-216): a photo in violet light keeps its light and dark with every research method; its colour gives way evenly, along its hue", () => {
+  const violet = litBy([0.42, 0.06, 1]);
+  for (const dither of /** @type {const} */ (["feedback", "balance", "print"]))
+    for (const look of ["natural", "vivid"]) {
+      const share = match(violet, renderPixels(violet.rgb, violet.width, violet.height, { look, dither, prepare: "mixtures", brightness: look === "vivid" ? 1.2 : 1 }));
+      assert.ok(share > 0.95, `${look} ${dither}: ${share.toFixed(3)}`);
+    }
+  const target = () => tone({ ...violet, saturation: 1.3 }, "feedback", 63);
+  const [before, after] = [target(), target()];
+  assert.ok(withinReach(after) === after && contrastKept(before) < 0.6, `it kept ${contrastKept(before).toFixed(2)}`);
+  assert.ok(contrastKept(after) >= CONTRAST_KEPT - 0.02);
+  assert.deepEqual(after.lab[0], before.lab[0], "its lightness is as it was");
+  const hue = (/** @type {typeof before} */ of, /** @type {number} */ i) => Math.atan2(of.lab[2][i] + 2.6, of.lab[1][i] - 0.92);
+  const size = (/** @type {typeof before} */ of, /** @type {number} */ i) => Math.hypot(of.lab[1][i] - 0.92, of.lab[2][i] + 2.6);
+  for (let i = 5; i < before.lab[0].length; i += 1009) {
+    assert.ok(Math.abs(hue(after, i) - hue(before, i)) < 0.15, `hue at ${i}`);
+    assert.ok(size(after, i) < size(before, i) && size(after, i) > 5, "less colour, not none");
+  }
+});
+
+test("Spectra (PIXD-216): a photo that keeps its contrast is not touched: grey, warm, blue and green light, and a scene of many colours", () => {
+  const w = 192, h = 192;
+  const many = { rgb: Uint8Array.from({ length: 3 * w * h }, (_, i) => { const [x, y, c] = [Math.floor(i / 3) % w, Math.floor(i / 3 / w), i % 3]; return 128 + 70 * Math.sin(x / 23 + 2 * c) + 40 * Math.cos(y / 19 + c); }), width: w, height: h };
+  for (const [name, scene] of Object.entries({ grey: litBy([1, 1, 1]), warm: litBy([1, 0.72, 0.5]), blue: litBy([0.55, 0.75, 1]), green: litBy([0.7, 1, 0.6]), many })) {
+    const target = tone({ ...scene, saturation: 1.3 }, "feedback", 63);
+    const before = target.lab.map((plane) => plane.slice());
+    withinReach(target);
+    assert.deepEqual(target.lab, before, name);
+  }
+});
+
 test("Spectra looks: allowed inks, flat poster and drawing, restricted searches, tone", () => {
   const colours = Buffer.from([
     0, 0, 0, 255, 255, 255, 230, 20, 20, 245, 245, 12, 22, 44, 240, 20, 220, 24,

@@ -247,14 +247,76 @@ function lookup(x, y, z) {
   }
   return v;
 }
+/** The mixtures of the inks allowed, kept until other inks are. @param {number} allowed */
+function load(allowed) {
+  if (palette === allowed) return;
+  memo.clear();
+  gamut = tree(catalog(allowed));
+  palette = allowed;
+}
+
+/** A photo keeps at least this much of its contrast in the mixtures nearest to its colours, or its colours give way
+ * until it does (PIXD-216). Of the 205 photos this was found with one kept 0.2 to 0.4 of it, taken in violet light;
+ * every other one 0.9 or more. */
+export const CONTRAST_KEPT = 0.85;
+/** The black-to-white axis at a lightness. @param {number} L @param {number} c 1 for a*, 2 for b* */
+const axis = (L, c) =>
+  inks[0][c] + (inks[1][c] - inks[0][c]) * clamp((L - inks[0][0]) / (inks[1][0] - inks[0][0]));
+/** How much of a photo's contrast is left in the mixtures nearest to its colours, from a sample of its pixels: the slope
+ * of their lightness over the photo's. 1 for a photo without contrast.
+ * @param {Target} target @param {number} [part] how much of each colour, as its distance from the axis, is asked for */
+export function contrastKept({ lab: [L, A, B] }, part = 1) {
+  // A step that shares no factor with a usual width: the sample is no column of the photo.
+  const step = L.length > 40_000 ? 37 : 1;
+  let n = 0,
+    x = 0,
+    y = 0,
+    xx = 0,
+    xy = 0;
+  for (let i = 0; i < L.length; i += step) {
+    const l = Math.round(L[i] / 2),
+      a0 = axis(L[i], 1),
+      b0 = axis(L[i], 2),
+      a = Math.round((a0 + part * (A[i] - a0)) / 2),
+      b = Math.round((b0 + part * (B[i] - b0)) / 2),
+      kept = predict(lookup(l, a, b))[0];
+    n++;
+    x += 2 * l;
+    y += kept;
+    xx += 4 * l * l;
+    xy += 2 * l * kept;
+  }
+  const spread = xx / n - (x / n) ** 2;
+  return spread < 1 ? 1 : (xy / n - (x / n) * (y / n)) / spread;
+}
+/** Take the colour of a whole photo back, evenly and only as far as its light and dark need it. A colour far beyond
+ * these inks has for its nearest mixture one that gives up light and dark for it: a photo taken in the light of one
+ * colour becomes a flat area. A photo that keeps its contrast stays as it is, dot for dot.
+ * @param {Target} target @returns {Target} */
+export function withinReach(target) {
+  if (target.mono) return target;
+  load(target.allowed);
+  if (contrastKept(target) >= CONTRAST_KEPT) return target;
+  let part = 0,
+    lost = 1;
+  for (let i = 0; i < 6; i++) {
+    const t = (part + lost) / 2;
+    if (contrastKept(target, t) >= CONTRAST_KEPT) part = t;
+    else lost = t;
+  }
+  const [L, A, B] = target.lab;
+  for (let i = 0; i < L.length; i++) {
+    const a0 = axis(L[i], 1),
+      b0 = axis(L[i], 2);
+    A[i] = a0 + part * (A[i] - a0);
+    B[i] = b0 + part * (B[i] - b0);
+  }
+  return target;
+}
 /** @param {Target} target */
 export function separate({ lab: [L, A, B], mono, allowed }) {
   const p = new Float32Array(6 * L.length);
-  if (!mono && palette !== allowed) {
-    memo.clear();
-    gamut = tree(catalog(allowed));
-    palette = allowed;
-  }
+  if (!mono) load(allowed);
   for (let i = 0; i < L.length; i++) {
     const j = 6 * i;
     if (mono) {

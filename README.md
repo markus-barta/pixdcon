@@ -912,7 +912,10 @@ to reset. Geometry, captions and the slideshow schedule stay as configured.
   `mixing` as an alias. Responses and the form use `dither`. `serpentine` is boolean.
 - A method change selects `prepare: "mixtures"` for Feedback, Balance and Print,
   `"calibrated"` for the others. Pass `prepare` explicitly to override. Mixtures
-  predicts colour from the measured panel solids and pair interactions. Feedback
+  predicts colour from the measured panel solids and pair interactions. A photo in
+  the light of one colour the inks cannot do (violet, say) would lose its light and
+  dark to it: when the mixtures keep less than 85 % of a photo's contrast, its colour
+  is taken back evenly until they do (PIXD-216). Every other photo is as it was. Feedback
   refines individual dots and swaps neighbours, Balance alternates pair changes
   with swaps and blends three panel predictions, Print adds stronger contrast,
   sharpening and chroma to Feedback.
