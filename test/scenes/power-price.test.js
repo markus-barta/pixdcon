@@ -155,6 +155,42 @@ test("power_price: a changed topic is listened to at once, the old one no more",
   assert.equal(await height(), 8, "another setting keeps the prices");
 });
 
+test("power_price: the switches take away the battery with its charging sign, and the UV index with its request (PIXD-204)", async (t) => {
+  const from = Date.parse("2026-12-22T00:00:00+01:00") / 1000;
+  const web = (url) => (url.includes("open-meteo") ? { hourly: { time: Array.from({ length: 24 }, (_, i) => from + i * 3600), uv_index: Array(24).fill(3) } } : null);
+  const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", web });
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", Array(24).fill(10)));
+  await s.settle();
+  const uvAsked = () => s.asked.filter((host) => host.includes("open-meteo")).length;
+  assert.equal(uvAsked(), 1);
+  const area = async (x0, y0, x1, y1) => {
+    await s.scene.render(s.device);
+    const pixels = [];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) pixels.push(s.pixel(x, y).join());
+    return pixels.join(" ");
+  };
+  const battery = () => area(21, 2, 45, 8);
+  const uv = () => area(43, 21, 55, 26);
+  const status = (/** @type {object} */ more) => s.send(powerPrice.settingsSchema.battery_topic.default, JSON.stringify({ USOC: 50, ...more }));
+  status({ BatteryCharging: true });
+  const on = [await battery(), await uv()];
+  s.set({ show_battery: false, uv_index: false });
+  const off = [await battery(), await uv()];
+  assert.notEqual(off[0], on[0]);
+  assert.notEqual(off[1], on[1]);
+  for (const more of [{ BatteryCharging: true }, { BatteryDischarging: true }]) {
+    status(more);
+    assert.equal(await battery(), off[0], "neither battery nor sign");
+  }
+  t.mock.timers.tick(2 * HOUR);
+  await s.settle();
+  assert.equal(uvAsked(), 1, "no request while it is off");
+  s.set({ show_battery: true, uv_index: true });
+  t.mock.timers.tick(10_000);
+  await s.settle();
+  assert.equal(uvAsked(), 2);
+});
+
 test("power_price keeps the solar hours over a restart of the same day, and starts anew from a broken file", async (t) => {
   const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false } });
   s.send(SOLAR, "unavailable");
