@@ -21,8 +21,9 @@
  * The kW are "--" once the battery has not reported for 5 minutes. The forecast's kWh are in the first layout only.
  *
  * A past day (PIXD-206, chosen beside the display's picture) is drawn as it was at this time of day, with its date in
- * place of the clock: that day's prices and moon, and its solar hours when they were counted here. What has no past
- * values is left out: battery, UV index, forecast, kW now. Today's values keep coming in meanwhile, unseen.
+ * place of the clock: that day's prices and moon, and its solar hours when they were counted here. From noon on the
+ * next day's prices follow, as they were known by then. What has no past values is left out: battery, UV index,
+ * forecast, kW now. Today's values keep coming in meanwhile, unseen.
  *
  * Data sources:
  *   <price_topic>          Home Assistant EPEX Spot: [{start_time, price_per_kwh}] in EUR, yesterday to tomorrow
@@ -375,7 +376,7 @@ export default {
     this._web = { at: 0, tried: 0, busy: false };
     this._uv = { at: 0, tried: 0, busy: false, hours: new Map() };
     this._elevation = null;
-    /** The past day on the display, {day, prices}, or null. */
+    /** The past day on the display, {day, prices}, or null; prices: {own, both}, the day's and those with the next day's. */
     this._past = null;
     this._pastPrices = new Map();
     this._brightness = { level: null, at: 0 };
@@ -513,12 +514,14 @@ export default {
   /** Once per choice: a failure is reported, and tried again only when the user asks. */
   async _fetchPast(past) {
     const { day } = past;
-    const [start, end] = [startOf(day).getTime(), startOf(day, 1).getTime()];
+    const [start, next, end] = [0, 1, 2].map((later) => startOf(day, later).getTime());
     try {
       const all = pricesFromAwattar(await this._json(`https://api.awattar.at/v1/marketdata?start=${start}&end=${end}`));
-      const prices = new Map([...all].filter(([hour]) => hour >= hourOf(start) && hour < hourOf(end)));
+      const until = (last) => new Map([...all].filter(([hour]) => hour >= hourOf(start) && hour < hourOf(last)));
+      const prices = { own: until(next), both: until(end) };
       if (this._stop.signal.aborted) return;
-      if (!prices.size) return this._history.report({ day, state: "no_data", message: "awattar.at has no prices for this day" });
+      // The chosen day alone decides; without the next one its hours stay empty.
+      if (!prices.own.size) return this._history.report({ day, state: "no_data", message: "awattar.at has no prices for this day" });
       this._pastPrices.set(day, prices);
       if (this._pastPrices.size > PAST_PRICES_KEPT) this._pastPrices.delete(this._pastPrices.keys().next().value);
       past.prices = prices;
@@ -526,7 +529,7 @@ export default {
     } catch (error) {
       if (this._stop.signal.aborted) return;
       this._log.warn(`[power_price] no prices for ${day} from awattar.at: ${error?.message ?? error}`);
-      this._history.report({ day, state: "failed", message: "awattar.at did not answer; choose the day again to retry" });
+      this._history.report({ day, state: "failed", message: "awattar.at did not answer." });
     }
   },
 
@@ -617,7 +620,8 @@ export default {
     // One day for the whole frame, also when another is chosen while it is drawn.
     const past = this._past;
     const now = past ? sameTimeOn(past.day, real) : real;
-    const prices = past ? (past.prices ?? new Map()) : this._prices;
+    // In the morning nobody knew the next day's prices yet: the chart ends at midnight, as it did then.
+    const prices = past ? (past.prices?.[now.getHours() >= 12 ? "both" : "own"] ?? new Map()) : this._prices;
     const day = past ? byClock : sunIsUp;
     const images = this._images;
     const shift = now.getHours() >= 12 ? 24 : 0;

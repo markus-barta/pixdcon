@@ -264,7 +264,7 @@ test("power_price draws a past day's prices once fetched, and today's again afte
 });
 
 test("power_price: a past day's afternoon goes on into the next day like today's, to the pixel but for its date", async (t) => {
-  const prices = Array.from({ length: 48 }, (_, i) => 5 + ((i * 7) % 23));
+  const prices = Array.from({ length: 48 }, (_, i) => 5.5 + ((i * 7) % 23)); // no whole ct: 7.000000000000001 would draw one row more
   const parts = [[24, 0, 64, 10], [0, 29, 64, 64]]; // the price, and the chart below the moon
   const cut = (s) => Promise.all(parts.map((part) => s.area(...part)));
   const s = await setup(t, { instant: "2026-12-22T14:15:00+01:00", settings: { uv_index: false, show_battery: false }, web: () => awattar(dayStart, [...prices, 99]) });
