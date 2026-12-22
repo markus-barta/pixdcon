@@ -5,7 +5,8 @@
  * pictures are its own.
  *
  *   y 0-9:   clock | house battery | price now in ct/kWh, whole from 10 ct on, one decimal below
- *   y 10-19: solar yield per hour, 1 px per kWh: got (yellow, from the top), forecast (dark, from the bottom); kWh today
+ *   y 10-19: solar yield per hour, 1 px per kWh: got (yellow, from the top), forecast (dark, from the bottom); kWh today.
+ *            The bars stay inside the panel's darker border, y 11-18: 8 kWh at most (PIXD-213)
  *   y 19-28: sun with the UV index of this hour and the next, moon in its phase
  *   y 21-57: price per hour, one bar of 1 px in 2, from midnight; from 12:00 on, from noon
  *            scale 1 px per ct up to 20 ct, then one blinking red pixel per further 10 ct
@@ -29,7 +30,9 @@
  *
  * Data sources:
  *   <price_topic>          Home Assistant EPEX Spot: [{start_time, price_per_kwh}] in EUR, yesterday to tomorrow
- *   https://api.awattar.at/v1/marketdata   the same market price, only while the topic has none for this hour, and for a past day
+ *   https://api.awattar.at/v1/marketdata   the same market price, only while the topic has none for this hour, and for a past day.
+ *                          New prices come once a day, at 14:00 for the next day (awattar.at/services/api; 100 requests a day are
+ *                          fair use): asked for at 14:01, again only while prices are missing, at most every 30 min (PIXD-214)
  *   <solar_topic>          today's yield in kWh, counting up; the hours are its steps, kept in .state/ with those of the last
  *                          60 days, one file per topic. A day is kept only when its last value came near sunset or later:
  *                          the counter is published when it changes, and one that stopped at noon misses the afternoon
@@ -57,8 +60,9 @@ const CHART_X = 12;
 const HOURS_SHOWN = 26;
 const FULL_BAR_CT = 20;
 const BATTERY_STALE = 5 * MINUTE;
-const WEB_RETRY = 5 * MINUTE;
-const WEB_REFRESH = 30 * MINUTE;
+const PRICES_EVERY = 30 * MINUTE; // at most
+const PRICES_NEW = [14, 1]; // a minute after aWATTar has the next day
+const UV_RETRY = 5 * MINUTE;
 const UV_REFRESH = 30 * MINUTE;
 const WEB_TIMEOUT = 8000;
 const SAVE_EVERY = 5 * MINUTE;
@@ -79,6 +83,8 @@ const BAR = {
 };
 const FREE = [0, 255, 0];
 const YIELD = [255, 255, 0];
+const SOLAR_TOP = 11; // the first row inside the solar panel
+const SOLAR_ROWS = 8;
 const POWER = [255, 150, 60]; // kW now: never the yellow of the kWh
 const PAST_DAY = [255, 176, 0];
 
@@ -321,13 +327,13 @@ function drawBattery(d, images, battery, fade) {
   else if (battery.discharging) picture(d, images.discharging, 21, 2, fade);
 }
 
-/** One bar of 1 px in 2 per hour, 1 px per kWh. */
+/** One bar of 1 px in 2 per hour, 1 px per kWh, inside the border of the panel. */
 function drawSolar(d, hours, forecast, shift) {
   for (let hour = 0; hour < 24; hour++) {
-    const due = Math.round(clamp((forecast?.[hour] ?? 0) / 1000, 0, 10));
-    for (let row = 0; row < due; row++) d._blendPixel(14 - shift + 2 * hour, 19 - row, 5, 5, 0, 245);
-    const got = clamp(hours?.[hour] ?? 0, 0, 10);
-    for (let row = 0; row < Math.ceil(got); row++) d._blendPixel(12 - shift + 2 * hour, 10 + row, 255, 255, 0, got - row >= 1 ? 255 : 25 + Math.round(230 * (got - row)));
+    const due = Math.round(clamp((forecast?.[hour] ?? 0) / 1000, 0, SOLAR_ROWS));
+    for (let row = 0; row < due; row++) d._blendPixel(14 - shift + 2 * hour, SOLAR_TOP + SOLAR_ROWS - 1 - row, 5, 5, 0, 245);
+    const got = clamp(hours?.[hour] ?? 0, 0, SOLAR_ROWS);
+    for (let row = 0; row < Math.ceil(got); row++) d._blendPixel(12 - shift + 2 * hour, SOLAR_TOP + row, 255, 255, 0, got - row >= 1 ? 255 : 25 + Math.round(230 * (got - row)));
   }
 }
 
@@ -508,8 +514,10 @@ export default {
     const { _web: web, _uv: uv, _cfg: cfg } = this;
     // The broker gets a moment to hand over its list before the web is asked.
     const missing = !this._prices.has(hourOf(now)) && (!cfg.price_topic.trim() || now - this._startedAt >= 10_000);
-    if (!web.busy && now - web.tried >= WEB_RETRY && (missing || (web.at && now - web.at >= WEB_REFRESH))) void this._fetchPrices(web, now);
-    if (cfg.uv_index && !uv.busy && now - uv.tried >= WEB_RETRY && now - uv.at >= UV_REFRESH) void this._fetchUv(uv, now);
+    // The web's list, once it is the one in use, lacks the next day until the afternoon.
+    const next = web.at && now >= new Date(now).setHours(...PRICES_NEW, 0, 0) && !this._prices.has(hourOf(new Date(now).setHours(24, 0, 0, 0)));
+    if (!web.busy && now - web.tried >= PRICES_EVERY && (missing || next)) void this._fetchPrices(web, now);
+    if (cfg.uv_index && !uv.busy && now - uv.tried >= UV_RETRY && now - uv.at >= UV_REFRESH) void this._fetchUv(uv, now);
     if (now - this._savedAt >= SAVE_EVERY) void this._save();
   },
 
