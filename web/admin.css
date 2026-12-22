@@ -96,18 +96,24 @@
 }
 .adm-dayr{display:flex;gap:8px;min-width:0;container:adm-dayr/inline-size}
 .adm-day{flex:1;min-width:0;grid-template-columns:32px minmax(0,1fr) 32px}
-.adm-day > button,.adm-dayp button{padding:0}
+.adm-day > button{padding:0}
 .adm-dayp{position:relative;display:grid;min-width:0}
-.adm-dayp button{background:var(--seg-pill);color:var(--text);box-shadow:var(--seg-shadow);font-variant-numeric:tabular-nums}
-.adm-dayp .i{color:var(--text-2)}
-.adm-day button[aria-disabled="true"]{color:var(--text-3);cursor:not-allowed}
+.adm-day-b{display:flex;align-items:center;justify-content:center;gap:6px;min-width:0;border-radius:8px;background:var(--seg-pill);color:var(--text);box-shadow:var(--seg-shadow);font-weight:500;font-size:13px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.adm-day-b .i{color:var(--text-2)}
+.adm-day button[aria-disabled="true"],.adm-dayp input:disabled + .adm-day-b{color:var(--text-3);cursor:not-allowed}
 .adm-day > button[data-end] .i{opacity:.45}
 /* A day on its way takes a moment: the arrows keep their look, so stepping through the days does not flicker. */
 .adm-day[aria-busy="true"] > button:not([data-end]){color:var(--text-2);cursor:progress}
 .adm-day[aria-busy="true"] + .btn[aria-disabled="true"]{opacity:1;cursor:progress}
-/* The browser's date field lies under the day, so its calendar opens there; it is seen only where it is typed in. */
-.adm-dayp input{position:absolute;inset:0;width:100%;height:100%;min-width:0;margin:0;padding:0 6px;border:0;border-radius:8px;background:var(--seg-pill);color:var(--text);font:500 13px var(--sans,inherit);opacity:0;pointer-events:none}
-.adm-dayp input:focus{opacity:1;pointer-events:auto}
+/* The control is the browser's own date field, over the day in words and unseen: a tap or a click reaches it, so every
+   browser opens its calendar there. It shows itself while a day is typed in it. */
+.adm-dayp input{position:absolute;z-index:1;inset:0;width:100%;height:100%;min-width:0;margin:0;padding:0 8px;border:0;border-radius:8px;background:var(--seg-pill);color:var(--text);font:500 13px var(--sans);opacity:0;cursor:pointer}
+.adm-dayp input::-webkit-calendar-picker-indicator{display:none}
+.adm-dayp input:disabled{cursor:not-allowed}
+.adm-dayp input:focus-visible + .adm-day-b{outline:2px solid var(--accent);outline-offset:1px}
+.adm-dayp[data-typing] input{opacity:1;outline:0}
+/* 16 px: a smaller field makes an iPhone zoom in on it */
+@media (pointer:coarse){.adm-dayp input{font-size:16px}}
 @container adm-dayr (max-width:264px){.adm-day-y{display:none}}
 @media (max-width:760px){
   .adm-day{grid-template-columns:44px minmax(0,1fr) 44px}

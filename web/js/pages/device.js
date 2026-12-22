@@ -133,8 +133,9 @@ const opOf = (control, view) => op(slotOf(control, view) ?? "");
  * @param {(key: string) => Promise<import("../api.js").Answer>} send the request, with the slot as its control key
  * @param {string} busyText
  * @param {any} [value] what was asked for: the choice that says "Switching…"
+ * @param {{owns?: Record<string, () => unknown>, effects?: Record<string, string[]>, retireOnChange?: boolean}} [more] what else the operation belongs to
  */
-function act(control, send, busyText, value) {
+function act(control, send, busyText, value, more = {}) {
   const key = slotOf(control);
   if (!key) return;
   const settled = () => {
@@ -146,6 +147,7 @@ function act(control, send, busyText, value) {
     value,
     done: settled,
     failed: settled,
+    ...more,
   });
   render(getState());
 }
@@ -198,8 +200,9 @@ function setBrightness(override) {
   );
 }
 
-/** @param {string|null} day "YYYY-MM-DD", null: back to today */
+/** A day belongs to the scene it was asked for: with another scene the request, its failure and its Retry go. @param {string|null} day "YYYY-MM-DD", null: back to today */
 function setDay(day) {
+  const device = name;
   act(
     "history",
     (key) =>
@@ -210,6 +213,7 @@ function setDay(day) {
       }),
     day === null ? "Back to today…" : `Loading ${dayText(day)}…`,
     day,
+    { owns: { scene: () => getState().devices.get(device)?.desired?.scene?.scene }, effects: { slot: ["epoch", "scene"] }, retireOnChange: true },
   );
 }
 
@@ -736,16 +740,22 @@ function drawHistory(view, q, frozen) {
     setAttr(button, "aria-disabled", String(frozen || own.busy || to === undefined));
     setAttr(button, "data-end", to === undefined ? "" : null);
   }
-  const pick = q('[data-act="day-pick"]');
-  setAttr(pick, "aria-disabled", String(frozen));
   setHtml(q(".adm-day-t"), day === null ? "Today" : day === history.last ? "Yesterday" : `${esc(dayText(day))}<span class="adm-day-y"> ${esc(day.slice(0, 4))}</span>`);
   const input = /** @type {HTMLInputElement} */ (q('[data-field="day"]'));
   setAttr(input, "min", history.first);
   setAttr(input, "max", history.last);
   input.disabled = frozen;
-  if (document.activeElement !== input && input.value !== (day ?? "")) input.value = day ?? "";
+  // A day half chosen, on a phone's wheel or typed, stays as it is until another day is shown.
+  const box = q(".adm-dayp");
+  const held = document.activeElement === input;
+  if (!held) setAttr(box, "data-typing", null);
+  const moved = box.getAttribute("data-day") !== (day ?? "");
+  setAttr(box, "data-day", day ?? "");
+  if ((!held || (moved && !box.hasAttribute("data-typing"))) && input.value !== (day ?? "")) input.value = day ?? "";
   const today = q('[data-act="day-today"]');
-  if (day === null && document.activeElement === today) pick.focus();
+  // Not to the date: a phone opens its calendar with the focus.
+  const rest = q('[data-act="day-previous"]');
+  if (day === null && document.activeElement === today) rest.focus();
   today.hidden = day === null;
   setAttr(today, "aria-disabled", String(frozen || own.busy));
   const line = historyLine(view);
@@ -764,18 +774,22 @@ function drawHistory(view, q, frozen) {
         : `${line.spinner ? `${icon("spinner")} ` : ""}${esc(line.text)}`,
   );
   // Retry goes as it is pressed, like Today: the focus stays in the row.
-  if (retrying && !(document.activeElement?.isConnected && inHint())) pick.focus();
+  if (retrying && !(document.activeElement?.isConnected && inHint())) rest.focus();
 }
 
-/** The calendar of the browser; one that cannot be opened from a button gets the date field itself, to type in. */
-function openCalendar() {
-  const input = /** @type {HTMLInputElement|null} */ (root?.querySelector('[data-field="day"]'));
-  if (!input) return;
+/** A click anywhere on the day opens the browser's calendar; a phone opens its own with the tap, and there this does nothing. @param {HTMLInputElement} input */
+function openCalendar(input) {
   try {
     input.showPicker();
   } catch {
-    input.focus();
+    // The field has the focus and takes a typed day.
   }
+}
+
+/** The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
+function onKeydown(event) {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) setAttr(input.closest(".adm-dayp"), "data-typing", "");
 }
 
 /** @param {HTMLInputElement} input the calendar's field, with another day in it; emptied there: today */
@@ -808,6 +822,10 @@ function openRecovery(opener) {
 
 /** @param {Event} event */
 function onClick(event) {
+  if (event.target instanceof HTMLInputElement && event.target.dataset.field === "day") {
+    openCalendar(event.target);
+    return;
+  }
   const button = /** @type {HTMLElement} */ (event.target).closest?.("[data-act]");
   if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute("aria-disabled") === "true") return;
   switch (button.dataset.act) {
@@ -836,9 +854,6 @@ function onClick(event) {
       break;
     case "day-retry":
       setDay(button.dataset.day || null);
-      break;
-    case "day-pick":
-      openCalendar();
       break;
     case "return":
       returnToChoice();
@@ -998,7 +1013,7 @@ const paneHtml = () => `
           </div>
           <div class="blk adm-hist" hidden><h3 id="adm-hist-h">History</h3>
             <div class="adm-dayr" role="group" aria-labelledby="adm-hist-h">
-              <div class="seg adm-day"><button type="button" data-act="day-previous" aria-label="Previous day" title="Previous day">${icon("left")}</button><span class="adm-dayp"><button type="button" data-act="day-pick" aria-haspopup="dialog" title="Choose a day">${icon("calendar")}<span class="adm-day-t"></span></button><input type="date" data-field="day" tabindex="-1" aria-label="Day to show"></span><button type="button" data-act="day-next" aria-label="Next day" title="Next day">${icon("right")}</button></div>
+              <div class="seg adm-day"><button type="button" data-act="day-previous" aria-label="Previous day" title="Previous day">${icon("left")}</button><span class="adm-dayp"><input type="date" data-field="day" aria-label="Day to show" aria-describedby="adm-day-t" title="Choose a day"><span class="adm-day-b">${icon("calendar")}<span class="adm-day-t" id="adm-day-t"></span></span></span><button type="button" data-act="day-next" aria-label="Next day" title="Next day">${icon("right")}</button></div>
               <button class="btn" type="button" data-act="day-today" hidden>Today</button>
             </div>
             <p class="hint hist-hint" role="status"></p>
@@ -1072,6 +1087,7 @@ export const page = {
     root.addEventListener("click", onClick);
     root.addEventListener("input", onInput);
     root.addEventListener("change", onChange);
+    root.addEventListener("keydown", onKeydown);
     unsubscribe = subscribe((state) => state, render);
   },
   /** Another tab of the same display, or its help (another display is another mount). @param {Record<string, string>} params */
@@ -1098,6 +1114,7 @@ export const page = {
       root.removeEventListener("click", onClick);
       root.removeEventListener("input", onInput);
       root.removeEventListener("change", onChange);
+      root.removeEventListener("keydown", onKeydown);
       root.replaceChildren();
     }
     root = null;

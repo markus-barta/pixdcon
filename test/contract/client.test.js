@@ -2109,10 +2109,10 @@ test("History (PIXD-206): the arrows ask for the day beside the one shown, rest 
     await press("previous", "2026-11-15", { day: "2026-11-15", state: "failed", message: "The prices could not be read." });
     assert.equal(hint(), "The prices could not be read. Retry");
     await press("retry", "2026-11-15", { day: "2026-11-15", state: "loading" });
-    assert.equal(fakeDocument.activeElement, button("pick"), "Retry goes and hands its focus to the day");
+    assert.equal(fakeDocument.activeElement, button("previous"), "Retry goes and hands its focus to the arrow");
     await press("today", null, {});
     assert.equal(button("today").hidden, true);
-    assert.equal(fakeDocument.activeElement, button("pick"), "the button that goes hands its focus to the day");
+    assert.equal(fakeDocument.activeElement, button("previous"), "the button that goes hands its focus to the arrow");
   } finally {
     devicePage.unmount();
     await drain(calls);
@@ -2131,11 +2131,18 @@ test("History (PIXD-206): the calendar takes a day between the first and the las
     assert.ok(input.getAttribute("aria-label"), "the date field has a name");
     let opened = 0;
     input.showPicker = () => { opened += 1; };
-    click(root.querySelector('[data-act="day-pick"]'));
-    assert.equal(opened, 1, "the day opens the calendar");
+    assert.equal(input.getAttribute("tabindex"), null, "the date field is the control, for a tap and for Tab");
+    assert.equal(root.querySelectorAll(".adm-dayp button").length, 0, "and the only one");
+    click(input);
+    assert.equal(opened, 1, "a click on the day opens the calendar");
     delete input.showPicker;
-    click(root.querySelector('[data-act="day-pick"]'));
-    assert.equal(fakeDocument.activeElement, input, "without a calendar to open, the field takes the focus");
+    click(input);
+    const typing = () => root.querySelector(".adm-dayp").hasAttribute("data-typing");
+    input.focus();
+    input.dispatchEvent(new FakeEvent("keydown", { key: "Tab" }));
+    assert.equal(typing(), false);
+    input.dispatchEvent(new FakeEvent("keydown", { key: "1" }));
+    assert.equal(typing(), true, "the field shows while a day is typed");
     typeInto(input, "0002-11-10", "change");
     typeInto(input, "2026-11-16", "change");
     await settle();
@@ -2230,6 +2237,42 @@ test("History (PIXD-206): Retry rests while pixdcon is not reachable, and stays 
     }
   } finally {
     setLive(live);
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): a refusal and its Retry go with the scene the day was asked for", async () => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history"));
+  const hint = () => historyText(root.querySelector(".hist-hint"));
+  const show = async (/** @type {string} */ scene, /** @type {number} */ rev) => {
+    applyDefaultEvent({ type: "device", epoch, seq: 8 + rev, stream, data: view("d1", { epoch, rev, scene, history: HISTORY }) });
+    await settle();
+  };
+  try {
+    click(root.querySelector('[data-act="day-previous"]'));
+    await settle();
+    pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+    await settle();
+    assert.match(hint(), /^Not changed: .* Retry$/);
+    await show("weather", 3);
+    assert.equal(hint(), "Shows how a past day looked.", "the other scene says nothing of it");
+    assert.equal(root.querySelector('[data-act="day-retry"]'), null);
+    // The same for a request that still runs: its late refusal says nothing.
+    click(root.querySelector('[data-act="day-previous"]'));
+    await settle();
+    const late = pending(calls, "PUT", "/devices/d1/history");
+    await show("clock", 4);
+    assert.equal(historyText(root.querySelector(".adm-day-t")), "Today");
+    late.answer(500, {});
+    await settle();
+    assert.equal(hint(), "Shows how a past day looked.");
+    assert.equal(puts().length, 2);
+  } finally {
     devicePage.unmount();
     await drain(calls);
   }
@@ -3413,7 +3456,7 @@ const R4_PAGES = {
         ["brightness", ["epoch", "life", "owner", "token"], `${r4Value(range)}${range?.disabled ? " [disabled]" : ""} | ${r4Text(root.querySelector(".range .val"))} | ${root.querySelectorAll('[data-act="bri-mode"]').map((/** @type {any} */ b) => (b.disabled ? "x" : "o")).join("")}`],
         ["brightness feedback", ["epoch", "life", "owner", "token"], r4Text(root.querySelector(".bri-hint"))],
         // PIXD-206: the day asked for stands on the button while its request runs, a state of the slot.
-        ["history", ["epoch", "life", "token"], `${root.querySelector(".adm-hist")?.hidden ? "hidden" : "shown"} | ${r4Text(root.querySelector(".adm-day-t"))} | ${r4Value(root.querySelector('[data-field="day"]'))} | ${r4Text(root.querySelector(".hist-hint"))} | ${root.querySelector('[data-act="day-retry"]')?.getAttribute("data-day") ?? "∅"} | ${root.querySelector(".adm-day")?.getAttribute("aria-busy")} | ${["day-previous", "day-pick", "day-next", "day-today"].map((act) => (root.querySelector(`[data-act="${act}"]`)?.getAttribute("aria-disabled") === "true" ? "x" : "o")).join("")}`],
+        ["history", ["epoch", "life", "scene", "token"], `${root.querySelector(".adm-hist")?.hidden ? "hidden" : "shown"} | ${r4Text(root.querySelector(".adm-day-t"))} | ${r4Value(root.querySelector('[data-field="day"]'))} | ${r4Text(root.querySelector(".hist-hint"))} | ${root.querySelector('[data-act="day-retry"]')?.getAttribute("data-day") ?? "∅"} | ${root.querySelector(".adm-day")?.getAttribute("aria-busy")} | ${["day-previous", "day-next", "day-today"].map((act) => (root.querySelector(`[data-act="${act}"]`)?.getAttribute("aria-disabled") === "true" ? "x" : "o")).join("")}${root.querySelector('[data-field="day"]')?.disabled ? "x" : "o"}`],
         ["scene", ["epoch", "life", "token"], `${r4Text(root.querySelector(".scene-below"))} | ${r4Text(root.querySelector(".v-src"))} | ${root.querySelectorAll(".adm-choice").map(r4Button).join(" | ")}`],
         ["action and adopt", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr-a [data-act]'))} | ${r4Button(root.querySelector('.adm-cond [data-act="adopt"]'))}`],
       ];
