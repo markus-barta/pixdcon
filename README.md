@@ -310,16 +310,23 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   to show them again. It is on the **Photos** page, where it hides for all frames and needs no
   paired frame, and on every frame's card, where it also hides for that frame alone and opens on
   the photo the frame shows. Click photos to tick them, several if you like, across pages; then
-  **Hide for all frames** or **Hide for** the frame, or **Show again**. One request carries all
-  ticked photos, so the lists change once. A hidden photo stays in the grid, greyed, with a line
-  that says where it is hidden (**Hidden for all frames**, **Hidden for** a frame, or both);
-  **Show again** shows it again wherever it is hidden. **Hidden** in the head lists the hidden
-  photos alone. Nothing asks first: what a step did is said in the foot with **Undo**, which puts
-  back exactly what the step changed (an entry that was there before stays, with its time). The
-  line also says when a frame may still show the photo until its next fetch or sync, when a choice
-  of it as the next photo was taken back, and when a frame has no photo left to show. A step that
-  failed says why and marks nothing. Keyboard: the chooser's keys move through the photos, Space
-  or Enter ticks the one in focus, Escape closes. Details: [Hiding photos](#hiding-photos-pixd-139-pixd-200).
+  **Hide for all frames** or **Hide for** the frame, or **Show again everywhere**. One request
+  carries all ticked photos, so the lists change once. A hidden photo stays in the grid, greyed,
+  with a line that says where it is hidden (**Hidden for all frames**, **Hidden for** a frame, or
+  both; on a narrow window and on a touch screen the line wraps, elsewhere it is whole in its
+  tooltip); **Show again everywhere** shows it again wherever it is hidden, also for a frame this
+  view was not opened from. **Hidden** in the head lists the hidden photos alone; one that becomes
+  hidden while that list is open joins it at its end. Nothing asks first: what a step did is said
+  in the foot with **Undo**, which takes back exactly what the step changed: an entry that was
+  there before stays, with its time, and so does one that another window showed again and hid
+  anew meanwhile, which the line then says. The line also says when a frame may still show the
+  photo until its next fetch or sync, when a choice of it as the next photo was taken back, and
+  when a frame has no photo left to show. A step pixdcon refused says why and marks nothing. A
+  step that got no answer is asked for once more under its id, which pixdcon carries out once; if
+  that gets no answer either, the line says that it failed until an overview shows that it was
+  carried out after all. A frame that is removed while its view is open closes the view; the note
+  above the displays says why. Keyboard: the chooser's keys move through the photos, Space or
+  Enter ticks the one in focus, Escape closes. Details: [Hiding photos](#hiding-photos-pixd-139-pixd-200).
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
 display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album,
@@ -359,17 +366,26 @@ firmware changes for it:
 | Page route under `/api/v2/frames` | |
 | --- | --- |
 | `GET /photos` | `{photos: [{guid, taken}]}`: every photo of the album, whatever a frame leaves out or does not match. It needs no frame. Which of them are hidden, and where, is `hidden` of `GET /api/v2/frames`: `[{guid, scope: "all" \| "frame", frame, at, taken}]`. |
-| `POST /hidden/hide` | `{entries: [{photo, scope: "all"} \| {photo, scope: "frame", frame}, …]}`, 1 to 1000 entries. Each is hidden for all frames or for the frame it names. `scope: "all"` needs no paired frame. An entry may carry `at`, the time it was hidden at, to put it back as it was. |
-| `POST /hidden/show` | `{entries: [{photo, scope?, frame?}, …]}`, 1 to 1000 entries. With `scope` an entry is shown again in that one place; with the photo alone, wherever it is hidden. One photo in the body itself (`{photo, scope, frame?}`, PIXD-139) is taken as before. |
+| `POST /hidden/hide` | `{entries: [{photo, scope: "all"} \| {photo, scope: "frame", frame}, …], step?}`, 1 to 1000 entries. Each is hidden for all frames or for the frame it names. `scope: "all"` needs no paired frame. An entry may carry `at`, the time it was hidden at, to put it back as it was. |
+| `POST /hidden/show` | `{entries: [{photo, scope?, frame?, at?}, …], step?}`, 1 to 1000 entries. With `scope` an entry is shown again in that one place; with the photo alone, wherever it is hidden. With `scope` and `at` it goes only while it still has that time: an entry that was shown again and hidden anew meanwhile stays and is answered in `kept`. A step that would take more than 1000 entries away is refused. One photo in the body itself (`{photo, scope, frame?}`, PIXD-139) is taken as before. |
 
 Both changes are all or nothing: one entry that is not valid (no photo id, an unknown frame, a scope
 that is neither) refuses the request with 400 `invalid_request` or 404 `unknown_client`, and nothing
 changes. They change the lists once, however many photos: one `rev`, one write of `clients.json`
 before the answer, and a frame that waits for commands is woken once. An entry that is there
 already (or, for show, not there) is left as it is. The answer is `{ok, rev, changed: [{guid,
-scope, frame, at, taken}], warning?}`: `changed` lists exactly the entries that were added or
-removed. Sent back to the other route it undoes the step and nothing else, which is what the
-page's **Undo** does. Like every write of the page they take `Content-Type: application/json` alone.
+scope, frame, at, taken}], warning?}` (show: also `kept`, in the same form): `changed` lists
+exactly the entries that were added or removed, never more than 1000. Sent back to the other
+route, each with its `at`, it undoes the step and nothing else, which is what the page's **Undo**
+does. A photo sent to one frame (`sent-…`, [PIXD-174](#a-photo-sent-to-one-frame-pixd-174)) is no
+photo of these lists: both routes refuse its id, in every spelling. Like every write of the page
+they take `Content-Type: application/json` alone.
+
+A request may name its step (`step`: an id of the page's own making, 8 to 64 letters, digits and
+dashes). A step pixdcon answered before is answered the same again and not carried out a second
+time, so a page whose answer got lost can ask again and still learn what its step changed.
+pixdcon remembers the last 64 steps in memory; after a restart, or that many steps later, a
+repeat is a new step. A refused step is not remembered.
 
 What hiding does to a frame is the same whoever hides: its list leaves the photo out from its next
 sync (Inkplate) or fetch (OpenPaper), and the iPad gets the lists with its next answer. A photo

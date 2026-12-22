@@ -35,7 +35,8 @@
  * photo in focus). The foot then hides the ticked photos for all frames, or
  * for the frame the view was opened from, or shows them again wherever they
  * are hidden: one request for all of them, and Undo beside what it did.
- * "Hidden" in the head lists the hidden photos alone. What changes on a tile
+ * "Hidden" in the head lists the hidden photos alone; one that becomes
+ * hidden while that list is open joins it at its end. What changes on a tile
  * (the tick, the grey, the line) is set in place, so the page's refresh
  * neither loads a picture anew nor moves the selection or the keyboard.
  *
@@ -379,15 +380,16 @@ export function hideEntries(what, guids, places, frame = "") {
 }
 
 /**
- * Undo: the request that takes back exactly what a step changed (its answer's `changed`). What it hid is shown
- * again, entry by entry, so an entry that was there before stays; what it showed again is hidden again where it was,
- * with the time it had.
+ * Undo: the request that takes back exactly what a step changed (its answer's `changed`), entry by entry and each
+ * with its time. What the step hid is shown again only while it is still the entry the step made (pixdcon compares
+ * the time): an entry that was there before stays, and so does one that another window showed again and hid anew
+ * meanwhile. What the step showed again is hidden again where it was, with the time it had.
  *
- * @param {boolean} hid the step hid photos @param {HiddenRow[]} changed
- * @returns {Array<{photo: string, scope: "all"|"frame", frame?: string, at?: number}>}
+ * @param {HiddenRow[]} changed
+ * @returns {Array<{photo: string, scope: "all"|"frame", frame?: string, at: number}>}
  */
-export function undoEntries(hid, changed) {
-  return changed.map((row) => ({ photo: row.guid, scope: row.scope, ...(row.scope === "frame" ? { frame: String(row.frame) } : {}), ...(hid ? {} : { at: row.at }) }));
+export function undoEntries(changed) {
+  return changed.map((row) => ({ photo: row.guid, scope: row.scope, ...(row.scope === "frame" ? { frame: String(row.frame) } : {}), at: row.at }));
 }
 
 /** @param {HiddenRow} a @param {HiddenRow} b @returns {boolean} the same entry: the same photo in the same place */
@@ -464,7 +466,9 @@ export function hideEffects({ changed, photos, rows, clients, rendering = {} }) 
 /**
  * The hiding view's dialog (PIXD-200): the chooser's head, grid and pages; in the head the choice between all photos
  * and the hidden ones; in the foot a line for how the last step went (with Undo), how many photos are ticked, and
- * the steps: Show again, and Hide for all frames, between them Hide for the frame the view was opened from.
+ * the steps: Show again everywhere (it shows a photo again wherever it is hidden, also where this view does not
+ * name, so its words say how far it reaches), and Hide for all frames, between them Hide for the frame the view was
+ * opened from.
  *
  * @param {any} frame the frame it was opened from, null for the album's own view
  * @param {string} uid the id prefix
@@ -495,7 +499,7 @@ export function hideHtml(frame, uid) {
       </div>
       <span class="pp-n num" role="status"></span>
       <div class="pp-acts">
-        ${step("", 'data-act="pp-unhide"', "Show again")}
+        ${step("", 'data-act="pp-unhide"', "Show again everywhere")}
         ${frame ? step(" primary", 'data-act="pp-hide" data-scope="frame"', `Hide for ${esc(frame.displayName || frame.name)}`) : ""}
         ${step(frame ? "" : " primary", 'data-act="pp-hide" data-scope="all"', "Hide for all frames")}
       </div>

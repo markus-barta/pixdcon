@@ -627,6 +627,9 @@
 .pp-tile[aria-checked="true"] .pp-check{background:var(--accent);box-shadow:none;color:var(--accent-text)}
 .pp-tile[data-hidden] .pp-img[data-loaded] img{opacity:.32;filter:grayscale(1)}
 .pp-where{display:block;min-height:18px;font-size:12px;line-height:18px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* Where its tooltip cannot be had (no pointer that hovers, or a narrow window with three narrow tiles to a row) the
+   line is not cut: it wraps, with room for two lines kept in every tile. */
+@media (hover:none),(max-width:560px){.pp-where{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;min-height:36px}}
 .pp-said{flex:1 1 100%;min-width:0;font-size:13px;color:var(--text-2)}
 .pp-said > span{min-width:0}
 .pp-said .link{flex:none;font-size:13px}

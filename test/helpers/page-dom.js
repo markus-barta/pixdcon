@@ -50,6 +50,8 @@ export class El {
     return at.tag === "root";
   }
   get parentElement() { return this.parent; }
+  /** @returns {El[]} its element children, in order */
+  get children() { return /** @type {El[]} */ (this.nodes.filter((node) => node instanceof El)); }
   /** Six tiles to a row, each row 180 px under the one before: all the chooser asks of the layout. */
   get offsetTop() {
     const tiles = this.parent?.nodes.filter((node) => node instanceof El && node.tag === this.tag) ?? [];
@@ -85,6 +87,13 @@ export class El {
   remove() {
     if (this.parent) this.parent.nodes = this.parent.nodes.filter((node) => node !== this);
     this.parent = null;
+  }
+  /** @param {El} child @param {El|null} before the child it is put in front of; null: at the end */
+  insertBefore(child, before) {
+    child.remove();
+    const at = before ? this.nodes.indexOf(before) : -1;
+    this.nodes.splice(at < 0 ? this.nodes.length : at, 0, child);
+    child.parent = this;
   }
   getAttribute(/** @type {string} */ name) { return this.attrs.get(name) ?? null; }
   hasAttribute(/** @type {string} */ name) { return this.attrs.has(name); }

@@ -98,6 +98,13 @@ const RECENT_PHOTOS = 24;
 /** Left-out entries one request of the page may name (PIXD-200): far more than a person selects, and a body that
  * names them stays well inside the server's 1 MiB. */
 export const MAX_HIDDEN_ENTRIES = 1000;
+/** Steps of the page's hiding view whose answers pixdcon remembers, to answer a repeat with the first answer. */
+export const MAX_HIDDEN_STEPS = 64;
+/** The id a page gives a step: its own making, letters, digits and dashes. */
+const STEP_ID = /^[A-Za-z0-9-]{8,64}$/;
+/** The key a sent photo's guid ("sent-" and 32 hex digits, sent-photos.js) has in the left-out lists, whatever its
+ * spelling: such a photo is one frame's alone and no photo of these lists. */
+const SENT_KEY = /^SENT[0-9A-F]{32}$/;
 
 /** @param {string} guid */
 const compact = (guid) => guid.replace(/-/g, "");
@@ -126,6 +133,9 @@ export function photoKeyOf(id) {
 }
 
 export class FramesService {
+  /** The answers to the last steps of the page's hiding view, by "<hide|show> <step id>" (`#once`). @type {Map<string, unknown>} */
+  #hiddenSteps = new Map();
+
   /**
    * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>, sentPolicy?: import("./sent-photos.js").SentPolicy}} deps
    */
@@ -1007,15 +1017,18 @@ export class FramesService {
    */
   showAgain(body) {
     const b = /** @type {any} */ (body);
-    // One photo, named in the body itself, is a list of one (the form of PIXD-139, as before).
-    // (As before, that form's "all" is for all frames whatever else the body names.)
-    const changed = this.clients.unhideAll(
-      b?.entries === undefined
-        ? this.#hiddenEntries({ entries: [b?.scope === "all" ? { photo: b.photo, scope: "all" } : { photo: b?.photo, scope: b?.scope, frame: b?.frame }] })
-        : this.#hiddenEntries(b, { anywhere: true }),
-    );
-    for (const { key, frame } of changed) this.#logHidden("the page shows again", key, frame === null ? "on every frame" : `on ${frame}`);
-    return { ok: true, rev: this.clients.hidden.rev, changed: this.#hiddenRows(changed) };
+    return this.#once("show", b, () => {
+      // One photo, named in the body itself, is a list of one (the form of PIXD-139, as before).
+      // (As before, that form's "all" is for all frames whatever else the body names.)
+      const { gone, kept } = this.clients.unhideAll(
+        b?.entries === undefined
+          ? this.#hiddenEntries({ entries: [b?.scope === "all" ? { photo: b.photo, scope: "all" } : { photo: b?.photo, scope: b?.scope, frame: b?.frame }] })
+          : this.#hiddenEntries(b, { anywhere: true }),
+        MAX_HIDDEN_ENTRIES,
+      );
+      for (const { key, frame } of gone) this.#logHidden("the page shows again", key, frame === null ? "on every frame" : `on ${frame}`);
+      return { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: this.#hiddenRows(gone), kept: this.#hiddenRows(kept) };
+    });
   }
 
   /**
@@ -1029,23 +1042,55 @@ export class FramesService {
    * @throws {HttpError} 400 invalid_request, 404 unknown_client; nothing is changed then
    */
   hidePhotos(body) {
-    // (Without `anywhere` every entry has its scope.)
-    const changed = this.clients.hideAll(/** @type {Array<{key: string, scope: "all"|"device", name: string, at?: number}>} */ (this.#hiddenEntries(body, { times: true })));
-    for (const { key, frame } of changed) this.#logHidden("the page leaves out", key, frame === null ? "of every frame" : `of ${frame}`);
-    return { ok: true, rev: this.clients.hidden.rev, changed: this.#hiddenRows(changed) };
+    return this.#once("hide", body, () => {
+      // (Without `anywhere` every entry has its scope.)
+      const changed = this.clients.hideAll(/** @type {Array<{key: string, scope: "all"|"device", name: string, at?: number}>} */ (this.#hiddenEntries(body)));
+      for (const { key, frame } of changed) this.#logHidden("the page leaves out", key, frame === null ? "of every frame" : `of ${frame}`);
+      return { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: this.#hiddenRows(changed) };
+    });
+  }
+
+  /**
+   * A step of the page's hiding view is carried out once (PIXD-200). A request may name its step (`step`, an id of
+   * the page's making). When pixdcon answered that step before, it answers the same again and changes nothing: a
+   * page whose answer got lost asks again and still learns what its step changed, which is what its Undo takes back.
+   * The last MAX_HIDDEN_STEPS answers are kept, in memory alone: after a restart, or that many steps later, a repeat
+   * is a new step. A step that was refused is not kept: asked for again, it is checked again.
+   *
+   * @template T
+   * @param {"hide"|"show"} kind a step of the one route is not the other's
+   * @param {unknown} body @param {() => T} run the step itself
+   * @returns {T}
+   * @throws {HttpError} 400 invalid_request: `step` is no id
+   */
+  #once(kind, body, run) {
+    const step = /** @type {any} */ (body)?.step;
+    if (step === undefined) return run();
+    if (typeof step !== "string" || !STEP_ID.test(step))
+      throw new HttpError(400, "invalid_request", "step is an id of 8 to 64 letters, digits and dashes");
+    const key = `${kind} ${step}`;
+    if (this.#hiddenSteps.has(key)) return /** @type {T} */ (this.#hiddenSteps.get(key));
+    const answer = run();
+    this.#hiddenSteps.set(key, answer);
+    if (this.#hiddenSteps.size > MAX_HIDDEN_STEPS) this.#hiddenSteps.delete(this.#hiddenSteps.keys().next().value ?? key);
+    return answer;
   }
 
   /**
    * The entries of a page's request about left-out photos, checked as a whole before anything changes: a list of 1
    * to MAX_HIDDEN_ENTRIES, each a photo and where. One entry that is not valid refuses all of them.
    *
+   * An entry in one place may say when it was left out (`at`): to hide, it is put back with that time; to show
+   * again, it goes only while it still has that time (clients.js unhideAll). A photo sent to one frame is not a
+   * photo of these lists and is refused, in every spelling of its id.
+   *
    * @param {unknown} body
-   * @param {{anywhere?: boolean, times?: boolean}} [may] `anywhere`: an entry may leave the scope out, for wherever
-   *   the photo is left out (Show again); `times`: an entry may say when it was left out (`at`, to put it back)
+   * @param {{anywhere?: boolean}} [may] `anywhere`: an entry may leave the scope out, for wherever the photo is
+   *   left out (Show again)
    * @returns {Array<{key: string, scope?: "all"|"device", name: string, at?: number}>} as clients.js takes them
    * @throws {HttpError} 400 invalid_request, 404 unknown_client
    */
-  #hiddenEntries(body, { anywhere = false, times = false } = {}) {
+  #hiddenEntries(body, { anywhere = false } = {}) {
     const list = /** @type {any} */ (body)?.entries;
     if (!Array.isArray(list) || list.length < 1 || list.length > MAX_HIDDEN_ENTRIES)
       throw new HttpError(400, "invalid_request", `entries is a list of 1 to ${MAX_HIDDEN_ENTRIES} photos`);
@@ -1053,12 +1098,13 @@ export class FramesService {
     return list.map((entry) => {
       const key = this.#keyOf(entry?.photo);
       if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid");
+      if (SENT_KEY.test(key)) throw new HttpError(400, "invalid_request", "A photo sent to one frame is not hidden or shown again here: remove it on its frame");
       /** @type {{at?: number}} */
       const since = {};
       if (entry.at !== undefined) {
-        // Only an entry that is put back has a time, and it was left out before now.
-        if (!times || !Number.isSafeInteger(entry.at) || entry.at <= 0 || entry.at > now)
-          throw new HttpError(400, "invalid_request", times ? "at is the time an entry was left out at, in the past" : "an entry to show again has no at");
+        // The time an entry was left out at: in the past, and of an entry in one place.
+        if (entry.scope === undefined || !Number.isSafeInteger(entry.at) || entry.at <= 0 || entry.at > now)
+          throw new HttpError(400, "invalid_request", "at is the time an entry was left out at: in the past, and with the entry's scope");
         since.at = entry.at;
       }
       if (entry.scope === "all" && (entry.frame === undefined || entry.frame === null)) return { key, scope: /** @type {const} */ ("all"), name: "", ...since };

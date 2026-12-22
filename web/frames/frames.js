@@ -159,7 +159,7 @@ import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPictu
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
 import { createPairingAnswers, seatPairing } from "./pairing.js";
-import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
+import { SYNC_TIMEOUT_MS, call, reason, refused, syncNote } from "./api.js";
 
 const TICK_MS = 1000;
 const POLL_MS = 5000;
@@ -205,6 +205,9 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  *   answered it, and what was ticked for it
  * @property {{rows: any[], after: number}|null} own the hidden list as this view's last change left it, shown until an
  *   overview that was asked after it (`after`: the questions asked until then) is in
+ * @property {{hid: boolean, entries: any[], undo: boolean, after: number}|null} unsure a step pixdcon gave no answer
+ *   to, also not when it was asked for again: whether it was carried out is known once an overview that was asked
+ *   after it is in (`after`), and then the line says so
  */
 
 /**
@@ -1346,7 +1349,7 @@ async function setPhotoLook(card, select) {
   const name = card.frame.name;
   const failed = await savePhotoLook(card, guid, select.value || null);
   if (failed === null) return;
-  if (failed && card.picker) {
+  if (failed && card.picker && card.picker.purpose !== "hide") {
     // The field shows what pixdcon has, not what did not go through (lookField); a photo that is no longer the
     // picked one is named.
     const photo = card.picker.photos.find((each) => each.guid === guid);
@@ -1405,9 +1408,9 @@ function frameTitle(name) {
 }
 
 /**
- * Which photos the hiding view lists: all of the album, or the hidden ones. The hidden ones are taken once, when
- * they are asked for: a photo that is shown again keeps its place there (without its mark), so nothing moves under
- * the pointer and Undo has its photos in sight.
+ * Which photos the hiding view lists: all of the album, or the hidden ones. The hidden ones are taken when they are
+ * asked for: a photo that is shown again keeps its place there (without its mark), so nothing moves under the
+ * pointer and Undo has its photos in sight. One that becomes hidden later joins the list (joinHidden).
  *
  * @param {Host} card
  */
@@ -1420,6 +1423,23 @@ function listHidden(card) {
   picker.state = picker.photos.length ? "ready" : "empty";
   picker.page = 0;
   picker.active = 0;
+}
+
+/**
+ * "Hidden" lists what is hidden: a photo that became hidden since the list was asked for (in another window, or
+ * through Undo) joins it, at its end, so the tiles that are there keep their place and the list never says less than
+ * its count.
+ *
+ * @param {Picker & Partial<Hiding>} picker
+ */
+function joinHidden(picker) {
+  if (picker.show !== "hidden" || (picker.state !== "ready" && picker.state !== "empty")) return;
+  const places = hiddenPlaces(hiddenRows(picker));
+  const listed = new Set(picker.photos.map((photo) => photo.guid));
+  const more = (picker.all ?? []).filter((photo) => places.has(photo.guid) && !listed.has(photo.guid));
+  if (!more.length) return;
+  picker.photos = [...picker.photos, ...more];
+  picker.state = "ready";
 }
 
 /**
@@ -1463,7 +1483,7 @@ async function loadHiding(card) {
 async function openHide(card, opener, show = "all") {
   closePicker(card);
   const dialog = /** @type {HTMLDialogElement} */ (fromHtml(pickerHtml(card.frame, card.uid, "hide")));
-  card.picker = { purpose: "hide", dialog, opener, photos: [], all: [], state: "loading", page: 0, active: 0, selected: "", error: "", show, marked: new Set(), busy: "", said: null, undo: null, own: null };
+  card.picker = { purpose: "hide", dialog, opener, photos: [], all: [], state: "loading", page: 0, active: 0, selected: "", error: "", show, marked: new Set(), busy: "", said: null, undo: null, own: null, unsure: null };
   // Inside the card (the album's: inside the part), so its clicks, keys and pictures come through the part's own listeners.
   card.el.append(dialog);
   dialog.showModal();
@@ -1481,6 +1501,8 @@ async function openHide(card, opener, show = "all") {
 function paintHide(card) {
   const picker = card.picker;
   if (!picker) return;
+  settleUnsure(picker);
+  joinHidden(picker);
   const { dialog, photos, state } = picker;
   const frame = card.frame;
   const name = frame?.name ?? "";
@@ -1515,7 +1537,9 @@ function paintHide(card) {
   const grid = part(".pp-grid");
   setAttr(grid, "aria-busy", state === "loading" ? "true" : null);
   grid.hidden = state === "empty" || state === "failed";
-  setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, name, "hide") : "");
+  // Written once per page of the list. When a photo joined the list (joinHidden) the page is written anew: the
+  // keyboard stays on its photo.
+  keepFocus(grid, () => setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, name, "hide") : ""));
   const marks = frame ? pickerMarks(/** @type {Card} */ (card)) : { now: "", next: "" };
   for (const tile of grid.querySelectorAll("button.pp-tile")) {
     const index = Number(tile.getAttribute("data-i"));
@@ -1579,14 +1603,37 @@ function paintHide(card) {
   );
 }
 
+/** @returns {string} an id for one step of the hiding view (hideStep), made as this page makes its own name (CONSUMER) */
+function stepId() {
+  return typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `step-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * A step that got no answer, also not when it was asked for again (hideStep): once an overview that was asked after
+ * it is in, the hidden list tells whether pixdcon carried it out. If it did, the line that said the step failed
+ * says what is instead. Its Undo cannot be had then: the list does not say which entries the step made.
+ *
+ * @param {Picker & Partial<Hiding>} picker
+ */
+function settleUnsure(picker) {
+  const open = picker.unsure;
+  if (!open || told <= open.after || !carriedOut(open.hid, open.entries, hiddenRows(picker))) return;
+  picker.unsure = null;
+  picker.said = { text: `pixdcon did not answer, but the photos are ${open.hid ? "hidden" : "shown again"} now.`, tone: "ok", undo: false };
+  if (open.undo) picker.undo = null;
+}
+
 /**
  * One step of the hiding view: hide the ticked photos (for all frames, or for the view's frame), show them again,
  * or undo the step before. One request for all of them (`POST /api/v2/frames/hidden/hide` or `…/show`), so the
  * lists change once and a frame is woken once. Its answer says which entries it changed: Undo takes back exactly
- * those, so an entry that was there before stays.
+ * those, each named with its time, so an entry that was there before stays, and so does one that another window
+ * made meanwhile (pixdcon answers those as kept, and the line says so).
  *
- * Nothing is shown as done before pixdcon said so. A request that failed says why and leaves the ticks; when its
- * answer alone got lost, the overview after it shows what is hidden, and the line says that.
+ * Nothing is shown as done before pixdcon said so. A request pixdcon refused says why and leaves the ticks. One
+ * that got no answer may have been carried out: it is asked for once more under the step's id, which pixdcon
+ * answers with what it answered first and carries out once, so the step's Undo is not lost with a lost answer.
+ * Still without an answer, the line says that it failed until an overview shows otherwise (settleUnsure).
  *
  * @param {Host} card @param {"hide"|"show"|"undo"} what @param {string} [scope] "frame": for the view's frame alone
  */
@@ -1600,35 +1647,52 @@ async function hideStep(card, what, scope = "") {
   // Undo of a step that hid shows again; of one that showed again, hides.
   const hid = undone ? !undone.hid : what === "hide";
   const marked = [...picker.marked];
-  const entries = undone ? undoEntries(undone.hid, undone.changed) : hideEntries(hid ? "hide" : "show", marked, hiddenPlaces(hiddenRows(picker)), frame);
+  const entries = undone ? undoEntries(undone.changed) : hideEntries(hid ? "hide" : "show", marked, hiddenPlaces(hiddenRows(picker)), frame);
   if (!entries.length) return;
   // What the frames show and get next, as it stands before the step (pixdcon takes a hidden choice back).
   const before = { clients: data?.clients ?? [], rendering: data?.render?.frames };
   // Undo goes away with its step: the keyboard goes to the photos, which stay where they are scrolled to.
   if (what === "undo") /** @type {HTMLElement|null} */ (picker.dialog.querySelector('.pp-tile[tabindex="0"]'))?.focus({ preventScroll: true });
   picker.busy = what;
+  picker.unsure = null;
   paintPicker(card);
+  const body = { entries, step: stepId() };
+  const ask = () => (hid ? call("POST", "/api/v2/frames/hidden/hide", body) : call("POST", "/api/v2/frames/hidden/show", body));
   /** @type {any} */
   let answer = null;
   let failed = "";
+  /** No answer at all: pixdcon may have carried the step out. */
+  let open = false;
   try {
-    answer = hid ? await call("POST", "/api/v2/frames/hidden/hide", { entries }) : await call("POST", "/api/v2/frames/hidden/show", { entries });
+    answer = await ask();
   } catch (error) {
     failed = reason(error);
+    if (!refused(error)) {
+      try {
+        answer = await ask();
+        failed = "";
+      } catch (again) {
+        failed = reason(again);
+        open = !refused(again);
+      }
+    }
   }
   // Closed meanwhile: the page behind it still gets what changed.
   if (card.picker !== picker) return void refresh();
   picker.busy = "";
-  const not = `Not ${what === "undo" ? "undone" : hid ? "hidden" : "shown again"}`;
   if (answer) {
     const changed = Array.isArray(answer.changed) ? answer.changed : [];
     picker.own = { rows: applyChanged(hiddenRows(picker), hid, changed), after: asked };
     const n = photosOf(changed);
     const where = frame ? frameTitle(frame) : "all frames";
     let text = "";
-    if (undone) text = `Undone: ${plural(n, "photo")} ${hid ? "hidden again" : "shown again"}.`;
-    else if (hid) text = n ? `${plural(n, "photo")} hidden for ${where}.` : `Already hidden for ${where}.`;
-    else text = n ? `${plural(n, "photo")} shown again.` : "Already shown again.";
+    if (undone) {
+      // What another window showed again and hid anew meanwhile is not this step's: pixdcon kept it.
+      const kept = Array.isArray(answer.kept) ? photosOf(answer.kept) : 0;
+      text = n ? `Undone: ${plural(n, "photo")} ${hid ? "hidden again" : "shown again"}.` : kept ? "Not undone." : "Nothing was left to undo.";
+      if (kept) text += ` ${plural(kept, "photo")} ${kept === 1 ? "was" : "were"} hidden again from somewhere else meanwhile and ${kept === 1 ? "stays" : "stay"} hidden.`;
+    } else if (hid) text = n ? `${plural(n, "photo")} hidden for ${where}.` : `Already hidden for ${where}.`;
+    else text = n ? `${plural(n, "photo")} shown again everywhere.` : "Already shown again everywhere.";
     if (hid && !undone) text = [text, ...hideEffects({ changed, photos: picker.all ?? [], rows: picker.own.rows, ...before })].join(" ");
     const warning = typeof answer.warning === "string" ? ` ${answer.warning}` : "";
     picker.said = { text: `${text}${warning}`, tone: warning ? "bad" : "ok", undo: !undone && changed.length > 0 };
@@ -1636,16 +1700,12 @@ async function hideStep(card, what, scope = "") {
     if (undone) picker.marked = new Set(undone.marked.filter((guid) => (picker.all ?? []).some((photo) => photo.guid === guid)));
     else picker.marked.clear();
     picker.undo = undone || !changed.length ? null : { hid, changed, marked };
-  } else picker.said = { text: `${not}: ${failed}`, tone: "bad", undo: what === "undo" };
-  const mine = picker.said;
-  paintPicker(card);
-  const fresh = await refresh();
-  // The answer alone got lost: pixdcon did it, and the overview after it shows that.
-  if (failed && fresh && card.picker === picker && picker.said === mine && carriedOut(hid, entries, hiddenRows(picker))) {
-    picker.said = { text: `pixdcon did not answer, but the photos are ${hid ? "hidden" : "shown again"} now.`, tone: "ok", undo: false };
-    if (what === "undo") picker.undo = null;
-    paintPicker(card);
+  } else {
+    picker.said = { text: `Not ${what === "undo" ? "undone" : hid ? "hidden" : "shown again"}: ${failed}`, tone: "bad", undo: what === "undo" };
+    if (open) picker.unsure = { hid, entries, undo: what === "undo", after: asked };
   }
+  paintPicker(card);
+  await refresh();
 }
 
 /**
@@ -1799,7 +1859,9 @@ async function choosePhoto(card) {
   card.picking = false;
   card.choosing = "";
   if (failed) {
-    if (card.picker && card.picker.state !== "failed") {
+    // Said in the chooser that is open to choose (it shows the same pick). The hiding view has no place for a
+    // choice's outcome (PIXD-200): with that one open, or none, the card says it.
+    if (card.picker && card.picker.purpose !== "hide" && card.picker.state !== "failed") {
       card.picker.error = failed;
       paintPicker(card);
     } else {
@@ -2828,11 +2890,33 @@ function updateCard(card, frame, now) {
   if (frame.type === "openpaper") paintPaper(card, now);
 }
 
+/**
+ * A frame is gone while its chooser is open, to choose or to hide photos (it was removed in another window). The
+ * chooser is closed, with what was ticked in it: nothing of it could be done for that frame any more. Why is said
+ * in the note above the displays, where a removal is said and which stays when the card goes; the keyboard, which
+ * was in the chooser, goes to that note.
+ *
+ * @param {Card} card
+ */
+function leaveChooser(card) {
+  const hiding = card.picker?.purpose === "hide";
+  closePicker(card);
+  sayWall(`${card.frame.displayName || card.frame.name} was removed. ${hiding ? "Hide photos" : "Choose a photo"} for it was closed.`, "bad");
+  // Nobody asked for this: the note stays longer than the outcome of a click.
+  if (ui.wall) ui.wall.until = Date.now() + 20_000;
+  if (pairingNote) {
+    setAttr(pairingNote, "tabindex", "-1");
+    pairingNote.focus();
+  }
+}
+
 function paintCards(/** @type {number} */ now) {
   const frames = data.clients ?? [];
   const list = q(".fx-list");
   for (const [name, card] of cards)
     if (!frames.some((/** @type {any} */ f) => f.name === name)) {
+      // Removed, here or in another window. Its open chooser is not left to go with the card (PIXD-200).
+      if (card.picker) leaveChooser(card);
       card.el.remove();
       cards.delete(name);
     }

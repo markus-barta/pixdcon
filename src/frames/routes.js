@@ -18,7 +18,7 @@ import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
-import { MAX_HIDDEN_ENTRIES } from "./service.js";
+import { MAX_HIDDEN_ENTRIES, MAX_HIDDEN_STEPS } from "./service.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -486,9 +486,9 @@ export function registerFrameRoutes(server, frames) {
       return server.answer({ ...answer, ...(await persisted()) });
     },
     {
-      summary: "Show left-out photos again in one step (PIXD-139; several at once, PIXD-200): each entry on every frame (scope all), on one frame (scope frame), or with the photo alone wherever it is left out. All or nothing: one entry that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. An entry that is not there changes nothing",
-      body: `{entries: [{photo: <photoGuid>, scope?: "all" | "frame", frame?: <frame name>}, …]} (1 to ${MAX_HIDDEN_ENTRIES}) | one photo as before: {photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}`,
-      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], warning?} (changed: the entries that went, with the time each was left out at; warning: see accept)",
+      summary: `Show left-out photos again in one step (PIXD-139; several at once, PIXD-200): each entry on every frame (scope all), on one frame (scope frame), or with the photo alone wherever it is left out. All or nothing: one entry that is not valid changes none, and a step that would take more than ${MAX_HIDDEN_ENTRIES} entries away is refused, so what a step answers always fits one request that puts it back. The lists change once: one rev, and a waiting frame is woken once. An entry that is not there changes nothing. An entry in one place may name the time it was left out at (at): it goes only while it still has that time; one that was shown again and left out anew meanwhile stays and is answered in kept. A photo sent to one frame is refused. step: see hide`,
+      body: `{entries: [{photo: <photoGuid>, scope?: "all" | "frame", frame?: <frame name>, at?}, …], step?} (1 to ${MAX_HIDDEN_ENTRIES} entries) | one photo as before: {photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}`,
+      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], kept: [the same], warning?} (changed: the entries that went, with the time each was left out at; kept: entries named with another time than they have, still there; warning: see accept)",
       errors: "400 invalid_request, 404 unknown_client",
     },
   );
@@ -661,8 +661,8 @@ export function registerFrameRoutes(server, frames) {
       return server.answer({ ...answer, ...(await persisted()) });
     },
     {
-      summary: "Leave photos out from the page in one step (PIXD-200): each entry of every frame (scope all) or of one frame (scope frame), with the rules of a frame's own hide: its playlist leaves the photo out from its next sync or fetch on, the iPad gets the lists in its answers, and a choice of the photo to come next is taken back. It needs no paired frame for scope all. All or nothing: one entry that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. An entry that is there already stays as it is, and a photo no longer in the album is taken too, as from a frame. at puts an entry back with the time it had",
-      body: `{entries: [{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}, …]} (1 to ${MAX_HIDDEN_ENTRIES}; each may carry at: the time it was left out at, from a show answer)`,
+      summary: `Leave photos out from the page in one step (PIXD-200): each entry of every frame (scope all) or of one frame (scope frame), with the rules of a frame's own hide: its playlist leaves the photo out from its next sync or fetch on, the iPad gets the lists in its answers, and a choice of the photo to come next is taken back. It needs no paired frame for scope all. All or nothing: one entry that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. An entry that is there already stays as it is, and a photo no longer in the album is taken too, as from a frame; a photo sent to one frame is refused. at puts an entry back with the time it had. step names the step (an id of the page's making, 8 to 64 letters, digits and dashes): a step pixdcon answered before is answered the same again and carried out once, so a page whose answer got lost can ask again; pixdcon remembers the last ${MAX_HIDDEN_STEPS} steps, until it restarts`,
+      body: `{entries: [{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}, …], step?} (1 to ${MAX_HIDDEN_ENTRIES} entries; each may carry at: the time it was left out at, from a show answer)`,
       ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], warning?} (changed: the entries that are new; warning: see accept)",
       errors: "400 invalid_request, 404 unknown_client",
     },

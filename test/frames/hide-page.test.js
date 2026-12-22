@@ -34,6 +34,7 @@ const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const framesSource = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const TOKEN = "inkplate-token-0123456789abcdef";
+const TOKEN_PAD = "ipad-token-0123456789abcdefghij";
 
 const A = "11111111-AAAA-4000-8000-000000000001";
 const B = "22222222-BBBB-4000-8000-000000000002";
@@ -112,9 +113,14 @@ async function server(t, options = {}) {
     assert.equal((await call("POST", "/api/v2/frames/pairing/inkplate6/accept", { body: { code: "482913" } })).status, 200);
     assert.equal((await call("PATCH", "/api/v2/frames/clients/inkplate6", { body: { displayName: "Kitchen" } })).status, 200);
   };
+  /** A second frame, an iPad, paired under its own name. */
+  const ipad = async () => {
+    await call("POST", "/api/v2/clients/ipad-wz/pair", { token: TOKEN_PAD, body: { type: "ipad", code: "482913", release: "1.0" } });
+    assert.equal((await call("POST", "/api/v2/frames/pairing/ipad-wz/accept", { body: { code: "482913" } })).status, 200);
+  };
   /** The left-out lists as pixdcon has them: "<guid> <all, or the frame>", sorted. */
   const hidden = async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ row) => `${row.guid} ${row.frame ?? "all"}`).sort();
-  return { base, clock, frames, call, inkplate, hidden };
+  return { base, clock, frames, call, inkplate, ipad, hidden };
 }
 
 // --- the page: frames.js's own chooser code over that server ------------------------------------------------------------
@@ -136,41 +142,65 @@ async function page(t, s) {
   globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (!String(url).startsWith("/")) return real(url, init);
     const line = `${init.method} ${url}`;
-    requests.push({ line, body: init.body ? JSON.parse(init.body) : undefined });
+    requests.push({ line, body: typeof init.body === "string" ? JSON.parse(init.body) : undefined });
     await hooks.before(line);
     const response = await real(s.base + url, init);
     await hooks.answered(line);
     return response;
   });
   doc.activeElement = null;
-  // The part: the album's actions with "Hide photos", and the line that counts the hidden photos.
+  // The part: the frames' cards, the album's actions with "Hide photos", and the line that counts the hidden
+  // photos. Above it the block that says how a frame's removal went (in the page: above the displays).
   const root = new El("root");
-  root.innerHTML = `<div class="fx-list"></div><section class="fx-album"><div class="fa-acts"><button class="btn" type="button" data-act="hide" aria-haspopup="dialog">Hide photos</button></div><p class="fa-hidden"></p></section>`;
+  root.innerHTML = `<section class="fx-pairing" hidden><p class="fx-msg fx-wall slot" role="status" aria-live="polite" hidden></p></section><div class="fx-list"></div><div class="fx-empty"></div><section class="fx-album"><div class="fa-acts"><button class="btn" type="button" data-act="hide" aria-haspopup="dialog">Hide photos</button></div><p class="fa-hidden"></p></section>`;
   /** @type {Map<string, any>} */
   const cards = new Map();
   const shelf = { uid: "fxa", el: root, frame: null, picker: /** @type {any} */ (null), picking: false, choosing: "" };
   let painted = 0;
+  /** A frame's card as the page makes one, with the two buttons of its picture's rows that open the chooser. @param {any} frame */
+  const newCard = (frame) => {
+    const el = new El("article");
+    el.setAttribute("class", "fx-card");
+    el.setAttribute("data-frame", frame.name);
+    el.innerHTML = `<div class="dv-cmds"><button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${frame.name}" aria-haspopup="dialog"><span>Choose a photo</span></button></div><div class="fp-cmds2"><button class="btn fb" type="button" data-act="hide" data-name="${frame.name}" aria-haspopup="dialog"><span>Hide photos</span></button></div>`;
+    return { uid: `fx${cards.size + 1}`, el, frame, picker: /** @type {any} */ (null), picking: false, choosing: "", cmdNote: /** @type {any} */ (null) };
+  };
   /** @type {any} */
   const context = {
     ...picker,
     PICKER_PAGE: picker.PAGE,
-    call: api.call, reason: api.reason,
+    call: api.call, reason: api.reason, refused: api.refused,
     data: null, cards, shelf,
     // What refresh() counts.
     asked: 0, answered: 0, told: 0, asking: 0, lastAskedAt: 0, lastAnswerAt: 0, loadError: "", setFrames() {},
-    // What the page's render does for the chooser: the album's line and view (paintAlbum), each card's view (paintPanel).
+    // What the page's render does for the chooser: the album's line and view (paintAlbum), and the page's own list
+    // of cards (paintCards: a frame that is gone loses its card; each card's update ends with its chooser's painter).
     render: () => {
       painted += 1;
       const line = root.querySelector(".fa-hidden");
       setHtml(line, parts.hiddenSummaryHtml(context.data?.hidden ?? []));
-      for (const card of cards.values()) card.frame = context.data.clients.find((/** @type {any} */ frame) => frame.name === card.frame.name) ?? card.frame;
+      context.paintCards(Date.now());
       context.paintPicker(shelf);
-      for (const card of cards.values()) context.paintPicker(card);
     },
+    newCard,
+    updateCard: (/** @type {any} */ card, /** @type {any} */ frame) => {
+      card.frame = frame;
+      context.paintPicker(card);
+    },
+    q: (/** @type {string} */ selector) => root.querySelector(selector),
+    // The block above the displays, where the page says how a frame's removal went.
+    ui: { wall: null }, pairing: root.querySelector(".fx-pairing"), pairingNote: root.querySelector(".fx-wall"),
     document: doc, Element: El, HTMLElement: El, CSS,
     esc, icon, setAttr, setClass, setHtml, fromHtml, grouped, taken, plural: parts.plural, Date,
+    crypto: globalThis.crypto,
   };
-  const names = ["refresh", "keepFocus", "pickerMarks", "paintPicker", "hiddenRows", "frameTitle", "listHidden", "loadHiding", "openHide", "paintHide", "hideStep", "hideClick", "focusPicked", "closePicker", "loadPicker", "pickerClick", "pickerKey", "showAgain", "onClick", "onKeydown"];
+  const names = [
+    "refresh", "keepFocus", "pickerMarks", "paintPicker", "hiddenRows", "frameTitle", "listHidden", "loadHiding", "openHide", "paintHide", "hideStep", "hideClick", "focusPicked", "closePicker", "loadPicker", "pickerClick", "pickerKey", "showAgain", "onClick", "onKeydown",
+    // The page's own list of cards with a frame's removal, the note above the displays, and Choose a photo's request.
+    "paintCards", "leaveChooser", "sayWall", "paintWall", "openPicker", "choosePhoto", "pickerWhy",
+    // A step's id, what a step without an answer comes to, and the hidden list taking in what became hidden.
+    "stepId", "settleUnsure", "joinHidden",
+  ];
   runInNewContext(names.map(functionSource).join("\n"), context);
   t.after(() => {
     globalThis.fetch = real;
@@ -178,17 +208,8 @@ async function page(t, s) {
   });
   await context.refresh();
 
-  /** A frame's card, with its "Hide photos" button as the page writes it. @param {string} name */
-  const card = (name) => {
-    const el = new El("article");
-    el.setAttribute("class", "fx-card");
-    root.querySelector(".fx-list").append(el);
-    el.innerHTML = `<div class="fp-cmds2"><button class="btn fb" type="button" data-act="hide" data-name="${name}" aria-haspopup="dialog"><span>Hide photos</span></button></div>`;
-    const one = { uid: `fx${cards.size + 1}`, el, frame: context.data.clients.find((/** @type {any} */ frame) => frame.name === name), picker: /** @type {any} */ (null), picking: false, choosing: "" };
-    assert.ok(one.frame, `the frame ${name}`);
-    cards.set(name, one);
-    return one;
-  };
+  /** A frame's card, as the page's list of cards made it. @param {string} name */
+  const card = (name) => cards.get(name) ?? assert.fail(`a card of the frame ${name}`);
   /** A click, as the page's listener gets it. @param {any} target */
   const click = (target) => context.onClick({ target, detail: 1 });
   /** A key, as the page's listener gets it. @param {string} key @param {any} target @param {Record<string, unknown>} [more] */
@@ -225,9 +246,17 @@ async function page(t, s) {
     };
   };
   const hideButton = /** @type {El} */ (root.querySelector('.fa-acts [data-act="hide"]'));
-  /** The requests since the last look, without the page's own polls of the overview. */
-  const sent = () => requests.splice(0).filter(({ line }) => line !== "GET /api/v2/frames");
-  return { context, root, shelf, cards, card, click, press, view, hideButton, hooks, requests, sent, painted: () => painted };
+  /** The requests since the last look, without the page's own polls of the overview; a step's body without its id. */
+  const sent = () =>
+    requests.splice(0).filter(({ line }) => line !== "GET /api/v2/frames").map(({ line, body }) => {
+      if (!body || typeof body !== "object" || !("step" in body)) return { line, body };
+      const rest = { ...body };
+      delete rest.step;
+      return { line, body: rest };
+    });
+  /** What the block above the displays says, "" when it says nothing. */
+  const wall = () => /** @type {El} */ (root.querySelector(".fx-wall")).shown;
+  return { context, root, shelf, cards, card, click, press, view, hideButton, hooks, requests, sent, wall, painted: () => painted };
 }
 
 /** @param {unknown} value @returns {any} a value of the page's realm as one of this file's (the VM has its own Array and Object) */
@@ -288,8 +317,8 @@ test("hide photos: a step asks only for what it would change; Undo takes back ex
   assert.deepEqual(picker.hideEntries("show", [C], places), []);
   // What a step that hid added is shown again in its own place; what one that showed again took is put back with its time.
   const changed = [{ guid: A, scope: "all", frame: null, at: 30, taken: "2023-07-01" }, { guid: A, scope: "frame", frame: "inkplate6", at: 20, taken: "2023-07-01" }];
-  assert.deepEqual(picker.undoEntries(true, changed), [{ photo: A, scope: "all" }, { photo: A, scope: "frame", frame: "inkplate6" }]);
-  assert.deepEqual(picker.undoEntries(false, changed), [{ photo: A, scope: "all", at: 30 }, { photo: A, scope: "frame", frame: "inkplate6", at: 20 }]);
+  // (Each with its time: pixdcon shows an entry again only while it still has that time, r2 finding 1.)
+  assert.deepEqual(picker.undoEntries(changed), [{ photo: A, scope: "all", at: 30 }, { photo: A, scope: "frame", frame: "inkplate6", at: 20 }]);
   assert.equal(picker.photosOf(changed), 1, "one photo in two places is one photo");
   // The list after a change, from the change's answer: nothing twice, and only the entry that went is gone.
   const rows = [{ guid: A, scope: "all", frame: null, at: 3 }, { guid: A, scope: "frame", frame: "inkplate6", at: 2 }];
@@ -335,7 +364,7 @@ test("hide photos: the dialog is the chooser's, with its own words: the album's 
   const words = (/** @type {string} */ html) => [...html.matchAll(/<button class="btn( primary)?" type="button" (data-act="[^"]+"(?: data-scope="\w+")?) data-name="([^"]*)" aria-disabled="true">([^<]+)<\/button>/g)].map(([, primary, act, name, text]) => `${text}${primary ? " *" : ""} | ${act} | ${name}`);
   assert.match(album, /^<dialog class="pp pp-hide" aria-labelledby="fxa-pp-h" data-name="" data-purpose="hide" data-state="loading">/);
   assert.match(album, /<h3 id="fxa-pp-h">Hide photos<\/h3>/);
-  assert.deepEqual(words(album), ['Show again | data-act="pp-unhide" | ', 'Hide for all frames * | data-act="pp-hide" data-scope="all" | ']);
+  assert.deepEqual(words(album), ['Show again everywhere | data-act="pp-unhide" | ', 'Hide for all frames * | data-act="pp-hide" data-scope="all" | ']);
   // All photos, or the hidden ones.
   assert.match(album, /<div class="seg pp-show" role="group" aria-label="Photos listed"><button type="button" data-act="pp-show" data-show="all" data-name="" aria-pressed="true">All photos<\/button><button type="button" data-act="pp-show" data-show="hidden" data-name="" aria-pressed="false">Hidden<span class="pp-show-n num"><\/span><\/button><\/div>/);
   // The photos are a group of checkboxes; how a step went and how many are ticked are said to a screen reader.
@@ -347,7 +376,7 @@ test("hide photos: the dialog is the chooser's, with its own words: the album's 
   assert.deepEqual([...album.matchAll(/aria-label="(Newer|Older) photos"/g)].map(([, which]) => which), ["Newer", "Older"]);
   assert.doesNotMatch(album, /Cancel|pp-choose|pp-look|Choose photo/);
   const frame = picker.pickerHtml({ name: "inkplate6", displayName: "Kitchen <e-paper>", type: "inkplate" }, "fx1", "hide");
-  assert.deepEqual(words(frame), ['Show again | data-act="pp-unhide" | inkplate6', 'Hide for Kitchen &lt;e-paper&gt; * | data-act="pp-hide" data-scope="frame" | inkplate6', 'Hide for all frames | data-act="pp-hide" data-scope="all" | inkplate6']);
+  assert.deepEqual(words(frame), ['Show again everywhere | data-act="pp-unhide" | inkplate6', 'Hide for Kitchen &lt;e-paper&gt; * | data-act="pp-hide" data-scope="frame" | inkplate6', 'Hide for all frames | data-act="pp-hide" data-scope="all" | inkplate6']);
   assert.match(picker.pickerHtml({ name: "paper", displayName: "" }, "fx2", "hide"), />Hide for paper<\/button>/);
   // To choose a photo the dialog is what it was.
   const choose = picker.pickerHtml({ name: "paper" }, "fx1");
@@ -373,7 +402,7 @@ test("hide photos: with an album and no frame paired, Hide photos on the album l
   assert.equal(v.tiles().length, 60);
   assert.deepEqual(v.guids().slice(0, 4), [C, A, B, D(69)]);
   assert.equal(v.button(".pp-range").textContent, "1–60 of 73 · 17 May 2024 – 14 Jan 2010");
-  assert.deepEqual(v.steps(), ["Show again (off)", "Hide for all frames (off)"]);
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for all frames (off)"]);
   assert.deepEqual([v.count(), v.said(), v.greyed()], ["", "", []]);
   assert.equal(v.tile(C).getAttribute("tabindex"), "0", "the first photo is the grid's tab stop");
   assert.equal(doc.activeElement, v.tile(C), "and the keyboard is on it");
@@ -382,7 +411,7 @@ test("hide photos: with an album and no frame paired, Hide photos on the album l
   await p.click(v.tile(A));
   await p.click(v.tile(D(69)));
   assert.deepEqual([v.ticked(), v.count()], [[A, D(69)], "2 selected"]);
-  assert.deepEqual(v.steps(), ["Show again (off)", "Hide for all frames"], "nothing of them is hidden: there is nothing to show again");
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for all frames"], "nothing of them is hidden: there is nothing to show again");
   await p.click(v.button('.pp-page[data-step="1"]'));
   assert.equal(v.tiles().length, 13);
   assert.equal(v.button(".pp-range").textContent, "61–73 of 73 · 13 Jan 2010 – 1 Jan 2010");
@@ -435,7 +464,7 @@ test("hide photos: Undo right after hiding restores exactly what was before: an 
   assert.deepEqual(await s.hidden(), [`${A} all`, `${A} inkplate6`, `${B} all`, `${C} all`]);
 
   await p.click(v.undo());
-  assert.deepEqual(p.sent(), [{ line: "POST /api/v2/frames/hidden/show", body: { entries: [{ photo: A, scope: "all" }, { photo: C, scope: "all" }] } }], "exactly the two entries the step added");
+  assert.deepEqual(p.sent(), [{ line: "POST /api/v2/frames/hidden/show", body: { entries: [{ photo: A, scope: "all", at: t0 + 90_000 }, { photo: C, scope: "all", at: t0 + 90_000 }] } }], "exactly the two entries the step added, each with the time it was hidden at");
   assert.deepEqual(await s.hidden(), [`${A} inkplate6`, `${B} all`], "what was there before is there still");
   assert.deepEqual((await s.call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ row) => row.at), [t0, t0], "with the times they had");
   assert.equal(v.said(), "Undone: 2 photos shown again.");
@@ -444,10 +473,10 @@ test("hide photos: Undo right after hiding restores exactly what was before: an 
   assert.deepEqual([v.ticked().sort(), v.count()], [[A, B, C].sort(), "3 selected"], "ticked as before the step");
 
   // Show again, and its Undo: what went is put back where it was, each with its time.
-  await p.click(v.step("Show again"));
+  await p.click(v.step("Show again everywhere"));
   assert.deepEqual(p.sent().map(({ line, body }) => [line, body]), [["POST /api/v2/frames/hidden/show", { entries: [{ photo: A }, { photo: B }] }]], "the hidden ones of the ticked photos, wherever they are hidden");
   assert.deepEqual(await s.hidden(), []);
-  assert.equal(v.said(), "2 photos shown again. Undo");
+  assert.equal(v.said(), "2 photos shown again everywhere. Undo");
   assert.deepEqual([v.greyed(), v.ticked()], [[], []]);
   await s.clock.advance(60_000);
   await p.click(v.undo());
@@ -470,7 +499,7 @@ test("hide photos: from a frame's card the view opens on the photo that frame sh
   const v = p.view(card);
   assert.equal(v.dialog.parent, card.el);
   assert.equal(v.button(".pp-sub").shown, "Kitchen · 73 photos, newest first");
-  assert.deepEqual(v.steps(), ["Show again (off)", "Hide for Kitchen (off)", "Hide for all frames (off)"]);
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for Kitchen (off)", "Hide for all frames (off)"]);
   // The second page, where the frame's photo is: marked as in the chooser, and the keyboard is on it.
   assert.equal(v.button(".pp-range").textContent, "61–73 of 73 · 13 Jan 2010 – 1 Jan 2010");
   assert.deepEqual([v.tile(D(5)).getAttribute("data-mark"), v.tile(D(5)).querySelector(".pp-badge").textContent, v.tile(D(6)).querySelector(".pp-badge").textContent], ["now", "Now", "Up next"]);
@@ -491,16 +520,16 @@ test("hide photos: from a frame's card the view opens on the photo that frame sh
 
   // The same photo for all frames too: both are said on its tile, and both steps are used up for it.
   await p.click(v.tile(D(5)));
-  assert.deepEqual(v.steps(), ["Show again", "Hide for Kitchen (off)", "Hide for all frames"]);
+  assert.deepEqual(v.steps(), ["Show again everywhere", "Hide for Kitchen (off)", "Hide for all frames"]);
   await p.click(v.step("Hide for all frames"));
   assert.equal(v.where(D(5)), "Hidden for all frames + Kitchen");
   assert.deepEqual(await s.hidden(), [`${D(5)} all`, `${D(5)} inkplate6`, `${D(6)} inkplate6`]);
   // Show again: the photo is hidden nowhere afterwards, as the words say. D(6) was not ticked and stays hidden.
   await p.click(v.tile(D(5)));
   p.sent();
-  await p.click(v.step("Show again"));
+  await p.click(v.step("Show again everywhere"));
   assert.deepEqual(p.sent().map(({ body }) => body), [{ entries: [{ photo: D(5) }] }]);
-  assert.equal(v.said(), "1 photo shown again. Undo");
+  assert.equal(v.said(), "1 photo shown again everywhere. Undo");
   assert.deepEqual([v.where(D(5)), v.greyed()], ["", [D(6)]]);
   assert.deepEqual(await s.hidden(), [`${D(6)} inkplate6`]);
   // Undo puts both entries back.
@@ -529,9 +558,11 @@ test("hide photos: every photo hidden for a frame: the page says that it has not
   assert.equal((await s.call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN })).body.images.length, 3);
 });
 
-test("hide photos: a request that failed says so and nothing is shown as hidden; the ticks stay for another try; an answer that got lost is told from one that was refused", async (t) => {
+test("hide photos: a request that does not reach pixdcon says so and nothing is shown as hidden; the ticks stay and the same step can be taken again; an Undo that fails keeps its Undo", async (t) => {
   const s = await server(t);
   await s.inkplate();
+  // The frame shows a photo this test leaves alone.
+  await s.call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN, body: { showing: `${D(0).replaceAll("-", "")}-abcdef` } });
   const p = await page(t, s);
   const card = p.card("inkplate6");
   await p.click(card.el.querySelector('[data-act="hide"]'));
@@ -547,47 +578,26 @@ test("hide photos: a request that failed says so and nothing is shown as hidden;
   assert.equal(v.said(), "Not hidden: no connection");
   assert.match(v.button(".pp-said").className, / bad$/);
   assert.deepEqual([v.undo(), v.greyed(), v.ticked(), v.count()], [null, [], [A, B], "2 selected"]);
-  assert.deepEqual(v.steps(), ["Show again (off)", "Hide for Kitchen", "Hide for all frames"], "the same step can be taken again");
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for Kitchen", "Hide for all frames"], "the same step can be taken again");
   assert.deepEqual(await s.hidden(), []);
+  // Taken again with the connection back, it goes through.
   p.hooks.before = () => {};
-
-  // pixdcon refuses it: the frame was removed in another tab meanwhile. Nothing of the request is carried out.
-  await s.call("DELETE", "/api/v2/frames/clients/inkplate6");
-  p.sent();
-  await p.click(v.step("Hide for Kitchen"));
-  assert.deepEqual(p.sent().map(({ line }) => line), ["POST /api/v2/frames/hidden/hide"]);
-  assert.equal(v.said(), "Not hidden: No frame named inkplate6");
-  assert.deepEqual([v.greyed(), v.ticked()], [[], [A, B]]);
-  assert.deepEqual(await s.hidden(), []);
-
-  // pixdcon carries it out, and its answer is lost: the overview after it shows the photos hidden, and the line says so.
-  p.hooks.answered = (line) => {
-    if (line.startsWith("POST")) throw new TypeError("connection lost");
-  };
   await p.click(v.step("Hide for all frames"));
-  assert.deepEqual(await s.hidden(), [`${A} all`, `${B} all`]);
-  assert.equal(v.said(), "pixdcon did not answer, but the photos are hidden now.");
-  assert.doesNotMatch(v.button(".pp-said").className, / bad$/);
-  assert.deepEqual([v.greyed(), v.ticked()], [[A, B], [A, B]], "marked from pixdcon's own list; still ticked, to show them again");
-  assert.deepEqual(v.steps().slice(0, 1), ["Show again"]);
+  assert.equal(v.said(), "2 photos hidden for all frames. Undo");
+  assert.deepEqual([v.greyed(), v.ticked(), await s.hidden()], [[A, B], [], [`${A} all`, `${B} all`]]);
 
   // An Undo that fails keeps its Undo.
-  p.hooks.answered = () => {};
-  await p.click(v.tile(A));
-  await p.click(v.tile(B));
-  await p.click(v.tile(C));
-  await p.click(v.step("Hide for all frames"));
-  assert.equal(v.said(), "1 photo hidden for all frames. Undo");
   p.hooks.before = (line) => {
     if (line.startsWith("POST")) throw new TypeError("no connection");
   };
   await p.click(v.undo());
   assert.equal(v.said(), "Not undone: no connection Undo");
-  assert.deepEqual(await s.hidden(), [`${A} all`, `${B} all`, `${C} all`]);
+  assert.deepEqual(await s.hidden(), [`${A} all`, `${B} all`]);
   p.hooks.before = () => {};
   await p.click(v.undo());
-  assert.equal(v.said(), "Undone: 1 photo shown again.");
-  assert.deepEqual(await s.hidden(), [`${A} all`, `${B} all`]);
+  assert.equal(v.said(), "Undone: 2 photos shown again.");
+  assert.deepEqual(await s.hidden(), []);
+  // (An answer that got lost, a step pixdcon refused, and a frame that is removed meanwhile: round 2 below.)
 });
 
 test("hide photos: the page's refresh takes nothing away: the ticks, the page, the tab stop, the keyboard, the scroll position and Undo stay, and no tile is written anew", async (t) => {
@@ -686,18 +696,18 @@ test("hide photos: Hidden lists the hidden photos alone; one that is shown again
   assert.equal(v.button(".pp-sub").shown, "73 photos, newest first 1 hidden photo no longer in the album");
   // One is shown again: it keeps its place, without its mark, so Undo has it in sight.
   await p.click(v.tile(D(40)));
-  await p.click(v.step("Show again"));
+  await p.click(v.step("Show again everywhere"));
   assert.deepEqual([v.guids(), v.greyed(), v.where(D(40)), v.show("hidden").textContent], [[A, D(40), D(3)], [A, D(3)], "", "Hidden 2"]);
-  assert.equal(v.said(), "1 photo shown again. Undo");
+  assert.equal(v.said(), "1 photo shown again everywhere. Undo");
   // All photos and back: the list is asked for anew, and the photo is no longer in it. Ticks stay across both lists.
   await p.click(v.tile(A));
   await p.click(v.show("all"));
-  assert.deepEqual([v.tiles().length, v.guids().slice(0, 3), v.ticked(), v.count(), v.said()], [60, [C, A, B], [A], "1 selected", "1 photo shown again. Undo"]);
+  assert.deepEqual([v.tiles().length, v.guids().slice(0, 3), v.ticked(), v.count(), v.said()], [60, [C, A, B], [A], "1 selected", "1 photo shown again everywhere. Undo"]);
   await p.click(v.show("hidden"));
   assert.deepEqual([v.guids(), v.ticked()], [[A, D(3)], [A]]);
   // The last ones shown again: the list is as it was; asked for anew, it says that nothing is hidden.
   await p.click(v.tile(D(3)));
-  await p.click(v.step("Show again"));
+  await p.click(v.step("Show again everywhere"));
   assert.deepEqual([v.guids(), v.greyed(), v.show("hidden").textContent], [[A, D(3)], [], "Hidden"]);
   await p.click(v.show("all"));
   await p.click(v.show("hidden"));
@@ -755,7 +765,7 @@ test("hide photos: the list that could not be loaded says so with Try again; whi
   await p.click(p.hideButton);
   const v = p.view(p.shelf);
   assert.deepEqual([v.dialog.getAttribute("data-state"), v.button(".pp-grid").hidden, v.button(".pp-none").shown], ["failed", true, "The photos could not be loaded: no connection Try again"]);
-  assert.deepEqual(v.steps(), ["Show again (off)", "Hide for all frames (off)"]);
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for all frames (off)"]);
   p.hooks.before = () => {};
   await p.click(v.button('[data-act="pp-retry"]'));
   assert.deepEqual([v.dialog.getAttribute("data-state"), v.tiles().length], ["ready", 6]);
@@ -767,7 +777,7 @@ test("hide photos: the list that could not be loaded says so with Try again; whi
   const step = p.click(v.step("Hide for all frames"));
   await new Promise((done) => setTimeout(done, 10));
   assert.equal(v.said(), "Hiding…");
-  assert.deepEqual(v.steps(), ["Show again (off)", "Hide for all frames (off)"]);
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for all frames (off)"]);
   await p.click(v.tile(B));
   assert.deepEqual(v.ticked(), [A]);
   // A second click on the step while it runs sends nothing more.
@@ -795,7 +805,7 @@ test("hide photos: the page's wiring: Hide photos on the album and on every fram
   // One request per step, whatever the number of photos: the two routes, each called in one place.
   const calls = [...framesSource.matchAll(/call\("POST", "(\/api\/v2\/frames\/hidden\/\w+)"/g)].map(([, path]) => path);
   assert.deepEqual(calls, ["/api/v2/frames/hidden/hide", "/api/v2/frames/hidden/show"]);
-  assert.match(functionSource("hideStep"), /answer = hid \? await call\("POST", "\/api\/v2\/frames\/hidden\/hide", \{ entries \}\) : await call\("POST", "\/api\/v2\/frames\/hidden\/show", \{ entries \}\);/);
+  assert.match(functionSource("hideStep"), /const body = \{ entries, step: stepId\(\) \};\s*const ask = \(\) => \(hid \? call\("POST", "\/api\/v2\/frames\/hidden\/hide", body\) : call\("POST", "\/api\/v2\/frames\/hidden\/show", body\)\);/);
   assert.equal((framesSource.match(/call\("GET", "\/api\/v2\/frames\/photos"\)/g) ?? []).length, 1);
   // The page leaving closes the album's view like a frame's.
   assert.match(functionSource("place"), /for \(const card of cards\.values\(\)\) closePicker\(card\);\s*closePicker\(shelf\);/);
@@ -828,4 +838,250 @@ test("hide photos: the stylesheet: a hidden photo is greyed, its line and the fo
   assert.doesNotMatch(css, /\.fh-row|\.fa-hidden-list|\.fh-img/);
   assert.match(css, /\.fa-hidden\{display:flex;/);
   assert.doesNotMatch(css, /\border\s*:/);
+});
+
+// --- round 2: what the review found --------------------------------------------------------------------------------------
+
+test("hide photos (r2, 1): Undo takes back only the entries its own step made: one that another window showed again and hid anew meanwhile stays hidden, and the line says so", async (t) => {
+  const s = await server(t);
+  const p = await page(t, s);
+  await p.click(p.hideButton);
+  const v = p.view(p.shelf);
+  await p.click(v.tile(A));
+  await p.click(v.tile(B));
+  await p.click(v.step("Hide for all frames"));
+  const t0 = s.clock.now();
+  // Another window shows A again and, a minute later, hides it again: the same photo in the same place, another entry.
+  await s.call("POST", "/api/v2/frames/hidden/show", { body: { entries: [{ photo: A }] } });
+  await s.clock.advance(60_000);
+  await s.call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }] } });
+  p.sent();
+  await p.click(v.undo());
+  assert.deepEqual(p.sent(), [{ line: "POST /api/v2/frames/hidden/show", body: { entries: [{ photo: A, scope: "all", at: t0 }, { photo: B, scope: "all", at: t0 }] } }], "each entry with the time this step hid it at");
+  assert.deepEqual((await s.call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ row) => [row.guid, row.at]), [[A, t0 + 60_000]], "the other window's entry is not this step's to take back");
+  assert.equal(v.said(), "Undone: 1 photo shown again. 1 photo was hidden again from somewhere else meanwhile and stays hidden.");
+  assert.deepEqual([v.greyed(), v.where(A), v.where(B)], [[A], "Hidden for all frames", ""]);
+  assert.equal(v.undo(), null);
+});
+
+test("hide photos (r2, 3): Hidden takes in what became hidden meanwhile, from another window and through Undo; the tiles already listed keep their place, and the ticks, the keyboard and the scroll position stay", async (t) => {
+  const s = await server(t);
+  const p = await page(t, s);
+  await p.click(p.hideButton);
+  const v = p.view(p.shelf);
+  const hide = (/** @type {string[]} */ ...photos) => s.call("POST", "/api/v2/frames/hidden/hide", { body: { entries: photos.map((photo) => ({ photo, scope: "all" })) } });
+  // Nothing is hidden: the list says so.
+  await p.click(v.show("hidden"));
+  assert.deepEqual([v.tiles().length, v.button(".pp-none").shown, v.show("hidden").textContent], [0, "No photo is hidden.", "Hidden"]);
+  // Another window hides a photo. The count and the list agree: the photo is in it.
+  await hide(B);
+  await p.context.refresh();
+  assert.deepEqual([v.show("hidden").textContent, v.guids(), v.dialog.getAttribute("data-state")], ["Hidden 1", [B], "ready"]);
+  assert.deepEqual([v.button(".pp-grid").hidden, v.button(".pp-none").hidden, v.button(".pp-none").shown], [false, true, ""]);
+  // The keyboard is on that photo, it is ticked, and the list is scrolled. Two more become hidden, one of them newer.
+  await p.click(v.tile(B));
+  const body = v.button(".pp-body");
+  body.scrollTop = 120;
+  await hide(C, D(1));
+  await p.context.refresh();
+  assert.deepEqual([v.guids(), v.show("hidden").textContent], [[B, C, D(1)], "Hidden 3"], "they join after it: the photo that was there keeps its place");
+  assert.deepEqual([v.ticked(), doc.activeElement === v.tile(B), v.tile(B).getAttribute("tabindex"), body.scrollTop], [[B], true, "0", 120]);
+  // Through Undo: B is shown again and the list asked for anew, so B is not in it. Undo hides it again: it is back.
+  await p.click(v.button('[data-act="pp-unhide"]'));
+  await p.click(v.show("all"));
+  await p.click(v.show("hidden"));
+  assert.deepEqual([v.guids(), v.show("hidden").textContent], [[C, D(1)], "Hidden 2"]);
+  await p.click(v.undo());
+  assert.deepEqual([v.guids(), v.greyed(), v.show("hidden").textContent], [[C, D(1), B], [C, D(1), B], "Hidden 3"]);
+  // And from an empty list: everything shown again, the list asked for anew, then Undo.
+  for (const guid of [B, C, D(1)]) if (!v.ticked().includes(guid)) await p.click(v.tile(guid));
+  await p.click(v.button('[data-act="pp-unhide"]'));
+  await p.click(v.show("all"));
+  await p.click(v.show("hidden"));
+  assert.deepEqual([v.tiles().length, v.button(".pp-none").shown], [0, "No photo is hidden."]);
+  await p.click(v.undo());
+  assert.deepEqual([v.guids().sort(), v.button(".pp-none").hidden, v.show("hidden").textContent], [[B, C, D(1)].sort(), true, "Hidden 3"]);
+});
+
+test("hide photos (r2, 4): a frame that is removed while its view is open: the page takes its card away; the view is closed first, the note above the displays says why, and the keyboard is on that note", async (t) => {
+  const s = await server(t);
+  await s.inkplate();
+  const p = await page(t, s);
+  const card = p.card("inkplate6");
+  assert.equal(card.el.parent, p.root.querySelector(".fx-list"), "the card is in the page's list, put there by the page");
+  await p.click(card.el.querySelector('[data-act="hide"]'));
+  const v = p.view(card);
+  await p.click(v.tile(A));
+  assert.equal(p.wall(), "");
+  // Another window removes the frame. The page's next overview is without it, and its own list of cards drops the card.
+  assert.equal((await s.call("DELETE", "/api/v2/frames/clients/inkplate6")).status, 200);
+  await p.context.refresh();
+  assert.deepEqual([p.cards.has("inkplate6"), card.el.parent], [false, null], "the card is gone");
+  assert.deepEqual([card.picker, v.dialog.open, v.dialog.parent], [null, false, null], "its view was closed, not left open inside a card that is gone");
+  assert.equal(p.wall(), "Kitchen was removed. Hide photos for it was closed.");
+  const note = /** @type {El} */ (p.root.querySelector(".fx-wall"));
+  assert.match(note.className, / bad$/);
+  assert.deepEqual([note.hidden, p.root.querySelector(".fx-pairing").hidden, note.isConnected], [false, false, true], "said where it stays in sight");
+  assert.deepEqual([doc.activeElement === note, note.getAttribute("tabindex")], [true, "-1"], "the keyboard is on the note, which is still there");
+  // Nothing was sent for the ticked photo, and the album's own view is still to be had.
+  assert.deepEqual(await s.hidden(), []);
+  await p.click(p.hideButton);
+  assert.equal(p.view(p.shelf).dialog.open, true);
+
+  // The same for Choose a photo: its chooser is closed and named in the note.
+  const s2 = await server(t);
+  await s2.inkplate();
+  const p2 = await page(t, s2);
+  const card2 = p2.card("inkplate6");
+  await p2.click(card2.el.querySelector('[data-act="choose"]'));
+  const chooser = /** @type {El} */ (card2.picker.dialog);
+  await s2.call("DELETE", "/api/v2/frames/clients/inkplate6");
+  await p2.context.refresh();
+  assert.deepEqual([card2.picker, chooser.open, chooser.parent, p2.wall()], [null, false, null, "Kitchen was removed. Choose a photo for it was closed."]);
+});
+
+test("hide photos (r2, 5): the step that shows photos again says how far it reaches: Show again everywhere, on the button and in what it did", async (t) => {
+  const s = await server(t);
+  await s.inkplate();
+  await s.ipad();
+  // A is hidden for all frames, for Kitchen and for the iPad.
+  await s.call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }, { photo: A, scope: "frame", frame: "inkplate6" }, { photo: A, scope: "frame", frame: "ipad-wz" }] } });
+  const p = await page(t, s);
+  const card = p.card("inkplate6");
+  await p.click(card.el.querySelector('[data-act="hide"]'));
+  const v = p.view(card);
+  assert.equal(v.where(A), "Hidden for all frames + Kitchen + ipad-wz");
+  assert.deepEqual(v.steps(), ["Show again everywhere (off)", "Hide for Kitchen (off)", "Hide for all frames (off)"]);
+  const button = v.step("Show again everywhere");
+  assert.equal(button.getAttribute("aria-label"), null, "its name for a screen reader is the words on it");
+  await p.click(v.tile(A));
+  await p.click(button);
+  assert.deepEqual(await s.hidden(), [], "every place, the other frame's too: what the button said");
+  assert.equal(v.said(), "1 photo shown again everywhere. Undo");
+  // The album's own view has the same words.
+  assert.match(picker.pickerHtml(null, "fxa", "hide"), /data-act="pp-unhide" data-name="" aria-disabled="true">Show again everywhere<\/button>/);
+});
+
+test("hide photos (r2, 6): an answer that got lost: the page asks for the same step again under its id and gets the first answer, so the step is taken once and Undo is kept", async (t) => {
+  const s = await server(t);
+  const p = await page(t, s);
+  await p.click(p.hideButton);
+  const v = p.view(p.shelf);
+  await p.click(v.tile(A));
+  await p.click(v.tile(B));
+  let lost = 0;
+  p.hooks.answered = (line) => {
+    if (line.startsWith("POST") && lost++ === 0) throw new TypeError("connection lost");
+  };
+  p.requests.length = 0;
+  await p.click(v.step("Hide for all frames"));
+  const posts = p.requests.filter(({ line }) => line === "POST /api/v2/frames/hidden/hide");
+  assert.equal(posts.length, 2, "asked for again");
+  assert.match(String(posts[0].body.step), /^[A-Za-z0-9-]{8,64}$/);
+  assert.deepEqual(posts[1].body, posts[0].body, "the same step, word for word");
+  assert.equal(s.frames.clients.hidden.rev, 1, "carried out once");
+  assert.equal(v.said(), "2 photos hidden for all frames. Undo");
+  assert.deepEqual([v.greyed(), v.ticked()], [[A, B], []]);
+  // Undo is the step's own, and a step of its own with another id.
+  p.requests.length = 0;
+  await p.click(v.undo());
+  assert.deepEqual(await s.hidden(), []);
+  assert.equal(v.said(), "Undone: 2 photos shown again.");
+  const undo = p.requests.find(({ line }) => line === "POST /api/v2/frames/hidden/show");
+  assert.ok(undo && typeof undo.body.step === "string" && undo.body.step !== posts[0].body.step);
+});
+
+test("hide photos (r2, 6): when pixdcon cannot be reached for the step again either, the failure is said until an overview shows that the step was carried out after all; a step pixdcon refused is not asked for again", async (t) => {
+  const s = await server(t);
+  const p = await page(t, s);
+  await p.click(p.hideButton);
+  const v = p.view(p.shelf);
+  await p.click(v.tile(A));
+  await p.click(v.tile(B));
+  // Every answer is lost for a while, the overview's too: pixdcon hides the photos, and the page cannot know.
+  let down = true;
+  p.hooks.answered = () => {
+    if (down) throw new TypeError("connection lost");
+  };
+  await p.click(v.step("Hide for all frames"));
+  assert.equal(v.said(), "Not hidden: connection lost");
+  assert.match(v.button(".pp-said").className, / bad$/);
+  assert.deepEqual([v.greyed(), v.ticked(), v.undo()], [[], [A, B], null], "nothing is shown as hidden");
+  // The connection is back. The next overview shows the photos hidden: the line no longer says they are not.
+  down = false;
+  assert.deepEqual([await s.hidden(), s.frames.clients.hidden.rev], [[`${A} all`, `${B} all`], 1]);
+  await p.context.refresh();
+  assert.equal(v.said(), "pixdcon did not answer, but the photos are hidden now.");
+  assert.doesNotMatch(v.button(".pp-said").className, / bad$/);
+  assert.deepEqual([v.greyed(), v.ticked()], [[A, B], [A, B]], "marked from pixdcon's own list; still ticked, to show them again");
+
+  // A step that never reaches pixdcon: asked for twice, said, and later overviews change nothing about it.
+  await p.click(v.tile(A));
+  await p.click(v.tile(B));
+  await p.click(v.tile(C));
+  p.hooks.before = (line) => {
+    if (line.startsWith("POST")) throw new TypeError("no connection");
+  };
+  p.requests.length = 0;
+  await p.click(v.step("Hide for all frames"));
+  assert.equal(p.requests.filter(({ line }) => line.startsWith("POST")).length, 2);
+  assert.equal(v.said(), "Not hidden: no connection");
+  p.hooks.before = () => {};
+  await p.context.refresh();
+  await p.context.refresh();
+  assert.deepEqual([v.said(), v.greyed(), v.ticked(), await s.hidden()], ["Not hidden: no connection", [A, B], [C], [`${A} all`, `${B} all`]]);
+
+  // pixdcon refuses a step (here: a tick that is no photo): that is its answer. Asked once, nothing of it is hidden.
+  p.shelf.picker.marked.add("not a photo!");
+  p.requests.length = 0;
+  await p.click(v.step("Hide for all frames"));
+  assert.equal(p.requests.filter(({ line }) => line.startsWith("POST")).length, 1, "an answer is an answer");
+  assert.equal(v.said(), "Not hidden: photo is a photoGuid");
+  assert.deepEqual([v.greyed(), await s.hidden()], [[A, B], [`${A} all`, `${B} all`]], "C, in the same step, is not hidden either");
+  // How the page tells the two apart: pixdcon's refusal carries its status; no answer, or a cut one, does not.
+  const failure = async (/** @type {() => Promise<unknown>} */ ask) => ask().then(() => assert.fail("it fails"), (error) => [api.refused(error), api.reason(error)]);
+  assert.deepEqual(await failure(() => api.call("POST", "/api/v2/frames/hidden/hide", { entries: [] })), [true, "entries is a list of 1 to 1000 photos"]);
+  p.hooks.before = () => {
+    throw new TypeError("no connection");
+  };
+  assert.deepEqual(await failure(() => api.call("POST", "/api/v2/frames/hidden/hide", { entries: [] })), [false, "no connection"]);
+});
+
+test("hide photos (r2, 8): where a photo is hidden can be read without a pointer: on a narrow window and on a screen that has no hover the line wraps and is not cut", async () => {
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  const rule = "@media (hover:none),(max-width:560px){.pp-where{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;min-height:36px}}";
+  assert.ok(css.includes(rule), "the line wraps where its tooltip cannot be had");
+  assert.ok(css.indexOf(".pp-where{display:block;") < css.indexOf(rule), "after the line's own rule, so it is the one that counts there");
+  // Wide and with a pointer the line is one line of a fixed height, whole in its tooltip.
+  assert.match(css, /\.pp-where\{display:block;min-height:18px;[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis\}/);
+  assert.match(functionSource("paintHide"), /setAttr\(where, "title", mine\.where \|\| null\);/);
+});
+
+test("hide photos (r2, 9): a choice of Choose a photo that fails after its chooser was closed and Hide photos opened is said on the card, where a choice's outcome is said, not put into the hiding view", async (t) => {
+  const s = await server(t);
+  await s.inkplate();
+  const p = await page(t, s);
+  const card = p.card("inkplate6");
+  // Choose a photo: pick one, choose it. Its request is on its way.
+  await p.click(card.el.querySelector('[data-act="choose"]'));
+  const chooser = /** @type {El} */ (card.picker.dialog);
+  assert.equal(chooser.getAttribute("data-purpose"), null, "the chooser, to choose");
+  await p.click(chooser.querySelectorAll("button.pp-tile")[1]);
+  /** @type {any} */
+  const gate = Promise.withResolvers();
+  p.hooks.before = (line) => (line.endsWith("/next") ? gate.promise : undefined);
+  const choosing = p.click(chooser.querySelector('[data-act="pp-choose"]'));
+  await new Promise((done) => setTimeout(done, 10));
+  assert.equal(card.picking, true);
+  // The chooser is closed and Hide photos opened on the same frame.
+  await p.click(chooser.querySelector('[data-act="pp-close"]'));
+  await p.click(card.el.querySelector('[data-act="hide"]'));
+  const v = p.view(card);
+  assert.equal(card.picker.purpose, "hide");
+  // The choice fails.
+  gate.reject(new TypeError("no connection"));
+  await choosing;
+  assert.deepEqual([card.cmdNote?.text, card.cmdNote?.tone], ["Not chosen: no connection", "bad"], "on the card");
+  assert.deepEqual([card.picker.error, v.said(), v.dialog.open], ["", "", true], "the hiding view has nothing of it, and stays as it was");
+  assert.equal(card.picking, false);
 });

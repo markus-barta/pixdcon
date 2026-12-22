@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1597",
+      "site": "src/frames/clients.js:1618",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1598",
+      "site": "src/frames/clients.js:1619",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1598",
+      "site": "src/frames/clients.js:1619",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -508,7 +508,7 @@
       "why": "reads one album photo file and changes nothing"
     },
     {
-      "site": "src/frames/service.js:171",
+      "site": "src/frames/service.js:181",
       "id": "work:this.clients.load#1",
       "input": "clients.json read at the start",
       "metadata": "none",
@@ -516,7 +516,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:543",
+      "site": "src/frames/service.js:553",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -524,7 +524,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:543",
+      "site": "src/frames/service.js:553",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -532,7 +532,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:699",
+      "site": "src/frames/service.js:709",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -548,7 +548,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:1846",
+      "site": "web/frames/frames.js:1908",
       "id": "timer:setTimeout#1",
       "input": "the wait before pixdcon is asked again how the photo stands whose Send or Remove got no answer",
       "metadata": "the photo's guid, the error of the request, the dialog's abort signal (Remove under the picture has none)",
@@ -556,7 +556,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:1847",
+      "site": "web/frames/frames.js:1909",
       "id": "listener:stop.addEventListener(\"abort\")#1",
       "input": "the send dialog was closed while it is not known whether the photo was sent or removed",
       "metadata": "the wait it belongs to",
@@ -564,7 +564,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:3536",
+      "site": "web/frames/frames.js:3620",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, the photo chooser's dialog included (PIXD-186: it sits inside a frame's card)",
       "metadata": "none",
@@ -580,7 +580,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:3537",
+      "site": "web/frames/frames.js:3621",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -588,7 +588,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3538",
+      "site": "web/frames/frames.js:3622",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -596,7 +596,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3539",
+      "site": "web/frames/frames.js:3623",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here)",
       "metadata": "none",
@@ -604,7 +604,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3540",
+      "site": "web/frames/frames.js:3624",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the link editor or the photo chooser), Enter in a typed settings field, and in the photo chooser the arrow, Home, End and page keys and Enter (PIXD-186)",
       "metadata": "none",
@@ -612,7 +612,7 @@
       "test": "test/frames/page.test.js: photo chooser keyboard in the page:"
     },
     {
-      "site": "web/frames/frames.js:3541",
+      "site": "web/frames/frames.js:3625",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -621,7 +621,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3542",
+      "site": "web/frames/frames.js:3626",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -630,7 +630,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3553",
+      "site": "web/frames/frames.js:3637",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -646,7 +646,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:3589",
+      "site": "web/frames/frames.js:3673",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",
@@ -712,7 +712,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:385",
+      "site": "src/frames/service.js:395",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -720,7 +720,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:699",
+      "site": "src/frames/service.js:709",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",
@@ -758,7 +758,7 @@
       "input": "an HTTP request of the page: POST /api/v2/frames/hidden/show, with one photo or a list of them (PIXD-200)",
       "metadata": "none: a command of the page; the body names the photos, each with where it is shown again (or wherever it is hidden)",
       "fence": "none",
-      "why": "the whole list is checked before anything changes (one entry that is not valid refuses all); then one synchronous, idempotent change of the left-out lists (one rev, one wake of a waiting poll), written to clients.json before the answer, which lists the entries that went",
+      "why": "the whole list is checked before anything changes (one entry that is not valid refuses all, a photo sent to one frame among them, and so does a step that would take more than 1000 entries away); a step named by an id pixdcon answered before gets that first answer again and changes nothing (the last 64 steps, in memory); else one synchronous, idempotent change of the left-out lists: what would go is found first and taken together, an entry named with the time it was left out at only while it still has that time; one rev, one wake of a waiting poll; written to clients.json before the answer, which lists the entries that went and those it kept",
       "test": "test/contract/frames-api.test.js: frames: the page shows photos again (PIXD-200)"
     },
     {
@@ -1218,7 +1218,7 @@
       "id": "route:server.route#45",
       "input": "the page hides photos, for all frames or for one, several in one request (POST /api/v2/frames/hidden/hide, PIXD-200)",
       "metadata": "none: a command of the page; the body names the photos, each with where it is hidden, and for one that is put back the time it had",
-      "fence": "the whole list is checked before anything changes (1 to 1000 entries; one that is not valid, or names an unknown frame, refuses all); then one synchronous change of the left-out lists without an await in it: an entry that is there stays with its time, a choice of a hidden photo is taken back on the frames it reaches (clients.js hide), one rev and one wake of a waiting poll for the whole list; written to clients.json before the answer, which lists exactly the entries that are new, so the page's Undo takes back those and no other",
+      "fence": "the whole list is checked before anything changes (1 to 1000 entries; one that is not valid, names an unknown frame or is a photo sent to one frame, refuses all); a step named by an id pixdcon answered before gets that first answer again and is not carried out a second time (the last 64 steps, in memory; a refused step is not kept), so a page whose answer got lost asks again and nothing happens twice; else one synchronous change of the left-out lists without an await in it: an entry that is there stays with its time, a choice of a hidden photo is taken back on the frames it reaches (clients.js hide), one rev and one wake of a waiting poll for the whole list; written to clients.json before the answer, which lists exactly the entries that are new, so the page's Undo takes back those and no other",
       "test": "test/contract/frames-api.test.js: frames: the page hides photos (PIXD-200): all or nothing"
     },
     {
