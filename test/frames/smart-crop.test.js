@@ -419,7 +419,8 @@ test("smart compatibility: fill and fit bytes from 33db610, both renderers", asy
   );
 });
 
-test("smart API: three frame types, authenticated tablet, manual override, restart, ETags and replacement", async (t) => {
+// It renders for real for three frame types: 18 s on an idle Mac, 21 to 23 s on a CI runner, over the 20 s every test gets (PIXD-210).
+test("smart API: three frame types, authenticated tablet, manual override, restart, ETags and replacement", { timeout: 40000 }, async (t) => {
   requireNetGuard();
   /** @type {HttpServer|undefined} */
   let server;
