@@ -418,7 +418,7 @@ function paintAlbum(album, now) {
       none: `<span class="st">${dot("idle")}No album</span>`,
       syncing: `<span class="st">${icon("spinner")}Syncing</span>`,
       error: `<span class="st bad">${dot("bad")}Last sync failed</span>`,
-      ok: `<span class="st ok">${dot("ok")}${album.transitioning ? "Showing the previous album until the new photos are ready" : `Up to date, ${agoHtml(album.lastOkAt)}`}</span>`,
+      ok: `<span class="st ok">${dot("ok")}${`Up to date, ${agoHtml(album.lastOkAt)}`}</span>`,
       idle: `<span class="st">${dot("idle")}Not synced yet</span>`,
     }[state],
   );
@@ -470,6 +470,8 @@ function paintAlbum(album, now) {
     ui.rate = { bytes: 0, at: 0, value: 0 };
   }
 
+  // Another link was set: whatever its sync is doing, these are the photos of the one before until it is through.
+  q(".fa-old").hidden = album.transitioning !== true;
   const error = q(".fa-error");
   error.hidden = !(album.lastError && !album.syncing);
   setHtml(error, album.lastError ? `${icon("alert")}<span><b>The last sync failed.</b> ${esc(album.lastError)}</span>` : "");
@@ -1092,16 +1094,19 @@ function lookNoteOnCard(card, guid, failed) {
  * instead of a step. One request about the frame's picture at a time (`picking`).
  *
  * @param {string} name @param {string} guid
- * @returns {Promise<string>} "" when it went through, else why not
+ * @returns {Promise<{why: string, now?: boolean}>} why it did not go through, "" when it did; `now`: the frame shows that
+ *   photo already, so nothing is to come
  */
 async function chooseFor(name, guid) {
   const card = cards.get(name);
-  if (!card) return "The frame was removed.";
-  if (card.picking) return "Another request about this frame's picture is on its way. Try again in a moment.";
+  if (!card) return { why: "The frame was removed." };
+  if (card.picking) return { why: "Another request about this frame's picture is on its way. Try again in a moment." };
   card.picking = true;
   let failed = "";
+  let now = false;
   try {
     const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: guid });
+    now = !answer.next;
     const entry = data?.render?.frames?.[name];
     if (entry) entry.next = answer.next ?? null;
     card.cmdNote = null;
@@ -1110,7 +1115,7 @@ async function chooseFor(name, guid) {
   }
   card.picking = false;
   if (!failed) void refresh();
-  return failed;
+  return { why: failed, now };
 }
 
 /** When a photo chosen now comes to a frame, in words. @param {any} frame @param {any[]|undefined} rendered the renders it has */
@@ -2687,6 +2692,7 @@ function mount(target) {
           <ol class="fa-steps" aria-label="Steps of the sync"></ol>
           <dl class="fa-stats"></dl>
         </div>
+        <p class="fa-old" role="status" hidden>These are the photos of the previous album, until those of the new link are ready.</p>
         <p class="fa-error" role="alert" hidden></p>
         <div class="fa-intro" hidden>
           <h4>No album yet</h4>

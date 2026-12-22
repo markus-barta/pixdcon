@@ -65,10 +65,14 @@
 .ga-none{display:flex;flex-direction:column;align-items:center;gap:12px;padding:72px 0;color:var(--text-2);text-align:center}
 .ga-none .i{color:var(--text-3)}
 
-.ga-bar{position:fixed;left:50%;bottom:20px;z-index:20;transform:translateX(-50%);display:flex;align-items:center;flex-wrap:wrap;gap:8px;width:max-content;max-width:min(880px,calc(100vw - 32px));padding:10px 12px 10px 18px;border:1px solid var(--line);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
+.ga-bar{position:fixed;left:50%;bottom:20px;z-index:20;transform:translateX(-50%);display:grid;gap:10px;width:max-content;max-width:min(880px,calc(100vw - 32px));padding:10px 12px 10px 18px;border:1px solid var(--line);border-radius:14px;background:var(--raised);box-shadow:var(--shadow)}
+.ga-out,.ga-pick{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.ga-out{flex-wrap:nowrap}
+.ga-out + .ga-pick{padding-top:10px;border-top:1px solid var(--line)}
 .ga-bar b{margin-right:4px;font-weight:600;white-space:nowrap}
-.ga-bar > .i{flex:none;color:var(--ok)}
-.ga-bar[data-tone="bad"] > .i{color:var(--bad)}
+.ga-out .i{flex:none}
+.ga-out > .i{color:var(--ok)}
+.ga-out[data-tone="bad"] > .i{color:var(--bad)}
 .ga-bar .btn{height:36px}
 .ga-said{flex:0 1 auto;min-width:0;margin-right:6px;font-size:13px;line-height:20px}
 .ga-sel,.ga-do{display:flex;flex-wrap:wrap;gap:8px}
@@ -101,6 +105,9 @@
 [aria-checked="mixed"] > .gv-sw::after{left:11px;top:10px;height:4px;border-radius:2px}
 .gv-f{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:10px 0;border-bottom:1px solid var(--line)}
 .gv-ft small{display:block;min-height:18px;font-size:12px;line-height:18px;color:var(--text-2)}
+.gv-rk{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}
+.gv-rk:empty,.gv-self:empty{display:none}
+.gv-self{margin:10px 0 0;font-size:12px;line-height:18px;color:var(--text-2)}
 .gv-f .lk-photo{grid-column:1/-1}
 .gv-f .lk-photo .select{flex:1;width:auto;min-width:0}
 .gv-note{position:sticky;bottom:-20px;display:flex;align-items:flex-start;gap:8px;margin:auto -20px -20px;padding:12px 20px 16px;background:var(--surface);font-size:13px;line-height:20px;color:var(--text-2)}
@@ -131,7 +138,8 @@
   .ga-r{display:none}
   .ga-bar{bottom:12px;width:calc(100vw - 24px);max-width:none;padding:12px}
   .ga-bar .btn{height:40px}
-  .ga-bar b{flex:1 1 100%}
+  .ga-sel{margin-left:auto}
+  .ga-do{flex:1 1 100%}
   .ga-said{flex:1 1 0}
   .ga-do{padding-left:0;border-left:0}
   .ga-x,.gv-x{width:40px}

@@ -80,8 +80,11 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @typedef {{key: string, scope: "all"|"frame", frame: string|null, at: number}} HiddenEntry */
 /** Where one photo is left out: of every frame (since when, null when it is not), and of which frames by their own lists.
  * @typedef {{all: number|null, frames: Map<string, number>}} HiddenPlace */
-/** One photo whose places a change moved: where it was left out, and where it is now.
- * @typedef {{key: string, was: HiddenPlace, now: HiddenPlace}} HiddenMove */
+/** What a frame was to show before a photo of it was hidden, and after: its choice and its card (`playOf`).
+ * @typedef {{name: string, before: string, after: string}} PlayMove */
+/** One photo whose places a change moved: where it was left out, where it is now, the number of that move (a later one
+ * has another), and the frames that lost a choice or a comparison of it.
+ * @typedef {{key: string, was: HiddenPlace, now: HiddenPlace, tick: number, plays: PlayMove[]}} HiddenMove */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
 /** @typedef {{guid: string, taken?: string}} AlbumPlace */
 /** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number, taken?: string, replaced?: true}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft. `replaced`: another was sent after it, so it is never again the last one, also when that other one is removed. `taken`: the day it was taken, only while it is drawn (sent-photos.js SENT_POLICY). It stands here and nowhere else: not in the source's fingerprint, not in a pointer */
@@ -203,6 +206,12 @@ function reviveHidden(raw, names) {
   return { rev: Number.isInteger(raw?.rev) && raw.rev >= 0 ? raw.rev : 0, all: entries(raw?.all), frames };
 }
 
+/** What a frame is to show, as `withdraw` changes it: the choice with its place in the playlist, the card, and what
+ * waits for the frame. */
+const PLAY = /** @type {const} */ (["playlist", "testCard", "comparisonPhoto", "pictureActions"]);
+/** @param {Playback} state @returns {string} */
+const playOf = (state) => JSON.stringify(PLAY.map((key) => state[key] ?? null));
+
 /** @param {HiddenPlace} place @param {string} name @returns {boolean} the frame leaves the photo out */
 const leavesOut = (place, name) => place.all !== null || place.frames.has(name);
 
@@ -320,6 +329,10 @@ export class FrameClients {
      * @type {{rev: number, all: Map<string, number>, frames: Map<string, Map<string, number>>}}
      */
     this.hidden = { rev: 0, all: new Map(), frames: new Map() };
+    /** The number of each photo's last move in those lists since the start: Undo of a move holds only while no later one
+     * was made, also when the later ones left the lists as they were. @type {Map<string, number>} */
+    this.moved = new Map();
+    this.moves = 0;
     /** One canonical row per scope. Preserve the exact old GUID for independent iPad syncs.
      * @type {Map<string,string>} 2026ff key -> legacy photoGuid */
     this.legacyGuids = new Map();
@@ -669,6 +682,7 @@ export class FrameClients {
       throw new HttpError(409, "name_taken", "A frame with that name already exists");
     const password = randomBytes(24).toString("base64url");
     this.clients.set(name, this.#revive({ type: "openpaper", tokenSha256: tokenHash(password), room: room.trim(), pairedAt: this.deps.clock.now(), settings: defaultsOf(schemaFor("openpaper")), playlist: { seed: `r${this.deps.clock.now().toString(36)}` } }));
+    this.#startWithout(name);
     this.#dirty();
     return { path: `/api/v2/clients/${name}/current.bmp`, user: name, password };
   }
@@ -869,16 +883,6 @@ export class FrameClients {
       existing.pairedAt = this.deps.clock.now();
     } else {
       const schema = schemaFor(request.type);
-      // A new frame starts without the photos that are hidden on every frame, also when that was said frame by frame.
-      // (With a single frame its own list says nothing of others: "this frame" there may well mean this frame.)
-      const others = [...this.clients.keys()];
-      if (others.length > 1) {
-        const lists = others.map((other) => this.hidden.frames.get(other) ?? new Map());
-        this.#move([...lists[0].keys()].filter((key) => lists.every((list) => list.has(key))), (place) => {
-          place.all ??= Math.max(...place.frames.values());
-          place.frames.clear();
-        });
-      }
       this.clients.set(name, {
         type: request.type,
         displayName: "",
@@ -901,6 +905,7 @@ export class FrameClients {
         nextCommand: 1,
         playlist: { seed: `r${this.deps.clock.now().toString(36)}`, rounds: [], handed: [] },
       });
+      this.#startWithout(name);
     }
     this.pairing = this.pairing.filter((p) => p.name !== name);
     this.deps.logger.info(`[Frames] ${name} paired${from ? ` (accepted from ${from})` : ""}`);
@@ -962,24 +967,51 @@ export class FrameClients {
   }
 
   /**
-   * Undo of a change of the page: each photo is left out again where it was, with the times it had. A photo that
-   * was changed since then, by a frame or in another window, stays as it is now.
+   * Undo of a change of the page: each photo is left out again where it was, with the times it had, and a frame that
+   * lost a choice or a comparison of it has that again, unless it was given something else since. A photo that was
+   * hidden or shown again since then, by a frame or in another window, stays as it is now.
    *
    * @param {HiddenMove[]} moves what the change answered
    * @returns {{moves: HiddenMove[], kept: string[]}} what went back, and the keys of the photos that stay
    */
   takeBack(moves) {
-    const back = new Map(moves.map(({ key, was, now }) => [this.hiddenKey(key), { was, now }]));
+    /** @type {Map<string, HiddenMove>} */
+    const back = new Map();
     /** @type {string[]} */
     const kept = [];
+    for (const move of moves) {
+      const key = this.hiddenKey(move.key);
+      if (this.moved.get(key) === move.tick) back.set(key, move);
+      else kept.push(key);
+    }
     const done = this.#move([...back.keys()], (place, key) => {
-      const { was, now } = /** @type {{was: HiddenPlace, now: HiddenPlace}} */ (back.get(key));
-      // (A frame removed meanwhile took its own list with it: that is no other change of the photo.)
-      const still = { all: now.all, frames: new Map([...now.frames].filter(([name]) => this.clients.has(name))) };
-      if (!samePlace(place, still)) kept.push(key);
-      else [place.all, place.frames] = [was.all, new Map([...was.frames].filter(([name]) => this.clients.has(name)))];
+      const { was } = /** @type {HiddenMove} */ (back.get(key));
+      // (A frame removed meanwhile took its own list with it.)
+      [place.all, place.frames] = [was.all, new Map([...was.frames].filter(([name]) => this.clients.has(name)))];
     });
+    // The last one lost comes back first: each is put back on what the one before it left.
+    for (const { key, plays } of [...back.values()].reverse())
+      for (const { name, before, after } of plays) {
+        const client = this.clients.get(name);
+        if (!client || leavesOut(this.#placeOf(this.hiddenKey(key)), name)) continue;
+        for (const state of this.#playbacks(client))
+          if (playOf(state) === after) JSON.parse(before).forEach((/** @type {any} */ value, /** @type {number} */ i) => {
+            if (value === null && PLAY[i] !== "comparisonPhoto") delete state[PLAY[i]];
+            else /** @type {any} */ (state)[PLAY[i]] = value;
+          });
+      }
     return { moves: done, kept };
+  }
+
+  /** A new frame starts without the photos that are hidden on every frame there is, also when that was said frame by
+   * frame; the others' own lists stay as they are. @param {string} name */
+  #startWithout(name) {
+    const lists = [...this.clients.keys()].filter((other) => other !== name).map((other) => this.hidden.frames.get(other) ?? new Map());
+    if (!lists.length) return;
+    const own = new Map([...lists[0]].filter(([key]) => lists.every((list) => list.has(key))).map(([key]) => [key, Math.max(...lists.map((list) => list.get(key) ?? 0))]));
+    if (!own.size) return;
+    this.hidden.frames.set(name, own);
+    this.#hiddenChanged();
   }
 
   /** @param {string} key @returns {HiddenPlace} where the photo is left out now */
@@ -1014,10 +1046,19 @@ export class FrameClients {
         const list = this.hidden.frames.get(name) ?? new Map();
         this.hidden.frames.set(name, list.set(key, at));
       }
+      /** @type {PlayMove[]} */
+      const plays = [];
       for (const [name, client] of this.clients)
         if (leavesOut(now, name) && !leavesOut(was, name))
-          for (const state of this.#playbacks(client)) withdraw(state, (one) => this.hiddenKey(legacyKey(one)) === key, this.#choose);
-      moves.push({ key, was, now });
+          for (const state of this.#playbacks(client)) {
+            const before = playOf(state);
+            withdraw(state, (one) => this.hiddenKey(legacyKey(one)) === key, this.#choose);
+            const after = playOf(state);
+            if (before !== after) plays.push({ name, before, after });
+          }
+      this.moves += 1;
+      this.moved.set(key, this.moves);
+      moves.push({ key, was, now, tick: this.moves, plays });
     }
     for (const [name, list] of [...this.hidden.frames]) if (list.size === 0) this.hidden.frames.delete(name);
     if (moves.length) this.#hiddenChanged();
@@ -1047,6 +1088,8 @@ export class FrameClients {
     for (const [guid, newKey] of matches) {
       if (!this.#rememberPair(newKey, guid)) continue;
       const oldKey = legacyKey(guid);
+      const tick = this.moved.get(oldKey);
+      if (tick !== undefined && !this.moved.has(newKey)) this.moved.set(newKey, tick);
       for (const list of [this.hidden.all, ...this.hidden.frames.values()]) {
         if (list.has(newKey)) changed = true;
         const at = list.get(oldKey);

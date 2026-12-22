@@ -165,8 +165,8 @@ export function registerFrameRoutes(server, frames) {
     const photos = await frames.availablePhotos(ctx.params.name, reviewShape(ctx));
     // OpenPaper: which of them have renders, so the chooser says what comes without waiting (PIXD-190).
     const renders = clients.get(ctx.params.name).type === "openpaper" ? { renders: frames.renders.photoRenders(ctx.params.name) } : {};
-    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })), ...renders });
-  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape. OpenPaper adds the cached renders of those photos by guid; fits: the render this frame would show now", ok: "{photos: [{guid, taken}], renders?: {<guid>: [{look, mixing, kind, fits}]}}", errors: "400 invalid_shape" });
+    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })), excluded: frames.excludedPhotos(ctx.params.name, reviewShape(ctx)), ...renders });
+  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape. excluded: why another photo that is not hidden is not among them. OpenPaper adds the cached renders of those photos by guid; fits: the render this frame would show now", ok: "{photos: [{guid, taken}], excluded: {<guid>: \"unreadable\" | \"format\"}, renders?: {<guid>: [{look, mixing, kind, fits}]}}", errors: "400 invalid_shape" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);

@@ -109,16 +109,17 @@ export function badgeOf(place, scope, titleOf) {
 }
 
 /**
- * The changes that bring photos to where they are wanted, on the frames chosen: only what is not so yet, and photos
- * that change alike together. What concerns every frame is asked for as "all", so a frame that is paired later
- * starts the same way.
+ * The changes that say how photos are to be on the frames chosen: every photo in question on each of these frames,
+ * also where this page thinks it is so already, since a frame may have changed that a moment ago and the last action
+ * counts. Photos that go the same way go together. What concerns every frame is asked for as "all", so a frame that is
+ * paired later starts the same way.
  *
  * @param {string[]} guids the photos in question
- * @param {{scope: string[], names: string[], places: Places}} at
+ * @param {{scope: string[], names: string[]}} at
  * @param {(guid: string, name: string) => boolean} hide whether the photo is to be hidden on that frame ("" without frames)
- * @returns {Change[]} none when everything is so already
+ * @returns {Change[]}
  */
-export function changesTo(guids, { scope, names, places }, hide) {
+export function changesTo(guids, { scope, names }, hide) {
   /** @type {Map<string, Change>} */
   const groups = new Map();
   /** @param {boolean} off @param {string[]} frames @param {string} guid */
@@ -130,14 +131,12 @@ export function changesTo(guids, { scope, names, places }, hide) {
     groups.set(key, group);
   };
   for (const guid of guids) {
-    const place = places.get(guid);
     if (!names.length) {
-      const want = hide(guid, "");
-      if (want !== Boolean(place?.all)) add(want, [], guid);
+      add(hide(guid, ""), [], guid);
       continue;
     }
-    const off = scope.filter((name) => hide(guid, name) && !hiddenOn(place, name));
-    const on = scope.filter((name) => !hide(guid, name) && hiddenOn(place, name));
+    const off = scope.filter((name) => hide(guid, name));
+    const on = scope.filter((name) => !hide(guid, name));
     if (off.length) add(true, off, guid);
     if (on.length) add(false, on, guid);
   }
@@ -270,23 +269,18 @@ export function effectsOf({ before, after, photos, clients, rendering = {}, titl
       continue;
     }
     const { now, next } = marksOf(client, rendering[client.name], photos);
-    const it = mine.size === 1 ? "it" : "one of them";
-    if (mine.has(next)) said.push(`${it === "it" ? "It" : "One of them"} was up next on ${title}: that choice is taken back.`);
-    if (mine.has(now)) said.push(`${title} may still show ${it} until its next ${client.type === "openpaper" ? "fetch" : "sync"}.`);
+    if (mine.has(next)) said.push(`The photo that was up next on ${title} is hidden now: that choice is taken back.`);
+    if (mine.has(now)) said.push(`${title} may still show a hidden photo until its next ${client.type === "openpaper" ? "fetch" : "sync"}.`);
   }
   return said;
 }
 
-/**
- * Why a frame would not show a photo that is not hidden on it: pixdcon does not offer it for that frame.
- *
- * @param {any} frame @param {string} guid
- * @returns {string} a word or two, for a tile and for the photo's own view
- */
-export function whyNot(frame, guid) {
-  if ((frame.skippedPhotos ?? []).some((/** @type {any} */ photo) => photo?.guid === guid)) return "Not readable";
-  return frame.settings?.match_orientation === true && frame.orientationFallback !== true ? "Other format" : "Not available";
-}
+/** Why a frame would not show a photo that is not hidden on it, as pixdcon says it (`excluded`), in the words of a tile
+ * and of a sentence. */
+export const REASONS = /** @type {Record<string, {tile: string, line: string}>} */ ({
+  format: { tile: "Other format", line: "in another format" },
+  unreadable: { tile: "Not readable", line: "not readable" },
+});
 
 /** @param {Photo} photo @returns {string} what a screen reader hears of a photo */
 export function photoName(photo) {

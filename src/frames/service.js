@@ -905,6 +905,7 @@ export class FramesService {
       pairing: this.clients.pendingPairing(),
       // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
       hidden: this.#hiddenRows(this.clients.hiddenEntries()),
+      hiddenRev: this.clients.hidden.rev,
     };
   }
 
@@ -935,11 +936,9 @@ export class FramesService {
    * iCloud's photoGuids (UUIDs) no id can be read two ways.
    * @param {unknown} id @param {string|null} [frame] the frame that sends it @returns {string|null}
    */
-  #keyOf(id, frame = /** @type {string|null} */ (null)) {
+  #keyOf(id, frame = /** @type {string|null} */ (null), album = this.#albumIndex()) {
     if (typeof id !== "string") return null;
-    const photos = this.deps.album.photos();
-    const upper = id.toUpperCase();
-    const named = photos.find((photo) => photo.guid.toUpperCase() === upper);
+    const named = album.byName.get(id.toUpperCase());
     if (named) return keyOfGuid(named.guid);
     // A photo left out already, under this name: the same key, also after it left the album.
     if (/^[A-Za-z0-9_-]{1,80}$/.test(id) && this.clients.isHiddenKey(keyOfGuid(id))) return keyOfGuid(id);
@@ -947,24 +946,40 @@ export class FramesService {
     // digits of its render), whatever its guid's shape. A UUID's image id from older settings is read by photoKeyOf.
     const image = /^([A-Za-z0-9_]{1,64})-[0-9a-f]{6}$/.exec(id);
     const drawn = image && frame && CLIENT_TYPES[this.clients.get(frame).type].capabilities.includes("images")
-      ? photos.find((photo) => keyOfGuid(photo.guid) === image[1].toUpperCase())
+      ? album.byKey.get(image[1].toUpperCase())
       : undefined;
     if (drawn && this.#idOf(/** @type {string} */ (frame), drawn.guid) === id) return keyOfGuid(drawn.guid);
     return photoKeyOf(id);
   }
 
+  /** The album's photos by their guid in capitals and by their key (keyOfGuid), as it stands now: made once for a list of
+   * photos, so a list as long as the album is not looked up photo by photo in it.
+   * @returns {{byName: Map<string, AlbumPhoto>, byKey: Map<string, AlbumPhoto>}} */
+  #albumIndex() {
+    /** @type {Map<string, AlbumPhoto>} */
+    const byName = new Map();
+    /** @type {Map<string, AlbumPhoto>} */
+    const byKey = new Map();
+    for (const photo of this.deps.album.photos()) {
+      const [name, key] = [photo.guid.toUpperCase(), keyOfGuid(photo.guid)];
+      if (!byName.has(name)) byName.set(name, photo);
+      if (!byKey.has(key)) byKey.set(key, photo);
+    }
+    return { byName, byKey };
+  }
+
   /** @param {string} key a photo's key (photoKeyOf) @returns {string} the album's photoGuid for it, else the dashed form of 32 hex digits, else the key */
-  #guidOfKey(key) {
+  #guidOfKey(key, album = this.#albumIndex()) {
     if (this.clients.legacyGuids.has(key)) return key;
-    const known = this.deps.album.photos().find((photo) => keyOfGuid(photo.guid) === key);
+    const known = album.byKey.get(key);
     if (known) return known.guid;
     return /^[0-9A-F]{32}$/.test(key) ? `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20)}` : key;
   }
 
   /** @param {string} key a photo's key as the left-out lists have it (clients.js hiddenKey) @returns {string} the album's photoGuid for it, from whichever source the album is, else as #guidOfKey */
-  #albumGuid(key) {
+  #albumGuid(key, album = this.#albumIndex()) {
     const legacy = this.clients.legacyGuids.get(key);
-    return legacy && this.deps.album.photo(legacy) ? legacy : this.#guidOfKey(key);
+    return legacy && this.deps.album.photo(legacy) ? legacy : this.#guidOfKey(key, album);
   }
 
   /**
@@ -996,10 +1011,11 @@ export class FramesService {
     const client = this.clients.get(name);
     if (CLIENT_TYPES[client.type].settingsBy !== "frame") return {};
     const lists = this.clients.hiddenLists(name);
+    const album = this.#albumIndex();
     const guids = (/** @type {string} */ key) => {
       const legacy = this.clients.legacyGuids.get(key);
       return legacy && client.state?.albumSource !== "photos-shared-album"
-        ? [key, legacy] : [this.#guidOfKey(key)];
+        ? [key, legacy] : [this.#guidOfKey(key, album)];
     };
     return { hidden: { rev: lists.rev, all: lists.all.flatMap(guids), device: lists.device.flatMap(guids) } };
   }
@@ -1062,7 +1078,8 @@ export class FramesService {
       if (!step) throw new HttpError(409, "step_unknown", "pixdcon no longer knows this step, so it cannot be undone");
       ({ moves, kept } = this.clients.takeBack(step.moves));
     }
-    const guids = (/** @type {string[]} */ keys) => keys.map((key) => this.#albumGuid(key));
+    const album = this.#albumIndex();
+    const guids = (/** @type {string[]} */ keys) => keys.map((key) => this.#albumGuid(key, album));
     this.#logMoves(b.undo === undefined ? "the page changes" : "the page takes back", moves);
     const answer = { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: guids(moves.map(({ key }) => key)), kept: guids(kept), hidden: this.#hiddenRows(this.clients.hiddenEntries()) };
     this.#hiddenSteps.set(b.step, { asked, answer, moves });
@@ -1081,6 +1098,7 @@ export class FramesService {
   #hiddenChanges(changes) {
     const invalid = (/** @type {string} */ why) => new HttpError(400, "invalid_request", why);
     if (!Array.isArray(changes) || !changes.length) throw invalid("changes is a list of {hide, frames, photos}");
+    const album = this.#albumIndex();
     let named = 0;
     return changes.map((change) => {
       if (typeof change?.hide !== "boolean") throw invalid("hide is true (hide) or false (show again)");
@@ -1092,7 +1110,7 @@ export class FramesService {
       named += change.photos.length;
       if (named > MAX_HIDDEN_PHOTOS) throw invalid(`A step names at most ${MAX_HIDDEN_PHOTOS} photos`);
       const keys = change.photos.map((/** @type {unknown} */ photo) => {
-        const key = this.#keyOf(photo);
+        const key = this.#keyOf(photo, null, album);
         if (key === null) throw invalid("photos is a list of photoGuids");
         if (SENT_KEY.test(key)) throw invalid("A photo sent to one frame is not hidden or shown again here: remove it on its frame");
         return key;
@@ -1109,8 +1127,9 @@ export class FramesService {
    * @returns {HiddenRow[]}
    */
   #hiddenRows(entries) {
+    const album = this.#albumIndex();
     return entries.map(({ key, ...row }) => {
-      const guid = this.#albumGuid(key);
+      const guid = this.#albumGuid(key, album);
       return { guid, ...row, taken: this.deps.album.photo(guid)?.taken ?? null };
     });
   }
@@ -1158,6 +1177,25 @@ export class FramesService {
     }
     const hidden = this.#leftOut(name);
     return this.deps.album.photos().filter(p => !hidden(p.guid));
+  }
+
+  /**
+   * Why a photo that is not hidden on a frame is not offered for it (`availablePhotos`), by its guid: OpenPaper could
+   * not read it ("unreadable": its file, or its picture), or it is in another format than the frame hangs in
+   * ("format"). Other frames take every photo.
+   * @param {string} name @param {ReviewShape} [review] @returns {Record<string, "unreadable"|"format">}
+   */
+  excludedPhotos(name, review) {
+    if (this.clients.get(name).type !== "openpaper") return {};
+    const { all, open, photos } = this.openpaper.selection(name, review);
+    const guids = (/** @type {AlbumPhoto[]} */ of) => new Set(of.map((photo) => photo.guid));
+    const [permitted, readable, offered] = [guids(all), guids(open), guids(photos)];
+    const hidden = this.#leftOut(name);
+    /** @type {Record<string, "unreadable"|"format">} */
+    const why = {};
+    for (const { guid } of this.deps.album.photos())
+      if (!offered.has(guid) && !hidden(guid)) why[guid] = permitted.has(guid) && readable.has(guid) ? "format" : "unreadable";
+    return why;
   }
 
   /** One photo per request so a cold album cannot block a wake behind hundreds

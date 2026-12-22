@@ -375,6 +375,7 @@
   .fa-error,.fc-alert{display:flex;align-items:flex-start;gap:8px;margin:14px 0 0;padding:10px 12px;border-radius:8px;background:var(--bad-tint);font-size:13px;line-height:20px;overflow-wrap:anywhere}
   .fa-error .i,.fc-alert .i{flex:none;margin-top:3px;color:var(--bad)}
   .fa-error b,.fc-alert b{color:var(--bad);font-weight:600}
+  .fa-old{margin:10px 0 0;font-size:13px;line-height:20px;color:var(--warn)}
   .fa-intro h4{font:650 18px/26px var(--display);margin-top:12px}
   .fa-intro p{margin:6px 0 0;max-width:520px;color:var(--text-2)}
   .fa-facts .fact{min-width:0;max-width:100%}

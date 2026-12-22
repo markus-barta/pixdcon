@@ -49,17 +49,17 @@ test("gallery model: a photo is shown, hidden or different on the frames chosen,
   assert.deepEqual([model.onText(NAMES, NAMES, titleOf), model.onText(["ink"], NAMES, titleOf), model.onText(["paper", "pad"], NAMES, titleOf), model.onText(["ink"], ["ink"], titleOf), model.onText([], [], titleOf)], [" on all frames", " on Kitchen", " on Hall and Attic", "", ""], "with one frame or none nothing says where");
 });
 
-test("gallery model: a step asks only for what is not so yet, photos that change alike together, and for every frame as all", () => {
-  const at = { scope: NAMES, names: NAMES, places: placesOf([A, null], [B, "ink"]) };
+test("gallery model: a step says how the photos are to be on the frames chosen, also where this page thinks they are so already; for every frame it says all", () => {
+  const at = { scope: NAMES, names: NAMES };
   const every = [A, B, C];
-  assert.deepEqual(model.changesTo(every, at, () => true), [{ hide: true, frames: ["paper", "pad"], photos: [B] }, { hide: true, frames: "all", photos: [C] }]);
-  assert.deepEqual(model.changesTo(every, at, () => false), [{ hide: false, frames: "all", photos: [A] }, { hide: false, frames: ["ink"], photos: [B] }]);
-  assert.deepEqual(model.changesTo(every, { ...at, scope: ["ink"] }, () => true), [{ hide: true, frames: ["ink"], photos: [C] }]);
-  // Swap: what is hidden is shown and the other way round, frame by frame.
-  assert.deepEqual(model.changesTo([B], at, (/** @type {string} */ guid, /** @type {string} */ name) => !model.hiddenOn(at.places.get(guid), name)), [{ hide: true, frames: ["paper", "pad"], photos: [B] }, { hide: false, frames: ["ink"], photos: [B] }]);
+  assert.deepEqual(model.changesTo(every, at, () => true), [{ hide: true, frames: "all", photos: every }]);
+  assert.deepEqual(model.changesTo(every, { ...at, scope: ["ink"] }, (/** @type {string} */ guid) => guid !== B), [{ hide: true, frames: ["ink"], photos: [A, C] }, { hide: false, frames: ["ink"], photos: [B] }]);
+  // Swap, frame by frame: what is hidden is shown and the other way round.
+  const places = placesOf([A, null], [B, "ink"]);
+  assert.deepEqual(model.changesTo([A, B], at, (/** @type {string} */ guid, /** @type {string} */ name) => !model.hiddenOn(places.get(guid), name)), [{ hide: false, frames: "all", photos: [A] }, { hide: true, frames: ["paper", "pad"], photos: [B] }, { hide: false, frames: ["ink"], photos: [B] }]);
   // One frame is every frame there is; none at all, the list for those to come.
-  assert.deepEqual(model.changesTo([C], { scope: ["ink"], names: ["ink"], places: new Map() }, () => true), [{ hide: true, frames: "all", photos: [C] }]);
-  assert.deepEqual(model.changesTo(every, { scope: [], names: [], places: placesOf([A, null]) }, () => true), [{ hide: true, frames: "all", photos: [B, C] }]);
+  assert.deepEqual(model.changesTo([C], { scope: ["ink"], names: ["ink"] }, () => true), [{ hide: true, frames: "all", photos: [C] }]);
+  assert.deepEqual(model.changesTo(every, { scope: [], names: [] }, () => true), [{ hide: true, frames: "all", photos: every }]);
   assert.deepEqual(model.copyCounts(every, placesOf([A, "ink"], [B, "pad"], [C, null]), "ink", "pad"), { hide: 1, show: 1 });
 });
 
@@ -80,14 +80,12 @@ test("gallery model: what hiding does beyond the list is said: a choice taken ba
   const clients = [{ name: "paper", type: "openpaper" }, { name: "ink", type: "inkplate" }, { name: "pad", type: "ipad", photoGuid: C }];
   const rendering = { paper: { showing: { guid: A }, next: { guid: B } }, ink: { showing: { guid: D }, next: null } };
   const said = (/** @type {any} */ before, /** @type {any} */ after, frames = clients) => model.effectsOf({ before, after, photos: ALBUM, clients: frames, rendering, titleOf });
-  assert.deepEqual(said(new Map(), placesOf([A, null], [B, null])), ["One of them was up next on Hall: that choice is taken back.", "Hall may still show one of them until its next fetch."]);
-  assert.deepEqual(said(new Map(), placesOf([D, null], [C, "pad"])), ["Kitchen may still show it until its next sync.", "Attic may still show one of them until its next sync."]);
+  assert.deepEqual(said(new Map(), placesOf([A, null], [B, null])), ["The photo that was up next on Hall is hidden now: that choice is taken back.", "Hall may still show a hidden photo until its next fetch."]);
+  assert.deepEqual(said(new Map(), placesOf([D, null], [C, "pad"])), ["Kitchen may still show a hidden photo until its next sync.", "Attic may still show a hidden photo until its next sync."]);
   const all = placesOf([A, "ink"], [B, "ink"], [C, "ink"], [D, "ink"]);
   assert.deepEqual(said(placesOf([A, "ink"]), all), ["Kitchen has no photo left to show until you show one again."]);
   assert.deepEqual(said(all, new Map()), [], "shown again: nothing to say");
   assert.deepEqual(said(new Map(), placesOf([A, null], [B, null], [C, null], [D, null]), []), ["No photo is left for a frame to show until you show one again."]);
-  const frame = { settings: { match_orientation: true }, skippedPhotos: [{ guid: A }] };
-  assert.deepEqual([model.whyNot(frame, A), model.whyNot(frame, B), model.whyNot({ ...frame, orientationFallback: true }, B)], ["Not readable", "Other format", "Not available"]);
 });
 
 // --- the gallery, over the real server --------------------------------------------------------------------------------
@@ -118,7 +116,16 @@ async function open(t, pairs = [], frame = "", rule) {
   const asks = /** @type {Array<{line: string, body: any}>} */ ([]);
   const net = { rule: rule ?? null };
   const real = globalThis.fetch;
-  const go = (/** @type {string} */ path, /** @type {any} */ init) => real(path.startsWith("/") ? base + path : path, init);
+  /** Requests that are out, so a test waits for their answers and not for a time. */
+  let out = 0;
+  const go = async (/** @type {string} */ path, /** @type {any} */ init) => {
+    out += 1;
+    try {
+      return await real(path.startsWith("/") ? base + path : path, init);
+    } finally {
+      out -= 1;
+    }
+  };
   globalThis.fetch = /** @type {any} */ (async (/** @type {string} */ path, /** @type {any} */ init = {}) => {
     if (!path.startsWith("/")) return go(path, init);
     const line = `${init.method ?? "GET"} ${path}`;
@@ -134,7 +141,7 @@ async function open(t, pairs = [], frame = "", rule) {
   });
   /** Another window, or a frame. @param {string} method @param {string} path @param {any} [body] @param {string} [token] */
   const call = async (method, path, body, token) => {
-    const response = await real(`${base}/api/v2${path}`, { method, headers: { ...(method === "GET" ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+    const response = await go(`/api/v2${path}`, { method, headers: { ...(method === "GET" ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
     assert.ok(response.ok, `${method} ${path} ${response.status}`);
     return /** @type {Promise<any>} */ (response.json());
   };
@@ -163,7 +170,7 @@ async function open(t, pairs = [], frame = "", rule) {
       state.chosen.push(`${name} ${guid}`);
       await call("POST", `/frames/clients/${name}/next`, { photo: guid });
       await page.refresh();
-      return "";
+      return { why: "" };
     },
     saveLook: async (/** @type {any[]} */ ...of) => (state.looks.push(of), ""),
     lookField: (/** @type {string} */ _name, /** @type {El} */ select, /** @type {string} */ _guid, /** @type {boolean} */ can) => select[can ? "removeAttribute" : "setAttribute"]("disabled", ""),
@@ -173,7 +180,7 @@ async function open(t, pairs = [], frame = "", rule) {
   gallery.enter(frame);
   await page.refresh();
   /** Until what the page asked for is answered and painted. */
-  const settle = async () => { for (let i = 0; i < 12; i += 1) await new Promise((done) => setTimeout(done, 4)); };
+  const settle = async () => { for (let quiet = 0; quiet < 4; quiet = out ? 0 : quiet + 1) await new Promise((done) => setTimeout(done, 2)); };
   await settle();
   const part = (/** @type {string} */ selector) => /** @type {El} */ (el.querySelector(selector));
   const tile = (/** @type {string} */ guid) => part(`.ga-t[data-guid="${guid}"]`);
@@ -230,7 +237,7 @@ test("gallery: one line chooses the frames for what is seen and what every actio
   await g.chip("ink");
   assert.deepEqual(g.el.querySelectorAll('.ga-chips [aria-pressed="true"]').map((/** @type {El} */ one) => one.shown), ["Kitchen"]);
   await g.pick(A);
-  assert.equal(g.bar(), "1 selected Invert Clear Show on Kitchen Show only these", "hidden there: there is nothing to hide");
+  assert.equal(g.bar(), "1 selected Invert Clear Show on Kitchen Show only these on Kitchen", "hidden there: there is nothing to hide");
   await g.press("show");
   assert.deepEqual([g.steps().length, await g.hidden()], [2, ["1 pad", "1 paper"]]);
   // For all frames that photo is different now; it can be listed alone.
@@ -293,13 +300,10 @@ test("gallery: a step whose answer is lost is asked for once more under its id a
   await g.press("hide");
   assert.equal(g.steps().length, 4, "a refusal is an answer: it is not asked again");
   assert.deepEqual([g.badges()[1], g.tile(A).hasAttribute("data-on")], ["", true]);
-  await g.press("clear");
-  assert.match(g.bar(), /^Not changed: Not today/);
+  assert.match(g.bar(), /^Not changed: Not today 1 selected Invert Clear Hide/, "said beside the selection, not behind it; nothing of it to undo");
 
   g.net.rule = async (line, go) => { if (line.endsWith("/hidden/set")) throw new TypeError("no route"); return go(); };
-  await g.pick(A);
   await g.press("hide");
-  await g.press("clear");
   assert.match(g.bar(), /^No answer from pixdcon \(no route\)/);
 });
 
@@ -316,7 +320,6 @@ test("gallery: an overview asked for before a step and answered after it takes n
   g.page.refresh = refresh;
   await g.call("POST", "/clients/pad/hide", { photo: A, scope: "device" }, TOKENS.pad);
   await g.press("undo");
-  await g.press("clear");
   assert.match(g.bar(), /^Not undone: 1 photo was changed again meanwhile and stays as it is\./);
   assert.deepEqual(await g.hidden(), ["1 *", "1 pad"]);
 });
@@ -330,6 +333,7 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   assert.deepEqual([dialog().open, dialog().querySelector("h3").textContent, dialog().querySelector("img").getAttribute("src")], [true, "2 Jul 2026", `/api/v2/frames/photos/${A}.jpg?size=large`]);
   assert.deepEqual(["", "paper", "ink", "pad"].map((name) => row(name).getAttribute("aria-checked")), ["true", "true", "true", "true"]);
   assert.deepEqual([line("paper") !== null, line("ink") !== null, line("pad")], [true, true, null], "an iPad steps through the album itself");
+  assert.equal(dialog().querySelector(".gv-self").textContent, "Attic goes through the album by itself.");
   assert.ok(line("paper").querySelector("select") && !line("ink").querySelector("select"), "a look of its own, where a frame has looks");
   await g.click(row("ink"));
   assert.deepEqual([await g.hidden(), row("").getAttribute("aria-checked"), row("ink").getAttribute("aria-checked")], [["1 ink"], "mixed", "false"]);
@@ -354,6 +358,109 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   assert.deepEqual([g.part(".gv") ?? null, doc.activeElement], [null, g.tile(C).querySelector(".ga-o")], "the keyboard is back on the photo it was at");
 });
 
+test("gallery: only what is listed is selected: a photo that leaves the list with another choice of frames is not in the next step", async (t) => {
+  const g = await open(t, ["paper", "ink"]);
+  await g.call("POST", "/frames/hidden/set", { step: "before-01", changes: [{ hide: true, frames: ["paper"], photos: [A] }] });
+  await g.page.refresh();
+  await g.chip("ink");
+  await g.click(g.part('[data-ga="filter"][data-show="shown"]'));
+  await g.pick(A);
+  await g.pick(B);
+  await g.chip("");
+  assert.deepEqual([g.listed().includes(A), g.bar()], [false, "1 selected Invert Clear Hide on all frames Show only these on all frames"]);
+  await g.press("only");
+  assert.deepEqual(await g.hidden(), ["1 *", "1 paper", "3 *", "4 *"], "A is hidden like every photo but B");
+});
+
+test("gallery: the last action counts also over what this page does not know yet: a frame changed a photo a moment ago", async (t) => {
+  const g = await open(t, ["ink", "pad"]);
+  await g.call("POST", "/clients/pad/hide", { photo: A, scope: "device" }, TOKENS.pad);
+  await g.page.refresh();
+  await g.call("POST", "/clients/pad/unhide", { photo: A, scope: "device" }, TOKENS.pad);
+  await g.pick(A);
+  await g.press("hide");
+  assert.deepEqual([await g.hidden(), g.badges()[1]], [["1 *"], "Hidden"]);
+});
+
+test("gallery: Copy gives each frame what the question said, whatever changed on the source while it was open", async (t) => {
+  const g = await open(t, ["ink", "pad"]);
+  await g.call("POST", "/frames/hidden/set", { step: "before-01", changes: [{ hide: true, frames: ["ink"], photos: [A] }] });
+  await g.page.refresh();
+  await g.chip("ink");
+  await g.press("menu");
+  await g.press("copy");
+  assert.match(g.part(".gv-copy").shown, /Attic 1 photo will be hidden/);
+  await g.call("POST", "/clients/ink/hide", { photo: B, scope: "device" }, TOKENS.ink);
+  await g.page.refresh();
+  await g.press("copy-yes");
+  assert.deepEqual(await g.hidden(), ["1 ink", "1 pad", "2 ink"]);
+  assert.match(g.bar(), /^Attic now shows the same photos as Kitchen\./);
+});
+
+test("gallery: how a step went is said for the frames and the photo it was taken with, whatever is chosen or open when the answer comes", async (t) => {
+  const g = await open(t, ["paper", "ink"]);
+  /** @type {() => void} */
+  let release = () => {};
+  g.net.rule = (line, go) => (line.endsWith("/hidden/set") ? new Promise((done) => (release = () => done(go()))) : go());
+  await g.chip("ink");
+  await g.pick(A);
+  await g.press("hide");
+  assert.equal(g.bar(), "Saving…");
+  await g.chip("");
+  release();
+  await g.settle();
+  assert.match(g.bar(), /^1 photo hidden on Kitchen\./);
+  // In a photo's own view: stepped on meanwhile, the next photo has no word of it; the page has, with Undo.
+  await g.click(g.tile(C).querySelector(".ga-o"));
+  const dialog = () => g.part(".gv");
+  await g.click(dialog().querySelector('.gv-row[data-name="paper"]'));
+  dialog().fire("keydown", { key: "ArrowRight" });
+  release();
+  await g.settle();
+  assert.deepEqual([dialog().querySelector("h3").textContent, dialog().querySelector(".gv-note").shown], ["2 Jul 2026", ""]);
+  assert.match(g.bar(), /^Hidden on Hall\. .*Undo$/);
+  // A choice of the next photo that failed after the view moved on is not lost: the page names the photo.
+  /** @type {(answer: any) => void} */
+  let fail = () => {};
+  g.page.choose = () => new Promise((done) => (fail = done));
+  await g.click(dialog().querySelector('.gv-f[data-frame="paper"] button'));
+  dialog().fire("keydown", { key: "ArrowRight" });
+  fail({ why: "Not chosen: pixdcon did not answer in time" });
+  await g.settle();
+  assert.match(g.bar(), /^Photo taken 2 Jul 2026: Not chosen: pixdcon did not answer in time$/);
+});
+
+test("gallery: shown again on one frame a photo can be shown next there at once; while a test card is up any photo can, also the one that would come anyway", async (t) => {
+  const g = await open(t, ["paper", "ink"]);
+  await g.call("POST", "/frames/hidden/set", { step: "before-01", changes: [{ hide: true, frames: "all", photos: [A] }] });
+  await g.page.refresh();
+  await g.click(g.tile(A).querySelector(".ga-o"));
+  const button = () => g.part('.gv-f[data-frame="paper"]').querySelector("button");
+  assert.equal(button().getAttribute("aria-disabled"), "true");
+  await g.click(g.part('.gv-row[data-name="paper"]'));
+  assert.deepEqual([await g.hidden(), button().getAttribute("aria-disabled")], [["1 ink"], null]);
+  await g.click(button());
+  assert.equal(button().getAttribute("aria-disabled"), "true", "it is up next");
+  await g.call("POST", "/frames/clients/paper/test-card");
+  await g.page.refresh();
+  await g.settle();
+  assert.equal(button().getAttribute("aria-disabled"), null, "choosing it ends the test card");
+});
+
+test("gallery: off the Photos page it asks for nothing and builds nothing, also when its part is shown with a frame's card", async (t) => {
+  const g = await open(t, ["ink"]);
+  g.gallery.leave();
+  const before = g.asks.length;
+  g.state.data = { ...g.state.data, album: { ...g.state.data.album, photos: 9, lastOkAt: 7 } };
+  g.gallery.paint();
+  await g.settle();
+  assert.equal(g.asks.length, before);
+  g.gallery.enter("");
+  g.gallery.paint();
+  await g.settle();
+  assert.deepEqual(g.asks.slice(before).map(({ line }) => line).filter((/** @type {string} */ line) => line.endsWith("/frames/photos")), ["GET /api/v2/frames/photos"]);
+});
+
 test("gallery: opened from a frame's card that frame is chosen: what it shows now and next is marked, and what it would not show although nobody hid it, with why; a frame that is removed is no longer chosen", async (t) => {
   const g = await open(t, ["paper", "ink"], "paper");
   assert.deepEqual([g.part('.ga-chips [aria-pressed="true"]').shown, g.part(".ga-back").getAttribute("href"), g.part(".ga-back").shown], ["Hall", "#/displays/~paper", "Hall"]);
@@ -366,11 +473,11 @@ test("gallery: opened from a frame's card that frame is chosen: what it shows no
   await g.settle();
   assert.match(g.part(".ga-why").shown, /^No photo matches the format of Hall, so it shows all of them\.$/);
   const offer = g.net;
-  offer.rule = async (line, go) => (line === "GET /api/v2/frames/clients/paper/photos" ? new Response(JSON.stringify({ photos: [ALBUM[2]], renders: {} }), { headers: { "Content-Type": "application/json" } }) : go());
+  offer.rule = async (line, go) => (line === "GET /api/v2/frames/clients/paper/photos" ? new Response(JSON.stringify({ photos: [ALBUM[2]], renders: {}, excluded: { [A]: "format", [C]: "format", [D]: "unreadable" } }), { headers: { "Content-Type": "application/json" } }) : go());
   g.state.data = { ...g.state.data, clients: g.state.data.clients.map((/** @type {any} */ one) => (one.name === "paper" ? { ...one, orientationFallback: false, settingsRev: 99 } : one)) };
   g.gallery.paint();
   await g.settle();
-  assert.deepEqual([g.badges(), g.part(".ga-why").shown], [{ 1: "Other format", 2: "Up next", 3: "Other format", 4: "Other format" }, "Hall leaves out 3 in another format."]);
+  assert.deepEqual([g.badges(), g.part(".ga-why").shown], [{ 1: "Other format", 2: "Up next", 3: "Other format", 4: "Not readable" }, "Hall leaves out 2 in another format and 1 not readable."]);
   await g.call("DELETE", "/frames/clients/paper");
   await g.page.refresh();
   assert.deepEqual([g.part(".ga-where").hidden, g.part(".ga-back").hidden, g.badges()[1]], [true, true, ""], "one frame is left: nothing asks where");
@@ -409,6 +516,13 @@ test("gallery: a tile is kept by its photo and its picture asked for once, small
   await g.press("hide");
   await g.click(g.part('[data-ga="filter"][data-show="shown"]'));
   assert.deepEqual([g.listed(), g.tile(A) === before], [[A, B, D], true]);
+  // Its picture may arrive while it is not listed: it says so all the same when it is listed again.
+  const away = g.tile(B);
+  await g.click(g.part('[data-ga="filter"][data-show="hidden"]'));
+  assert.equal(away.isConnected, false);
+  /** @type {El} */ (away.querySelector("img")).fire("load");
+  await g.click(g.part('[data-ga="filter"][data-show="all"]'));
+  assert.deepEqual([g.tile(B) === away, away.hasAttribute("data-loaded")], [true, true]);
   // Tiles near the window alone are asked for where a browser can say which those are.
   const source = await readFile(resolve(webRoot, "frames/gallery.js"), "utf8");
   assert.match(source, /new IntersectionObserver\([\s\S]*?\{ rootMargin: NEAR \}\)/);

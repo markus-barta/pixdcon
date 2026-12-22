@@ -360,7 +360,8 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
     a photo that was changed since then, by a frame or in another window, stays as it is, and the
     line says so. The line also says when a frame may still show a photo until its next fetch or
     sync, when a choice of it was taken back, and when a frame has nothing left to show. A step
-    that got no answer is asked for once more under its id, which pixdcon carries out once.
+    that got no answer is asked for once more under its id, which pixdcon carries out once. What did
+    not go as asked is said beside a selection too.
   - Keyboard: the arrow keys, Home, End and the page keys move, Enter opens the photo, Space
     selects it, Escape takes the selection back; in the photo's view the arrow keys step.
 
@@ -410,7 +411,9 @@ A step is all or nothing: one photo, frame or value that is not valid refuses it
 `invalid_request` or 404 `unknown_client`, and nothing changes. It changes the lists once, however
 many photos: one `rev`, one write of `clients.json` before the answer, and a frame that waits for
 commands is woken once. The answer is `{ok, rev, changed, kept, hidden, warning?}`: `changed` lists
-the photos whose places changed, `hidden` the whole list as it is now, as in the overview. A photo
+the photos whose places changed, `hidden` the whole list as it is now, as in the overview (which
+has its number as `hiddenRev`). The page names every photo in question on every frame chosen, also
+where it thinks it is so already: a frame may have changed that a moment ago. A photo
 sent to one frame (`sent-…`, [PIXD-174](#a-photo-sent-to-one-frame-pixd-174)) is no photo of these
 lists: its id is refused, in every spelling. Like every write of the page the route takes
 `Content-Type: application/json` alone.
@@ -420,15 +423,16 @@ in `all` is shown again on some frames, its entry goes over into the own lists o
 the time it had; no frame's firmware changes for that. Shown again on every frame, it leaves `all`
 and every frame's own list. The same holds when a frame shows a photo again on itself (`/unhide`
 with `scope: "device"`). `/unhide` with `scope: "all"` takes the entry out of `all` and of that
-frame's own list; another frame's own choice stays. When a new frame is paired, a photo that each
-of the frames there are (two or more) has in its own list goes over into `all`, so the new one
-starts without it.
+frame's own list; another frame's own choice stays. A new frame starts without the photos that are
+hidden on every frame there is: those in `all`, and those each of the frames has in its own list,
+which it then has in its own list too.
 
 `step` is an id of the page's own making, 8 to 64 letters, digits and dashes. A step pixdcon
 answered before is answered the same again and not carried out a second time, so a page whose
 answer got lost can ask again. An id that comes again with another body is refused: 409
-`step_reused`. Undo puts each photo back where it was, with the times it had; one that was changed
-since the step stays and is listed in `kept`. pixdcon remembers the last 64 steps in memory; after
+`step_reused`. Undo puts each photo back where it was, with the times it had, and a frame that lost
+a choice of it or a comparison has that again, unless it got something else since; a photo that was
+hidden or shown again since the step stays and is listed in `kept`. pixdcon remembers the last 64 steps in memory; after
 a restart, or that many steps later, a repeat is a new step and Undo is refused: 409
 `step_unknown`.
 

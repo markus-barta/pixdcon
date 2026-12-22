@@ -20,10 +20,6 @@ const { openPaperUrl } = await import(
   new URL("../../web/frames/openpaper.js", import.meta.url).href
 );
 /** @type {any} */
-const { pickerPhotos, tilesHtml } = await import(
-  new URL("../../web/frames/picker.js", import.meta.url).href
-);
-/** @type {any} */
 const { chipsHtml, factsHtml, captionHtml } = await import(
   new URL("../../web/frames/parts.js", import.meta.url).href
 );
@@ -226,12 +222,6 @@ test("OpenPaper page: URL from opened address and 128-character limit; volts/low
   assert.match(
     captionHtml(frame, { offered: true, taken: "2026-01-01" }, Date.now()),
     /Offered to the frame/,
-  );
-  // The photo chooser is a grid of thumbnails now (PIXD-186, picker.js);
-  // what it writes of a photo is escaped as the dropdown's option was.
-  assert.match(
-    tilesHtml(pickerPhotos([{ guid: "a", taken: "<synthetic>" }]), 0, "paper"),
-    /&lt;synthetic&gt;/,
   );
 });
 
