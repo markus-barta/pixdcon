@@ -555,13 +555,13 @@ export function renderPixels(rgb, width, height, options) {
       progress,
     });
   progress(0.03);
-  const target = withinReach(
-    paperTone(
-      { rgb: source, width, height, saturation: s.saturation },
-      s.dither,
-      allowed,
-    ),
+  const target = paperTone(
+    { rgb: source, width, height, saturation: s.saturation },
+    s.dither,
+    allowed,
   );
+  // What the mixtures or the search are to come to; the classic methods on the calibrated inks use neither.
+  if (measured || refined) withinReach(target);
   progress(0.09);
   let fractions;
   if (measured) fractions = separate(target);

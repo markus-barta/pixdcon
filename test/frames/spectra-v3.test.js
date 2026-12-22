@@ -105,8 +105,10 @@ test("Spectra (PIXD-216): a photo in violet light keeps its light and dark with 
 
 test("Spectra (PIXD-216): a photo that keeps its contrast is not touched: grey, warm, blue and green light, and a scene of many colours", () => {
   const w = 192, h = 192;
+  /** A soft ramp of one colour from side to side, as large as the panel, so that a sample of it is looked at. @param {number[]} middle @param {number} by */
+  const ramp = (middle, by) => ({ rgb: Uint8Array.from({ length: 3 * 1200 * 160 }, (_, i) => middle[i % 3] + by * (2 * ((Math.floor(i / 3) % 1200) / 1199) - 1)), width: 1200, height: 160 });
   const many = { rgb: Uint8Array.from({ length: 3 * w * h }, (_, i) => { const [x, y, c] = [Math.floor(i / 3) % w, Math.floor(i / 3 / w), i % 3]; return 128 + 70 * Math.sin(x / 23 + 2 * c) + 40 * Math.cos(y / 19 + c); }), width: w, height: h };
-  for (const [name, scene] of Object.entries({ grey: litBy([1, 1, 1]), warm: litBy([1, 0.72, 0.5]), blue: litBy([0.55, 0.75, 1]), green: litBy([0.7, 1, 0.6]), many })) {
+  for (const [name, scene] of Object.entries({ grey: litBy([1, 1, 1]), warm: litBy([1, 0.72, 0.5]), blue: litBy([0.55, 0.75, 1]), green: litBy([0.7, 1, 0.6]), "blue ramp": ramp([130, 190, 220], 15), "flat green ramp": ramp([115, 130, 40], 8), many })) {
     const target = tone({ ...scene, saturation: 1.3 }, "feedback", 63);
     const before = target.lab.map((plane) => plane.slice());
     withinReach(target);

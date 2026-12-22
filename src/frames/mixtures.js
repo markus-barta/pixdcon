@@ -255,55 +255,78 @@ function load(allowed) {
   palette = allowed;
 }
 
-/** A photo keeps at least this much of its contrast in the mixtures nearest to its colours, or its colours give way
- * until it does (PIXD-216). Of the 205 photos this was found with one kept 0.2 to 0.4 of it, taken in violet light;
- * every other one 0.9 or more. */
+/** The coverage of the six inks for one colour, between the mixtures of the eight colours round it, added to `p` from
+ * `at` on. @param {number} L @param {number} A @param {number} B @param {Float32Array|number[]} p @param {number} at */
+function cover(L, A, B, p, at) {
+  const l = L / 2,
+    a = A / 2,
+    b = B / 2,
+    x = Math.floor(l),
+    y = Math.floor(a),
+    z = Math.floor(b);
+  for (let corner = 0; corner < 8; corner++) {
+    const dx = corner & 1,
+      dy = (corner >> 1) & 1,
+      dz = corner >> 2;
+    const w =
+      (dx ? l - x : 1 - l + x) *
+      (dy ? a - y : 1 - a + y) *
+      (dz ? b - z : 1 - b + z);
+    const q = lookup(x + dx, y + dy, z + dz);
+    for (let k = 0; k < 6; k++) p[at + k] += w * q[k];
+  }
+}
+/** A photo keeps at least this much of its contrast in its mixtures, or its colours give way until it does (PIXD-216).
+ * Of the 205 photos this was found with one kept 0.2 to 0.4 of it, taken in violet light; every other one 0.9 or more. */
 export const CONTRAST_KEPT = 0.85;
+/** A photo flatter than this (standard deviation of its lightness on the paper, L*) has no light and dark to lose. */
+const FLAT = 3;
 /** The black-to-white axis at a lightness. @param {number} L @param {number} c 1 for a*, 2 for b* */
 const axis = (L, c) =>
   inks[0][c] + (inks[1][c] - inks[0][c]) * clamp((L - inks[0][0]) / (inks[1][0] - inks[0][0]));
-/** How much of a photo's contrast is left in the mixtures nearest to its colours, from a sample of its pixels: the slope
- * of their lightness over the photo's. 1 for a photo without contrast.
+/** How much of a photo's contrast its mixtures keep, from an even sample of its pixels: the slope of their lightness over
+ * the photo's. 1 for a flat photo.
  * @param {Target} target @param {number} [part] how much of each colour, as its distance from the axis, is asked for */
-export function contrastKept({ lab: [L, A, B] }, part = 1) {
+export function contrastKept({ lab: [L, A, B], allowed }, part = 1) {
+  load(allowed);
   // A step that shares no factor with a usual width: the sample is no column of the photo.
-  const step = L.length > 40_000 ? 37 : 1;
+  const step = L.length > 40_000 ? 97 : 1;
+  const p = [0, 0, 0, 0, 0, 0];
   let n = 0,
     x = 0,
     y = 0,
     xx = 0,
     xy = 0;
   for (let i = 0; i < L.length; i += step) {
-    const l = Math.round(L[i] / 2),
-      a0 = axis(L[i], 1),
-      b0 = axis(L[i], 2),
-      a = Math.round((a0 + part * (A[i] - a0)) / 2),
-      b = Math.round((b0 + part * (B[i] - b0)) / 2),
-      kept = predict(lookup(l, a, b))[0];
+    const l = L[i],
+      a0 = axis(l, 1),
+      b0 = axis(l, 2);
+    p.fill(0);
+    cover(l, a0 + part * (A[i] - a0), b0 + part * (B[i] - b0), p, 0);
+    const kept = predict(p)[0];
     n++;
-    x += 2 * l;
+    x += l;
     y += kept;
-    xx += 4 * l * l;
-    xy += 2 * l * kept;
+    xx += l * l;
+    xy += l * kept;
   }
   const spread = xx / n - (x / n) ** 2;
-  return spread < 1 ? 1 : (xy / n - (x / n) * (y / n)) / spread;
+  return spread < FLAT * FLAT ? 1 : (xy / n - (x / n) * (y / n)) / spread;
 }
 /** Take the colour of a whole photo back, evenly and only as far as its light and dark need it. A colour far beyond
  * these inks has for its nearest mixture one that gives up light and dark for it: a photo taken in the light of one
- * colour becomes a flat area. A photo that keeps its contrast stays as it is, dot for dot.
+ * colour becomes a flat area. A photo that keeps its contrast stays as it is, dot for dot, and so does one that no
+ * less colour would help.
  * @param {Target} target @returns {Target} */
 export function withinReach(target) {
-  if (target.mono) return target;
-  load(target.allowed);
-  if (contrastKept(target) >= CONTRAST_KEPT) return target;
-  let part = 0,
-    lost = 1;
-  for (let i = 0; i < 6; i++) {
-    const t = (part + lost) / 2;
-    if (contrastKept(target, t) >= CONTRAST_KEPT) part = t;
-    else lost = t;
-  }
+  if (target.mono || contrastKept(target) >= CONTRAST_KEPT) return target;
+  // From the most colour down, since less of it does not always keep more: the first that is enough, then as much more
+  // as still is.
+  let part = 15 / 16;
+  while (part > 0 && contrastKept(target, part) < CONTRAST_KEPT) part -= 1 / 16;
+  if (part <= 0) return target;
+  for (const more of [1 / 32, 1 / 64])
+    if (contrastKept(target, part + more) >= CONTRAST_KEPT) part += more;
   const [L, A, B] = target.lab;
   for (let i = 0; i < L.length; i++) {
     const a0 = axis(L[i], 1),
@@ -325,23 +348,7 @@ export function separate({ lab: [L, A, B], mono, allowed }) {
       p[j] = 1 - w;
       continue;
     }
-    const l = L[i] / 2,
-      a = A[i] / 2,
-      b = B[i] / 2,
-      x = Math.floor(l),
-      y = Math.floor(a),
-      z = Math.floor(b);
-    for (let corner = 0; corner < 8; corner++) {
-      const dx = corner & 1,
-        dy = (corner >> 1) & 1,
-        dz = corner >> 2;
-      const w =
-        (dx ? l - x : 1 - l + x) *
-        (dy ? a - y : 1 - a + y) *
-        (dz ? b - z : 1 - b + z);
-      const q = lookup(x + dx, y + dy, z + dz);
-      for (let k = 0; k < 6; k++) p[j + k] += w * q[k];
-    }
+    cover(L[i], A[i], B[i], p, j);
   }
   return p;
 }
