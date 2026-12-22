@@ -282,9 +282,9 @@ test("power_price draws a past day's prices once fetched, and today's again afte
   assert.deepEqual(s.urls, [`https://api.awattar.at/v1/marketdata?start=${dayStart}&end=${dayStart + 48 * HOUR}`]);
   assert.deepEqual(s.reports, [{ day: DAY, state: "ready" }]);
   assert.notEqual(await s.area(), today);
-  // 85.4 ct at 10:00: a full white bar and six red pixels above it, not seven.
+  // 85.4 ct at 10:00: a full white bar and the twelve red steps to 80 ct above it, not one more (PIXD-217).
   assert.deepEqual(s.pixel(32, 52), [100, 100, 100].map((v) => Math.round(v * 220 / 255)));
-  assert.deepEqual([27, 26].map((y) => s.pixel(32, y)[0] > 100 && s.pixel(32, y)[1] === 0), [true, false]);
+  assert.deepEqual([21, 20].map((y) => s.pixel(32, y)[0] > 100 && s.pixel(32, y)[1] === 0), [true, false]);
   const [red, green] = s.pixel(12 + 2 * 24, 50);
   assert.equal(red, green, "in the morning the next day's prices were not known: only the grey grid is there");
   await s.choose(null);
@@ -759,4 +759,47 @@ test("power_price: a past day has its total in every layout, bars but in the thi
     s.set({ solar_view });
     assert.deepEqual(await solarRow(s), { kw: null, kwh, bars }, solar_view);
   }
+});
+
+test("power_price: from below 0 to 80 ct every step has its own picture; only 40 ct and more to come blink (PIXD-217)", async (t) => {
+  const HERE = 12 + 2 * 14; // the hour drawn at 14:00, in the morning's chart
+  const s = await setup(t, { instant: "2026-06-24T10:15:00+02:00", settings: { uv_index: false, beside_clock: "nothing" } });
+  const column = async (ct, hour = 14, blink = false) => {
+    s.send(PRICE, topicList("2026-06-24T00:00:00+02:00", Array.from({ length: 24 }, (_, h) => (h === hour ? ct : 10))));
+    t.mock.timers.setTime(Date.parse("2026-06-24T10:15:00+02:00") + (blink ? 700 : 200));
+    return s.area(12 + 2 * hour, 33 - 12, 12 + 2 * hour + 1, 64);
+  };
+  const lit = async (ct) => {
+    await column(ct);
+    const red = [];
+    for (let y = 21; y < 33; y++) if (s.pixel(HERE, y)[0] > 140 && s.pixel(HERE, y)[1] < 100) red.push(y);
+    const below = [];
+    for (let y = 54; y < 64; y++) if (s.pixel(HERE, y)[1] > 60) below.push(y);
+    return [red.length, below.length];
+  };
+  assert.deepEqual([await lit(20), await lit(25), await lit(30), await lit(80), await lit(92)], [[0, 0], [1, 0], [2, 0], [12, 0], [12, 0]]);
+  assert.deepEqual([await lit(0), await lit(-1), await lit(-5), await lit(-15), await lit(-55), await lit(-90)], [[0, 0], [0, 1], [0, 5], [0, 6], [0, 10], [0, 10]]);
+  for (const [a, b] of [[21, 24], [21, 29], [40, 79], [-1, -5], [-6, -14]]) assert.notEqual(await column(a), await column(b), `${a} and ${b} ct look different`);
+  for (const [ct, hour, blinks] of [[39.9, 14, false], [40, 14, true], [40, 10, true], [80, 9, false], [-50, 14, false]])
+    assert.equal((await column(ct, hour)) !== (await column(ct, hour, true)), blinks, `${ct} ct at ${hour}:00`);
+});
+
+test("power_price: the peak to come stands as a figure in place of sun, moon and UV index, which are back when it is over (PIXD-217)", async (t) => {
+  const day = (peak, low = 10) => topicList("2026-06-24T00:00:00+02:00", Array.from({ length: 24 }, (_, h) => (h === 8 ? peak : h === 9 ? low : 10)));
+  const s = await setup(t, { instant: "2026-06-24T08:15:00+02:00", settings: { beside_clock: "nothing" } });
+  const at = async (time, prices) => {
+    t.mock.timers.setTime(Date.parse(`2026-06-24T${time}+02:00`));
+    s.send(PRICE, prices);
+    return { sky: await s.area(38, 19, 64, 28), low: await s.area(0, 58, 64, 63) };
+  };
+  const plain = await at("08:15:00", day(39));
+  const peak = await at("08:15:00", day(85));
+  assert.notEqual(peak.sky, plain.sky);
+  assert.equal(peak.low, plain.low, "nothing under the line without a price below 0");
+  assert.equal((await at("08:15:00", day(85))).sky, (await at("08:15:00", day(60))).sky, "neither sun nor moon there, whatever the peak");
+  assert.equal((await at("09:15:00", day(85))).sky, (await at("09:15:00", day(39))).sky, "the peak is over");
+  const low = await at("08:15:00", day(39, -4));
+  assert.equal(low.sky, plain.sky, "a low price leaves the sky alone");
+  assert.notEqual(low.low, plain.low);
+  assert.equal((await at("10:15:00", day(39, -4))).low, (await at("10:15:00", day(39, -2))).low, "no figure for a price gone by");
 });

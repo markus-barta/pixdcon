@@ -161,7 +161,7 @@ pixdcon/
 │   │   ├── power_price.js # electricity price per hour (EPEX Spot from Home Assistant, else awattar.at), solar hours, battery, UV, moon;
 │   │   │                  #   pictures in power_price-assets/, solar hours in .state/power_price-solar-<hash>.json (one per solar topic); an empty topic setting drops its part (PIXD-203);
 │   │   │                  #   past days with awattar.at's prices (PIXD-206), three layouts of the solar row (PIXD-207),
-│   │   │                  #   battery, calendar page or date next to the clock (PIXD-215)
+│   │   │                  #   battery, calendar page or date next to the clock (PIXD-215), prices from below 0 to 80 ct in steps with peak and lowest as figures (PIXD-217)
 │   │   └── health.js      # 4-tab network/device health dashboard (legacy/low priority)
 │   └── ulanzi/
 │       ├── clock_with_homestats.js  # Clock + Nuki/doors/battery/skylights (production); setting call_topic (PIXD-153): a call (gerufen/unterwegs) instead of the battery

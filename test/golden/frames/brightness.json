@@ -50,6 +50,9 @@
   "power_price--date-next-to-clock": [
     7
   ],
+  "power_price--extreme-day-minus-5-to-80-cents": [
+    100
+  ],
   "power_price--no-data-after-start": [
     100
   ],
@@ -57,6 +60,9 @@
     7
   ],
   "power_price--prices-only-from-awattar": [
+    100
+  ],
+  "power_price--real-day-minus-50-cents": [
     100
   ],
   "power_price--solar-bars-over-the-unit": [
