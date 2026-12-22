@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
+import { isKind } from "./power.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
 import { MAX_HIDDEN_PHOTOS, MAX_HIDDEN_STEPS } from "./service.js";
@@ -510,6 +511,35 @@ export function registerFrameRoutes(server, frames) {
     body: "{enabled: boolean}",
     ok: "frame view with testMode: {startedAt, until}|null, nextFetchAt: epoch ms|null, pictureActions: [{id, kind, at, sentAt, deliveredAt, status: pending|sent|delivered|cancelled}], warning?",
     errors: "400 invalid_request, 409 wrong_type (OpenPaper only)",
+  });
+
+  server.route("GET", "/api/v2/frames/clients/:name/power", (ctx) => {
+    checkName(ctx.params.name);
+    const client = clients.get(ctx.params.name);
+    return server.answer({ power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name, client.type) });
+  }, {
+    summary: "A frame's battery: what is left, what a wake-up and a picture cost, when it is likely empty, and the record it rests on (PIXD-218)",
+    ok: "{power: as in the frame view, points: [{at, volts, percent, usb, drew}]}, oldest first, at most 400",
+    errors: "404 unknown_client",
+  });
+
+  server.route("POST", "/api/v2/frames/clients/:name/power", async (ctx) => {
+    checkName(ctx.params.name);
+    const { kind, fresh } = /** @type {any} */ ((await ctx.body()).batteries ?? {});
+    const client = clients.get(ctx.params.name);
+    if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "This frame tells its own battery");
+    if ((kind === undefined && fresh === undefined) || (kind !== undefined && !isKind(kind)) || (fresh !== undefined && fresh !== true))
+      throw new HttpError(400, "invalid_request", "batteries must name a kind (alkaline, lithium or nimh), or fresh: true, or both");
+    try {
+      await clients.power.batteries(ctx.params.name, { ...(kind ? { kind } : {}), ...(fresh ? { fresh: true } : {}) });
+    } catch {
+      throw new HttpError(503, "not_saved", "That could not be saved; try again");
+    }
+    return server.answer({ power: clients.power.of(ctx.params.name, client) });
+  }, {
+    summary: "Say which batteries are in an OpenPaper, or that new ones were put in: its record starts anew then",
+    body: '{batteries: {kind?: "alkaline"|"lithium"|"nimh", fresh?: true}}',
+    ok: "{power}: its figures come with the frame's next wake-up", errors: "400 invalid_request, 404 unknown_client, 409 wrong_type (OpenPaper only), 503 not_saved",
   });
 
   server.route("GET", "/api/v2/frames/render-cache", () =>

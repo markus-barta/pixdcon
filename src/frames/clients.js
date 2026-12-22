@@ -45,6 +45,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
+import { FramePower } from "./power.js";
 import {
   CLIENT_TYPES,
   checkValue,
@@ -288,6 +289,8 @@ export class FrameClients {
   constructor(deps) {
     this.deps = deps;
     this.file = join(deps.dir, "clients.json");
+    /** What each frame's battery told, wake by wake (PIXD-218). */
+    this.power = new FramePower(deps);
     /** @type {Map<string, ClientRecord>} */
     this.clients = new Map();
     // During the final delivery write, the page sees committed stamps.
@@ -348,6 +351,11 @@ export class FrameClients {
   /** Read clients.json; a missing file is an empty store, a broken one is kept aside. */
   async load() {
     await mkdir(this.deps.dir, { recursive: true });
+    await this.#readStore();
+    await this.power.load(this.clients.keys());
+  }
+
+  async #readStore() {
     let text;
     try {
       text = await readFile(this.file, "utf8");
@@ -656,6 +664,7 @@ export class FrameClients {
       await this.save();
     }
     await this.saving;
+    await this.power.stop();
   }
 
   // --- auth and pairing ------------------------------------------------------
@@ -1027,6 +1036,8 @@ export class FrameClients {
   /** A new frame starts without the photos that are hidden on every frame there is, also when that was said frame by
    * frame; the others' own lists stay as they are. @param {string} name */
   #startWithout(name) {
+    // An earlier frame of that name has left no battery record behind, also when its file could not be removed then.
+    this.power.forget(name);
     const lists = [...this.clients.keys()].filter((other) => other !== name).map((other) => this.hidden.frames.get(other) ?? new Map());
     if (!lists.length) return;
     const own = new Map([...lists[0]].filter(([key]) => lists.every((list) => list.has(key))).map(([key]) => [key, Math.max(...lists.map((list) => list.get(key) ?? 0))]));
@@ -1198,6 +1209,7 @@ export class FrameClients {
       poll.resolve([]);
       this.polls.delete(name);
     }
+    this.power.forget(name);
     this.deps.logger.info(`[Frames] ${name} removed`);
     this.#dirty();
   }
@@ -1587,8 +1599,15 @@ export class FrameClients {
         chosen.beforeChoice = null;
       }
     }
+    this.#tellPower(name, body, now);
     this.#dirty("state");
     return client;
+  }
+
+  /** Only what this report itself says: the state keeps older values. @param {string} name @param {Record<string, unknown>} body @param {number} at */
+  #tellPower(name, body, at) {
+    const battery = /** @type {{v?: number, pct?: number, charging?: boolean, leftMin?: number}} */ (normaliseState(body, null).battery);
+    this.power.told(name, { at, volts: battery.v, percent: battery.pct, charging: battery.charging, left: battery.leftMin });
   }
 
   // --- the slideshow of an e-paper frame (PIXD-193) ----------------------------
@@ -1778,6 +1797,7 @@ export class FrameClients {
       ignored: client.ignored,
       lastSet: client.lastSet,
       state: client.state,
+      power: this.power.of(name, client),
       lastSeenAt: client.lastSeenAt,
       lastSyncAt: client.lastSyncAt,
       pairedAt: client.pairedAt,

@@ -154,6 +154,8 @@ export class FramesService {
       geometry: (photo, smart, control) => this.#geometry(photo, smart, control),
       knownGeometry: (photo, smart) => this.#knownGeometry(photo, smart),
     });
+    // A card stays until somebody ends it: as good as one photo.
+    this.clients.power.choices = (name) => (this.clients.get(name).testCard ? 1 : this.openpaper.photos(name).length);
     /** What the page asks of the OpenPaper renders (PIXD-190): samples, the cache by photo, a comparison's state. */
     this.renders = new OpenPaperAdmin(this.openpaper);
     this.facesFile = join(deps.dir, "faces.json");
