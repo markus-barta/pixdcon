@@ -121,14 +121,14 @@ export function fitOf(scene, choice, view) {
   return { level: 1, text: `Made for ${made}; hard to read at ${at}` };
 }
 
-/** @param {string|undefined} tab @returns {"shows"|"settings"|"advanced"} a known tab, Shows by default */
-export function tabOf(tab) {
-  return tab === "settings" || tab === "advanced" ? tab : "shows";
+/** @param {string|undefined} tab @param {string} [id] the display's id: a frame ("~…") has no tab "scene" @returns {"shows"|"scene"|"settings"|"advanced"} a known tab, Shows by default */
+export function tabOf(tab, id = "") {
+  return tab === "settings" || tab === "advanced" || (tab === "scene" && !id.startsWith("~")) ? tab : "shows";
 }
 
 /** @param {string} id an entry's id @param {string} [tab] @returns {string} the address of a display (and a tab of it) */
 export function displayHash(id, tab) {
-  const t = tabOf(tab);
+  const t = tabOf(tab, id);
   return `#/displays/${encodeURIComponent(id)}${t === "shows" ? "" : `/${t}`}`;
 }
 

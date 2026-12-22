@@ -170,7 +170,7 @@
 .adm-ovr-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:6px}
 .adm-ovr-a:empty{display:none}
 .adm-ovr-f{color:var(--bad);font-size:12.5px}
-.adm-opts{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+.adm-opts{margin-top:16px}
 
 /* Display: the frames' rows (frames.css under .p-frames) */
 .adm-pform{margin-top:0 !important;container-type:inline-size}

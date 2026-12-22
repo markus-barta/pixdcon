@@ -81,23 +81,26 @@ test("admin model: Content lists every scene, made for this display first, the o
   assert.equal(choices.value, "gone");
 });
 
-test("admin model: tabs and addresses: Content by default, a display's tab in its address, the same three tabs for a pixel display and a frame", () => {
+test("admin model: tabs and addresses: Content by default, a display's tab in its address, the same tabs for a pixel display and a frame, and Settings for a pixel display alone", () => {
   assert.deepEqual(["settings", "advanced", "shows", undefined, "oops"].map(model.tabOf), ["settings", "advanced", "shows", "shows", "shows"]);
+  assert.deepEqual([model.tabOf("scene", "pixoo-159"), model.tabOf("scene", "~ipad-mini")], ["scene", "shows"], "a frame has no Settings");
+  assert.deepEqual([model.displayHash("pixoo-159", "scene"), model.displayHash("~ipad-mini", "scene")], ["#/displays/pixoo-159/scene", "#/displays/~ipad-mini"]);
   assert.equal(model.displayHash("ipad-mini"), "#/displays/ipad-mini");
   assert.equal(model.displayHash("pixoo 1", "advanced"), "#/displays/pixoo%201/advanced");
   assert.equal(model.displayHash("pixoo-159", "shows"), "#/displays/pixoo-159");
   assert.equal(model.displayHash("~ipad-mini", "settings"), "#/displays/~ipad-mini/settings", "a frame's id stays readable");
   // The labels are new (PIXD-205); the addresses keep their first names, so a saved link still opens its tab.
-  assert.deepEqual(TABS, [["shows", "Content"], ["settings", "Display"], ["advanced", "Advanced"]]);
+  assert.deepEqual(TABS, [["shows", "Content"], ["scene", "Settings"], ["settings", "Display"], ["advanced", "Advanced"]]);
   const tabs = [...tabsHtml("settings", "~ipad-mini").matchAll(/<a class="adm-tab" role="tab" href="([^"]+)" aria-selected="(true|false)" data-tab="(\w+)"( tabindex="-1")?>(\w+)<\/a>/g)].map((m) => m.slice(1));
   assert.deepEqual(tabs, [
     ["#/displays/~ipad-mini", "false", "shows", ' tabindex="-1"', "Content"],
     ["#/displays/~ipad-mini/settings", "true", "settings", undefined, "Display"],
     ["#/displays/~ipad-mini/advanced", "false", "advanced", ' tabindex="-1"', "Advanced"],
   ]);
+  assert.deepEqual([...tabsHtml("scene", "d1").matchAll(/aria-selected="(\w+)" data-tab="(\w+)"/g)].map((m) => m.slice(1)), [["false", "shows"], ["true", "scene"], ["false", "settings"], ["false", "advanced"]]);
   assert.match(page, /setHtml\(tabs, tabsHtml\(route\.tab, `~\$\{name\}`\)\);/, "a frame's pane");
   assert.match(pane, /setHtml\(q\("\.adm-tabw"\), tabsHtml\(tab, view\.name\)\);/, "a pixel display's pane");
-  // A panel for each tab, all three in the page, and only the open one shown.
+  // A panel for each tab, all in the page, and only the open one shown.
   assert.deepEqual([...pane.matchAll(/role="tabpanel" aria-label="(\w+)" data-panel="(\w+)"/g)].map(([, label, key]) => [key, label]), TABS);
   assert.match(pane, /\.hidden = panel\.getAttribute\("data-panel"\) !== tab;/);
 });
@@ -278,8 +281,8 @@ test("admin page: the router opens #/displays, and another display or tab update
   assert.match(page, /update\(params\) \{/);
 });
 
-test("admin page (PIXD-141): a pixel display's Content carries its content's options and says when an automation overrides the choice", () => {
-  // The options: the settings form, in its own host under the choices.
+test("admin page (PIXD-141): a pixel display's Settings carry its scene's options and Content says when an automation overrides the choice", () => {
+  // The options: the settings form, in a tab of its own (PIXD-211).
   assert.match(pane, /import \{ createSettingsForm, failedEnds, retryEnd \} from "\.\.\/components\/settings-form\.js";/);
   // A preview whose end failed is said in the pane, with Retry (Codex P2 on #79).
   assert.match(pane, /const ended = failedEnds\(view\)\[0\];\s*if \(ended\) \{[\s\S]*?data-act="end-retry" data-scene="\$\{esc\(ended\.scene\)\}"/);
@@ -288,11 +291,12 @@ test("admin page (PIXD-141): a pixel display's Content carries its content's opt
   const content = html.slice(html.indexOf('data-panel="shows"'), html.indexOf('data-panel="settings"'));
   const order = ['<div class="adm-nowh"></div>', '<ul class="adm-choices"></ul>', '<section class="adm-opts settings-host" aria-labelledby="h-settings"></section>'].map((mark) => content.indexOf(mark));
   assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], "what overrides the choice, the choices, their options");
+  assert.ok(content.slice(order[1], order[2]).includes('role="tabpanel" aria-label="Settings" data-panel="scene" hidden'), "the options are in Settings");
   assert.match(pane, /form \?\?= createSettingsForm\([^;]*?querySelector\("\.settings-host"\)\), \{\s*device: name,\s*session: getSession,/);
   // The form's scene, in this life of the display: another epoch or incarnation drops what it shows.
   assert.match(pane, /form\.setScene\(showing \|\| null, [^;]*?\{\s*epoch: view\.epoch \?\? null,\s*incarnation: Number\(view\.incarnation \?\? 0\),\s*\}\);/);
-  // Leaving ends what it previewed: another tab here; another display, a frame or the page by unmount (the test above).
-  assert.match(pane, /function drawForm\(state, view, showing, frozen, shadow\) \{\s*if \(tab !== "shows"\) \{\s*closeForm\(\);\s*return;\s*\}/);
+  // Leaving ends what it previewed: Display or Advanced here; another display, a frame or the page by unmount (the test above).
+  assert.match(pane, /function drawForm\(state, view, showing, frozen, shadow\) \{\s*if \(tab !== "shows" && tab !== "scene"\) \{\s*closeForm\(\);\s*return;\s*\}/);
   assert.match(pane, /\n {2}unmount\(\) \{\s*unsubscribe\?\.\(\);\s*unsubscribe = null;[\s\S]*?\n {4}closeForm\(\);/);
   // Taken first, then ended: the render its end causes may close again (Codex P1 on #79).
   assert.match(pane, /function closeForm\(\) \{\s*if \(!form\) return;[\s\S]*?const closing = form;\s*form = null;\s*previewFailure = null;\s*void closing\.end\(\);\s*closing\.destroy\(\);\s*\}/);
@@ -646,9 +650,9 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   // The sidebar's rows are one height: a charging frame's bolt stands beside its percent.
   assert.match(admin, /\.adm-row-b\{display:inline-flex;align-items:center;gap:2px\}/);
   assert.match(page, /\$\{e\.charging \? icon\("bolt"\) : ""\}\$\{e\.battery\} %/);
-  // The list of choices ends where the options' section begins with its own line.
+  // The list of choices ends without a line; the options are in a tab of their own (PIXD-211).
   assert.match(admin, /\.adm-choices > li:last-child \.adm-choice\{border-bottom-color:transparent\}/);
-  assert.match(admin, /\.adm-opts\{margin-top:22px;padding-top:16px;border-top:1px solid var\(--line\)\}/);
+  assert.match(admin, /\.adm-opts\{margin-top:16px\}/);
 });
 
 test("PIXD-191: every frame's pane holds between a phone and a wide window: the frame beside its panel, its caption under it, the settings across the pane", async () => {
