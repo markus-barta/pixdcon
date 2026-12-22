@@ -231,7 +231,7 @@
       "test": "test/contract/scenes.test.js: PIXD-163:"
     },
     {
-      "site": "src/frames/album.js:592",
+      "site": "src/frames/album.js:599",
       "id": "timer:this.clock.every#1",
       "input": "the album sync interval (15 min) ticks",
       "metadata": "started flag; ticker handle",
@@ -239,7 +239,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:660",
+      "site": "src/frames/album.js:674",
       "id": "timer:this.clock.every#2",
       "input": "the first sync after the start delay",
       "metadata": "started flag; kick handle (cancelled after its first tick)",
@@ -247,7 +247,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:1152",
+      "site": "src/frames/album.js:1182",
       "id": "timer:this.clock.sleep#1",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -255,7 +255,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:302",
+      "site": "src/frames/album.js:307",
       "id": "iterate:for await#1",
       "input": "the body of one photo download, chunk by chunk",
       "metadata": "none of its own: the chunks belong to the download that is being read",
@@ -264,7 +264,7 @@
       "why": "read inside the download that asked for it, counted against MAX_PHOTO_BYTES and cut off there (PIXD-161); the download as a whole is fenced by the sync generation where its result is applied"
     },
     {
-      "site": "src/frames/album.js:1183",
+      "site": "src/frames/album.js:1213",
       "id": "timer:this.clock.sleep#2",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -272,7 +272,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1203",
+      "site": "src/frames/album.js:1233",
       "id": "fetch:this.deps.fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -280,7 +280,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1204",
+      "site": "src/frames/album.js:1234",
       "id": "fetch:fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -288,7 +288,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1230",
+      "site": "src/frames/album.js:1260",
       "id": "timer:this.clock.sleep#3",
       "input": "the timeout of one iCloud request",
       "metadata": "the request's own race",
@@ -296,7 +296,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:495",
+      "site": "src/frames/clients.js:493",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -304,7 +304,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:496",
+      "site": "src/frames/clients.js:494",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -312,7 +312,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:502",
+      "site": "src/frames/clients.js:500",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -320,7 +320,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:545",
+      "site": "src/frames/clients.js:533",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1417",
+      "site": "src/frames/clients.js:1405",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1418",
+      "site": "src/frames/clients.js:1406",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1418",
+      "site": "src/frames/clients.js:1406",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -508,7 +508,7 @@
       "why": "reads one album photo file and changes nothing"
     },
     {
-      "site": "src/frames/service.js:157",
+      "site": "src/frames/service.js:158",
       "id": "work:this.clients.load#1",
       "input": "clients.json read at the start",
       "metadata": "none",
@@ -516,7 +516,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:527",
+      "site": "src/frames/service.js:528",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -524,7 +524,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:527",
+      "site": "src/frames/service.js:528",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -532,7 +532,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:672",
+      "site": "src/frames/service.js:673",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -696,7 +696,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:369",
+      "site": "src/frames/service.js:370",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -704,7 +704,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:672",
+      "site": "src/frames/service.js:673",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",
@@ -712,7 +712,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/clients.js:560",
+      "site": "src/frames/clients.js:548",
       "id": "then:this.ackChain.catch#1",
       "input": "an earlier acknowledgement check finished, possibly with a failed write",
       "metadata": "the acknowledgement chain",
@@ -720,7 +720,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/clients.js:561",
+      "site": "src/frames/clients.js:549",
       "id": "then:this.ackChain.catch().then#1",
       "input": "this report's turn to make sure its acknowledgement is on disk",
       "metadata": "ackPending flag; strict order of the chain",
@@ -746,7 +746,7 @@
       "test": "test/contract/frames-api.test.js: frames: hide a photo"
     },
     {
-      "site": "src/frames/openpaper.js:962",
+      "site": "src/frames/openpaper.js:1055",
       "id": "then:this.rendered().catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -754,7 +754,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1038",
+      "site": "src/frames/openpaper.js:1131",
       "id": "then:previous.catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -762,7 +762,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1039",
+      "site": "src/frames/openpaper.js:1132",
       "id": "then:previous.catch().then#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -770,7 +770,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:923",
+      "site": "src/frames/openpaper.js:1016",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -778,7 +778,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:923",
+      "site": "src/frames/openpaper.js:1016",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -786,7 +786,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:1163",
+      "site": "src/frames/openpaper.js:1257",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -794,7 +794,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1164",
+      "site": "src/frames/openpaper.js:1258",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -866,7 +866,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: comparison card requires a visible photo"
     },
     {
-      "site": "src/frames/openpaper.js:1001",
+      "site": "src/frames/openpaper.js:1094",
       "id": "then:this.rendered().catch#2",
       "input": "Speculative current/next render completion or decode failure",
       "metadata": "Frame identity, renderer/calibration/source key and current selection",
@@ -874,7 +874,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper broken photo: rendering ahead, previews, samples and HEAD never count a decode failure"
     },
     {
-      "site": "src/frames/openpaper.js:947",
+      "site": "src/frames/openpaper.js:1040",
       "id": "then:this.warm().catch#1",
       "input": "Speculative EXIF metadata inspection and warm completion or failure",
       "metadata": "Frame identity, source fingerprint and current orientation/filter settings",
@@ -1026,7 +1026,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/openpaper.js:1397",
+      "site": "src/frames/openpaper.js:1494",
       "id": "timer:this.deps.clock.sleep#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1034,7 +1034,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/openpaper.js:1397",
+      "site": "src/frames/openpaper.js:1494",
       "id": "then:this.deps.clock.sleep().then#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1109,7 +1109,7 @@
       "test": "test/frames/spectra-samples.test.js: Spectra samples (B6): the dot crop is taken where the picture has dots to show"
     },
     {
-      "site": "src/frames/render-jobs.js:471",
+      "site": "src/frames/render-jobs.js:477",
       "id": "then:after.work.catch#1",
       "input": "a render that was let go and stopped has settled. Its marker is removed by then, or one of two things left it: the volume held the removal longer than the guard waits (5 s), so the marker is still there and its removal stays owed for the key (render-guard.js `owed`); or the removal itself failed (an I/O error other than \"not there\", EIO for one), which the guard logs (\"Cannot clear OpenPaper render marker\") and swallows (render-guard.js `remove`), so the marker is still there and nothing is owed for it",
       "metadata": "the render key, and the job that took the stopped one's place in the queue when its picture was asked for again: its own claims (the frames its requests are for, the frames a caller waits for), its priority",

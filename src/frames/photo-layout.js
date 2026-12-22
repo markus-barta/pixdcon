@@ -5,6 +5,8 @@ import sharp from "sharp";
 export const PHOTO_DECODE_FAILED = "PHOTO_DECODE_FAILED";
 /** The file could not be read now (too many open files, missing, an I/O error). Says nothing about the photo. */
 export const PHOTO_READ_FAILED = "PHOTO_READ_FAILED";
+/** The bytes decode, and the crop or scaling failed: our fault. */
+export const PHOTO_PREPARE_FAILED = "PHOTO_PREPARE_FAILED";
 /** @typedef {{x: number, y: number, w: number, h: number}} Box */
 /** @typedef {0|90|180|270} Orientation */
 const TOP_SHARE = 0.3;
@@ -113,7 +115,18 @@ export async function withPhoto(input, work) {
     } catch {
       throw Object.assign(new Error("Photo could not be decoded"), { code: PHOTO_DECODE_FAILED });
     }
-    throw Object.assign(new Error(`Photo could not be prepared: ${error instanceof Error ? error.message : String(error)}`), { code: "PHOTO_PREPARE_FAILED" });
+    throw Object.assign(new Error(`Photo could not be prepared: ${error instanceof Error ? error.message : String(error)}`), { code: PHOTO_PREPARE_FAILED });
+  }
+}
+
+/** Why a file cannot be read now, or null when it can.
+ * @param {string} file @returns {Promise<string|null>} the system's error code */
+export async function unreadable(file) {
+  try {
+    await readFile(file);
+    return null;
+  } catch (error) {
+    return /** @type {NodeJS.ErrnoException} */ (error).code ?? "error";
   }
 }
 

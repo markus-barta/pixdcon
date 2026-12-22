@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, rmdir, stat, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,6 +13,7 @@ import { HttpError } from "../../src/core/errors.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
 import { RenderPool } from "../../src/frames/render-pool.js";
+import { withPhoto } from "../../src/frames/photo-layout.js";
 import {
   encodeBmp,
   renderSpectra,
@@ -23,6 +24,7 @@ import {
 import {
   WAKE_WINDOW_MS,
   REAL_RETRY_WINDOW_MS,
+  BODYLESS_RETRY_WINDOW_MS,
   TRANSFER_DRAW_MS,
 } from "../../src/frames/openpaper.js";
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
@@ -83,8 +85,17 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     setSource: (/** @type {string|null} */ url) => {
       set = url !== null;
     },
-    start() {},
+    /** What the service does after a sync; syncNow here publishes nothing. */
+    mirrored: () => {},
+    start: (/** @type {(() => void)|undefined} */ afterMirror) => {
+      album.mirrored = () => afterMirror?.();
+    },
     stop() {},
+    /** Photos the next sync is to look after. */
+    rechecks: /** @type {string[]} */ ([]),
+    recheck: (/** @type {string} */ guid) => {
+      album.rechecks.push(guid);
+    },
     syncNow: async () => ({
       ok: true,
       photos: photos.length,
@@ -1662,7 +1673,18 @@ test("OpenPaper: a wake writes clients.json only when that changes what is on di
 
   // Nothing is taken for written that is not there.
   const text = await readFile(file, "utf8");
-  for (const spoil of [() => writeFile(file, "{}"), () => rm(file)]) {
+  const sameSize = async () => {
+    // Restored in place, with its dates: only the content tells.
+    const { ino, size, mtimeMs, atimeMs } = await stat(file);
+    const handle = await open(file, "r+");
+    await handle.write(text.replace('"room": "Room"', '"room": "Hall"'), 0);
+    await handle.close();
+    await utimes(file, atimeMs / 1000, mtimeMs / 1000);
+    const now = await stat(file);
+    assert.deepEqual([now.ino, now.size, now.mtimeMs], [ino, size, mtimeMs]);
+    assert.notEqual(await readFile(file, "utf8"), text);
+  };
+  for (const spoil of [() => writeFile(file, "{}"), () => rm(file), sameSize]) {
     await spoil();
     await clients.save();
     assert.equal(await readFile(file, "utf8"), text);
@@ -2029,7 +2051,7 @@ test("OpenPaper broken photo: a photo that fails to decode after the frame was a
   assert.equal(s.current()?.guid, "c");
 });
 
-test("OpenPaper broken photo: a file that cannot be read keeps the picture with a bounded retry, never skips the photo and never costs it its method (PIXD-178)", async (t) => {
+test("OpenPaper broken photo: a file that cannot be read keeps the picture with a bounded retry and never costs the photo its method (PIXD-178)", async (t) => {
   const s = await stack(t);
   await s.patch({ interval_min: 10, night: null, dither: "feedback" });
   const op = s.frames().openpaper;
@@ -2043,28 +2065,31 @@ test("OpenPaper broken photo: a file that cannot be read keeps the picture with 
   const draws = s.device.draws;
   s.render.unread.add("b");
   await s.clock.advance(10 * 60_000);
+  const { key } = op.request("paper", "b");
   const sleeps = [];
-  for (let attempt = 1; attempt <= 5; attempt++) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
     assert.equal((await s.device.wake()).status, 304);
     sleeps.push(s.device.sleep);
+    // Rendering ahead fails between the wakes too, as often as the delay allows.
     await s.clock.advance(s.device.sleep * 1000);
+    await assert.rejects(op.rendered("paper", "b", false, true), { code: "PHOTO_READ_FAILED" });
+    await s.clock.advance(480_000);
   }
-  assert.deepEqual(sleeps, [120, 240, 480, 600, 600], "doubling up to one interval");
+  assert.deepEqual(sleeps, [120, 480], "doubling with every failure");
   assert.deepEqual([s.current()?.guid, s.device.etag, s.device.draws], ["a", tag, draws]);
   assert.equal(s.frames().clients.get("paper").decodeFailures?.b, undefined);
-  const { key } = op.request("paper", "b");
-  assert.equal(op.jobs.failures.get(key)?.count, 5);
+  assert.equal(op.jobs.failures.get(key)?.count, 4);
   assert.equal(op.jobs.failures.get(key)?.kind, "Photo file could not be read");
   assert.equal(op.jobs.methodFailures(key), 0);
   const [row] = op.jobs.stats().failures;
-  assert.deepEqual([row.id, row.count, row.unread], [key, 5, 5], "the page can tell");
+  assert.deepEqual([row.id, row.count, row.unread], [key, 4, 4], "the page can tell");
   s.render.unread.clear();
   assert.equal((await s.device.wake()).status, 200);
   assert.deepEqual([s.current()?.guid, s.current()?.renderKey], ["b", key], "the photo, in the look the owner chose");
   assert.equal(op.jobs.failures.size, 0);
 });
 
-test("OpenPaper broken photo: a truncated photo and a missing file through the real detection and renderer: three wakes or none, never an HTTP error (PIXD-178)", async (t) => {
+test("OpenPaper broken photo: a truncated photo and a missing file through the real detection and renderer: only the truncated one counts, neither ends in an HTTP error (PIXD-178)", async (t) => {
   const s = await stack(t);
   const pool = new RenderPool({ clock: systemClock(), logger: quiet });
   t.after(() => pool.stop());
@@ -2081,7 +2106,7 @@ test("OpenPaper broken photo: a truncated photo and a missing file through the r
   s.render.focus = /** @type {any} */ ((/** @type {any[]} */ ...args) => args[0] === file ? pool.focus(...(/** @type {[any, any, any, any]} */ (args))) : /** @type {any} */ (focus)(...args));
   s.render.renderSpectra = /** @type {any} */ ((/** @type {any[]} */ ...args) => args[0] === file ? pool.renderSpectra(...(/** @type {[any, any, any]} */ (args))) : /** @type {any} */ (renderSpectra)(...args));
   await s.clock.advance(5 * 60_000);
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
     assert.equal((await s.device.wake()).status, 304, `missing, wake ${attempt}`);
     await s.clock.advance(s.device.sleep * 1000);
   }
@@ -2099,6 +2124,335 @@ test("OpenPaper broken photo: a truncated photo and a missing file through the r
   await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" });
   assert.equal((await s.device.wake()).status, 200);
   assert.equal(s.current()?.guid, "b", "a replaced file is a new photo");
+});
+
+/** Photo b as a path of its own, read before it is drawn. As a folder it has a size and a date like any file, and
+ * nobody can read it, root neither. @param {WakeStack} s @param {boolean} [whole] a file that can be read */
+async function photoOnDisk(s, whole = false) {
+  const file = join(s.dir, "b.jpg");
+  await (whole ? writeFile(file, "photo") : mkdir(file));
+  s.photos[1].file = file;
+  const render = s.render.renderSpectra;
+  const seen = { file, reads: 0 };
+  s.render.renderSpectra = (path, options) => {
+    if (path !== file || s.render.unread.has(path)) return render(path, options);
+    seen.reads++;
+    return withPhoto(path, () => render(path, options));
+  };
+  return seen;
+}
+/** An album sync ends, and what the service does about it. @param {WakeStack} s */
+async function synced(s) {
+  const op = s.frames().openpaper;
+  const after = op.synced.bind(op);
+  /** @type {Promise<void>|undefined} */
+  let work;
+  op.synced = () => (work = after());
+  s.album.mirrored();
+  op.synced = after;
+  assert.ok(work, "the service passes the sync on");
+  await work;
+  await waitFor(() => !op.jobs.pending.size);
+}
+/** Real wakes at the times the frame was told, until the photo changes. @param {WakeStack} s @param {number} limit */
+async function wakesUntilChange(s, limit) {
+  const from = s.current()?.guid;
+  const { draws, etag } = s.device;
+  for (let wakes = 1; wakes <= limit; wakes++) {
+    const { status } = await s.device.wake();
+    if (s.current()?.guid !== from) return wakes;
+    assert.deepEqual([status, s.device.etag, s.device.draws], [304, etag, draws], "the frame keeps its picture");
+    assert.ok(s.device.sleep >= 60 && s.device.sleep <= Number(s.frames().clients.get("paper").settings.interval_min) * 60);
+    // The album syncs every 15 minutes: before many a retry too.
+    await synced(s);
+    await s.clock.advance(s.device.sleep * 1000);
+  }
+  return Infinity;
+}
+
+test("OpenPaper broken photo: a file that stays unreadable is passed by after three wakes, whatever the album syncs between them; a changed file is back at once (PIXD-178)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 60, night: null });
+  await s.device.wake();
+  const b = await photoOnDisk(s);
+  await synced(s);
+  await s.clock.advance(3600_000);
+  const { draws } = s.device;
+  assert.equal(await wakesUntilChange(s, 6), 3);
+  assert.equal(s.frames().clients.get("paper").decodeFailures?.b, undefined, "apart from the decode count");
+  assert.ok(s.album.rechecks.includes("b"), "the next sync looks after the file");
+  assert.equal(s.logs.filter((line) => line.includes("passing by photo b")).length, 1);
+  // From here on it costs no wake: every photo comes at its time, with a sync before each.
+  const { reads } = b;
+  const shown = [];
+  for (let turn = 0; turn < 4; turn++) {
+    shown.push(s.current()?.guid);
+    assert.equal(s.device.sleep, 3600);
+    await synced(s);
+    await s.clock.advance(3600_000);
+    assert.equal((await s.device.wake()).status, 200);
+  }
+  assert.deepEqual([shown, s.device.draws - draws, b.reads], [["c", "d", "a", "c"], 5, reads]);
+  assert.equal((await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.photos.length, 3);
+  await rmdir(b.file);
+  await writeFile(b.file, "photo");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" });
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b", "no sync needed to notice");
+});
+
+test("OpenPaper broken photo: a chosen photo whose file cannot be read follows the same rule; the choice stays, and a sync that can read the file tries it again (PIXD-178)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 60, night: null });
+  await s.device.wake();
+  await photoOnDisk(s, true);
+  const op = s.frames().openpaper;
+  const { file } = s.photos[1];
+  s.render.unread.add(file);
+  const next = () => s.frames().clients.get("paper").playlist.next;
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" });
+  await waitFor(() => !op.jobs.pending.size);
+  // Not due yet: the third wake gives the choice up for now and the shown photo keeps its time.
+  for (const passed of [0, 0, 1]) {
+    await s.clock.advance(400_000);
+    assert.equal((await s.device.wake()).status, 304);
+    assert.deepEqual([op.passedBy("paper").size, s.current()?.guid, next(), s.device.draws], [passed, "a", "b", 1]);
+  }
+  assert.equal(s.device.sleep, 3600 - 3 * 400 - 9, "the schedule again, no retry");
+  await s.clock.advance(s.device.sleep * 1000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([s.current()?.guid, next()], ["c", "b"]);
+  // The file reads fine here, and the renderer still fails: one answer, no second hold.
+  await synced(s);
+  assert.equal(op.passedBy("paper").size, 0);
+  await s.clock.advance(3600_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([s.current()?.guid, next(), op.passedBy("paper").size], ["d", "b", 1]);
+  s.render.unread.clear();
+  await synced(s);
+  await s.clock.advance(60_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([s.current()?.guid, next(), op.jobs.failures.size, op.unread.get(op.client("paper"))?.size], ["b", null, 0, 0]);
+});
+
+test("OpenPaper broken photo: an unreadable file found out after the answer holds the slideshow for three wakes, not again after a sync (PIXD-178)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  await s.patch({ interval_min: 60, night: null, dither: "feedback" });
+  const op = s.frames().openpaper;
+  op.jobs.guard.memory = async () => 1024 ** 3;
+  for (const guid of ["a", "c", "d"]) await op.rendered("paper", guid);
+  await s.device.wake();
+  const b = await photoOnDisk(s);
+  const render = s.render.renderSpectra;
+  /** @type {Array<() => void>} */
+  let held = [];
+  s.render.renderSpectra = async (file, options) => {
+    if (file === b.file) await new Promise((resolve) => held.push(() => resolve(undefined)));
+    return render(file, options);
+  };
+  await s.clock.advance(3600_000);
+  for (let wakes = 1; wakes <= 3; wakes++) {
+    const wake = s.device.wake();
+    await waitFor(() => held.length);
+    await s.clock.advance(200);
+    assert.equal((await wake).status, 304);
+    for (const release of held) release();
+    held = [];
+    await waitFor(() => !op.jobs.pending.size);
+    await s.clock.advance(s.device.sleep * 1000);
+  }
+  // Nobody asks for it again, so no later failure can hold the frame.
+  s.render.renderSpectra = (file, options) => (file === b.file ? Promise.reject(new Error("asked again")) : render(file, options));
+  for (const guid of ["c", "d", "a", "c"]) {
+    await synced(s);
+    assert.equal((await s.device.wake()).status, 200, guid);
+    assert.equal(s.current()?.guid, guid);
+    await s.clock.advance(3600_000);
+  }
+});
+
+test("OpenPaper broken photo: rendering ahead that keeps failing cannot hold back every wake's own try and so the slideshow (PIXD-178)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  await s.patch({ interval_min: 30, night: null });
+  const op = s.frames().openpaper;
+  await s.device.wake();
+  const b = await photoOnDisk(s);
+  const ahead = () => assert.rejects(op.rendered("paper", "b", false, true), { code: "PHOTO_READ_FAILED" });
+  // The retry delay has grown to a whole interval before the frame first asks for it.
+  for (let sync = 0; sync < 6; sync++) {
+    await ahead();
+    await s.clock.advance(1800_000);
+  }
+  // Each time the album syncs a minute before the frame wakes, and uses the one try the delay allows.
+  for (const [status, guid] of /** @type {const} */ ([[304, "a"], [304, "a"], [200, "c"]])) {
+    await ahead();
+    await s.clock.advance(60_000);
+    const { reads } = b;
+    assert.equal((await s.device.wake()).status, status);
+    assert.deepEqual([s.current()?.guid, b.reads, s.device.sleep], [guid, reads, 1800]);
+    await s.clock.advance(1740_000);
+  }
+});
+
+test("OpenPaper broken photo: with every file unreadable no wake ends in an HTTP error, and the first readable photo is shown (PIXD-178)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 5, night: null });
+  const op = s.frames().openpaper;
+  await waitFor(() => !op.jobs.pending.size);
+  await op.jobs.clear();
+  for (const { guid } of s.photos) s.render.unread.add(guid);
+  const sleeps = [];
+  for (let wake = 0; wake < 16; wake++) {
+    const { status } = await s.device.wake();
+    assert.ok(status === 200 || status === 304, `wake ${wake} ended with ${status}`);
+    assert.ok(s.device.bmp && waitingBmp(s.device.bmp, false), "the waiting picture");
+    sleeps.push(s.device.sleep);
+    await waitFor(() => !op.jobs.pending.size);
+    await s.clock.advance(s.device.sleep * 1000);
+  }
+  assert.ok(sleeps.every((sleep) => sleep >= 60 && sleep <= 300), String(sleeps));
+  assert.deepEqual(sleeps.slice(-4), [300, 300, 300, 300], "one try an interval in the end");
+  assert.deepEqual([s.device.draws, op.passedBy("paper").size, op.photos("paper").length], [1, 4, 4]);
+  s.render.unread.delete("c");
+  for (let wake = 0; wake < 8 && !s.current(); wake++) {
+    s.photos[2].file = "c";
+    s.photos[2].bytes = 2; // the sync brought c's file back
+    await s.device.wake();
+    await s.clock.advance(s.device.sleep * 1000);
+  }
+  assert.deepEqual([s.current()?.guid, s.device.draws], ["c", 2]);
+});
+
+test("OpenPaper broken photo: a comparison of an unreadable photo ends after three wakes, a paused photo stays (PIXD-178)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 60, night: null });
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  await waitFor(() => !op.jobs.pending.size);
+  s.render.unread.add("a");
+  await s.call("POST", "/api/v2/frames/clients/paper/comparison-card");
+  const card = () => s.frames().clients.get("paper").testCard;
+  const wake = async () => {
+    await waitFor(() => !op.jobs.pending.size);
+    await s.clock.advance(400_000);
+    return (await s.device.wake()).status;
+  };
+  assert.deepEqual([await wake(), card(), await wake(), card(), await wake(), card()], [304, true, 304, true, 200, false]);
+  assert.deepEqual([s.current()?.guid, s.device.draws], ["b", 2], "the slideshow goes on with the next photo");
+
+  await waitFor(() => !op.jobs.pending.size);
+  s.frames().clients.pause("paper", true);
+  s.render.unread.add("b");
+  await s.patch({ brightness: 1.1 });
+  const { etag } = s.device;
+  for (let count = 0; count < 5; count++) assert.equal(await wake(), 304);
+  assert.deepEqual([s.current()?.guid, s.device.etag, [...op.passedBy("paper")]], ["b", etag, ["a", "b"]]);
+});
+
+for (const code of ["PHOTO_READ_FAILED", "PHOTO_PREPARE_FAILED"])
+  test(`OpenPaper broken photo: the cache cleared under a frame's render that ends in ${code} leaves the picture and a bounded retry (PIXD-178)`, async (t) => {
+    const s = await stack(t, undefined, undefined, false);
+    await s.patch({ interval_min: 5, night: null });
+    const op = s.frames().openpaper;
+    await s.device.wake();
+    await op.rendered("paper", "c");
+    const render = s.render.renderSpectra;
+    let started = 0;
+    const gate = Promise.withResolvers();
+    s.render.renderSpectra = async (file, options) => {
+      if (file !== "b") return render(file, options);
+      started++;
+      await gate.promise;
+      throw Object.assign(new Error("synthetic failure"), { code });
+    };
+    await s.clock.advance(300_000);
+    const { etag, bmp, draws } = s.device;
+    const wake = s.device.wake();
+    await waitFor(() => started);
+    assert.equal((await s.call("DELETE", "/api/v2/frames/photos/b/renders")).status, 200);
+    gate.resolve(undefined);
+    assert.equal((await wake).status, 304);
+    assert.equal(op.jobs.failures.size, 0, "nothing on record");
+    assert.deepEqual([s.device.sleep, s.device.etag, s.device.draws, s.current()?.guid], [60, etag, draws, "a"]);
+    assert.ok(s.device.bmp === bmp);
+  });
+
+test("OpenPaper broken photo: two wakes make two decode counts, whichever job ends last; an older record goes on from its count (PIXD-178)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  await s.patch({ interval_min: 60, night: null, dither: "feedback", orientation: "auto" });
+  const op = s.frames().openpaper;
+  op.jobs.guard.memory = async () => 1024 ** 3;
+  const button = { wake: "button", headers: { "X-OpenPaper-Orientation": "1" } };
+  await s.device.wake({ ...button, wake: "timer" });
+  const render = s.render.renderSpectra;
+  /** @type {Map<number, () => void>} by the orientation of the variant */
+  const held = new Map();
+  s.render.renderSpectra = async (file, options) => {
+    if (file !== "b") return render(file, options);
+    await new Promise((resolve) => held.set(Number(options.orientation), () => resolve(undefined)));
+    throw Object.assign(new Error("synthetic decode failure"), { code: "PHOTO_DECODE_FAILED" });
+  };
+  await s.clock.advance(60_000);
+  // Wake 1: the probe reports another orientation than the real GET, so two variants wait for the worker.
+  s.device.wakes = 0;
+  const probe = s.device.probe(button);
+  await waitFor(() => held.size === 1);
+  await s.clock.advance(200);
+  await probe;
+  const real = s.device.real(button);
+  await waitFor(() => held.size === 2);
+  await s.clock.advance(200);
+  assert.equal((await real).status, 200);
+  // Wake 2 is a press whose probe got lost. It joins the job of wake 1.
+  await s.clock.advance(40_000);
+  const second = s.device.real(button);
+  await waitFor(() => op.locks.size);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await s.clock.advance(200);
+  assert.equal((await second).status, 200);
+  assert.deepEqual([...held.keys()].sort(), [0, 90]);
+  assert.deepEqual([s.current()?.guid, s.device.draws], ["a", 1], "both presses got the shown picture again");
+  const failures = () => s.frames().clients.get("paper").decodeFailures?.b;
+  held.get(0)?.(); // both wakes waited for this one: 1, 2
+  await waitFor(() => failures()?.count === 2);
+  held.get(90)?.(); // and 1 again
+  await waitFor(() => !op.jobs.pending.size);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(failures()?.count, 2);
+  assert.equal((await s.disk()).clients.paper.decodeFailures.b.wakes.length, 2);
+  assert.deepEqual(op.skipped("paper"), []);
+  // A file from main has the count alone.
+  s.frames().clients.get("paper").decodeFailures = { b: { fingerprint: op.fingerprint("b"), count: 2 } };
+  await s.frames().clients.save();
+  await s.restart();
+  await s.clock.advance(60_000);
+  await s.frames().openpaper.decodeFailed("paper", "b", op.fingerprint("b"), s.clock.now());
+  assert.deepEqual(s.frames().openpaper.skipped("paper").map((photo) => photo.guid), ["b"]);
+  assert.deepEqual(failures(), { fingerprint: op.fingerprint("b"), count: 3, wakes: [s.clock.now()] });
+});
+
+test("OpenPaper broken photo: a crop decision for a file that cannot be read is a 503 to ask again, for the iPad and the page, and nothing is stored (PIXD-178)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  const { clients } = s.frames();
+  const token = "t".repeat(32);
+  clients.requestPairing("ipad", token, { type: "ipad", code: "123456" });
+  clients.acceptPairing("ipad", "123456");
+  const file = join(s.dir, "b.jpg");
+  await sharp({ create: { width: 900, height: 300, channels: 3, background: "#808080" } }).jpeg().toFile(file);
+  Object.assign(s.photos[1], { file, width: 900, height: 300 });
+  const { focus } = s.render;
+  s.render.focus = async () => {
+    throw Object.assign(new Error("Photo could not be read (EMFILE)"), { code: "PHOTO_READ_FAILED" });
+  };
+  const ask = async () => [
+    await s.call("GET", "/api/v2/clients/ipad/crops/b", undefined, { Authorization: `Bearer ${token}` }),
+    await s.call("GET", "/api/v2/frames/clients/ipad/crops/b"),
+  ];
+  for (let attempt = 0; attempt < 4; attempt++)
+    for (const { status, body } of await ask()) assert.deepEqual([status, body.code], [503, "photo_unreadable"], JSON.stringify(body));
+  assert.deepEqual([s.frames().faces.b, s.frames().faceFailures.size, s.album.rechecks.includes("b")], [undefined, 0, true]);
+  s.render.focus = focus;
+  for (const { status, body } of await ask()) assert.deepEqual([status, body.mode, body.fallback], [200, "crop", null]);
 });
 
 test("OpenPaper: renderer and calibration identity invalidate every cache key; source replacement at the same size also invalidates", async (t) => {
@@ -2485,6 +2839,7 @@ for (const timing of [
       assert.deepEqual((await s.disk()).clients.paper.wake.real, {
         at: retryAt,
         validator: validator ?? null,
+        body: true,
       });
       // A new wake following download + conversion + drawing must step.
       await s.clock.advance(37_000);
@@ -2543,6 +2898,70 @@ test("OpenPaper late retry: the longer window swallows no new wake: double press
     assert.equal(s.frames().clients.get("paper").wake?.at, at, "each poll is a wake of its own");
     assert.equal(s.current()?.guid, "d", "and none advances");
   }
+});
+
+test("OpenPaper late retry: the longer window is for answers with a body: a press 35 s after a 304 steps, the same press 25 s after it does not (PIXD-180)", async (t) => {
+  for (const [seconds, guid] of /** @type {const} */ ([[25, "a"], [30, "a"], [31, "b"], [35, "b"]])) {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    await s.clock.advance(46_000);
+    await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "a" });
+    assert.equal((await s.device.wake({ wake: "button" })).status, 304, "the choice is on the panel already");
+    assert.equal((await s.disk()).clients.paper.wake.real.body, undefined);
+    await s.clock.advance(seconds * 1000);
+    await s.restart();
+    // Its probe got lost: only the time tells it from a retry.
+    await s.device.real({ wake: "button" });
+    assert.deepEqual([seconds, s.current()?.guid, s.device.draws], [seconds, guid, guid === "a" ? 1 : 2]);
+  }
+  assert.equal(BODYLESS_RETRY_WINDOW_MS, 30_000);
+});
+
+test("OpenPaper late retry: a pending record without the note about its body keeps the 30 s it had (PIXD-180)", async (t) => {
+  for (const [seconds, guid] of /** @type {const} */ ([[30, "b"], [31, "c"]])) {
+    const s = await stack(t);
+    await s.patch({ night: null });
+    await s.device.wake();
+    await s.clock.advance(46_000);
+    await s.device.probe({ wake: "button" });
+    await s.device.real({ wake: "button", failDownload: true, failAtMs: 8000 });
+    const { real } = s.frames().clients.get("paper").wake ?? {};
+    assert.equal(real?.body, true);
+    delete real?.body;
+    await s.frames().clients.save();
+    await s.restart();
+    assert.equal(s.frames().clients.get("paper").wake?.real?.body, undefined);
+    await s.clock.advance(seconds * 1000 - 8000);
+    await s.device.real({ wake: "button" });
+    assert.equal(s.current()?.guid, guid);
+  }
+});
+
+test("OpenPaper late retry: the night check allows for the slow body too, and moves no other alarm (PIXD-180)", async (t) => {
+  const s = await stack(t, "2026-12-10T21:00:00Z", undefined, false);
+  await s.device.wake();
+  const op = s.frames().openpaper;
+  const busy = Object.assign(new Error("worker busy"), { code: "POOL_UNAVAILABLE" });
+  s.render.renderSpectra = async () => { throw busy; };
+  const night = Date.parse("2026-12-10T22:00:00Z"); // 23:00 in Vienna
+  const morning = Date.parse("2026-12-11T06:00:00Z");
+  // The last sleep before 23:00 that each kind of answer may still be given, in seconds before it.
+  const latest = (/** @type {number} */ transfer) => {
+    const left = (night - s.clock.now()) / 1000;
+    let seconds = Math.ceil(left) - 1;
+    while (op.deviceSleep("paper", seconds, transfer) !== seconds) seconds--;
+    return left - seconds;
+  };
+  const kinds = [0, BODY_TRANSFER_MS, TRANSFER_DRAW_MS];
+  assert.deepEqual(kinds.map(latest).map(Math.round), [9, 21, 58], "304 as before, 3 s more with a body: 8 s for a slow one, 3 s instead of 8 s for its save");
+  await s.clock.advance(Date.parse("2026-12-10T21:58:42Z") - s.clock.now());
+  const at = s.clock.now();
+  // The press repeats the picture with a 60 s retry. 2 s for the save and a 16 s body make that alarm 23:00:00.
+  const repeat = await s.device.wake({ wake: "button", bodyMs: 16_000 });
+  assert.deepEqual([repeat.status, s.device.draws], [200, 1]);
+  assert.equal(at + 2000 + 16_000 + 60_000, night);
+  assert.equal(at + s.device.sleep * 1000, morning);
 });
 
 for (const mismatch of ["validator added", "validator removed", "signature"])

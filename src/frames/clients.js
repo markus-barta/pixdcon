@@ -42,7 +42,7 @@
 
 import { LOOKS, PRESETS_REV, followPresets, picturePatch } from "./looks.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
 import {
@@ -105,7 +105,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {number} nextCommand
  * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string}|null} [current] OpenPaper delivery pointer
  * @property {string|null} [comparisonPhoto] Fixed comparison source
- * @property {Record<string, {fingerprint: string, count: number, wake?: number}>} [decodeFailures] Failed source revisions; `wake`: the first arrival of the wake counted last
+ * @property {Record<string, {fingerprint: string, count: number, wakes?: number[]}>} [decodeFailures] Failed source revisions; `wakes`: the first arrivals of the wakes counted, at most three
  * @property {Record<string,string>} [photoLooks] OpenPaper photo-specific presets
  * @property {boolean} [retryButton] Real button waiting for a render
  * @property {boolean} [testCard] OpenPaper calibration mode
@@ -119,7 +119,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {PictureOffer|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
  * @property {PictureOffer|null} [validatedPicture] The panel can still hold this offer after a later body failed
  * @property {PictureAction[]} [pictureActions] Recent page changes. Navigation and cards require their own content. Only a real validator acknowledges an offer.
- * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"choiceId"|"cardId">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, preparedAt?: number, validator: string|null}}|null} [wake] The device facts that pair the wake, its starting playback and the photo it answered with. Action IDs select content only, never identify a wake.
+ * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"choiceId"|"cardId">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, preparedAt?: number, validator: string|null, body?: boolean}}|null} [wake] The device facts that pair the wake, its starting playback and the photo it answered with; `body`: the last answer had one. Action IDs select content only, never identify a wake.
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -253,8 +253,6 @@ export class FrameClients {
     this.polls = new Map();
     /** @type {Promise<void>} */
     this.saving = Promise.resolve();
-    /** What the last successful write put into clients.json, and which file that is (save). @type {{text: string, file: {ino: number, size: number, mtimeMs: number}}|null} */
-    this.written = null;
     this.saveDue = /** @type {number|null} */ (null);
     this.saveTimer = /** @type {AbortController|null} */ (null);
     this.stopped = false;
@@ -504,22 +502,11 @@ export class FrameClients {
       );
   }
 
-  /** Is clients.json still the very file the last write put there, untouched since?
-   * @param {{ino: number, size: number, mtimeMs: number}} file */
-  async #ours({ ino, size, mtimeMs }) {
-    try {
-      const now = await stat(this.file);
-      return now.ino === ino && now.size === size && now.mtimeMs === mtimeMs;
-    } catch {
-      return false;
-    }
-  }
-
   /** Write clients.json now (serialised). A frame's wake asks for this four
    * times and once more half a minute later, often with nothing new
-   * (PIXD-177). Only when the same bytes are on disk already, in the file
-   * written last, is there nothing to do: what a caller may rely on after
-   * this is the same either way. */
+   * (PIXD-177). Only when the file holds these very bytes is there nothing to
+   * do. They are read every time, never remembered: somebody may have put
+   * another file there, and a write may have failed. */
   save() {
     const run = async () => {
       /** @type {Record<string, unknown>} */
@@ -533,14 +520,15 @@ export class FrameClients {
         all: Object.fromEntries(this.hidden.all),
         frames: Object.fromEntries([...this.hidden.frames].map(([name, list]) => [name, Object.fromEntries(list)])),
       };
-      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden }, null, 1)}\n`;
-      if (this.written?.text === text && (await this.#ours(this.written.file))) return;
-      this.written = null; // unknown until this write has succeeded
+      const text = Buffer.from(`${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden }, null, 1)}\n`);
+      try {
+        if ((await readFile(this.file)).equals(text)) return;
+      } catch {
+        // Missing or unreadable: write it.
+      }
       const temp = `${this.file}.tmp-${process.pid}`;
       await writeFile(temp, text, { mode: 0o600 });
-      const file = await stat(temp);
       await rename(temp, this.file);
-      this.written = { text, file };
     };
     this.saving = this.saving.then(run, run);
     return this.saving;
@@ -1572,7 +1560,8 @@ function reviveWake(v) {
       comparisonPhoto: typeof comparisonPhoto === "string" ? comparisonPhoto : null, resumeNormal: resumeNormal === true },
     ...(pointer(v.offered) ? { offered: v.offered } : {}),
     ...(v.real && Number.isFinite(v.real.at) && (v.real.validator === null || typeof v.real.validator === "string")
-      ? { real: { at: v.real.at, validator: v.real.validator, preparedAt: num(v.real.preparedAt) } } : {}),
+      ? { real: { at: v.real.at, validator: v.real.validator, preparedAt: num(v.real.preparedAt),
+          ...(v.real.body === true ? { body: true } : {}) } } : {}),
   };
 }
 

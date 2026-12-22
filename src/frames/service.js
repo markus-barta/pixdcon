@@ -63,6 +63,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @property {() => boolean} hasSource
  * @property {() => Promise<{ok: boolean, photos: number, added: number, removed: number, error?: string}>} syncNow
  * @property {(afterMirror?: (matches?: Map<string,string>) => void) => void} start
+ * @property {(guid: string) => void} [recheck] this photo's file could not be read: the next sync looks after it
  * @property {() => void|Promise<void>} stop
  * @property {() => AlbumPhoto[]} photos
  * @property {(guid: string) => AlbumPhoto|undefined} photo
@@ -167,7 +168,7 @@ export class FramesService {
         this.clients.migrateHidden(forward ? matches : new Map([...matches].map(([a, b]) => [b, a])));
       }
       this.#pruneCrops();
-      this.openpaper.prewarmAll();
+      void this.openpaper.synced();
     });
     this.openpaper.prewarmAll();
   }
@@ -1030,7 +1031,16 @@ export class FramesService {
     if (!photo || this.#leftOut(name)(photo.guid))
       throw new HttpError(404, "unknown_photo", "No such photo for this frame");
     const input = this.#smart(client, photo, review);
-    const decision = await this.#decision(photo, input);
+    let decision;
+    try {
+      decision = await this.#decision(photo, input);
+    } catch (error) {
+      // Nothing is stored for a file that cannot be read now, so there is no
+      // decision to hand out: say that asking again helps (PIXD-178).
+      if (/** @type {{code?: string}} */ (error)?.code !== PHOTO_READ_FAILED) throw error;
+      this.deps.album.recheck?.(photo.guid);
+      throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
+    }
     const latest = this.#smart(this.clients.get(name), this.deps.album.photo(photo.guid), review);
     if (client !== this.clients.get(name) || this.#leftOut(name)(photo.guid) || latest.source !== input.source || latest.aspect !== input.aspect ||
         (edit && (edit.source !== input.source || edit.aspect !== input.aspect)))

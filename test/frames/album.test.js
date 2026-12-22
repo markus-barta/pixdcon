@@ -14,6 +14,7 @@ process.env.TZ = "Europe/Vienna";
 
 import assert from "node:assert/strict";
 import {
+  chmod,
   mkdtemp,
   readFile,
   readdir,
@@ -590,6 +591,39 @@ test("incremental: only new photos are downloaded, removed ones are deleted", as
     2,
     "no link call when nothing is missing",
   );
+});
+
+test("a photo whose file exists but cannot be read is downloaded again once rendering found out, and only then (PIXD-178)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  fake.state.items = [item("GUID-ONE"), item("GUID-TWO")];
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const file = join(photosDir, "GUID-ONE.jpg");
+  const bytes = await readFile(file);
+  const links = () => fake.count("webasseturls");
+  assert.deepEqual([fake.count("image"), links()], [2, 1]);
+
+  // A file that can be read after all is left alone, and so is a photo the album does not have.
+  album.recheck("GUID-ONE");
+  album.recheck("GUID-GONE");
+  assert.equal((await album.syncNow()).added, 0);
+  assert.equal(album.doubted.size, 0);
+  await chmod(file, 0o000);
+  const { ino } = await stat(file);
+  assert.equal((await album.syncNow()).added, 0, "a sync alone reads no file");
+
+  // The download fails: the photo stays listed and the next sync tries again.
+  album.recheck("GUID-ONE");
+  fake.state.broken.set("GUID-ONE-2048x1536", 500);
+  assert.equal((await album.syncNow()).ok, false);
+  assert.deepEqual([album.photos().length, (await stat(file)).ino], [2, ino]);
+  fake.state.broken.clear();
+  assert.deepEqual(await album.syncNow(), { ok: true, photos: 2, added: 1, removed: 0 });
+  assert.ok((await readFile(file)).equals(bytes));
+  assert.deepEqual(await files(photosDir), ["GUID-ONE.jpg", "GUID-TWO.jpg"]);
+  const asked = [fake.count("image"), links()];
+  assert.equal((await album.syncNow()).added, 0);
+  assert.deepEqual([fake.count("image"), links()], asked, "done");
 });
 
 test("progress while a sync runs: phase, counts, bytes; photos join the index as they arrive; none when idle", async (t) => {

@@ -144,6 +144,12 @@ export class RenderJobs {
     return failure ? failure.count - (failure.unread ?? 0) : 0;
   }
 
+  /** Did the last failed attempt on record not get to read the photo's file?
+   * @param {string} key */
+  lastUnread(key) {
+    return this.failures.get(key)?.kind === FAILURE_KINDS.get(PHOTO_READ_FAILED);
+  }
+
   /** @param {string} key */
   #forget(key) {
     this.failures.delete(key);
