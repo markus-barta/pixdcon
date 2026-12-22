@@ -315,7 +315,7 @@ export function powerOf(record, { type, settings, paused, now, choices }) {
     percent = last.percent ?? null;
     // The frame's own estimate swings from sync to sync: the range is what it said in the last two weeks, since its last charge.
     let since = points.length - 1;
-    while (since > 0 && onBatteries(points[since - 1]) && (points[since].percent ?? 0) - (points[since - 1].percent ?? 0) < OWN_CHARGED && last.at - points[since - 1].at < 14 * DAY) since--;
+    while (since > 0 && onBatteries(points[since - 1]) && Number(points[since - 1].percent) >= 0 && (points[since].percent ?? 0) - (points[since - 1].percent ?? 0) < OWN_CHARGED && last.at - points[since - 1].at < 14 * DAY) since--;
     const left = points.slice(since).filter((p) => p.left !== undefined && p.left > 0).map((p) => p.at + Number(p.left) * 60_000);
     if (left.length && onBatteries(last))
       empty = { likely: Math.round(median(left)), from: Math.min(...left), to: Math.max(...left) };
@@ -448,7 +448,11 @@ export class FramePower {
     if (![line.volts, line.percent, line.left].every(number) || (line.volts === undefined && line.percent === undefined)) return;
     const { again, ...point } = line;
     const last = record.points[record.points.length - 1];
-    if (again === true && last) Object.assign(last, point);
+    if (again !== undefined) {
+      // The first report of that wake-up may not have been written.
+      if (last?.at === again) Object.assign(last, point);
+      else record.points.push(point);
+    }
     else record.points.push(point);
     if (record.points.length > MAX_POINTS) record.points.splice(0, record.points.length - MAX_POINTS);
   }
@@ -497,7 +501,7 @@ export class FramePower {
     const same = last && point.percent === last.percent && point.charging === last.charging && point.at - last.at < OWN_EVERY_MS;
     if (!same) this.#append(name, point);
     // An Inkplate tells its percentage as it syncs, and the time left a moment later: one wake-up.
-    else if (point.left !== undefined && last.left === undefined) this.#append(name, { ...point, again: true });
+    else if (point.left !== undefined && last.left === undefined) this.#append(name, { ...point, again: last.at });
   }
 
   /** What the page says about the batteries. It counts once it is written, and fails if it cannot be.
@@ -548,7 +552,7 @@ export class FramePower {
     const rested = new Map();
     if (!own && kind) {
       const { sag } = costOf(points, kind);
-      for (const run of stretches(points)) for (const { point, volts, load } of run) rested.set(point, Math.round(percentOf(volts + sag * load, kind)));
+      for (const run of stretches(points)) for (const { point, volts, load } of run) rested.set(point, volts < CUTOFF_VOLTS ? 0 : Math.round(percentOf(volts + sag * load, kind)));
     }
     const step = Math.max(1, (points.length - 1) / (most - 1));
     const picked = points.length <= most ? points.map((_, i) => i) : Array.from({ length: most }, (_, i) => Math.round(i * step));

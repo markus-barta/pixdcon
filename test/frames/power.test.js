@@ -136,7 +136,7 @@ test("frame battery: the figures behind a date: what is left is counted down to 
   const thrifty = life([[20, 60, true], [20, 1440, true]], [0.004, 0.02, 0]);
   const held = costOf(thrifty.points, "alkaline");
   assert.ok(held.cost.every((one, i) => one >= held.typical[i] / 10 - 1e-9));
-  assert.ok(Math.abs(24 * (held.cost[0] + held.cost[1]) + held.cost[2] - 24 * 0.024) < 0.15, `${held.cost}`);
+  assert.ok(Math.abs(24 * (held.cost[0] + held.cost[1]) + held.cost[2] - 24 * 0.024) < 0.01, `${held.cost}`);
 });
 
 test("frame battery: a night's recovery is no new set", () => {
@@ -359,6 +359,9 @@ test("frame battery: an Inkplate's report without a battery repeats no old readi
   s.clock.advance(3_600_000);
   clients.report("ink", { battery_pct: -1 });
   assert.equal(clients.view("ink").power, null, "taken out");
+  s.clock.advance(3_600_000);
+  clients.report("ink", { battery_pct: 3 });
+  assert.equal(clients.view("ink").power?.empty, null, "another one: nothing of the old one's time left");
   const { power } = clients;
   ["a", "", "b"].forEach((tag, i) => power.woke("paper", { at: START + i * 1000, volts: 6.2, usb: false, tag }));
   assert.equal(power.of("paper", clients.get("paper"))?.record.pictures, 1);

@@ -1449,7 +1449,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:458",
+      "site": "src/frames/power.js:462",
       "id": "then:this.writing.then#1",
       "input": "the previous write of a battery record ends",
       "metadata": "one chain for all frames",
@@ -1457,7 +1457,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:458",
+      "site": "src/frames/power.js:462",
       "id": "then:this.writing.then().catch#1",
       "input": "a write of a battery record fails",
       "metadata": "none",
@@ -1465,7 +1465,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:520",
+      "site": "src/frames/power.js:524",
       "id": "then:unlink().catch#1",
       "input": "the record of a removed frame is deleted, or was never there",
       "metadata": "frame name",
@@ -1473,7 +1473,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:509",
+      "site": "src/frames/power.js:513",
       "id": "then:this.writing.then#2",
       "input": "the writes before what the page said about the batteries end",
       "metadata": "frame name, kind, fresh",
@@ -1481,7 +1481,7 @@
       "test": "test/frames/power.test.js: frame battery: a place that cannot be written never keeps the frames from starting"
     },
     {
-      "site": "src/frames/power.js:510",
+      "site": "src/frames/power.js:514",
       "id": "then:written.catch#1",
       "input": "writing what the page said about the batteries fails",
       "metadata": "none",
