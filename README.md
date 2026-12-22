@@ -310,7 +310,7 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
 - **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
   top of the page with the code, accept it when the codes match. The frame made up its own token;
   pixdcon keeps only its hash.
-- **Per frame:** the same three tabs as a pixel display. On every tab: the device with what it shows (Inkplate: the
+- **Per frame:** the tabs of a pixel display without Settings. On every tab: the device with what it shows (Inkplate: the
   rendered picture, turned as the frame hangs; iPad: the current photo), status (last seen,
   battery and time left, release, rendered pictures) and commands (iPad: previous, pause or
   resume, next; Inkplate and OpenPaper: pause or resume of the slideshow pixdcon runs for them,

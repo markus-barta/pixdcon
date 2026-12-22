@@ -16995,6 +16995,8 @@ test("PIXD-141: the Display Admin's options form closes cleanly on a tab switch 
     await settle();
     await r4FormReady(ctx);
     assert.ok(ctx.root.querySelector(".adm-opts .set-body"), "the options form is loaded with Content");
+    displaysPage.update({ name: "d1", tab: "scene" });
+    await settle();
     r4Edit(ctx, "n", "2");
     await settle();
     r4Pending(ctx, "PUT", `/settings/${r4Showing(world)}/preview`).ok();
@@ -17003,7 +17005,7 @@ test("PIXD-141: the Display Admin's options form closes cleanly on a tab switch 
     const form = ctx.root.querySelector(".adm-opts .set-body");
     const open = () => ctx.root.querySelectorAll("[data-panel]").filter((/** @type {any} */ panel) => !panel.hidden).map((/** @type {any} */ panel) => panel.getAttribute("data-panel"));
     const deletes = () => ctx.calls.filter((/** @type {any} */ c) => c.method === "DELETE").length;
-    for (const tab of ["scene", "shows", "scene"]) {
+    for (const tab of ["shows", "scene"]) {
       displaysPage.update({ name: "d1", tab });
       await settle();
       assert.deepEqual(open(), [tab]);

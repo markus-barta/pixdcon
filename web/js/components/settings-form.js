@@ -836,7 +836,7 @@ export function createSettingsForm(host, options) {
     // Heading
     if (phase === "none") {
       title.textContent = "Settings";
-      desc.textContent = "Choose something above to see its settings.";
+      desc.textContent = "Nothing is chosen. Choose a scene under Content to see its settings.";
     } else {
       title.textContent = `Settings · ${sceneLabel}`;
       desc.textContent =
