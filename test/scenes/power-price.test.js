@@ -4,12 +4,13 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import powerPrice, { countSolar, moonPhase, pricesFromAwattar, pricesFromTopic, shownHours } from "../../scenes/pixoo/power_price.js";
+import powerPrice, { countSolar, keptDays, moonPhase, pricesFromAwattar, pricesFromTopic, sameTimeOn, shownHours } from "../../scenes/pixoo/power_price.js";
 import { memoryPixooSurface } from "../helpers/pixoo-surface.js";
 
 const HOUR = 3_600_000;
 const PRICE = powerPrice.settingsSchema.price_topic.default;
 const SOLAR = powerPrice.settingsSchema.solar_topic.default;
+const BATTERY = powerPrice.settingsSchema.battery_topic.default;
 
 function vienna(t) {
   const previous = process.env.TZ;
@@ -23,21 +24,29 @@ function vienna(t) {
 /** Hourly rows as Home Assistant sends them. */
 const topicList = (from, prices) => JSON.stringify(prices.map((ct, i) => ({ start_time: new Date(Date.parse(from) + i * HOUR).toISOString(), price_per_kwh: ct / 100 })));
 
-async function setup(t, { instant, settings = {}, web = () => null }) {
+async function setup(t, { instant, settings = {}, web = () => null, saved = null }) {
   vienna(t);
   t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.parse(instant) });
   const asked = [];
+  const urls = [];
   t.mock.method(globalThis, "fetch", async (url) => {
     asked.push(new URL(url).host);
+    urls.push(String(url));
     const body = web(String(url));
     if (!body) throw new Error("no answer");
     return new Response(JSON.stringify(body));
   });
   const subscriptions = [];
   const warnings = [];
+  // The chosen past day, as state/scene-history.js hands it to the scene.
+  const reports = [];
+  let chosen = null;
+  let tell = () => {};
+  const history = { get day() { return chosen; }, subscribe: (cb) => ((tell = cb), () => {}), report: (report) => reports.push(report) };
   let current = { ...settings };
   let changed = () => {};
   const context = {
+    history,
     logger: { info() {}, debug() {}, error() {}, warn: (text) => warnings.push(text) },
     settings: { all: () => current, subscribe: (cb) => ((changed = cb), queueMicrotask(() => cb(current)), () => {}) }, // as pixdcon does: a moment later
     // As the gateway does: after unsubscribeAll nothing subscribes again.
@@ -47,6 +56,10 @@ async function setup(t, { instant, settings = {}, web = () => null }) {
   const dir = await fs.mkdtemp(join(tmpdir(), "pixdcon-power-"));
   const file = join(dir, ".state", "power_price-solar.json");
   scene._boilerStatePath = file;
+  if (saved !== null) {
+    await fs.mkdir(join(dir, ".state"));
+    await fs.writeFile(file, typeof saved === "string" ? saved : JSON.stringify(saved));
+  }
   let alive = true;
   const destroy = async () => {
     if (alive) await scene.destroy(context);
@@ -61,8 +74,16 @@ async function setup(t, { instant, settings = {}, web = () => null }) {
   device.setBrightness = async () => {};
   device.push = async () => {};
   const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  /** The picture, or a part of it, as text. */
+  const area = async (x0 = 0, y0 = 0, x1 = 64, y1 = 64) => {
+    await scene.render(device);
+    const pixels = [];
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) pixels.push(Array.from(device.buf.slice((y * 64 + x) * 3, (y * 64 + x) * 3 + 3)).join());
+    return pixels.join(" ");
+  };
   return {
-    scene, device, asked, warnings, file, destroy, settle,
+    scene, device, asked, urls, warnings, reports, file, destroy, settle, area,
+    choose: async (day) => { chosen = day; tell(day); await settle(); },
     send: (topic, payload) => { for (const s of [...subscriptions]) if (s.topic === topic) s.cb(payload, topic); },
     set: (values) => { current = { ...current, ...values }; changed(current); },
     pixel: (x, y) => Array.from(device.buf.slice((y * 64 + x) * 3, (y * 64 + x) * 3 + 3)),
@@ -210,4 +231,248 @@ test("power_price keeps the solar hours over a restart of the same day, and star
   await again.init(context);
   assert.equal(again._solar, null);
   await again.destroy(context);
+});
+
+// --- a past day (PIXD-206) -----------------------------------------------------
+
+const DAY = "2026-12-03";
+const dayStart = Date.parse("2026-12-03T00:00:00+01:00");
+const awattar = (from, prices) => ({ data: prices.map((ct, i) => ({ start_timestamp: from + i * HOUR, marketprice: ct * 10 })) });
+/** 30 ct all day, 85.4 at 10:00, and one hour of the next day that must not be drawn. */
+const extreme = awattar(dayStart, Array.from({ length: 25 }, (_, i) => (i === 10 ? 85.4 : 30)));
+const keptRow = (day, more = {}) => ({ day, hours: Array.from({ length: 24 }, (_, i) => (i === 11 ? 5 : 0)), last: 5, topic: SOLAR, ...more });
+
+test("power_price draws a past day's prices once fetched, and today's again afterwards to the pixel", async (t) => {
+  const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false }, web: (url) => (url.includes(`start=${dayStart}&`) ? extreme : null) });
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", Array(24).fill(12)));
+  s.send(SOLAR, "2");
+  const today = await s.area();
+  await s.choose(DAY);
+  assert.deepEqual(s.urls, [`https://api.awattar.at/v1/marketdata?start=${dayStart}&end=${dayStart + 24 * HOUR}`]);
+  assert.deepEqual(s.reports, [{ day: DAY, state: "ready" }]);
+  assert.notEqual(await s.area(), today);
+  // 85.4 ct at 10:00: a full white bar and six red pixels above it, not seven.
+  assert.deepEqual(s.pixel(32, 52), [100, 100, 100].map((v) => Math.round(v * 220 / 255)));
+  assert.deepEqual([27, 26].map((y) => s.pixel(32, y)[0] > 100 && s.pixel(32, y)[1] === 0), [true, false]);
+  const [red, green] = s.pixel(12 + 2 * 24, 50);
+  assert.equal(red, green, "the next day's hour is not drawn: only the grey grid is there");
+  await s.choose(null);
+  assert.equal(await s.area(), today);
+  await s.choose(DAY);
+  assert.equal(s.urls.length, 1, "kept in memory");
+  assert.equal(s.reports.length, 2);
+});
+
+test("power_price: a past day's date stands where the clock was, with the year when it is not this one", async (t) => {
+  const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false }, web: () => ({ data: [] }) });
+  const orange = async () => {
+    await s.area();
+    const at = [];
+    for (let y = 2; y < 7; y++) for (let x = 0; x < 45; x++) if (s.pixel(x, y).join() === "255,176,0") at.push(x);
+    return at.length ? [Math.min(...at), Math.max(...at)] : null;
+  };
+  assert.equal(await orange(), null);
+  await s.choose(DAY);
+  assert.deepEqual(await orange(), [5, 19]);
+  await s.choose("2025-12-24");
+  assert.deepEqual(await orange(), [5, 31], "clear of the price, which starts at 39 at the earliest");
+  await s.choose(null);
+  assert.equal(await orange(), null);
+});
+
+test("power_price: live values do not reach a past day's picture, and are there when today is back", async (t) => {
+  const uvFrom = Date.parse("2026-12-22T00:00:00+01:00") / 1000;
+  const web = (url) => (url.includes("open-meteo") ? { hourly: { time: Array.from({ length: 48 }, (_, i) => uvFrom + i * 3600), uv_index: Array(48).fill(3) } } : extreme);
+  const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { solar_forecast_topic: "f" }, web });
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", Array(24).fill(12)));
+  await s.settle();
+  const before = await s.area();
+  await s.choose(DAY);
+  const past = await s.area();
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", Array(24).fill(5)));
+  s.send(SOLAR, "1");
+  s.send(SOLAR, "4");
+  s.send("f", JSON.stringify(Array(24).fill(2000)));
+  s.send(BATTERY, JSON.stringify({ USOC: 90, BatteryCharging: true, Production_W: 3312 }));
+  s.send("homeassistant/sun/sun/elevation", "-20");
+  for (const solar_view of ["total_history", "now_history", "total_now"]) {
+    s.set({ solar_view });
+    assert.equal(await s.area(), past, solar_view);
+  }
+  s.set({ solar_view: "total_history" });
+  await s.choose(null);
+  assert.notEqual(await s.area(), before);
+  assert.deepEqual([s.scene._solar.last, s.scene._solar.hours[10], s.scene._battery.percent], [4, 3, 90]);
+});
+
+test("power_price: a day without data and a failed one are said once, never fetched in a loop, and asked for again on request", async (t) => {
+  let answer = { data: [] };
+  const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false }, web: () => answer });
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", Array(48).fill(12)));
+  await s.choose(DAY);
+  assert.deepEqual([s.reports.at(-1).day, s.reports.at(-1).state], [DAY, "no_data"]);
+  answer = null;
+  await s.choose(DAY);
+  assert.equal(s.reports.at(-1).state, "failed");
+  assert.ok(s.reports.at(-1).message);
+  await s.area();
+  t.mock.timers.tick(20 * 60_000);
+  await s.settle();
+  assert.equal(s.urls.length, 2);
+  answer = extreme;
+  await s.choose(DAY);
+  assert.equal(s.reports.at(-1).state, "ready");
+});
+
+test("power_price: the answer for a day no longer chosen does not change the picture", async (t) => {
+  /** @type {Array<(body: unknown) => void>} */
+  const answers = [];
+  const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false } });
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", Array(24).fill(12)));
+  const today = await s.area();
+  t.mock.method(globalThis, "fetch", () => new Promise((resolve) => answers.push((body) => resolve(new Response(JSON.stringify(body))))));
+  await s.choose(DAY);
+  await s.choose(null);
+  answers[0](extreme);
+  await s.settle();
+  assert.equal(await s.area(), today);
+});
+
+test("power_price: a past day has 23 or 25 hours when the clocks change, and the time of day of now", (t) => {
+  vienna(t);
+  const now = new Date("2026-12-22T02:30:00+01:00");
+  assert.equal(sameTimeOn("2026-03-29", now).toISOString(), "2026-03-29T01:30:00.000Z", "2:30 did not exist: 3:30");
+  assert.equal(sameTimeOn("2026-10-25", now).toISOString(), "2026-10-25T00:30:00.000Z", "2:30 came twice: the first");
+  assert.equal(sameTimeOn("2026-12-03", now).toISOString(), "2026-12-03T01:30:00.000Z");
+});
+
+test("power_price asks for exactly the 25 hours of 25 October, and draws them all", async (t) => {
+  const from = Date.parse("2026-10-25T00:00:00+02:00");
+  const s = await setup(t, { instant: "2026-12-22T09:15:00+01:00", settings: { uv_index: false }, web: () => awattar(from, Array(26).fill(15)) });
+  await s.choose("2026-10-25");
+  assert.ok(s.urls.at(-1).endsWith(`start=${from}&end=${from + 25 * HOUR}`));
+  await s.area();
+  assert.deepEqual([24, 25].map((slot) => s.pixel(12 + 2 * slot, 45)[0] > 60), [true, false]);
+  assert.ok(s.pixel(12 + 2 * 10, 56)[0] > 150, "9:15 is the eleventh hour of that day");
+});
+
+test("power_price keeps finished days with their solar hours and draws a past day's row only from them", async (t) => {
+  const s = await setup(t, { instant: "2026-12-21T10:15:00+01:00", settings: { uv_index: false }, web: () => extreme });
+  const row = () => s.area(0, 10, 64, 19);
+  s.send(SOLAR, "1");
+  s.send(SOLAR, "4");
+  t.mock.timers.tick(14 * HOUR);
+  s.send(SOLAR, "0");
+  await s.choose("2026-12-20");
+  assert.match(await row(), /^(0,0,0 ?)+$/, "not counted: no row");
+  await s.choose("2026-12-21");
+  assert.doesNotMatch(await row(), /^(0,0,0 ?)+$/);
+  assert.equal(s.scene._days.get("2026-12-21").last, 4);
+  s.set({ solar_topic: "another/plant" });
+  assert.match(await row(), /^(0,0,0 ?)+$/, "another plant's topic");
+  s.set({ solar_topic: SOLAR });
+  s.send(SOLAR, "0.5");
+  await s.destroy();
+  const saved = JSON.parse(await fs.readFile(s.file, "utf8"));
+  assert.deepEqual(saved.days.map((d) => [d.day, d.last, d.hours[10]]), [["2026-12-21", 4, 3]]);
+});
+
+test("power_price: kept days are bounded, and an old or broken file costs only what is broken", async (t) => {
+  vienna(t);
+  const today = "2026-12-22";
+  const many = Array.from({ length: 80 }, (_, i) => keptRow(new Date(Date.UTC(2026, 8, 1 + i)).toISOString().slice(0, 10)));
+  const kept = [...keptDays({ days: many.reverse() }, today).keys()];
+  assert.deepEqual([kept.length, kept.at(-1)], [60, "2026-11-19"]);
+  const broken = [null, 5, {}, keptRow("soon"), keptRow(today), keptRow("2026-12-01", { hours: [1] }), keptRow("2026-12-01", { last: "x" }), keptRow("2026-12-01", { topic: undefined }), keptRow("2026-12-02")];
+  assert.deepEqual([...keptDays({ days: broken }, today).keys()], ["2026-12-02"]);
+  for (const nothing of [null, {}, { days: "x" }, { days: {} }]) assert.equal(keptDays(nothing, today).size, 0);
+});
+
+for (const [what, saved, days, solar] of /** @type {const} */ ([
+  ["from before the kept days", { day: "2026-12-22", hours: Array(24).fill(0), last: 2 }, [], 2],
+  ["of yesterday, counted until the evening", { ...keptRow("2026-12-21"), seen: 22, days: [keptRow("2026-12-20")] }, ["2026-12-20", "2026-12-21"], null],
+  ["of yesterday, cut short at 14:00", { ...keptRow("2026-12-21"), seen: 14, days: [] }, [], null],
+  ["with today broken", { day: 7, days: [keptRow("2026-12-20")] }, ["2026-12-20"], null],
+  ["that is no JSON", "{", [], null],
+]))
+  test(`power_price starts from a solar file ${what}`, async (t) => {
+    const s = await setup(t, { instant: "2026-12-22T10:15:00+01:00", settings: { uv_index: false }, saved });
+    assert.deepEqual([...s.scene._days.keys()], days);
+    assert.equal(s.scene._solar?.last ?? null, solar);
+    await s.area();
+  });
+
+// --- the solar row (PIXD-207) --------------------------------------------------
+
+const ORANGE = "255,150,60";
+const YELLOW = "255,255,0";
+/** What stands in the solar row: the columns of the kW and kWh figures, and whether there are hourly bars on its first line. */
+async function solarRow(s) {
+  await s.area();
+  const columns = (color) => {
+    const at = [];
+    for (let y = 13; y < 18; y++) for (let x = 0; x < 64; x++) if (s.pixel(x, y).join() === color) at.push(x);
+    return at.length ? [Math.min(...at), Math.max(...at)] : null;
+  };
+  return { kw: columns(ORANGE), kwh: columns(YELLOW), bars: Array.from({ length: 64 }, (_, x) => s.pixel(x, 10)).some(([r, g, b]) => r > 150 && g > 150 && b < 60) };
+}
+const production = (s, watts, more = {}) => s.send(BATTERY, JSON.stringify({ USOC: 50, Production_W: watts, ...more }));
+
+test("power_price: the three layouts of the solar row", async (t) => {
+  const s = await setup(t, { instant: "2026-12-22T13:15:00+01:00", settings: { uv_index: false } });
+  s.send(SOLAR, "1.2");
+  s.send(SOLAR, "4.3");
+  production(s, 3312);
+  assert.deepEqual(await solarRow(s), { kw: null, kwh: [41, 49], bars: true });
+  s.set({ solar_view: "now_history" });
+  assert.deepEqual(await solarRow(s), { kw: [41, 49], kwh: null, bars: true });
+  s.set({ solar_view: "total_now" });
+  assert.deepEqual(await solarRow(s), { kw: [8, 16], kwh: [39, 47], bars: false });
+  // A new day before noon: the figures of the third layout keep their places.
+  t.mock.timers.tick(20 * HOUR);
+  s.send(SOLAR, "0.5");
+  production(s, 12_800);
+  assert.deepEqual(await solarRow(s), { kw: [10, 16], kwh: [39, 47], bars: false });
+});
+
+test("power_price: the current kW are there with the battery switched off, and never an old number", async (t) => {
+  const s = await setup(t, { instant: "2026-12-22T13:15:00+01:00", settings: { uv_index: false, show_battery: false, solar_view: "now_history" } });
+  s.send(SOLAR, "4.3");
+  const without = await s.area(24, 10, 64, 19);
+  assert.equal((await solarRow(s)).kw, null, "nothing heard yet");
+  production(s, 3312);
+  assert.deepEqual((await solarRow(s)).kw, [41, 49]);
+  // Without USOC, and with what is no number.
+  s.send(BATTERY, JSON.stringify({ Production_W: 400 }));
+  assert.equal(s.scene._production.kw, 0.4);
+  for (const bad of ["3312", null, undefined]) production(s, bad);
+  assert.equal(s.scene._production.kw, 0.4);
+  production(s, -20);
+  assert.equal(s.scene._production.kw, 0);
+  t.mock.timers.tick(5 * 60_000 + 1000);
+  assert.equal(await s.area(24, 10, 64, 19), without, "-- again");
+});
+
+test("power_price: the solar layout is a choice with the picture of before as its default, and an unknown value is that one", async (t) => {
+  const field = powerPrice.settingsSchema.solar_view;
+  assert.deepEqual([field.type, field.group, field.label, field.default], ["enum", "Show", "Solar", "total_history"]);
+  assert.deepEqual(field.options.map((o) => [o.value, o.label]), [["total_history", "Total kWh and history"], ["now_history", "Current kW and history"], ["total_now", "Total kWh and current kW"]]);
+  const s = await setup(t, { instant: "2026-12-22T13:15:00+01:00", settings: { uv_index: false } });
+  s.send(SOLAR, "4.3");
+  const before = await s.area();
+  production(s, 3312); // turns the battery on, but not the row
+  const row = await s.area(0, 10, 64, 19);
+  s.set({ solar_view: "total_history" });
+  assert.equal(await s.area(0, 10, 64, 19), row);
+  assert.ok(before.includes(YELLOW));
+});
+
+test("power_price: a past day has its total in every layout, bars but in the third", async (t) => {
+  const s = await setup(t, { instant: "2026-12-22T13:15:00+01:00", settings: { uv_index: false }, web: () => extreme, saved: { days: [keptRow(DAY, { hours: Array.from({ length: 24 }, (_, i) => (i === 13 ? 2.5 : 0)), last: 4.3 })] } });
+  production(s, 3312);
+  await s.choose(DAY);
+  for (const [solar_view, kwh, bars] of /** @type {const} */ ([["total_history", [41, 49], true], ["now_history", [41, 49], true], ["total_now", [39, 47], false]])) {
+    s.set({ solar_view });
+    assert.deepEqual(await solarRow(s), { kw: null, kwh, bars }, solar_view);
+  }
 });

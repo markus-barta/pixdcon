@@ -5,7 +5,8 @@
  * a tab; everything a person can do with the display is here, once:
  *
  *   header     its picture (a click enlarges it), its state, and beside it the
- *              two controls that act at once, on every tab: Mode and Brightness
+ *              controls that act at once, on every tab: Mode, Brightness and,
+ *              for a scene that can show a past day, History (PIXD-206)
  *   Content    what overrides the choice, the choices, the options of the scene
  *   Display    name, room, note; the preview
  *   Advanced   what it shows and why, the overrides on it, how it runs, help
@@ -34,7 +35,7 @@ import { createPixelPreview } from "../components/pixel-preview.js";
 import { openRecoveryDialog } from "../components/recovery-dialog.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
 import { dot, icon, setAttr, setClass, setHtml } from "../dom.js";
-import { clock, esc, failureMessage, percent, topicHtml } from "../format.js";
+import { clock, dayText, esc, failureMessage, percent, topicHtml } from "../format.js";
 import { getSession } from "../session.js";
 import { deviceSlot, forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
@@ -45,6 +46,8 @@ import {
   deviceCondition,
   deviceStatus,
   facts,
+  historyLine,
+  historySteps,
   pageCondition,
   previewCaption,
   previewState,
@@ -73,14 +76,14 @@ let dialog = null;
 let wantRecovery = false;
 /**
  * The slots of this display's controls (ops.js), in the display's life:
- * `scene`, `mode`, `brightness`, `restore` (Return to your choice), `adopt`
- * (shared with System), and one per field of its entry in config.json, so
+ * `scene`, `mode`, `brightness`, `history`, `restore` (Return to your choice),
+ * `adopt` (shared with System), and one per field of its entry in config.json, so
  * two fields saved one after the other both go. Busy labels, failures and
  * notes are read from the slots, so another display, or another life of this
  * one, never shows what belongs to a different operation.
  */
 const SLOTS = {
-  scene: "scene", mode: "mode", brightness: "brightness", return: "restore", adopt: "adopt",
+  scene: "scene", mode: "mode", brightness: "brightness", history: "history", return: "restore", adopt: "adopt",
   displayName: "displayName", room: "room", comment: "comment", showGrid: "showGrid", pollMs: "pollMs",
 };
 /** The text fields of the Display tab. */
@@ -91,6 +94,8 @@ const FIELDS = /** @type {const} */ ([...TEXTS, "showGrid", "pollMs"]);
 let filledFor = "";
 /** Brightness typed on the slider, until its own request was answered: the slot it belongs to and the level. @type {{key: string, level: number}|null} */
 let sliding = null;
+/** A day chosen in the calendar while another one was on its way: it goes next, so the last one chosen is the one shown. @type {{key: string, day: string|null}|null} */
+let picked = null;
 /** Why the settings form's last preview failed (B-175: said in the title status line and on the Display line); null when it worked. @type {string|null} */
 let previewFailure = null;
 /** A render runs; a change the settings form reports meanwhile draws once more after it. */
@@ -182,6 +187,21 @@ function setBrightness(override) {
         body: { override },
       }),
     override === null ? "Back to Auto…" : `Setting ${override} %…`,
+  );
+}
+
+/** @param {string|null} day "YYYY-MM-DD", null: back to today */
+function setDay(day) {
+  act(
+    "history",
+    (key) =>
+      request("PUT", path("/history"), {
+        resource: `device:${name}`,
+        key,
+        body: { day },
+      }),
+    day === null ? "Back to today…" : `Loading ${dayText(day)}…`,
+    day,
   );
 }
 
@@ -408,7 +428,7 @@ function draw(state) {
   setHtml(q(".adm-hw"), `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}`);
   setHtml(
     q(".adm-chips"),
-    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}Stopped</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}`,
+    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}Stopped</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
   );
   drawCondition(state, view, q(".adm-cond"), frozen);
   setHtml(q(".adm-tabw"), tabsHtml(tab, view.name));
@@ -416,6 +436,7 @@ function draw(state) {
 
   drawMode(view, q, frozen, mqttBlocked);
   drawBrightness(view, q, frozen, mqttBlocked);
+  drawHistory(view, q, frozen);
 
   // Content
   const now = showingNow(state, view, { previewFailure });
@@ -620,6 +641,93 @@ function drawBrightness(view, q, frozen, mqttBlocked) {
   );
 }
 
+/**
+ * The past day the display shows (PIXD-206), for a scene that keeps some.
+ * Its buttons are never `disabled`, only marked so: they rest while a day is
+ * on its way, and a person who steps through the days with the keyboard
+ * keeps the focus.
+ *
+ * @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen
+ */
+function drawHistory(view, q, frozen) {
+  const history = view.history ?? null;
+  q(".adm-hist").hidden = history === null;
+  const own = opOf("history", view);
+  if (picked && (!history || frozen || picked.key !== slotOf("history", view))) picked = null;
+  if (!history) return;
+  if (picked && !own.busy) {
+    const { day } = picked;
+    picked = null;
+    if (day !== history.day) {
+      setDay(day);
+      return;
+    }
+  }
+  // The day asked for stands there at once; when pixdcon refuses it, the one before comes back.
+  const day = /** @type {string|null} */ (picked ? picked.day : own.busy ? own.value : history.day);
+  const steps = historySteps(history, day);
+  setAttr(q(".adm-day"), "aria-busy", String(own.busy));
+  for (const [which, to] of /** @type {const} */ ([["previous", steps.previous], ["next", steps.next]])) {
+    const button = q(`[data-act="day-${which}"]`);
+    setAttr(button, "aria-disabled", String(frozen || own.busy || to === undefined));
+    setAttr(button, "data-end", to === undefined ? "" : null);
+  }
+  const pick = q('[data-act="day-pick"]');
+  setAttr(pick, "aria-disabled", String(frozen));
+  setHtml(q(".adm-day-t"), day === null ? "Today" : day === history.last ? "Yesterday" : `${esc(dayText(day))}<span class="adm-day-y"> ${esc(day.slice(0, 4))}</span>`);
+  const input = /** @type {HTMLInputElement} */ (q('[data-field="day"]'));
+  setAttr(input, "min", history.first);
+  setAttr(input, "max", history.last);
+  input.disabled = frozen;
+  if (document.activeElement !== input && input.value !== (day ?? "")) input.value = day ?? "";
+  const today = q('[data-act="day-today"]');
+  if (day === null && document.activeElement === today) pick.focus();
+  today.hidden = day === null;
+  setAttr(today, "aria-disabled", String(frozen || own.busy));
+  const line = historyLine(view);
+  const hint = q(".hist-hint");
+  const inHint = () => Boolean(document.activeElement?.closest(".hist-hint"));
+  const retrying = inHint();
+  setHtml(
+    hint,
+    own.busy
+      ? `${icon("spinner")} ${esc(own.label)}`
+      : own.failure
+        ? `<span class="bad">${esc(failureMessage(own.failure, "Not changed"))}</span>`
+        : line.bad
+          ? `<span class="bad">${esc(line.text)}</span> <button class="link" type="button" data-act="day-retry">Retry</button>`
+          : `${line.spinner ? `${icon("spinner")} ` : ""}${esc(line.text)}`,
+  );
+  // Retry goes as it is pressed, like Today: the focus stays in the row.
+  if (retrying && !(document.activeElement?.isConnected && inHint())) pick.focus();
+}
+
+/** The calendar of the browser; one that cannot be opened from a button gets the date field itself, to type in. */
+function openCalendar() {
+  const input = /** @type {HTMLInputElement|null} */ (root?.querySelector('[data-field="day"]'));
+  if (!input) return;
+  try {
+    input.showPicker();
+  } catch {
+    input.focus();
+  }
+}
+
+/** @param {HTMLInputElement} input the calendar's field, with another day in it; emptied there: today */
+function pickDay(input) {
+  const view = getState().devices.get(name);
+  const history = view?.history;
+  // A day that is still being typed is no day yet.
+  if (!history || input.validity?.badInput) return;
+  const day = input.value || null;
+  if (day !== null && (day < history.first || day > history.last)) return;
+  const own = opOf("history", view);
+  if (own.busy) {
+    picked = { key: String(slotOf("history", view)), day };
+    render(getState());
+  } else if (day !== history.day) setDay(day);
+}
+
 /** @param {HTMLElement} [opener] the button that asked for it; none: the address did (#/displays/<name>/recovery) */
 function openRecovery(opener) {
   const view = getState().devices.get(name);
@@ -636,7 +744,7 @@ function openRecovery(opener) {
 /** @param {Event} event */
 function onClick(event) {
   const button = /** @type {HTMLElement} */ (event.target).closest?.("[data-act]");
-  if (!(button instanceof HTMLButtonElement) || button.disabled) return;
+  if (!(button instanceof HTMLButtonElement) || button.disabled || button.getAttribute("aria-disabled") === "true") return;
   switch (button.dataset.act) {
     case "scene":
       chooseScene(button.dataset.scene === "" ? null : String(button.dataset.scene));
@@ -650,6 +758,24 @@ function onClick(event) {
       else setBrightness(Math.round(view?.effective?.lastBrightness ?? 50));
       break;
     }
+    case "day-previous":
+    case "day-next": {
+      const history = getState().devices.get(name)?.history;
+      const to = history ? historySteps(history, history.day)[button.dataset.act === "day-next" ? "next" : "previous"] : undefined;
+      if (to !== undefined) setDay(to);
+      break;
+    }
+    case "day-today":
+      setDay(null);
+      break;
+    case "day-retry": {
+      const history = getState().devices.get(name)?.history;
+      if (history?.day) setDay(history.day);
+      break;
+    }
+    case "day-pick":
+      openCalendar();
+      break;
     case "return":
       returnToChoice();
       break;
@@ -685,6 +811,10 @@ function onChange(event) {
   const field = input.dataset.field;
   if (field === "brightness") {
     setBrightness(Math.round(Number(input.value)));
+    return;
+  }
+  if (field === "day") {
+    pickDay(input);
     return;
   }
   const view = getState().devices.get(name);
@@ -743,6 +873,13 @@ const paneHtml = () => `
             <div class="range"><input type="range" min="1" max="100" step="1" value="50" data-field="brightness" aria-label="Fixed brightness in percent"><span class="val num off"></span></div>
             <p class="hint bri-hint" role="status"></p>
           </div>
+          <div class="blk adm-hist" hidden><h3 id="adm-hist-h">History</h3>
+            <div class="adm-dayr" role="group" aria-labelledby="adm-hist-h">
+              <div class="seg adm-day"><button type="button" data-act="day-previous" aria-label="Previous day" title="Previous day">${icon("left")}</button><span class="adm-dayp"><button type="button" data-act="day-pick" aria-haspopup="dialog" title="Choose a day">${icon("calendar")}<span class="adm-day-t"></span></button><input type="date" data-field="day" tabindex="-1" aria-label="Day to show"></span><button type="button" data-act="day-next" aria-label="Next day" title="Next day">${icon("right")}</button></div>
+              <button class="btn" type="button" data-act="day-today" hidden>Today</button>
+            </div>
+            <p class="hint hist-hint" role="status"></p>
+          </div>
         </div>
       </div>
     </header>
@@ -798,6 +935,7 @@ export const page = {
     // comes. A failed end of a preview stays until it is retried or replaced.
     forgetIdle((key) => PANE_SLOT.test(key) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
     sliding = null;
+    picked = null;
     previewFailure = null;
     filledFor = "";
     root.innerHTML = paneHtml();

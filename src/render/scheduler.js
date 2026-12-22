@@ -155,6 +155,8 @@ export class Scheduler {
     };
     /** @param {{name: string}} event */
     this.onRetry = ({ name }) => this.enqueue(name, () => this.runtimes.get(name)?.loop.retryNow());
+    /** @param {{name: string}} event */
+    this.onHistory = ({ name }) => this.enqueue(name, () => this.runtimes.get(name)?.loop.redraw());
     /** @param {{device: string, health: import('../types.js').DeviceHealth}} event */
     this.onHealth = ({ device, health }) => { if (this.active) this.deps.state.reportHealth(device, health); };
   }
@@ -169,6 +171,7 @@ export class Scheduler {
     this.deps.runtime.on("changed", this.onChanged);
     this.deps.state.on("desired", this.onDesired);
     this.deps.state.on("retry", this.onRetry);
+    this.deps.state.on("history", this.onHistory);
     this.deps.health.on("health", this.onHealth);
     for (const name of this.expected.keys()) this.enqueue(name, () => this.rebuild(name));
     this.lastWatchdogAt = new Date(this.deps.clock.now()).toISOString();
@@ -188,6 +191,7 @@ export class Scheduler {
     this.deps.runtime.off("changed", this.onChanged);
     this.deps.state.off("desired", this.onDesired);
     this.deps.state.off("retry", this.onRetry);
+    this.deps.state.off("history", this.onHistory);
     this.deps.health.off("health", this.onHealth);
     for (const lane of this.queues.values()) lane.close();
     // Invalidate all report views before waiting for any old render.

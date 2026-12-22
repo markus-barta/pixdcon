@@ -103,6 +103,28 @@ export function ago(at, now) {
   return `${duration(now - date.getTime())} ago`;
 }
 
+/**
+ * Another calendar day, counted in days and not in hours: a day of 23 or
+ * 25 hours (the clock change) is one day like any other. What is no day
+ * stays as it is.
+ *
+ * @param {string} day "YYYY-MM-DD" @param {number} by @returns {string}
+ */
+export function dayAfter(day, by) {
+  const [year, month, date] = day.split("-").map(Number);
+  const other = new Date(Date.UTC(year, month - 1, date + by));
+  return Number.isNaN(other.getTime()) ? day : other.toISOString().slice(0, 10);
+}
+
+/** @param {string} day "YYYY-MM-DD" @returns {string} "Thu 3 Dec" */
+export function dayText(day) {
+  const date = new Date(`${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return day;
+  const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][date.getUTCDay()];
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][date.getUTCMonth()];
+  return `${weekday} ${date.getUTCDate()} ${month}`;
+}
+
 /** @param {number|null|undefined} value @returns {string} "30 %" or "—" */
 export function percent(value) {
   if (value === null || value === undefined || !Number.isFinite(value))

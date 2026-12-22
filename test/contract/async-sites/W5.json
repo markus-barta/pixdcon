@@ -2,7 +2,7 @@
   "owner": "W5",
   "rows": [
     {
-      "site": "src/scenes/scene-runtime.js:181",
+      "site": "src/scenes/scene-runtime.js:182",
       "id": "work:this.load#1",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -11,7 +11,7 @@
       "was": "SceneRuntime.acquire"
     },
     {
-      "site": "src/scenes/scene-runtime.js:314",
+      "site": "src/scenes/scene-runtime.js:315",
       "id": "work:this.load#2",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -20,7 +20,7 @@
       "was": "SceneRuntime.invalidate"
     },
     {
-      "site": "src/scenes/scene-runtime.js:360",
+      "site": "src/scenes/scene-runtime.js:361",
       "id": "import:import#1",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -28,7 +28,7 @@
       "test": "test/contract/scenes.test.js: scene runtime order:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:235",
+      "site": "src/scenes/v1-scene-adapter.js:256",
       "id": "subscribe:settings.subscribe#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -37,7 +37,7 @@
       "was": "createV1Instance"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:248",
+      "site": "src/scenes/v1-scene-adapter.js:269",
       "id": "subscribe:mqtt.subscribe#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -45,7 +45,7 @@
       "test": "test/contract/scenes.test.js: v1 scene contract:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:251",
+      "site": "src/scenes/v1-scene-adapter.js:272",
       "id": "subscribe:mqtt.subscribeWildcard#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -104,7 +104,7 @@
       "test": "test/contract/scenes.test.js: migration file contract:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:283",
+      "site": "src/scenes/v1-scene-adapter.js:305",
       "id": "timer:setTimeout#1",
       "input": "remaining frame-drain deadline during scene release",
       "metadata": "InstanceRef token, inactive instance, admitted frames and remaining loop stop budget",
@@ -112,7 +112,7 @@
       "test": "test/contract/scenes.test.js: scene release deadline:"
     },
     {
-      "site": "src/scenes/scene-runtime.js:314",
+      "site": "src/scenes/scene-runtime.js:315",
       "id": "then:this.load().catch#1",
       "input": "replacement load rejection",
       "metadata": "entry generation captured when invalidate scheduled it",
@@ -120,7 +120,7 @@
       "test": "test/contract/scenes.test.js: scene reload warnings:"
     },
     {
-      "site": "src/scenes/scene-runtime.js:432",
+      "site": "src/scenes/scene-runtime.js:436",
       "id": "then:promise.then#1",
       "input": "load success or rejection",
       "metadata": "entry, pending promise and map key",
@@ -136,7 +136,7 @@
       "test": "test/contract/scenes.test.js: scenes watcher order:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:274",
+      "site": "src/scenes/v1-scene-adapter.js:296",
       "id": "then:Promise.resolve().then#1",
       "input": "scheduled release teardown",
       "metadata": "InstanceRef and one shared releasing promise",
@@ -144,7 +144,7 @@
       "test": "test/contract/scenes.test.js: scene release: release and shutdown unsubscribe immediately"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:281",
+      "site": "src/scenes/v1-scene-adapter.js:303",
       "id": "then:Promise.allSettled().then#1",
       "input": "all admitted frames settle",
       "metadata": "snapshot of this instance frames at release",
@@ -152,7 +152,7 @@
       "test": "test/contract/scenes.test.js: scene release deadline: a hung frame"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:349",
+      "site": "src/scenes/v1-scene-adapter.js:373",
       "id": "then:Promise.resolve().then#2",
       "input": "admitted render starts",
       "metadata": "InstanceRef and frame promise registered before yielding",
@@ -160,7 +160,7 @@
       "test": "test/contract/scenes.test.js: scene release: release and shutdown unsubscribe immediately"
     },
     {
-      "site": "src/scenes/scene-registry.js:87",
+      "site": "src/scenes/scene-registry.js:88",
       "id": "work:this.refresh#1",
       "input": "scene metadata import or delegated registry work completion",
       "metadata": "main registry lane position, import URL token and lane AbortSignal",
@@ -169,7 +169,7 @@
       "was": "SceneRegistry.load"
     },
     {
-      "site": "src/scenes/scene-registry.js:95",
+      "site": "src/scenes/scene-registry.js:96",
       "id": "work:this.sync#1",
       "input": "scene metadata import or delegated registry work completion",
       "metadata": "main registry lane position, import URL token and lane AbortSignal",
@@ -178,7 +178,7 @@
       "was": "SceneRegistry.refresh"
     },
     {
-      "site": "src/scenes/scene-registry.js:311",
+      "site": "src/scenes/scene-registry.js:327",
       "id": "import:import#1",
       "input": "scene metadata import or delegated registry work completion",
       "metadata": "main registry lane position, import URL token and lane AbortSignal",
@@ -187,7 +187,7 @@
       "was": "SceneRegistry.sync"
     },
     {
-      "site": "src/scenes/scene-registry.js:315",
+      "site": "src/scenes/scene-registry.js:331",
       "id": "listener:options?.signal.addEventListener(\"abort\")#1",
       "input": "the registry lane's AbortSignal (shutdown) while a scene file loads",
       "metadata": "the import being waited for",
@@ -196,7 +196,7 @@
       "why": "cancels this import's timer only (limit.abort); the import itself is still waited for as before, and readMeta commits nothing after the signal; removed in finally (PIXD-163)"
     },
     {
-      "site": "src/scenes/scene-registry.js:316",
+      "site": "src/scenes/scene-registry.js:332",
       "id": "timer:clock.sleep#1",
       "input": "the import time limit runs out, or the wait is ended",
       "metadata": "this import's AbortController",
@@ -205,7 +205,7 @@
       "why": "settles timedOut only; the race takes it only while the import has not settled; readMeta turns it into a broken scene or, after shutdown, into nothing (PIXD-163)"
     },
     {
-      "site": "src/scenes/scene-registry.js:316",
+      "site": "src/scenes/scene-registry.js:332",
       "id": "then:clock.sleep().then#1",
       "input": "the import time limit runs out, or the wait is ended",
       "metadata": "this import's AbortController",
@@ -214,7 +214,7 @@
       "why": "rejects with the time-limit error when the limit runs out; when cancelled it never settles, so the import decides; nothing is applied here (PIXD-163)"
     },
     {
-      "site": "src/scenes/scene-registry.js:320",
+      "site": "src/scenes/scene-registry.js:336",
       "id": "then:timedOut.catch#1",
       "input": "the time-limit promise settles after the race",
       "metadata": "none",
@@ -223,7 +223,7 @@
       "why": "swallows the late settlement only, so it is never an unhandled rejection; nothing is applied (PIXD-163)"
     },
     {
-      "site": "src/scenes/scene-registry.js:322",
+      "site": "src/scenes/scene-registry.js:338",
       "id": "import:import#2",
       "input": "scene metadata import under a time limit",
       "metadata": "main registry lane position, import URL token and lane AbortSignal",
@@ -1303,6 +1303,14 @@
       "metadata": "the dialog's AbortController; the photo in it",
       "fence": "aborts the upload that runs, and no later answer paints; pixdcon is asked to discard the photo and decides alone whether it was ever chosen; one whose Send is on its way is asked about only when that request failed",
       "test": "test/frames/send-page.test.js: send a photo: closed without Send the draft is deleted"
+    },
+    {
+      "site": "src/scenes/v1-scene-adapter.js:235",
+      "id": "subscribe:history.subscribe#1",
+      "input": "the past day chosen for the display (PIXD-206)",
+      "metadata": "InstanceRef and the chosen day's turn (state/scene-history.js)",
+      "fence": "active flag gates callback entry; release closes this instance's access",
+      "test": "test/contract/scene-history.test.js: scene history: PUT "
     }
   ],
   "none": [],

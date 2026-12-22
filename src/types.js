@@ -425,6 +425,20 @@
  * @property {DesiredState} desired
  * @property {EffectiveState} effective
  * @property {DeviceHealth} health
+ * @property {HistoryView|null} history
+ */
+
+/**
+ * The past day a display shows (PIXD-206, state/scene-history.js). Days are
+ * local calendar days, "YYYY-MM-DD".
+ *
+ * @typedef {object} HistoryView
+ * @property {string|null} day null: today
+ * @property {IsoTime|null} until when it goes back to today by itself
+ * @property {string} first first day the scene has data for
+ * @property {string} last yesterday
+ * @property {"today"|"loading"|"ready"|"no_data"|"failed"} state
+ * @property {string|null} message what the scene says about the data of the day
  */
 
 /**
@@ -455,6 +469,7 @@
  * @property {{minFrameMs: number, powerCyclePlugTopic: string|null}} facts
  * @property {string[]} blobKeys keys of this device that the blob overlay sets
  * @property {number} settingOverlayCount outside setting overlays on the showing scene ("1 setting from an MQTT overlay")
+ * @property {HistoryView|null} history null: the scene the display shows has no past days, or the display shows none (stopped, disabled)
  * @property {{op: "scene"|"mode"|"brightness"|"retry", target: string|null, startedAt: IsoTime}|null} pending "Switching to …"
  */
 
@@ -499,6 +514,7 @@
  * @property {DeviceType|null} deviceType UI filter only, not enforced (v1)
  * @property {Record<string, SettingField>} settingsSchema
  * @property {SceneResources} resources
+ * @property {{first: string}|null} history the scene can draw past days, from this one on (PIXD-206); null: it cannot
  * @property {"ok"|"broken"} status broken: import failed, no render(), or invalid schema (B-010, B-166, A-183)
  * @property {string|null} error
  */

@@ -52,6 +52,7 @@ export function encodePng(frame) {
  * @property {boolean} [startFrameBeforeAdvance] render once before advancing (tab timers)
  * @property {Record<string, boolean>} [ping] canned ping answers, never a child process
  * @property {unknown} [boilerHistory] initial history file in the fixture's data directory
+ * @property {string} [history] the past day "YYYY-MM-DD" chosen for the display, for a scene that declares a history (PIXD-206)
  * @property {number} [frames] render this many frames and compare the last one (animations), default 1
  * @property {string} [note] what the picture should show, for the person reviewing it
  */
@@ -243,13 +244,22 @@ export async function renderScenario(mock, scenario, options) {
     runtime = new SceneRuntime({
       registry: /** @type {any} */ ({
         fileOf: () => sceneFile,
-        get: () => ({ resources: { assetDirs: [], stateFields } }),
+        get: () => ({
+          resources: { assetDirs: [], stateFields },
+          history: exported.history ?? null,
+        }),
       }),
       settings: /** @type {any} */ ({
         runtimeContext: contexts.settingsContext,
         releaseContext: contexts.releaseContext,
       }),
       mqttContext: contexts.mqttContext,
+      historyContext: () => ({
+        day: scenario.history ?? null,
+        subscribe: () => () => {},
+        report() {},
+        close() {},
+      }),
       settingsTopic: () => "golden/settings",
       outputOf: () => "shadow",
       dataDir,

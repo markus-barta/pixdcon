@@ -14,7 +14,7 @@ code removed in PIXD-135. The same procedure is kept as the Paimos knowledge ent
 | Image       | `ghcr.io/markus-barta/pixdcon2:sha-<short>@sha256:<index digest>`, set as `pixdcon2EdgeImage` in nixcfg `hosts/hsb1/docker/compose-spec.nix` |
 | Config      | `~/docker/mounts/pixdcon2-edge/config.json`. The directory is mounted at `/data`; the controller replaces the file atomically |
 | Scenes      | `~/docker/mounts/pixdcon/scenes/` → `/data/scenes`, **read-only** in the container |
-| Scene state | `~/docker/mounts/pixdcon/scenes/pixoo/.state/` → `/data/scenes/pixoo/.state` (writable; boiler history of `home3`, solar hours of `power_price`) |
+| Scene state | `~/docker/mounts/pixdcon/scenes/pixoo/.state/` → `/data/scenes/pixoo/.state` (writable; boiler history of `home3`, solar hours of `power_price`, today's and the last 60 days') |
 | funkeykid   | Owned by project FUNK: `~/docker/mounts/funkeykid-scene/` → `/data/scenes/funkeykid`, pictures from `~/docker/mounts/funkeykid/images/`. Not deployed from this repo |
 | Photo frames | `~/docker/mounts/pixdcon2-edge/frames/` → `/data/frames` (writable): album mirror, `clients.json` (frames, settings, token hashes), face boxes, rendered pictures, photos sent to one frame (`sent/`). The album link is set in the page (Devices › Photo album) and kept there only |
 | Generated   | `~/docker/mounts/pixdcon/generated-scenes/` → `/data/generated-scenes`, read-only. The page's scene copy writes there, so it cannot write on hsb1 (not tried); make a second version as a file instead (below) |

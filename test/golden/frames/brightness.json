@@ -47,8 +47,14 @@
   "power_price--no-data-after-start": [
     100
   ],
+  "power_price--past-day-85-cents": [
+    7
+  ],
   "power_price--prices-only-from-awattar": [
     100
+  ],
+  "power_price--solar-total-and-now": [
+    7
   ],
   "power_price--summer-afternoon-negative-prices": [
     100

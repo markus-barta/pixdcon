@@ -1,0 +1,223 @@
+{
+  "name": "power_price--past-day-85-cents",
+  "scene": "power_price",
+  "deviceType": "pixoo",
+  "timeZone": "Europe/Vienna",
+  "settings": {},
+  "http": [
+    {
+      "url": "https://air-quality-api.open-meteo.com/v1/air-quality*",
+      "body": {
+        "hourly": {
+          "time": [
+            1797894000,
+            1797897600,
+            1797901200,
+            1797904800,
+            1797908400,
+            1797912000,
+            1797915600,
+            1797919200,
+            1797922800,
+            1797926400,
+            1797930000,
+            1797933600,
+            1797937200,
+            1797940800,
+            1797944400,
+            1797948000,
+            1797951600,
+            1797955200,
+            1797958800,
+            1797962400,
+            1797966000,
+            1797969600,
+            1797973200,
+            1797976800
+          ],
+          "uv_index": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "url": "https://api.awattar.at/v1/marketdata*",
+      "body": {
+        "data": [
+          {
+            "start_timestamp": 1796252400000,
+            "marketprice": 281.55
+          },
+          {
+            "start_timestamp": 1796256000000,
+            "marketprice": 272.68
+          },
+          {
+            "start_timestamp": 1796259600000,
+            "marketprice": 267.44
+          },
+          {
+            "start_timestamp": 1796263200000,
+            "marketprice": 270.06
+          },
+          {
+            "start_timestamp": 1796266800000,
+            "marketprice": 269.03
+          },
+          {
+            "start_timestamp": 1796270400000,
+            "marketprice": 310.97
+          },
+          {
+            "start_timestamp": 1796274000000,
+            "marketprice": 390.78
+          },
+          {
+            "start_timestamp": 1796277600000,
+            "marketprice": 604.56
+          },
+          {
+            "start_timestamp": 1796281200000,
+            "marketprice": 728.96
+          },
+          {
+            "start_timestamp": 1796284800000,
+            "marketprice": 707.92
+          },
+          {
+            "start_timestamp": 1796288400000,
+            "marketprice": 602.97
+          },
+          {
+            "start_timestamp": 1796292000000,
+            "marketprice": 568.3
+          },
+          {
+            "start_timestamp": 1796295600000,
+            "marketprice": 579.68
+          },
+          {
+            "start_timestamp": 1796299200000,
+            "marketprice": 641.85
+          },
+          {
+            "start_timestamp": 1796302800000,
+            "marketprice": 723.78
+          },
+          {
+            "start_timestamp": 1796306400000,
+            "marketprice": 800.31
+          },
+          {
+            "start_timestamp": 1796310000000,
+            "marketprice": 842.22
+          },
+          {
+            "start_timestamp": 1796313600000,
+            "marketprice": 832.98
+          },
+          {
+            "start_timestamp": 1796317200000,
+            "marketprice": 853.54
+          },
+          {
+            "start_timestamp": 1796320800000,
+            "marketprice": 770.54
+          },
+          {
+            "start_timestamp": 1796324400000,
+            "marketprice": 553.36
+          },
+          {
+            "start_timestamp": 1796328000000,
+            "marketprice": 402.69
+          },
+          {
+            "start_timestamp": 1796331600000,
+            "marketprice": 329.95
+          },
+          {
+            "start_timestamp": 1796335200000,
+            "marketprice": 290
+          }
+        ]
+      }
+    }
+  ],
+  "frames": 1,
+  "now": "2026-12-22T18:07:00+01:00",
+  "mqtt": [
+    {
+      "topic": "homeassistant/sun/sun/elevation",
+      "payload": "-18.2"
+    },
+    {
+      "topic": "homeassistant/sensor/epex_spot_data_market_price/data",
+      "payload": "[{\"start_time\":\"2026-12-21T23:00:00.000Z\",\"end_time\":\"2026-12-22T00:00:00.000Z\",\"price_per_kwh\":0.11199999999999999},{\"start_time\":\"2026-12-22T00:00:00.000Z\",\"end_time\":\"2026-12-22T01:00:00.000Z\",\"price_per_kwh\":0.10800000000000001},{\"start_time\":\"2026-12-22T01:00:00.000Z\",\"end_time\":\"2026-12-22T02:00:00.000Z\",\"price_per_kwh\":0.10400000000000001},{\"start_time\":\"2026-12-22T02:00:00.000Z\",\"end_time\":\"2026-12-22T03:00:00.000Z\",\"price_per_kwh\":0.10099999999999999},{\"start_time\":\"2026-12-22T03:00:00.000Z\",\"end_time\":\"2026-12-22T04:00:00.000Z\",\"price_per_kwh\":0.106},{\"start_time\":\"2026-12-22T04:00:00.000Z\",\"end_time\":\"2026-12-22T05:00:00.000Z\",\"price_per_kwh\":0.12300000000000001},{\"start_time\":\"2026-12-22T05:00:00.000Z\",\"end_time\":\"2026-12-22T06:00:00.000Z\",\"price_per_kwh\":0.158},{\"start_time\":\"2026-12-22T06:00:00.000Z\",\"end_time\":\"2026-12-22T07:00:00.000Z\",\"price_per_kwh\":0.19399999999999998},{\"start_time\":\"2026-12-22T07:00:00.000Z\",\"end_time\":\"2026-12-22T08:00:00.000Z\",\"price_per_kwh\":0.22699999999999998},{\"start_time\":\"2026-12-22T08:00:00.000Z\",\"end_time\":\"2026-12-22T09:00:00.000Z\",\"price_per_kwh\":0.21100000000000002},{\"start_time\":\"2026-12-22T09:00:00.000Z\",\"end_time\":\"2026-12-22T10:00:00.000Z\",\"price_per_kwh\":0.18600000000000003},{\"start_time\":\"2026-12-22T10:00:00.000Z\",\"end_time\":\"2026-12-22T11:00:00.000Z\",\"price_per_kwh\":0.16899999999999998},{\"start_time\":\"2026-12-22T11:00:00.000Z\",\"end_time\":\"2026-12-22T12:00:00.000Z\",\"price_per_kwh\":0.157},{\"start_time\":\"2026-12-22T12:00:00.000Z\",\"end_time\":\"2026-12-22T13:00:00.000Z\",\"price_per_kwh\":0.152},{\"start_time\":\"2026-12-22T13:00:00.000Z\",\"end_time\":\"2026-12-22T14:00:00.000Z\",\"price_per_kwh\":0.16399999999999998},{\"start_time\":\"2026-12-22T14:00:00.000Z\",\"end_time\":\"2026-12-22T15:00:00.000Z\",\"price_per_kwh\":0.18899999999999997},{\"start_time\":\"2026-12-22T15:00:00.000Z\",\"end_time\":\"2026-12-22T16:00:00.000Z\",\"price_per_kwh\":0.235},{\"start_time\":\"2026-12-22T16:00:00.000Z\",\"end_time\":\"2026-12-22T17:00:00.000Z\",\"price_per_kwh\":0.312},{\"start_time\":\"2026-12-22T17:00:00.000Z\",\"end_time\":\"2026-12-22T18:00:00.000Z\",\"price_per_kwh\":0.33799999999999997},{\"start_time\":\"2026-12-22T18:00:00.000Z\",\"end_time\":\"2026-12-22T19:00:00.000Z\",\"price_per_kwh\":0.284},{\"start_time\":\"2026-12-22T19:00:00.000Z\",\"end_time\":\"2026-12-22T20:00:00.000Z\",\"price_per_kwh\":0.21600000000000003},{\"start_time\":\"2026-12-22T20:00:00.000Z\",\"end_time\":\"2026-12-22T21:00:00.000Z\",\"price_per_kwh\":0.17300000000000001},{\"start_time\":\"2026-12-22T21:00:00.000Z\",\"end_time\":\"2026-12-22T22:00:00.000Z\",\"price_per_kwh\":0.149},{\"start_time\":\"2026-12-22T22:00:00.000Z\",\"end_time\":\"2026-12-22T23:00:00.000Z\",\"price_per_kwh\":0.127},{\"start_time\":\"2026-12-22T23:00:00.000Z\",\"end_time\":\"2026-12-23T00:00:00.000Z\",\"price_per_kwh\":0.11900000000000001},{\"start_time\":\"2026-12-23T00:00:00.000Z\",\"end_time\":\"2026-12-23T01:00:00.000Z\",\"price_per_kwh\":0.111},{\"start_time\":\"2026-12-23T01:00:00.000Z\",\"end_time\":\"2026-12-23T02:00:00.000Z\",\"price_per_kwh\":0.107},{\"start_time\":\"2026-12-23T02:00:00.000Z\",\"end_time\":\"2026-12-23T03:00:00.000Z\",\"price_per_kwh\":0.102},{\"start_time\":\"2026-12-23T03:00:00.000Z\",\"end_time\":\"2026-12-23T04:00:00.000Z\",\"price_per_kwh\":0.109},{\"start_time\":\"2026-12-23T04:00:00.000Z\",\"end_time\":\"2026-12-23T05:00:00.000Z\",\"price_per_kwh\":0.128},{\"start_time\":\"2026-12-23T05:00:00.000Z\",\"end_time\":\"2026-12-23T06:00:00.000Z\",\"price_per_kwh\":0.166},{\"start_time\":\"2026-12-23T06:00:00.000Z\",\"end_time\":\"2026-12-23T07:00:00.000Z\",\"price_per_kwh\":0.209},{\"start_time\":\"2026-12-23T07:00:00.000Z\",\"end_time\":\"2026-12-23T08:00:00.000Z\",\"price_per_kwh\":0.24100000000000002},{\"start_time\":\"2026-12-23T08:00:00.000Z\",\"end_time\":\"2026-12-23T09:00:00.000Z\",\"price_per_kwh\":0.223},{\"start_time\":\"2026-12-23T09:00:00.000Z\",\"end_time\":\"2026-12-23T10:00:00.000Z\",\"price_per_kwh\":0.192},{\"start_time\":\"2026-12-23T10:00:00.000Z\",\"end_time\":\"2026-12-23T11:00:00.000Z\",\"price_per_kwh\":0.175},{\"start_time\":\"2026-12-23T11:00:00.000Z\",\"end_time\":\"2026-12-23T12:00:00.000Z\",\"price_per_kwh\":0.163},{\"start_time\":\"2026-12-23T12:00:00.000Z\",\"end_time\":\"2026-12-23T13:00:00.000Z\",\"price_per_kwh\":0.159},{\"start_time\":\"2026-12-23T13:00:00.000Z\",\"end_time\":\"2026-12-23T14:00:00.000Z\",\"price_per_kwh\":0.172},{\"start_time\":\"2026-12-23T14:00:00.000Z\",\"end_time\":\"2026-12-23T15:00:00.000Z\",\"price_per_kwh\":0.198},{\"start_time\":\"2026-12-23T15:00:00.000Z\",\"end_time\":\"2026-12-23T16:00:00.000Z\",\"price_per_kwh\":0.24600000000000002},{\"start_time\":\"2026-12-23T16:00:00.000Z\",\"end_time\":\"2026-12-23T17:00:00.000Z\",\"price_per_kwh\":0.325},{\"start_time\":\"2026-12-23T17:00:00.000Z\",\"end_time\":\"2026-12-23T18:00:00.000Z\",\"price_per_kwh\":0.413},{\"start_time\":\"2026-12-23T18:00:00.000Z\",\"end_time\":\"2026-12-23T19:00:00.000Z\",\"price_per_kwh\":0.297},{\"start_time\":\"2026-12-23T19:00:00.000Z\",\"end_time\":\"2026-12-23T20:00:00.000Z\",\"price_per_kwh\":0.22399999999999998},{\"start_time\":\"2026-12-23T20:00:00.000Z\",\"end_time\":\"2026-12-23T21:00:00.000Z\",\"price_per_kwh\":0.18100000000000002},{\"start_time\":\"2026-12-23T21:00:00.000Z\",\"end_time\":\"2026-12-23T22:00:00.000Z\",\"price_per_kwh\":0.153},{\"start_time\":\"2026-12-23T22:00:00.000Z\",\"end_time\":\"2026-12-23T23:00:00.000Z\",\"price_per_kwh\":0.132}]"
+    },
+    {
+      "topic": "homeassistant/sensor/solar_production_daily/state",
+      "payload": "9.4"
+    },
+    {
+      "topic": "home/ke/sonnenbattery/status",
+      "payload": "{\"USOC\":88,\"BatteryCharging\":false,\"BatteryDischarging\":true}"
+    }
+  ],
+  "boilerHistory": {
+    "day": "2026-12-22",
+    "hours": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2.1,
+      2.6,
+      1.9,
+      1.1,
+      0.3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "last": 9.4
+  },
+  "note": "The past day 3 December 2026 (PIXD-206) in the evening: the orange date in place of the clock, 85 cents at the most, no battery, no UV index, no solar row.",
+  "history": "2026-12-03"
+}

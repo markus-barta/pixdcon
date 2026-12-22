@@ -226,6 +226,8 @@ for (const state of [
   "summer-afternoon-negative-prices",
   "no-data-after-start",
   "prices-only-from-awattar",
+  "past-day-85-cents",
+  "solar-total-and-now",
 ]) {
   test(`power_price--${state}`, async (t) => {
     await goldenCase(t, `power_price--${state}`);

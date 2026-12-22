@@ -174,7 +174,7 @@
       "test": "test/contract/composition.test.js: namespace: an invalid config.json at start leaves MQTT off for the run"
     },
     {
-      "site": "src/main.js:465",
+      "site": "src/main.js:467",
       "id": "work:scenes.refresh#1",
       "input": "a changed scene file: its metadata is read again, then the instances of its scenes are replaced",
       "metadata": "position in the registry lane; the keys of the file are read inside the piece; the lane's signal, handed to the registry call",
@@ -182,7 +182,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:470",
+      "site": "src/main.js:472",
       "id": "work:sceneRuntime.invalidate#1",
       "input": "a changed scene file: its metadata is read again, then the instances of its scenes are replaced",
       "metadata": "position in the registry lane; the keys of the file are read inside the piece",
@@ -190,7 +190,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:602",
+      "site": "src/main.js:604",
       "id": "route:server.route#1",
       "input": "an HTTP request for the controller health (GET /api/health)",
       "metadata": "none: a question",
@@ -199,7 +199,7 @@
       "why": "answers from the state of that moment and changes nothing; the answer carries X-Pixdcon-Position"
     },
     {
-      "site": "src/main.js:680",
+      "site": "src/main.js:682",
       "id": "work:live.publish#1",
       "input": "nothing arrives here: the controller status goes out to the pages",
       "metadata": "none",
@@ -208,7 +208,7 @@
       "why": "not an input: LiveChannel.publish is a synchronous fan-out and returns its seq"
     },
     {
-      "site": "src/main.js:734",
+      "site": "src/main.js:736",
       "id": "work:scenes.sync#1",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs; the lane's signal, handed to the registry call",
@@ -216,7 +216,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:743",
+      "site": "src/main.js:745",
       "id": "work:sceneRuntime.invalidate#2",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs",
@@ -224,7 +224,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:798",
+      "site": "src/main.js:800",
       "id": "listener:runtime.on(\"changed\")#1",
       "input": "effective config change notice",
       "metadata": "epoch and effective revision",
@@ -232,7 +232,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:811",
+      "site": "src/main.js:813",
       "id": "work:scenes.load#1",
       "input": "the first load of every registered scene",
       "metadata": "position 1 in the registry lane; the lane's signal, handed to the registry call",
@@ -240,7 +240,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:830",
+      "site": "src/main.js:832",
       "id": "timer:clock.every#1",
       "input": "the 1 s tick of the controller status",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -248,7 +248,7 @@
       "test": "test/contract/composition.test.js: controller health: the measured status and its reasons are in the snapshot"
     },
     {
-      "site": "src/main.js:869",
+      "site": "src/main.js:871",
       "id": "then:runStep().catch#1",
       "input": "shutdown step rejects, possibly after its wait ended",
       "metadata": "named shutdown step; application stopping",
@@ -257,7 +257,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:879",
+      "site": "src/main.js:881",
       "id": "timer:clock.sleep#1",
       "input": "one shutdown phase exhausts its allocated wait budget",
       "metadata": "absolute app deadline; phase budget capped by remaining time",
@@ -265,7 +265,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:951",
+      "site": "src/main.js:953",
       "id": "timer:setTimeout#1",
       "input": "the 8 s limit for the whole shutdown",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -273,7 +273,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:965",
+      "site": "src/main.js:967",
       "id": "listener:process.on(\"SIGINT\")#1",
       "input": "SIGINT of the process",
       "metadata": "none; the first one wins",
@@ -281,7 +281,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:966",
+      "site": "src/main.js:968",
       "id": "listener:process.on(\"SIGTERM\")#1",
       "input": "SIGTERM of the process",
       "metadata": "none; the first one wins",
@@ -289,7 +289,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:967",
+      "site": "src/main.js:969",
       "id": "listener:process.on(\"uncaughtException\")#1",
       "input": "uncaughtException of the process",
       "metadata": "none; the first one wins",
@@ -297,7 +297,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:971",
+      "site": "src/main.js:973",
       "id": "listener:process.on(\"unhandledRejection\")#1",
       "input": "unhandledRejection of the process",
       "metadata": "none; the first one wins",
@@ -643,7 +643,7 @@
       "was": "RuntimeConfig.start"
     },
     {
-      "site": "src/state/state-store.js:161",
+      "site": "src/state/state-store.js:170",
       "id": "listener:this.deps.overlays.on(\"suppression\")#1",
       "input": "authoritative reducer retirement, possibly before state.start",
       "metadata": "device, layer, exact choice generation; ended lifecycle",
@@ -651,7 +651,7 @@
       "test": "test/contract/overlay-rules.test.js: startup retirements:"
     },
     {
-      "site": "src/state/state-store.js:185",
+      "site": "src/state/state-store.js:194",
       "id": "work:this.sync#1",
       "input": "synchronous device reconciliation",
       "metadata": "effective revision already accepted by runtimeChanged",
@@ -660,7 +660,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:200",
+      "site": "src/state/state-store.js:209",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -669,7 +669,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:201",
+      "site": "src/state/state-store.js:210",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -677,7 +677,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:202",
+      "site": "src/state/state-store.js:211",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -685,7 +685,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:203",
+      "site": "src/state/state-store.js:212",
       "id": "listener:this.deps.config.on(\"file\")#1",
       "input": "config.json file state (valid or not) after a read or write",
       "metadata": "the file state's valid flag; held retirements by device, layer and generation",
@@ -693,7 +693,7 @@
       "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
     },
     {
-      "site": "src/state/state-store.js:258",
+      "site": "src/state/state-store.js:268",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",
@@ -702,7 +702,7 @@
       "why": "logs failure only; the command lane and generation comparison fence the attempted write"
     },
     {
-      "site": "src/state/state-store.js:264",
+      "site": "src/state/state-store.js:274",
       "id": "then:this.command().catch().finally#1",
       "input": "the queued retirement's command ended (done, held, refused or failed)",
       "metadata": "the retirement key and the event object it was queued with",
@@ -718,12 +718,28 @@
       "test": "test/contract/ordering.test.js: F3: v1's empty list is held back as a replay"
     },
     {
-      "site": "src/main.js:841",
+      "site": "src/main.js:843",
       "id": "then:frames.start().catch#1",
       "input": "the photo frames' start failed",
       "metadata": "none",
       "fence": "logged; the displays keep running and the frame routes answer from an empty store",
       "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API"
+    },
+    {
+      "site": "src/state/scene-history.js:196",
+      "id": "timer:clock.sleep#1",
+      "input": "the end of a chosen past day, or local midnight",
+      "metadata": "the device's entry and the exact AbortController of this wait",
+      "fence": "elapsed and still the entry's current wait; then the view is computed from the clock and the scene as they are",
+      "test": "test/contract/scene-history.test.js: scene history: today comes back 30 minutes"
+    },
+    {
+      "site": "src/state/scene-history.js:196",
+      "id": "then:clock.sleep().then#1",
+      "input": "the wait passed or was cancelled",
+      "metadata": "the device's entry and the exact AbortController of this wait",
+      "fence": "elapsed and still the entry's current wait; then the view is computed from the clock and the scene as they are",
+      "test": "test/contract/scene-history.test.js: scene history: yesterday moves on"
     }
   ],
   "none": [],

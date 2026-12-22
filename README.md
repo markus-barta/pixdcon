@@ -33,7 +33,7 @@ Development, CI and the image use Node 24. The image is published as `ghcr.io/ma
 | `ulanzi-56` | Ulanzi TC001 32×8 | Clock + Nuki/doors/skylights/battery |
 | `ulanzi-57` | Ulanzi TC001 32×8 | Clock + Nuki/doors/skylights/battery |
 | `pixoo-159` | Pixoo64 64×64     | 3-row smart home dashboard (`home3`: no title bar, Model X + Sonnen batteries, Nuki charging, compact media; `home2`: with clock; `home`: UV) |
-| `pixoo-189` | Pixoo64 64×64     | Electricity price per hour (`power_price`: cheapest hours, solar yield, house battery, UV index, moon), or funkeykid (the scene lives in the funkeykid repository) |
+| `pixoo-189` | Pixoo64 64×64     | Electricity price per hour (`power_price`: cheapest hours, solar yield and current kW, house battery, UV index, moon; past days on request), or funkeykid (the scene lives in the funkeykid repository) |
 
 ---
 
@@ -178,6 +178,15 @@ export default {
   },
 };
 ```
+
+A scene that can also draw a past day declares it with `history: { first: "2013-12-22" }`, the first
+day it has data for (PIXD-206). It then gets the chosen day through `context.history` (DEVGUIDE, *Past
+days*). `power_price` does.
+
+`PUT /api/v2/devices/<device>/history {"day": "2026-12-03"}` shows that day on the display, `{"day": null}`
+today again. The display goes back by itself 30 minutes after the last choice, with another scene, a stop
+or a restart: the choice is in memory only, never in config.json or on MQTT. Errors: `400 invalid_day`,
+`409 no_history`. The device view has it as `history`.
 
 ### Scenes that live in another repository
 

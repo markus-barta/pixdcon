@@ -18,6 +18,8 @@
  *     settingsTopic,                            // "<settingsBase>/<device>/<scene>/settings"
  *     settings: { schema, values, get(key), all(), subscribe(cb) → unsubscribe },
  *     mqtt: { deviceName, subscribe(topic, cb(payload)), subscribeWildcard(pattern, cb(payload, topic)), unsubscribeAll() },
+ *     history: { day, subscribe(cb) → unsubscribe, report({day, state, message}) },
+ *                                               // only for a scene that declares `history` (PIXD-206, state/scene-history.js)
  *   }
  *   A fresh ctx object is built for init and for destroy, as in v1. Both
  *   belong to the same instance (InstanceRef): release removes only that
@@ -32,7 +34,7 @@
  *   frame floor instead, so the adapter reports "no delay given" as null.
  *
  * Metadata fields read from the exported object: name, pretty_name,
- * description, deviceType, settingsSchema (scene-registry.js).
+ * description, deviceType, settingsSchema, history (scene-registry.js).
  *
  * Deliberate differences, all invisible to the shipped scenes:
  *  - ctx.settings.schema and ctx.settings.values are live getters, not
@@ -108,6 +110,7 @@ export const ASSET_DIR_PATTERN = /["'`]([A-Za-z0-9._-]+-assets)\//g;
  * @property {string} settingsTopic
  * @property {V1SettingsContext} settings
  * @property {import("../mqtt/mqtt-gateway.js").V1MqttContext} mqtt
+ * @property {import("../state/scene-history.js").SceneHistoryContext} [history] only for a scene that declares a history
  */
 
 /**
@@ -118,6 +121,7 @@ export const ASSET_DIR_PATTERN = /["'`]([A-Za-z0-9._-]+-assets)\//g;
  * @property {string|null} shadowStateDir "<data dir>/.pixdcon2/shadow-state/<device>" for a device in shadow output, else null
  * @property {import("../types.js").SceneResources} resources of the scene file
  * @property {import("../types.js").Logger} logger
+ * @property {(ref: import("../types.js").InstanceRef) => ReturnType<import("../state/scene-history.js").SceneHistory["context"]>} [historyContext] for a scene that declares a history
  */
 
 /**
@@ -168,6 +172,8 @@ export async function createV1Instance(target, deps) {
     throw new SceneError(checked.problem, { ...ref, phase: "contract" });
   const scene = Object.create(checked.exported);
   let active = true;
+  /** init() is through: the instance can be drawn with. */
+  let served = false;
   /** @type {Promise<void>|null} */
   let releasing = null;
   /** @type {Set<Promise<number|null>>} */
@@ -215,6 +221,21 @@ export async function createV1Instance(target, deps) {
     wildcard.set(callback, known);
     return known;
   };
+  const past = deps.historyContext?.(ref) ?? null;
+  /**
+   * @param {NonNullable<typeof past>} history
+   * @returns {import("../state/scene-history.js").SceneHistoryContext}
+   */
+  const historyContext = (history) => ({
+    get day() {
+      return history.day;
+    },
+    subscribe(callback) {
+      if (!active) return () => {};
+      return history.subscribe((day) => invoke(() => callback(day)));
+    },
+    report: (report) => history.report(report),
+  });
   /** @returns {V1SceneContext} */
   const context = () => ({
     logger: deps.logger,
@@ -252,6 +273,7 @@ export async function createV1Instance(target, deps) {
       },
       unsubscribeAll: () => mqtt.unsubscribeAll(),
     },
+    ...(past ? { history: historyContext(past) } : {}),
   });
   /** @param {unknown} error @param {"init"|"render"} phase */
   const classify = (error, phase) =>
@@ -307,6 +329,7 @@ export async function createV1Instance(target, deps) {
       }
     }
     unsubscribers.clear();
+    past?.close(served);
     try {
       mqtt.unsubscribeAll();
     } catch (error) {
@@ -329,6 +352,7 @@ export async function createV1Instance(target, deps) {
       }
     }
     if (typeof scene.init === "function") await scene.init(context());
+    served = true;
   } catch (error) {
     await release();
     throw classify(error, "init");

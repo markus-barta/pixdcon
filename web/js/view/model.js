@@ -18,7 +18,7 @@
  * Owner: UI worker.
  */
 
-import { ago, clock, clockShort, duration, failureMessage, percent } from "../format.js";
+import { ago, clock, clockShort, dayAfter, dayText, duration, failureMessage, percent } from "../format.js";
 
 /** @typedef {import("../store.js").ClientState} ClientState */
 
@@ -790,8 +790,8 @@ export function facts(state, view) {
 
 /**
  * The line under a display's picture: its size and when the picture came; or
- * that it is not on the display, or that it is the last one before the
- * display went quiet.
+ * that it is not on the display, that it is the last one before the display
+ * went quiet, or which past day it shows (PIXD-206).
  *
  * @param {ClientState} state
  * @param {any} view
@@ -804,7 +804,44 @@ export function previewCaption(state, view) {
   if (showsBuiltin(view)) return `${dims} · drawn by the display itself`;
   const received = state.previews.get(view.name)?.receivedAt ?? null;
   if (!received) return `${dims} · no picture yet`;
-  return ["offline", "stale"].includes(view.health?.state) ? `Last picture ${clock(received)} · ${ago(received, state.now)}` : `${dims} · picture ${clock(received)}`;
+  if (["offline", "stale"].includes(view.health?.state)) return `Last picture ${clock(received)} · ${ago(received, state.now)}`;
+  return view.history?.day && view.history.state === "ready" ? `${dims} · shows ${dayText(view.history.day)}` : `${dims} · picture ${clock(received)}`;
+}
+
+/** @typedef {{day: string|null, until: string|null, first: string, last: string, state: "today"|"loading"|"ready"|"no_data"|"failed", message: string|null}} History a past day on the display (PIXD-206); day null: today; last: yesterday */
+
+/**
+ * Where the History buttons lead from a day.
+ *
+ * @param {History} history @param {string|null} day the day they start from, null: today
+ * @returns {{previous: string|undefined, next: string|null|undefined}} undefined: there is none; null: today
+ */
+export function historySteps(history, day) {
+  const previous = day === null ? history.last : dayAfter(day, -1);
+  return {
+    previous: previous < history.first ? undefined : previous,
+    next: day === null ? undefined : day >= history.last ? null : dayAfter(day, 1),
+  };
+}
+
+/**
+ * What the display does with the day that was chosen, under the buttons.
+ *
+ * @param {any} view @returns {{text: string, spinner?: boolean, bad?: boolean}}
+ */
+export function historyLine(view) {
+  const history = /** @type {History} */ (view.history);
+  if (history.day === null) return { text: "Shows how a past day looked." };
+  switch (history.state) {
+    case "loading":
+      return { text: `Loading ${dayText(history.day)}…`, spinner: true };
+    case "no_data":
+      return { text: "No prices are kept for this day." };
+    case "failed":
+      return { text: history.message || "This day could not be loaded.", bad: true };
+    default:
+      return { text: `The ${view.desired?.output === "shadow" ? "preview" : "display"} shows this day.${history.until ? ` Back to today at ${clockShort(history.until)}.` : ""}` };
+  }
 }
 
 /**

@@ -2087,6 +2087,7 @@ async function serviceWorld(t, options = {}) {
             deviceType: null,
             settingsSchema: SCHEMA,
             resources: { assetDirs: [], stateFields: [] },
+            history: null,
             status: "ok",
             error: null,
           }

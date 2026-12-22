@@ -130,6 +130,7 @@ export class RenderLoop {
     this.stopUntil = /** @type {number|null} */ (null);
     this.plugRecovery = deps.plugRecovery ?? new PlugRecovery({ name: deps.device.name, mqtt: deps.mqtt, clock: deps.clock, logger: deps.logger, until: () => this.running ? Infinity : this.stopUntil ?? 0, report: (nextRetryAt) => this.report({ phase: "retrying", nextRetryAt }) });
     this.pausedFrame = false;
+    this.redraws = 0;
     this.lastSceneBrightness = /** @type {number|null} */ (null);
     this.appliedNative = /** @type {number|null} */ (null);
     this.instance = /** @type {import('../scenes/scene-runtime.js').SceneInstance|null} */ (null);
@@ -228,6 +229,13 @@ export class RenderLoop {
     this.reload = true;
     this.pausedFrame = false;
     this.sleeper?.abort();
+  }
+
+  /** What the scene draws changed (PIXD-206): one new frame soon, also while paused, where nothing else would bring one. The waits of a recovery are left alone. */
+  redraw() {
+    this.redraws += 1;
+    this.pausedFrame = false;
+    if (this.errors === 0) this.sleeper?.abort();
   }
 
   /**
@@ -432,9 +440,10 @@ export class RenderLoop {
             }
             if (!this.running || version !== this.version) continue;
             const startedAt = this.deps.clock.now();
+            const redraws = this.redraws;
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
-            this.errors = 0; this.quietKey = ""; this.pausedFrame = true;
+            this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));

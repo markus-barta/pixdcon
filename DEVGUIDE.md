@@ -154,7 +154,8 @@ pixdcon/
 │   │   ├── home3.js       # home v3: no title bar; Model X + Sonnen batteries (photo backgrounds in home3-assets/),
 │   │   │                  #   Nuki charging cables, DT/TE row, media with Sync Box link (PIXD-69)
 │   │   ├── power_price.js # electricity price per hour (EPEX Spot from Home Assistant, else awattar.at), solar hours, battery, UV, moon;
-│   │   │                  #   pictures in power_price-assets/, solar hours in .state/power_price-solar.json; an empty topic setting drops its part (PIXD-203)
+│   │   │                  #   pictures in power_price-assets/, solar hours in .state/power_price-solar.json; an empty topic setting drops its part (PIXD-203);
+│   │   │                  #   past days with awattar.at's prices (PIXD-206), three layouts of the solar row (PIXD-207)
 │   │   └── health.js      # 4-tab network/device health dashboard (legacy/low priority)
 │   └── ulanzi/
 │       ├── clock_with_homestats.js  # Clock + Nuki/doors/battery/skylights (production); setting call_topic (PIXD-153): a call (gerufen/unterwegs) instead of the battery
@@ -266,6 +267,39 @@ render() returns null     # no delay → again after minFrameMs
 - A display error (no answer, frame refused) backs off 1, 2, 4, 8, 16, 30 s
   (cap 30 s) and probes the display every 10 s meanwhile
 - Exact rules: the header of `src/render/render-loop.js`
+
+## Past days (PIXD-206)
+
+A scene that can draw a past day exports `history: { first: "YYYY-MM-DD" }`. The registry reads it into the
+scene's metadata, and `init(context)` gets `context.history`; every other scene has neither.
+
+```javascript
+history: { first: "2013-12-22" },
+
+async init(context) {
+  const { history } = context;
+  const show = async (day) => {              // "YYYY-MM-DD", or null: today
+    this._day = day;
+    if (day === null) return;
+    try {
+      const found = await this._load(day);   // sets what render() draws
+      history.report({ day, state: found ? "ready" : "no_data", message: null });
+    } catch {
+      history.report({ day, state: "failed", message: "One sentence for the page" });
+    }
+  };
+  history.subscribe(show);                   // after a change, not at once
+  void show(history.day);                    // the day chosen now
+}
+```
+
+- Days are local calendar days: 23 or 25 hours when the clocks change.
+- The same day comes again when the user asks for it after `no_data` or `failed`. A scene never retries on its own.
+- A report for a day that is no longer chosen is ignored. Each change of day or state brings one new frame, also on a paused display.
+- Leave out what has no past values instead of drawing today's, and let the picture say that it is a past day.
+- The choice passes: 30 minutes, another scene, a stop, a replaced scene instance or display runtime, a restart
+  (`src/state/scene-history.js`; route `PUT /api/v2/devices/:name/history`).
+- Scenario files (`tools/scenario/render.js`) take `"history": "YYYY-MM-DD"`.
 
 ## Scene Settings System
 
