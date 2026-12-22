@@ -33,10 +33,39 @@ test("CI runs the W2 client contract whole, and all ten digits of the seeds", ()
   assert.deepEqual(digits, [..."0123456789"]);
 });
 
+/** A job's lines as they stand, without those that are only a comment, and without empty ones. @param {string} name */
+const job = (name) => {
+  const lines = workflow.split("\n");
+  const from = lines.indexOf(`  ${name}:`);
+  assert.ok(from >= 0, `no job ${name}`);
+  const next = lines.findIndex((line, i) => i > from && /^ {2}\S/.test(line) && !line.startsWith("  #"));
+  return lines.slice(from + 1, next < 0 ? undefined : next).filter((line) => line.trim() && !line.trim().startsWith("#"));
+};
+
+// Compared line by line, not searched: what is commented out, quoted or moved is a difference.
 test("the required check always runs and fails unless every part passed", () => {
-  const checks = workflow.slice(workflow.indexOf("\n  checks:\n"), workflow.indexOf("\n  build:\n"));
-  assert.match(checks, /\n {4}name: pixdcon2 Node 24 checks\n {4}needs: test\n {4}if: always\(\)\n/);
-  assert.match(checks, /RESULT: \$\{\{ needs\.test\.result \}\}[\s\S]*?\[\[ "\$RESULT" == success \]\]/);
-  assert.match(checks, /\n {8}run: node --test test\/scripts\/ci-parts\.test\.js\n/);
-  assert.match(workflow, /\n {2}build:\n[\s\S]*?\n {4}needs: checks\n/);
+  const checks = job("checks");
+  assert.deepEqual(checks.slice(0, 15), [
+    "    name: pixdcon2 Node 24 checks",
+    "    needs: test",
+    "    if: always()",
+    "    runs-on: ubuntu-latest",
+    "    permissions:",
+    "      contents: read",
+    "    outputs:",
+    "      version: ${{ steps.version.outputs.version }}",
+    "    steps:",
+    "      - name: Every part passed",
+    "        env:",
+    "          RESULT: ${{ needs.test.result }}",
+    "        run: |",
+    '          echo "tests: $RESULT"',
+    '          [[ "$RESULT" == success ]]',
+  ]);
+  assert.equal(checks[15], "      - name: Checkout", "nothing follows in that step");
+  const own = checks.indexOf("      - name: No test is left out of the parts");
+  assert.deepEqual(checks.slice(own, own + 3), ["      - name: No test is left out of the parts", "        run: node --test test/scripts/ci-parts.test.js", "      - name: Validate release coordinate and tag"]);
+  assert.ok(!workflow.includes("continue-on-error"), "a failed step fails its job");
+  assert.ok(job("build").includes("    needs: checks"));
+  assert.ok(job("merge").includes("    needs: [checks, build]"));
 });
