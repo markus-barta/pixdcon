@@ -170,7 +170,7 @@
 .adm-ovr-a{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:6px}
 .adm-ovr-a:empty{display:none}
 .adm-ovr-f{color:var(--bad);font-size:12.5px}
-.adm-opts{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
+.adm-opts{margin-top:16px}
 
 /* Display: the frames' rows (frames.css under .p-frames) */
 .adm-pform{margin-top:0 !important;container-type:inline-size}
@@ -248,6 +248,8 @@
   .adm-choice{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "d" "fit";gap:4px}
   .adm-fit{justify-content:flex-start;text-align:left}
 }
+/* The four tabs of a pixel display fit the smallest phone (320 px) without a sideways scroll. */
+@media (max-width:400px){.adm-tab{padding:6px 2px;font-size:13px}}
 
 /* Photos (PIXD-148): the frames part's album card, opened, with the hidden photos; no frame cards */
 .ph-slot[data-album-page] .p-frames .fx-album{display:grid}

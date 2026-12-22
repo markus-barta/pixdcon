@@ -45,8 +45,8 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 - Plain ES modules under `web/`, no framework and no build step; live updates over
   server-sent events (`GET /api/v2/events`)
 - One page per display (PIXD-205): `web/js/pages/displays.js` keeps the sidebar, the Add form and the photo
-  frames' pane, and mounts `web/js/pages/device.js` for the selected pixel display. Tabs: Content, Display,
-  Advanced (`shows`, `settings`, `advanced` in the code and the address). What a person sees: README, "The web page"
+  frames' pane, and mounts `web/js/pages/device.js` for the selected pixel display. Tabs: Content,
+  Settings (pixel displays only), Display, Advanced (`shows`, `scene`, `settings`, `advanced` in the code and the address). What a person sees: README, "The web page"
 - Per display: what it shows (a scene or a built-in mode), Mode (play/pause/stop), Brightness, and a live
   preview of the picture the controller sends
 - Words on the page: display (not device), override (MQTT overlay), picture (rendered frame), Delayed (`stale`),
@@ -317,7 +317,7 @@ async init(context) {
 - Persisted values live under `devices[].sceneSettings[sceneName]` in `config.json`
 - Effective value precedence: scene default -> persisted config -> retained MQTT overlay
 - Live overlay topics stay per-device and per-scene: `pixdcon/<device>/<scene>/settings/<key>`
-- The page (Content tab) previews and saves settings and clears their overrides. A copy of a scene in
+- The page (Settings tab) previews and saves settings and clears their overrides. A copy of a scene in
   `generated-scenes/` is made through the API only: `POST /api/v2/scenes/<scene>/copy` (its form went with PIXD-205)
 
 ### Device saves and scene choices

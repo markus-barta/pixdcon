@@ -2,7 +2,7 @@
 /**
  * Router: hash routes, one page module per route.
  *
- *   #/displays[/<name>[/<tab>]]     pages/displays.js     the Display Admin (PIXD-138): sidebar by room; Content / Display (settings) / Advanced (advanced);
+ *   #/displays[/<name>[/<tab>]]     pages/displays.js     the Display Admin (PIXD-138): sidebar by room; Content / Settings (scene) / Display (settings) / Advanced (advanced);
  *                                                         another display or tab updates the page in place
  *   #/displays/<name>/recovery                            that display with its Troubleshooting open
  *   #/displays/<name>/enlarged      components/enlarged-preview.js over the page it was opened from

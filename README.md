@@ -20,7 +20,7 @@ Development, CI and the image use Node 24. The image is published as `ghcr.io/ma
 - Drives multiple pixel displays (Ulanzi/AWTRIX and Pixoo64) simultaneously
 - Runs configurable scene loops per device
 - Web page on port 8080: live preview, what each display shows, settings per display and scene
-- Displays (`#/displays`, the Display Admin, PIXD-138, PIXD-205): one page for every display, pixel displays and photo frames, with a sidebar by room and three tabs per display: **Content**, **Display** and **Advanced** ([the web page](#the-web-page))
+- Displays (`#/displays`, the Display Admin, PIXD-138, PIXD-205): one page for every display, pixel displays and photo frames, with a sidebar by room and tabs per display: **Content**, **Settings** (pixel displays), **Display** and **Advanced** ([the web page](#the-web-page))
 - MQTT integration: health, state, config publishing; overrides (MQTT overlays) of what a display shows
 - Hot-reload: config and scene file changes apply without restart
 - Per-device scene settings with schema-driven UI (brightness, show seconds, etc.)
@@ -260,7 +260,8 @@ under the list. A display has one page (PIXD-205):
 | Part | Pixel display |
 | ---- | ------------- |
 | On every tab | The picture (click it to enlarge it), the state, **Mode** (Play, Pause, Stop) and **Brightness** (Auto: the scene sets it; Fixed: the level of the slider). Both act at once |
-| **Content** | What it shows: a scene, one of the display's built-in modes, or Nothing. Each choice says how well it fits this display; none is blocked. Below are the settings of the scene, with live preview, Save and Revert |
+| **Content** | What it shows: a scene, one of the display's built-in modes, or Nothing. Each choice says how well it fits this display; none is blocked |
+| **Settings** | The settings of the scene it shows, with live preview, Save and Revert. An unsaved change stays while you look at Content; going to Display or Advanced ends its preview |
 | **Display** | Name, room and note; the preview's pixel grid and, for an Ulanzi, how often its screen is read. Each field saves by itself |
 | **Advanced** | What it shows and why, its overrides with Clear, how it runs, **Troubleshooting**, and the link to `config.json` for its address, its type and removing it |
 
@@ -275,7 +276,7 @@ States: **Online**, **Starting**, **Idle** (nothing chosen), **Delayed** (no new
 everything; one for a display is on that display), **Configuration** (`config.json` as text) and
 **Appearance** (light or dark).
 
-Addresses: `#/displays/<name>` opens Content, `…/settings` Display, `…/advanced` Advanced, `…/recovery`
+Addresses: `#/displays/<name>` opens Content, `…/scene` Settings, `…/settings` Display, `…/advanced` Advanced, `…/recovery`
 Troubleshooting and `…/enlarged` the large picture; a photo frame's name has a `~` before it. The sections of
 System are `#/system/health`, `scenes`, `overlays`, `config` and `theme`. Old addresses lead to the new place:
 `#/devices/<name>` (the former control page) to the display, `#/devices/<name>/edit` and `#/config/<name>` to
@@ -309,7 +310,7 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
 - **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
   top of the page with the code, accept it when the codes match. The frame made up its own token;
   pixdcon keeps only its hash.
-- **Per frame:** the same three tabs as a pixel display. On every tab: the device with what it shows (Inkplate: the
+- **Per frame:** the tabs of a pixel display without Settings. On every tab: the device with what it shows (Inkplate: the
   rendered picture, turned as the frame hangs; iPad: the current photo), status (last seen,
   battery and time left, release, rendered pictures) and commands (iPad: previous, pause or
   resume, next; Inkplate and OpenPaper: pause or resume of the slideshow pixdcon runs for them,

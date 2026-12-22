@@ -16994,22 +16994,37 @@ test("PIXD-141: the Display Admin's options form closes cleanly on a tab switch 
     r4Open(ctx, "displays");
     await settle();
     await r4FormReady(ctx);
-    assert.ok(ctx.root.querySelector(".adm-opts .set-body"), "the options form is under Shows");
+    assert.ok(ctx.root.querySelector(".adm-opts .set-body"), "the options form is loaded with Content");
+    displaysPage.update({ name: "d1", tab: "scene" });
+    await settle();
     r4Edit(ctx, "n", "2");
     await settle();
     r4Pending(ctx, "PUT", `/settings/${r4Showing(world)}/preview`).ok();
     await settle();
-    // The answer published the preview; the switch to Settings ends it, and the render its end causes may close again.
+    // Settings and Content are both about the scene (PIXD-211): the form, its edit and its preview stay from one to the other.
+    const form = ctx.root.querySelector(".adm-opts .set-body");
+    const open = () => ctx.root.querySelectorAll("[data-panel]").filter((/** @type {any} */ panel) => !panel.hidden).map((/** @type {any} */ panel) => panel.getAttribute("data-panel"));
+    const deletes = () => ctx.calls.filter((/** @type {any} */ c) => c.method === "DELETE").length;
+    for (const tab of ["shows", "scene"]) {
+      displaysPage.update({ name: "d1", tab });
+      await settle();
+      assert.deepEqual(open(), [tab]);
+      assert.equal(ctx.root.querySelector(".adm-opts .set-body"), form, `the same form on ${tab}`);
+      assert.equal(form.closest("[data-panel]").getAttribute("data-panel"), "scene");
+      assert.equal(form.querySelector('[data-row="n"] input').value, "2", "the unsaved edit stays");
+    }
+    assert.equal(deletes(), 0, "and nothing ended its preview");
+    // The answer published the preview; the switch to Display ends it, and the render its end causes may close again.
     displaysPage.update({ name: "d1", tab: "settings" });
     await settle();
-    assert.equal(ctx.root.querySelector(".adm-opts .set-body"), null, "Settings has no options form");
+    assert.equal(ctx.root.querySelector(".adm-opts .set-body"), null, "Display has no options form");
     assert.ok(ctx.calls.some((/** @type {any} */ c) => c.method === "DELETE" && c.path.endsWith(`/settings/${r4Showing(world)}/preview`)), "its preview was ended");
     r4Pending(ctx, "DELETE", `/settings/${r4Showing(world)}/preview`).ok();
     await settle();
-    // Back on Shows: a new form for the display, no crash on the way.
-    displaysPage.update({ name: "d1", tab: "shows" });
+    // Back on Settings: a new form for the display, no crash on the way.
+    displaysPage.update({ name: "d1", tab: "scene" });
     await settle();
-    assert.ok(ctx.root.querySelector(".adm-opts .set-h"), "Shows has its form again");
+    assert.ok(ctx.root.querySelector(".adm-opts .set-h"), "Settings has its form again");
   } finally {
     r4Close(ctx);
   }

@@ -7,7 +7,8 @@
  *   header     its picture (a click enlarges it), its state, and beside it the
  *              controls that act at once, on every tab: Mode, Brightness and,
  *              for a scene that can show a past day, History (PIXD-206)
- *   Content    what overrides the choice, the choices, the options of the scene
+ *   Content    what overrides the choice, the choices
+ *   Settings   the options of the scene it shows (PIXD-211)
  *   Display    name, room, note; the preview
  *   Advanced   what it shows and why, the overrides on it, how it runs, help
  *
@@ -22,9 +23,10 @@
  *  - an overlay record that the broker has not delivered again since the last
  *    reconnect (interfaces entry, section 13, item 11)
  *
- * All three tabs are always in the page and one is shown, so what is typed in
- * one stays while another is read. The options of the scene are the
- * exception: leaving Content ends what they previewed on the display.
+ * All tabs are always in the page and one is shown, so what is typed in one
+ * stays while another is read. The options of the scene are the exception:
+ * going to Display or Advanced ends what they previewed on the display.
+ * Content, where the scene is chosen, keeps it.
  *
  * Owner: UI worker.
  */
@@ -61,7 +63,7 @@ import {
 let root = null;
 /** @type {string} */
 let name = "";
-/** @type {"shows"|"settings"|"advanced"} */
+/** @type {"shows"|"scene"|"settings"|"advanced"} */
 let tab = "shows";
 /** @type {(() => void)|null} */
 let unsubscribe = null;
@@ -521,7 +523,7 @@ function draw(state) {
 }
 
 /**
- * The options of the scene, under the choices while Content is open (build
+ * The options of the scene, while Settings or Content is open (build
  * rule 1: the form of the scene that is showing). The form's scope is the
  * scene in this life of the display: another epoch or incarnation drops what
  * it shows and loads again.
@@ -529,7 +531,7 @@ function draw(state) {
  * @param {import("../store.js").ClientState} state @param {any} view @param {string} showing @param {boolean} frozen @param {boolean} shadow
  */
 function drawForm(state, view, showing, frozen, shadow) {
-  if (tab !== "shows") {
+  if (tab !== "shows" && tab !== "scene") {
     closeForm();
     return;
   }
@@ -1049,6 +1051,8 @@ const paneHtml = () => `
       <p class="scene-note"></p>
       <ul class="adm-choices"></ul>
       <p class="adm-fail scene-below" role="alert"></p>
+    </div>
+    <div class="adm-tabp" role="tabpanel" aria-label="Settings" data-panel="scene" hidden>
       <section class="adm-opts settings-host" aria-labelledby="h-settings"></section>
     </div>
     <div class="adm-tabp" role="tabpanel" aria-label="Display" data-panel="settings" hidden>

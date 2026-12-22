@@ -50,12 +50,12 @@ const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row
 let root = null;
 /** @type {(() => void)|null} */
 let unsubscribe = null;
-/** @type {{name: string, tab: "shows"|"settings"|"advanced", recovery: boolean, helped: boolean}} recovery: the address asks for the help of the display; helped: it was opened for this visit of the address, so a display that goes and comes back does not open it again */
+/** @type {{name: string, tab: "shows"|"scene"|"settings"|"advanced", recovery: boolean, helped: boolean}} recovery: the address asks for the help of the display; helped: it was opened for this visit of the address, so a display that goes and comes back does not open it again */
 let route = { name: "", tab: "shows", recovery: false, helped: false };
 /** The page opened before anything it shows was known: its heading takes the focus when it comes, on a narrow window. */
 let headless = false;
 /** @param {Record<string, string>} params @returns {typeof route} */
-const visit = (params) => ({ name: params.name ?? "", tab: tabOf(params.tab), recovery: params.recovery === "1", helped: false });
+const visit = (params) => ({ name: params.name ?? "", tab: tabOf(params.tab, params.name), recovery: params.recovery === "1", helped: false });
 /** What the sidebar was built from: its rows are built anew only when it changes. */
 let listSig = "";
 /** Thumbnails of the pixel displays in the sidebar, by name. @type {Map<string, {preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}>} */
