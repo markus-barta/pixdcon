@@ -190,7 +190,7 @@ function hangThumb(device, img, frame, look) {
   const crop = look === "pad" ? tabletStyle(frame.smartPreview, Number(turn)) : null;
   const geometry = JSON.stringify([look === "pad" ? "" : turn, crop, crop && frame.smartPreview.image]);
   const moved = img.dataset.geometry !== geometry;
-  img.dataset.geometry = geometry;
+  if (moved) img.dataset.geometry = geometry;
   setAttr(device, "data-rot", turn);
   setAttr(img, "style", crop);
   const fit = frame.settings?.fit;

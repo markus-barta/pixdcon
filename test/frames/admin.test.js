@@ -183,8 +183,9 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   /** @type {any} */
   const slot = attrs(new Map());
   const own = new Map();
+  let geometries = 0;
   /** @type {any} */
-  const img = { isImg: true, dataset: {}, hidden: true, complete: true, late: "", get currentSrc() { return this.late || this.src; }, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
+  const img = { isImg: true, dataset: new Proxy({}, { set: (state, key, value) => (key === "geometry" && geometries++, Reflect.set(state, key, value)) }), hidden: true, complete: true, late: "", get currentSrc() { return this.late || this.src; }, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
   const setAttr = (/** @type {any} */ element, /** @type {string} */ name, /** @type {string|null} */ value) => (value === null ? element.removeAttribute(name) : element.setAttribute(name, value));
   const { paintThumb, onThumb, hangThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb, hangThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr, turnOf: model.turnOf, tabletStyle });
   const shown = () => [img.hidden, slot.getAttribute("data-pic"), own.get("src") ?? null];
@@ -245,7 +246,10 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   assert.deepEqual(hang(0, "openpaper", `${third}a`), ["0", false], "another photo, hung the same: the old one stays until it loaded");
   onThumb({ target: img, type: "load" });
   assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true]);
+  const written = geometries;
+  assert.ok(written > 0);
   assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true], "and stays away until the new one is there");
+  assert.equal(geometries, written, "a repaint that turns nothing writes nothing");
   // The picture for the old way was still loading at the turn and arrives now: it is not the one asked for.
   img.late = `${third}a`;
   onThumb({ target: img, type: "load" });
