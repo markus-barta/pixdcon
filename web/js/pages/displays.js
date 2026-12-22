@@ -172,24 +172,25 @@ export function paintThumb(img, src, now) {
 
 /**
  * A frame's drawing in the sidebar hangs as the frame does (devices.css), its picture cut as the frame cuts it. An
- * e-paper frame's picture is its panel's buffer and turns with the panel; the iPad keeps its photo upright itself.
- * Called before paintThumb: once an e-paper frame hangs another way, the picture on screen was made for the old way
- * and would lie on its side, so it does not stay while its successor loads.
+ * e-paper frame's picture is its panel's buffer and turns with the panel; the iPad keeps its photo upright itself, and
+ * a smart crop places it (tabletStyle).
  *
- * @param {HTMLElement} device @param {HTMLElement|null} img @param {any} frame @param {string} look
+ * That geometry, a turn or a crop, belongs to one picture. So there is one rule for every change of it: the picture on
+ * screen does not stay for its successor (paintThumb keeps it only while `shown` is "1"), as it would lie on its side
+ * or in another photo's crop until that loaded. Called before paintThumb for this. The same picture in a new crop has
+ * the same address, is there already, and shows at once.
+ *
+ * @param {HTMLElement} device @param {HTMLElement} img @param {any} frame @param {string} look
  */
 function hangThumb(device, img, frame, look) {
-  const turn = turnOf(frame);
-  const turned = device.getAttribute("data-rot") !== String(turn);
-  setAttr(device, "data-rot", String(turn));
-  if (!img) return;
-  if (look !== "pad") {
-    if (turned) img.dataset.shown = "0";
-    return;
-  }
+  const turn = String(turnOf(frame));
+  const crop = look === "pad" ? tabletStyle(frame.smartPreview, Number(turn)) : null;
+  if (img.getAttribute("style") !== crop || (look !== "pad" && device.getAttribute("data-rot") !== turn)) img.dataset.shown = "0";
+  setAttr(device, "data-rot", turn);
+  setAttr(img, "style", crop);
+  if (look !== "pad") return;
   const fit = frame.settings?.fit;
   setAttr(device, "data-fit", fit === "smart" || fit === "fit" ? "fit" : "fill");
-  setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
 }
 
 /** @param {Event} event a sidebar picture arrived or could not be had: the row is painted for it at once */
@@ -273,7 +274,7 @@ function paintList(list) {
       const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === e.name);
       const img = /** @type {HTMLImageElement|null} */ (row.querySelector(".adm-thumb img"));
       const device = /** @type {HTMLElement|null} */ (row.querySelector(".dv"));
-      if (device && frame) hangThumb(device, img, frame, e.look);
+      if (device && img && frame) hangThumb(device, img, frame, e.look);
       if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now());
     }
   }

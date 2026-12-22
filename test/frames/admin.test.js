@@ -16,6 +16,9 @@ const model = await import(new URL("../../web/js/view/displays-model.js", import
 /** @type {any} */
 const { formHtml, labelOf, ROOM_KEY } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
+/** @type {any} */
+const { tabletStyle } = await import(new URL("../../web/frames/crop-preview.js", import.meta.url).href);
+
 const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
 const router = await readFile(new URL("../../web/js/router.js", import.meta.url), "utf8");
 const frames = await readFile(new URL("../../web/frames/frames.js", import.meta.url), "utf8");
@@ -183,7 +186,7 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   /** @type {any} */
   const img = { isImg: true, dataset: {}, hidden: true, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
   const setAttr = (/** @type {any} */ element, /** @type {string} */ name, /** @type {string|null} */ value) => (value === null ? element.removeAttribute(name) : element.setAttribute(name, value));
-  const { paintThumb, onThumb, hangThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb, hangThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr, turnOf: model.turnOf, tabletStyle: () => null });
+  const { paintThumb, onThumb, hangThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb, hangThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr, turnOf: model.turnOf, tabletStyle });
   const shown = () => [img.hidden, slot.getAttribute("data-pic"), own.get("src") ?? null];
   const src = "/api/v2/frames/clients/paper/preview.png?r=k1";
   // No address yet (nothing rendered, no album): the drawn frame alone.
@@ -244,6 +247,23 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   onThumb({ target: img, type: "load" });
   assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", false]);
   assert.deepEqual(hang(0, "pad", `${third}c`), ["0", false]);
+  // The iPad's smart crops: the next photo's crop is not laid on the photo before it.
+  const crop = (/** @type {number} */ left, /** @type {string} */ address) => {
+    const smartPreview = { mode: "crop", image: { width: 1600, height: 1200 }, crop: { left, top: 0, width: 800, height: 600 } };
+    hangThumb(device, img, { type: "ipad", capabilities: [], settings: { orientation: 90, fit: "smart" }, smartPreview }, "pad");
+    paintThumb(img, address, world.now);
+    assert.equal(own.get("style"), tabletStyle(smartPreview, 90));
+    return img.hidden;
+  };
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(0, `${third}d`), true, "a photo without a crop, then one with");
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(0, `${third}e`), false, "another photo in the same place: the old one stays until it loaded");
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(400, `${third}f`), true, "another photo in another place");
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(700, `${third}f`), false, "the same photo, its crop moved: shown at once");
+  onThumb({ target: img, type: "load" });
   assert.ok(page.indexOf("hangThumb(device, img, frame, e.look);") < page.indexOf("if (img) paintThumb(img, frame ?"), "hung first, then painted");
   // The frame went (or has no picture any more): no address, no image.
   paintThumb(img, "", world.now);
@@ -270,7 +290,7 @@ test("PIXD-201: every frame hangs in its drawing as it hangs on the wall, by the
   assert.equal(model.turnOf({ type: "ipad", capabilities: [] }), 90);
   // The card has the same rule.
   assert.match(frames, /const turn = frame\.type === "openpaper" && frame\.effectiveOrientation\?\.buffer != null\s*\? frame\.effectiveOrientation\.buffer\s*: Number\(frame\.settings\?\.orientation\);/);
-  assert.match(page, /if \(device && frame\) hangThumb\(device, img, frame, e\.look\);/);
+  assert.match(page, /if \(device && img && frame\) hangThumb\(device, img, frame, e\.look\);/);
   assert.equal(model.frameEntry({ name: "o", ...open }).look, "openpaper", "a colour panel in a wooden frame, not the Inkplate's grey one");
 });
 
