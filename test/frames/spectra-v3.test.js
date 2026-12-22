@@ -106,12 +106,23 @@ test("Spectra (PIXD-216): a photo in violet light keeps its light and dark with 
   }
 });
 
+test("Spectra (PIXD-216): a photo keeps as much of its colour as its light and dark allow, though less colour does not always keep more of them", () => {
+  const target = tone({ rgb: Uint8Array.from({ length: 3 * 1200 * 160 }, (_, i) => [210, 70, 200][i % 3] + 32 * (2 * ((Math.floor(i / 3) % 1200) / 1199) - 1)), width: 1200, height: 160, saturation: 1.3 }, "feedback", 63);
+  const before = target.lab.map((plane) => plane.slice());
+  assert.ok(contrastKept(target) < CONTRAST_LOST);
+  withinReach(target);
+  const share = (target.lab[1][600] - 0.92) / (before[1][600] - 0.92);
+  assert.ok(share > 0.6 && share < 0.95, `it keeps ${share.toFixed(2)} of it`);
+});
+
 test("Spectra (PIXD-216): a photo that keeps its contrast is not touched: grey, warm, blue and green light, and a scene of many colours", () => {
   const w = 192, h = 192;
   /** A soft ramp of one colour from side to side, as large as the panel, so that a sample of it is looked at. @param {number[]} middle @param {number} by */
   const ramp = (middle, by) => ({ rgb: Uint8Array.from({ length: 3 * 1200 * 160 }, (_, i) => middle[i % 3] + by * (2 * ((Math.floor(i / 3) % 1200) / 1199) - 1)), width: 1200, height: 160 });
+  /** A photo of 2:3 as it is fitted, 1067 wide: green from side to side, a light edge on the right that carries much of its contrast. */
+  const edge = { rgb: Uint8Array.from({ length: 3 * 1067 * 160 }, (_, i) => { const x = Math.floor(i / 3) % 1067; return x >= 1014 ? 245 : [45, 100, 70][i % 3] + 25 * ((2 * x) / 1066 - 1); }), width: 1067, height: 160 };
   const many = { rgb: Uint8Array.from({ length: 3 * w * h }, (_, i) => { const [x, y, c] = [Math.floor(i / 3) % w, Math.floor(i / 3 / w), i % 3]; return 128 + 70 * Math.sin(x / 23 + 2 * c) + 40 * Math.cos(y / 19 + c); }), width: w, height: h };
-  for (const [name, scene] of Object.entries({ grey: litBy([1, 1, 1]), warm: litBy([1, 0.72, 0.5]), blue: litBy([0.55, 0.75, 1]), green: litBy([0.7, 1, 0.6]), "blue ramp": ramp([130, 190, 220], 15), "flat green ramp": ramp([115, 130, 40], 8), many })) {
+  for (const [name, scene] of Object.entries({ grey: litBy([1, 1, 1]), warm: litBy([1, 0.72, 0.5]), blue: litBy([0.55, 0.75, 1]), green: litBy([0.7, 1, 0.6]), "blue ramp": ramp([130, 190, 220], 15), "flat green ramp": ramp([115, 130, 40], 8), "rose ramp": ramp([215, 105, 115], 24), edge, many })) {
     const target = tone({ ...scene, saturation: 1.3 }, "feedback", 63);
     const before = target.lab.map((plane) => plane.slice());
     withinReach(target);

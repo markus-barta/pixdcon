@@ -287,32 +287,37 @@ const FLAT = 3;
 /** The black-to-white axis at a lightness. @param {number} L @param {number} c 1 for a*, 2 for b* */
 const axis = (L, c) =>
   inks[0][c] + (inks[1][c] - inks[0][c]) * clamp((L - inks[0][0]) / (inks[1][0] - inks[0][0]));
+/** Pixels looked at to see how much of its contrast a photo keeps. */
+const SAMPLE = 20_000;
 /** How much of a photo's contrast its mixtures keep, from an even sample of its pixels: the slope of their lightness over
  * the photo's. 1 for a flat photo.
  * @param {Target} target @param {number} [part] how much of each colour, as its distance from the axis, is asked for */
-export function contrastKept({ lab: [L, A, B], allowed }, part = 1) {
+export function contrastKept({ lab: [L, A, B], allowed, width }, part = 1) {
   load(allowed);
-  // A step that shares no factor with a usual width: the sample is no column of the photo.
-  const step = L.length > 40_000 ? 97 : 1;
+  // Every so many rows, every so many pixels, each row begun elsewhere: from every part of the photo, whatever its width.
+  const step = Math.ceil(Math.sqrt(L.length / SAMPLE)),
+    height = L.length / width;
   const p = [0, 0, 0, 0, 0, 0];
   let n = 0,
     x = 0,
     y = 0,
     xx = 0,
     xy = 0;
-  for (let i = 0; i < L.length; i += step) {
-    const l = L[i],
-      a0 = axis(l, 1),
-      b0 = axis(l, 2);
-    p.fill(0);
-    cover(l, a0 + part * (A[i] - a0), b0 + part * (B[i] - b0), p, 0);
-    const kept = predict(p)[0];
-    n++;
-    x += l;
-    y += kept;
-    xx += l * l;
-    xy += l * kept;
-  }
+  for (let row = 0; row < height; row += step)
+    for (let col = Math.floor(row * 0.618) % step; col < width; col += step) {
+      const i = row * width + col,
+        l = L[i],
+        a0 = axis(l, 1),
+        b0 = axis(l, 2);
+      p.fill(0);
+      cover(l, a0 + part * (A[i] - a0), b0 + part * (B[i] - b0), p, 0);
+      const kept = predict(p)[0];
+      n++;
+      x += l;
+      y += kept;
+      xx += l * l;
+      xy += l * kept;
+    }
   const spread = xx / n - (x / n) ** 2;
   return spread < FLAT * FLAT ? 1 : (xy / n - (x / n) * (y / n)) / spread;
 }
@@ -357,7 +362,7 @@ export function separate({ lab: [L, A, B], mono, allowed }) {
 }
 
 /** @typedef {{rgb: Uint8Array,width:number,height:number,saturation:number}} Raster */
-/** @typedef {{lab:Float32Array[],mask:Uint8Array,mono:boolean,allowed:number,scratch:Float32Array[]}} Target */
+/** @typedef {{lab:Float32Array[],mask:Uint8Array,mono:boolean,allowed:number,scratch:Float32Array[],width:number}} Target */
 /** Scale Lab to paper contrast, gradually admitting the shadow cast.
  * @param {Raster} frame */
 function reference({ width, height, rgb, saturation }) {
@@ -431,5 +436,5 @@ export function tone(frame, mode, allowed) {
     const bias = W[2] + (K[2] - W[2]) * (1 - t) ** 3;
     B[i] = bias + (B[i] - bias) * gain;
   }
-  return { lab: [L, A, B], mask, mono, allowed: mono ? 3 : allowed, scratch };
+  return { lab: [L, A, B], mask, mono, allowed: mono ? 3 : allowed, scratch, width };
 }
