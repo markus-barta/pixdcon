@@ -285,8 +285,13 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
   assert.ok(p.context.updates > 0);
   const looks = p.context.data.types.openpaper.looks;
   const caption = () => renders.paperCaptionHtml(p.card.frame, p.context.data.render.frames.paper, { looks, total: 2, now: p.s.clock.now() });
-  // Remove stands on the line that names the photo, not where the words about its look may leave no room for it.
-  assert.match(caption(), new RegExp(`^<span class="cap-act"><span><b>Up next</b> · sent photo</span><button class="link" type="button" data-act="sent-remove" data-name="paper" data-guid="${guid}">Remove</button></span><span class="cap-act">`));
+  const upNext = () => renders.paperNext(p.card.frame, p.context.data.render.frames.paper, { looks, total: 2, now: p.s.clock.now() });
+  // It is what comes next, said beside the frame's picture as for any photo chosen to come (PIXD-219); under the
+  // picture is still what the frame has. Remove stands on the line that names the photo, not where the words about
+  // its look may leave no room for it.
+  assert.match(upNext().html, new RegExp(`^<span class="cap-act"><span><b>Chosen photo</b> · sent photo</span><button class="link" type="button" data-act="sent-remove" data-name="paper" data-guid="${guid}">Remove</button></span><span class="cap-act">`));
+  assert.deepEqual([upNext().at, upNext().photo?.guid], ["fetch", guid]);
+  assert.doesNotMatch(caption(), /sent photo|sent-remove/);
   assert.match(paper.openPaperStatusHtml(p.card.frame, p.s.clock.now()), /Sent photo/);
   const action = () => p.card.frame.pictureActions.find((/** @type {any} */ one) => one.kind === "Sent photo").status;
   assert.equal(action(), "pending");
@@ -294,8 +299,9 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
   await p.context.refresh();
   assert.equal(p.s.current()?.guid, guid);
   assert.equal(action(), "sent");
-  assert.match(caption(), /^<span class="cap-act"><span><b>Offered to the frame<\/b> · sent photo<\/span><button [^>]*data-act="sent-remove"[^>]*>Remove<\/button><\/span><span/);
+  assert.match(caption(), /^<span class="cap-act"><span><b>On the frame now<\/b> · sent photo<\/span><button [^>]*data-act="sent-remove"[^>]*>Remove<\/button><\/span><span/);
   assert.equal(caption().match(/data-act="sent-remove"/g)?.length, 1);
+  assert.doesNotMatch(upNext().html, /sent-remove/, "said once: it is on the frame now, no longer to come");
 });
 
 test("send a photo: dropped anywhere on the dialog; not two at once, nothing too large, and why pixdcon refused one", async (t) => {
@@ -708,14 +714,23 @@ test("send a photo: the dialog and the caption say what the owner decided (PIXD-
     await press(dialog, "go");
     await p.s.device.wake();
     await p.context.refresh();
-    const caption = renders.paperCaptionHtml(p.card.frame, p.context.data.render.frames.paper, { looks: p.context.data.types.openpaper.looks, total: 2, now: p.s.clock.now() });
-    assert.match(caption, "stay" in policy ? /stays until you remove it<\/span>$/ : /next change <span class="num">/);
-    assert.doesNotMatch(caption, "stay" in policy ? /next change/ : /stays until/);
+    // On the frame now; whether another picture follows it is "Up next"'s: a photo that is to stay says so in the
+    // place of the time, and one that goes with the next regular change has that change's time there.
+    const view = { looks: p.context.data.types.openpaper.looks, total: 2, now: p.s.clock.now() };
+    assert.match(renders.paperCaptionHtml(p.card.frame, p.context.data.render.frames.paper, view), /<b>On the frame now<\/b> · sent photo<\/span>/);
+    const next = renders.paperNext(p.card.frame, p.context.data.render.frames.paper, view);
+    if ("stay" in policy) {
+      assert.deepEqual([next.at, next.word], ["", "Stays"]);
+      assert.match(next.html, /^<span>The sent photo stays until you remove it<\/span>/);
+    } else {
+      assert.notEqual(next.at, "", "its next change has a time");
+      assert.doesNotMatch(`${next.word}${next.html}`, /Stays|stays until/);
+    }
     closeSend();
   }
   // With a day to draw it is still named as what it is.
   const showing = { guid: `sent-${"0".repeat(32)}`, taken: "2024-05-17", sent: true };
-  assert.match(renders.paperCaptionHtml({ name: "paper", settings: {} }, { showing }), /<b>Offered to the frame<\/b> · sent photo<\/span>/);
+  assert.match(renders.paperCaptionHtml({ name: "paper", settings: {} }, { showing }), /<b>On the frame now<\/b> · sent photo<\/span>/);
 });
 
 test("send a photo: the dialog is as tall as what is in it, but on a phone the whole screen; a caption's words and its links share a line (PIXD-197)", async () => {
@@ -793,9 +808,11 @@ test("send a photo: a sent photo is named as one wherever a photo's day would st
   assert.equal(renders.renderTitle({ kind: "photo", guid: "x", taken: "" }), "A photo no longer in the album");
   assert.equal(renders.renderTitle({ kind: "comparison", guid }), "Comparison card");
   assert.equal(paper.pictureActionLabel("Sent photo"), "Sent photo");
-  // A frame without an album that has a sent photo: how its render stands, not that there is no album.
+  // A frame without an album that has a sent photo: how its render stands, not that there is no album. While the
+  // photo is still to come (PIXD-219: it is drawn beside the frame, "Up next") the frame itself has nothing yet.
   const frame = { type: "openpaper", capabilities: ["images"], render: { guid, state: "queued" } };
-  assert.match(parts.deviceEmptyHtml(frame, { set: false, photos: 0 }, "loading", { next: { guid } }), /<b>Queued<\/b>/);
+  assert.match(parts.deviceEmptyHtml(frame, { set: false, photos: 0 }, "loading", { showing: { guid } }), /<b>Queued<\/b>/);
+  assert.match(parts.deviceEmptyHtml(frame, { set: false, photos: 0 }, "empty", { next: { guid } }), /<b>Nothing on it yet<\/b>/);
   assert.match(parts.deviceEmptyHtml({ ...frame, render: null }, { set: false, photos: 0 }, "empty", {}), /<b>No album yet<\/b>/);
 });
 

@@ -526,33 +526,36 @@
    failed, blue your own choice.
    ========================================================================================== */
 
-/* ---- the pane's two columns: the frame stays in sight while its looks are chosen ---- */
-@media (min-width:1321px) and (min-height:1080px){
-  .adm-fslot .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fc-device{position:sticky;top:72px}
+/* ---- the page of a frame (PIXD-219): the frame as it hangs on the left with what is on it, and on the right what
+   comes next, what is done every day, its settings and its battery. Laid out by the room the card has, not by
+   the window: beside a sidebar the same window leaves less.
+     wide      the frame's column (320 px) stays in sight while the right one scrolls
+     between   the frame beside its own lines; everything else across the card
+     narrow    one column, in the document's order
+   Nothing is reordered: where two things stand side by side, the first in the document is on the left. ---- */
+.p-frames .fx-card[data-open]{container:fxc/inline-size}
+.p-frames .fx-card[data-open] .fc-body{grid-template-columns:minmax(0,1fr);gap:22px 40px}
+.p-frames .fx-card[data-open] .fc-device{max-width:none;margin:0}
+.p-frames .fx-card[data-open] .fc-device > :not(.dv,.dv-cap,.vh){align-self:stretch}
+.p-frames .fc-main{display:grid;grid-template-columns:minmax(0,1fr);gap:26px;min-width:0;align-content:start}
+.p-frames .fx-card:not([data-open]) .fc-main{display:contents}
+.p-frames .fx-card[data-open] .fp{margin-top:0}
+.p-frames .fx-card[data-open] :is(.fc-facts,.fp-admin){margin-top:0}
+@container fxc (min-width:480px) and (max-width:759.98px){
+  .p-frames .fx-card[data-open] .fc-device{display:grid;grid-template-columns:minmax(0,200px) minmax(0,1fr);column-gap:24px;align-items:start;align-content:start}
+  .p-frames .fx-card[data-open] .fc-device > .dv{grid-column:1;grid-row:1 / span 6;justify-self:center}
+  .p-frames .fx-card[data-open] .fc-device > :not(.dv){grid-column:2}
+  .p-frames .fx-card[data-open] .fc-device > .dv-cap{margin-top:0;text-align:left}
+  .p-frames .fx-card[data-open] .fc-device > .dv-cap > .cap-act{justify-content:flex-start}
 }
-/* Between a phone and a wide window the settings column would be too narrow for the looks:
-   the frame and its panel sit side by side above, the settings take the pane's width. */
-@media (min-width:901px) and (max-width:1320px){
-  .adm-fslot .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fc-body{grid-template-columns:minmax(0,1fr)}
-  .adm-fslot .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fc-device{display:grid;grid-template-columns:184px minmax(0,360px);column-gap:32px;justify-content:start;align-items:start;grid-template-rows:auto 1fr}
-  .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"]{grid-column:1;grid-row:1}
-  .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"] ~ .dv-cap{grid-column:1;grid-row:2}
-  .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"] ~ .fp{grid-column:2;grid-row:1 / span 2;margin-top:0}
-  .adm-fslot .p-frames .fc-device > .dv[data-kind="openpaper"] ~ :is(.fc-facts,.fp-admin){grid-column:1 / -1}
+@container fxc (min-width:760px){
+  .p-frames .fx-card[data-open] .fc-body{grid-template-columns:320px minmax(0,1fr)}
+  .p-frames .fx-card[data-open] .fc-ralert{grid-column:1 / -1}
+  /* The frame stays in sight (while its looks are chosen, while the interval is set), unless what is unfolded
+     under it makes its column taller than a window. */
+  @media (min-height:720px){.p-frames .fx-card[data-open] .fc-device:not(:has(.fp-try[open])){position:sticky;top:76px}}
 }
-/* (The second row takes what the panel is taller than the drawing: shared by both rows, it put the caption far
-   below the drawing it belongs to.) */
-/* The other frames (PIXD-191). Their settings column beside the 320 px drawing is the window less 832 px: about
-   150 px at a 980 px window, where a scale's words ran into each other and every choice stood one option to a line.
-   Up to 1199 px they take the arrangement above: the frame beside its panel, the settings across the pane. */
-@media (min-width:901px) and (max-width:1199px){
-  .adm-fslot .p-frames .fx-card:not(:has(.dv[data-kind="openpaper"])) .fc-body{grid-template-columns:minmax(0,1fr)}
-  .adm-fslot .p-frames .fx-card:not(:has(.dv[data-kind="openpaper"])) .fc-device{display:grid;grid-template-columns:184px minmax(0,360px);grid-template-rows:auto 1fr;column-gap:32px;justify-content:start;align-items:start}
-  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]){grid-column:1;grid-row:1}
-  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]) ~ .dv-cap{grid-column:1;grid-row:2}
-  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]) ~ .fp{grid-column:2;grid-row:1 / span 2;margin-top:0}
-  .adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"]) ~ :is(.fc-facts,.fp-admin){grid-column:1 / -1}
-}
+
 .p-frames .fx-card:has(.dv[data-kind="openpaper"]) .fs{max-width:680px}
 
 /* ---- the frame's status line and alert: the picture it gets next ---- */
@@ -805,7 +808,6 @@
 .lk-photo select:disabled{background:var(--tint);color:var(--text-3);cursor:not-allowed}
 /* The same field under an OpenPaper frame's picture (PIXD-193), a row of the Picture group: its name, then the
    choice as far as the panel goes. */
-.p-frames .fp-look .select{flex:1 1 0;width:auto;min-width:0}
 @media (max-width:560px){.lk-photo{flex-basis:100%}.lk-photo .select{flex:1;width:auto}.lk-photo select{height:40px}}
 
 /* ---- Send a photo (PIXD-174; send.js): the dialog above, as tall as what is in it (fit-content: a modal dialog
@@ -830,3 +832,226 @@
 .sp-crop p,.sp-off{margin:0}
 .sp-crop,.sp-off{font-size:13px;line-height:20px;color:var(--text-2)}
 @media (max-width:760px){.sp-edit{grid-template-columns:minmax(0,1fr)}}
+
+/* ==========================================================================================
+   A frame's page (PIXD-219; frames.js, battery.js): what is on the frame, what comes next and
+   when, what is done every day, and its battery. Tokens, type, buttons, chips, rows and the
+   confirm block are the rules above. Colour is for state only: amber low, red almost empty.
+   ========================================================================================== */
+
+/* ---- under the picture: what is on it, what waits for it, its photo's look, and "Try out" folded away ---- */
+.p-frames .fx-card[data-open] .fc-device > .fp-status{margin-top:12px}
+/* Nothing waits and nothing is on: the last change that arrived is said quietly, without the strip's ground. */
+.p-frames .fx-card[data-open] .fc-device > .fp-status:not(:has(.wait,.on,.bad)){justify-content:center;margin-top:4px;padding:0 4px;background:none;font-size:12px;line-height:18px}
+.p-frames .fx-card[data-open] .fc-device > .fp-look{margin-top:12px}
+.p-frames .fp-try{margin-top:14px;border-top:1px solid var(--line)}
+.p-frames .fp-try > summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;border-radius:6px;list-style:none;cursor:pointer}
+.p-frames .fp-try > summary::-webkit-details-marker{display:none}
+.p-frames .fp-try > summary:hover .fp-h{color:var(--text-2)}
+.p-frames .fp-try > summary > .i{flex:none;color:var(--text-3);transition:transform .2s cubic-bezier(.2,.7,.2,1)}
+.p-frames .fp-try[open] > summary > .i{transform:rotate(180deg)}
+.p-frames .fp-try-b{padding:2px 0 4px}
+.p-frames .fx-card:not([data-open]) :is(.fn,.pw,.fn-look){display:none}
+
+/* ---- Up next: the picture that comes, small, and when ---- */
+.p-frames .fp{container:fp/inline-size}
+/* One row: the picture that comes, what it is, and at the right when, the clock large. The block's parts are
+   laid on its grid (their two wrappers are for the document's order alone). */
+.p-frames .fn{grid-template-columns:auto minmax(0,1fr) auto;gap:4px 0;align-items:start;padding:14px 16px;border-radius:12px;background:var(--tint)}
+.p-frames :is(.fn-h,.fn-b){display:contents}
+.p-frames .fn-h > .fp-h{grid-column:2;grid-row:1}
+.p-frames .fn-th{grid-column:1;grid-row:1 / span 3;margin-right:16px}
+.p-frames .fn-t{grid-column:2;grid-row:2}
+.p-frames .fn-look{grid-column:2 / -1;grid-row:3}
+/* The when: the clock large, what stands with it ("in 14:19", "tomorrow", "due since") small; a word ("Paused") large too. */
+.p-frames .fn-when{grid-column:3;grid-row:1 / span 2;align-self:center;display:grid;justify-items:end;gap:0;margin-left:16px;font-size:12.5px;line-height:18px;color:var(--text-2);text-align:right;white-space:nowrap}
+.p-frames .fn-when b{font:650 22px/28px var(--display);letter-spacing:-.02em;color:var(--text)}
+.p-frames .fn-when:empty{display:none}
+@container fp (max-width:379.98px){
+  .p-frames .fn-when{grid-column:2;grid-row:auto;justify-items:start;margin-left:0;text-align:left;display:flex;align-items:baseline;gap:6px}
+  .p-frames .fn-t{grid-row:auto}
+  .p-frames .fn-look{grid-column:1 / -1;grid-row:auto}
+}
+/* Its small picture hangs as the frame does: the panel's own shape, turned with it (the picture is the panel's
+   upright buffer). No case round it: the frame's own drawing is beside it. */
+.p-frames .fn-th{position:relative;flex:none;display:block;width:76px;aspect-ratio:3/4;border-radius:5px;overflow:hidden;background-color:#b9c7c9;box-shadow:0 0 0 1px var(--line-strong),0 6px 14px -8px rgba(16,24,40,.55)}
+.p-frames .fn-th[data-kind="openpaper"]:is([data-rot="90"],[data-rot="270"]),.p-frames .fn-th[data-kind="paper"]:is([data-rot="0"],[data-rot="180"]){width:104px;aspect-ratio:4/3}
+.p-frames .fn-th[data-kind="paper"]{background-color:var(--paper)}
+.p-frames .fn-img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}
+.p-frames .fn-th[data-kind="openpaper"]:is([data-rot="90"],[data-rot="270"]) .fn-img{inset:auto;top:50%;left:50%;width:75%;height:133.334%;transform:translate(-50%,-50%) rotate(90deg)}
+.p-frames .fn-th[data-kind="openpaper"][data-rot="270"] .fn-img{transform:translate(-50%,-50%) rotate(270deg)}
+.p-frames .fn-th[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]) .fn-img{inset:auto;top:50%;left:50%;width:133.334%;height:75%;transform:translate(-50%,-50%) rotate(90deg)}
+.p-frames .fn-th[data-kind="paper"][data-rot="270"] .fn-img{transform:translate(-50%,-50%) rotate(270deg)}
+.p-frames .fn-th[data-rot="180"] .fn-img{transform:rotate(180deg)}
+.p-frames .fn-th:is([data-state="loading"],[data-state="failed"]){background-image:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);background-size:300% 100%;background-repeat:no-repeat}
+.p-frames .fn-th[data-state="loading"]{animation:fx-shimmer 1.6s linear infinite}
+.p-frames .fn-th .dv-half{padding:0 4px}
+.p-frames .fn-th .dv-half .i{width:14px;height:14px;padding:4px}
+.p-frames .fn-th:hover .dv-half{opacity:.6}
+/* Without a pointer that hovers the two halves would be marks over a picture this small: Previous and Next are the
+   buttons right under it. */
+@media (hover:none){
+  .p-frames .fn-th .dv-half{display:none}
+}
+.p-frames .fn-t{min-width:0;display:grid;gap:3px;align-content:start;font-size:12.5px;line-height:18px;color:var(--text-2)}
+.p-frames .fn-t > span:first-child{font-size:14px;line-height:20px;color:var(--text)}
+.p-frames .fn-t > span:first-child b,.p-frames .fn-t .cap-act:first-child b{font-weight:600}
+.p-frames .fn-t:empty{display:none}
+.p-frames .fn-t .cap-act{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 12px}
+.p-frames .fn-t .cap-act:first-child > span{font-size:14px;line-height:20px;color:var(--text)}
+.p-frames .fn-t .fp-s{white-space:normal}
+.p-frames .fn-t .fp-change .chip-m{margin-left:6px}
+.p-frames .fn-look{margin-top:6px}
+/* The field beside its name where both have room; else under it, as wide as the column (a look's name is not cut). */
+.p-frames :is(.fp-look,.fn-look) .lk-photo{width:100%;flex-wrap:wrap}
+.p-frames :is(.fp-look,.fn-look) .select{flex:1 1 172px;width:auto;min-width:min(172px,100%)}
+.p-frames .fn-look .select{max-width:260px}
+
+/* ---- what is done every day: one row where there is room, the way to the photos between Previous and Next,
+   then what else there is; each button as wide as its word ---- */
+@container fp (min-width:440px){
+  .p-frames .fx-card[data-open] .fp-pic > .dv-cmds{grid-column:1;grid-row:2}
+  .p-frames .fx-card[data-open] .fp-pic > .fp-cmds2{grid-column:2;grid-row:2;display:flex;flex-wrap:wrap;gap:8px;margin-left:8px}
+  .p-frames .fx-card[data-open] .fp-pic > .fp-cmds2 > .btn{width:auto}
+  .p-frames .fx-card[data-open] .fp-pic .fb-main{flex:0 1 auto;padding:0 16px}
+}
+/* The narrowest phone: the way to the photos keeps all its words, without its mark. */
+@container fp (max-width:300px){
+  .p-frames .fx-card[data-open] .fp-pic .fb-main{padding:0 6px}
+  .p-frames .fx-card[data-open] .fp-pic .fb-main .i{display:none}
+}
+
+/* ---- under the choices of the interval: until when the batteries last with each (a day under each dot). The row
+   stands on its own then: its name above, the scale as wide as it may be, so each day has its dot's room. ---- */
+.p-frames .fs-row:has(.wi:not([hidden])){grid-template-columns:auto minmax(0,1fr);grid-template-rows:minmax(34px,auto);grid-template-areas:"k num" "dots dots" "wi wi" "mark mark";gap:8px 12px;padding-block:8px 14px}
+/* Its own number ends the row's name, as a sentence does: "Change the picture every [15] min". The row's parts are
+   laid out by the row itself (the box around the controls is not one here). */
+.p-frames .fs-row:has(.wi:not([hidden])) > .fs-c{display:contents}
+.p-frames .fs-row:has(.wi:not([hidden])) > .fs-k{grid-area:k}
+.p-frames .fs-row:has(.wi:not([hidden])) .fs-num{grid-area:num}
+.p-frames .fs-row:has(.wi:not([hidden])) .ch.line{grid-area:dots}
+.p-frames .fs-row:has(.wi:not([hidden])) .wi{grid-area:wi}
+.p-frames .fs-row:has(.wi:not([hidden])) .fs-mark{grid-area:mark}
+/* A window's two times share the narrowest row (320 px) instead of running out of it. */
+.p-frames :is(.fs-window,.fs-times){min-width:0;max-width:100%}
+.p-frames .fs-times .fs-time{flex:0 1 132px;min-width:0}
+/* The form's line (what happens to a change, how the last one went). In a frame's page it stands at the right of
+   its first group's name where the form has the room for both: its last line level with the name, a longer one
+   grows upwards into the room above it. A failure or a warning stays a line of its own, with all its words. */
+@container (min-width:480px){
+  .adm-fslot .p-frames .fs-h:not(:has(.fs-status:is(.bad,.warn))){position:relative;min-height:0;height:0;padding:0}
+  .adm-fslot .p-frames .fs-h:not(:has(.fs-status:is(.bad,.warn))) .fs-status{position:absolute;right:0;bottom:-37px;max-width:calc(100% - 170px)}
+}
+/* On Content the next fetch is said right above, where "Up next" is: the settings' line does not say it again. */
+.adm-fslot[data-admin-tab="shows"] .p-frames .fs-at{display:none}
+.p-frames .wi{display:grid;gap:3px;width:100%;max-width:460px;margin-top:-2px}
+.p-frames .wi-h{display:flex;align-items:center;gap:6px;font-size:11.5px;line-height:16px;color:var(--text-3)}
+.p-frames .wi-h .bat{width:18px;height:10px}
+.p-frames .wi-r{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));font-size:11.5px;line-height:15px;font-weight:500;text-align:center;color:var(--text-2)}
+.p-frames .wi-r > span{padding:0 1px;white-space:pre-wrap;overflow-wrap:anywhere}
+.p-frames .wi-r > .on{font-weight:650;color:var(--text)}
+/* Narrow: each day in two lines, the months in a line of their own ("early" over "Feb"), so no day runs into the next. */
+@container (max-width:400px){
+  .p-frames .wi-r > span > span{display:block;white-space:nowrap}
+  .p-frames .wi-r .wi-a{min-height:15px}
+}
+/* … and the row's own number gives way to its name, down to four figures' room. */
+.p-frames .fs-row:has(.wi:not([hidden])) .fs-num{min-width:0}
+.p-frames .fs-row:has(.wi:not([hidden])) .fs-num .input{flex:0 1 96px;min-width:52px}
+
+/* ---- the charge in the head: one more status chip, which leads to the fuller place ---- */
+.p-frames a.chip-pw{color:var(--text);text-decoration:none;transition:background-color .12s ease}
+.p-frames a.chip-pw:hover{background:var(--tint-2)}
+.p-frames a.chip-pw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.p-frames a.chip-pw.warn,.p-frames a.chip-pw.warn .chip-d{color:var(--warn)}
+.p-frames a.chip-pw.bad,.p-frames a.chip-pw.bad .chip-d{color:var(--bad)}
+.p-frames a.chip-pw.off > :not(.chip-d){opacity:.6}
+
+/* ---- Battery: how full and until when; the record so far; what it costs; the batteries ---- */
+.p-frames .pw{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding-top:18px;border-top:1px solid var(--line);scroll-margin-top:76px;container:pws / inline-size}
+.p-frames .pw > .fp-h:focus{outline:none}
+/* How full at the left; until when at the right, in the room that is left (a long range wraps there, flush right).
+   In a narrow section the two stand under each other, flush left. */
+.p-frames .pw-top{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:end;gap:10px 28px}
+.p-frames .pw-top > :only-child{grid-column:1 / -1}
+@container pws (max-width:460px){
+  .p-frames .pw-top{grid-template-columns:minmax(0,1fr)}
+}
+.p-frames .pw-fig{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-width:0}
+.p-frames .bat.lg{width:44px;height:24px}
+.p-frames .pw-fig.warn .bat,.p-frames .pw-fig.warn .pw-tag{color:var(--warn)}
+.p-frames .pw-fig.bad .bat,.p-frames .pw-fig.bad .pw-tag{color:var(--bad)}
+.p-frames .pw-fig.off > :is(.bat,.pw-pct){opacity:.5}
+.p-frames .pw-pct{font:650 34px/38px var(--display);letter-spacing:-.03em;font-variant-numeric:normal}
+.p-frames .pw-pct small{margin-left:1px;font-size:18px;font-weight:600;letter-spacing:0;color:var(--text-2)}
+.p-frames .pw-word{font-size:24px;letter-spacing:-.02em}
+.p-frames .pw-tag{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 9px;border-radius:11px;background:var(--tint);font-size:12px;line-height:22px;font-weight:600}
+.p-frames .pw-v{align-self:flex-end;padding-bottom:7px;font-size:12.5px;line-height:18px;color:var(--text-3)}
+.p-frames .pw-until{display:grid;gap:1px;min-width:0;text-align:right;justify-items:end}
+@container pws (max-width:460px){
+  .p-frames .pw-until{justify-items:start;text-align:left}
+}
+.p-frames .pw-until b{font:650 18px/24px var(--display);letter-spacing:-.01em}
+.p-frames .pw-until span{font-size:12.5px;line-height:18px;color:var(--text-2);text-wrap:balance}
+.p-frames .pw-until.warn b{color:var(--warn)}
+.p-frames .pw-until.bad b{color:var(--bad)}
+.p-frames .pw-note{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;margin:0;font-size:12.5px;line-height:18px;color:var(--text-2);text-wrap:pretty}
+.p-frames .pw-note .i{color:var(--text-3)}
+/* The record's curve. Its lines are one SVG stretched over the plot (a stroke keeps its own width); the dot, the
+   values and the days are elements over it, so no letter is stretched. Left of it the room for "100 %". */
+.p-frames .pw-rec{padding:10px 0 0 36px;container:pw / inline-size}
+.p-frames .pw-plot{position:relative;height:112px;border-radius:4px;cursor:crosshair;touch-action:pan-y}
+.p-frames .pw-plot:focus-visible{outline:2px solid var(--accent);outline-offset:6px}
+.p-frames .pw-svg{position:absolute;inset:0;display:block;width:100%;height:100%;overflow:visible}
+.p-frames .pw-svg path{fill:none;vector-effect:non-scaling-stroke}
+.p-frames .pw-grid{stroke:var(--line);stroke-width:1}
+.p-frames .pw-svg .pw-area{fill:var(--text);fill-opacity:.07;stroke:none}
+.p-frames .pw-line{stroke:var(--text);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.p-frames .pw-proj{stroke:var(--text-3);stroke-width:1.5;stroke-dasharray:6 4;stroke-linecap:round}
+.p-frames .pw-span{stroke:var(--text-3);stroke-width:5;stroke-linecap:round;opacity:.45}
+.p-frames .pw-y{position:absolute;right:100%;margin-right:8px;transform:translateY(-50%);font-size:10.5px;line-height:14px;color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.p-frames .pw-dot,.p-frames .pw-at{position:absolute;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;background:var(--text);box-shadow:0 0 0 2px var(--surface)}
+.p-frames .pw-at{background:var(--accent)}
+.p-frames .pw-at[data-reckoned]{background:var(--surface);box-shadow:inset 0 0 0 2px var(--accent),0 0 0 2px var(--surface)}
+.p-frames .pw-end{position:absolute;top:100%;width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border-radius:50%;background:var(--surface);box-shadow:inset 0 0 0 2px var(--text-2)}
+/* The newest value: beside its dot and above it; near the right edge left of it, where the line it came down may
+   run under it: there the surface shows through behind the figures, so the line never strikes them through. */
+.p-frames .pw-val{position:absolute;transform:translate(9px,-135%);font-size:12px;line-height:16px;font-weight:600;white-space:nowrap}
+.p-frames .pw-val.r{transform:translate(calc(-100% - 7px),-150%);padding:0 4px;border-radius:4px;background:var(--surface)}
+.p-frames .pw-plot[data-on] .pw-val{opacity:.35}
+.p-frames .pw-cross{position:absolute;top:0;bottom:0;width:1px;margin-left:-.5px;background:var(--text-3);pointer-events:none}
+.p-frames .pw-at{pointer-events:none}
+.p-frames .pw-tip{position:absolute;top:0;z-index:2;padding:3px 8px;border-radius:6px;background:var(--raised);box-shadow:var(--shadow);font-size:12px;line-height:18px;color:var(--text-2);white-space:nowrap;pointer-events:none;transform:translate(10px,-50%)}
+.p-frames .pw-tip[data-side="l"]{transform:translate(calc(-100% - 10px),-50%)}
+.p-frames .pw-tip b{font-weight:600;color:var(--text)}
+.p-frames .pw-axis{position:relative;height:16px;margin-top:8px;font-size:10.5px;line-height:16px;color:var(--text-3)}
+.p-frames .pw-x{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
+.p-frames .pw-x:first-child{transform:none}
+.p-frames .pw-x.r{transform:translateX(-100%)}
+.p-frames .pw-x.end{font-weight:600;color:var(--text-2)}
+/* "now" gives way in a narrow plot where the day the batteries are empty is near it (battery.js curveHtml). */
+@container pw (max-width:420px){
+  .p-frames .pw-x.mid.near{display:none}
+}
+.p-frames .pw-costs{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:12px 24px;margin:2px 0 0}
+.p-frames .pw-costs dt{font-size:12px;line-height:18px;color:var(--text-3)}
+.p-frames .pw-costs dd{display:grid;margin:0}
+.p-frames .pw-costs dd b{font-size:16px;line-height:22px;font-weight:600}
+.p-frames .pw-costs dd span{font-size:12px;line-height:17px;color:var(--text-3)}
+.p-frames .pw-bat{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding-top:12px;border-top:1px solid var(--line)}
+.p-frames .pw-bat:empty{display:none}
+.p-frames .pw-b-t{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px;margin:0;font-size:13px;line-height:20px}
+.p-frames .pw-b-t b{font-weight:600}
+.p-frames .pw-b-t span{color:var(--text-2)}
+.p-frames .pw-b-a{display:flex;align-items:center;gap:14px}
+.p-frames .pw-ask{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;width:100%;padding:12px 14px;border-radius:10px;background:var(--tint);font-size:13px;line-height:20px}
+.p-frames .pw-ask > span:first-child{flex:1 1 240px;min-width:0;text-wrap:pretty}
+.p-frames .pw-ask b{font-weight:600}
+.p-frames .pw-kinds{display:flex;flex-wrap:wrap;gap:6px}
+.p-frames .pw-kinds .btn[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-tint);box-shadow:inset 0 0 0 1px var(--accent)}
+.p-frames .pw .btn[aria-disabled="true"]{cursor:progress}
+
+@media (max-width:760px){
+  .p-frames .pw .btn{height:40px}
+  .p-frames .fp-try > summary{min-height:44px}
+}

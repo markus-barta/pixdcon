@@ -249,7 +249,9 @@ function control(id, key, spec, value, field, frame) {
       own: false,
       // Many dots (more than 6): only the first, the last and the picked one carry their label on the line; the
       // others show it on hover and focus, and every dot keeps its name for a screen reader.
-      html: `<div class="ch line${presets.length + 1 > 6 ? " dense" : ""}" role="radiogroup" aria-labelledby="${id}-l" style="--n:${presets.length + 1}">${options}</div>${number(isPreset, ` aria-label="${esc(`${labelOf(key)}, custom, ${range}`)}"`)}`,
+      // Under the choices of an e-paper frame's interval: until when its batteries last with each (PIXD-219). The slot
+      // is frames.js's, which reckons the days (battery.js whatIf); it is out of sight while there is nothing to say.
+      html: `<div class="ch line${presets.length + 1 > 6 ? " dense" : ""}" role="radiogroup" aria-labelledby="${id}-l" style="--n:${presets.length + 1}">${options}</div>${key === "interval_min" && frame.capabilities?.includes("battery") ? '<div class="wi" hidden></div>' : ""}${number(isPreset, ` aria-label="${esc(`${labelOf(key)}, custom, ${range}`)}"`)}`,
     };
   }
   if (spec.kind === "set") {

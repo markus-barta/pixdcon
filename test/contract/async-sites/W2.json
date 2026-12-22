@@ -420,7 +420,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:574",
+      "site": "web/js/pages/displays.js:577",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -429,7 +429,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:575",
+      "site": "web/js/pages/displays.js:578",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -438,7 +438,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:576",
+      "site": "web/js/pages/displays.js:579",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -446,7 +446,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:577",
+      "site": "web/js/pages/displays.js:580",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",
@@ -454,7 +454,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:266",
+      "site": "web/js/pages/displays.js:267",
       "id": "listener:img.addEventListener(\"load\")#1",
       "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
       "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",
@@ -463,7 +463,7 @@
       "test": "test/frames/admin.test.js: admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded"
     },
     {
-      "site": "web/js/pages/displays.js:267",
+      "site": "web/js/pages/displays.js:268",
       "id": "listener:img.addEventListener(\"error\")#1",
       "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
       "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",

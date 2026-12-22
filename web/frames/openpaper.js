@@ -6,7 +6,7 @@ import { call } from "./api.js";
 import { icon } from "../js/dom.js";
 import { clockShort, duration, esc } from "../js/format.js";
 import { methodOf } from "./looks.js";
-import { agoHtml, plural, slideshow, slideshowItem, statusItem } from "./parts.js";
+import { agoHtml, cardStays, cardWaits, plural, slideshow, statusItem, whenText } from "./parts.js";
 import { labelOf } from "./settings.js";
 
 // PIXD-185: replace only after real-frame measurements, never inferred estimates.
@@ -165,46 +165,84 @@ export function openPaperTesting(frame, now) {
   return frame.type === "openpaper" && frame.testMode?.until > now;
 }
 
+/** @param {number} at @param {number} now @returns {string} HTML: the time to `at`, which the page's ticker counts down */
+const countdownHtml = (at, now) => `<span class="num" data-op-countdown="${at}">${openPaperCountdown(at, now)}</span>`;
+
 /**
- * The status line of an OpenPaper frame (PIXD-186; what PIXD-185 said in
- * loose paragraphs): test mode with the time it has left, when the frame was
- * seen, when it fetches next, its battery, that its slideshow is paused
- * (PIXD-193), and whether what was changed in
- * the page has reached it: what still waits for the frame, what went out
- * with its last fetch and is confirmed at the next one (PIXD-191), a line
- * each when there is both, the newest changes first; with neither, the last
- * change that was delivered. Times that tick are left to the page's ticker
+ * A clock that has passed, with its day when that is not today (a frame that was not heard of since): its day and
+ * its time, apart. @param {number} at @param {number} now @returns {[string, string]} ["", "20:13"], ["yesterday", "20:13"], ["18 Dec", "20:13"]
+ */
+function passed(at, now) {
+  const text = whenText(at, now);
+  const cut = text.lastIndexOf(" ");
+  return cut < 0 ? ["", text] : [text.slice(0, cut), text.slice(cut + 1)];
+}
+
+/**
+ * When an OpenPaper frame fetches next, which is when it gets what comes next and takes what was changed here:
+ * "20:13 · in 2:05", "due since 20:13" when that time has passed ("due since 18 Dec 20:13" when that was not
+ * today), and nothing while it is not known (a frame that has not fetched a picture yet). The countdown is left to
+ * the page's ticker.
+ *
+ * @param {any} frame @param {number} now @returns {string} HTML, "" while it is not known
+ */
+export function openPaperFetchHtml(frame, now) {
+  const fetchAt = frame?.nextFetchAt;
+  if (typeof fetchAt !== "number") return "";
+  if (fetchAt > now) return `<span class="num">${esc(clockShort(fetchAt))}</span> · in ${countdownHtml(fetchAt, now)}`;
+  const [day, time] = passed(fetchAt, now);
+  return `due since ${day ? `${esc(day)} ` : ""}<span class="num">${esc(time)}</span>`;
+}
+
+/**
+ * The same for "Up next", where it is the one thing said large: the clock, and under it how long that is from now
+ * ("21:18", "in 11:23"); "due since" before a clock that has passed; and for a frame that has not fetched yet only
+ * that it comes then.
+ *
+ * @param {any} frame @param {number} now @returns {string} HTML
+ */
+export function openPaperWhenHtml(frame, now) {
+  const fetchAt = frame?.nextFetchAt;
+  if (typeof fetchAt !== "number") return "<span>at its next fetch</span>";
+  if (fetchAt > now) return `<b class="num">${esc(clockShort(fetchAt))}</b><span>in ${countdownHtml(fetchAt, now)}</span>`;
+  const [day, time] = passed(fetchAt, now);
+  return `<span>due since${day ? ` ${esc(day)}` : ""}</span><b class="num">${esc(time)}</b>`;
+}
+
+/**
+ * The same as an item with its name, for where no picture is due at that fetch (a pause, a photo that stays, a
+ * card that is up): the frame still fetches then, and takes what was changed here.
+ *
+ * @param {any} frame @param {number} now @returns {string} HTML of one item
+ */
+export function openPaperFetchItem(frame, now) {
+  const when = openPaperFetchHtml(frame, now);
+  return when ? statusItem("Next fetch", when) : statusItem("Next fetch", "unknown", "", "Known once the frame has fetched a picture");
+}
+
+/**
+ * The status line of an OpenPaper frame under its picture (PIXD-186; what
+ * PIXD-185 said in loose paragraphs): test mode with the time it has left,
+ * and whether what was changed in the page has reached the frame: what
+ * still waits for it, what went out with its last fetch and is confirmed at
+ * the next one (PIXD-191), a line each when there is both, the newest
+ * changes first; with neither, the last change that was delivered.
+ * Nothing else (PIXD-219, each thing once): when the frame was seen and its
+ * battery are in the page's head; when it fetches next, how its next
+ * picture stands and that it is paused are said where "Up next" is
+ * (renders.js paperNext). Times that tick are left to the page's ticker
  * (`data-ago`, `data-op-countdown`), so the line is written anew only when
  * something changed.
  *
  * @param {any} frame @param {number} now
  * @param {{changesOpen?: boolean}} [view] the list of recent changes is unfolded
- * @returns {string} HTML of the line's items
+ * @returns {string} HTML of the line's items, "" when there is nothing to say
  */
 export function openPaperStatusHtml(frame, now, view = {}) {
   if (frame.type !== "openpaper") return "";
-  const state = frame.state ?? {};
-  const countdown = (/** @type {number} */ at) => `<span class="num" data-op-countdown="${at}">${openPaperCountdown(at, now)}</span>`;
   const items = [];
   if (openPaperTesting(frame, now))
-    items.push(`<span class="fp-s on" title="Ends 15 minutes after the last picture change made here, on low battery, or when switched off">${icon("clock")}<b>Test mode</b><span>ends in ${countdown(frame.testMode.until)}</span></span>`);
-  items.push(statusItem("Seen", typeof frame.lastSeenAt === "number" && frame.lastSeenAt > 0 ? agoHtml(frame.lastSeenAt) : "not yet"));
-  const fetchAt = frame.nextFetchAt;
-  items.push(
-    typeof fetchAt !== "number"
-      ? statusItem("Next fetch", "unknown", "", "Known once the frame has fetched a picture")
-      : statusItem("Next fetch", fetchAt > now ? `<span class="num">${esc(clockShort(fetchAt))}</span> · in ${countdown(fetchAt)}` : `due since <span class="num">${esc(clockShort(fetchAt))}</span>`),
-  );
-  if (typeof state.volts === "number") {
-    const low = state.volts <= 4.2;
-    const more = [low ? "low" : "", state.usb === true ? "USB" : "", state.charging === true ? "charging" : ""].filter(Boolean).join(" · ");
-    items.push(statusItem("Battery", `<span class="num">${state.volts.toFixed(2)} V</span>${more ? ` · ${more}` : ""}`, low ? "warn" : ""));
-  }
-  const next = nextPictureItem(frame.render);
-  if (next) items.push(next);
-  // Paused (PIXD-193): said where the frame's state is said; it still fetches when "Next fetch" says.
-  const show = slideshowItem(frame);
-  if (show) items.push(show);
+    items.push(`<span class="fp-s on" title="Ends 15 minutes after the last picture change made here, on low battery, or when switched off">${icon("clock")}<b>Test mode</b><span>ends in ${countdownHtml(frame.testMode.until, now)}</span></span>`);
   const actions = /** @type {any[]} */ (frame.pictureActions ?? []);
   if (actions.length) {
     const { waiting, sent, sentAt } = pictureChanges(frame);
@@ -408,26 +446,48 @@ export async function addOpenPaper(form) {
   }
 }
 
-/** Both the list thumbnail and frame card follow the server's render identity.
+/** @param {any} frame @param {string} key @param {string} [guid] a photo; without one the frame's card @returns {{key: string, src: string}} */
+const previewOf = (frame, key, guid) => ({
+  key,
+  src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?${typeof guid === "string" ? `photo=${encodeURIComponent(guid)}&` : ""}r=${encodeURIComponent(key)}`,
+});
+
+/** What is on the frame now (PIXD-219): the list's thumbnail and the frame's drawing both follow the server's
+ * render identity. A test card or a comparison once the frame has it (cardWaits), else the photo it was given
+ * last; a photo chosen to come is not on the frame, and is drawn beside it (openPaperNextPreview).
  * @param {any} frame @param {any} render
+ * @returns {{key: string, src: string}|null} null while there is no picture on it to ask for
  */
 export function openPaperPreview(frame, render) {
-  const next = render?.next;
-  const key = frame.testCard
-    ? frame.cardKey
-    : (next?.previewKey ?? render?.showing?.previewKey);
-  if (typeof key !== "string") return null;
+  if (frame.testCard && !cardWaits(frame)) return typeof frame.cardKey === "string" ? previewOf(frame, frame.cardKey) : null;
+  // A card the frame still has though the page moved on (cardStays): pixdcon names its picture no longer. The page
+  // keeps the one it showed (frames.js paintDevice); the photo given before the card is not on the frame.
+  if (cardStays(frame)) return null;
+  const showing = render?.showing;
   // Pin even the current photo: the pointer can advance between overview
   // and GET, while the look selector still belongs to this overview.
-  const guid = next?.guid ?? render?.showing?.guid;
-  const photo =
-    !frame.testCard && typeof guid === "string"
-      ? `photo=${encodeURIComponent(guid)}&`
-      : "";
-  return {
-    key,
-    src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?${photo}r=${encodeURIComponent(key)}`,
-  };
+  return typeof showing?.previewKey === "string" ? previewOf(frame, showing.previewKey, showing.guid) : null;
+}
+
+/**
+ * What the frame gets at its next fetch, to draw small beside it: a test card or a comparison that is on its way,
+ * the photo chosen in the page, else the photo that follows in its order, which is the one pixdcon renders ahead
+ * (`frame.render`, when that is not the photo already on the frame).
+ *
+ * @param {any} frame @param {any} render `render.frames[name]`
+ * @returns {{key: string, src: string, guid: string}|null} `guid` "" for a card; null when no other picture is to come
+ */
+export function openPaperNextPreview(frame, render) {
+  if (frame.testCard) return cardWaits(frame) && typeof frame.cardKey === "string" ? { ...previewOf(frame, frame.cardKey), guid: "" } : null;
+  const next = render?.next;
+  if (typeof next?.previewKey === "string" && typeof next.guid === "string") return { ...previewOf(frame, next.previewKey, next.guid), guid: next.guid };
+  // Back from a card to the photo it had: that photo comes again.
+  const showing = render?.showing;
+  if (cardStays(frame)) return typeof showing?.previewKey === "string" && typeof showing.guid === "string" ? { ...previewOf(frame, showing.previewKey, showing.guid), guid: showing.guid } : null;
+  const ahead = frame.render;
+  if (typeof ahead?.id === "string" && typeof ahead.guid === "string" && ahead.guid !== "test-card" && ahead.guid !== render?.showing?.guid)
+    return { ...previewOf(frame, ahead.id, ahead.guid), guid: ahead.guid };
+  return null;
 }
 
 /** Confirmation precedes the request that irreversibly invalidates the device's password.

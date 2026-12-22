@@ -1,7 +1,8 @@
 /**
  * Pieces of the frames page (PIXD-136): how sizes, speeds and dates read, and
  * the HTML of what the page shows of a frame and of the album sync (status
- * chips, battery gauge, facts, pairing request, sync steps and figures).
+ * chips, what is on the frame and what comes next, facts, pairing request,
+ * sync steps and figures). A frame's battery is battery.js's.
  *
  * Pure: strings in, HTML out; no DOM, no calls, no listeners. Everything that
  * comes from a frame or the server is escaped here. Times that tick are left
@@ -12,6 +13,7 @@
  */
 
 import { dot, icon } from "../js/dom.js";
+import { gaugeHtml, powerChipHtml, powerOf } from "./battery.js";
 import { MONTHS, day, taken, tileDate } from "./dates.js";
 
 export { day, taken, tileDate };
@@ -97,26 +99,41 @@ export function slideshowNote(command, answer) {
 }
 
 /**
- * The status line's word on a slideshow pixdcon runs (PIXD-193): that it is paused, or that a pause or a resume has
- * yet to reach the frame (an Inkplate takes either at its next sync). Running, and nothing on its way: nothing.
+ * The status line's word on a slideshow pixdcon runs (PIXD-193), while a pause or a resume has yet to reach the
+ * frame (an Inkplate takes either at its next sync). Nothing otherwise: that it is paused is said where "Up next"
+ * is, in the place of the time (frameNext, renders.js paperNext).
  *
- * @param {any} frame @returns {string} HTML of one item, "" when there is nothing to say
+ * @param {any} frame @returns {string} HTML of one item, "" when nothing waits
  */
 export function slideshowItem(frame) {
   const show = slideshow(frame);
-  if (!show.own) return "";
-  if (show.waits) return `<span class="fp-s fp-change wait">${icon("spinner")}<b>${show.playing ? "Resume" : "Pause"}</b><span>waiting for the sync</span></span>`;
-  return show.playing ? "" : `<span class="fp-s fp-change">${icon("pause")}<b>Paused</b><span>no change on its own</span></span>`;
-}
-
-/** @param {number} pct 0…100 @returns {string} a battery outline filled to pct, HTML */
-function gauge(pct) {
-  const width = Math.max(1.5, (16 * pct) / 100);
-  return `<svg class="bat" viewBox="0 0 26 14" aria-hidden="true"><rect class="bat-o" x="1" y="1.5" width="20" height="11" rx="2.5"/><path class="bat-o" d="M23.5 5v4"/><rect class="bat-f" x="3" y="3.5" width="${width.toFixed(1)}" height="7" rx="1"/></svg>`;
+  return show.own && show.waits ? `<span class="fp-s fp-change wait">${icon("spinner")}<b>${show.playing ? "Resume" : "Pause"}</b><span>waiting for the sync</span></span>` : "";
 }
 
 /**
- * The status chips of a frame: presence, battery, slideshow, and its
+ * Whether a frame is where it should be, and when it was last seen: its first status chip.
+ *
+ * @param {any} frame @param {number} now @returns {string} HTML of one chip
+ */
+export function presenceChipHtml(frame, now) {
+  const here = presence(frame, now);
+  return `<span class="chip ${here.tone}">${dot(here.tone)}${esc(here.label)}${here.at ? `<span class="chip-d">${esc(here.word)} ${agoHtml(here.at)}</span>` : ""}</span>`;
+}
+
+/**
+ * A frame's status in the head of its page (PIXD-219): where it is, and its charge with the day it lasts until
+ * (battery.js), which leads to the fuller place on the page. Each is said here once: what the frame shows, what
+ * comes next and what waits for it are said where the picture is.
+ *
+ * @param {any} frame @param {number} now @param {string} href the address of the frame's Battery section
+ * @returns {string} HTML
+ */
+export function headChipsHtml(frame, now, href) {
+  return `${presenceChipHtml(frame, now)}${powerChipHtml(powerOf(frame), now, href)}`;
+}
+
+/**
+ * The status chips of a frame's own card: presence, battery, slideshow, and its
  * pictures while they are being rendered. What does not change how the frame
  * is (its release, how many pictures are ready) is in the facts.
  *
@@ -127,11 +144,7 @@ function gauge(pct) {
  */
 export function chipsHtml(frame, rendering, now) {
   const state = frame.state ?? {};
-  const chips = [];
-  const here = presence(frame, now);
-  chips.push(
-    `<span class="chip ${here.tone}">${dot(here.tone)}${esc(here.label)}${here.at ? `<span class="chip-d">${esc(here.word)} ${agoHtml(here.at)}</span>` : ""}</span>`,
-  );
+  const chips = [presenceChipHtml(frame, now)];
   if (frame.type === "openpaper") {
     const low = typeof state.volts === "number" && state.volts <= 4.2;
     if (typeof state.volts === "number") chips.push(`<span class="chip${low ? " warn" : ""}"><span class="num">${state.volts.toFixed(2)} V</span>${low ? " · low" : ""}</span>`);
@@ -159,7 +172,7 @@ export function chipsHtml(frame, rendering, now) {
     const detail = [battery.charging ? "charging" : low ? "low" : "", left].filter(Boolean).join(" · ");
     const volts = typeof battery.v === "number" ? ` title="${esc(battery.v.toFixed(2))} V"` : "";
     chips.push(
-      `<span class="chip${tone}"${volts}><span class="vh">Battery</span>${gauge(pct)}${battery.charging ? icon("bolt") : ""}<span class="num">${pct} %</span>${detail ? `<span class="chip-d">${esc(detail)}</span>` : ""}</span>`,
+      `<span class="chip${tone}"${volts}><span class="vh">Battery</span>${gaugeHtml(pct)}${battery.charging ? icon("bolt") : ""}<span class="num">${pct} %</span>${detail ? `<span class="chip-d">${esc(detail)}</span>` : ""}</span>`,
     );
   }
   if (typeof state.playing === "boolean") {
@@ -212,38 +225,40 @@ export function statusItem(key, value, tone = "", title = "") {
 /**
  * The status line under a frame's picture (PIXD-186), for a frame that syncs
  * (the Inkplate) or takes commands (the iPad); OpenPaper's is openpaper.js's.
- * One compact line in place of loose text: when the frame was seen, when it
- * syncs next, its battery, and what of the page's doing has yet to reach it
- * (a photo chosen to come, a pause or a resume, commands on their way), and
- * that its slideshow is paused.
+ * What of the page's doing has yet to reach the frame: a pause or a resume
+ * that waits for its sync, commands on their way, its pictures while they
+ * are rendered anew for other settings. Nothing else (PIXD-219):
+ * when it was seen and its battery are in the page's head, when it syncs
+ * next and a photo chosen to come are said where "Up next" is (frameNext).
  *
  * @param {any} frame
- * @param {{next?: {handed?: boolean}|null}|undefined} [rendering] `render.frames[name]`
- * @returns {string} HTML of the line's items
+ * @param {{ready?: number, total?: number}|undefined} [rendering] `render.frames[name]`
+ * @returns {string} HTML of the line's items, "" when nothing waits
  */
 export function statusHtml(frame, rendering) {
-  const state = frame.state ?? {};
-  const items = [statusItem("Seen", typeof frame.lastSeenAt === "number" && frame.lastSeenAt > 0 ? agoHtml(frame.lastSeenAt) : "not yet")];
-  const images = frame.capabilities.includes("images");
-  if (images && typeof frame.settings?.sync_at === "string") items.push(statusItem("Next sync", `<span class="num">${esc(frame.settings.sync_at)}</span>`));
-  const battery = state.battery ?? {};
-  if (typeof battery.pct === "number") {
-    const pct = Math.max(0, Math.min(100, Math.round(battery.pct)));
-    const low = pct < 20 && !battery.charging;
-    items.push(statusItem("Battery", `<span class="num">${pct} %</span>${battery.charging ? " · charging" : low ? " · low" : ""}`, !low ? "" : pct < 10 ? "bad" : "warn"));
-  }
-  const next = rendering?.next;
-  if (images && next && typeof next === "object")
-    items.push(
-      next.handed
-        ? `<span class="fp-s fp-change ok">${icon("check")}<b>Chosen photo</b><span>handed to the frame</span></span>`
-        : `<span class="fp-s fp-change wait">${icon("spinner")}<b>Chosen photo</b><span>waiting for the sync</span></span>`,
-    );
+  const items = [];
   const show = slideshowItem(frame);
   if (show) items.push(show);
   const waiting = Number(frame.pendingCommands) || 0;
   if (waiting > 0) items.push(`<span class="fp-s fp-change wait">${icon("spinner")}<b>${plural(waiting, "command")}</b><span>waiting for the frame</span></span>`);
+  const pictures = picturesItem(rendering);
+  if (pictures) items.push(pictures);
   return items.join("");
+}
+
+/**
+ * A frame's pictures while they are being rendered for its settings: how many are ready, of how many. That all are
+ * ready is the normal state and says nothing (the facts say how many there are). It was a chip in the frame's head;
+ * it is an item of the line under the picture since PIXD-219, where what is on its way to the frame is said.
+ *
+ * @param {{ready?: number, total?: number}|undefined} rendering `render.frames[name]`
+ * @returns {string} HTML of one item, "" when nothing is being rendered
+ */
+export function picturesItem(rendering) {
+  const total = Number(rendering?.total) || 0;
+  const ready = Math.min(total, Number(rendering?.ready) || 0);
+  if (!(total > 0) || ready >= total) return "";
+  return `<span class="fp-s fp-change wait" title="Pictures rendered for this frame's settings">${icon("spinner")}<b>Pictures</b><span><span class="num">${grouped(ready)} of ${grouped(total)}</span> ready</span><span class="chip-m" aria-hidden="true"><i style="width:${Math.round((100 * ready) / total)}%"></i></span></span>`;
 }
 
 /** @param {number} at epoch ms @param {number} now @returns {string} "21:40", "tomorrow 07:00", "4 Dec 07:00" */
@@ -259,6 +274,16 @@ export function whenText(at, now) {
 }
 
 /**
+ * A time as "Up next" says it: the clock large, its day before it when that is not today ("tomorrow", "4 Dec").
+ * @param {number} at epoch ms @param {number} now @returns {string} HTML
+ */
+export function whenHtml(at, now) {
+  const text = whenText(at, now);
+  const cut = text.lastIndexOf(" ");
+  return cut < 0 ? `<b class="num">${esc(text)}</b>` : `<span>${esc(text.slice(0, cut))}</span><b class="num">${esc(text.slice(cut + 1))}</b>`;
+}
+
+/**
  * A time the frame announced that is still to come. "next 08:04" at 08:10 is
  * a promise already broken (the frame went offline, or its timer ran late),
  * so a time that has passed is not shown at all; the next report brings the
@@ -270,18 +295,17 @@ export function whenText(at, now) {
 const ahead = (at, now) => typeof at === "number" && at > now;
 
 /**
- * The lines under the device: what is on it, and how sure that is.
+ * The lines under the device: what is on it now, and how sure that is.
+ * What comes next and when is not said here but beside it (frameNext;
+ * PIXD-219: one place each).
  *
  * An e-paper frame changes its picture on its own between two syncs, so
  * between them pixdcon works out which one it is at (`showing.estimated`):
- * the page says "probably", when the frame last confirmed a picture and when
- * the next change is due. Without `showing` (an answer that has none) the
- * line says what the frame last reported; for a frame that runs its own
- * show (the iPad: `playing`, `screen`, `nextAt`, `photo.shownAt`) that is
- * "since 21:48 · next 22:51", or "since 21:48 · night (screen off) until
- * 07:00" while it stands for the night (from `screen` and `nightUntil`,
- * never from `playing`, which stays the day's setting); that it is paused
- * is in its slideshow chip.
+ * the page says "probably", and when the frame last confirmed a picture.
+ * Without `showing` (an answer that has none) the line says what the frame
+ * last reported; for a frame that runs its own show (the iPad:
+ * `photo.shownAt`, `position`) that is the photo, its place and since when
+ * it is up.
  *
  * @param {any} frame
  * @param {any} showing `render.frames[name].showing`, or nothing
@@ -293,11 +317,11 @@ export function captionHtml(frame, showing, now) {
 }
 
 /**
- * The lines under an e-paper frame whose next photo was chosen in the page
- * (`render.frames[name].next`): which photo, and when it comes. The server
- * hands it with the next sync, the daily one or a long press on the frame
- * (then it comes at once); until the state report of that wake-up it stays
- * chosen ("handed": the frame has it and shows it at its next change).
+ * What "Up next" says of a photo chosen in the page for an e-paper frame
+ * that syncs (`render.frames[name].next`): which photo, and when it comes.
+ * The server hands it with the next sync, the daily one or a long press on
+ * the frame (then it comes at once); until the state report of that wake-up
+ * it stays chosen ("handed": the frame has it and shows it at its next change).
  *
  * @param {any} frame
  * @param {{taken?: string, index?: number, handed?: boolean}} next
@@ -307,7 +331,7 @@ export function captionHtml(frame, showing, now) {
 export function nextCaptionHtml(frame, next, total) {
   const date = taken(next.taken);
   const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(total) > 0 ? `/${Number(total)}` : ""}</span>` : "";
-  const first = `<b>Up next</b>${date ? ` · taken ${esc(date)}` : ""}${place}`;
+  const first = `<b>Chosen photo</b>${date ? ` · taken ${esc(date)}` : ""}${place}`;
   const syncAt = typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : "";
   const when = frame.type === "openpaper" ? "Comes on the frame's next fetch" : next.handed ? "The frame has it; it comes at its next change" : `Comes after the next sync${syncAt}, or at once with a long press on the frame`;
   const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
@@ -326,44 +350,86 @@ function showingCaptionHtml(frame, showing, now) {
   const state = frame.state ?? {};
   if (showing && typeof showing === "object") {
     const date = taken(showing.taken);
-    const first = `<b>${frame.type === "openpaper" ? "Offered to the frame" : showing.estimated ? "Probably showing" : "On the frame now"}</b>${date ? ` · taken ${esc(date)}` : ""}`;
+    const first = `<b>${showing.estimated ? "Probably showing" : "On the frame now"}</b>${date ? ` · taken ${esc(date)}` : ""}`;
     const second = [];
     if (typeof showing.confirmedAt === "number" && showing.confirmedAt > 0) second.push(`confirmed ${agoHtml(showing.confirmedAt)}`);
-    if (ahead(showing.nextChangeAt, now))
-      second.push(`next change <span class="num">${esc(whenText(showing.nextChangeAt, now))}</span>`);
     // "Anzeige" in the frame's menu hides date, number and battery marks there (the settings stay as they are).
     if (state.marksHidden === true) second.push("date, number and battery hidden at the frame");
     return `<span>${first}</span>${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
   }
   const parts = [];
   const date = taken(state.photo?.taken);
-  if (date) parts.push(`Taken ${esc(date)}`);
   const shownAt = typeof state.photo?.shownAt === "number" && state.photo.shownAt > 0 ? state.photo.shownAt : 0;
-  if (typeof state.playing === "boolean" || typeof state.screen === "string") {
-    // A frame that runs its own show (the iPad): since when this photo is up
-    // and when the next one comes, or why the show stands. Every field is
-    // optional; `playing: false` is a state, never a fault.
-    // The night: the screen is off (a dark night) or dim (dimmed, or woken for a while); `nightUntil` is when it ends.
-    // Both come from the frame alone: "night now" at the frame is a night outside the hours of its night setting.
-    const night = state.screen === "dim" ? "night (dim)" : state.screen === "off" ? "night (screen off)" : "";
-    const until = night && ahead(state.nightUntil, now) ? ` until <span class="num">${esc(whenText(state.nightUntil, now))}</span>` : "";
-    const dark = night ? `${night}${until}` : "";
-    // "Bitte laden" covers the photo (on battery at 5 % or less): the show waits until it charges,
-    // also when a wake in the night dims the screen (a dark night reports held "night" instead).
-    const waits = state.held === "battery" ? "waits for charging" : "";
-    const second = [];
-    if (shownAt) second.push(`since <span class="num">${esc(whenText(shownAt, now))}</span>`);
-    if (ahead(state.nextAt, now)) second.push(`next <span class="num">${esc(whenText(state.nextAt, now))}</span>`);
-    // That the show is paused is the slideshow chip's word; the caption adds only what the chip does not say.
-    if (dark) second.push(dark);
-    if (waits) second.push(waits);
-    return `${parts.length ? `<span>${parts.join(" · ")}</span>` : ""}${second.length ? `<span>${second.join(" · ")}</span>` : ""}`;
-  }
-  if (shownAt) parts.push(`shown ${agoHtml(shownAt)}`);
   const position = state.position;
+  if (typeof state.playing === "boolean" || typeof state.screen === "string") {
+    // A frame that runs its own show (the iPad): the photo that is up, its place in the show, and since when.
+    // Every field is optional: with neither a day nor a time there is nothing to say of it. When the next one
+    // comes, or why the show stands (the night, the battery, a pause), is "Up next"'s (frameNext).
+    if (!date && !shownAt) return "";
+    const place = typeof position?.index === "number" ? ` · <span class="num">${grouped(position.index + 1)}${typeof position.total === "number" ? `/${grouped(position.total)}` : ""}</span>` : "";
+    return `<span><b>On the frame now</b>${date ? ` · taken ${esc(date)}` : ""}${place}</span>${shownAt ? `<span>since <span class="num">${esc(whenText(shownAt, now))}</span></span>` : ""}`;
+  }
+  if (date) parts.push(`Taken ${esc(date)}`);
+  if (shownAt) parts.push(`shown ${agoHtml(shownAt)}`);
   if (typeof position?.index === "number" && typeof state.playing !== "boolean")
     parts.push(`<span class="num">picture ${grouped(position.index + 1)}${typeof position.total === "number" ? ` of ${grouped(position.total)}` : ""}</span>`);
   return parts.length ? `<span>${parts.join(" · ")}</span>` : "";
+}
+
+/**
+ * What comes next on a frame, and when (PIXD-219), for a frame that syncs (the Inkplate) or runs its own show (the
+ * iPad); an OpenPaper frame's is renders.js's paperNext. Three things, each only as far as it is known:
+ *
+ *  - `when`: the time of the next change ("21:33", "tomorrow 07:00"; whenHtml), or the one word for why none is
+ *    due ("Paused", "Night", "Waiting"). A time that has passed is not said.
+ *  - `html`: the lines under it. An Inkplate: the photo chosen in the page with when it comes and the way back to
+ *    its own order, else that the next one of its order follows; and when it syncs next, which is when it takes
+ *    what is changed here. An iPad: the night and its end (from `screen` and `nightUntil`, never from `playing`,
+ *    which stays the day's setting), and that it waits for charging.
+ *  - `photo`: the photo to draw small, when the page knows which one comes (a chosen one).
+ *
+ * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
+ * @param {number} now @param {number} [total] the album's size: without a photo nothing comes
+ * @returns {{when: string, html: string, photo: {guid: string, key: string}|null}} `when` and `html` are HTML
+ */
+export function frameNext(frame, rendering, now, total = 0) {
+  const state = frame.state ?? {};
+  const order = frame.settings?.order === "random" ? "The next photo, shuffled" : frame.settings?.order === "date" ? "The next photo by date" : "The next photo";
+  const time = (/** @type {number} */ at) => `<span class="num">${esc(whenText(at, now))}</span>`;
+  const word = (/** @type {string} */ text) => (text ? `<b>${text}</b>` : "");
+  if (frame.capabilities.includes("images")) {
+    const next = rendering?.next;
+    if (!(total > 0) && !next) return { when: "", html: "", photo: null };
+    const due = ahead(rendering?.showing?.nextChangeAt, now) ? whenHtml(rendering.showing.nextChangeAt, now) : "";
+    const sync = typeof frame.settings?.sync_at === "string" ? statusItem("Next sync", `<span class="num">${esc(frame.settings.sync_at)}</span>`) : "";
+    if (next && typeof next === "object")
+      return {
+        // Handed: it comes at the frame's next change. Not yet: with its sync, which its own line says.
+        when: next.handed ? due : "",
+        html: `${nextCaptionHtml(frame, next, total)}${next.handed ? sync : ""}`,
+        photo: typeof next.guid === "string" && typeof next.previewKey === "string" ? { guid: next.guid, key: next.previewKey } : null,
+      };
+    const show = slideshow(frame);
+    // Paused, and the frame has it: no change is due. One that waits for the sync is the status line's.
+    if (show.own && show.playing === false && !show.waits) return { when: word("Paused"), html: `<span>No change on its own</span>${sync}`, photo: null };
+    return { when: due, html: `<span>${order}</span>${sync}`, photo: null };
+  }
+  // A frame that runs its own show says how it stands; one that says nothing of it (an older release) has no "next".
+  if (typeof state.playing !== "boolean" && typeof state.screen !== "string") return { when: "", html: "", photo: null };
+  // The night: the screen is off (a dark night) or dim (dimmed, or woken for a while); `nightUntil` is when it ends.
+  // Both come from the frame alone: "night now" at the frame is a night outside the hours of its night setting.
+  const night = state.screen === "dim" ? "Night (dim)" : state.screen === "off" ? "Night (screen off)" : "";
+  const until = night && ahead(state.nightUntil, now) ? ` until ${time(state.nightUntil)}` : "";
+  // "Bitte laden" covers the photo (on battery at 5 % or less): the show waits until it charges,
+  // also when a wake in the night dims the screen (a dark night reports held "night" instead).
+  const held = state.held === "battery";
+  const stands = state.screen === "off" ? "Night" : held ? "Waiting" : state.playing === false ? "Paused" : "";
+  const lines = [];
+  if (!stands && state.playing === true) lines.push(`<span>${order}</span>`);
+  if (night) lines.push(`<span>${night}${until}</span>`);
+  if (held) lines.push("<span>Waits for charging</span>");
+  if (stands === "Paused" && !night) lines.push("<span>No change on its own</span>");
+  return { when: word(stands) || (ahead(state.nextAt, now) ? whenHtml(state.nextAt, now) : ""), html: lines.join(""), photo: null };
 }
 
 /**
@@ -399,17 +465,59 @@ export function factsHtml(frame, rendering) {
 }
 
 /**
- * The picture an OpenPaper frame's drawing is of, by its photo: a
- * comparison's or the test card ("test-card"), the photo chosen to come,
- * else the one offered to the frame.
+ * The picture an OpenPaper frame's drawing is of, by its photo: what is on
+ * the frame now (PIXD-219). A comparison's photo or the test card
+ * ("test-card") once the frame has it, else the photo it was given last;
+ * what is still to come is drawn beside it, small.
  *
  * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
  * @returns {string|null}
  */
 function drawnGuid(frame, rendering) {
-  if (frame.testCard) return frame.comparison?.guid ?? "test-card";
-  const guid = rendering?.next?.guid ?? rendering?.showing?.guid;
+  if (frame.testCard && !cardWaits(frame)) return frame.comparison?.guid ?? "test-card";
+  // A card the frame still has (cardStays): no render pixdcon reports is this picture's.
+  if (cardStays(frame)) return null;
+  const guid = rendering?.showing?.guid;
   return typeof guid === "string" ? guid : null;
+}
+
+/**
+ * A test card or a comparison was asked for in the page and the frame does not have it yet: it comes with the
+ * frame's next fetch. A comparison says so itself (`offered`, `deliveredAt`); a test card is on its way while the
+ * change that asked for it has not gone out (`pictureActions`, newest last: a card whose change is no longer
+ * listed is on the frame).
+ *
+ * @param {any} frame @returns {boolean} false for a frame without a card, and for a card the frame has
+ */
+export function cardWaits(frame) {
+  if (!frame?.testCard) return false;
+  const comparison = frame.comparison;
+  if (comparison) return !(comparison.offered || typeof comparison.deliveredAt === "number");
+  const asked = [...(frame.pictureActions ?? [])].reverse().find((/** @type {any} */ action) => /^test[\s_-]*card/i.test(String(action?.kind ?? "")));
+  return Boolean(asked) && !["sent", "delivered", "cancelled"].includes(asked.status);
+}
+
+/** A change of the picture asked for in the page, by what it names: a card, or a photo (pixdcon's kinds: src/frames/clients.js pictureTarget). */
+const CARD_KIND = /^(?:test[\s_-]*card|comparison)/i;
+const PHOTO_KIND = /^(?:photo again|choose|chosen|next|prev|sent photo)/i;
+
+/**
+ * A test card or a comparison the frame still has although the page has moved on (PIXD-219). The page chose a
+ * photo, or went back to the photos, and that waits for the frame's next fetch: until then the panel keeps the
+ * card. pixdcon no longer offers the card (`testCard` is false again), so only the changes tell (`pictureActions`,
+ * newest last): one that names a photo still waits, and the last one that reached the frame named a card. A frame
+ * that fetched since has no change waiting: what it was given then is on it.
+ *
+ * @param {any} frame @returns {""|"test card"|"comparison"} which card it still has, "" for none
+ */
+export function cardStays(frame) {
+  if (!frame || frame.testCard) return "";
+  const actions = [...(frame.pictureActions ?? [])].reverse();
+  const kind = (/** @type {any} */ action) => String(action?.kind ?? "");
+  if (!actions.some((action) => action?.status === "pending" && PHOTO_KIND.test(kind(action)))) return "";
+  const reached = actions.find((action) => (action?.status === "sent" || action?.status === "delivered") && (CARD_KIND.test(kind(action)) || PHOTO_KIND.test(kind(action))));
+  if (!reached || !CARD_KIND.test(kind(reached))) return "";
+  return /^comparison/i.test(kind(reached)) ? "comparison" : "test card";
 }
 
 /**
@@ -449,6 +557,9 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
   const lines = (/** @type {string} */ title, /** @type {string} */ text) =>
     `${icon("photo", "")}<b>${esc(title)}</b><span>${esc(text)}</span>`;
   if (state === "ready") return "";
+  // A card the frame still has, and no picture of it here (the page was opened since): what it is, and until when.
+  const stays = frame.type === "openpaper" ? cardStays(frame) : "";
+  if (stays) return lines(stays === "comparison" ? "Comparison" : "Test card", "On the frame until its next fetch.");
   // OpenPaper: how the picture's render stands is known, so that is said, whether its preview is asked for or failed.
   const paper = frame.type === "openpaper" && (album?.photos || frame.testCard || rendering?.next || rendering?.showing) ? paperEmptyHtml(frame, rendering, lines) : null;
   if (paper !== null) return paper;
@@ -457,7 +568,10 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
     return state === "failed"
       ? lines("Photo not in the album here", "The frame shows a photo pixdcon has no copy of.")
       : lines("No photo reported yet", "The frame says what it shows once its slideshow runs.");
-  if (!album?.set) return lines("No album yet", "Set the album link above and this frame gets its pictures.");
+  // No picture was asked for though one is to come: an OpenPaper frame has none before its first fetch. What it gets
+  // then is beside the drawing ("Up next"), also a photo sent to a frame without an album.
+  if (state === "empty" && frame.type === "openpaper" && (rendering?.next || album?.photos)) return lines("Nothing on it yet", "The frame gets its first picture at its first fetch.");
+  if (!album?.set) return lines("No album yet", "Set the album link on the Photos page and this frame gets its pictures.");
   if (!album.photos) {
     const progress = album.progress;
     return album.syncing

@@ -38,7 +38,8 @@ import { page as pixelPane } from "./device.js";
 import { deviceStatus, pageCondition, previewState, sceneName } from "../view/model.js";
 import { NO_ROOM, byRoom, displayHash, frameEntry, pixelEntry, tabOf, turnOf } from "../view/displays-model.js";
 import { framesData } from "../../frames/shared.js";
-import { chipsHtml, presence } from "../../frames/parts.js";
+import { rowBatteryHtml } from "../../frames/battery.js";
+import { headChipsHtml, presence } from "../../frames/parts.js";
 
 /** Wide enough for the sidebar beside the pane. */
 const WIDE = "(min-width: 900px)";
@@ -142,10 +143,10 @@ function frameThumb(frame) {
     return preview ? `${preview.src}${hangs}` : "";
   }
   if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images")) {
-    // As in its card (frames.js pictureOf): the photo chosen to come next, else the one pixdcon says it is at.
+    // As in its card (frames.js pictureOf): what is on the frame now, the photo pixdcon says it is at. A photo chosen
+    // to come is not on it yet (PIXD-219).
     const render = framesData()?.render?.frames?.[frame.name];
     const at = `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?`;
-    if (typeof render?.next?.guid === "string" && typeof render.next.previewKey === "string") return `${at}photo=${encodeURIComponent(render.next.guid)}&r=${encodeURIComponent(render.next.previewKey)}${hangs}`;
     return `${at}r=${encodeURIComponent(String(render?.showing?.previewKey ?? render?.showing?.id ?? `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`))}${hangs}`;
   }
   if (frame.smartPreview) return `/api/v2/frames/photos/${encodeURIComponent(frame.smartPreview.guid)}.jpg?source=${encodeURIComponent(frame.smartPreview.source)}`;
@@ -288,7 +289,7 @@ function paintList(list) {
     setAttr(/** @type {HTMLElement} */ (row.querySelector(".adm-row-c")), "title", e.content || null);
     setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), `${dot(s.dot)}<span class="vh">${esc(s.label)}</span>`);
     setAttr(/** @type {HTMLElement} */ (row.querySelector(".adm-row-d")), "title", s.label);
-    setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-b")), e.battery === null ? "" : `${e.charging ? icon("bolt") : ""}${e.battery} %`);
+    setHtml(/** @type {HTMLElement} */ (row.querySelector(".adm-row-b")), e.kind === "frame" ? rowBatteryHtml(e) : "");
     if (e.kind === "pixel") {
       const thumb = thumbs.get(e.id);
       const view = state.devices.get(e.name);
@@ -331,7 +332,9 @@ function paintFrame(name) {
   setHtml(/** @type {HTMLElement} */ (slot.querySelector(".adm-hw")), entry ? `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}` : "");
   const now = getState().now ?? Date.now();
   const chips = /** @type {HTMLElement} */ (slot.querySelector(".adm-chips"));
-  setHtml(chips, frame ? chipsHtml(frame, answer?.render?.frames?.[name], now) : "");
+  // Where the frame is, and its charge with the day it lasts until, which leads to the page's Battery section
+  // (PIXD-219). What it shows, what comes next and what waits for it are said once, where its picture is.
+  setHtml(chips, frame ? headChipsHtml(frame, now, `${displayHash(`~${name}`)}/battery`) : "");
   // The ages in the chips ("seen 12 s ago"): the frames part fills its own; these are this page's copy.
   for (const span of chips.querySelectorAll("[data-ago]")) {
     const text = ago(Number(span.getAttribute("data-ago")), now);

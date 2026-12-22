@@ -21,6 +21,8 @@ const { tabletStyle } = await import(new URL("../../web/frames/crop-preview.js",
 
 /** @type {any} */
 const { TABS, tabsHtml } = await import(new URL("../../web/js/components/display-tabs.js", import.meta.url).href);
+/** @type {any} */
+const battery = await import(new URL("../../web/frames/battery.js", import.meta.url).href);
 
 const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
 /** The pane of a pixel display, mounted by the page for the selected one (PIXD-205). */
@@ -505,8 +507,9 @@ test("PIXD-201: an e-paper frame's picture address says how the frame hangs, so 
   assert.equal(frameThumb(eink(0)), `${at}r=3-P1&h=0`);
   data.render.frames.ink = { showing: { previewKey: "k1" }, next: null };
   assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(90))], [`${at}r=k1&h=0`, `${at}r=k1&h=90`]);
+  // A photo chosen to come is not on the frame yet: the list shows what hangs there now (PIXD-219).
   data.render.frames.ink.next = { guid: "G2", previewKey: "k2" };
-  assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(270))], [`${at}photo=G2&r=k2&h=0`, `${at}photo=G2&r=k2&h=270`]);
+  assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(270))], [`${at}r=k1&h=0`, `${at}r=k1&h=270`]);
   const open = (/** @type {number} */ buffer, /** @type {string} */ key) => ({ name: "op", type: "openpaper", capabilities: ["images"], settings: { orientation: "auto" }, effectiveOrientation: { buffer }, key });
   assert.deepEqual([frameThumb(open(0, "k")), frameThumb(open(90, "k")), frameThumb(open(90, ""))], ["/op.png?r=k&h=0", "/op.png?r=k&h=90", ""]);
   // The iPad's photo is upright whichever way it hangs: one address.
@@ -651,9 +654,26 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   assert.match(admin, /\.adm-choice-t b\{font-size:14px;line-height:20px;font-weight:600\}/);
   assert.match(admin, /\.adm-row-c\{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
   for (const [, selector, body] of admin.matchAll(/(\.adm-(?:choice|row)[^{}]*)\{([^}]*)\}/g)) assert.doesNotMatch(body, /--mono/, selector);
-  // The sidebar's rows are one height: a charging frame's bolt stands beside its percent.
+  // The sidebar's rows are one height: a charging frame's bolt stands beside its percent, and so does the battery
+  // that says how full it is (PIXD-219; battery.js draws it: every frame's charge is in the list, an OpenPaper
+  // frame's too, as pixdcon reckons it).
   assert.match(admin, /\.adm-row-b\{display:inline-flex;align-items:center;gap:2px\}/);
-  assert.match(page, /\$\{e\.charging \? icon\("bolt"\) : ""\}\$\{e\.battery\} %/);
+  assert.match(admin, /\.adm-row-b \.rb\{display:inline-flex;align-items:center;gap:4px;color:var\(--text-2\)\}/);
+  // Low or almost empty, the colour is the battery's; the figure keeps the text's (it reads on a chosen row too).
+  assert.match(admin, /\.adm-row-b \.rb:is\(\.warn,\.bad\)\{color:var\(--text\);font-weight:600\}\s*\.adm-row-b \.rb\.warn \.bat\{color:var\(--warn\)\}\s*\.adm-row-b \.rb\.bad \.bat\{color:var\(--bad\)\}/);
+  assert.match(page, /setHtml\(\/\*\* @type \{HTMLElement\} \*\/ \(row\.querySelector\("\.adm-row-b"\)\), e\.kind === "frame" \? rowBatteryHtml\(e\) : ""\);/);
+  const row = (/** @type {any} */ frame) => battery.rowBatteryHtml(model.frameEntry({ name: "f", capabilities: ["images"], ...frame }));
+  assert.match(row({ power: { percent: 70, charging: false, level: "ok" } }), /^<span class="rb"><span class="vh">Battery<\/span><svg class="bat" [^>]*>.*<rect class="bat-f" x="3\.75" y="3\.5" width="11\.2" height="7" rx="1"\/><\/svg>70 %<\/span>$/);
+  assert.match(row({ power: { percent: 61.6, charging: true, level: "ok" } }), /<\/svg><svg class="i sm" aria-hidden="true"><use href="#i-bolt"\/><\/svg>62 %<\/span>$/);
+  assert.match(row({ power: { percent: 17, level: "low" } }), /^<span class="rb warn">/);
+  assert.match(row({ power: { percent: 6, level: "critical" } }), /^<span class="rb bad">/);
+  // No charge is known: nothing is made up. On USB a plug says why; a frame without a battery has nothing.
+  assert.equal(row({ power: { percent: null, usb: false, level: "unknown", batteries: { kind: null } } }), "");
+  assert.match(row({ power: { percent: null, usb: true, level: "unknown" } }), /^<svg class="i sm" aria-hidden="true"><use href="#i-plug"\/><\/svg><span class="vh">On USB<\/span>$/);
+  assert.equal(row({ power: null, state: { battery: { pct: 50 } } }), "", "pixdcon says it knows no battery of it");
+  // An answer without `power` (a pixdcon from before it): what the frame itself says, as the list did.
+  assert.match(row({ state: { battery: { pct: 88, charging: false } } }), />88 %<\/span>$/);
+  assert.equal(row({ type: "openpaper", state: { volts: 6.4 } }), "", "a voltage alone is no percentage");
   // The list of choices ends without a line; the options are in a tab of their own (PIXD-211).
   assert.match(admin, /\.adm-choices > li:last-child \.adm-choice\{border-bottom-color:transparent\}/);
   assert.match(admin, /\.adm-opts\{margin-top:16px\}/);
@@ -661,31 +681,37 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   assert.match(admin, /\n@media \(max-width:400px\)\{\.adm-tab\{padding:6px 2px;font-size:13px\}\}/);
 });
 
-test("PIXD-191: every frame's pane holds between a phone and a wide window: the frame beside its panel, its caption under it, the settings across the pane", async () => {
-  const frames = await web("frames/frames.css");
-  const columns = "display:grid;grid-template-columns:184px minmax(0,360px);";
-  // OpenPaper's arrangement (PIXD-190) now keeps the caption under the drawing: the row under it takes the panel's extra height.
-  const paper = /@media \(min-width:901px\) and \(max-width:1320px\)\{([\s\S]*?)\n\}/.exec(frames)?.[1] ?? "";
-  assert.ok(paper.includes(`.fx-card:has(.dv[data-kind="openpaper"]) .fc-device{${columns}column-gap:32px;justify-content:start;align-items:start;grid-template-rows:auto 1fr}`));
-  // The other frames take the same arrangement where their settings column would be under about 370 px.
-  const others = /@media \(min-width:901px\) and \(max-width:1199px\)\{([\s\S]*?)\n\}/.exec(frames)?.[1] ?? "";
-  const card = '.adm-fslot .p-frames .fx-card:not(:has(.dv[data-kind="openpaper"]))';
-  const item = '.adm-fslot .p-frames .fc-device > .dv:not([data-kind="openpaper"])';
+test("PIXD-219 (first PIXD-191): every frame's page holds from a phone to a wide window, by the room its card has: the frame's own column stays in sight beside the rest, or the frame stands beside its own lines, or all of it is one column", async () => {
+  const [frames, admin] = await Promise.all([web("frames/frames.css"), web("admin.css")]);
+  // By the card's width, not the window's: beside the sidebar the same window leaves less, and the card says how much.
+  assert.ok(frames.includes(".p-frames .fx-card[data-open]{container:fxc/inline-size}"));
+  assert.ok(frames.includes(".p-frames .fx-card[data-open] .fc-body{grid-template-columns:minmax(0,1fr);gap:22px 40px}"), "narrow: one column, in the document's order");
+  assert.ok(frames.includes(".p-frames .fc-main{display:grid;grid-template-columns:minmax(0,1fr);gap:26px;min-width:0;align-content:start}"), "what stands beside the frame is one column of its own");
+  // Between: the frame beside its own lines (what is on it, what waits for it, Try out); the rest across the card.
+  const between = /@container fxc \(min-width:480px\) and \(max-width:759\.98px\)\{([\s\S]*?)\n\}/.exec(frames)?.[1] ?? "";
   for (const rule of [
-    `${card} .fc-body{grid-template-columns:minmax(0,1fr)}`,
-    `${card} .fc-device{${columns}grid-template-rows:auto 1fr;column-gap:32px;justify-content:start;align-items:start}`,
-    `${item}{grid-column:1;grid-row:1}`,
-    `${item} ~ .dv-cap{grid-column:1;grid-row:2}`,
-    `${item} ~ .fp{grid-column:2;grid-row:1 / span 2;margin-top:0}`,
-    `${item} ~ :is(.fc-facts,.fp-admin){grid-column:1 / -1}`,
-  ]) assert.ok(others.includes(rule), rule);
-  // The two ranges meet the phone's rule below and leave the two-column pane above; neither forces anything.
+    ".p-frames .fx-card[data-open] .fc-device{display:grid;grid-template-columns:minmax(0,200px) minmax(0,1fr);column-gap:24px;align-items:start;align-content:start}",
+    ".p-frames .fx-card[data-open] .fc-device > .dv{grid-column:1;grid-row:1 / span 6;justify-self:center}",
+    ".p-frames .fx-card[data-open] .fc-device > :not(.dv){grid-column:2}",
+  ]) assert.ok(between.includes(rule), rule);
+  // Wide: the frame's column (320 px, the drawing's own width) and the rest beside it; the frame stays in sight while
+  // the rest scrolls, unless what is unfolded under it makes its column taller than a window.
+  const wide = /@container fxc \(min-width:760px\)\{([\s\S]*?)\n\}/.exec(frames)?.[1] ?? "";
+  assert.ok(wide.includes(".p-frames .fx-card[data-open] .fc-body{grid-template-columns:320px minmax(0,1fr)}"));
+  assert.ok(wide.includes("@media (min-height:720px){.p-frames .fx-card[data-open] .fc-device:not(:has(.fp-try[open])){position:sticky;top:76px}}"));
+  // Nothing is reordered and nothing is forced: where two things stand side by side, the first in the document is on the left.
+  assert.doesNotMatch(`${between}${wide}`, /!important|\border\s*:/);
+  assert.doesNotMatch(frames, /\border\s*:/);
+  // The base rules the card had before stay for a card outside the Display Admin; the page's own are of more weight.
   assert.match(frames, /@media \(max-width:900px\)\{\s*\.fc-body\{grid-template-columns:minmax\(0,1fr\)\}/);
   assert.match(frames, /\.fc-body\{grid-area:body;display:grid;grid-template-columns:320px minmax\(0,1fr\);gap:28px 48px;/);
-  assert.doesNotMatch(`${paper}${others}`, /!important|\border\s*:/);
-  // 320 px of drawing, 48 px between, the pane's 56 px, the sidebar's 344 px and the page's 64 px leave the settings
-  // the window less 832 px: 368 px at the first width that keeps two columns, 148 px at 980 px before this rule.
-  assert.deepEqual([1200 - 832, 980 - 832], [368, 148]);
+  // 320 px of drawing, 40 px between, the pane's 56 px, the sidebar's 344 px and the page's 64 px: two columns from a
+  // window of 1224 px on; the column beside the frame then has 400 px, and 552 px in a window of 1376 px or more.
+  assert.deepEqual([760 + 56 + 344 + 64, 760 - 320 - 40, 1376 - 64 - 344 - 56 - 320 - 40], [1224, 400, 552]);
+  // What each tab shows: the frame with what is on it on every one; what comes next, what is done every day and the
+  // battery on Content alone; the facts and the device's matters on Advanced.
+  assert.ok(admin.includes('.adm-fslot:not([data-admin-tab="shows"]) .p-frames :is(.fp,.pw){display:none}'));
+  assert.ok(admin.includes('.adm-fslot:not([data-admin-tab="advanced"]) .p-frames :is(.fc-facts,.fc-remove){display:none}'));
 });
 
 test("PIXD-191: small things said once: a title's sentence on its baseline, a link inside a sentence", async () => {

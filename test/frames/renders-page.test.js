@@ -431,10 +431,15 @@ test("frame status (OpenPaper): the next picture in the status line, the chips a
   // Failed: red, and what it means for the frame; after three failures the frame gets the method until now.
   assert.match(nextPictureItem(render({ state: "failed", error: "Render timed out" })), /^<span class="fp-s fp-change fp-next bad"><svg class="i sm" aria-hidden="true"><use href="#i-alert"\/><\/svg><b>Next picture<\/b><span>not rendered · the frame keeps its picture<\/span><\/span>$/);
   assert.equal(text(nextPictureItem(render({ state: "failed", error: "Render timed out", fallback: true }))), "Next picture comes with Jarvis–Judice–Ninke · Balance failed three times");
-  // In the line: after the battery, before what waits for the frame.
-  const line = openPaperStatusHtml(paper({ render: render({ state: "queued" }), pictureActions: [{ kind: "Settings: dither", status: "pending" }] }), NOW);
-  assert.match(text(line), /^Seen Next fetch 14:32 · in 3:10 Battery 4\.05 V · low Next picture queued Settings changed waiting for the frame$/);
-  assert.doesNotMatch(openPaperStatusHtml(paper({ render: null }), NOW), /Next picture/);
+  // Each thing once (PIXD-219). The line under the picture says what waits for the frame, and nothing else: how
+  // its next picture stands is said where that picture is, beside "Up next", while it is not simply ready.
+  const queued = paper({ render: render({ guid: "AAAA-2", state: "queued" }), pictureActions: [{ kind: "Settings: dither", status: "pending" }] });
+  assert.equal(text(openPaperStatusHtml(queued, NOW)), "Settings changed waiting for the frame");
+  const upNext = renders.paperNext(queued, { showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null }, { looks: PRESETS, total: 24, now: NOW });
+  assert.equal(text(upNext.html), "The next photo by date Next picture queued");
+  assert.ok(upNext.html.endsWith(nextPictureItem(queued.render)), "the same item, in its new place");
+  assert.equal(text(renders.paperNext(paper({ render: render({ guid: "AAAA-2" }) }), { showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null }, { looks: PRESETS, total: 24, now: NOW }).html), "The next photo by date", "ready is the normal state: not said");
+  assert.doesNotMatch(openPaperStatusHtml(paper({ render: render({ state: "queued" }) }), NOW), /Next picture|Seen|Next fetch|Battery/);
   // The screen reader hears the state, never a percentage: it is said again only when it changes.
   assert.equal(openPaperLiveText(paper({ render: render({ state: "rendering", progress: 0.1 }) }), NOW), "Normal operation. The next picture is being rendered.");
   assert.equal(openPaperLiveText(paper({ render: render({ state: "rendering", progress: 0.9 }) }), NOW), "Normal operation. The next picture is being rendered.");
@@ -454,61 +459,100 @@ test("frame status (OpenPaper): the next picture in the status line, the chips a
   assert.doesNotMatch(parts.chipsHtml({ ...paper({ render: render({ state: "failed" }) }), type: "inkplate" }, {}, NOW), /Next picture/);
 });
 
-test("frame caption and alert (OpenPaper): what the drawing shows and in whose look; the alert when the next picture was not rendered", () => {
-  const { paperCaptionHtml, renderAlertHtml, photoLook, drawnPhoto } = renders;
+test("frame caption, up next and alert (OpenPaper): what is on the frame and in whose look; what comes next and when; the alert when the next picture was not rendered", () => {
+  const { paperCaptionHtml, paperNext, renderAlertHtml, photoLook, drawnPhoto, chosenPhoto } = renders;
   const view = { looks: PRESETS, total: 24, now: NOW };
-  const showing = { guid: "AAAA-1", taken: "2026-08-14", nextChangeAt: NOW + 3_600_000 };
-  // PIXD-193: whose look the photo has. The frame's is said as "as the frame", with the method where it is not the
-  // look's own (Natural's own is Feedback).
-  assert.equal(text(paperCaptionHtml(paper(), { showing }, view)), "Offered to the frame · taken 14 Aug 2026 as the frame · Natural · next change 15:28");
-  assert.equal(text(paperCaptionHtml(classicPaper(), { showing }, view)), "Offered to the frame · taken 14 Aug 2026 as the frame · Natural · JJN · next change 15:28");
-  assert.equal(text(paperCaptionHtml(paper(), { showing: { ...showing, nextChangeAt: NOW - 1 } }, view)), "Offered to the frame · taken 14 Aug 2026 as the frame · Natural", "a change that is overdue is not promised");
+  const showing = { guid: "AAAA-1", taken: "2026-08-14", index: 9, nextChangeAt: NOW + 3_600_000 };
+  /** What "Up next" says: when it comes ("fetch", "change", or the word why not), and its lines. @param {any} next */
+  const said = (next) => [next.at || next.word, text(next.html)];
+  // Under the picture: what is on the frame now, with its place in the album, and whose look it has (PIXD-193). The
+  // frame's is said as "as the frame", with the method where it is not the look's own (Natural's own is Feedback).
+  assert.equal(text(paperCaptionHtml(paper(), { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 as the frame · Natural");
+  assert.equal(text(paperCaptionHtml(classicPaper(), { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 as the frame · Natural · JJN");
   assert.doesNotMatch(paperCaptionHtml(paper(), { showing }, view), /look-frame|cap-act/, "nothing to go back from");
+  // PIXD-219: when the next one comes is said once, beside the picture. Never under it.
+  assert.doesNotMatch(paperCaptionHtml(paper(), { showing }, view), /next change|15:28|fetch/);
   // Its own look: said as that, with the way back to the frame's beside the words.
   const own = paper({ photoLooks: { "AAAA-1": "vivid", "AAAA-2": "bw" } });
-  assert.equal(text(paperCaptionHtml(own, { showing }, view)), "Offered to the frame · taken 14 Aug 2026 own look · Vivid · next change 15:28 Use the frame's look");
-  assert.match(paperCaptionHtml(own, { showing }, view), /<span class="cap-act"><span>own look · Vivid · next change <span class="num">15:28<\/span><\/span><button class="link" type="button" data-act="look-frame" data-name="living-room" data-guid="AAAA-1">Use the frame's look<\/button><\/span>$/);
-  assert.equal(text(paperCaptionHtml(own, { showing: { ...showing, nextChangeAt: null } }, view)), "Offered to the frame · taken 14 Aug 2026 own look · Vivid Use the frame's look", "paused or overdue: no change is promised");
+  assert.equal(text(paperCaptionHtml(own, { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 own look · Vivid Use the frame's look");
+  assert.match(paperCaptionHtml(own, { showing }, view), /<span class="cap-act"><span>own look · Vivid<\/span><button class="link" type="button" data-act="look-frame" data-name="living-room" data-guid="AAAA-1">Use the frame's look<\/button><\/span>$/);
   assert.deepEqual([photoLook(paper(), "AAAA-1", PRESETS), photoLook(own, "AAAA-1", PRESETS), photoLook(own, "AAAA-2", PRESETS)], [{ own: false, text: "as the frame · Natural" }, { own: true, text: "own look · Vivid" }, { own: true, text: "own look · Black and white" }]);
   assert.deepEqual([photoLook(own, "test-card", PRESETS), photoLook(own, "", PRESETS), photoLook(own, undefined, PRESETS), photoLook({ name: "x", settings: {} }, "AAAA-1", PRESETS)], [null, null, null, null]);
   assert.equal(photoLook(paper(), "AAAA-1", undefined)?.text, "as the frame · Natural · Feedback", "without the presets the method is always said");
-  // The photo the drawing is of, for "Look for this photo": the one chosen to come, else the one offered; none
-  // while a test card or a comparison is up.
+  // The photos "Look for this photo" is for: under the picture the one on the frame, beside "Up next" one chosen to
+  // come (when it is another one); none while a test card or a comparison is up.
   assert.deepEqual(
     [drawnPhoto(paper(), { showing }), drawnPhoto(paper(), { showing, next: { guid: "AAAA-2" } }), drawnPhoto(paper({ testCard: true }), { showing }), drawnPhoto(comparing(), { showing }), drawnPhoto(paper(), {}), drawnPhoto(paper(), undefined)],
-    ["AAAA-1", "AAAA-2", "", "", "", ""],
+    ["AAAA-1", "AAAA-1", "", "", "", ""],
   );
-  // New settings: the frame keeps what it has until the new picture is ready.
-  for (const state of ["rendering", "queued", "missing"])
-    assert.equal(text(paperCaptionHtml(classicPaper({ render: { ...paper().render, state } }), { showing }, view)), "Offered to the frame · taken 14 Aug 2026 as the frame · Natural · JJN · kept until the new picture is ready", state);
+  assert.deepEqual(
+    [chosenPhoto(paper(), { showing }), chosenPhoto(paper(), { showing, next: { guid: "AAAA-2" } }), chosenPhoto(paper(), { showing, next: { guid: "AAAA-1" } }), chosenPhoto(paper({ testCard: true }), { showing, next: { guid: "AAAA-2" } }), chosenPhoto(comparing(), { showing, next: { guid: "AAAA-2" } }), chosenPhoto(paper(), undefined)],
+    ["", "AAAA-2", "", "", "", ""],
+  );
+  // New settings for the photo on the frame: it keeps what it has until its new picture is ready. A render of
+  // another photo (the next one, rendered ahead) says nothing under this one.
+  for (const state of ["rendering", "queued", "missing"]) {
+    assert.equal(text(paperCaptionHtml(classicPaper({ render: { ...paper().render, state } }), { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 as the frame · Natural · JJN · kept until the new picture is ready", state);
+    assert.equal(text(paperCaptionHtml(classicPaper({ render: { ...paper().render, guid: "AAAA-2", state } }), { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 as the frame · Natural · JJN", state);
+  }
+
+  // Beside the picture, "Up next". Its own order: the next photo follows, with the frame's next fetch (which the
+  // page counts down to) when pixdcon renders another photo ahead; that photo is the small picture.
+  const ahead = paper({ render: { ...paper().render, id: KEY("b"), guid: "AAAA-2" } });
+  const byOrder = paperNext(ahead, { showing, next: null }, view);
+  assert.deepEqual(said(byOrder), ["fetch", "The next photo by date"]);
+  assert.deepEqual(byOrder.photo, { key: KEY("b"), guid: "AAAA-2", src: `/api/v2/frames/clients/living-room/preview.png?photo=AAAA-2&r=${KEY("b")}` });
+  assert.deepEqual(said(paperNext(paper({ ...ahead, settings: { ...paper().settings, order: "random" } }), { showing, next: null }, view)), ["fetch", "The next photo, shuffled"]);
+  // The next fetch brings no other photo (test mode's fetches every minute): it comes at the photo's own next change.
+  const same = paperNext(paper(), { showing, next: null }, view);
+  assert.deepEqual([...said(same), same.photo], ["change", "The next photo by date", null]);
+  // No time for that change (an overdue one is not promised; in test mode none is reckoned): when the frame fetches
+  // next is said in its place, as a line.
+  assert.deepEqual(said(paperNext(paper(), { showing: { ...showing, nextChangeAt: NOW - 1 }, next: null }, view)), ["", "The next photo by date Next fetch 14:32 · in 3:10"], "a change that is overdue is not promised");
+  assert.deepEqual(said(paperNext(paper(), { showing: { ...showing, nextChangeAt: null }, next: null }, view)), ["", "The next photo by date Next fetch 14:32 · in 3:10"]);
+  assert.deepEqual(said(paperNext(paper({ nextFetchAt: null }), { showing: { ...showing, nextChangeAt: null }, next: null }, view)), ["", "The next photo by date Next fetch unknown"], "known once the frame has fetched a picture");
   // A photo chosen to come, with its way back; without its render it is rendered first.
-  const next = { guid: "AAAA-2", taken: "2026-08-03", index: 5 };
-  assert.equal(text(paperCaptionHtml(paper(), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 as the frame · Natural · comes on the frame's next fetch Keep its own order");
-  assert.match(paperCaptionHtml(paper(), { showing, next }, view), /<button class="link" type="button" data-act="pick" data-step="clear" data-name="living-room">Keep its own order<\/button>/);
-  assert.equal(text(paperCaptionHtml(paper({ render: { ...paper().render, state: "queued" } }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 as the frame · Natural · rendered first, then it comes Keep its own order");
-  assert.equal(text(paperCaptionHtml(paper({ render: { ...paper().render, state: "failed" } }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 as the frame · Natural · not rendered Keep its own order");
+  const next = { guid: "AAAA-2", taken: "2026-08-03", index: 5, previewKey: KEY("n") };
+  const chosen = paperNext(paper(), { showing, next }, view);
+  assert.deepEqual(said(chosen), ["fetch", "Chosen photo · taken 3 Aug 2026 · 5/24 as the frame · Natural Keep its own order"]);
+  assert.deepEqual(chosen.photo, { key: KEY("n"), guid: "AAAA-2", src: `/api/v2/frames/clients/living-room/preview.png?photo=AAAA-2&r=${KEY("n")}` });
+  assert.match(chosen.html, /<button class="link" type="button" data-act="pick" data-step="clear" data-name="living-room">Keep its own order<\/button>/);
+  assert.equal(text(paperNext(paper({ render: { ...paper().render, state: "queued" } }), { showing, next }, view).html), "Chosen photo · taken 3 Aug 2026 · 5/24 as the frame · Natural · rendered first, then it comes Keep its own order");
+  assert.equal(text(paperNext(paper({ render: { ...paper().render, state: "failed" } }), { showing, next }, view).html), "Chosen photo · taken 3 Aug 2026 · 5/24 as the frame · Natural · not rendered Keep its own order");
+  // Before the frame has a picture, what comes is its first: named as that, and it comes with its first fetch.
+  assert.deepEqual(said(paperNext(paper(), { showing: null, next }, view)), ["fetch", "First photo · taken 3 Aug 2026 · 5/24 as the frame · Natural Keep its own order"]);
   // The chosen photo's own look, and both ways back: to the frame's order, and to the frame's look.
-  assert.equal(text(paperCaptionHtml(own, { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 own look · Black and white · comes on the frame's next fetch Keep its own order Use the frame's look");
-  assert.match(paperCaptionHtml(own, { showing, next }, view), /Keep its own order<\/button><button class="link" type="button" data-act="look-frame" data-name="living-room" data-guid="AAAA-2">Use the frame's look<\/button><\/span>$/);
-  // B5: no line of a caption ends in a separator, however it wraps. The way back is an item of its own beside the
-  // words (a gap, no dot); every other line is joined from what it has to say, and from nothing else.
-  assert.match(paperCaptionHtml(paper(), { showing, next }, view), /<span class="cap-act"><span>as the frame · Natural · comes on the frame's next fetch<\/span><button class="link"/);
+  assert.equal(text(paperNext(own, { showing, next }, view).html), "Chosen photo · taken 3 Aug 2026 · 5/24 own look · Black and white Keep its own order Use the frame's look");
+  assert.match(paperNext(own, { showing, next }, view).html, /Keep its own order<\/button><button class="link" type="button" data-act="look-frame" data-name="living-room" data-guid="AAAA-2">Use the frame's look<\/button><\/span>$/);
+  // No change is due: the one word why, that nothing changes on its own, and when the frame fetches all the same
+  // (which is when it takes what is changed here). Of a photo that is to stay (SENT_POLICY) nothing else says why.
+  const paused = paperNext(paper({ paused: true, pauseTaken: true }), { showing: { ...showing, nextChangeAt: null }, next: null }, view);
+  assert.deepEqual([...said(paused), paused.photo], ["Paused", "No change on its own Next fetch 14:32 · in 3:10", null]);
+  assert.deepEqual(said(paperNext(paper(), { showing: { ...showing, nextChangeAt: null, sent: true, stays: true }, next: null }, view)), ["Stays", "The sent photo stays until you remove it Next fetch 14:32 · in 3:10"]);
+  // Nothing to come: no album photo, nothing on the frame.
+  assert.deepEqual(paperNext(paper({ render: null }), { showing: null, next: null }, { ...view, total: 0 }), { at: "", word: "", html: "", photo: null });
+  // B5: no line ends in a separator, however it wraps. A way back is an item of its own beside the words (a gap,
+  // no dot); every other line is joined from what it has to say, and from nothing else.
+  assert.match(chosen.html, /<span class="cap-act"><span>as the frame · Natural<\/span><button class="link"/);
   const dangling = /·\s*(?:<\/span>|<button|$)|<span>\s*·/;
   for (const [name, html] of /** @type {Array<[string, string]>} */ ([
-    ["up next", paperCaptionHtml(paper(), { showing, next }, view)],
-    ["up next, own look", paperCaptionHtml(own, { showing, next }, view)],
-    ["up next, no render known", paperCaptionHtml(paper({ render: null }), { showing, next }, view)],
-    ["up next, no look known", paperCaptionHtml(paper({ render: null, settings: {} }), { showing, next }, view)],
-    ["offered, own look", paperCaptionHtml(own, { showing }, view)],
-    ["offered, own look, nothing due", paperCaptionHtml(own, { showing: { guid: "AAAA-1", taken: "" } }, view)],
-    ["offered, no look known", paperCaptionHtml(paper({ render: null, settings: {} }), { showing: { guid: "AAAA-1", taken: "" } }, view)],
-    ["up next, no day", paperCaptionHtml(paper(), { showing, next: { guid: "AAAA-2", taken: "", index: 0 } }, view)],
-    ["offered", paperCaptionHtml(paper(), { showing }, view)],
-    ["offered, change overdue", paperCaptionHtml(paper(), { showing: { ...showing, nextChangeAt: NOW - 1 } }, view)],
-    ["offered, no render", paperCaptionHtml(paper({ render: null }), { showing: { guid: "AAAA-1", taken: "" } }, view)],
-    ["offered, pending", paperCaptionHtml(paper({ render: { ...paper().render, state: "missing" } }), { showing }, view)],
-    ["comparison", paperCaptionHtml(comparing(), { showing }, view)],
-    ["comparison, no day", paperCaptionHtml(comparing({ taken: null }), { showing }, view)],
+    ["up next", chosen.html],
+    ["up next, own look", paperNext(own, { showing, next }, view).html],
+    ["up next, no render known", paperNext(paper({ render: null }), { showing, next }, view).html],
+    ["up next, no look known", paperNext(paper({ render: null, settings: {} }), { showing, next }, view).html],
+    ["up next, rendered first", paperNext(paper({ render: { ...paper().render, state: "queued" } }), { showing, next }, view).html],
+    ["up next, no day", paperNext(paper(), { showing, next: { guid: "AAAA-2", taken: "", index: 0 } }, view).html],
+    ["up next, its own order", byOrder.html],
+    ["up next, paused", paused.html],
+    ["on the frame, own look", paperCaptionHtml(own, { showing }, view)],
+    ["on the frame, own look, no day", paperCaptionHtml(own, { showing: { guid: "AAAA-1", taken: "" } }, view)],
+    ["on the frame, no look known", paperCaptionHtml(paper({ render: null, settings: {} }), { showing: { guid: "AAAA-1", taken: "" } }, view)],
+    ["on the frame", paperCaptionHtml(paper(), { showing }, view)],
+    ["on the frame, no render", paperCaptionHtml(paper({ render: null }), { showing: { guid: "AAAA-1", taken: "" } }, view)],
+    ["on the frame, rendered anew", paperCaptionHtml(paper({ render: { ...paper().render, state: "missing" } }), { showing }, view)],
+    ["comparison, to come", paperNext(comparing(), { showing }, view).html],
+    ["comparison, to come, no day", paperNext(comparing({ taken: null }), { showing }, view).html],
+    ["comparison, on the frame", paperCaptionHtml(comparing({ state: "ready", offered: true }), { showing }, view)],
     ["test card", paperCaptionHtml(paper({ testCard: true }), { showing }, view)],
     ["inkplate", parts.nextCaptionHtml({ name: "inkplate6", settings: {} }, { taken: "2023-12-05", index: 57 }, 196)],
   ])) {
@@ -516,16 +560,29 @@ test("frame caption and alert (OpenPaper): what the drawing shows and in whose l
     assert.doesNotMatch(text(html), /·$|^·|· ·/, name);
   }
   // The look is the frame's settings', known without a render; a frame without a look (an answer that has none) says none.
-  assert.equal(text(paperCaptionHtml(paper({ render: null }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 as the frame · Natural · comes on the frame's next fetch Keep its own order");
-  assert.equal(text(paperCaptionHtml(paper({ render: null, settings: {} }), { showing, next }, view)), "Up next · taken 3 Aug 2026 · 5/24 comes on the frame's next fetch Keep its own order");
-  assert.equal(text(paperCaptionHtml(paper({ render: null, settings: {} }), { showing: { guid: "AAAA-1", taken: "" } }, view)), "Offered to the frame");
-  // A comparison, as it stands; a test card.
-  assert.equal(text(paperCaptionHtml(comparing(), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · being rendered");
-  assert.equal(text(paperCaptionHtml(comparing({ state: "ready" }), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · comes on the frame's next fetch");
-  assert.equal(text(paperCaptionHtml(comparing({ state: "ready", offered: true }), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · on the frame");
-  assert.equal(text(paperCaptionHtml(comparing({ state: "failed" }), { showing }, view)), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · not rendered");
-  assert.equal(text(paperCaptionHtml(paper({ testCard: true, render: { ...paper().render, guid: "test-card" } }), { showing }, view)), "Test card Stays until a photo is chosen here or at the frame");
-  assert.equal(paperCaptionHtml(paper({ render: null }), {}, view), "", "a frame that was offered nothing yet");
+  assert.equal(text(paperNext(paper({ render: null }), { showing, next }, view).html), "Chosen photo · taken 3 Aug 2026 · 5/24 as the frame · Natural Keep its own order");
+  assert.equal(text(paperNext(paper({ render: null, settings: {} }), { showing, next }, view).html), "Chosen photo · taken 3 Aug 2026 · 5/24 Keep its own order");
+  assert.equal(text(paperCaptionHtml(paper({ render: null, settings: {} }), { showing: { guid: "AAAA-1", taken: "" } }, view)), "On the frame now");
+  // A comparison that is still to come is "Up next"'s, as it stands; until the frame has it the frame's photo is
+  // what is on it. Once it is there it is what is on the frame, and nothing follows it by itself.
+  assert.deepEqual(said(paperNext(comparing(), { showing }, view)), ["fetch", "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · being rendered"]);
+  assert.deepEqual(said(paperNext(comparing({ state: "ready" }), { showing }, view)), ["fetch", "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN"]);
+  assert.deepEqual(said(paperNext(comparing({ state: "failed" }), { showing }, view)), ["fetch", "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · not rendered"]);
+  for (const state of ["rendering", "ready", "failed"]) assert.equal(text(paperCaptionHtml(comparing({ state }), { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 as the frame · Natural · JJN", state);
+  assert.equal(text(paperCaptionHtml(comparing({ state: "ready", offered: true }), { showing }, view)), "On the frame now · comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN");
+  assert.deepEqual(said(paperNext(comparing({ state: "ready", offered: true }), { showing }, view)), ["Stays", "No change on its own Next fetch 14:32 · in 3:10"]);
+  // A test card: on its way while the change that asked for it has not gone out; then on the frame.
+  const card = (/** @type {string} */ status) => paper({ testCard: true, cardKey: "card-1", render: { ...paper().render, guid: "test-card" }, pictureActions: [{ kind: "Test card", status }] });
+  assert.deepEqual(said(paperNext(card("pending"), { showing }, view)), ["fetch", "Test card"]);
+  assert.equal(paperNext(card("pending"), { showing }, view).photo?.key, "card-1");
+  assert.equal(text(paperCaptionHtml(card("pending"), { showing }, view)), "On the frame now · taken 14 Aug 2026 · 9/24 as the frame · Natural");
+  for (const status of ["sent", "delivered"]) {
+    assert.equal(text(paperCaptionHtml(card(status), { showing }, view)), "On the frame now · test card Stays until a photo is chosen here or at the frame", status);
+    assert.deepEqual(said(paperNext(card(status), { showing }, view)), ["Stays", "No change on its own Next fetch 14:32 · in 3:10"], status);
+  }
+  assert.equal(text(paperCaptionHtml(paper({ testCard: true, render: { ...paper().render, guid: "test-card" } }), { showing }, view)), "On the frame now · test card Stays until a photo is chosen here or at the frame", "a card whose change is no longer listed is on the frame");
+  // A frame that was given nothing yet says so; one pixdcon says nothing of has no line.
+  assert.equal(text(paperCaptionHtml(paper({ render: null }), {}, view)), "Nothing on the frame yet");
   assert.equal(paperCaptionHtml(paper({ render: null }), undefined), "");
   // The alert: only for a failure; what failed, why, what the frame does, and the two ways on.
   for (const state of ["ready", "rendering", "queued", "missing"]) assert.equal(renderAlertHtml(paper({ render: { ...paper().render, state } }), PRESETS), "", state);
@@ -535,6 +592,75 @@ test("frame caption and alert (OpenPaper): what the drawing shows and in whose l
   assert.match(renderAlertHtml(failed, PRESETS), new RegExp(`<button class="link" type="button" data-act="rq-retry" data-name="living-room" data-id="${KEY("a")}">Try again</button> · <button class="link" type="button" data-act="rq-show" data-name="living-room">See Rendering</button></span>$`));
   assert.equal(text(renderAlertHtml({ ...failed, render: { ...failed.render, fallback: true } }, PRESETS)), "The next picture comes with Jarvis–Judice–Ninke. Natural · Balance failed three times (Render timed out); the look stays as it is set. Try again · See Rendering");
   assert.match(text(renderAlertHtml({ ...failed, render: { ...failed.render, error: "<b>x</b>" } }, PRESETS)), /Natural · Balance: &lt;b&gt;x&lt;\/b&gt;\./, "pixdcon's words are escaped");
+});
+
+test("a card the frame still has (PIXD-219): after a test card or a comparison something else was chosen, and until the frame fetches the page still says what is on it", () => {
+  const { cardStays, cardWaits, deviceEmptyHtml } = parts;
+  const { paperCaptionHtml, paperNext, drawnPhoto, chosenPhoto } = renders;
+  const { openPaperPreview, openPaperNextPreview } = openpaper;
+  const view = { looks: PRESETS, total: 24, now: NOW };
+  const showing = { guid: "AAAA-1", taken: "2026-08-14", index: 9, previewKey: KEY("s"), nextChangeAt: NOW + 3_600_000 };
+  const chosen = { guid: "AAAA-2", taken: "2026-08-03", index: 5, previewKey: KEY("n") };
+  /** A change of the picture, as pixdcon lists it. @param {string} kind @param {string} status */
+  const change = (kind, status) => ({ id: 1, kind, at: NOW - 60_000, sentAt: status === "pending" || status === "cancelled" ? null : NOW - 30_000, deliveredAt: status === "delivered" ? NOW - 10_000 : null, status });
+  /** @param {Array<[string, string]>} changes oldest first @param {Record<string, unknown>} [more] */
+  const after = (changes, more = {}) => paper({ pictureActions: changes.map(([kind, status]) => change(kind, status)), ...more });
+
+  // The card reached the frame, a photo was chosen since and waits for the frame's fetch: the card is still on it.
+  const card = after([["Test card", "delivered"], ["Next photo", "pending"]]);
+  assert.equal(cardStays(card), "test card");
+  assert.equal(cardStays(after([["Test card", "sent"], ["Choose photo", "pending"]])), "test card", "sent is on the frame, confirmed or not");
+  assert.equal(cardStays(after([["Comparison card", "delivered"], ["Photo again", "pending"]])), "comparison");
+  assert.equal(cardStays(after([["Next photo", "delivered"], ["Comparison card", "sent"], ["Settings: dither", "pending"], ["Photo again", "pending"]])), "comparison", "a change of settings in between names no picture");
+  for (const kind of ["Photo again", "Choose photo", "Next photo", "Previous photo", "Sent photo"]) assert.equal(cardStays(after([["Test card", "delivered"], [kind, "pending"]])), "test card", kind);
+  // Not so: pixdcon still offers the card (it is simply on the frame); nothing waits (the frame fetched since, its own
+  // button included, and has what it was given); a photo reached the frame after the card; the card never went out.
+  assert.equal(cardStays(after([["Test card", "delivered"], ["Next photo", "pending"]], { testCard: true })), "");
+  assert.equal(cardStays(after([["Test card", "delivered"]])), "");
+  assert.equal(cardStays(after([["Test card", "delivered"], ["Next photo", "sent"]])), "");
+  assert.equal(cardStays(after([["Test card", "delivered"], ["Next photo", "delivered"], ["Previous photo", "pending"]])), "");
+  assert.equal(cardStays(after([["Test card", "cancelled"], ["Next photo", "pending"]])), "");
+  assert.equal(cardStays(after([["Test card", "pending"], ["Next photo", "pending"]])), "");
+  assert.equal(cardStays(after([["Test card", "delivered"], ["Settings: dither", "pending"]])), "", "only settings wait: the card is still pixdcon's to offer, or gone with a fetch");
+  assert.deepEqual([cardStays(paper()), cardStays(paper({ pictureActions: undefined })), cardStays(null), cardStays({})], ["", "", "", ""]);
+  assert.equal(cardWaits(card), false, "it is not on its way: it is there");
+
+  // What is on the frame is the card, in words; no photo's look is in question under it.
+  assert.equal(text(paperCaptionHtml(card, { showing, next: chosen }, view)), "On the frame now · test card Until the frame's next fetch");
+  assert.equal(text(paperCaptionHtml(after([["Comparison card", "delivered"], ["Photo again", "pending"]]), { showing }, view)), "On the frame now · comparison Until the frame's next fetch");
+  assert.equal(drawnPhoto(card, { showing, next: chosen }), "");
+  // pixdcon names the card's picture no longer: the page keeps the one it showed (frames.js paintDevice). The photo
+  // the frame had before the card is not what is on it.
+  assert.equal(openPaperPreview(card, { showing, next: chosen }), null);
+  assert.equal(openPaperPreview(paper(), { showing }).key, KEY("s"));
+  // A page opened in that while has no picture of the card: the drawing says what it is, whatever became of a preview.
+  for (const state of ["empty", "loading", "failed"]) assert.equal(text(deviceEmptyHtml(card, { set: true, photos: 24 }, state, { showing, next: chosen })), "Test card On the frame until its next fetch.", state);
+  assert.equal(text(deviceEmptyHtml(after([["Comparison card", "sent"], ["Photo again", "pending"]]), { set: true, photos: 24 }, "empty", { showing })), "Comparison On the frame until its next fetch.");
+  assert.equal(deviceEmptyHtml(card, { set: true, photos: 24 }, "ready", { showing }), "");
+  // The render pixdcon reports is the coming photo's, never this picture's.
+  assert.equal(text(deviceEmptyHtml(after([["Test card", "delivered"], ["Next photo", "pending"]], { render: { ...paper().render, guid: "AAAA-2", state: "queued" } }), { set: true, photos: 24 }, "failed", { showing, next: chosen })), "Test card On the frame until its next fetch.");
+
+  // What comes: the chosen photo, with the frame's next fetch; "Look for this photo" beside it is for that photo.
+  const next = paperNext(card, { showing, next: chosen }, view);
+  assert.deepEqual([next.at, text(next.html)], ["fetch", "Chosen photo · taken 3 Aug 2026 · 5/24 as the frame · Natural Keep its own order"]);
+  assert.deepEqual([next.photo?.guid, next.photo?.key, chosenPhoto(card, { showing, next: chosen })], ["AAAA-2", KEY("n"), "AAAA-2"]);
+  // Back to the photos without a choice: the photo the frame had comes again, small beside the card, also while the slideshow is paused.
+  const back = after([["Comparison card", "delivered"], ["Photo again", "pending"]]);
+  const again = paperNext(back, { showing, next: null }, view);
+  assert.deepEqual([again.at, again.word, text(again.html)], ["fetch", "", "The photo again · taken 14 Aug 2026 · 9/24 as the frame · Natural"]);
+  assert.deepEqual([again.photo?.guid, again.photo?.key, again.photo?.src], ["AAAA-1", KEY("s"), `/api/v2/frames/clients/living-room/preview.png?photo=AAAA-1&r=${KEY("s")}`]);
+  assert.deepEqual(openPaperNextPreview(back, { showing, next: null }), again.photo);
+  assert.equal(chosenPhoto(back, { showing, next: null }), "AAAA-1", "its look can be set while it is on its way back");
+  assert.equal(paperNext({ ...back, paused: true, pauseTaken: true }, { showing, next: null }, view).at, "fetch", "a pause does not keep a card on the frame");
+  // Its own look is said, with the way back to the frame's.
+  assert.equal(text(paperNext({ ...back, photoLooks: { "AAAA-1": "vivid" } }, { showing, next: null }, view).html), "The photo again · taken 14 Aug 2026 · 9/24 own look · Vivid Use the frame's look");
+  // A frame that had no photo before the card and nothing chosen: nothing to draw small, the next of its order follows.
+  assert.equal(openPaperNextPreview(back, { showing: null, next: null }), null);
+  assert.deepEqual([paperNext(back, { showing: null, next: null }, view).at, text(paperNext(back, { showing: null, next: null }, view).html)], ["fetch", "The next photo by date"]);
+  // Once the frame fetched (nothing waits), everything is as ever.
+  const fetched = after([["Test card", "delivered"], ["Next photo", "sent"]]);
+  assert.equal(text(paperCaptionHtml(fetched, { showing: { ...chosen, index: 5 } }, view)), "On the frame now · taken 3 Aug 2026 · 5/24 as the frame · Natural");
+  assert.equal(drawnPhoto(fetched, { showing: chosen }), "AAAA-2");
 });
 
 test("Compare on the frame: one block that sends the comparison, says where it is, and takes the winner once the frame has it", () => {
@@ -548,7 +674,7 @@ test("Compare on the frame: one block that sends the comparison, says where it i
   assert.equal(compareState(paper()), "idle");
   assert.equal(text(idle), "Compare on the frame The photo on the frame in four quarters, each labelled with its method. Feedback New Balance New Print New JJN Current Send the comparison");
   assert.match(idle, /<div class="cp-q" role="group" aria-label="The four quarters, as they lie on the panel"><span class="cp-c"><span>Feedback<\/span><small>New<\/small><\/span>/);
-  assert.match(idle, /<div class="cp-a"><button class="btn primary" type="button" data-act="op-comparison" data-name="living-room">Send the comparison<\/button><p class="cp-s slot"><\/p><\/div>$/);
+  assert.match(idle, /<div class="cp-a"><button class="btn" type="button" data-act="op-comparison" data-name="living-room">Send the comparison<\/button><p class="cp-s slot"><\/p><\/div>$/);
   assert.equal((idle.match(/<button/g) ?? []).length, 1);
   // B1: no method lies in two quarters. With one of the three new methods as the photo's own, the last quarter is the
   // method until now (as pixdcon renders it), and "Current" marks the photo's own method where it lies.
@@ -563,7 +689,7 @@ test("Compare on the frame: one block that sends the comparison, says where it i
     }
   }
   // The caption under the drawing says the same four, none twice.
-  assert.equal(text(renders.paperCaptionHtml({ ...paper({ settings: { ...paper().settings, dither: "feedback" } }), testCard: true, comparison: { ...comparing().comparison, methods: SERVER_COMPARISON("feedback"), current: "feedback" } }, {}, {})), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · being rendered");
+  assert.equal(text(renders.paperNext({ ...paper({ settings: { ...paper().settings, dither: "feedback" } }), testCard: true, comparison: { ...comparing().comparison, methods: SERVER_COMPARISON("feedback"), current: "feedback" } }, {}, {}).html), "Comparison · taken 14 Aug 2026 Feedback, Balance, Print, JJN · being rendered");
   // The photo a comparison would be of has a look of its own: its method is the look's, whatever the frame's is.
   assert.match(text(compareHtml(paper({ settings: { ...paper().settings, dither: "feedback" } }), NOW, { current: "jarvis-judice-ninke" })), /Feedback New Balance New Print New JJN Current Send/);
   assert.deepEqual([renders.compareCurrent(paper()), renders.compareCurrent(classicPaper()), renders.compareCurrent(paper(), "bayer"), renders.compareCurrent(comparing({ current: "print" }), "bayer")], ["feedback", "jarvis-judice-ninke", "bayer", "print"]);
@@ -1420,7 +1546,7 @@ test("page wiring (OpenPaper): the card's painter writes the caption, the alert,
   const card = { frame: paper(), form, cpNote: null, cpSaid: null, el: fakeEl() };
   paintPaper(card, NOW);
   assert.equal(".cp-live" in slots, false, "how the card appears is not news");
-  assert.equal(text(slots[".dv-cap"].innerHTML), "Offered to the frame · taken 14 Aug 2026 as the frame · Natural");
+  assert.equal(text(slots[".dv-cap"].innerHTML), "On the frame now · taken 14 Aug 2026 as the frame · Natural");
   assert.deepEqual(looked, ["living-room"], "and the look field of the photo the caption is about");
   assert.deepEqual([slots[".fc-ralert"].innerHTML, slots[".fc-ralert"].hidden], ["", true]);
   assert.match(slots[".cp"].innerHTML, /data-act="op-comparison" data-name="living-room">Send the comparison</);
@@ -1434,7 +1560,7 @@ test("page wiring (OpenPaper): the card's painter writes the caption, the alert,
   card.cpNote = null;
   paintPaper(card, NOW);
   assert.match(slots[".cp"].innerHTML, /data-act="cp-use"/);
-  assert.match(text(slots[".dv-cap"].innerHTML), /^Comparison · taken 14 Aug 2026/);
+  assert.match(text(slots[".dv-cap"].innerHTML), /^On the frame now · comparison · taken 14 Aug 2026/);
   assert.deepEqual(marks.map((mark) => mark.hasAttribute("hidden")), [false, false, false, false, true]);
   assert.deepEqual([fill.getAttribute("x"), fill.getAttribute("y"), title.textContent], ["7", "7", "The bottom right quarter of the comparison"], "the last one painted: the fourth quarter");
   assert.match(pointer.innerHTML, /Comparison on the frame/);
@@ -1491,7 +1617,16 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
     compareWaiting: renders.compareHtml(comparing({ state: "ready" }), NOW),
     compareShown: renders.compareHtml(comparing({ state: "ready", offered: true }), NOW, { note: { text: "x", tone: "ok" } }),
     pointer: renders.comparePointerHtml(paper()) + renders.comparePointerHtml(comparing({ state: "ready" })),
-    caption: `<p>${renders.paperCaptionHtml(paper(), { showing: { guid: "a", taken: "2026-08-14" }, next: { guid: "b", taken: "2026-08-03", index: 2 } }, { looks: PRESETS, total: 9, now: NOW })}</p>`,
+    caption: `<p>${renders.paperCaptionHtml(paper(), { showing: { guid: "a", taken: "2026-08-14", index: 4 }, next: { guid: "b", taken: "2026-08-03", index: 2 } }, { looks: PRESETS, total: 9, now: NOW })}</p>`,
+    // "Up next" (PIXD-219): a photo chosen to come, the next one of its order while it is rendered, a pause, a
+    // comparison on its way; and its when, as an OpenPaper frame and as the others say it.
+    next: [
+      renders.paperNext(paper({ photoLooks: { b: "vivid" } }), { showing: { guid: "a", taken: "2026-08-14" }, next: { guid: "b", taken: "2026-08-03", index: 2, previewKey: "k" } }, { looks: PRESETS, total: 9, now: NOW }),
+      renders.paperNext(paper({ render: { ...paper().render, guid: "b", state: "rendering", progress: 0.4, etaMs: 9000 } }), { showing: { guid: "a", taken: "2026-08-14" }, next: null }, { looks: PRESETS, total: 9, now: NOW }),
+      renders.paperNext(paper({ paused: true, pauseTaken: true }), { showing: { guid: "a", taken: "2026-08-14" }, next: null }, { looks: PRESETS, total: 9, now: NOW }),
+      renders.paperNext(comparing(), { showing: { guid: "a", taken: "2026-08-14" } }, { looks: PRESETS, total: 9, now: NOW }),
+      parts.frameNext({ ...inkplate, capabilities: ["images"] }, { showing: { guid: "a", nextChangeAt: NOW + 90_000_000 }, next: { guid: "b", previewKey: "k", taken: "2026-08-03", index: 2, handed: true } }, NOW, 9),
+    ].map((one) => `<div>${one.html}</div>`).join("") + `<div>${openpaper.openPaperWhenHtml(paper(), NOW)}${openpaper.openPaperWhenHtml(paper({ nextFetchAt: NOW - 1 }), NOW)}${openpaper.openPaperWhenHtml(paper({ nextFetchAt: null }), NOW)}${parts.whenHtml(NOW + 90_000_000, NOW)}</div>`,
     alert: `<p>${renders.renderAlertHtml(paper({ render: { ...paper().render, state: "failed", error: "x" } }), PRESETS)}</p>`,
     status: openpaper.openPaperStatusHtml(paper({ render: { ...paper().render, state: "rendering", progress: 0.4, etaMs: 9000 } }), NOW) + openpaper.nextPictureItem({ state: "failed" }),
     // What waits for the frame and what was sent to it, a line each (PIXD-191).
@@ -1510,7 +1645,7 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
     paused:
       parts.chipsHtml(paper({ paused: true, pauseTaken: true }), {}, NOW) +
       parts.chipsHtml({ ...inkplate, paused: true, pauseTaken: false }, {}, NOW) +
-      `<div>${openpaper.openPaperStatusHtml(paper({ paused: true, pauseTaken: true }), NOW)}${parts.statusHtml({ ...inkplate, paused: false, pauseTaken: false }, {})}</div>`,
+      `<div>${openpaper.openPaperStatusHtml(paper({ paused: true, pauseTaken: true }), NOW)}${parts.statusHtml({ ...inkplate, paused: false, pauseTaken: false })}</div>`,
     lookField: looks.lookFieldHtml(paper(), "fp-look-s"),
     ownLook: `<p>${renders.paperCaptionHtml(paper({ photoLooks: { a: "vivid" } }), { showing: { guid: "a", taken: "2026-08-14" } }, { looks: PRESETS, total: 9, now: NOW })}</p>`,
   };
@@ -1544,8 +1679,10 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
   // States the scripts set as attributes have their rules too.
   for (const selector of ['.lk-sw[data-loaded] .lk-img', '.lk-sw[data-loaded][data-dots] .lk-loupe', '.mx-pv[data-loaded] .mx-view img', '.rc[data-level="warn"] .rc-meter i', '.rc[data-level="none"] .rc-meter i', ".fs-row.off .fs-c", ".fp-change.bad", ".rk.use::before", ".lk:has(.lk-pick input:checked)", ".mx-o input:checked + .mx-r"])
     assert.ok(css.includes(selector), selector);
-  // Wide or narrow, the pane holds: two columns from 1321 px, the frame beside its panel above the settings down to 901 px.
-  assert.match(css, /@media \(min-width:901px\) and \(max-width:1320px\)\{\s*\.adm-fslot \.p-frames \.fx-card:has\(\.dv\[data-kind="openpaper"\]\) \.fc-body\{grid-template-columns:minmax\(0,1fr\)\}\s*\.adm-fslot \.p-frames \.fx-card:has\(\.dv\[data-kind="openpaper"\]\) \.fc-device\{display:grid;grid-template-columns:184px minmax\(0,360px\);/);
+  // Wide or narrow, the page holds, by the room its card has (PIXD-219; test/frames/admin.test.js has the whole of
+  // it): two columns from 760 px of card, the frame beside its own lines above the rest down to 480 px.
+  assert.match(css, /@container fxc \(min-width:760px\)\{\s*\.p-frames \.fx-card\[data-open\] \.fc-body\{grid-template-columns:320px minmax\(0,1fr\)\}/);
+  assert.match(css, /@container fxc \(min-width:480px\) and \(max-width:759\.98px\)\{\s*\.p-frames \.fx-card\[data-open\] \.fc-device\{display:grid;grid-template-columns:minmax\(0,200px\) minmax\(0,1fr\);/);
   const own = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
   assert.doesNotMatch(own.slice(own.indexOf("PIXD-190; looks.js")), /\border\s*:|!important/, "no flex order and nothing forced in the new rules");
   // Icons: all from the sprite; the one this design adds sits on the same grid, centred.
@@ -1779,15 +1916,21 @@ test("frame drawing (OpenPaper, B7): without a picture it says how that picture'
   // The render pixdcon reports is another picture's (the next one is due, the drawing shows the one offered): nothing
   // of it is said of this picture.
   assert.equal(drawn({ state: "failed", error: "x", guid: "AAAA-2" }), "No preview This picture's preview could not be loaded. Trying again shortly.");
-  // The drawn picture is the one chosen to come, a comparison's photo, or the test card: the render that is that picture's.
-  assert.match(drawn({ state: "queued", guid: "AAAA-2" }, "failed", { showing: { guid: "AAAA-1" }, next: { guid: "AAAA-2" } }), /^Queued/);
-  assert.match(drawn({ state: "missing", guid: "AAAA-3" }, "failed", showing, { testCard: true, comparison: { guid: "AAAA-3" } }), /^Not rendered yet/);
+  // The drawn picture is what is on the frame (PIXD-219): the photo it has, or a comparison's photo or the test card
+  // once the frame has that. A photo chosen to come, and a card that is still on its way, are drawn beside it: their
+  // render says nothing of this picture.
+  assert.equal(drawn({ state: "queued", guid: "AAAA-2" }, "failed", { showing: { guid: "AAAA-1" }, next: { guid: "AAAA-2" } }), "No preview This picture's preview could not be loaded. Trying again shortly.");
+  assert.equal(drawn({ state: "missing", guid: "AAAA-3" }, "failed", showing, { testCard: true, comparison: { guid: "AAAA-3" } }), "No preview This picture's preview could not be loaded. Trying again shortly.");
+  assert.match(drawn({ state: "missing", guid: "AAAA-3" }, "failed", showing, { testCard: true, comparison: { guid: "AAAA-3", offered: true } }), /^Not rendered yet/);
   assert.match(drawn({ state: "failed", error: "Render timed out", guid: "test-card" }, "failed", showing, { testCard: true, comparison: null }), /^Not rendered Render timed out/);
+  assert.equal(drawn({ state: "failed", error: "Render timed out", guid: "test-card" }, "failed", showing, { testCard: true, comparison: null, pictureActions: [{ kind: "Test card", status: "pending" }] }), "No preview This picture's preview could not be loaded. Trying again shortly.", "a test card on its way is not on the frame");
+  // A frame that has no picture yet (before its first fetch) says so; what it gets then is beside it, "Up next".
+  assert.equal(drawn({ state: "ready", guid: "AAAA-2" }, "empty", { showing: null, next: { guid: "AAAA-2" } }), "Nothing on it yet The frame gets its first picture at its first fetch.");
   // pixdcon's words are escaped; the other frames' drawings say what they said.
   assert.match(deviceEmptyHtml(paper({ render: { ...paper().render, state: "failed", error: "<b>x</b>" } }), album, "failed", showing), /&lt;b&gt;x&lt;\/b&gt;\./);
   const ink = { name: "inkplate6", type: "inkplate", capabilities: ["images"], render: { guid: "AAAA-1", state: "failed" } };
   assert.equal(text(deviceEmptyHtml(ink, album, "failed", showing)), "Preview not ready pixdcon is still rendering this picture. Trying again shortly.");
-  assert.equal(text(deviceEmptyHtml(paper(), { set: false }, "empty", showing)), "No album yet Set the album link above and this frame gets its pictures.");
+  assert.equal(text(deviceEmptyHtml(paper(), { set: false }, "empty", showing)), "No album yet Set the album link on the Photos page and this frame gets its pictures.");
   // The page hands the drawing which picture it is of, and asks for a preview that failed again once its render is there.
   const page = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const paint = functionSource(page, "paintDevice");

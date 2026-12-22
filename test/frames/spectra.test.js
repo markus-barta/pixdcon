@@ -27,6 +27,10 @@ const { chipsHtml, factsHtml, captionHtml } = await import(
 const { formHtml } = await import(
   new URL("../../web/frames/settings.js", import.meta.url).href
 );
+/** @type {any} */
+const battery = await import(
+  new URL("../../web/frames/battery.js", import.meta.url).href
+);
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
 
 test("Spectra: only bytes that do not decode are a broken photo; a file that cannot be read or a crop outside the photo has its own code (PIXD-178)", async (t) => {
@@ -219,10 +223,19 @@ test("OpenPaper page: URL from opened address and 128-character limit; volts/low
   ])
     assert.ok(form.includes(`data-key="${key}"`), key);
   assert.doesNotMatch(form, /data-key="gamma"/);
+  // What it was given last is what is on it: said in the words of every frame (the gallery's too). That pixdcon
+  // cannot see the panel is said where a change waits to be confirmed, in the status line.
   assert.match(
     captionHtml(frame, { offered: true, taken: "2026-01-01" }, Date.now()),
-    /Offered to the frame/,
+    /<b>On the frame now<\/b> · taken 1 Jan 2026/,
   );
+  // An answer without `power` (a pixdcon from before PIXD-218): the voltage alone, as the page said it, and no
+  // percentage is made up from it.
+  const { powerChipHtml, powerOf } = battery;
+  const onBattery = { ...frame, state: { ...frame.state, usb: false } };
+  assert.match(powerChipHtml(powerOf(onBattery), Date.now(), "#"), /<span class="num">4\.20 V<\/span><span class="chip-d">low<\/span><\/a>$/);
+  assert.match(powerChipHtml(powerOf(frame), Date.now(), "#"), /<span>On USB<\/span><\/a>$/, "plugged in, its voltage says nothing of its batteries");
+  for (const one of [frame, onBattery]) assert.doesNotMatch(powerChipHtml(powerOf(one), Date.now(), "#"), /%/);
 });
 
 test("OpenPaper connection sheet: copies all three fields, works without clipboard, and dismissal removes the values", async () => {
@@ -382,7 +395,7 @@ test("Spectra comparison: four labelled quarters share exactly one crop, JJN/Sie
 });
 
 test("OpenPaper page: list/card preview identity changes with delivered photo and card mode; password cancellation never writes", async () => {
-  const { openPaperPreview, renewOpenPaperPassword } = await import(
+  const { openPaperPreview, openPaperNextPreview, renewOpenPaperPassword } = await import(
     new URL("../../web/frames/openpaper.js", import.meta.url).href
   );
   const frame = { name: "paper", type: "openpaper", settingsRev: 1 };
@@ -400,11 +413,21 @@ test("OpenPaper page: list/card preview identity changes with delivered photo an
       .key,
     "comparison",
   );
-  assert.match(
-    openPaperPreview(frame, { next: { guid: "next", previewKey: "next-key" } })
-      .src,
-    /photo=next&/,
-  );
+  // A photo chosen to come is not on the frame (PIXD-219): the list and the frame's drawing stay with what it has,
+  // and the chosen one is drawn beside it, by its own identity.
+  const chosen = { next: { guid: "next", previewKey: "next-key" } };
+  assert.equal(openPaperPreview(frame, chosen), null, "nothing is on it yet");
+  assert.match(openPaperPreview(frame, { ...chosen, showing: { guid: "A", previewKey: "a" } }).src, /photo=A&r=a$/);
+  assert.match(openPaperNextPreview(frame, chosen).src, /photo=next&r=next-key$/);
+  // Without a choice: the photo pixdcon renders ahead, when it is another than the one on the frame; a card that
+  // is still to come, by the card's key; and nothing when no other picture is to come.
+  const ahead = { ...frame, render: { id: "r2", guid: "B", state: "ready" } };
+  assert.match(openPaperNextPreview(ahead, { showing: { guid: "A", previewKey: "a" } }).src, /photo=B&r=r2$/);
+  assert.equal(openPaperNextPreview(ahead, { showing: { guid: "B", previewKey: "b" } }), null);
+  const waiting = { ...frame, testCard: true, cardKey: "card", pictureActions: [{ kind: "Test card", status: "pending" }] };
+  assert.deepEqual([openPaperNextPreview(waiting, { showing: { guid: "A", previewKey: "a" } })?.key, openPaperPreview(waiting, { showing: { guid: "A", previewKey: "a" } })?.key], ["card", "a"], "a card on its way is what comes; the frame still has its photo");
+  const there = { ...waiting, pictureActions: [{ kind: "Test card", status: "sent" }] };
+  assert.deepEqual([openPaperNextPreview(there, { showing: { guid: "A", previewKey: "a" } }), openPaperPreview(there, { showing: { guid: "A", previewKey: "a" } })?.key], [null, "card"], "once it went out the card is on the frame");
   const global = /** @type {any} */ (globalThis);
   const savedFetch = global.fetch;
   let requests = 0,
