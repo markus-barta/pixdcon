@@ -287,24 +287,31 @@ const FLAT = 3;
 /** The black-to-white axis at a lightness. @param {number} L @param {number} c 1 for a*, 2 for b* */
 const axis = (L, c) =>
   inks[0][c] + (inks[1][c] - inks[0][c]) * clamp((L - inks[0][0]) / (inks[1][0] - inks[0][0]));
-/** Pixels looked at to see how much of its contrast a photo keeps. */
-const SAMPLE = 20_000;
+/** Pixels looked at to see whether a photo has lost its contrast, and for each share of its colour tried then. */
+const SAMPLE = 20_000,
+  SAMPLE_EACH = 5_000;
 /** How much of a photo's contrast its mixtures keep, from an even sample of its pixels: the slope of their lightness over
  * the photo's. 1 for a flat photo.
- * @param {Target} target @param {number} [part] how much of each colour, as its distance from the axis, is asked for */
-export function contrastKept({ lab: [L, A, B], allowed, width }, part = 1) {
+ * @param {Target} target @param {number} [part] how much of each colour, as its distance from the axis, is asked for
+ * @param {number} [sample] how many pixels */
+export function contrastKept({ lab: [L, A, B], allowed, width }, part = 1, sample = SAMPLE) {
   load(allowed);
-  // Every so many rows, every so many pixels, each row begun elsewhere: from every part of the photo, whatever its width.
-  const step = Math.ceil(Math.sqrt(L.length / SAMPLE)),
-    height = L.length / width;
+  // One pixel from every cell of a grid, each elsewhere in its cell: from every part of the photo, whatever its size and
+  // whichever row or column is unlike the others.
+  const step = Math.ceil(Math.sqrt(L.length / sample)),
+    height = L.length / width,
+    within = (/** @type {number} */ cell) => Math.floor(((cell * 0.618) % 1) * step);
   const p = [0, 0, 0, 0, 0, 0];
   let n = 0,
     x = 0,
     y = 0,
     xx = 0,
     xy = 0;
-  for (let row = 0; row < height; row += step)
-    for (let col = Math.floor(row * 0.618) % step; col < width; col += step) {
+  for (let v = 0; v * step < height; v++)
+    for (let u = 0; u * step < width; u++) {
+      const row = v * step + within(u),
+        col = u * step + within(v);
+      if (row >= height || col >= width) continue;
       const i = row * width + col,
         l = L[i],
         a0 = axis(l, 1),
@@ -328,13 +335,10 @@ export function contrastKept({ lab: [L, A, B], allowed, width }, part = 1) {
  * @param {Target} target @returns {Target} */
 export function withinReach(target) {
   if (target.mono || contrastKept(target) >= CONTRAST_LOST) return target;
-  // From the most colour down, since less of it does not always keep more: the first that is enough, then as much more
-  // as still is.
-  let part = 15 / 16;
-  while (part > 0 && contrastKept(target, part) < CONTRAST_KEPT) part -= 1 / 16;
+  // From the most colour down in small steps, since less of it does not always keep more: the first that is enough.
+  let part = 63 / 64;
+  while (part > 0 && contrastKept(target, part, SAMPLE_EACH) < CONTRAST_KEPT) part -= 1 / 64;
   if (part <= 0) return target;
-  for (const more of [1 / 32, 1 / 64])
-    if (contrastKept(target, part + more) >= CONTRAST_KEPT) part += more;
   const [L, A, B] = target.lab;
   for (let i = 0; i < L.length; i++) {
     const a0 = axis(L[i], 1),

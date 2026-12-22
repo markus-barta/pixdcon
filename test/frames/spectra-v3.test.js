@@ -46,9 +46,9 @@ test("Spectra v3: repeatability, research parity and mixture preparation", () =>
       );
   }
 });
-/** A scene of soft shapes, light to dark, in the light of one colour. @param {number[]} light linear RGB */
-function litBy(light) {
-  const w = 192, h = 192;
+/** A scene of soft shapes, light to dark, in the light of one colour. @param {number[]} light linear RGB @param {number} [size] */
+function litBy(light, size = 192) {
+  const w = size, h = size;
   const pixels = new Uint8Array(3 * w * h);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
@@ -107,12 +107,24 @@ test("Spectra (PIXD-216): a photo in violet light keeps its light and dark with 
 });
 
 test("Spectra (PIXD-216): a photo keeps as much of its colour as its light and dark allow, though less colour does not always keep more of them", () => {
-  const target = tone({ rgb: Uint8Array.from({ length: 3 * 1200 * 160 }, (_, i) => [210, 70, 200][i % 3] + 32 * (2 * ((Math.floor(i / 3) % 1200) / 1199) - 1)), width: 1200, height: 160, saturation: 1.3 }, "feedback", 63);
-  const before = target.lab.map((plane) => plane.slice());
-  assert.ok(contrastKept(target) < CONTRAST_LOST);
-  withinReach(target);
-  const share = (target.lab[1][600] - 0.92) / (before[1][600] - 0.92);
-  assert.ok(share > 0.6 && share < 0.95, `it keeps ${share.toFixed(2)} of it`);
+  for (const colour of [[210, 70, 200], [190, 80, 210]]) {
+    const target = tone({ rgb: Uint8Array.from({ length: 3 * 1200 * 160 }, (_, i) => colour[i % 3] + 32 * (2 * ((Math.floor(i / 3) % 1200) / 1199) - 1)), width: 1200, height: 160, saturation: 1.3 }, "feedback", 63);
+    const before = target.lab.map((plane) => plane.slice());
+    assert.ok(contrastKept(target) < CONTRAST_LOST);
+    withinReach(target);
+    const share = (target.lab[1][600] - 0.92) / (before[1][600] - 0.92);
+    assert.ok(share > 0.6 && share < 0.95, `${colour}: it keeps ${share.toFixed(2)} of it`);
+    assert.ok(contrastKept(target) > CONTRAST_KEPT - 0.03, `${colour}: its light and dark are there: ${contrastKept(target).toFixed(2)}`);
+  }
+});
+
+test("Spectra (PIXD-216): one light row or column more or less, wherever it is, is not what a photo is judged by", () => {
+  const kept = [300, 301, 302, 303].flatMap((line) => [true, false].map((across) => {
+    const scene = litBy([0.45, 0.035, 1.35], 640);
+    for (let k = 0; k < 640; k++) scene.rgb.fill(255, 3 * (across ? line * 640 + k : k * 640 + line), 3 * (across ? line * 640 + k : k * 640 + line) + 3);
+    return contrastKept(tone({ ...scene, saturation: 1 }, "feedback", 63));
+  }));
+  assert.ok(Math.max(...kept) - Math.min(...kept) < 0.03, kept.map((one) => one.toFixed(3)).join(" "));
 });
 
 test("Spectra (PIXD-216): a photo that keeps its contrast is not touched: grey, warm, blue and green light, and a scene of many colours", () => {
