@@ -354,56 +354,6 @@ export function pageCondition(state) {
 }
 
 // ---------------------------------------------------------------------------
-// Devices table: the Showing column
-// ---------------------------------------------------------------------------
-
-/**
- * The scene select: groups as v1 (Scenes for the device type, Built-in
- * modes, None). An active scene that is not registered, or not for this
- * type, is listed as such instead of falling back to another entry (B-069).
- *
- * @param {ClientState} state
- * @param {any} view
- * @returns {{groups: Array<{label: string, options: Array<{value: string, label: string}>}>, value: string}}
- */
-export function sceneChoices(state, view) {
-  const type = view.type;
-  const showing = view.desired?.scene?.scene ?? "";
-  const scenes = (state.scenes ?? []).filter(
-    (/** @type {any} */ s) => !s.deviceType || s.deviceType === type,
-  );
-  const sceneOptions = scenes.map((/** @type {any} */ s) => ({
-    value: s.key,
-    label: s.status === "broken" ? `${s.pretty_name || s.key} (broken)` : s.pretty_name || s.name || s.key,
-  }));
-  const builtins = (state.builtins?.[/** @type {"ulanzi"|"pixoo"} */ (type)] ?? []).map(
-    (/** @type {any} */ m) => ({ value: m.key, label: m.label }),
-  );
-  const known = new Set([
-    ...sceneOptions.map((o) => o.value),
-    ...builtins.map((o) => o.value),
-    "",
-  ]);
-  if (showing && !known.has(showing)) {
-    const registered = sceneMeta(state, showing);
-    sceneOptions.push({
-      value: showing,
-      label: registered
-        ? `${sceneName(state, showing, type)} (for another display type)`
-        : `${showing} (not registered)`,
-    });
-  }
-  return {
-    groups: [
-      { label: "Scenes", options: sceneOptions },
-      { label: "Built-in modes", options: builtins },
-      { label: "Nothing", options: [{ value: "", label: "None (idle)" }] },
-    ],
-    value: showing,
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Devices rows (PIXD-114, package 1): the start page is the remote control.
 // Every cell is one control with one reserved line of 18 px under it; these
 // are the texts of those lines. Busy labels and failures are not here: they
@@ -458,16 +408,20 @@ export function deviceCondition(state, view, local = {}) {
         ? String(held.value ?? held.raw ?? "")
         : String(blobEntry(held, view.name)?.ip ?? view.desired?.address?.value ?? "");
     return {
-      text: `On hold: its address comes from an override (${address}) that the MQTT broker has not confirmed since the reconnect at ${reconnectAt(state)}. Clear the override under Advanced to use the address in config.json.`,
+      text: `On hold: its address comes from an override (${address}) that the MQTT broker has not confirmed since the reconnect at ${reconnectAt(state)}. Clear the override under ${clearedAt(held)} to use the address in config.json.`,
       cls: "",
       icon: null,
       dot: "idle",
     };
   }
-  if (switchedOffBy(view, state.overlays))
-    return { text: "Disabled by an override. Clear the override under Advanced to use the display again.", cls: "", icon: null, dot: "idle" };
+  const off = switchedOffBy(view, state.overlays);
+  if (off)
+    return { text: `Disabled by an override. Clear the override under ${clearedAt(off)} to use the display again.`, cls: "", icon: null, dot: "idle" };
   return page;
 }
+
+/** @param {any} record an override that acts on a display @returns {string} where its Clear is: one record for every display is System's */
+const clearedAt = (record) => (record.kind === "blob" ? "System → Overrides" : "Advanced");
 
 /**
  * A preview of settings that failed, as the title status line and the

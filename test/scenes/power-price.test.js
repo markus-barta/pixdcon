@@ -248,19 +248,44 @@ test("power_price draws a past day's prices once fetched, and today's again afte
   s.send(SOLAR, "2");
   const today = await s.area();
   await s.choose(DAY);
-  assert.deepEqual(s.urls, [`https://api.awattar.at/v1/marketdata?start=${dayStart}&end=${dayStart + 24 * HOUR}`]);
+  assert.deepEqual(s.urls, [`https://api.awattar.at/v1/marketdata?start=${dayStart}&end=${dayStart + 48 * HOUR}`]);
   assert.deepEqual(s.reports, [{ day: DAY, state: "ready" }]);
   assert.notEqual(await s.area(), today);
   // 85.4 ct at 10:00: a full white bar and six red pixels above it, not seven.
   assert.deepEqual(s.pixel(32, 52), [100, 100, 100].map((v) => Math.round(v * 220 / 255)));
   assert.deepEqual([27, 26].map((y) => s.pixel(32, y)[0] > 100 && s.pixel(32, y)[1] === 0), [true, false]);
   const [red, green] = s.pixel(12 + 2 * 24, 50);
-  assert.equal(red, green, "the next day's hour is not drawn: only the grey grid is there");
+  assert.equal(red, green, "in the morning the next day's prices were not known: only the grey grid is there");
   await s.choose(null);
   assert.equal(await s.area(), today);
   await s.choose(DAY);
   assert.equal(s.urls.length, 1, "kept in memory");
   assert.equal(s.reports.length, 2);
+});
+
+test("power_price: a past day's afternoon goes on into the next day like today's, to the pixel but for its date", async (t) => {
+  const prices = Array.from({ length: 48 }, (_, i) => 5 + ((i * 7) % 23));
+  const parts = [[24, 0, 64, 10], [0, 29, 64, 64]]; // the price, and the chart below the moon
+  const cut = (s) => Promise.all(parts.map((part) => s.area(...part)));
+  const s = await setup(t, { instant: "2026-12-22T14:15:00+01:00", settings: { uv_index: false, show_battery: false }, web: () => awattar(dayStart, [...prices, 99]) });
+  s.send(PRICE, topicList("2026-12-22T00:00:00+01:00", prices));
+  const today = await cut(s);
+  await s.choose(DAY);
+  assert.deepEqual(await cut(s), today);
+});
+
+test("power_price: without the next day its hours stay empty; without the chosen day there is no data, whatever follows", async (t) => {
+  let answer = awattar(dayStart, Array(24).fill(15));
+  const s = await setup(t, { instant: "2026-12-22T14:15:00+01:00", settings: { uv_index: false }, web: () => answer });
+  const bars = async () => {
+    await s.area();
+    return Array.from({ length: 26 }, (_, slot) => s.pixel(12 + 2 * slot, 45)).filter(([red, green]) => red !== green).length;
+  };
+  await s.choose(DAY);
+  assert.deepEqual([s.reports.at(-1).state, await bars()], ["ready", 11], "noon to midnight, one of them white");
+  answer = awattar(dayStart, Array(24).fill(15));
+  await s.choose("2026-12-02");
+  assert.deepEqual([s.reports.at(-1).state, await bars()], ["no_data", 0]);
 });
 
 test("power_price: a past day's date stands where the clock was, with the year when it is not this one", async (t) => {
@@ -314,7 +339,7 @@ test("power_price: a day without data and a failed one are said once, never fetc
   answer = null;
   await s.choose(DAY);
   assert.equal(s.reports.at(-1).state, "failed");
-  assert.ok(s.reports.at(-1).message);
+  assert.equal(s.reports.at(-1).message, "awattar.at did not answer.");
   await s.area();
   t.mock.timers.tick(20 * 60_000);
   await s.settle();
@@ -350,7 +375,7 @@ test("power_price asks for exactly the 25 hours of 25 October, and draws them al
   const from = Date.parse("2026-10-25T00:00:00+02:00");
   const s = await setup(t, { instant: "2026-12-22T09:15:00+01:00", settings: { uv_index: false }, web: () => awattar(from, Array(26).fill(15)) });
   await s.choose("2026-10-25");
-  assert.ok(s.urls.at(-1).endsWith(`start=${from}&end=${from + 25 * HOUR}`));
+  assert.ok(s.urls.at(-1).endsWith(`start=${from}&end=${from + 49 * HOUR}`));
   await s.area();
   assert.deepEqual([24, 25].map((slot) => s.pixel(12 + 2 * slot, 45)[0] > 60), [true, false]);
   assert.ok(s.pixel(12 + 2 * 10, 56)[0] > 150, "9:15 is the eleventh hour of that day");

@@ -50,14 +50,16 @@ const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row
 let root = null;
 /** @type {(() => void)|null} */
 let unsubscribe = null;
-/** @type {{name: string, tab: "shows"|"settings"|"advanced", recovery: boolean}} recovery: the address asks for the help of the display, once */
+/** @type {{name: string, tab: "shows"|"settings"|"advanced", recovery: boolean}} recovery: the address asks for the help of the display */
 let route = { name: "", tab: "shows", recovery: false };
 /** What the sidebar was built from: its rows are built anew only when it changes. */
 let listSig = "";
 /** Thumbnails of the pixel displays in the sidebar, by name. @type {Map<string, {preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}>} */
 const thumbs = new Map();
-/** The pixel display whose pane is mounted, and the tab it was given. @type {{name: string, tab: string}|null} */
+/** The pixel display whose pane is mounted, and what of its address it was given. @type {{name: string, tab: string, recovery: boolean}|null} */
 let pane = null;
+/** A pane is being taken away: what it publishes meanwhile must not mount the next one into the same place. */
+let leaving = false;
 
 /**
  * The pane of a pixel display (pages/device.js): another display is another
@@ -67,17 +69,22 @@ let pane = null;
  * @param {string} name
  */
 function showPixel(name) {
+  // The pane's end can publish to the store at once, and the render that follows comes here again.
+  if (leaving) return;
   const host = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
   if (pane && pane.name !== name) {
-    // Taken first: the pane's end can publish to the store at once, and the render that follows comes here again.
     pane = null;
-    pixelPane.unmount();
+    leaving = true;
+    try {
+      pixelPane.unmount();
+    } finally {
+      leaving = false;
+    }
   }
-  if (!name || (pane && pane.tab === route.tab && !route.recovery)) return;
+  if (!name || (pane && pane.tab === route.tab && pane.recovery === route.recovery)) return;
   const params = { name, tab: route.tab, ...(route.recovery ? { recovery: "1" } : {}) };
-  route.recovery = false;
   const mounted = pane !== null;
-  pane = { name, tab: route.tab };
+  pane = { name, tab: route.tab, recovery: route.recovery };
   if (mounted) pixelPane.update(params);
   else pixelPane.mount(host, params);
 }
@@ -471,13 +478,20 @@ function onInput(event) {
   paintAdd();
 }
 
-/** @param {KeyboardEvent} event the arrows walk the sidebar and the tabs */
+/** @param {KeyboardEvent} event the arrows walk the sidebar, the tabs and the choices */
 function onKeydown(event) {
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (!target || !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   const tab = target.closest(".adm-tab");
   const row = target.closest(".adm-row");
-  if (tab && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+  const choice = target.closest(".adm-choice");
+  if (choice) {
+    // What the display can show: the arrows go from one to the next, around the ends; Enter or space shows it.
+    const all = /** @type {HTMLElement[]} */ ([...(choice.closest(".adm-choices")?.querySelectorAll(".adm-choice") ?? [])]);
+    const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : all.length - 1;
+    event.preventDefault();
+    all[(all.indexOf(/** @type {HTMLElement} */ (choice)) + step) % all.length]?.focus();
+  } else if (tab && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     const all = /** @type {HTMLElement[]} */ ([...(tab.parentElement?.querySelectorAll(".adm-tab") ?? [])]);
     const next = all[(all.indexOf(/** @type {HTMLElement} */ (tab)) + (event.key === "ArrowRight" ? 1 : all.length - 1)) % all.length];
     event.preventDefault();
@@ -527,7 +541,7 @@ export const page = {
         <div class="adm-none" role="status"></div>
         <div class="adm-pixel" hidden></div>
         <div class="adm-fslot" data-wall-frames data-admin-frames hidden>
-          <header class="adm-head adm-fhead"><div class="adm-ht"><h2 class="adm-name"></h2><p class="adm-hw"></p><div class="p-frames adm-chips" role="group" aria-label="Status"></div></div></header>
+          <header class="adm-head adm-fhead"><div class="adm-ht"><h2 class="adm-name" tabindex="-1"></h2><p class="adm-hw"></p><div class="p-frames adm-chips" role="group" aria-label="Status"></div></div></header>
           <div class="adm-ftabs"></div>
         </div>
       </section>
@@ -544,7 +558,8 @@ export const page = {
     const onTab = Boolean(/** @type {any} */ (document.activeElement)?.closest?.(".adm-tab"));
     route = { name: params.name ?? "", tab: tabOf(params.tab), recovery: params.recovery === "1" };
     render();
-    if (onTab)
+    // The help can have opened meanwhile: the focus is in it and stays there.
+    if (onTab && !document.activeElement?.closest?.(".scrim"))
       /** @type {HTMLElement|undefined} */ ([...(root?.querySelectorAll('.adm-tab[aria-selected="true"]') ?? [])].find((tab) => !tab.closest("[hidden]")))?.focus();
     const shown = /** @type {HTMLElement|null} */ (root?.querySelector(".adm-pane"));
     if (shown && !wide()) shown.scrollIntoView?.({ block: "start" });

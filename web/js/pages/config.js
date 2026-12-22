@@ -99,7 +99,7 @@ function rowHtml(state, view) {
   const scene = view.desired?.scene ?? {};
   const choice = view.desired?.choice ?? {};
   const isOpen = open === view.name;
-  const choiceName = choice.scene ? sceneName(state, choice.scene, view.type) : "None";
+  const choiceName = choice.scene ? sceneName(state, choice.scene, view.type) : "Nothing";
   let choiceCell = esc(choiceName);
   if (view.origin === "blob")
     choiceCell += `<span class="ovm">${icon("layers")} from an MQTT override · not saved</span>`;

@@ -239,7 +239,7 @@
   .adm-fit{justify-content:flex-start;text-align:left}
 }
 
-/* Photos (PIXD-148): the frames part's album card, opened, with the left-out photos; no frame cards */
+/* Photos (PIXD-148): the frames part's album card, opened, with the hidden photos; no frame cards */
 .ph-slot[data-album-page] .p-frames .fx-album{display:grid}
 .ph-slot[data-album-page] .p-frames .fx-card{display:none}
 .ph-slot[data-album-page] .p-frames .fa-toggle{display:none}

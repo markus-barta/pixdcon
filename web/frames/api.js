@@ -57,10 +57,19 @@ async function ask(path, request) {
   if (!response.ok) {
     // The frames API says why in `error`, a sentence; the device API's envelope has it in `error.message`. Anything else: the status.
     const why = typeof answer?.error === "string" ? answer.error : typeof answer?.error?.message === "string" ? answer.error.message : "";
-    throw new Error(why || `pixdcon answered ${response.status}`);
+    throw Object.assign(new Error(why || `pixdcon answered ${response.status}`), { refused: response.status });
   }
   if (answer === null || typeof answer !== "object") throw new Error("pixdcon's answer was not readable");
   return answer;
+}
+
+/**
+ * Did pixdcon answer a call with a refusal? Then nothing of it was carried out. Any other failure (no connection,
+ * no answer in time, an answer that was cut) leaves that open: pixdcon may have carried it out (PIXD-200).
+ * @param {unknown} error
+ */
+export function refused(error) {
+  return error instanceof Error && typeof (/** @type {any} */ (error).refused) === "number";
 }
 
 /** Did a call run out of its time? @param {unknown} error */

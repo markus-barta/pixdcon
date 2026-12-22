@@ -90,6 +90,7 @@ export function openEnlargedPreview(device, opener, options = {}) {
       });
     }
     const pv = previewState(state, view);
+    preview.setGrid(Boolean(view.preview?.showGrid));
     // A built-in mode has its tile here too, as in the Display Admin (PIXD-114 B2).
     preview.draw(pv.frame, { veil: pv.veil, reason: pv.reason, spinner: pv.spinner, icon: pv.builtin ? "clock" : null });
     const scale = preview.scale();

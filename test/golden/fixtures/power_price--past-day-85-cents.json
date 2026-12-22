@@ -163,6 +163,102 @@
           {
             "start_timestamp": 1796335200000,
             "marketprice": 290
+          },
+          {
+            "start_timestamp": 1796338800000,
+            "marketprice": 295.5
+          },
+          {
+            "start_timestamp": 1796342400000,
+            "marketprice": 281.6
+          },
+          {
+            "start_timestamp": 1796346000000,
+            "marketprice": 277.74
+          },
+          {
+            "start_timestamp": 1796349600000,
+            "marketprice": 269.77
+          },
+          {
+            "start_timestamp": 1796353200000,
+            "marketprice": 272.38
+          },
+          {
+            "start_timestamp": 1796356800000,
+            "marketprice": 299.03
+          },
+          {
+            "start_timestamp": 1796360400000,
+            "marketprice": 387.26
+          },
+          {
+            "start_timestamp": 1796364000000,
+            "marketprice": 694.32
+          },
+          {
+            "start_timestamp": 1796367600000,
+            "marketprice": 668.18
+          },
+          {
+            "start_timestamp": 1796371200000,
+            "marketprice": 643.46
+          },
+          {
+            "start_timestamp": 1796374800000,
+            "marketprice": 616.8
+          },
+          {
+            "start_timestamp": 1796378400000,
+            "marketprice": 553
+          },
+          {
+            "start_timestamp": 1796382000000,
+            "marketprice": 508.3
+          },
+          {
+            "start_timestamp": 1796385600000,
+            "marketprice": 543.92
+          },
+          {
+            "start_timestamp": 1796389200000,
+            "marketprice": 575.18
+          },
+          {
+            "start_timestamp": 1796392800000,
+            "marketprice": 638.37
+          },
+          {
+            "start_timestamp": 1796396400000,
+            "marketprice": 665.25
+          },
+          {
+            "start_timestamp": 1796400000000,
+            "marketprice": 831.8
+          },
+          {
+            "start_timestamp": 1796403600000,
+            "marketprice": 738.85
+          },
+          {
+            "start_timestamp": 1796407200000,
+            "marketprice": 625.29
+          },
+          {
+            "start_timestamp": 1796410800000,
+            "marketprice": 469.99
+          },
+          {
+            "start_timestamp": 1796414400000,
+            "marketprice": 340.33
+          },
+          {
+            "start_timestamp": 1796418000000,
+            "marketprice": 305.68
+          },
+          {
+            "start_timestamp": 1796421600000,
+            "marketprice": 270.06
           }
         ]
       }
@@ -218,6 +314,6 @@
     ],
     "last": 9.4
   },
-  "note": "The past day 3 December 2026 (PIXD-206) in the evening: the orange date in place of the clock, 85 cents at the most, no battery, no UV index, no solar row.",
+  "note": "The past day 3 December 2026 (PIXD-206) in the evening: the orange date in place of the clock, 85 cents now, 4 December after midnight, no battery, no UV index, no solar row.",
   "history": "2026-12-03"
 }
