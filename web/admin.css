@@ -83,7 +83,8 @@
 .adm-ctl .hint .i{display:inline-block;vertical-align:-2px}
 .adm-ctl .hint .link{height:18px;line-height:18px;vertical-align:bottom}
 .adm-ctl .hint .link[aria-disabled="true"]{color:var(--text-3);cursor:not-allowed;text-decoration:none}
-.adm-ctl .hint .bad,.adm-choice-d.bad{color:var(--bad)}
+.adm-ctl .hint .bad,.adm-choice-d .bad{color:var(--bad)}
+.adm-choice-d .bad{display:block;overflow-wrap:anywhere}
 /* History (PIXD-206): the day as the raised pill between its two arrows, and the way back to today beside them. Where
    Mode and Brightness stand side by side it is a row of its own on their two columns: its line stands beside it. */
 .adm-hist{grid-column:1/-1;min-width:0}

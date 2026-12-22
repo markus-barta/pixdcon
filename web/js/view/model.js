@@ -408,7 +408,7 @@ export function deviceCondition(state, view, local = {}) {
         ? String(held.value ?? held.raw ?? "")
         : String(blobEntry(held, view.name)?.ip ?? view.desired?.address?.value ?? "");
     return {
-      text: `On hold: its address comes from an override (${address}) that the MQTT broker has not confirmed since the reconnect at ${reconnectAt(state)}. Clear the override under ${clearedAt(held)} to use the address in config.json.`,
+      text: `On hold: its address comes from an override (${address}) that the MQTT broker has not confirmed since the reconnect at ${reconnectAt(state)}. ${clearing(held)} to use the address in config.json.`,
       cls: "",
       icon: null,
       dot: "idle",
@@ -416,12 +416,12 @@ export function deviceCondition(state, view, local = {}) {
   }
   const off = switchedOffBy(view, state.overlays);
   if (off)
-    return { text: `Disabled by an override. Clear the override under ${clearedAt(off)} to use the display again.`, cls: "", icon: null, dot: "idle" };
+    return { text: `Disabled by an override. ${clearing(off)} to use the display again.`, cls: "", icon: null, dot: "idle" };
   return page;
 }
 
-/** @param {any} record an override that acts on a display @returns {string} where its Clear is: one record for every display is System's */
-const clearedAt = (record) => (record.kind === "blob" ? "System → Overrides" : "Advanced");
+/** @param {any} record an override that acts on a display @returns {string} how to end it: one record can hold settings of every display, so its Clear, under System, takes more away than this display's */
+const clearing = (record) => (record.kind === "blob" ? "It is part of the config override, which can also hold settings for other displays: change it where it is sent, or clear all of it under System → Overrides," : "Clear the override under Advanced");
 
 /**
  * A preview of settings that failed, as the title status line and the

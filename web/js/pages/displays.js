@@ -578,14 +578,19 @@ export const page = {
   update(params) {
     // A tab taken with the keyboard keeps the focus on the tab bar: its links are drawn anew with the pane.
     const onTab = Boolean(/** @type {any} */ (document.activeElement)?.closest?.(".adm-tab"));
+    const before = route.name;
     route = visit(params);
     render();
-    if (params.add === "1") openAdd();
+    if (params.add === "1") {
+      openAdd();
+      return;
+    }
     // The help can have opened meanwhile: the focus is in it and stays there.
     if (onTab && !document.activeElement?.closest?.(".scrim"))
       /** @type {HTMLElement|undefined} */ ([...(root?.querySelectorAll('.adm-tab[aria-selected="true"]') ?? [])].find((tab) => !tab.closest("[hidden]")))?.focus();
     const shown = /** @type {HTMLElement|null} */ (root?.querySelector(".adm-pane"));
-    if (shown && !wide()) shown.scrollIntoView?.({ block: "start" });
+    // Another display starts at its top; another tab of the same one stays where the tabs are.
+    if (shown && route.name !== before && !wide()) shown.scrollIntoView?.({ block: "start" });
   },
   unmount() {
     openings += 1;

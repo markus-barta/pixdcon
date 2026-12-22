@@ -375,11 +375,13 @@ function choicesHtml(state, view, overlaid, frozen, switching) {
   const own = view.desired?.choice?.scene ?? "";
   // "Showing now" only where it does: not on a display that is dark, away, disabled or preview only.
   const dark = view.desired?.mode?.value === "stop" || view.desired?.enabled === false || view.desired?.output === "shadow" || view.health?.state === "offline";
+  const what = view.desired?.output === "shadow" ? "preview" : "display";
   return choices.items
     .map((o) => {
       const fit = fitOf(o.meta, o.value, view);
       const now = o.value === choices.value;
-      const about = o.meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? "pixdcon stops drawing. The last picture can stay; Stop turns the display dark." : "");
+      const about = o.meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? `pixdcon stops drawing. The last picture can stay; Stop turns the ${what} dark.` : "");
+      const broken = o.meta?.status === "broken" ? (o.meta.error ?? "This scene could not be loaded.") : "";
       const tag = (switching.busy && switching.value === o.value) || pending === o.value ? "Switching…"
         : now && view.health?.state === "starting" && view.desired?.output !== "shadow" ? "Starting…"
         : now ? (dark ? "Selected" : "Showing now")
@@ -387,7 +389,7 @@ function choicesHtml(state, view, overlaid, frozen, switching) {
         : "";
       return `<li><button class="adm-choice" type="button" data-act="scene" data-scene="${esc(o.value)}" aria-pressed="${now}"${switching.busy || frozen ? " disabled" : ""}>
         <span class="adm-choice-t"><b>${esc(o.label)}</b>${tag ? `<span class="adm-now">${tag}</span>` : ""}</span>
-        ${about ? `<span class="adm-choice-d">${esc(about)}</span>` : ""}${o.meta?.status === "broken" ? `<span class="adm-choice-d bad">${esc(o.meta.error ?? "This scene could not be loaded.")}</span>` : ""}
+        ${about || broken ? `<span class="adm-choice-d">${esc(about)}${broken ? `<span class="bad">${esc(broken)}</span>` : ""}</span>` : ""}
         ${fit.text ? `<span class="adm-fit" data-level="${fit.level}">${esc(fit.text)}<span class="adm-bars" aria-hidden="true"><i></i><i></i><i></i></span></span>` : ""}
       </button></li>`;
     })
@@ -643,6 +645,9 @@ function drawMode(view, q, frozen, mqttBlocked) {
     setAttr(button, "title", mqttBlocked ? "Needs MQTT, which is offline" : value === "play" && mode.value === "play" ? "Press again to connect to the display anew" : null);
   }
   const hint = q(".mode-hint");
+  const shadow = view.desired?.output === "shadow";
+  // Dark only once the display took it; one that is away gets it with its next answer, a disabled one not at all.
+  const stopped = shadow ? "the preview is dark" : view.effective?.phase === "stopped" ? "the display is dark" : view.desired?.enabled === false ? "the display is disabled" : "the display goes dark as soon as it answers";
   setHtml(
     hint,
     moding.busy
@@ -652,8 +657,8 @@ function drawMode(view, q, frozen, mqttBlocked) {
         : mode.value === "pause"
           ? `Paused${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the picture stays as it is.`
           : mode.value === "stop"
-            ? `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the display is dark.`
-            : "Pause holds the picture. Stop turns the display dark.",
+            ? `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
+            : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
   );
 }
 
@@ -880,7 +885,18 @@ function onInput(event) {
 function hold(input) {
   const view = getState().devices.get(name);
   const field = FIELDS.find((each) => each === input.dataset.field);
-  if (view && field && filledFor === lifeOf(view)) typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
+  if (!view || !field || field === "showGrid" || filledFor !== lifeOf(view)) return;
+  // Undone by hand: a browser then reports no change, so nothing of it may wait to be saved later.
+  if (input.value === savedText(view, field)) unedited(field, view);
+  else typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
+}
+
+/** A field is back to what is saved: nothing is left to save or to say about it. @param {typeof FIELDS[number]} field @param {any} view */
+function unedited(field, view) {
+  const slot = String(slotOf(field, view));
+  typed.delete(slot);
+  forgetIdle((key) => key === slot);
+  render(getState());
 }
 
 /** @param {Event} event a committed value: a text field left or Enter, the slider let go, a switch */
@@ -918,15 +934,8 @@ function commit(known, input) {
   }
   const value = known === "showGrid" ? /** @type {HTMLInputElement} */ (input).checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
   const same = known === "showGrid" || known === "pollMs" ? value === savedField(view, known) : value === savedText(view, known);
-  if (!same) {
-    patch(known, value);
-    return;
-  }
-  // Back to what is saved: nothing is left to say about it.
-  const slot = String(slotOf(known, view));
-  typed.delete(slot);
-  forgetIdle((key) => key === slot);
-  render(getState());
+  if (same) unedited(known, view);
+  else patch(known, value);
 }
 
 /**
