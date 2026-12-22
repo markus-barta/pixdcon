@@ -242,8 +242,8 @@ Comparing the frames with reference pictures is the consumer's job.
 
 ## The web page
 
-`http://<host>:8080` has three entries (PIXD-147): **Displays**, **Photos** (the album and the photos left
-out of the frames) and **System**.
+`http://<host>:8080` has three entries (PIXD-147): **Displays**, **Photos** (the album,
+**Hide photos** and how many photos are hidden) and **System**.
 
 **Displays** lists every display by room, with new frames' pairing requests on top and **Add a display**
 under the list. A display has one page (PIXD-205):
