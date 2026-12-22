@@ -23,7 +23,7 @@
  *   https://air-quality-api.open-meteo.com/v1/air-quality   UV index per hour, as in home.js
  *   homeassistant/sun/sun/elevation   brightness, and day or night for sun and moon
  *
- * An empty topic switches its part off, so the scene also works where there is no solar plant and no battery.
+ * The settings switch the battery and the UV index off; an empty topic switches its part off as well, so the scene also works where there is no solar plant and no battery.
  */
 
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -257,6 +257,8 @@ export default {
   deviceType: "pixoo",
 
   settingsSchema: {
+    show_battery: { type: "boolean", label: "House battery, with its charging sign", group: "Show", default: true },
+    uv_index: { type: "boolean", label: "UV index (from open-meteo.com)", group: "Show", default: true },
     bri_day: { type: "int", label: "Day Brightness", group: "Brightness", default: 100, min: 1, max: 100, step: 1 },
     bri_night: { type: "int", label: "Night Brightness", group: "Brightness", default: 7, min: 1, max: 100, step: 1 },
     price_topic: {
@@ -273,7 +275,6 @@ export default {
     },
     solar_forecast_topic: { type: "string", label: "Solar forecast topic (24 hourly values in Wh); empty: none", group: "Sources", default: "" },
     battery_topic: { type: "string", label: "House battery topic (Sonnen status); empty: no battery", group: "Sources", default: "home/ke/sonnenbattery/status" },
-    uv_index: { type: "boolean", label: "UV index (from open-meteo.com)", group: "Sources", default: true },
     uv_lat: { type: "float", label: "UV Latitude", group: "Sources", default: 47.1, min: -90, max: 90, step: 0.1 },
     uv_lon: { type: "float", label: "UV Longitude", group: "Sources", default: 15.47, min: -180, max: 180, step: 0.01 },
   },
@@ -305,6 +306,8 @@ export default {
     this._uv = { at: 0, tried: 0, busy: false, hours: new Map() };
     this._elevation = null;
     this._brightness = { level: null, at: 0 };
+    // subscribe() calls back a moment later; the start needs the values now.
+    this._configure(context.settings.all());
     this._unsubscribe = context.settings.subscribe((values) => this._configure(values));
     this._startedAt = Date.now();
     this._timer = setInterval(() => this._poll(), 10_000);
@@ -469,8 +472,8 @@ export default {
       await device.drawTextRgbaAligned(text, [x, 2], [255, 255, 255, alpha], "left");
     }
 
-    const { battery_topic: batteryTopic, solar_topic: solarTopic, uv_index: showUv } = this._cfg;
-    if (batteryTopic.trim()) drawBattery(device, images, this._battery && ms - this._battery.at <= BATTERY_STALE ? this._battery : null, 10 + Math.floor(245 * wave(10_500)));
+    const { show_battery: showBattery, battery_topic: batteryTopic, solar_topic: solarTopic, uv_index: showUv } = this._cfg;
+    if (showBattery && batteryTopic.trim()) drawBattery(device, images, this._battery && ms - this._battery.at <= BATTERY_STALE ? this._battery : null, 10 + Math.floor(245 * wave(10_500)));
 
     const price = this._prices.get(hourOf(ms));
     picture(device, images.cent, 56, 2, 250);
