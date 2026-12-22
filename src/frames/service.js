@@ -1081,12 +1081,19 @@ export class FramesService {
     return { guid: photo.guid, version: input.version, source: input.source, aspect: latest.aspect, shape: latest.shape, ...applyManual(decision, latest) };
   }
 
-  /** A small JPEG of a photo, for the page. @param {string} guid */
-  async thumbnail(guid) {
+  /** A small JPEG of a photo, for the page. @param {string} guid @param {string|null} [source] refuse another version (fingerprint) */
+  async thumbnail(guid, source = null) {
     const photo = this.photos.photo(guid) ??
       this.deps.album.photos().find((p) => compact(p.guid) === compact(guid));
     if (!photo) throw new HttpError(404, "unknown_photo", "No such photo in the album");
+    // A crop is for one version of a photo: asked for that one, another is refused, also one that came meanwhile.
+    const version = () => {
+      const now = this.photos.photo(photo.guid);
+      if (source !== null && now && fingerprint(now) !== source) throw new HttpError(409, "photo_changed", "The photo is another version now");
+    };
+    version();
     const bytes = await this.deps.render.thumbnail(photo.file, 320);
+    version();
     if (photo.frame !== undefined && !this.photos.photo(photo.guid)) throw new HttpError(404, "unknown_photo", "This photo was removed");
     return bytes;
   }
@@ -1289,16 +1296,20 @@ export class FramesService {
    * its schedule), or a photo of the album (the one chosen to come next),
    * rendered with its current settings, for the page.
    *
-   * @param {string} name @param {string|null} [guid]
+   * `hangs` is the way the page will turn the picture. It is held against the settings the picture is made with, in
+   * the turn they are read, so the picture is for that way whatever the frame does while it is drawn.
+   *
+   * @param {string} name @param {string|null} [guid] @param {string|null} [hangs] refuse a picture for another way
    */
-  async preview(name, guid = null) {
+  async preview(name, guid = null, hangs = null) {
     const client = this.clients.get(name);
-    if (client.type === "openpaper") return this.openpaper.preview(name, guid);
+    if (client.type === "openpaper") return this.openpaper.preview(name, guid, hangs);
     if (!CLIENT_TYPES[client.type].capabilities.includes("images"))
       throw new HttpError(404, "no_images", `A ${client.type} gets no pictures`);
     const photo = guid ? this.deps.album.photo(guid) : this.showing(name).photo;
     if (guid && !photo) throw new HttpError(404, "unknown_photo", "No such photo in the album");
     if (!photo) throw new HttpError(503, "not_ready", "The album has no photos yet");
+    if (hangs !== null && hangs !== String(this.#renderOptions(name).orientation)) throw new HttpError(409, "turned", "The frame hangs another way now");
     if (!client.captions) return this.#rendered(name, this.#idOf(name, photo.guid), photo);
     // The frame draws date and number on the plain picture; the page shows
     // the picture as the frame does, drawn here in the same style (the last

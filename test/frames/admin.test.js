@@ -16,6 +16,9 @@ const model = await import(new URL("../../web/js/view/displays-model.js", import
 /** @type {any} */
 const { formHtml, labelOf, ROOM_KEY } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
+/** @type {any} */
+const { tabletStyle } = await import(new URL("../../web/frames/crop-preview.js", import.meta.url).href);
+
 const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
 const router = await readFile(new URL("../../web/js/router.js", import.meta.url), "utf8");
 const frames = await readFile(new URL("../../web/frames/frames.js", import.meta.url), "utf8");
@@ -180,10 +183,11 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   /** @type {any} */
   const slot = attrs(new Map());
   const own = new Map();
+  let geometries = 0;
   /** @type {any} */
-  const img = { isImg: true, dataset: {}, hidden: true, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
+  const img = { isImg: true, dataset: new Proxy({}, { set: (state, key, value) => (key === "geometry" && geometries++, Reflect.set(state, key, value)) }), hidden: true, complete: true, late: "", get currentSrc() { return this.late || this.src; }, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
   const setAttr = (/** @type {any} */ element, /** @type {string} */ name, /** @type {string|null} */ value) => (value === null ? element.removeAttribute(name) : element.setAttribute(name, value));
-  const { paintThumb, onThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr });
+  const { paintThumb, onThumb, hangThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb, hangThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr, turnOf: model.turnOf, tabletStyle });
   const shown = () => [img.hidden, slot.getAttribute("data-pic"), own.get("src") ?? null];
   const src = "/api/v2/frames/clients/paper/preview.png?r=k1";
   // No address yet (nothing rendered, no album): the drawn frame alone.
@@ -228,16 +232,127 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   const third = "/api/v2/frames/clients/paper/preview.png?r=k3";
   paintThumb(img, third, world.now);
   assert.deepEqual([own.get("src"), img.dataset.fails, slot.getAttribute("data-pic")], [third, "0", "none"]);
+  // PIXD-201: an e-paper frame hung another way: the picture made for the old way is gone at once, not turned on its
+  // side while the new one is on its way; an iPad's photo is upright either way and stays.
+  onThumb({ target: img, type: "load" });
+  const device = attrs(new Map([["data-rot", "0"]]));
+  const hung = (/** @type {any} */ frame, /** @type {string} */ look, /** @type {string} */ address) => paintThumb(img, address, world.now, hangThumb(device, img, frame, look));
+  const hang = (/** @type {number} */ buffer, /** @type {string} */ look, /** @type {string} */ address) => {
+    hung({ type: look === "pad" ? "ipad" : "openpaper", capabilities: look === "pad" ? [] : ["images"], settings: { orientation: buffer }, effectiveOrientation: look === "pad" ? null : { buffer } }, look, address);
+    return [device.getAttribute("data-rot"), img.hidden];
+  };
+  hang(0, "openpaper", third);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(0, "openpaper", `${third}a`), ["0", false], "another photo, hung the same: the old one stays until it loaded");
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true]);
+  const written = geometries;
+  assert.ok(written > 0);
+  assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true], "and stays away until the new one is there");
+  assert.equal(geometries, written, "a repaint that turns nothing writes nothing");
+  // The picture for the old way was still loading at the turn and arrives now: it is not the one asked for.
+  img.late = `${third}a`;
+  onThumb({ target: img, type: "load" });
+  assert.equal(img.hidden, true, "a late picture for the old way does not show");
+  img.late = "";
+  img.complete = false;
+  onThumb({ target: img, type: "error" });
+  assert.deepEqual([img.dataset.pic, img.dataset.fails], ["loading", "0"], "nor is its failure the new one's");
+  img.complete = true;
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", false]);
+  hang(0, "pad", `${third}c`);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(90, "pad", `${third}c2`), ["90", false], "an iPad turned: its photo is upright either way");
+  // The iPad's smart crops: the next photo's crop is not laid on the photo before it.
+  const crop = (/** @type {number} */ left, /** @type {string} */ address) => {
+    const smartPreview = { mode: "crop", image: { width: 1600, height: 1200 }, crop: { left, top: 0, width: 800, height: 600 } };
+    hung({ type: "ipad", capabilities: [], settings: { orientation: 90, fit: "smart" }, smartPreview }, "pad", address);
+    assert.equal(own.get("style"), tabletStyle(smartPreview, 90));
+    return img.hidden;
+  };
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(0, `${third}d`), true, "a photo without a crop, then one with");
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(0, `${third}e`), false, "another photo in the same place: the old one stays until it loaded");
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(400, `${third}f`), true, "another photo in another place");
+  onThumb({ target: img, type: "load" });
+  assert.equal(crop(700, `${third}f`), false, "the same photo, its crop moved: shown at once");
+  assert.equal(crop(700, `${third}g`), false, "and it still stays for the next photo in that place (no load event came for the move)");
+  assert.equal(crop(100, `${third}g`), true, "a crop that moves while its photo is on its way: the photo before it goes");
+  // A whole photo upright, then a whole one across: one style, but not one shape.
+  const whole = (/** @type {number} */ width, /** @type {number} */ height, /** @type {string} */ address) => {
+    const smartPreview = { mode: "crop", image: { width, height }, crop: { left: 0, top: 0, width, height } };
+    hung({ type: "ipad", capabilities: [], settings: { orientation: width > height ? 90 : 0, fit: "smart" }, smartPreview }, "pad", address);
+    return [own.get("style"), img.hidden];
+  };
+  const [style] = whole(1200, 1600, `${third}h`);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(whole(1600, 1200, `${third}i`), [style, true]);
+  onThumb({ target: img, type: "load" });
+  assert.ok(page.indexOf("hangThumb(device, img, frame, e.look)") < page.indexOf("if (img) paintThumb(img, frame ?"), "hung first, then painted");
   // The frame went (or has no picture any more): no address, no image.
   paintThumb(img, "", world.now);
   assert.deepEqual(shown(), [true, "none", null]);
   // The list's rows use it, each picture says its own load and error, and the drawn frame has its rule.
-  assert.match(page, /if \(img\) paintThumb\(img, frame \? frameThumb\(frame\) : "", Date\.now\(\)\);/);
+  assert.match(page, /if \(img\) paintThumb\(img, frame \? frameThumb\(frame\) : "", Date\.now\(\), moved\);/);
   assert.match(page, /for \(const img of host\.querySelectorAll\("\.adm-thumb img"\)\) \{\s*img\.addEventListener\("load", onThumb\);\s*img\.addEventListener\("error", onThumb\);\s*\}/);
   assert.doesNotMatch(page, /img\.hidden = !src/);
-  const css = await readFile(new URL("../../web/admin.css", import.meta.url), "utf8");
-  assert.match(css, /\.adm-thumb\[data-pic="none"\]::before\{content:"";display:block;box-sizing:border-box;width:60px;height:44px;/);
-  assert.match(css, /\.adm-thumb\[data-look="paper"\]\[data-pic="none"\]::before\{width:58px;border:4px solid #1c1c1e;border-radius:4px\}/);
+  // Without a picture the drawing stays: the frame with an empty panel.
+  assert.match(page, /<span class="dv" data-kind="\$\{e\.look\}" data-rot="0"><span class="dv-body"><span class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden><\/span><\/span><\/span>/);
+});
+
+test("PIXD-201: every frame hangs in its drawing as it hangs on the wall, by the rule of its card", () => {
+  const eink = { type: "inkplate", capabilities: ["images"] };
+  const open = { type: "openpaper", capabilities: ["images"], settings: { orientation: "auto" } };
+  for (const turn of [0, 90, 180, 270]) {
+    assert.equal(model.turnOf({ ...eink, settings: { orientation: turn } }), turn);
+    assert.equal(model.turnOf({ type: "ipad", capabilities: ["commands"], settings: { orientation: turn } }), turn);
+    assert.equal(model.turnOf({ ...open, effectiveOrientation: { buffer: turn } }), turn, "Auto hangs as the sensor says");
+  }
+  // Nothing said, or nothing known: an e-paper frame as its panel is made, an iPad across.
+  assert.equal(model.turnOf(open), 0);
+  assert.equal(model.turnOf({ ...eink, settings: { orientation: 45 } }), 0);
+  assert.equal(model.turnOf({ type: "ipad", capabilities: [] }), 90);
+  // The card has the same rule.
+  assert.match(frames, /const turn = frame\.type === "openpaper" && frame\.effectiveOrientation\?\.buffer != null\s*\? frame\.effectiveOrientation\.buffer\s*: Number\(frame\.settings\?\.orientation\);/);
+  assert.match(page, /const moved = device && img && frame \? hangThumb\(device, img, frame, e\.look\) : false;/);
+  assert.equal(model.frameEntry({ name: "o", ...open }).look, "openpaper", "a colour panel in a wooden frame, not the Inkplate's grey one");
+});
+
+test("PIXD-201: an e-paper frame's picture address says how the frame hangs, so a turn asks for a new picture even with the old key", () => {
+  const start = page.indexOf("function frameThumb(");
+  const source = page.slice(start, page.indexOf("\n}\n", start) + 2);
+  /** @type {any} */
+  const data = { render: { frames: {} } };
+  const openPaperPreview = (/** @type {any} */ frame) => (frame.key ? { key: frame.key, src: `/op.png?r=${frame.key}` } : null);
+  const frameThumb = runInNewContext(`${source}\nframeThumb`, { turnOf: model.turnOf, framesData: () => data, openPaperPreview });
+  const eink = (/** @type {number} */ orientation) => ({ name: "ink", type: "inkplate", capabilities: ["images"], settings: { orientation }, settingsRev: 3, state: { photo: { id: "P1" } } });
+  const at = "/api/v2/frames/clients/ink/preview.png?";
+  assert.equal(frameThumb(eink(0)), `${at}r=3-P1&h=0`);
+  data.render.frames.ink = { showing: { previewKey: "k1" }, next: null };
+  assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(90))], [`${at}r=k1&h=0`, `${at}r=k1&h=90`]);
+  data.render.frames.ink.next = { guid: "G2", previewKey: "k2" };
+  assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(270))], [`${at}photo=G2&r=k2&h=0`, `${at}photo=G2&r=k2&h=270`]);
+  const open = (/** @type {number} */ buffer, /** @type {string} */ key) => ({ name: "op", type: "openpaper", capabilities: ["images"], settings: { orientation: "auto" }, effectiveOrientation: { buffer }, key });
+  assert.deepEqual([frameThumb(open(0, "k")), frameThumb(open(90, "k")), frameThumb(open(90, ""))], ["/op.png?r=k&h=0", "/op.png?r=k&h=90", ""]);
+  // The iPad's photo is upright whichever way it hangs: one address.
+  const pad = (/** @type {number} */ orientation) => ({ name: "pad", type: "ipad", capabilities: ["commands"], settings: { orientation }, state: { photo: { id: "A1" } } });
+  assert.deepEqual([frameThumb(pad(0)), frameThumb(pad(90))], Array(2).fill("/api/v2/frames/photos/A1.jpg?r=1"));
+});
+
+test("PIXD-201: a device is drawn once, in devices.css, for the sidebar and the card; the OpenPaper L is black wood, a white passe-partout and its panel, to scale", async () => {
+  const [index, admin, card, devices] = await Promise.all([web("index.html"), web("admin.css"), web("frames/frames.css"), web("frames/devices.css")]);
+  const at = (/** @type {string} */ href) => index.indexOf(`href="${href}"`);
+  assert.ok(at("/frames/frames.css") > 0 && at("/frames/frames.css") < at("/frames/devices.css") && at("/frames/devices.css") < at("/admin.css"));
+  for (const [name, css] of Object.entries({ admin, card })) assert.doesNotMatch(css, /\.dv-(?:body|screen)\{(?!border-radius)|\.dv-body::|grayscale/, `${name}: no second drawing`);
+  // 320 × 400 mm outside, 200 × 268 mm of picture: upright, and across with the panel turned in it.
+  const upright = /\.dv\[data-kind="openpaper"\] \.dv-screen\{inset:([\d.]+)% ([\d.]+)%;/.exec(devices);
+  assert.deepEqual(upright?.slice(1).map(Number), [(100 * (400 - 268)) / 2 / 400, (100 * (320 - 200)) / 2 / 320]);
+  const across = /\[data-rot="270"\]\) \.dv-screen\{inset:auto;top:50%;left:50%;width:([\d.]+)%;height:([\d.]+)%;transform:translate\(-50%,-50%\) rotate\(90deg\)\}/.exec(devices);
+  assert.deepEqual(across?.slice(1).map(Number), [(100 * 200) / 400, (100 * 268) / 320]);
+  assert.match(devices, /--wood:calc\(16 \* var\(--mm\)\);aspect-ratio:4\/5;/);
 });
 
 // --- PIXD-191: the shared rules of the polish pass, pinned in the stylesheets and the markup they are written for ---

@@ -18,7 +18,7 @@
  * @property {string} badge the hardware, short: "Pixoo64", "TC001", "iPad", "Inkplate"
  * @property {string} hardware the hardware, long, for the pane's header
  * @property {string} content what it shows now, in a few words
- * @property {"pixoo"|"ulanzi"|"pad"|"paper"} look how its thumbnail is drawn
+ * @property {"pixoo"|"ulanzi"|"pad"|"paper"|"openpaper"} look which object it is drawn as (web/frames/devices.css)
  * @property {number|null} battery percent, null without a battery
  * @property {boolean} charging
  */
@@ -58,10 +58,23 @@ export function frameEntry(frame) {
     badge: frame.type === "openpaper" ? "OpenPaper L" : paper ? "Inkplate" : "iPad",
     hardware: frame.type === "openpaper" ? "OpenPaper L · 1200×1600 colour e-paper, Spectra 6" : paper ? "Inkplate 6 · 800×600 e-paper, 8 greys" : "iPad mini 4 · 2048×1536 colour LCD, touch",
     content: "Photos",
-    look: paper ? "paper" : "pad",
+    look: frame.type === "openpaper" ? "openpaper" : paper ? "paper" : "pad",
     battery: Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null,
     charging: frame.type === "openpaper" ? frame.state?.charging === true : frame.state?.battery?.charging === true,
   };
+}
+
+/**
+ * How a frame hangs, in degrees: what its drawing turns by. The same rule as
+ * its card's (frames.js paintDevice): an OpenPaper on Auto as its sensor
+ * says, the others as they are set; an iPad that says nothing hangs across.
+ *
+ * @param {any} frame a frame of GET /api/v2/frames @returns {0|90|180|270}
+ */
+export function turnOf(frame) {
+  const turn = frame.type === "openpaper" && frame.effectiveOrientation?.buffer != null ? frame.effectiveOrientation.buffer : Number(frame.settings?.orientation);
+  if (turn === 0 || turn === 90 || turn === 180 || turn === 270) return turn;
+  return Array.isArray(frame.capabilities) && frame.capabilities.includes("images") ? 0 : 90;
 }
 
 /**
