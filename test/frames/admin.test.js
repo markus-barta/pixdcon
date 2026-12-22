@@ -19,7 +19,12 @@ const { formHtml, labelOf, ROOM_KEY } = await import(new URL("../../web/frames/s
 /** @type {any} */
 const { tabletStyle } = await import(new URL("../../web/frames/crop-preview.js", import.meta.url).href);
 
+/** @type {any} */
+const { TABS, tabsHtml } = await import(new URL("../../web/js/components/display-tabs.js", import.meta.url).href);
+
 const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
+/** The pane of a pixel display, mounted by the page for the selected one (PIXD-205). */
+const pane = await readFile(new URL("../../web/js/pages/device.js", import.meta.url), "utf8");
 const router = await readFile(new URL("../../web/js/router.js", import.meta.url), "utf8");
 const frames = await readFile(new URL("../../web/frames/frames.js", import.meta.url), "utf8");
 
@@ -28,6 +33,13 @@ const ulanzi = { name: "ulanzi-56", type: "ulanzi", displayName: "Ulanzi Badezim
 const ipad = { name: "ipad-mini", displayName: "", room: "", capabilities: ["commands"], state: { battery: { pct: 61.6, charging: true } } };
 const ink = { name: "inkplate6", displayName: "inkplate6", room: "Ärztezimmer", capabilities: ["images"], state: { battery: { pct: 99 } } };
 const name = (/** @type {any} */ key) => `scene:${key}`;
+
+/** @param {string} source @param {string} signature its first line, from "function" on @returns {string} a top-level function of a module */
+function functionOf(source, signature) {
+  const start = source.indexOf(`\n${signature}`) + 1;
+  assert.ok(start > 0, signature);
+  return source.slice(start, source.indexOf("\n}\n", start) + 2);
+}
 
 test("admin model: a pixel display and a frame are one kind of entry, with hardware, room, content and battery", () => {
   assert.deepEqual(model.pixelEntry(pixoo, name), { kind: "pixel", id: "pixoo-159", name: "pixoo-159", title: "Pixoo Wohnzimmer (U)", room: "Wohnzimmer", badge: "Pixoo64", hardware: "Divoom Pixoo64 · 64×64 RGB LED", content: "scene:home3", look: "pixoo", battery: null, charging: false });
@@ -55,25 +67,39 @@ test("admin model: fit is marked, never blocked: made for this size, any size, m
   assert.deepEqual(model.fitOf({ key: "clock", deviceType: "ulanzi" }, "clock", pixoo), { level: 1, text: "Made for 32×8; hard to read at 64×64" });
   assert.deepEqual(model.fitOf({ key: "any" }, "any", ulanzi), { level: 2, text: "Draws at any size" });
   assert.deepEqual(model.fitOf(null, "builtin:clock", pixoo), { level: 3, text: "The display's own" });
-  assert.deepEqual(model.fitOf(null, "gone", ulanzi), { level: 1, text: "Not registered" });
+  assert.deepEqual(model.fitOf(null, "gone", ulanzi), { level: 1, text: "Not in config.json" });
   assert.deepEqual(model.fitOf(null, "", ulanzi), { level: 0, text: "" });
 });
 
-test("admin model: Shows lists every scene, made for this display first, the other size last, then the built-in modes and None (marked, never blocked)", () => {
+test("admin model: Content lists every scene, made for this display first, the other size last, then the built-in modes and Nothing (marked, never blocked)", () => {
   const state = { scenes: [{ key: "clock", deviceType: "ulanzi" }, { key: "home3", deviceType: "pixoo", pretty_name: "Home 3" }, { key: "any" }], builtins: { pixoo: [{ key: "builtin:clock", label: "Clock" }] } };
   const choices = model.showChoices(state, { type: "pixoo", desired: { scene: { scene: "gone" } } });
   assert.deepEqual(choices.items.map((/** @type {any} */ i) => `${i.kind}:${i.value}`), ["scene:home3", "scene:any", "scene:clock", "builtin:builtin:clock", "scene:gone", "none:"]);
   assert.equal(choices.items[0].label, "Home 3");
-  assert.equal(choices.items[4].label, "gone (not registered)");
+  assert.equal(choices.items[4].label, "gone (not in config.json)");
+  assert.equal(choices.items[5].label, "Nothing");
   assert.equal(choices.value, "gone");
 });
 
-test("admin model: tabs and addresses: Shows by default, a display's tab in its address", () => {
+test("admin model: tabs and addresses: Content by default, a display's tab in its address, the same three tabs for a pixel display and a frame", () => {
   assert.deepEqual(["settings", "advanced", "shows", undefined, "oops"].map(model.tabOf), ["settings", "advanced", "shows", "shows", "shows"]);
   assert.equal(model.displayHash("ipad-mini"), "#/displays/ipad-mini");
   assert.equal(model.displayHash("pixoo 1", "advanced"), "#/displays/pixoo%201/advanced");
   assert.equal(model.displayHash("pixoo-159", "shows"), "#/displays/pixoo-159");
   assert.equal(model.displayHash("~ipad-mini", "settings"), "#/displays/~ipad-mini/settings", "a frame's id stays readable");
+  // The labels are new (PIXD-205); the addresses keep their first names, so a saved link still opens its tab.
+  assert.deepEqual(TABS, [["shows", "Content"], ["settings", "Display"], ["advanced", "Advanced"]]);
+  const tabs = [...tabsHtml("settings", "~ipad-mini").matchAll(/<a class="adm-tab" role="tab" href="([^"]+)" aria-selected="(true|false)" data-tab="(\w+)"( tabindex="-1")?>(\w+)<\/a>/g)].map((m) => m.slice(1));
+  assert.deepEqual(tabs, [
+    ["#/displays/~ipad-mini", "false", "shows", ' tabindex="-1"', "Content"],
+    ["#/displays/~ipad-mini/settings", "true", "settings", undefined, "Display"],
+    ["#/displays/~ipad-mini/advanced", "false", "advanced", ' tabindex="-1"', "Advanced"],
+  ]);
+  assert.match(page, /setHtml\(tabs, tabsHtml\(route\.tab, `~\$\{name\}`\)\);/, "a frame's pane");
+  assert.match(pane, /setHtml\(q\("\.adm-tabw"\), tabsHtml\(tab, view\.name\)\);/, "a pixel display's pane");
+  // A panel for each tab, all three in the page, and only the open one shown.
+  assert.deepEqual([...pane.matchAll(/role="tabpanel" aria-label="(\w+)" data-panel="(\w+)"/g)].map(([, label, key]) => [key, label]), TABS);
+  assert.match(pane, /\.hidden = panel\.getAttribute\("data-panel"\) !== tab;/);
 });
 
 test("admin: a frame's form has a Room row beside its name, and every group says which it is (the tabs show groups)", () => {
@@ -85,28 +111,147 @@ test("admin: a frame's form has a Room row beside its name, and every group says
   assert.deepEqual(groups, ["show:Slideshow", "night:Night", "picture:Picture", "frame:Frame"]);
 });
 
-test("admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life", () => {
-  for (const [what, pattern] of [
-    ["scene", /deviceSlot\("scene", view\)[\s\S]*?request\("PUT", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene`/],
-    ["mode", /deviceSlot\("mode", view\)[\s\S]*?\/mode`/],
-    ["brightness", /deviceSlot\("brightness", view\)[\s\S]*?\/brightness`/],
-    ["name, room, note", /deviceSlot\(field, view\)[\s\S]*?request\("PATCH", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}`/],
-    ["return to your choice (PIXD-141)", /deviceSlot\("restore", view\)[\s\S]*?\/scene-overlay`/],
-    ["add a display (PIXD-145), in the slot the other pages' Add device share", /"add-device",[\s\S]*?request\("POST", "\/api\/v2\/devices"/],
-  ])
-    assert.match(page, /** @type {RegExp} */ (pattern), /** @type {string} */ (what));
-  assert.equal((page.match(/\bstart\(/g) ?? []).length, 6, "every action is a start() of ops.js: ignored while its slot is busy");
-  assert.equal((page.match(/applyAnswer\(/g) ?? []).length, 6, "every answer goes through the store's fence");
+test("admin page: a pixel display's controls act through the operation slots of the display's life, each with its own request; adding one is the page's", () => {
+  // The pane's controls, run with a stand-in for ops.js and api.js: what each sends, and the slot it runs in.
+  const start = pane.indexOf("\nconst SLOTS = {");
+  const end = pane.indexOf("/** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */", start);
+  assert.ok(start > 0 && end > start);
+  /** @type {any[]} */
+  const sent = [];
+  /** @type {any[]} */
+  const answers = [];
+  const view = { name: "pixoo 1", type: "pixoo", epoch: "e7", incarnation: 3 };
+  const state = { devices: new Map([[view.name, view]]) };
+  const controls = runInNewContext(`let name = "pixoo 1";\n${pane.slice(start, end)}\n({ chooseScene, setMode, setBrightness, returnToChoice, adopt, patch, show: (other) => (name = other) })`, {
+    getState: () => state,
+    render() {},
+    sceneName: () => "Home",
+    op() {},
+    deviceSlot: (/** @type {string} */ control, /** @type {any} */ v) => `${control}:${v.name}@${v.epoch}/${v.incarnation}`,
+    start: (/** @type {string} */ key, /** @type {() => Promise<any>} */ run) => {
+      sent.push([key]);
+      void run();
+    },
+    request: (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ options) => {
+      sent.at(-1).push(method, path, options.resource, options.key, options.body && JSON.parse(JSON.stringify(options.body)));
+      return "answer";
+    },
+    applyAnswer: (/** @type {any} */ answer) => void answers.push(answer),
+  });
+  const at = "/api/v2/devices/pixoo%201";
+  for (const [what, act, slot, method, path, body] of /** @type {Array<[string, () => void, string, string, string, any]>} */ ([
+    ["scene", () => controls.chooseScene("home3"), "scene", "PUT", `${at}/scene`, { scene: "home3" }],
+    ["nothing", () => controls.chooseScene(null), "scene", "PUT", `${at}/scene`, { scene: null }],
+    ["mode", () => controls.setMode("pause"), "mode", "PUT", `${at}/mode`, { mode: "pause" }],
+    ["brightness, fixed", () => controls.setBrightness(40), "brightness", "PUT", `${at}/brightness`, { override: 40 }],
+    ["brightness, back to the scene", () => controls.setBrightness(null), "brightness", "PUT", `${at}/brightness`, { override: null }],
+    ["return to your choice (PIXD-141)", () => controls.returnToChoice(), "restore", "DELETE", `${at}/scene-overlay`, undefined],
+    ["add to config.json, in the slot System shares", () => controls.adopt(), "adopt", "POST", `${at}/adopt`, {}],
+    ["name", () => controls.patch("displayName", "Pixoo"), "displayName", "PATCH", at, { displayName: "Pixoo" }],
+    ["room", () => controls.patch("room", "Bad"), "room", "PATCH", at, { room: "Bad" }],
+    ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],
+    ["pixel grid", () => controls.patch("showGrid", true), "showGrid", "PATCH", at, { preview: { showGrid: true } }],
+    ["refresh", () => controls.patch("pollMs", 3000), "pollMs", "PATCH", at, { preview: { pollMs: 3000 } }],
+  ])) {
+    sent.length = 0;
+    act();
+    const key = `${slot}:pixoo 1@e7/3`;
+    assert.deepEqual(sent, [[key, method, path, "device:pixoo 1", key, body]], what);
+  }
+  // A display that is not listed has no slot: nothing is sent.
+  sent.length = 0;
+  controls.show("gone");
+  controls.setMode("play");
+  assert.deepEqual(sent, []);
+  assert.equal((pane.match(/\bstart\(/g) ?? []).length, 1, "every control is the one start() of ops.js: ignored while its slot is busy");
+  assert.match(pane, /start\(key, async \(\) => applyAnswer\(await send\(key\)\), \{/, "every answer goes through the store's fence");
+  assert.equal((pane.match(/\brequest\(/g) ?? []).length, (pane.match(/\(key\) =>\s*request\(/g) ?? []).length, "no request outside a control's operation");
+  // Add a display (PIXD-145), in the slot System's Add shares, is the page's only action.
+  assert.match(page, /"add-device",[\s\S]*?applyAnswer\(\s*await request\("POST", "\/api\/v2\/devices"/);
+  for (const call of [/\bstart\(/g, /applyAnswer\(/g, /\brequest\(/g]) assert.equal((page.match(call) ?? []).length, 1, String(call));
 });
 
-test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames", () => {
-  const listeners = [...page.matchAll(/root\.addEventListener\("([a-z]+)"/g)].map(([, kind]) => kind);
-  assert.deepEqual(listeners, ["click", "change", "input", "keydown", "submit"]);
-  assert.equal((page.match(/\bsubscribe\(/g) ?? []).length, 1);
+test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames; so does its pane, and both take their listeners with them", () => {
+  // PIXD-151: the router mounts the next page into the same root, and the page the next display into the same host.
+  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change"]]])) {
+    const added = [...source.matchAll(/\broot\.addEventListener\("([a-z]+)", (on[A-Z][a-z]+)\)/g)].map(([, kind, handler]) => `${kind} ${handler}`);
+    assert.deepEqual(added.map((each) => each.split(" ")[0]), kinds, what);
+    const unmount = source.slice(source.indexOf("\n  unmount() {"));
+    const removed = [...unmount.matchAll(/\broot\??\.removeEventListener\("([a-z]+)", (on[A-Z][a-z]+)\)/g)].map(([, kind, handler]) => `${kind} ${handler}`);
+    assert.deepEqual(removed, added, `${what}: every listener leaves on unmount`);
+    assert.equal((source.match(/\bsubscribe\(/g) ?? []).length, 1, what);
+    assert.match(unmount, /unsubscribe\?\.\(\);\s*unsubscribe = null;/, what);
+    assert.doesNotMatch(source, /\/api\/v2\/frames"|call\(/, `${what}: the frames' answer comes from frames/shared.js`);
+  }
   assert.match(page, /class="adm-fslot" data-wall-frames data-admin-frames/);
-  assert.doesNotMatch(page, /\/api\/v2\/frames"|call\(/, "the frames' answer comes from frames/shared.js");
   assert.match(frames, /setFrames\(answer\)/);
   assert.match(frames, /card\.open \|\| card\.el\.closest\("\[data-admin-frames\]"\)/);
+});
+
+test("admin page (PIXD-205): the pane of a pixel display is mounted once for each display, updated for another tab or its help, and gone for a frame, for nothing and with the page", () => {
+  assert.match(page, /import \{ page as pixelPane \} from "\.\/device\.js";/);
+  /** @type {string[]} */
+  const calls = [];
+  /** What the pane does to the page while it is mounted or left: its options publish to the store, and the page paints. */
+  let during = () => {};
+  const say = (/** @type {string} */ what) => (/** @type {any[]} */ ...args) => {
+    const params = args.at(-1);
+    calls.push(params ? `${what} ${params.name} ${params.tab}${params.recovery ? " recovery" : ""}` : what);
+    during();
+  };
+  const host = {};
+  const { showPixel, go } = runInNewContext(`let pane = null; let leaving = false; let route = { name: "", tab: "shows", recovery: false };\n${functionOf(page, "function showPixel(name) {")}\n({ showPixel, go: (tab, recovery = false) => (route = { name: "", tab, recovery }) })`, {
+    root: { querySelector: (/** @type {string} */ selector) => (assert.equal(selector, ".adm-pixel"), host) },
+    pixelPane: { mount: (/** @type {any} */ into, /** @type {any} */ params) => (assert.equal(into, host), say("mount")(params)), update: say("update"), unmount: say("unmount") },
+  });
+  const after = (/** @type {() => void} */ act) => (calls.splice(0), act(), [...calls]);
+  assert.deepEqual(after(() => showPixel("")), [], "nothing chosen");
+  assert.deepEqual(after(() => showPixel("a")), ["mount a shows"]);
+  assert.deepEqual(after(() => (showPixel("a"), showPixel("a"))), [], "every paint of the page: the same pane");
+  assert.deepEqual(after(() => (go("settings"), showPixel("a"), showPixel("a"))), ["update a settings"]);
+  assert.deepEqual(after(() => (go("shows", true), showPixel("a"), showPixel("a"))), ["update a shows recovery"], "the help is asked for once");
+  assert.deepEqual(after(() => (go("shows"), showPixel("a"), showPixel("a"))), ["update a shows"], "and its address left once");
+  assert.deepEqual(after(() => (showPixel("b"), showPixel("b"))), ["unmount", "mount b shows"], "another display is another mount");
+  // What the end and the start of a pane publish paints the page again, which must not end or mount one twice, nor mount
+  // the next one while the last one still stands in its place.
+  during = () => {
+    const last = calls.at(-1);
+    showPixel("c");
+    assert.equal(calls.at(-1), last, "nothing happens inside it");
+  };
+  assert.deepEqual(after(() => showPixel("c")), ["unmount", "mount c shows"]);
+  during = () => showPixel("");
+  assert.deepEqual(after(() => showPixel("")), ["unmount"], "a frame, or nothing");
+  // The page says which display that is, and leaves with its pane.
+  assert.match(page, /showPixel\(entry\?\.kind === "pixel" \? entry\.name : ""\);/);
+  assert.match(page, /unmount\(\) \{\s*openings \+= 1;[\s\S]*?unsubscribe\?\.\(\);\s*unsubscribe = null;\s*if \(pane\) \{\s*pane = null;\s*pixelPane\.unmount\(\);\s*\}/);
+  assert.equal(page.split("pixelPane.").length - 1, 4, "mount, update and two ends: nowhere else");
+});
+
+test("admin page (PIXD-205): a paint asked for while the page or the pane paints runs once after it, never inside it", () => {
+  for (const [what, source, signature] of /** @type {const} */ ([["the page", page, "function render() {"], ["the pane", pane, "function render(state) {"]])) {
+    let depth = 0;
+    let deepest = 0;
+    let draws = 0;
+    /** @type {any} */
+    const context = {
+      root: {},
+      getState: () => ({}),
+      draw() {
+        depth += 1;
+        draws += 1;
+        deepest = Math.max(deepest, depth);
+        if (draws === 1) {
+          context.render({});
+          context.render({});
+        }
+        depth -= 1;
+      },
+    };
+    context.render = runInNewContext(`let rendering = false; let renderAgain = false;\n${functionOf(source, signature)}\nrender`, context);
+    context.render({});
+    assert.deepEqual([draws, deepest], [2, 1], what);
+  }
 });
 
 test("Photos (PIXD-148): the album and the left-out photos are a page of their own, not a row of the Displays sidebar", async () => {
@@ -133,28 +278,46 @@ test("admin page: the router opens #/displays, and another display or tab update
   assert.match(page, /update\(params\) \{/);
 });
 
-test("admin page (PIXD-141): a pixel display's Shows carries its content's options (the control page's form) and says when an automation overrides the choice", () => {
-  // The options: the control page's settings form, in its own host under the choices (the tab panel is redrawn).
-  assert.match(page, /import \{ createSettingsForm, failedEnds, retryEnd \} from "\.\.\/components\/settings-form\.js";/);
+test("admin page (PIXD-141): a pixel display's Content carries its content's options and says when an automation overrides the choice", () => {
+  // The options: the settings form, in its own host under the choices.
+  assert.match(pane, /import \{ createSettingsForm, failedEnds, retryEnd \} from "\.\.\/components\/settings-form\.js";/);
   // A preview whose end failed is said in the pane, with Retry (Codex P2 on #79).
-  assert.match(page, /else if \(act === "end-retry"\) retryEnd\(view, String\(target\.getAttribute\("data-scene"\) \?\? ""\), getSession\(\)\);/);
-  assert.match(page, /<section class="adm-opts settings-host" aria-label="Options of what it shows" hidden><\/section>/);
-  assert.match(page, /createSettingsForm\(host, \{ device: view\.name, session: getSession \}\)/);
-  assert.match(page, /opts\.form\.setScene\(scene \|\| null,/);
-  // Leaving ends what it previewed: another tab, display or life, a frame or House, the page.
+  assert.match(pane, /const ended = failedEnds\(view\)\[0\];\s*if \(ended\) \{[\s\S]*?data-act="end-retry" data-scene="\$\{esc\(ended\.scene\)\}"/);
+  assert.match(pane, /case "end-retry": \{\s*const view = getState\(\)\.devices\.get\(name\);\s*if \(view\) retryEnd\(view, String\(button\.dataset\.scene\), getSession\(\)\);/);
+  const html = pane.slice(pane.indexOf("const paneHtml = () => `"), pane.indexOf("export const page = {"));
+  const content = html.slice(html.indexOf('data-panel="shows"'), html.indexOf('data-panel="settings"'));
+  const order = ['<div class="adm-nowh"></div>', '<ul class="adm-choices"></ul>', '<section class="adm-opts settings-host" aria-labelledby="h-settings"></section>'].map((mark) => content.indexOf(mark));
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], "what overrides the choice, the choices, their options");
+  assert.match(pane, /form \?\?= createSettingsForm\([^;]*?querySelector\("\.settings-host"\)\), \{\s*device: name,\s*session: getSession,/);
+  // The form's scene, in this life of the display: another epoch or incarnation drops what it shows.
+  assert.match(pane, /form\.setScene\(showing \|\| null, [^;]*?\{\s*epoch: view\.epoch \?\? null,\s*incarnation: Number\(view\.incarnation \?\? 0\),\s*\}\);/);
+  // Leaving ends what it previewed: another tab here; another display, a frame or the page by unmount (the test above).
+  assert.match(pane, /function drawForm\(state, view, showing, frozen, shadow\) \{\s*if \(tab !== "shows"\) \{\s*closeForm\(\);\s*return;\s*\}/);
+  assert.match(pane, /\n {2}unmount\(\) \{\s*unsubscribe\?\.\(\);\s*unsubscribe = null;[\s\S]*?\n {4}closeForm\(\);/);
   // Taken first, then ended: the render its end causes may close again (Codex P1 on #79).
-  assert.match(page, /function closeOpts\(\) \{\s*if \(!opts\) return;[\s\S]*?const closing = opts;\s*opts = null;\s*void closing\.form\.end\(\);\s*closing\.form\.destroy\(\);/);
-  assert.match(page, /if \(route\.tab !== "shows" \|\| \(opts && opts\.sig !== sig\)\) closeOpts\(\);/);
-  assert.match(page, /if \(entry\?\.kind !== "pixel"\) closeOpts\(\);/);
-  assert.match(page, /unmount\(\) \{\s*openings \+= 1;[\s\S]*?unsubscribe\?\.\(\);\s*unsubscribe = null;\s*closeOpts\(\);/);
-  // PIXD-151: the router mounts the next page into the same root, so the admin's own listeners leave with it.
-  for (const type of ["click", "change", "input", "keydown", "submit"])
-    assert.match(page, new RegExp(`root\\?\\.removeEventListener\\("${type}", on[A-Z][a-z]+\\);`), `${type} is removed on unmount`);
-  assert.doesNotMatch(page, /The options of a scene \(colours, times, sensors\) are on/, "no pointer to the control page for them any more");
-  // The override: Return to your choice clears the scene overlay in the control page's restore slot.
-  assert.match(page, /const key = deviceSlot\("restore", view\);[\s\S]*?request\("DELETE", `\/api\/v2\/devices\/\$\{encodeURIComponent\(name\)\}\/scene-overlay`/);
-  assert.match(page, /else if \(act === "return"\) returnToChoice\(name\);/);
-  assert.match(page, /\$\{nowHtml\(view, state\)\}<ul class="adm-choices"/);
+  assert.match(pane, /function closeForm\(\) \{\s*if \(!form\) return;[\s\S]*?const closing = form;\s*form = null;\s*previewFailure = null;\s*void closing\.end\(\);\s*closing\.destroy\(\);\s*\}/);
+  /** @type {string[]} */
+  const ends = [];
+  /** @type {any} */
+  const context = { previewFailure: "x", form: { end: () => (ends.push("end"), context.closeForm()), destroy: () => void ends.push("destroy") } };
+  context.closeForm = runInNewContext(`${functionOf(pane, "function closeForm() {")}\ncloseForm`, context);
+  context.closeForm();
+  assert.deepEqual([ends, context.form, context.previewFailure], [["end", "destroy"], null, null], "ended once, also when its end closes it again");
+  assert.doesNotMatch(`${page}${pane}`, /The options of a scene \(colours, times, sensors\) are on|\/copy\b/, "no pointer to another page for them, and no copy of a scene");
+  // The override: Return to your choice clears the scene overlay (its request and slot: the test of the controls).
+  assert.match(pane, /setHtml\(q\("\.adm-nowh"\), nowHtml\(view, now, overlaid\)\);/);
+  assert.match(pane, /data-act="return"/);
+  assert.match(pane, /case "return":\s*returnToChoice\(\);\s*break;/);
+});
+
+test("admin page (PIXD-205): Mode and Brightness stand beside the picture, above the tabs, so they are there on every tab", () => {
+  const html = pane.slice(pane.indexOf("const paneHtml = () => `"), pane.indexOf("export const page = {"));
+  const [head, bar] = [html.slice(html.indexOf('<header class="adm-head">'), html.indexOf("</header>")), html.indexOf('<div class="adm-tabw"></div>')];
+  assert.ok(html.indexOf("</header>") < bar && bar < html.indexOf('role="tabpanel"'));
+  assert.ok(head.includes('class="adm-pv px"'), "the picture");
+  assert.deepEqual([...head.matchAll(/data-act="mode" data-mode="(\w+)">\$\{icon\("\w+"\)\}(\w+)</g)].map((m) => m.slice(1)), [["play", "Play"], ["pause", "Pause"], ["stop", "Stop"]]);
+  assert.match(head, /<input type="range" min="1" max="100" step="1" value="50" data-field="brightness" aria-label="Fixed brightness in percent">/);
+  assert.equal(pane.split('data-act="mode" data-mode="play"').length - 1, 1, "once");
 });
 
 test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and never as a broken image; one that could not be had is tried again after a pause that doubles", async () => {
@@ -391,34 +554,38 @@ test("PIXD-191: a choice of one among a few has one look: a tinted track and the
   assert.match(app, /\.seg button\[aria-pressed="true"\]:disabled\{color:var\(--text-2\)\}/);
   // Health's two are the app's 32 px control: no smaller copy with smaller words.
   assert.doesNotMatch(app, /\.kv dd \.seg\{[^}]*height|\.kv dd \.seg button\{[^}]*font-size/);
-  // The markup: a pixel display's Brightness choice is the frames' segmented control, like every enum beside it.
-  assert.match(page, /<div class="ch fs-seg" role="radiogroup" aria-labelledby="\$\{id\}-bri-l">/);
-  assert.doesNotMatch(page, /<div class="ch" role="radiogroup"/);
-  for (const act of ["bri-auto", "bri-fixed"]) assert.match(page, new RegExp(`<label class="ch-o"><input class="vh" type="radio" name="\\$\\{id\\}-bri" id="\\$\\{id\\}-${act}" value="\\w+" data-act="${act}"`), `${act} keeps its radio and its action`);
+  // The markup: a pixel display's Mode and Brightness are the app's segmented control, the pressed one said to a screen reader.
+  assert.match(pane, /<div class="seg" role="group" aria-labelledby="adm-mode-h"><button type="button" data-act="mode" data-mode="play">/);
+  assert.ok(pane.includes('<div class="seg" role="group" aria-labelledby="adm-bri-h"><button type="button" data-act="bri-mode" data-value="auto">Auto</button><button type="button" data-act="bri-mode" data-value="override">Fixed</button></div>'));
+  assert.match(pane, /setAttr\(button, "aria-pressed", String\(mode\.value === value\)\);/);
+  assert.match(pane, /setAttr\(button, "aria-pressed", String\(value === \(override === null \? "auto" : "override"\)\)\);/);
+  assert.doesNotMatch(`${page}${pane}`, /role="radiogroup"/, "no second look beside it");
 });
 
 test("PIXD-191: the card pages share one rule each for the way back, a section's card and its heading line; a group's label and a row's label are the frames'", async () => {
-  const [app, frames] = await Promise.all([web("app.css"), web("frames/frames.css")]);
+  const [app, admin, frames] = await Promise.all([web("app.css"), web("admin.css"), web("frames/frames.css")]);
   // Written once (they were written per page, and the heading note's alignment had begun to differ).
   for (const [rule, selector] of /** @type {const} */ ([
-    [".crumb{display:inline-flex;", ":is(.p-device,.p-config,.p-raw) .crumb{"],
-    [".sec{margin-top:16px;padding:20px 24px 22px;", ":is(.p-device,.p-config,.p-health) .sec{"],
-    [".sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}", ":is(.p-device,.p-config,.p-health) .sec-h{"],
-    [".sec-h .t3{font-size:12px;margin-left:auto;text-align:right}", ":is(.p-device,.p-config,.p-health) .sec-h .t3{"],
+    [".crumb{display:inline-flex;", ":is(.p-config,.p-raw) .crumb{"],
+    [".sec{margin-top:16px;padding:20px 24px 22px;", ":is(.p-config,.p-health) .sec{"],
+    [".sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}", ":is(.p-config,.p-health) .sec-h{"],
+    [".sec-h .t3{font-size:12px;margin-left:auto;text-align:right}", ":is(.p-config,.p-health) .sec-h .t3{"],
   ])) {
     assert.equal(times(app, rule), 1, `${rule} is written once`);
     assert.ok(app.includes(selector), selector);
   }
   // … before the page blocks, so a page's own rule of equal weight still wins, and before Overlays, whose sections are no cards.
-  const shared = app.indexOf(":is(.p-device,.p-config,.p-health) .sec{");
-  for (const block of ["/* ---- Device (pixd-device-*) ---- */", "\n.p-overlays {", "\n.p-config {", "\n.p-health {"]) assert.ok(shared < app.indexOf(block) && app.includes(block), block);
+  const shared = app.indexOf(":is(.p-config,.p-health) .sec{");
+  for (const block of ["/* ---- The scene settings form (components/settings-form.js)", "\n.p-overlays {", "\n.p-config {", "\n.p-health {"]) assert.ok(shared < app.indexOf(block) && app.includes(block), block);
   assert.match(app, /\.p-overlays \{[\s\S]*?\n {2}\.sec\{margin-top:28px\}/, "Overlays keeps its own sections");
-  // A group's label: the frames' 12 px, strong, grey, for the scene settings' groups and the Control page's blocks.
+  // The control page is a pane of the Display Admin (PIXD-205): no rule is left for a page of its own.
+  assert.doesNotMatch(`${app}${admin}`, /\.p-device\b/);
+  // A group's label: the frames' 12 px, strong, grey, for the scene settings' groups and the pane's Mode and Brightness.
   const label = "font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)";
-  assert.ok(app.includes(`:is(.p-device,.adm-opts) :is(.grp h3,.blk h3,.og-h){${label}}`));
+  assert.ok(app.includes(`.adm-opts .grp h3{${label}}`));
+  assert.ok(admin.includes(`.adm-ctl h3{margin:0 0 8px;${label}}`));
   assert.match(frames, /\.fs-g legend\{padding:0;margin-bottom:2px;font-size:12px;line-height:18px;font-weight:600;color:var\(--text-3\)\}/);
   assert.match(frames, /\.fp-h\{font-size:12px;line-height:18px;font-weight:600;color:var\(--text-3\)\}/);
-  assert.match(app, /\n {2}\.og-h\{margin:0 0 4px 12px\}/, "the Control page's group head keeps only its place");
   assert.match(app, /\n {2}\.grp h3\{padding:0 0 2px\}/);
   // A row's label is medium like the frames' (.fs-label); what stands under it in the label stays regular.
   assert.match(app, /\n {2}\.fr label\{font-size:13px;line-height:18px;font-weight:500\}/);
@@ -435,7 +602,7 @@ test("PIXD-191: the card pages share one rule each for the way back, a section's
   assert.doesNotMatch(health, /column-gap:[^0][^;}]*[;}][^{}]*\}\s*\.kv dt,|\.kv\{[^}]*column-gap/, "no gap of the grid cuts a row's line");
 });
 
-test("PIXD-191: a scene setting that is on or off is the frames' switch drawn on its checkbox; a scene without settings shows no Save in either host of the form", async () => {
+test("PIXD-191: a scene setting that is on or off is the frames' switch drawn on its checkbox; a scene without settings shows no Save", async () => {
   const [app, frames, form] = await Promise.all([web("app.css"), web("frames/frames.css"), web("js/components/settings-form.js")]);
   // The control stays a labelled checkbox (keyboard, screen reader, the form's own reading of it).
   assert.match(form, /control = `<label class="check"><input id="\$\{id\}" type="checkbox" data-key="\$\{esc\(key\)\}" aria-describedby="\$\{id\}-src"><span class="t2"><\/span><\/label>`;/);
@@ -449,27 +616,30 @@ test("PIXD-191: a scene setting that is on or off is the frames' switch drawn on
   assert.match(app, /@media \(forced-colors:active\)\{\.fr \.check input\{appearance:auto;-webkit-appearance:auto;width:16px;height:16px;background:none\}\}/, "the system's own colours: the plain checkbox");
   // The plain checkbox elsewhere (a sentence to tick in the edit form) is left as it is.
   assert.match(app, /\n\.check input\{width:16px;height:16px;margin:0;accent-color:var\(--accent\)\}/);
-  // No settings: no Save and no line under the heading, on the Control page and under Shows alike.
+  // No settings: no Save and no line under the heading, for the form's host wherever it stands.
   assert.ok(app.includes("\n.settings-host:not(:has(.fr)) .set-acts{display:none}\n.settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}"));
-  assert.doesNotMatch(app, /\.p-device \.settings-host:not/);
-  assert.match(page, /<section class="adm-opts settings-host" aria-label="Options of what it shows" hidden><\/section>/);
+  assert.ok(pane.includes('<section class="adm-opts settings-host" aria-labelledby="h-settings"></section>'));
 });
 
 test("PIXD-191: the Display Admin's header is one anatomy for every display (name, hardware, status chips), holds at 980 px, and names what a display shows in the interface's face", async () => {
   const [admin, frames] = await Promise.all([web("admin.css"), web("frames/frames.css")]);
   // Status: chips for a pixel display as for a frame (it was a plain line), in the same slot with the same name.
-  assert.equal(times(page, '<div class="p-frames adm-chips" role="group" aria-label="Status">'), 2, "the pixel pane and the frames' pane");
-  assert.match(page, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span><span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>/);
-  assert.doesNotMatch(`${page}${admin}`, /adm-st\b/, "the plain status line and its rule are gone");
+  for (const [what, source] of Object.entries({ "the frames' pane": page, "the pixel pane": pane }))
+    assert.equal(times(source, '<div class="p-frames adm-chips" role="group" aria-label="Status">'), 1, what);
+  assert.match(pane, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span>\$\{mode\.value === "stop" \? `<span class="chip">\$\{icon\("stop"\)\}Stopped<\/span>` : `<span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>`\}/);
+  assert.doesNotMatch(`${page}${pane}${admin}`, /adm-st\b/, "the plain status line and its rule are gone");
   for (const rule of [".chip{display:inline-flex;", ".chip > .chip-d{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}", ".chip.warn,.chip.warn .chip-d{color:var(--warn)}", ".chip.bad{background:var(--bad-tint)}"]) assert.ok(frames.includes(rule), rule);
-  // Its glyph buttons are the app's 32 px squares.
-  assert.match(admin, /\.adm-acts \.ib\{width:32px;padding:0\}/);
+  // Its glyph buttons are Mode's words now (PIXD-205); a frame's are the app's 32 px squares.
+  assert.doesNotMatch(`${page}${pane}${admin}`, /adm-acts\b/);
   assert.match(frames, /\.fb-sq\{flex:none;width:32px;padding:0\}/);
   // The name stands beside the preview only while it has 240 px there; on a phone the column is as before.
-  assert.match(admin, /\.adm-head\{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;padding-bottom:22px\}/);
+  assert.match(admin, /\.adm-head\{display:flex;flex-wrap:wrap;align-items:flex-start;gap:20px 28px;padding-bottom:22px\}/);
+  // The frames' rows stack by the width of their form, which has to say that it is measured (PIXD-205).
+  assert.match(admin, /\.adm-pform\{[^}]*container-type:inline-size\}/);
+  assert.match(frames, /@container \(width < 500px\)\{\n\s*\.fs-row\{grid-template-columns:minmax\(0,1fr\)\}/);
   assert.match(admin, /\.adm-ht\{flex:1 1 240px;display:grid;gap:6px;min-width:0\}/);
   assert.match(admin, /@media \(max-width: 899px\)\{[\s\S]*?\n {2}\.adm-head\{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px\}\n {2}\.adm-ht\{flex:none\}/, "a column's flex-basis would be a height");
-  // A scene's name is a name: the interface's face in the list of choices and in the sidebar, as on the Control page.
+  // A scene's name is a name: the interface's face in the list of choices and in the sidebar.
   assert.match(admin, /\.adm-choice-t b\{font-size:14px;line-height:20px;font-weight:600\}/);
   assert.match(admin, /\.adm-row-c\{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
   for (const [, selector, body] of admin.matchAll(/(\.adm-(?:choice|row)[^{}]*)\{([^}]*)\}/g)) assert.doesNotMatch(body, /--mono/, selector);

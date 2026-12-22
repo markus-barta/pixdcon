@@ -8,7 +8,7 @@
  * that fits. The pixel grid (device setting) is drawn at 4× and above.
  * Offline: the last frame under a 55 to 60 % black veil. No frame yet: a
  * black box with the reason. A frame is checked before it is drawn; a bad one
- * shows "bad frame" (matrix B-180). Each preview holds its own canvas
+ * shows "Unreadable picture" (matrix B-180). Each preview holds its own canvas
  * element, never an id derived from the device name (B-178).
  *
  * The Devices rows (PIXD-114 B7) show every display in a box of their own
@@ -83,7 +83,7 @@ export function createPixelPreview(host, options) {
         empty.style.width = `${size.width * scale}px`;
         empty.style.height = `${size.height * scale}px`;
       }
-      const reason = frame !== null && !usable ? "bad frame" : (state.reason ?? "");
+      const reason = frame !== null && !usable ? "Unreadable picture" : (state.reason ?? "");
       empty.replaceChildren();
       empty.className = tile ? "pv pv-empty pv-built" : "pv pv-empty";
       if (tile) {

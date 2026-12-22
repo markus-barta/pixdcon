@@ -54,13 +54,13 @@ let scope = {};
 const slotOf = (id) => `overlay:${id}`;
 
 const SECTIONS = [
-  { id: "device", title: "Device overlays", note: "Scene, IP address or enabled, per device" },
-  { id: "setting", title: "Scene setting overlays", note: "One value of a scene setting, per device" },
-  { id: "control", title: "Mode and brightness", note: "Retained controls, per device" },
-  { id: "config", title: "Config overlays", note: "Whole config and scene file paths" },
+  { id: "device", title: "Displays", note: "Scene, address or disabled, per display" },
+  { id: "setting", title: "Scene settings", note: "One value of a scene setting, per display" },
+  { id: "control", title: "Playback and brightness", note: "Paused, turned off or fixed, per display" },
+  { id: "config", title: "Configuration", note: "Whole config and scene file paths" },
 ];
 
-const HEAD = `<div class="ot-head" role="row"><span role="columnheader">Device</span><span role="columnheader">Overlay and topic</span><span role="columnheader">Value</span><span role="columnheader">Received</span><span role="columnheader"><span class="vh">Action</span></span></div>`;
+const HEAD = `<div class="ot-head" role="row"><span role="columnheader">Display</span><span role="columnheader">Override and topic</span><span role="columnheader">Value</span><span role="columnheader">Received</span><span role="columnheader"><span class="vh">Action</span></span></div>`;
 
 /**
  * @param {import("../store.js").ClientState} state
@@ -72,8 +72,8 @@ function rowHtml(state, row) {
   let who;
   if (view) {
     const named = view.displayName && view.displayName !== view.name;
-    who = `<a class="name" href="#/devices/${encodeURIComponent(view.name)}">${esc(deviceTitle(view))}</a><div class="meta">${named ? `<span class="mono">${esc(view.name)}</span> · ` : ""}${esc(typeLabel(view.type))}</div>`;
-  } else if (row.device) who = `<span class="name mono">${esc(row.device)}</span><div class="meta">not a device of this config</div>`;
+    who = `<a class="name" href="#/displays/${encodeURIComponent(view.name)}">${esc(deviceTitle(view))}</a><div class="meta">${named ? `<span class="mono">${esc(view.name)}</span> · ` : ""}${esc(typeLabel(view.type))}</div>`;
+  } else if (row.device) who = `<span class="name mono">${esc(row.device)}</span><div class="meta">not in config.json</div>`;
   else who = `<span class="name">${row.section === "config" ? "All displays" : "—"}</span>`;
   const value = `<span class="v${row.value.cls ? "" : " off"}">${esc(row.value.text)}</span>${row.value.key ? ` <span class="mono t3">${esc(row.value.key)}</span>` : ""}<div class="meta"${row.statusCls ? ` style="color:var(--${row.statusCls})"` : ""}>${esc(row.status)}</div>`;
   let action;
@@ -128,17 +128,17 @@ function render(state) {
     const settings = esc(ns.settingsBaseTopic ?? "pixdcon");
     setHtml(
       body,
-      `<p class="lead">No overlays are stored. Every display shows your choice with its saved settings.</p>
+      `<p class="lead">There are no overrides. Every display shows your choice with its saved settings.</p>
   <section class="sec" aria-labelledby="h-l">
-    <h2 id="h-l">Where overlays come from</h2>
+    <h2 id="h-l">Where overrides come from</h2>
     <p class="none" style="max-width:760px">pixdcon listens for retained MQTT messages on these topics. Publish an empty message to clear one.</p>
     <dl class="kv">
-      <dt>Scene per device</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/scene</dd>
-      <dt>IP or enabled per device</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/ip · …/enabled</dd>
+      <dt>Scene of a display</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/scene</dd>
+      <dt>Address of a display, or disabled</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/ip · …/enabled</dd>
       <dt>Scene file path</dt><dd class="mono">${base}/overlay/scene/&lt;scene&gt;/path</dd>
       <dt>Whole config</dt><dd class="mono">${base}/overlay/blob</dd>
       <dt>Scene settings</dt><dd class="mono">${settings}/&lt;device&gt;/&lt;scene&gt;/settings/&lt;key&gt;</dd>
-      <dt>Mode, brightness override</dt><dd class="mono">${base}/&lt;device&gt;/mode · …/brightness_override</dd>
+      <dt>Playback, brightness</dt><dd class="mono">${base}/&lt;device&gt;/mode · …/brightness_override</dd>
     </dl>
   </section>`,
     );
@@ -160,7 +160,7 @@ function render(state) {
   }).join("");
   setHtml(
     body,
-    `<p class="lead">Overlays are retained MQTT messages from Home Assistant, Node-RED or any other client. They change what a display shows and stay in effect across restarts until they are cleared. Choosing a scene in this UI clears the scene overlay it replaces.</p>${html}`,
+    `<p class="lead">Overrides are retained MQTT messages from Home Assistant, Node-RED or any other client. They change what a display shows and stay, also across restarts, until they are cleared. Choosing what a display shows clears the override that decided it.</p>${html}`,
   );
 }
 
@@ -186,7 +186,7 @@ function renderPart(state, sub, body, all) {
     ? `<div role="table" aria-labelledby="h-ov">${HEAD}${rows.map((row) => rowHtml(state, row)).join("")}</div>`
     : "";
   if (scope.device) {
-    setHtml(body, `<p class="lead">Retained MQTT messages for this display, from Home Assistant, Node-RED or any other client. They stay in effect across restarts until they are cleared.</p>${table}`);
+    setHtml(body, `<p class="lead">MQTT messages from Home Assistant, Node-RED or any other client that decide instead of your settings. They stay, also across restarts, until they are cleared.</p>${table}`);
     return;
   }
   const ns = state.controller?.mqttNamespace ?? {};
@@ -194,16 +194,16 @@ function renderPart(state, sub, body, all) {
   const settings = esc(ns.settingsBaseTopic ?? "pixdcon");
   setHtml(
     body,
-    `<p class="lead">Retained MQTT messages change what a display shows and stay in effect across restarts until they are cleared. An overlay for a display is listed on that display's page; here are the ones for the whole config.</p>${table}
+    `<p class="lead">An override is a retained MQTT message that decides instead of your settings, until it is cleared. One for a display is listed on that display, under Advanced; here are the ones for everything.</p>${table}
   <details class="ov-topics"><summary>${icon("right")}Topics pixdcon listens on</summary>
-    <p class="none">Publish a retained message to set an overlay, an empty one to clear it.</p>
+    <p class="none">Publish a retained message to set an override, an empty one to clear it.</p>
     <dl class="kv">
-      <dt>Scene per device</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/scene</dd>
-      <dt>IP or enabled per device</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/ip · …/enabled</dd>
+      <dt>Scene of a display</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/scene</dd>
+      <dt>Address of a display, or disabled</dt><dd class="mono">${base}/overlay/device/&lt;device&gt;/ip · …/enabled</dd>
       <dt>Scene file path</dt><dd class="mono">${base}/overlay/scene/&lt;scene&gt;/path</dd>
       <dt>Whole config</dt><dd class="mono">${base}/overlay/blob</dd>
       <dt>Scene settings</dt><dd class="mono">${settings}/&lt;device&gt;/&lt;scene&gt;/settings/&lt;key&gt;</dd>
-      <dt>Mode, brightness override</dt><dd class="mono">${base}/&lt;device&gt;/mode · …/brightness_override</dd>
+      <dt>Playback, brightness</dt><dd class="mono">${base}/&lt;device&gt;/mode · …/brightness_override</dd>
     </dl>
   </details>`,
   );
@@ -224,7 +224,7 @@ function clear(id) {
     },
     {
       done: (answer) =>
-        answer.body?.pending && !answer.body?.confirmed ? "Sent; waiting for the broker to confirm" : null,
+        answer.body?.pending && !answer.body?.confirmed ? "Sent; waiting for the MQTT broker to confirm" : null,
     },
   );
   render(getState());
@@ -252,8 +252,8 @@ export const page = {
     forgetIdle((key) => key.startsWith("overlay:"));
     // A part of another page has a section heading; that page's title stays the only h1.
     root.innerHTML = part
-      ? `<div class="head sec-h"><h2 id="h-ov">MQTT overlays</h2><span class="sub t3" role="status"></span></div><div class="ov-body"></div>`
-      : `<div class="head"><h1 tabindex="-1">Overlays</h1><span class="sub" role="status"></span></div><div class="ov-body"></div>`;
+      ? `<div class="head sec-h"><h2 id="h-ov">${params.rest ? "For everything" : "Overrides"}</h2><span class="sub t3" role="status"></span></div><div class="ov-body"></div>`
+      : `<div class="head"><h1 tabindex="-1">Overrides</h1><span class="sub" role="status"></span></div><div class="ov-body"></div>`;
     root.addEventListener("click", onClick);
     unsubscribe = subscribe((state) => state, render);
   },

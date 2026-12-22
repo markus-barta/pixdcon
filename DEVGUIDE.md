@@ -44,11 +44,16 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 - Node `http.createServer`, port 8080 (`WEB_PORT`)
 - Plain ES modules under `web/`, no framework and no build step; live updates over
   server-sent events (`GET /api/v2/events`)
-- Per-device scene choice, mode control (play/pause/stop), built-in firmware modes
-- Per-device live preview of the frame the controller sends
+- One page per display (PIXD-205): `web/js/pages/displays.js` keeps the sidebar, the Add form and the photo
+  frames' pane, and mounts `web/js/pages/device.js` for the selected pixel display. Tabs: Content, Display,
+  Advanced (`shows`, `settings`, `advanced` in the code and the address). What a person sees: README, "The web page"
+- Per display: what it shows (a scene or a built-in mode), Mode (play/pause/stop), Brightness, and a live
+  preview of the picture the controller sends
+- Words on the page: display (not device), override (MQTT overlay), picture (rendered frame), Delayed (`stale`),
+  Preview only (`shadow`), Troubleshooting (the recovery dialog). Topics, API paths and config keys keep their names
 - Device config can also persist `displayName`, `comment`, and `preview` UI settings
 - Scenes can declare `settingsSchema`; per-device per-scene values persist in `device.sceneSettings`
-- Config file write + MQTT overlay support
+- Config file write + override (MQTT overlay) support
 
 **Simple Scene Contract:**
 
@@ -139,7 +144,7 @@ pixdcon/
 │   ├── render/           # scheduler, render loop, preview store
 │   ├── scenes/           # scene registry, runtime, watcher, settings, v1-contract adapter + surface
 │   └── state/            # runtime config, precedence, state store, v1 ownership
-├── web/                  # the web page: index.html, app.css, js/ (ES modules); frames/ (the photo frames of the Devices page), fonts/ (the page's typefaces, OFL)
+├── web/                  # the web page: index.html, app.css, js/ (ES modules); frames/ (the photo frames' part of Displays), fonts/ (the page's typefaces, OFL)
 ├── lib/                  # scene helpers the scenes import as ../../lib/…
 │   ├── collectors/       # ping and Shelly RPC pollers (scenes/pixoo/health.js)
 │   ├── pixoo-font.js     # 3×5 bitmap font
@@ -273,7 +278,8 @@ render() returns null     # no delay → again after minFrameMs
 - Persisted values live under `devices[].sceneSettings[sceneName]` in `config.json`
 - Effective value precedence: scene default -> persisted config -> retained MQTT overlay
 - Live overlay topics stay per-device and per-scene: `pixdcon/<device>/<scene>/settings/<key>`
-- Web UI can edit persisted settings, set/clear overlay values, and clone/detach scenes into `generated-scenes/`
+- The page (Content tab) previews and saves settings and clears their overrides. A copy of a scene in
+  `generated-scenes/` is made through the API only: `POST /api/v2/scenes/<scene>/copy` (its form went with PIXD-205)
 
 ### Device saves and scene choices
 
@@ -584,7 +590,7 @@ and the live config is the truth (`GET /api/config/file` on hsb1).
 - `ulanzi-57` (Kinderzimmer, 192.168.1.57) → `clock_with_homestats`
 - `ulanzi-62` (Kinderzimmer Groß, 192.168.1.62) → `clock_with_homestats`, with `call_topic` `home/kg/ruf/markus` (PIXD-153: the call to Markus, from Node-RED, OPS-855)
 - `pixoo-159` → `home3`
-- `pixoo-189` (Wohnzimmer) → `power_price` (PIXD-203); the Home Assistant remote toggle can switch it to `funkeykid` or the built-in clock (an MQTT overlay)
+- `pixoo-189` (Wohnzimmer) → `power_price` (PIXD-203); the Home Assistant remote toggle can switch it to `funkeykid` or the built-in clock (an override, that is an MQTT overlay)
 
 ### Container vs. Host Mounts
 

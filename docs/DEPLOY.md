@@ -16,8 +16,8 @@ code removed in PIXD-135. The same procedure is kept as the Paimos knowledge ent
 | Scenes      | `~/docker/mounts/pixdcon/scenes/` → `/data/scenes`, **read-only** in the container |
 | Scene state | `~/docker/mounts/pixdcon/scenes/pixoo/.state/` → `/data/scenes/pixoo/.state` (writable; boiler history of `home3`, solar hours of `power_price`) |
 | funkeykid   | Owned by project FUNK: `~/docker/mounts/funkeykid-scene/` → `/data/scenes/funkeykid`, pictures from `~/docker/mounts/funkeykid/images/`. Not deployed from this repo |
-| Photo frames | `~/docker/mounts/pixdcon2-edge/frames/` → `/data/frames` (writable): album mirror, `clients.json` (frames, settings, token hashes), face boxes, rendered pictures, photos sent to one frame (`sent/`). The album link is set in the page (Devices › Photo album) and kept there only |
-| Generated   | `~/docker/mounts/pixdcon/generated-scenes/` → `/data/generated-scenes`, read-only. The page's scene copy writes there, so it cannot write on hsb1 (not tried); make a second version as a file instead (below) |
+| Photo frames | `~/docker/mounts/pixdcon2-edge/frames/` → `/data/frames` (writable): album mirror, `clients.json` (frames, settings, token hashes), face boxes, rendered pictures, photos sent to one frame (`sent/`). The album link is set in the page (Photos) and kept there only |
+| Generated   | `~/docker/mounts/pixdcon/generated-scenes/` → `/data/generated-scenes`, read-only. The API's scene copy (`POST /api/v2/scenes/<scene>/copy`) writes there, so it cannot write on hsb1 (not tried); make a second version as a file instead (below) |
 | Secrets     | `/run/agenix/hsb1-pixdcon-env` (never read it) |
 
 Scene paths in the config are relative to the config file: `./scenes/ulanzi/clock.js` is
@@ -201,7 +201,7 @@ EOF
 - A built-in mode (for example `builtin:clock`) shows `effective.phase` `builtin` and sends no
   frames of its own; there `health.state` `online` and a moving `health.lastContactAt` are the
   check.
-- If `desired.scene.source` is `overlay`, a stored MQTT overlay decides what the display shows
+- If `desired.scene.source` is `overlay`, an override (MQTT overlay) decides what the display shows
   (for `pixoo-189` the Home Assistant remote toggle). That is a setting, not a fault.
 - **Picture of a display:** the page, or `GET /api/previews` as a PNG:
 

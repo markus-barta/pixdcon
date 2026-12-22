@@ -613,7 +613,7 @@ test("client store, incarnation (R4-4): every device view and settings state goe
   assert.equal(store.getState().settings.has("D/clock"), false);
 });
 
-test("client pages, a record that is not confirmed (item 11): after a reconnect an overlay row reads 'Waiting for the broker · not in effect' until the record is delivered again, for a scene, a setting, mode, brightness and a scene path alike; a switch-off still reads as one; a held display reads 'On hold'; Clear of the config overlay is disabled with its reason while this instance is not its writer (item 12)", () => {
+test("client pages, a record that is not confirmed (item 11): after a reconnect an overlay row reads 'Waiting for the MQTT broker · not in effect' until the record is delivered again, for a scene, a setting, mode, brightness and a scene path alike; a switch-off still reads as one; a held display reads 'On hold'; Clear of the config overlay is disabled with its reason while this instance is not its writer (item 12)", () => {
   const reconnect = { state: "connected", url: "mqtt://broker:1883", since: at("18:42:01"), connection: 2, lastError: null, settled: true };
   const waiting = [
     record("device-scene:d1", "device-scene", { device: "d1", value: "tv", confirmed: false, connection: 1 }),
@@ -637,38 +637,38 @@ test("client pages, a record that is not confirmed (item 11): after a reconnect 
   const state = store.getState();
   for (const r of waiting) {
     const row = overlayRow(state, r);
-    assert.equal(row.status, "Waiting for the broker · not in effect", r.kind);
+    assert.equal(row.status, "Waiting for the MQTT broker · not in effect", r.kind);
     assert.equal(row.value.cls, "", `${r.kind}: neutral, not violet`);
     assert.equal(row.received.sub, `received ${clockShort(r.receivedAt)} · not confirmed since the reconnect at 18:42`, r.kind);
     assert.equal(row.clear?.disabled, false, `${r.kind}: Clear works as for any row`);
   }
   const switchedOff = overlayRow(state, restricting[1]);
-  assert.equal(switchedOff.status, "Switched off by an MQTT overlay since 18:18");
-  assert.equal(switchedOff.received.sub, "not confirmed since the reconnect at 18:42 · still off");
-  assert.equal(overlayRow(state, restricting[0]).status, "Waiting for the broker · display on hold");
+  assert.equal(switchedOff.status, "Display disabled since 18:18");
+  assert.equal(switchedOff.received.sub, "not confirmed since the reconnect at 18:42 · still disabled");
+  assert.equal(overlayRow(state, restricting[0]).status, "Waiting for the MQTT broker · display on hold");
 
   // The held display, on the Devices page and the Device page.
   assert.equal(deviceStatus(held, state).label, "On hold");
   assert.equal(
     deviceCondition(state, held)?.text,
-    "On hold: its address comes from an MQTT overlay (192.168.1.189) that the broker has not confirmed since the reconnect at 18:42. Clear the overlay to use the address in config.json.",
+    "On hold: its address comes from an override (192.168.1.189) that the MQTT broker has not confirmed since the reconnect at 18:42. Clear the override under Advanced to use the address in config.json.",
   );
-  assert.equal(deviceCondition(state, off)?.text, "Switched off by an MQTT overlay");
-  assert.equal(deviceStatus(off, state).label, "Off");
+  assert.equal(deviceCondition(state, off)?.text, "Disabled by an override. Clear the override under Advanced to use the display again.");
+  assert.equal(deviceStatus(off, state).label, "Disabled");
 
   // The device page of d1: the source shows what decides now, one line says what waits.
-  assert.equal(waitingSceneOverlay(state, state.devices.get("d1")), "MQTT overlay 'tv' is not confirmed since the reconnect at 18:42");
+  assert.equal(waitingSceneOverlay(state, state.devices.get("d1")), "An override (tv) waits: the MQTT broker has not confirmed it since the reconnect at 18:42");
   const now = showingNow(state, state.devices.get("d1"));
   assert.equal(now.source.text, "Your choice, saved in config.json");
   assert.equal(now.tint, "", "no violet tint: nothing is wrong");
-  assert.equal(waitingSettingsLine(state, "d1", "clock"), "1 setting overlay is waiting for the broker");
+  assert.equal(waitingSettingsLine(state, "d1", "clock"), "1 setting override is waiting for the MQTT broker");
 
   // Item 12: the config overlay's Clear while this instance is not its writer.
   const blob = overlayRow(state, restricting[2]);
   assert.deepEqual(blob.clear, { disabled: true, reason: "written by pixdcon v1 during the switch-over" });
-  assert.equal(blobWriterLine(state), "Config overlay: written by pixdcon v1 during the switch-over");
+  assert.equal(blobWriterLine(state), "Config override: written by pixdcon v1 during the switch-over");
   const edge = { ...state, controller: { ...state.controller, blobWriter: { writer: false, reason: "force_shadow" } } };
-  assert.deepEqual(overlayRow(edge, restricting[2]).clear, { disabled: true, reason: "this instance never writes the config overlay" });
+  assert.deepEqual(overlayRow(edge, restricting[2]).clear, { disabled: true, reason: "this pixdcon never writes the config override" });
   assert.equal(blobWriterLine(edge), null);
 
   // A row that left the list while the page showed it stays, greyed, with its time.
@@ -685,7 +685,7 @@ test("client pages, a record that is not confirmed (item 11): after a reconnect 
 // Tick's four states (tick-states-0030.md), word for word, and the frames
 // ---------------------------------------------------------------------------
 
-test("client pages, Tick's four states: shadow (neutral filled dot, 'Shadow · not driving the display' with the reason, 'Would show · not on the display', counted apart), overlay-only with 'Add to config.json', 'Restart needed' and its sentence, and the Health rule text", () => {
+test("client pages, Tick's four states: preview only (neutral filled dot, 'Preview only' with the reason, 'not on the display' under the picture, counted apart), overlay-only with 'Add to config.json', 'Restart needed' and its sentence, and the Health rule text", () => {
   const shadow = view("p189", { output: "shadow", outputProblem: "still driven by pixdcon v1", type: "pixoo" });
   const overlayOnly = view("u58", { origin: "blob", addressSource: "blob", source: "blob" });
   const { store, stream } = loadedStore([view("a"), view("b"), view("c"), shadow, overlayOnly]);
@@ -693,19 +693,19 @@ test("client pages, Tick's four states: shadow (neutral filled dot, 'Shadow · n
 
   // Item 7: a device in shadow.
   const status = deviceStatus(shadow, state);
-  assert.deepEqual([status.dot, status.label, status.meta[0].text], ["shadow", "Shadow · not driving the display", "still driven by pixdcon v1"]);
+  assert.deepEqual([status.dot, status.label, status.meta[0].text], ["shadow", "Preview only", "still driven by pixdcon v1"]);
   for (const reason of ["this instance never drives a display", "waiting for pixdcon v1's device list"])
     assert.equal(deviceStatus(view("x", { output: "shadow", outputProblem: reason }), state).meta[0].text, reason);
   const now = showingNow(state, shadow);
-  assert.equal(now.source.text, "Shadow: changes here don't reach the display");
+  assert.equal(now.source.text, "Preview only: nothing you change here reaches the display");
   assert.equal(now.action, null, "no action in the action row");
-  assert.equal(now.display.text, "Shadow · not driving the display");
+  assert.equal(now.display.text, "Preview only · nothing is sent to the display");
   assert.equal(/** @type {any} */ (now.display).sub, "still driven by pixdcon v1");
-  assert.equal(previewCaption(state, shadow), "64 × 64 · Would show · not on the display");
+  assert.equal(previewCaption(state, shadow), "64 × 64 · not on the display");
 
   // Item 8: a device that exists only in the MQTT config overlay.
   const condition = deviceCondition(state, overlayOnly);
-  assert.equal(condition?.text, "This device comes from the MQTT config overlay and is not in config.json. Changes are applied but not saved.");
+  assert.equal(condition?.text, "This display comes from an MQTT override and is not in config.json. Changes take effect but are not saved.");
   assert.equal(condition?.icon, "layers");
   assert.equal(condition?.cls, "ovr");
   assert.deepEqual(condition?.action, { label: "Add to config.json", kind: "adopt" });
@@ -717,7 +717,7 @@ test("client pages, Tick's four states: shadow (neutral filled dot, 'Shadow · n
   assert.equal(healthTitle(state).text, "The MQTT settings in config.json changed. Restart pixdcon to apply them.");
 
   // Item 10: the Health rule text.
-  assert.equal(HEALTH_RULE, "Stale after 30 s, offline after 2 min without a good frame");
+  assert.equal(HEALTH_RULE, "Delayed after 30 s, offline after 2 min without a new picture");
 });
 
 test("client previews: a frame from the stream is checked before it is drawn (bad frame, B-180) and keyed by the exact device name (B-178); the one frame asked for over HTTP fills an empty slot only, in the same epoch and life of its device", async () => {
@@ -776,18 +776,18 @@ test("r2 finding 9, log: lines from the HTTP answer and from the stream are merg
   assert.deepEqual([seqs[0], seqs[199]], [61, 260]);
 });
 
-test("r2 finding 10, item 11: a device that an entry of the config overlay (blob) switches off reads 'Switched off by an MQTT overlay', confirmed or not, and never 'disabled in config.json'", () => {
-  for (const confirmed of [true, false]) {
-    const blob = record("blob", "blob", { value: { devices: [{ name: "d1", enabled: false }, { name: "d2", scene: "clock" }] }, confirmed, restricts: null });
+test("r2 finding 10, item 11: a device that an entry of the config overlay (blob) switches off reads 'Disabled by an override', confirmed or not, and never 'disabled in config.json'", () => {
+  for (const [confirmed, says] of /** @type {const} */ ([[true, false], [false, false], [true, " False "]])) {
+    const blob = record("blob", "blob", { value: { devices: [{ name: "d1", enabled: says }, { name: "d2", scene: "clock" }] }, confirmed, restricts: null });
     const { store } = loadedStore([view("d1", { enabled: false }), view("d2", { enabled: false })], { overlays: [blob] });
     const state = store.getState();
     const off = state.devices.get("d1");
-    assert.equal(deviceCondition(state, off)?.text, "Switched off by an MQTT overlay", `confirmed: ${confirmed}`);
-    assert.equal(showingNow(state, off).display.text, "Off · switched off by an MQTT overlay");
-    assert.deepEqual(deviceStatus(off, state).meta.map((m) => m.text), ["switched off by an MQTT overlay"]);
+    assert.equal(deviceCondition(state, off)?.text, "Disabled by an override. It is part of the config override, which can also hold settings for other displays: change it where it is sent, or clear all of it under System → Overrides, to use the display again.", `confirmed: ${confirmed}`);
+    assert.equal(showingNow(state, off).display.text, "Disabled by an override");
+    assert.deepEqual(deviceStatus(off, state).meta.map((m) => m.text), ["disabled by an override"]);
     // d2 is in the blob too, but the blob does not switch it off: config.json does.
     const disabled = state.devices.get("d2");
-    assert.equal(showingNow(state, disabled).display.text, "Off · disabled in config.json");
+    assert.equal(showingNow(state, disabled).display.text, "Disabled in config.json");
     assert.equal(deviceCondition(state, disabled), null);
   }
 });
@@ -1647,7 +1647,7 @@ test("r2 finding 7, B-175: a failed preview and a failed Save are said beside th
     pending(calls, "PUT", "/settings/clock/preview").answer(500, {});
     await settle();
     assert.equal(statusText(root), "Not previewed: pixdcon failed to answer (500).");
-    assert.equal(root.querySelector(".dev-head .sub").textContent, "Settings not previewed: pixdcon failed to answer (500).");
+    assert.equal(root.querySelector(".adm-cond").textContent, "Settings not previewed: pixdcon failed to answer (500).");
     assert.equal(root.querySelector(".why .v-disp").textContent, "Settings not previewed: pixdcon failed to answer (500).");
     assert.equal(click(saveButton(root)), true);
     await settle();
@@ -1657,7 +1657,7 @@ test("r2 finding 7, B-175: a failed preview and a failed Save are said beside th
     // A preview that works again takes the failure away from the title and the Display line.
     pending(calls, "PUT", "/settings/clock/preview").answer(200, { state: sceneSettings("d1", "clock", { epoch, rev: 2, preview: { session: "s1", draft: 9 } }), rejected: {}, applied: true }, `${epoch}-12`);
     await settle();
-    assert.equal(root.querySelector(".dev-head .sub").textContent, "");
+    assert.equal(root.querySelector(".adm-cond").textContent, "");
     assert.doesNotMatch(root.querySelector(".why .v-disp").textContent, /not previewed/);
     assert.equal(statusText(root), "Not saved: pixdcon failed to answer (500).", "the failed Save is still said");
   } finally {
@@ -1677,7 +1677,7 @@ const overlaysPage = await loadPage("overlays");
 /** A live event into the page's store, on the stream of the snapshot. */
 const live = (/** @type {{epoch: string, stream: number}} */ boot, /** @type {string} */ type, /** @type {number} */ seq, /** @type {any} */ data) =>
   applyDefaultEvent({ type, epoch: boot.epoch, seq, stream: boot.stream, data });
-const titleLine = (/** @type {any} */ root) => root.querySelector(".dev-head .sub");
+const titleLine = (/** @type {any} */ root) => root.querySelector(".adm-cond");
 const previewOf = (/** @type {any} */ calls) => calls.filter((/** @type {any} */ c) => c.method === "PUT" && c.url.endsWith("/settings/clock/preview"));
 
 test("r3 ops (the operation rule): an outcome changes its slot only while its token is current; a start while the slot is busy is ignored before anything changes; a failure is kept until the next start; follow and drop make the running operation obsolete", async () => {
@@ -2034,7 +2034,7 @@ test("r3 gate Q6 (one busy owner across pages): a switch started on the Device p
   try {
     pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch }), `${epoch}-11`);
     await settle();
-    assert.equal(click(root.querySelector('.opt[data-scene="weather"]')), true);
+    assert.equal(click(root.querySelector('.adm-choice[data-scene="weather"]')), true);
     await settle();
     const put = pending(calls, "PUT", "/devices/d1/scene");
     devicePage.unmount();
@@ -2103,7 +2103,7 @@ test("PIXD-114 B2 (model): a built-in mode's preview is no frame but 'Drawn by t
   builtin.desired.mode.value = "stop";
   assert.equal(model.previewState(state, builtin).frame, frame, "stopped, the display is blank: the frame is pixdcon's blank");
   builtin.desired.mode.value = "play";
-  assert.equal(model.previewState({ ...state, previews: new Map() }, view("d1", { health: "starting" })).reason, "Waiting for the first frame");
+  assert.equal(model.previewState({ ...state, previews: new Map() }, view("d1", { health: "starting" })).reason, "Waiting for the first picture");
 });
 
 test("PIXD-114 overlays where they act (control page): a display's page lists that display's records with Clear, the Overlays operation, once while busy; another display's record is not there; a display without a record has no such part (PIXD-151: the Devices row's half retired)", async () => {
@@ -2116,7 +2116,7 @@ test("PIXD-114 overlays where they act (control page): a display's page lists th
   try {
     const part = root.querySelector('[data-part="overlays"]');
     assert.equal(part.hidden, false, "the display has a record: its part shows");
-    assert.equal(root.querySelectorAll("h1").length, 1, "the part has a section heading; the page keeps its one title");
+    assert.equal(root.querySelectorAll("h1").length, 0, "the part has a section heading; the page title is the sidebar's");
     assert.ok(part.querySelector('[data-act="clear"][data-id="o1"]'), "its record, with Clear");
     assert.equal(part.querySelector('[data-id="o2"]'), null, "another display's record is on that display's page");
     assert.equal(click(part.querySelector('[data-act="clear"][data-id="o1"]')), true);
@@ -2137,7 +2137,7 @@ test("PIXD-114 overlays where they act (control page): a display's page lists th
   try {
     assert.equal(root.querySelector('[data-part="overlays"]').hidden, true, "no record: no part");
     assert.equal(root.querySelector('[data-part="overlays"] [data-act]'), null);
-    assert.equal(root.querySelector(".dev-edit").getAttribute("href"), "#/devices/d3/edit", "the display's entry in config.json is one step away");
+    assert.ok(root.querySelector('[data-panel="advanced"] a[href="#/system/config"]'), "config.json is one step away");
   } finally {
     devicePage.unmount();
     root.remove();
@@ -2274,8 +2274,8 @@ test("r3 Tick (M1, Q1, Q2, default 7): overlay-only texts; 'not previewed · was
   try {
     pending(calls, "GET", "/settings/clock").answer(200, sceneSettings("d1", "clock", { epoch, schema: timeSchema }), `${epoch}-11`);
     await settle();
-    assert.equal(root.querySelector(".scene-note").textContent, "Choosing a scene switches the display now; it is not saved until the device is added to config.json.");
-    assert.equal(root.querySelector(".set-desc").textContent, "Changes show on the display at once. Add the device to config.json to save them.");
+    assert.equal(root.querySelector(".scene-note").textContent, "Your choice shows at once. It is not saved until the display is added to config.json.");
+    assert.equal(root.querySelector(".set-desc").textContent, "Changes show on the display at once. Add the display to config.json to save them.");
     // default 7: HH:MM as the hint; another form is refused beside the field
     assert.match(root.querySelector('[data-row="at"] label').textContent, /HH:MM/);
     typeInto(field(root, "at"), "7.30");
@@ -2976,7 +2976,7 @@ function r4Focus(root) {
 function r4PreviewFeedback(root) {
   // End failures own a Retry control; a preview timeout names its subject
   // in both the title and Display line and belongs to the submitted draft.
-  const line = root.querySelector(".dev-head .sub");
+  const line = root.querySelector(".adm-cond");
   const title = r4Text(line).includes("Settings not previewed:") || R4_PREVIEW_TIMEOUT_TEXT.test(r4Text(line)) && R4_PREVIEW_TIMEOUT_TEXT.test(r4Text(root.querySelector(".why .v-disp"))) && !line.querySelector('[data-act="end-retry"]');
   const marker = root.querySelectorAll(".set-body .mk").some((/** @type {any} */ mk) => /^not (?:previewed|confirmed)/.test(r4Text(mk)));
   return `title ${title ? "says it" : "-"} · marker ${marker ? "says it" : "-"}`;
@@ -3170,14 +3170,14 @@ const R4_PAGES = {
       const action = shown && r4State().ops.get(`settings:d1/${shown.desired.scene.scene}@${shown.epoch}/${shown.incarnation}`);
       return [
       // Each choice as it reads ("Showing now", "Switching…", its fit), pressed and enabled, and the slot's failure line.
-      ["admin d1 shows", ["epoch", "life", "token"], `${root.querySelectorAll(".adm-choice").map((/** @type {any} */ b) => `${r4Text(b)}${b.getAttribute("aria-pressed") === "true" ? " [pressed]" : ""}${b.disabled ? " [disabled]" : ""}`).join(" / ")} | ${r4Text(root.querySelector(".adm-tabp .adm-fail"))} | ${r4Text(root.querySelector(".adm-more"))}`],
+      ["admin d1 shows", ["epoch", "life", "token"], `${root.querySelectorAll(".adm-choice").map((/** @type {any} */ b) => `${r4Text(b)}${b.getAttribute("aria-pressed") === "true" ? " [pressed]" : ""}${b.disabled ? " [disabled]" : ""}`).join(" / ")} | ${r4Text(root.querySelector(".adm-tabp .adm-fail"))}`],
       // PIXD-141: what overrides the choice (an automation's scene overlay) and Return to your choice, in the control
       // page's restore slot; and the options form under Shows, the control page's (components/settings-form.js).
       // A settings preview whose end failed, with Retry (the control page's title status line; Codex on #79).
       // PIXD-145: the Add a display form (its fields drawn per opening and typed into) and its slot's button and line.
       ["admin Add a display fields", ["opening", "revision"], `${r4Value(root.querySelector('form.adm-addf [name="name"]'))} | ${r4Value(root.querySelector('form.adm-addf [name="ip"]'))} | ${r4Value(root.querySelector('form.adm-addf [name="type"]'))}`],
       ["admin Add a display button and outcome", ["epoch", "token"], `${r4Button(root.querySelector('form.adm-addf button[type="submit"]'))} | ${r4Text(root.querySelector(".adm-add-s"))}`],
-      ["admin d1 failed end", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-end-fail"))} | ${r4Button(root.querySelector('.adm-end-fail [data-act="end-retry"]'))}`],
+      ["admin d1 failed end", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-cond"))} | ${r4Button(root.querySelector('.adm-cond [data-act="end-retry"]'))}`],
       ["admin d1 override", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr [data-act="return"]'))}`],
       ["admin d1 settings context", ["epoch", "life", "scene", "membership"], r4Text(root.querySelector(".adm-opts .set-desc"))],
       // The form's title, rows, load state and status line, as on the Device page (r7: each outcome leaf has a piece).
@@ -3187,35 +3187,13 @@ const R4_PAGES = {
       ["admin d1 field n", R4_BOOKKEEPING, r4Value(field(root, "n"))],
       ["admin d1 row marker of n", r4MarkerDeps, r4Marker(root, "n")],
       ["admin d1 settings Save and Revert", ["epoch", "life", "scene", "token"], `${r4Button(root.querySelector('.adm-opts [data-act="save"]'))} | ${r4Button(root.querySelector('.adm-opts [data-act="revert"]'))} | ${r4Button(root.querySelector('.adm-opts [data-act="clear"]'))}`],
-      ["admin d1 mode", ["epoch", "life", "token"], `${root.querySelectorAll('.adm-acts [data-act="mode"]').map((/** @type {any} */ b) => `${b.getAttribute("data-mode")}${b.disabled ? "x" : "o"}`).join(" ")} | ${r4Text(root.querySelector(".adm-mode-fail"))}`],
+      ["admin d1 mode", ["epoch", "life", "token"], `${root.querySelectorAll('.adm-ctl [data-act="mode"]').map((/** @type {any} */ b) => `${b.getAttribute("data-mode")}${b.disabled ? "x" : "o"}`).join(" ")} | ${r4Text(root.querySelector(".mode-hint"))}`],
       ["focus", ["opening", "revision"], r4Focus(root)],
     ];
     },
     // Typing: in the Add a display form (PIXD-145), as on the config page; the options form's typed values are its
     // edits, run by the commit, newer draft and other field changes (PIXD-141).
     type: (ctx) => r4Type(ctx.root.querySelector('form.adm-addf [name="name"]'), "typed-later"),
-  },
-  "displays settings": {
-    module: () => displaysPage,
-    file: "displays",
-    params: { name: "d1", tab: "settings" },
-    pieces: (root) => [
-      // Each field as it reads (drawn per opening; the stories type into the note, the first field that takes changes,
-      // so only the note depends on what a person typed), and whether each takes a change: a field whose own save
-      // runs takes none until pixdcon answered, a state of its slot (token) that outlives the opening (rule 5).
-      ["admin d1 name", ["opening", "epoch", "life"], r4Value(root.querySelector('[data-field="displayName"]'))],
-      ["admin d1 room", ["opening", "epoch", "life"], r4Value(root.querySelector('[data-field="room"]'))],
-      ["admin d1 note", ["opening", "epoch", "life", "revision"], r4Value(root.querySelector('[data-field="comment"]'))],
-      ["admin d1 fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
-      ["admin d1 save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
-      ["admin d1 brightness", ["epoch", "life", "token"], `${r4Value(root.querySelector('[data-field="brightness"]'))}${root.querySelector('[data-field="brightness"]')?.disabled ? " [disabled]" : ""} | ${["bri-auto", "bri-fixed"].map((act) => `${root.querySelector(`[data-act="${act}"]`)?.checked ? "*" : ""}${root.querySelector(`[data-act="${act}"]`)?.disabled ? "x" : "o"}`).join("")} | ${r4Text(root.querySelector('[data-mark="brightness"]'))}`],
-      ["focus", ["opening", "revision"], r4Focus(root)],
-    ],
-    // A person types in a field that takes changes: the one whose own save runs takes none until pixdcon answered.
-    type: (ctx) => {
-      const field = ["comment", "displayName", "room"].map((key) => ctx.root.querySelector(`[data-field="${key}"]`)).find((input) => input && !input.disabled);
-      r4Type(field, "Typed later");
-    },
   },
   device: {
     module: () => devicePage,
@@ -3242,25 +3220,28 @@ const R4_PAGES = {
         ["refusal of n", R4_REJECTION, r4Refusal(root, "n")],
         ["refusal of m", R4_REJECTION, r4Refusal(root, "m")],
         ["edits the next Save sends", R4_BOOKKEEPING, r4Unsaved(root)],
-        ["Create copy fields", ["opening", "revision"], `${r4Value(root.querySelector('.copyf [name="targetKey"]'))} | ${r4Value(root.querySelector('.copyf [name="name"]'))}`],
+        // PIXD-205: the entry's fields, of the Display tab. A story types into the note: only the note depends on what a
+        // person typed. A field whose own save runs takes none until pixdcon answered: a state of its slot (rule 5).
+        ["entry name and room", ["opening", "epoch", "life"], `${r4Value(root.querySelector('[data-field="displayName"]'))} | ${r4Value(root.querySelector('[data-field="room"]'))}`],
+        ["entry note", ["opening", "epoch", "life", "revision"], r4Value(root.querySelector('[data-field="comment"]'))],
+        ["entry fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment", "showGrid", "pollMs"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
+        ["entry save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment", "showGrid", "pollMs"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
         ["focus", ["opening", "revision", "draft", "scene"], r4Focus(root)],
         ["recovery dialog", ["opening", "epoch", "life"], r4Dialog()],
         ["recovery Retry and outcome", ["epoch", "life", "token"], r4DialogRetry()],
         // Slot labels and outcomes (busy, failure, note) depend on the slot identities; preview feedback is the piece above.
-        ["title status line", () => previewTitle ? [...R4_FEEDBACK, "owner", "token"] : ["epoch", "life", "token"], `${r4Text(root.querySelector(".dev-head .sub"))} | ${r4Button(root.querySelector('.dev-head [data-act="end-retry"]'))}`],
+        ["title status line", () => previewTitle ? [...R4_FEEDBACK, "owner", "token"] : ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-cond"))} | ${r4Button(root.querySelector('.adm-cond [data-act="end-retry"]'))}`],
         ["settings status line", (said) => r4StatusDeps(said, action), r4Text(root.querySelector(".set-status"))],
         ["settings Save and Revert", ["epoch", "life", "scene", "token"], `${r4Button(root.querySelector('.set-h [data-act="save"]'))} | ${r4Button(root.querySelector('.set-h [data-act="revert"]'))} | ${r4Button(root.querySelector('.set-h [data-act="clear"]'))}`],
         ["mode", ["epoch", "life", "token"], `${r4Text(root.querySelector(".mode-hint"))} | ${root.querySelectorAll('[data-act="mode"]').map((/** @type {any} */ b) => (b.disabled ? "x" : "o")).join("")}`],
         // The slider shows the level of its owner: the brightness slot of the device's life whose own request typed it (gate r5a E).
         ["brightness", ["epoch", "life", "owner", "token"], `${r4Value(range)}${range?.disabled ? " [disabled]" : ""} | ${r4Text(root.querySelector(".range .val"))} | ${root.querySelectorAll('[data-act="bri-mode"]').map((/** @type {any} */ b) => (b.disabled ? "x" : "o")).join("")}`],
         ["brightness feedback", ["epoch", "life", "owner", "token"], r4Text(root.querySelector(".bri-hint"))],
-        ["scene", ["epoch", "life", "token"], `${r4Text(root.querySelector(".scene-below"))} | ${r4Text(root.querySelector(".v-src"))} | ${root.querySelectorAll(".opt").map(r4Button).join(" | ")}`],
-        ["action and adopt", ["epoch", "life", "token"], `${r4Text(root.querySelector(".why .acts"))} | ${r4Button(root.querySelector('.why .acts [data-act]'))} | ${r4Button(root.querySelector('.dev-head [data-act="adopt"]'))}`],
-        // Create copy is an operation in the slot of the scene (`copy:<scene>`): its outcome is the scene's.
-        ["Create copy outcome", ["epoch", "scene", "token"], `${r4Button(root.querySelector(".adv [data-act='copy']"))} | ${r4Text(root.querySelector(".adv .slot"))}`],
+        ["scene", ["epoch", "life", "token"], `${r4Text(root.querySelector(".scene-below"))} | ${r4Text(root.querySelector(".v-src"))} | ${root.querySelectorAll(".adm-choice").map(r4Button).join(" | ")}`],
+        ["action and adopt", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr-a [data-act]'))} | ${r4Button(root.querySelector('.adm-cond [data-act="adopt"]'))}`],
       ];
     },
-    type: (ctx) => r4Type(ctx.root.querySelector('.copyf [name="targetKey"]'), "typed-copy"),
+    type: (ctx) => r4Type(ctx.root.querySelector('[data-field="comment"]'), "Typed later"),
   },
   overlays: {
     module: () => overlaysPage,
@@ -3394,14 +3375,6 @@ const R4_KINDS = [
     world: { devices: [{ name: "d1", o: { source: "overlay" } }], overlays: (/** @type {string} */ epoch, run = epoch.endsWith("1") ? 0 : 1) => [record("o1", "scene", { device: "d1", value: run === 0 ? "weather" : "clock" })] },
     begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="clear"][data-id="o1"]')),
   },
-  // PIXD-138: the Display Admin's pane of a pixel display: Shows (a scene), Play/Pause/Stop, and in Settings the
-  // brightness and the entry's room, in the slots the Devices and config pages use.
-  { name: "displays scene", site: "web/js/pages/displays.js (chooseScene)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
-  { name: "displays restore", site: "web/js/pages/displays.js (returnToChoice)", page: "displays", world: r4d1({ source: "overlay" }), request: ["DELETE", "/api/v2/devices/d1/scene-overlay"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-ovr [data-act="return"]')) },
-  { name: "displays mode", site: "web/js/pages/displays.js (setMode)", page: "displays", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-acts [data-act="mode"][data-mode="pause"]')) },
-  // The slider is held while its level is being set, as on the Devices row (Codex round 3 on #76).
-  { name: "displays brightness", site: "web/js/pages/displays.js (setBrightness)", page: "displays settings", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="brightness"]'), "40", "change"), invariant: r4RangeHeld },
-  { name: "displays patch", site: "web/js/pages/displays.js (patchDevice)", page: "displays settings", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="room"]'), "Bad", "change") },
   {
     // PIXD-145: Add a display, under the Display Admin's sidebar, in the slot the other pages' Add device share.
     name: "displays add display", site: "web/js/pages/displays.js (addDisplay)", page: "displays", world: r4d1(), request: ["POST", "/api/v2/devices"],
@@ -3411,9 +3384,9 @@ const R4_KINDS = [
     },
     begin: (ctx) => ctx.root.querySelector("form.adm-addf").dispatchEvent(new FakeEvent("submit")),
   },
-  { name: "device scene", site: "web/js/pages/device.js:111 (scene)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.opt[data-scene="weather"]')) },
+  { name: "device scene", site: "web/js/pages/device.js:111 (scene)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
   { name: "device mode", site: "web/js/pages/device.js:111 (mode)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="mode"][data-mode="pause"]')) },
-  { name: "device brightness", site: "web/js/pages/device.js:111 (brightness)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="bri-mode"][data-value="override"]')), invariant: r4RangeHeld },
+  { name: "device brightness", site: "web/js/pages/device.js:111 (brightness)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="bri-mode"][data-value="auto"]')), invariant: r4RangeHeld },
   {
     name: "device brightness range", site: "web/js/pages/device.js:645 (setBrightness, the range)", page: "device", world: r4d1({ override: 30 }), request: ["PUT", "/api/v2/devices/d1/brightness"],
     begin: (ctx) => {
@@ -3424,13 +3397,10 @@ const R4_KINDS = [
     },
     invariant: r4RangeHeld,
   },
-  { name: "device return", site: "web/js/pages/device.js:111 (return)", page: "device", world: r4d1({ source: "overlay" }), request: ["DELETE", "/api/v2/devices/d1/scene-overlay"], begin: (ctx) => r4Click(ctx.root.querySelector('.acts [data-act="return"]')) },
+  { name: "device return", site: "web/js/pages/device.js:111 (return)", page: "device", world: r4d1({ source: "overlay" }), request: ["DELETE", "/api/v2/devices/d1/scene-overlay"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-ovr-a [data-act="return"]')) },
   { name: "device adopt", site: "web/js/pages/device.js:111 (adopt)", page: "device", world: r4d1({ origin: "blob" }), request: ["POST", "/api/v2/devices/d1/adopt"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="adopt"]')) },
-  {
-    name: "device copy", site: "web/js/pages/device.js:203", page: "device", world: r4d1(), request: ["POST", "/api/v2/scenes/clock/copy"],
-    setup: (ctx) => r4Type(ctx.root.querySelector('.copyf [name="targetKey"]'), "clock-copy"),
-    begin: (ctx) => ctx.root.querySelector(".copyf").dispatchEvent(new FakeEvent("submit")),
-  },
+  // PIXD-205: a field of the Display tab, saved when it is left (PATCH), in the field's own slot.
+  { name: "device patch", site: "web/js/pages/device.js:111 (patch)", page: "device", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="room"]'), "Bad", "change") },
   {
     name: "recovery retry", site: "web/js/components/recovery-dialog.js:101", page: "device", world: r4d1({ health: "offline" }), request: ["POST", "/api/v2/devices/d1/retry"],
     setup: (ctx) => r4Click(ctx.root.querySelector('[data-act="recovery"]')),
@@ -3567,6 +3537,7 @@ R4_KINDS.push(
  * @returns {string|null}
  */
 function r4Unreachable(kind, change) {
+  if (change === "type" && kind.name === "device adopt") return "the field is disabled"; // not in config.json: nothing to save it in, until it is added (PIXD-205)
   if (change === "type" && !R4_PAGES[kind.page].type) return `the ${kind.page} page has no field to type into`;
   // The settings form is on the Device page and, under Shows, in the Display Admin (PIXD-141).
   if ((change === "commit" || change === "newer draft" || change === "other field") && kind.page !== "device" && kind.page !== "displays")
@@ -3735,7 +3706,7 @@ const R4_CHANGE = {
   },
   async commit(ctx) {
     await r4FormReady(ctx);
-    if (/Add the device to config\.json/.test(r4Text(ctx.root.querySelector(".set-desc")))) {
+    if (/Add the display to config\.json/.test(r4Text(ctx.root.querySelector(".set-desc")))) {
       // A Save needs the device in config.json: it was adopted meanwhile (the
       // adoption's answer may still be out, gate r4 §4). Membership changes too.
       r4Membership(ctx, "config");
@@ -3971,7 +3942,7 @@ async function r4NextSave(ctx, pending, resets = []) {
   const expected = JSON.stringify(Object.fromEntries(Object.entries(pending).sort()));
   const save = saveButton(ctx.root);
   if (!save || save.disabled) {
-    const why = /Add the device to config\.json/.test(r4Text(ctx.root.querySelector(".set-desc"))) || ctx.root.querySelectorAll(".set-body .mk").some((/** @type {any} */ mk) => /^not previewed, not saved/.test(r4Text(mk)));
+    const why = /Add the display to config\.json/.test(r4Text(ctx.root.querySelector(".set-desc"))) || ctx.root.querySelectorAll(".set-body .mk").some((/** @type {any} */ mk) => /^not previewed, not saved/.test(r4Text(mk)));
     if ((Object.keys(pending).length || resets.length) && !why) found.push(`the next Save: the form does not offer Save and says no reason, though the story's edits ${expected}${resets.length ? ` and resets ${JSON.stringify(resets)}` : ""} are still to be saved`);
     return { sends: "Save is not offered", found };
   }
@@ -4344,7 +4315,6 @@ function r4EndAlone(got, want) {
 function r4RequestScope(kind) {
   if (kind.name.startsWith("settings ")) return ["opening", "epoch", "life", "scene"];
   if (kind.page === "raw" || kind.page === "health") return ["opening", "epoch"];
-  if (kind.name === "device copy") return ["epoch", "scene"];
   if (/add device$/.test(kind.name) || kind.page === "overlays") return ["epoch"];
   return ["epoch", "life"];
 }
@@ -4392,7 +4362,7 @@ function r4Started(kind, got, want, reference) {
  * @param {R4Kind} kind
  * @returns {string[]}
  */
-const r4Keeps = (kind) => (kind.page === "device" && kind.name !== "device copy" ? ["type"] : []);
+const r4Keeps = (kind) => (kind.page === "device" ? ["type"] : []);
 
 /**
  * The kinds whose effects are a scene's (r4, gate r5a A): the settings form
@@ -4402,7 +4372,7 @@ const r4Keeps = (kind) => (kind.page === "device" && kind.name !== "device copy"
  *
  * @param {R4Kind} kind
  */
-const r4SceneScoped = (kind) => kind.name.startsWith("settings ") || kind.name === "device copy";
+const r4SceneScoped = (kind) => kind.name.startsWith("settings ");
 /**
  * Whether a change is outside the projection of a kind's effects: the case
  * then ends, in every piece, where the story ends when the change comes
@@ -5552,10 +5522,10 @@ const R5_PROBES = [
       const device = readFileSync(new URL("../../web/js/pages/device.js", import.meta.url), "utf8");
       assert.match(
         device,
-        /void form\.end\(\);\s*form\.destroy\(\);/,
+        /const closing = form;\s*form = null;[^}]*void closing\.end\(\);\s*closing\.destroy\(\);/,
         "the only page end destroys the form in the same synchronous call",
       );
-      assert.equal([...device.matchAll(/form\.end\(\)/g)].length, 1, "the page has exactly one end call");
+      assert.equal([...device.matchAll(/\.end\(\)/g)].length, 1, "the page has exactly one end call");
       const formSource = readFileSync(new URL("../../web/js/components/settings-form.js", import.meta.url), "utf8");
       assert.equal(
         [...formSource.matchAll(/\bpreview\(\)/g)].length,
@@ -7599,14 +7569,16 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   const stub = (/** @type {string} */ code) => `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
   const replace = /** @type {Record<string, string>} */ ({});
   for (const route of ["config", "config-raw", "device", "devices", "displays", "health", "overlays", "photos"])
-    replace[`./pages/${route}.js`] = stub(`export const page={mount(root,params){globalThis.__r6Routes.log.push(['mount',${JSON.stringify(route)},params]);root.innerHTML='<h1>route</h1>';},unmount(){globalThis.__r6Routes.log.push(['unmount',${JSON.stringify(route)}]);}};`);
+    replace[`./pages/${route}.js`] = stub(`export const page={mount(root,params){globalThis.__r6Routes.log.push(['mount',${JSON.stringify(route)},params]);root.innerHTML='<h1>route</h1><form><input></form>';if(params.add)root.querySelector('input').focus();},unmount(){globalThis.__r6Routes.log.push(['unmount',${JSON.stringify(route)}]);}};`);
   replace["./components/enlarged-preview.js"] = stub("export function openEnlargedPreview(name,opener,options){globalThis.__r6Routes.zoom={name,options};return {close(){globalThis.__r6Routes.log.push(['close',name]);options.onClose();}};}");
   const router = await r5Module("router.js", [], replace);
   const examples = [
-    // PIXD-145: the Devices overview retired; its address, an unknown and an empty one open Displays. A display's
-    // control page stays, under Displays.
-    ["#/devices", "displays", {}], ["#/devices/a%20b", "device", { name: "a b" }], ["#/devices/d1/recovery", "device", { name: "d1", recovery: "1" }],
-    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/unknown", "displays", {}], ["#/devices/%zz", "device", { name: "%zz" }], ["#///", "displays", {}],
+    // PIXD-145: the Devices overview retired; its address, an unknown and an empty one open Displays. PIXD-205: a
+    // display's own addresses are under #/displays; the first ones, under #/devices and #/config, lead there.
+    ["#/devices", "displays", {}], ["#/devices/a%20b", "displays", { name: "a b" }], ["#/devices/d1/recovery", "displays", { name: "d1", recovery: "1" }],
+    ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/unknown", "displays", {}], ["#/devices/%zz", "displays", { name: "%zz" }], ["#///", "displays", {}],
+    ["#/displays/d1", "displays", { name: "d1" }], ["#/displays/d1/advanced", "displays", { name: "d1", tab: "advanced" }], ["#/displays/d1/recovery", "displays", { name: "d1", recovery: "1" }],
+    ["#/displays/d2/enlarged", "enlarged", { name: "d2" }], ["#/displays/~recovery/recovery", "displays", { name: "~recovery", tab: "recovery" }], ["#/config/add", "displays", { add: "1" }],
   ];
   for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: "displays" });
   // PIXD-149: System and its sections; the old addresses of Settings, Health, the raw config and Overlays lead to them.
@@ -7619,11 +7591,10 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
     ["#/system/nope", { route: "health", params: {}, nav: "system", sub: "health" }],
     ["#/health", { route: "health", params: {}, nav: "system", sub: "health" }], ["#/config", { route: "config", params: { view: "scenes" }, nav: "system", sub: "scenes" }],
     ["#/config/raw", { route: "config-raw", params: {}, nav: "system", sub: "config" }], ["#/overlays", { route: "config", params: { view: "overlays" }, nav: "system", sub: "overlays" }],
-    ["#/config/add", { route: "config", params: { view: "settings", open: "add" }, nav: "system" }],
   ];
   for (const [hash, expected] of system) assert.deepEqual(router.parseHash(hash), expected, String(hash));
-  // A display's entry in config.json is edited under that display's address, by config.js's "device" view; the old address of its row leads there.
-  for (const hash of ["#/devices/d1/edit", "#/config/d1"]) assert.deepEqual(router.parseHash(hash), { route: "config", params: { view: "device", device: "d1" }, nav: "displays" });
+  // What a display's entry in config.json holds is changed in its Display tab; the old addresses of its editor lead there.
+  for (const hash of ["#/devices/d1/edit", "#/config/d1"]) assert.deepEqual(router.parseHash(hash), { route: "displays", params: { name: "d1", tab: "settings" }, nav: "displays" });
   const root = pageRoot();
   const nav = makeElement("a"); nav.setAttribute("data-nav", "displays"); fakeDocument.body.append(nav);
   try {
@@ -7638,13 +7609,19 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
       assert.deepEqual(running.current(), { route: router.parseHash(hash).route, params: router.parseHash(hash).params });
       assert.equal(fakeDocument.activeElement, root.querySelector("h1"), "replacement page receives focus");
     }
+    // The old address of Add (PIXD-205): the form took the focus, and the window with it.
+    let tops = 0; window.scrollTo = () => { tops += 1; };
+    running.go("#/config/add"); window.dispatchEvent(new FakeEvent("hashchange"));
+    assert.deepEqual([fakeDocument.activeElement === root.querySelector("input"), tops], [true, 0]);
+    running.go("#/config/raw"); window.dispatchEvent(new FakeEvent("hashchange"));
+    assert.equal(tops, 1, "any other page starts at its top");
     // The tab is called what the page's entry of the top bar is called (PIXD-114).
     assert.equal(/** @type {any} */ (fakeDocument).title, "System · pixdcon", "the raw config belongs to System (PIXD-149)");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
     assert.equal(/** @type {any} */ (fakeDocument).title, "Displays · pixdcon");
     assert.equal(global.__r6Routes.zoom.name, "d1");
     const zoom = global.__r6Routes.zoom;
-    zoom.options.onStep("d2"); assert.equal(location.hash, "#/devices/d2/enlarged");
+    zoom.options.onStep("d2"); assert.equal(location.hash, "#/displays/d2/enlarged");
     window.dispatchEvent(new FakeEvent("hashchange")); assert.equal(global.__r6Routes.zoom, zoom, "enlarged stepping keeps its own opening");
     zoom.options.onClose(); assert.equal(location.hash, "#/config/raw");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
@@ -7687,7 +7664,7 @@ test("r4 harness: guard probe r6: pixel frame validity, canvas pixels, grid, vei
       assert.equal(host.querySelector("canvas").hidden, true);
       assert.equal(r4Text(host.querySelector(".pv-empty")), "waiting");
       preview.draw({ width: 2, height: 1, rgb: new Uint8Array(1) }, { veil: false, reason: null });
-      assert.equal(r4Text(host.querySelector(".pv-empty")), "bad frame");
+      assert.equal(r4Text(host.querySelector(".pv-empty")), "Unreadable picture");
       const frame = { width: 2, height: 1, rgb: new Uint8Array([100, 120, 140, 200, 220, 240]) };
       for (const veil of [false, true]) {
         const before = images.length;
@@ -7752,10 +7729,10 @@ test("PIXD-119: the enlarged view of a built-in mode does not date the frame pix
   try {
     const foot = () => r4Text(fakeDocument.body.querySelector(".zoom-f"));
     assert.match(foot(), /drawn by the display itself/);
-    assert.doesNotMatch(foot(), /last frame/, "the held frame is of the scene before: not dated");
+    assert.doesNotMatch(foot(), /last picture/, "the held frame is of the scene before: not dated");
     preview.close();
     preview = enlarged.openEnlargedPreview("d2", opener);
-    assert.match(foot(), /last frame \d\d:\d\d/, "a scene's frame is dated");
+    assert.match(foot(), /last picture \d\d:\d\d/, "a scene's frame is dated");
   } finally { preview.close(); opener.remove(); }
 }));
 
@@ -7771,7 +7748,7 @@ test("r4 harness: guard probe r6: enlarged preview follows device ids, replaceme
     assert.match(r4Text(fakeDocument.body.querySelector(".zoom .pos")), /1 of 2/);
     click(fakeDocument.body.querySelector('.zoom [data-act="next"]'));
     assert.equal(steps.at(-1), "d2");
-    assert.match(r4Text(fakeDocument.body.querySelector(".zoom .meta")), /Weather · MQTT overlay/);
+    assert.match(r4Text(fakeDocument.body.querySelector(".zoom .meta")), /Weather · set by an override/);
     fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "ArrowLeft" }));
     assert.equal(steps.at(-1), "d1");
     fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" }));
@@ -7789,7 +7766,7 @@ test("r4 harness: guard probe r6: enlarged preview follows device ids, replaceme
     assert.equal(fakeDocument.body.querySelector(".zoom"), null);
     for (const mode of ["close", "stage", "double"]) {
       preview = enlarged.openEnlargedPreview("missing", opener);
-      assert.match(r4Text(fakeDocument.body.querySelector(".zoom-f")), /no device of this name/);
+      assert.match(r4Text(fakeDocument.body.querySelector(".zoom-f")), /no display of this name/);
       if (mode === "close") click(fakeDocument.body.querySelector('.zoom [data-act="close"]'));
       else fakeDocument.body.querySelector(".zoom-stage").dispatchEvent(new FakeEvent(mode === "stage" ? "click" : "dblclick"));
       assert.equal(fakeDocument.body.querySelector(".zoom"), null);
@@ -7852,16 +7829,17 @@ test("r4 harness: guard probe r6: render every settings field type and keep vali
     const saving = pending(calls, "PUT", "/settings/clock");
     saving.answer(200, { .../** @type {any} */ (r4Answer(world, saving)), overlaysNotCleared: ["own-overlay"] }); await settle();
     form.update(values("clock"));
-    assert.match(r4Text(root.querySelector(".set-status")), /1 MQTT overlay could not be cleared/);
+    assert.match(r4Text(root.querySelector(".set-status")), /1 override could not be cleared/);
   }, { ready: false });
 });
 
 test("r4 harness: guard probe r6: view helpers select the exact scene, type, device and overlay identity", async () => {
   const model = await r5Module("view/model.js");
+  const displaysModel = await r5Module("view/displays-model.js");
   const state = /** @type {any} */ (loadedStore().store.getState());
   state.scenes = [...SCENES, { key: "pixels", name: "pixel scene", pretty_name: "Pixels", deviceType: "pixoo" }, { key: "unnamed", name: "fallback name", pretty_name: "" }];
   state.builtins = { ulanzi: [{ key: "builtin:time", label: "Clock mode" }], pixoo: [{ key: "builtin:time", label: "Pixoo mode" }] };
-  for (const key of [null, undefined, ""]) assert.equal(model.sceneName(state, key), "None");
+  for (const key of [null, undefined, ""]) assert.equal(model.sceneName(state, key), "Nothing");
   for (const [key, expected] of [["clock", "Clock"], ["weather", "Weather"], ["pixels", "Pixels"], ["unnamed", "fallback name"], ["unknown", "unknown"], ["builtin:unknown", "unknown"]]) assert.equal(model.sceneName(state, key), expected);
   assert.equal(model.sceneName(state, "builtin:time", "ulanzi"), "Clock mode");
   assert.equal(model.sceneName(state, "builtin:time", "pixoo"), "Pixoo mode");
@@ -7874,9 +7852,9 @@ test("r4 harness: guard probe r6: view helpers select the exact scene, type, dev
     assert.deepEqual(model.sizeOf({ size: { width: 3, height: 2 } }), { width: 3, height: 2 });
     assert.equal(model.deviceTitle(device), "owner");
     device.displayName = "Display title"; assert.equal(model.deviceTitle(device), "Display title");
-    const choices = model.sceneChoices(state, device);
-    const scenes = choices.groups.find((/** @type {any} */ group) => group.label === "Scenes").options;
-    assert.equal(scenes.some((/** @type {any} */ option) => option.value === "pixels"), type === "pixoo");
+    // Nothing is hidden: the scenes made for this type come first, those for the other type last.
+    const scenes = displaysModel.showChoices(state, device).items.filter((/** @type {any} */ item) => item.kind === "scene").map((/** @type {any} */ item) => item.value);
+    assert.equal(scenes.indexOf("pixels"), type === "pixoo" ? 0 : scenes.length - 1);
   }
   assert.equal(model.deviceTitle(null), "");
   const d1 = view("d1", { source: "overlay" }); const d2 = view("d2", { source: "overlay", scene: "weather" });
@@ -7897,7 +7875,7 @@ test("r4 harness: guard probe r6: overlay kind, confirmation, clear authority an
       const row = model.overlayRow(state, r);
       assert.equal(row.id, r.id); assert.equal(row.device, "d1"); assert.equal(row.topic, r.topic);
       assert.equal(row.clear.disabled, false, "confirmed and waiting records can both be cleared");
-      if (!confirmed && kind !== "device-enabled") assert.match(row.status, /Waiting for the broker/);
+      if (!confirmed && kind !== "device-enabled") assert.match(row.status, /Waiting for the MQTT broker/);
       state.mqtt = { ...state.mqtt, state: "offline" };
       assert.equal(model.overlayRow(state, r).clear.disabled, true);
       state.mqtt = { ...state.mqtt, state: "connected" };
@@ -7918,7 +7896,7 @@ test("r4 harness: guard probe r6: overlay kind, confirmation, clear authority an
   state.controller = { ...state.controller, blobWriter: { writer: false, reason: "v1_writes" } };
   assert.match(model.overlayRow(state, blob).clear.reason, /v1/);
   state.controller.blobWriter.reason = "never"; assert.match(model.overlayRow(state, blob).clear.reason, /never writes/);
-  for (const [mode, expected] of [["pause", "Pause"], ["stop", "Stop"], ["play", "Play"]]) assert.equal(model.overlayRow(state, record("mode", "mode", { value: mode })).value.text, expected);
+  for (const [mode, expected] of [["pause", "Paused"], ["stop", "Turned off"], ["play", "Playing"]]) assert.equal(model.overlayRow(state, record("mode", "mode", { value: mode })).value.text, expected);
 });
 
 test("r4 harness: guard probe r6: Health filters all warning levels, copies its current pane and keeps scroll ownership", async () => r6Browser(async ({ copies }) => {
@@ -7980,8 +7958,8 @@ function r6ViewOwners(model) {
             assert.deepEqual(model[name](state, own), model[name](other, own), `${name}: unrelated device, overlay, preview and settings state cannot change d1's projection (${type}/${health}/${source}/${variant})`);
           assert.equal(model.waitingSettingsLine(state, "d1", "clock"), model.waitingSettingsLine(other, "d1", "clock"));
           assert.equal(model.previewCount(state, own), variant === 2 ? 0 : 2, "the current scene's own preview data is retained");
-          assert.match(model.waitingSettingsLine(state, "d1", "clock"), /^1 setting overlay/);
-          assert.equal(model.waitingSceneOverlay(state, own), variant === 0 ? undefined : `MQTT overlay 'clock' is not confirmed since the reconnect at ${model.reconnectAt(state)}`);
+          assert.match(model.waitingSettingsLine(state, "d1", "clock"), /^1 setting override/);
+          assert.equal(model.waitingSceneOverlay(state, own), variant === 0 ? undefined : `An override (clock) waits: the MQTT broker has not confirmed it since the reconnect at ${model.reconnectAt(state)}`);
           assert.equal(model.healthRow(state, own).name, "d1");
           assert.equal(model.previewState(state, own).frame, frame, "the current owner's frame is selected exactly");
         }
@@ -8000,7 +7978,7 @@ test("r4 harness: guard probe r6: recovery focus, copy, device type, current lif
       device.health.powerCycles = { count: 2, max: 5 };
       dialog = module.openRecoveryDialog(device, opener);
       const scrim = root.querySelector(".scrim");
-      assert.match(r4Text(scrim.querySelector("h2")), /stale/);
+      assert.match(r4Text(scrim.querySelector("h2")), /is delayed$/);
       const buttons = scrim.querySelectorAll("button"); const first = buttons[0]; const last = buttons.at(-1);
       first.focus(); fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "Tab", shiftKey: true })); assert.equal(fakeDocument.activeElement, last);
       last.focus(); fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "Tab" })); assert.equal(fakeDocument.activeElement, first);
@@ -8013,6 +7991,26 @@ test("r4 harness: guard probe r6: recovery focus, copy, device type, current lif
       fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" })); assert.ok(root.querySelector(".scrim"));
       fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "Escape" }));
       assert.equal(root.querySelector(".scrim"), null); assert.equal(fakeDocument.activeElement, opener);
+      dialog.close(); dialog = null;
+    }
+    // PIXD-205: a display pixdcon does not use, or draws only a preview for, gets no steps and no promise.
+    for (const [change, text, off] of /** @type {Array<[any, RegExp, boolean]>} */ ([[{ enabled: false }, /does not use this display now: it is disabled in config\.json/, true], [{ enabled: false, output: "shadow" }, /it is disabled in config\.json/, true], [{ output: "shadow" }, /sends nothing to the display/, false]])) {
+      const quiet = view("d1", { epoch: world.epoch, health: "online" }); Object.assign(quiet.desired, change);
+      dialog = module.openRecoveryDialog(quiet, opener);
+      const scrim = root.querySelector(".scrim");
+      assert.match(r4Text(scrim.querySelector(".dlg-b")), text);
+      assert.deepEqual([scrim.querySelector(".recov"), scrim.querySelector('[data-act="retry"]').disabled], [null, off]);
+      assert.doesNotMatch(r4Text(scrim), /Nothing is wrong|Connects to the display/);
+      dialog.close(); dialog = null;
+    }
+    // Nor a retry where the loop would draw nothing: it says what to press instead.
+    for (const [phase, instead] of /** @type {Array<[string, RegExp]>} */ ([["paused", /paused: Play/], ["stopped", /stopped: Play/], ["idle", /under Content/]])) {
+      const still = view("d1", { epoch: world.epoch }); still.effective.phase = phase;
+      dialog = module.openRecoveryDialog(still, opener);
+      assert.equal(root.querySelector('.scrim [data-act="retry"]').disabled, true);
+      assert.match(r4Text(root.querySelector(".retry-note")), instead);
+      still.effective.phase = "running"; dialog.update(still);
+      assert.equal(root.querySelector('.scrim [data-act="retry"]').disabled, false);
       dialog.close(); dialog = null;
     }
     const device = view("d1", { epoch: world.epoch, health: "offline" });
@@ -8040,7 +8038,7 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
       const root = pageRoot(); const module = R4_PAGES[page].module(); module.mount(root, page === "device" ? { name: "d1" } : page === "config" ? { open: "d1" } : {});
       try {
         await r4AnswerAll({ calls });
-        assert.ok(root.querySelector("h1"), `${page}/${mqtt}: page heading remains mounted`);
+        assert.ok(root.querySelector(page === "device" ? "h2.adm-name" : "h1"), `${page}/${mqtt}: the heading remains mounted`);
         assert.doesNotMatch(r4Text(root), /undefined|\[object Object\]/, `${page}: render data is explicit`);
         if (page === "raw") {
           const editor = root.querySelector("textarea"); typeInto(editor, '{"devices":[],"scenes":{"clock":{}}}');
@@ -8053,16 +8051,12 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
           assert.ok(root.querySelector(".ct-edit"), "mount open=d1 selects that exact row");
         }
         if (page === "device" && mqtt === "connected") {
-          for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"]) {
-            const options = root.querySelectorAll('.opt[role="radio"]');
-            const before = calls.length; options.at(-1).dispatchEvent(new FakeEvent("keydown", { key })); await settle();
+          // Every choice is a button of its own (PIXD-205): it sends its scene, "Nothing" sends null.
+          for (const choice of root.querySelectorAll(".adm-choice").map((/** @type {any} */ b) => b.getAttribute("data-scene"))) {
+            const before = calls.length; r4Click(root.querySelector(`.adm-choice[data-scene="${choice}"]`)); await settle();
             const sent = calls.slice(before).find((/** @type {any} */ call) => call.path.endsWith("/scene"));
-            assert.ok(sent, `radio ${key} changes the chosen scene`); sent.ok(); await settle();
+            assert.ok(sent, `${choice || "Nothing"} is sent`); assert.deepEqual(sent.body, { scene: choice || null }); sent.ok(); await settle();
           }
-          const before = calls.length; root.querySelector('.opt[role="radio"]').dispatchEvent(new FakeEvent("keydown", { key: "Escape" })); await settle(); assert.equal(calls.length, before);
-          const copy = root.querySelector(".copyf"); typeInto(copy.querySelector('[name="targetKey"]'), "copy-own"); copy.querySelector('[name="replace"]').checked = true; copy.dispatchEvent(new FakeEvent("submit")); await settle();
-          pending(calls, "POST", "/copy").answer(200, { scene: { key: "copy-own" }, path: "own/path", backup: "own/backup" }); await settle();
-          assert.match(r4Text(root.querySelector(".adv .slot")), /backup/);
         }
       } finally { module.unmount(); root.remove(); await r4AnswerAll({ calls }); }
     }
@@ -8081,7 +8075,7 @@ test("r4 harness: guard probe r6: format boundaries, scenes-answer envelope and 
   assert.equal(store.applyEvent({ type: "ping", epoch: A, seq: 21, stream, data: {} }).action, "apply");
   const world = r4World({ devices: [] }); r4NewEpoch(world);
   const overlays = await r5Module("pages/overlays.js"); const root = pageRoot(); overlays.page.mount(root, {});
-  try { assert.match(r4Text(root), /No overlays are stored/); assert.match(r4Text(root), /Scene settings/); }
+  try { assert.match(r4Text(root), /There are no overrides/); assert.match(r4Text(root), /Scene settings/); }
   finally { overlays.page.unmount(); root.remove(); }
 }));
 
@@ -8170,7 +8164,7 @@ test("r4 harness: guard probe r6: render fallbacks and authority boundaries have
   for (const [status, text] of [["offline", "MQTT offline"], ["connecting", "MQTT connecting"], ["disabled", "MQTT not configured"]]) {
     state.mqtt = { ...state.mqtt, state: status }; assert.equal(model.header(state).mqtt.text, text);
   }
-  assert.ok(model.sceneChoices(state, state.devices.get("d1")).groups[0].options.some((/** @type {any} */ option) => option.label === "Own fallback label"));
+  assert.ok((await r5Module("view/displays-model.js")).showChoices(state, state.devices.get("d1")).items.some((/** @type {any} */ item) => item.label === "Own fallback label"));
   state.mqtt.state = "connected";
   const own = state.devices.get("d1"); own.desired.enabled = false; own.desired.held = true;
   state.overlays = [record("other", "mode", { device: "d2", value: "pause" })];
@@ -8225,18 +8219,18 @@ test("r4 harness: guard probe r6: render fallbacks and authority boundaries have
       if (page === "config") { assert.match(r4Text(root.querySelector(".head .sub")), /Own loader failure/); assert.match(r4Text(root.querySelector(".st-body")), /Own scene failure/); }
       if (page === "device") {
         assert.match(r4Text(root.querySelector(".bri-hint")), /once it runs/);
-        assert.match(r4Text(root.querySelector('[data-scene="weather"]')), /switching/);
+        assert.match(r4Text(root.querySelector('[data-scene="weather"]')), /Switching…/);
         current.pending = null; current.desired.scene.source = "overlay"; current.desired.scene.scene = "weather"; current.desired.choice.scene = "clock"; current.rev = ++world.rev;
-        r4Live(world, "device", current); assert.match(r4Text(root.querySelector('[data-scene="clock"]')), /your choice/);
+        r4Live(world, "device", current); assert.match(r4Text(root.querySelector('[data-scene="clock"]')), /Your choice/);
         current.desired.scene.scene = "builtin:own"; current.desired.scene.source = "config"; current.rev = ++world.rev;
-        r4Live(world, "device", current); assert.match(r4Text(root.querySelector(".scene-below")), /Drawn by the display/);
+        r4Live(world, "device", current); assert.match(r4Text(root.querySelector(".settings-host")), /The display draws this by itself/);
         current.health.state = "offline"; current.rev = ++world.rev; r4Live(world, "device", current);
         assert.ok(root.querySelector(".scrim"), "requested recovery opens when the device becomes offline");
       }
       if (page === "overlays") {
         r4Live(world, "mqtt", { state: "connected" }); click(root.querySelector('[data-act="clear"]')); await settle();
         pending(calls, "DELETE", "/overlays/o1").answer(200, { pending: true, confirmed: false, overlays: world.spec.overlays(world.epoch) }); await settle();
-        assert.match(r4Text(root.querySelector('[data-id="o1"]')?.closest(".ot-row")), /waiting for the broker/, "the row says the current Clear outcome with any correctly owned slot key");
+        assert.match(r4Text(root.querySelector('[data-id="o1"]')?.closest(".ot-row")), /waiting for the MQTT broker/, "the row says the current Clear outcome with any correctly owned slot key");
       }
     } finally { module.unmount(); root.remove(); await r4AnswerAll({ calls }); }
   }
@@ -8487,9 +8481,10 @@ test("r4 harness: guard probe r6: page openings retire only their idle outcomes 
   for (const page of ["config", "device", "displays", "raw", "health", "overlays"]) {
     const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
     const scope = `d1@${world.epoch}/1`;
-    const owned = page === "config" ? [`patch:${scope}`, `adopt:${scope}`, "add-device"] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `displayName:${scope}`, `room:${scope}`, `comment:${scope}`, "add-device"] : [];
+    const entry = ["displayName", "room", "comment", "showGrid", "pollMs"].map((field) => `${field}:${scope}`);
+    const owned = page === "config" ? [`patch:${scope}`, `adopt:${scope}`, "add-device"] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry, "add-device"] : [];
     const busy = owned.map((key) => `${key}/busy`);
-    const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `adopt:${scope}`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
+    const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
     for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key), label: "own operation", value: null, failure: null, note: "own kept note" });
     const root = pageRoot(); const module = R4_PAGES[page].module();
     try {
@@ -8668,7 +8663,7 @@ test("r4 harness: guard probe r6: completed brightness releases its slider and r
     const range = root.querySelector('input[type="range"]');
     typeInto(range, "40", "input"); typeInto(range, "40", "change"); await settle();
     pending(calls, "PUT", "/brightness").ok(); await settle();
-    root.querySelector("h1").focus();
+    root.querySelector('[data-field="room"]').focus();
     const next = r4View(world, "d1", world.epoch, 1, ++world.rev); next.desired.brightness.override = 73; next.health.state = "offline";
     r4Live(world, "device", next); await settle();
     assert.equal(r4Value(root.querySelector('input[type="range"]')), "73", "a later current value cannot be masked by a completed slider draft");
@@ -9182,14 +9177,14 @@ function r4xProjection(file, effect, fn = "") {
   const config = /pages\/config\.js/.test(file);
   // The live channel's continuations belong to one EventSource: its generation owns connection feedback and event admission.
   if (/live\.js/.test(file) && effect !== "store") return r8Project(["stream"], "stream generation (it owns connection feedback and event admission)");
-  const device = /device\.js|devices\.js|config\.js|recovery-dialog|settings-form/.test(file) && !/addDevice|copyScene/.test(fn);
+  const device = /device\.js|devices\.js|config\.js|recovery-dialog|settings-form/.test(file) && !/addDevice/.test(fn);
   const member = (settings && fn === "save") || (config && /patch|adopt/.test(fn));
-  const slot = `slot token · epoch${device ? " · life" : ""}${settings || fn === "copyScene" ? " · scene" : ""}${file.endsWith("/overlays.js") ? " · overlay id" : ""}`;
+  const slot = `slot token · epoch${device ? " · life" : ""}${settings ? " · scene" : ""}${file.endsWith("/overlays.js") ? " · overlay id" : ""}`;
   switch (effect) {
     case "slot note":
     case "slot failure text":
     case "slot outcome":
-      return r8Project(["token", "epoch", ...(device ? ["life"] : []), ...(settings || fn === "copyScene" ? ["scene"] : []), ...(file.endsWith("/overlays.js") ? ["overlay"] : []), ...(member ? ["membership"] : [])], `${slot}${member ? " · config membership" : ""}`);
+      return r8Project(["token", "epoch", ...(device ? ["life"] : []), ...(settings ? ["scene"] : []), ...(file.endsWith("/overlays.js") ? ["overlay"] : []), ...(member ? ["membership"] : [])], `${slot}${member ? " · config membership" : ""}`);
     case "slot drop":
       return r8Project(["token", "opening"], "the dropped slot still holds the operation this one superseded (its token) · opening");
     case "close":
@@ -9202,7 +9197,7 @@ function r4xProjection(file, effect, fn = "") {
       // Not Save's acknowledgement: no config membership (a blob-only device previews too), and the scene definition is part of it.
       return r8Project(["schema", "draft", "scene", "epoch", "life"], "scene-definition generation (the definition pixdcon judged the value by is the one the form shows) · the submitted edit's own draft (the edit of that key is still the one that was sent) · scope (scene, epoch, life)");
     case "request start": {
-      const scope = settings ? "opening, scene, epoch, life" : raw || file.endsWith("/health.js") ? "opening, epoch" : fn === "copyScene" ? "scene, epoch" : fn === "addDevice" || file.endsWith("/overlays.js") ? "epoch" : "epoch, life";
+      const scope = settings ? "opening, scene, epoch, life" : raw || file.endsWith("/health.js") ? "opening, epoch" : fn === "addDevice" || file.endsWith("/overlays.js") ? "epoch" : "epoch, life";
       return r8Project(scope.split(/, */), `the identities captured when the operation began, inherited and never re-read (scope: ${scope}), checked before the request starts`);
     }
     case "page state":
@@ -9215,7 +9210,7 @@ function r4xProjection(file, effect, fn = "") {
     case "DOM write":
       return raw ? r8Project(["opening", "revision", "epoch", "resource"], "opening · editor revision · epoch · config resource (a replacement load writes the new run's text)") : r8Project([], "none beyond render's reading of the current state");
     case "enable/disable":
-      return r8Project(["token", "epoch", ...(device ? ["life"] : []), ...(settings || fn === "copyScene" ? ["scene"] : []), ...(file.endsWith("/overlays.js") ? ["overlay"] : [])], slot);
+      return r8Project(["token", "epoch", ...(device ? ["life"] : []), ...(settings ? ["scene"] : []), ...(file.endsWith("/overlays.js") ? ["overlay"] : [])], slot);
     case "connection feedback":
     case "timer start":
       return r8Project(["stream"], "stream generation (it owns connection feedback and event admission)");
@@ -9295,7 +9290,6 @@ const R4_INVENTORY = [
   "web/js/pages/config.js · addDevice · await · store",
   "web/js/pages/device.js · act · ops done · page state",
   "web/js/pages/device.js · act · ops failed · page state",
-  "web/js/pages/device.js · copyScene · ops note · slot note",
   "web/js/pages/device.js · act · await · store",
   // PIXD-114: the row's switch (its select), Play/Pause/Stop and slider:
   // the Device page's slots and requests; only the store's fence takes
@@ -9309,11 +9303,6 @@ const R4_INVENTORY = [
   // Devices and config pages' requests and slots (scene, mode, brightness,
   // patch); only the store's fence takes the answers, the slots say busy and
   // failure, and the page draws both from the slots.
-  "web/js/pages/displays.js · patchDevice · await · store",
-  "web/js/pages/displays.js · chooseScene · await · store",
-  "web/js/pages/displays.js · setMode · await · store",
-  "web/js/pages/displays.js · setBrightness · await · store",
-  "web/js/pages/displays.js · returnToChoice · await · store",
   "web/js/pages/displays.js · addDisplay · await · store",
   "web/js/pages/displays.js · addDisplay · ops done · reset",
   "web/js/pages/displays.js · addDisplay · ops note · slot note",
@@ -9595,7 +9584,24 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // writes, synchronously in the paint that turns or crops the picture anew.
   // Witness: the same "admin sidebar (PIXD-190 B4) …" story, its turns and crops.
   // Old: ec0552d428a5492637bc38e53dc176a3838c77ee2c6f560c55d75345bc0ec024
-  assert.equal(digest, "6267fc51f05e07c34a3dedce5f084ca79dcabf8e3ad207a0bd7392d756b38215", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-205 one page per display: 438 -> 436 writers; extractor and owner tags
+  // unchanged. Gone: displays.js's own pane of a pixel display (paintPixel,
+  // paintOpts, closeOpts, paneSig, head: -15), device.js's h1, meta line, copy
+  // form and missing page, model.js's facts pushes and sceneChoices. New:
+  // displays.js pane (which display's pane is mounted, showPixel/unmount) and
+  // leaving (no mount inside an unmount); device.js typed (what a field holds
+  // and config.json does not, by the slot of its display's life: .set on
+  // input, .sent with its request, .delete when saved or that life is over),
+  // refocus (the choice that had the focus), sliding.sent, tab (the address), wantRecovery,
+  // headless and route.helped (one visit of an address), drawFields
+  // (filledFor = epoch/life, value/checked/disabled
+  // of the Display tab's own inputs), drawBrightness (moved out of draw),
+  // closeForm (form, previewFailure); router.js under, the page below Enlarge.
+  // Witnesses: "r4 harness: device …" (its Display tab pieces), "r4 harness:
+  // displays …", "one page per display (PIXD-205): …", the router tests, and
+  // test/frames/admin.test.js.
+  // Old: 6267fc51f05e07c34a3dedce5f084ca79dcabf8e3ad207a0bd7392d756b38215
+  assert.equal(digest, "f20ca406232e14e6a485a2704173ffe464f1ccab30944284174c32f72502e97e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -9930,7 +9936,7 @@ const R7_RETURN_MUTANTS = [
     edits: [
       [
         'const returning = opOf("return", view);',
-        'const returning = { ...opOf("return", view), failure: [...state.ops].find(([key, slot]) => key.includes("restore") && key.split(/[:/@]/).includes(name) && slot.failure)?.[1].failure ?? null };',
+        'const returning = { ...opOf("return", view), failure: [...getState().ops].find(([key, slot]) => key.includes("restore") && key.split(/[:/@]/).includes(name) && slot.failure)?.[1].failure ?? null };',
       ],
     ],
   },
@@ -10490,7 +10496,8 @@ function r7Leaves(root) {
   /** @type {Map<string, {node: any, property: string, value: any, text?: string, contextText?: string}>} */ const out =
     new Map();
   const walk = (/** @type {any} */ node, /** @type {string} */ path) => {
-    if (node.hidden) return;
+    // A tab that is not chosen is on the page and one click away (PIXD-205): what it says is read like the shown one's.
+    if (node.hidden && node.getAttribute?.("role") !== "tabpanel") return;
     if (node instanceof FakeText) {
       if (node.textContent.trim())
         out.set(`${path}:text`, {
@@ -12465,9 +12472,9 @@ test("r4 harness: B1a r5 Settings retires its captured read on values, scene cha
 // existing piece dependencies remain unchanged.
 const R5_B1B_NAMES = [
   "config patch", "config adopt", "config add device", "overlays clear",
-  "displays scene", "displays restore", "displays add display", "device scene",
+  "displays add display", "device scene",
   "device mode", "device brightness", "device brightness range", "device return",
-  "device adopt", "device copy", "recovery retry", "health log",
+  "device adopt", "device patch", "recovery retry", "health log",
 ];
 
 /** Equal retained payloads isolate epoch from overlay contents. The original
@@ -12988,7 +12995,7 @@ test("r4 harness self-test: B2 each in-flight owner story has a control and must
 async function r5B2OwnerModule(mutant = false) {
   const url = await r4Mutant("pages/device.js", [
     ["let sliding = null;", "let sliding = null;\nexport const __b2SliderOwner = () => sliding;"],
-    ...(mutant ? /** @type {Array<[string, string]>} */ ([["if (key) sliding = { key, level: Number(target.value) };", "void key;"]]) : []),
+    ...(mutant ? /** @type {Array<[string, string]>} */ ([["if (key && (!sliding || sliding.sent || sliding.key === key)) sliding = { key, level: Number(target.value) };", "void key;"]]) : []),
   ]);
   let src = Buffer.from(url.split(",")[1], "base64").toString("utf8");
   // Keep the frozen neutral native-operation/request adapters on this probe
@@ -13124,7 +13131,7 @@ async function r5B2LifeCase(t, kind, end, last = false, opsOverride) {
   } finally { stop(); Object.defineProperty(global, "__r8Operation", /** @type {PropertyDescriptor} */ (descriptor)); }
 }
 
-const R5_B2_LIFE_NAMES = ["config patch", "config adopt", "displays scene", "displays restore", ...R5_B2_OWNER_NAMES, "recovery retry", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ")).map((kind) => kind.name)];
+const R5_B2_LIFE_NAMES = ["config patch", "config adopt", "device patch", ...R5_B2_OWNER_NAMES, "recovery retry", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ")).map((kind) => kind.name)];
 for (const name of R5_B2_LIFE_NAMES) {
   const kind = r4KindOf(name);
   for (const end of r4Ends(kind))
@@ -13299,7 +13306,7 @@ async function r5B3SceneCase(t, kind, end, opsOverride, dirtyCallback = false) {
   } finally { Object.defineProperty(global, "__r8Operation", /** @type {PropertyDescriptor} */ (descriptor)); }
 }
 
-const R5_B3_SCENE_NAMES = ["device copy", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ") && !["settings end", "settings end retry"].includes(kind.name)).map((kind) => kind.name)];
+const R5_B3_SCENE_NAMES = [...R4_KINDS.filter((kind) => kind.name.startsWith("settings ") && !["settings end", "settings end retry"].includes(kind.name)).map((kind) => kind.name)];
 for (const name of R5_B3_SCENE_NAMES)
   for (const end of R4_ENDS)
     test(`r4 harness: ${name} × scene switch, new values answered, nothing typed × ${end} (B3)`, async (t) => {
@@ -13319,7 +13326,7 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
       const kind = r4KindOf(name);
       assert.deepEqual(await r5B3SceneCase(t, kind, end), [], `${name}/${end}: real scene guard control`);
       const failure = end !== "success" || name === "settings save rejected";
-      const callback = ["device copy", "settings clear overlays"].includes(name) ? false : name === "settings load" ? failure : name === "settings revert" ? !failure : true;
+      const callback = ["settings clear overlays"].includes(name) ? false : name === "settings load" ? failure : name === "settings revert" ? !failure : true;
       if (callback) assert.ok((await r5B3SceneCase(t, kind, end, mutant, true)).some((found) => /retired scene/.test(found)), `${name}/${end}: an admitted callback changing the visible scene must fail`);
     }
 });
@@ -13343,13 +13350,17 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * its rows' reads of five slots (scene, mode, brightness, restore,
  * add-device) and two of its undo state (the admin and the control page
  * read the same slots and keep their pieces).
+ * PIXD-205: 39 -> 33, the admin's own pane of a pixel display retired: the
+ * control page is that pane, and its reads of the scene, mode, brightness,
+ * restore and entry slots are the only ones left (the control page's pieces
+ * observe them, the Display tab's included).
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
-  assert.ok(sites.length >= 39, `B3 callback observation: ${sites.length} sources; 38 sources fails`);
+  assert.ok(sites.length >= 33, `B3 callback observation: ${sites.length} sources; 32 sources fails`);
   assert.ok(sites.some((site) => site.id.startsWith("web/js/pages/device.js · state · previewFailure · ")), "B3 callback observation still lists pages/device.js · state · previewFailure");
 }
 
-test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 38 sources fails", async (t) => {
+test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 32 sources fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const evidence = await r7RunAudits(t);
   r5B3RequirePreviewSource(evidence.sites);
@@ -13360,7 +13371,7 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sites } = await r7RunAudits(t);
   r5B3RequirePreviewSource(sites);
-  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /38 sources fails/);
+  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /32 sources fails/);
   const files = r4WebFiles();
   for (const shape of ["spread", "late assignment"]) {
     const changed = files.map((file) => {
@@ -13382,8 +13393,8 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
       return { ...file, src: file.src.slice(0, call.start) + replacement + file.src.slice(call.end) };
     });
     const extracted = r7OutcomeSites(changed);
-    assert.equal(extracted.length, 38, shape + ": the historical extraction gap is reproduced");
-    assert.throws(() => r5B3RequirePreviewSource(extracted), /38 sources fails/);
+    assert.equal(extracted.length, 32, shape + ": the historical extraction gap is reproduced");
+    assert.throws(() => r5B3RequirePreviewSource(extracted), /32 sources fails/);
   }
 });
 
@@ -14116,8 +14127,8 @@ async function r5B3ReturnToScene(t, name, end, device) {
   const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind, modules, edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
   world.story = ctx;
   r4NewEpoch(world);
-  const key = name === "device copy" ? "copy:clock" : `settings:d1/clock@${world.epoch}/1`;
-  const control = () => name === "device copy" ? ctx.root.querySelector('.adv [data-act="copy"]') : name === "settings revert" ? ctx.root.querySelector('.set-h [data-act="revert"]') : name === "settings clear overlays" ? ctx.root.querySelector('.set-h [data-act="clear"]') : saveButton(ctx.root);
+  const key = `settings:d1/clock@${world.epoch}/1`;
+  const control = () => name === "settings revert" ? ctx.root.querySelector('.set-h [data-act="revert"]') : name === "settings clear overlays" ? ctx.root.querySelector('.set-h [data-act="clear"]') : saveButton(ctx.root);
   try {
     r4Open(ctx, "device");
     await r4AnswerAll(ctx);
@@ -14148,7 +14159,6 @@ async function r5B3ReturnToScene(t, name, end, device) {
       await settle();
       await r4AnswerAll(ctx);
     }
-    if (name === "device copy") await kind.setup?.(ctx);
     assert.ok(control(), "B3 r3: returning to Clock exposes the action");
     assert.equal(control().disabled, false, "B3 r3: the returned scene's action is free and usable");
     assert.doesNotMatch(r4Text(control()), /Saving|Reverting|Clearing|Creating/, "B3 r3: no completed operation still says busy");
@@ -14160,7 +14170,7 @@ async function r5B3ReturnToScene(t, name, end, device) {
   } finally { r4Close(ctx); await r4AnswerAll(ctx); world.story = null; }
 }
 
-const R5_B3_RETURN_NAMES = ["settings save", "settings revert", "settings clear overlays", "device copy"];
+const R5_B3_RETURN_NAMES = ["settings save", "settings revert", "settings clear overlays"];
 for (const name of R5_B3_RETURN_NAMES)
   for (const end of R4_ENDS)
     test(`r4 harness: B3 r3 ${name} A→B→A releases its slot and acts again × ${end}`, async (t) => {
@@ -14177,11 +14187,10 @@ test("r4 harness self-test: B3 r3 A→B→A must fail with 0c55d65 scene on the 
     ["retireOnChange: true,", "retireOnChange: false,"],
   ]);
   const settings = (await r5Module("pages/device.js", [], { "../components/settings-form.js": form })).page;
-  const copy = (await r5Module("pages/device.js", [[now, old]])).page;
   for (const name of R5_B3_RETURN_NAMES)
     for (const end of R4_ENDS) {
       await r5B3ReturnToScene(t, name, end);
-      await assert.rejects(r5B3ReturnToScene(t, name, end, name === "device copy" ? copy : settings), /an old scene's own slot must finish/);
+      await assert.rejects(r5B3ReturnToScene(t, name, end, settings), /an old scene's own slot must finish/);
     }
 });
 
@@ -14338,9 +14347,8 @@ test("r4 harness self-test: B3 r4 V1–V3 must fail without preview retirement; 
 
 const R5_B3_SLOT_NOTES = [
   { name: "Save note", kind: "settings save", note: "Saved to config.json" },
-  { name: "Copy note", kind: "device copy", note: "Created clock-copy at ./scenes/clock-copy.js." },
   { name: "Clear warning", kind: "settings clear overlays", note: "1 could not be cleared", extra: { failed: ["n"] } },
-  { name: "Save overlay warning", kind: "settings save", note: "Saved · 1 MQTT overlay could not be cleared", extra: { overlaysNotCleared: ["n"] } },
+  { name: "Save overlay warning", kind: "settings save", note: "Saved · 1 override could not be cleared", extra: { overlaysNotCleared: ["n"] } },
 ];
 
 /** @param {any} t @param {typeof R5_B3_SLOT_NOTES[number]} story @param {any} [device] */
@@ -14352,8 +14360,8 @@ async function r5B3SlotNote(t, story, device) {
     edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
   world.story = ctx;
   r4NewEpoch(world);
-  const key = story.kind === "device copy" ? "copy:clock" : `settings:d1/clock@${world.epoch}/1`;
-  const visible = () => [r4Value(field(ctx.root, "n")), r4Text(ctx.root.querySelector(".set-status")), r4Text(ctx.root.querySelector(".adv .slot"))];
+  const key = `settings:d1/clock@${world.epoch}/1`;
+  const visible = () => [r4Value(field(ctx.root, "n")), r4Text(ctx.root.querySelector(".set-status"))];
   try {
     r4Open(ctx, "device");
     await r4AnswerAll(ctx);
@@ -14376,7 +14384,7 @@ async function r5B3SlotNote(t, story, device) {
     await r4AnswerAll(ctx);
     assert.match(r4Text(ctx.root.querySelector("#h-settings")), /Clock/);
     assert.equal(r4State().ops.get(key)?.note, story.note, "B3 r4: the old slot note survives A→B→A");
-    const said = r4Text(ctx.root.querySelector(story.kind === "device copy" ? ".adv .slot" : ".set-status"));
+    const said = r4Text(ctx.root.querySelector(".set-status"));
     assert.ok(said.includes(story.note), `B3 r4: Clock says its own note on return: ${said}`);
     assert.equal(r4State().ops.get(key)?.busy, false);
   } finally { r4Close(ctx); await r4AnswerAll(ctx); world.story = null; }
@@ -14622,7 +14630,7 @@ for (const { name, body } of R7_OVERLAY_MUTANTS)
  * a failure keeps the button, says the error after it, and the button retries.
  * @param {any} module */
 async function r5B4RestoreLayout(module) {
-  const world = r4World(r4KindOf("displays restore").world);
+  const world = r4World(r4KindOf("device return").world);
   const calls = r4Server(world);
   r4NewEpoch(world);
   const root = pageRoot();
@@ -14645,14 +14653,12 @@ async function r5B4RestoreLayout(module) {
     assert.equal(calls.filter((/** @type {any} */ c) => c.method === "DELETE" && c.url.endsWith("/scene-overlay")).length, 2, "B4 Restore: and it tries again");
   } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
 }
-test("r4 harness: B4 Tick Restore error follows its button", async () => r5B4RestoreLayout(await r5Module("pages/displays.js")));
+test("r4 harness: B4 Tick Restore error follows its button", async () => r5B4RestoreLayout(await r5Module("pages/device.js")));
 test("r4 harness self-test: B4 Tick Restore rejects b7f7daf error-before-button layout", async () => {
-  await r5B4RestoreLayout(await r5Module("pages/displays.js"));
-  // b7f7daf's layout, re-anchored to the Display Admin's line (PIXD-151): the error before its button.
-  const mutant = await r5Module("pages/displays.js", [
-    ['<div class="adm-ovr-a">${action}${now.action?.kind === "return" && restoring.failure && !restoring.busy ? `<span class="adm-ovr-f">${esc(`Not cleared: ${restoring.failure}`)}</span>` : ""}</div>',
-      '<div class="adm-ovr-a">${now.action?.kind === "return" && restoring.failure && !restoring.busy ? `<span class="adm-ovr-f">${esc(`Not cleared: ${restoring.failure}`)}</span>` : ""}${action}</div>'],
-  ]);
+  await r5B4RestoreLayout(await r5Module("pages/device.js"));
+  // b7f7daf's layout, re-anchored to the pane's line (PIXD-205): the error before its button.
+  const failed = '${now.action?.kind === "return" && returning.failure && !busy ? `<span class="adm-ovr-f">${esc(failureMessage(returning.failure, "Not cleared"))}</span>` : ""}';
+  const mutant = await r5Module("pages/device.js", [[`<div class="adm-ovr-a">\${action}${failed}</div>`, `<div class="adm-ovr-a">${failed}\${action}</div>`]]);
   await assert.rejects(r5B4RestoreLayout(mutant), /B4 Restore: error appears after/);
 });
 
@@ -15403,7 +15409,7 @@ async function r3RealSaveRun(t, kind, change, end, mode, modules, variant = {}) 
       // PIXD-110 LOW-2: a kept preview at the saved value is not a change.
       const count = Math.max(pendingEdits, Object.values(current.values).filter((/** @type {any} */ layer) => Object.hasOwn(layer, "preview") && JSON.stringify(layer.preview) !== JSON.stringify(Object.hasOwn(layer, "saved") ? layer.saved : layer.default)).length);
       const expected = held && pendingEdits === 0 ? "Saved to config.json" : count
-        ? `Previewing ${count} ${count === 1 ? "change" : "changes"} · not saved; leaving this page reverts them`
+        ? `Previewing ${count} ${count === 1 ? "change" : "changes"} · not saved; leaving reverts them`
         : "No unsaved changes";
       if (status !== expected) absolute.push(`successful Save status: expected "${expected}" from real W1 state and retained edits, got "${status}"`);
     }
@@ -15485,7 +15491,7 @@ async function pixd111Normalized(t, story, end, modules) {
   assert.deepEqual(duplicate.answer.state.preview, { session: newer.body.session, draft: newer.body.draft }, "PIXD-111: W1 still holds the edit's own preview");
   assert.equal(duplicate.answer.state.values.n.preview, story.held, "PIXD-111: W1 holds the normalized value, not the one sent");
   const seen = { marker: result.markers?.n ?? "", status: result.status ?? "" };
-  const status = end === "success" ? /^Previewing 1 change · not saved; leaving this page reverts them$/ : end === "500" ? /^Not saved:.*500/ : /^Save not confirmed: pixdcon did not answer within 15 s\./;
+  const status = end === "success" ? /^Previewing 1 change · not saved; leaving reverts them$/ : end === "500" ? /^Not saved:.*500/ : /^Save not confirmed: pixdcon did not answer within 15 s\./;
   assert.ok(/^previewing · was 2$/.test(seen.marker) && status.test(seen.status), `PIXD-111: TRUE marker and status: the edit is on the display${end === "success" ? "" : " and the Save outcome stays"}; got ${JSON.stringify(seen)}`);
   assert.deepEqual(result.absolute, [], "PIXD-111: marker, status and next Save agree with real W1");
 }
@@ -15513,7 +15519,7 @@ for (const name of ["settings save", "settings reset save"])
   test(`PIXD-111: real ${name} story without a Save checks its pending status`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const result = await r3RealSaveRun(t, r4KindOf(name), null, "success", "without", await r8MeasurementModules());
-    assert.equal(result.status, "Previewing 1 change · not saved; leaving this page reverts them");
+    assert.equal(result.status, "Previewing 1 change · not saved; leaving reverts them");
     assert.deepEqual(result.absolute, [], "PIXD-111: status, marker and next Save agree with real W1 without a Save");
   });
 /**
@@ -15745,7 +15751,7 @@ test("PIXD-111 self-test: a wrong pending status in a real story without a Save 
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const device = await r4DeviceWithForm([["const n = Math.max(changes, previewChanges);", "const n = Math.max(changes, previewChanges) + 1;"]]);
   const result = await r3RealSaveRun(t, r4KindOf("settings save"), null, "success", "without", { ...await r8MeasurementModules(), device });
-  assert.ok(result.absolute.some((found) => found.startsWith('successful Save status: expected "Previewing 1 change · not saved; leaving this page reverts them" from real W1 state and retained edits, got "Previewing 2 changes')), `LOW-8: caught: ${JSON.stringify(result.absolute)}`);
+  assert.ok(result.absolute.some((found) => found.startsWith('successful Save status: expected "Previewing 1 change · not saved; leaving reverts them" from real W1 state and retained edits, got "Previewing 2 changes')), `LOW-8: caught: ${JSON.stringify(result.absolute)}`);
 });
 
 /**
@@ -15990,7 +15996,7 @@ async function intDuplicateAfterSave(t, failed, module) {
     assert.equal(statusText(root), failed
       ? "Not saved: Repair config.json before saving."
       // One retained edit; W1's kept preview of the saved value is not a change (PIXD-110 LOW-2).
-      : "Previewing 1 change · not saved; leaving this page reverts them", "PIXD-104: Save status agrees with W1 and the retained edit");
+      : "Previewing 1 change · not saved; leaving reverts them", "PIXD-104: Save status agrees with W1 and the retained edit");
   } finally {
     release?.();
     globalThis.fetch = fetchBeforeHold;
@@ -16325,14 +16331,13 @@ test("PIXD-105: real old-scene End and title Retry keep the preview subject afte
       t.mock.timers.tick(15000);
       await settle();
       const title = titleLine(root);
-      assert.equal(title.getAttribute("title"), expected, "PIXD-105: End/Retry title keeps the old scene subject");
-      assert.equal(r4Text(title.querySelector(".sub-text")), expected);
+      assert.equal(r4Text(title.querySelector(".sub-text")), expected, "PIXD-105: End/Retry line keeps the old scene subject");
       const retry = title.querySelector('[data-act="end-retry"]');
       assert.equal(retry.dataset.scene, "contract");
       assert.equal(retry.disabled, false);
       transport.held[attempt].release();
       await settle();
-      assert.equal(titleLine(root).getAttribute("title"), expected, "PIXD-105: late End body keeps the title subject");
+      assert.equal(r4Text(titleLine(root).querySelector(".sub-text")), expected, "PIXD-105: late End body keeps the subject");
       if (attempt === 0) {
         r4Click(retry);
         await intWaitFor(() => transport.held.length === 2);
@@ -16872,25 +16877,26 @@ test("PIXD-114 real mode change, on the Display Admin: the control page's reques
   await intWaitFor(() => sent("mode").length === 2 && sent("mode")[1].status !== 0);
   await settle();
   assert.deepEqual([sent("mode")[1].body, sent("mode")[1].status], [{ mode: "stop" }, 503]);
-  assert.equal(r4Text(root.querySelector(".adm-mode-fail")), "Not changed: MQTT is offline.", "C3: the failure is said under the buttons");
+  assert.equal(r4Text(root.querySelector(".mode-hint")), "Not changed: MQTT is offline.", "C3: the failure is said under the buttons");
   assert.equal(measured().desired.mode.value, "pause", "real W1/W4 still pauses");
   assert.equal(button("stop").disabled, false, "the button stays for a retry");
 });
 
-test("PIXD-114 real brightness change, on the Display Admin: Fixed sets the slider's level, the slider's release sets another (dragging sends nothing, the controls held while it runs), Scene decides gives it back (null); a refused level (MQTT offline, 503) is said beside it and real W1/W4 keeps Auto (PIXD-151)", async (t) => {
+test("PIXD-114 real brightness change, on the Display Admin: Fixed keeps the level the scene set last, the slider's release sets another (dragging sends nothing, the controls held while it runs), Auto gives it back (null); a refused level (MQTT offline, 503) is said beside it and real W1/W4 keeps Auto (PIXD-151)", async (t) => {
   const ctx = await pixd151Admin(t, { tab: "settings" });
   const { root, sent, measured, ops } = ctx;
   const range = () => root.querySelector('[data-field="brightness"]');
-  const mark = () => r4Text(root.querySelector('[data-mark="brightness"]'));
+  const mark = () => r4Text(root.querySelector(".bri-hint"));
   assert.equal(measured().desired.brightness.override, null, "the scene decides");
-  typeInto(range(), "40", "input");
-  r4Click(root.querySelector('[data-act="bri-fixed"]'));
+  const last = Math.round(ctx.view().effective?.lastBrightness ?? 50);
+  assert.equal(range().disabled, true, "in Auto the slider only shows");
+  r4Click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
   assert.equal(range().disabled, true, "the slider is held while its request runs (gate r4 §5)");
   assert.equal(ops.op(ops.deviceSlot("brightness", ctx.view())).busy, true, "in the control page's brightness slot");
   await intWaitFor(() => sent("brightness").length === 1 && sent("brightness")[0].status !== 0);
   await settle();
-  assert.deepEqual([sent("brightness")[0].body, sent("brightness")[0].status], [{ override: 40 }, 200]);
-  assert.equal(measured().desired.brightness.override, 40);
+  assert.deepEqual([sent("brightness")[0].body, sent("brightness")[0].status], [{ override: last }, 200]);
+  assert.equal(measured().desired.brightness.override, last);
   typeInto(range(), "55", "input");
   await settle();
   assert.equal(sent("brightness").length, 1, "dragging sends nothing");
@@ -16899,21 +16905,20 @@ test("PIXD-114 real brightness change, on the Display Admin: Fixed sets the slid
   await settle();
   assert.deepEqual([sent("brightness")[1].body, sent("brightness")[1].status], [{ override: 55 }, 200], "letting go sends the level");
   assert.equal(measured().desired.brightness.override, 55);
-  r4Click(root.querySelector('[data-act="bri-auto"]'));
+  r4Click(root.querySelector('[data-act="bri-mode"][data-value="auto"]'));
   await intWaitFor(() => sent("brightness").length === 3 && sent("brightness")[2].status !== 0);
   await settle();
-  assert.deepEqual([sent("brightness")[2].body, sent("brightness")[2].status], [{ override: null }, 200], "Scene decides sends null through the same request");
+  assert.deepEqual([sent("brightness")[2].body, sent("brightness")[2].status], [{ override: null }, 200], "Auto sends null through the same request");
   assert.equal(measured().desired.brightness.override, null);
   // A refused request: the broker is gone, real W1/W4 answers 503 mqtt_offline.
   await ctx.mqtt.stop();
-  typeInto(range(), "70", "input");
-  r4Click(root.querySelector('[data-act="bri-fixed"]'));
+  r4Click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
   await intWaitFor(() => sent("brightness").length === 4 && sent("brightness")[3].status !== 0);
   await settle();
-  assert.deepEqual([sent("brightness")[3].body, sent("brightness")[3].status], [{ override: 70 }, 503]);
-  assert.equal(mark(), "Not set: MQTT is offline.", "C3: the failure is said beside the control");
+  assert.deepEqual([sent("brightness")[3].body, sent("brightness")[3].status], [{ override: last }, 503]);
+  assert.equal(mark(), "Not changed: MQTT is offline.", "C3: the failure is said beside the control");
   assert.equal(measured().desired.brightness.override, null, "real W1/W4 kept Auto");
-  assert.equal(range().disabled, false, "the slider stays for a retry");
+  assert.equal(root.querySelector('[data-act="bri-mode"][data-value="override"]').disabled, false, "Fixed stays for a retry");
 });
 
 test("PIXD-114 real switch refused, on the Display Admin: a scene that left config.json, which the page has not heard of yet, is refused with 400; the failure is said, real W1/W4 still shows Clock, and the choices stay for a retry (PIXD-151)", async (t) => {
@@ -16931,9 +16936,8 @@ test("PIXD-114 real switch refused, on the Display Admin: a scene that left conf
   await intWaitFor(() => sent("scene").length === 1 && sent("scene")[0].status !== 0);
   await settle();
   assert.deepEqual([sent("scene")[0].body, sent("scene")[0].status], [{ scene: "test-pattern" }, 400]);
-  // The choices' own line (the mode's and an end's have the class too).
-  const line = root.querySelectorAll(".adm-fail").find((/** @type {any} */ e) => e.className === "adm-fail");
-  assert.equal(r4Text(line), "Scene cannot run: test-pattern.", "C3: the failure is said under the choices");
+  const line = root.querySelector(".scene-below");
+  assert.equal(r4Text(line), "Not switched: Scene cannot run: test-pattern.", "C3: the failure is said under the choices");
   assert.equal(measured().desired.scene.scene, "clock", "real W1/W4 still shows Clock");
   assert.equal(root.querySelector('.adm-choice[data-scene="clock"]').disabled, false, "the choices stay for a retry");
 });
@@ -16965,4 +16969,217 @@ test("PIXD-170: the recovery dialog names the render loop's breaker for the Pixo
   // The cycle also needs drive output, MQTT and cycles left (gate r2).
   assert.match(source, /when the display is driven, MQTT is connected and cycles are left/);
   assert.doesNotMatch(source, /after \$\{esc\(cycles\.max\)\} failed renders/);
+});
+
+// PIXD-205, the review of the one page per display: what is typed or dragged belongs to the display it was meant for.
+test("one page per display (PIXD-205): a refused field keeps what was typed and why, also after another display was shown; what is typed when the page is left is saved to its own display", async () => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
+  const root = pageRoot();
+  displaysPage.mount(root, { name: "d1", tab: "settings" });
+  const input = (/** @type {string} */ field) => root.querySelector(`[data-field="${field}"]`);
+  const mark = (/** @type {string} */ field) => root.querySelector(`[data-mark="${field}"]`).textContent;
+  try {
+    typeInto(input("room"), "Kitchen");
+    typeInto(input("room"), "Kitchen", "change");
+    await settle();
+    const refused = pending(calls, "PATCH", "/devices/d1");
+    assert.deepEqual(refused.body, { room: "Kitchen" });
+    displaysPage.update({ name: "d2", tab: "settings" });
+    assert.equal(input("room").value, "", "another display has its own fields");
+    refused.answer(500, {});
+    await settle();
+    displaysPage.update({ name: "d1", tab: "settings" });
+    assert.equal(input("room").value, "Kitchen", "what was refused is still there");
+    assert.match(mark("room"), /^Not saved: /, "and why");
+    // A browser reports no change for a field left as it was: the refusal has its own Retry.
+    click(root.querySelector('[data-act="field-retry"][data-for="room"]'));
+    await settle();
+    const again = pending(calls, "PATCH", "/devices/d1");
+    assert.deepEqual(again.body, { room: "Kitchen" });
+    // Someone else saves another room before the answer: the field shows what is saved in the end.
+    applyDefaultEvent({ type: "device", epoch, seq: 21, stream, data: Object.assign(view("d1", { epoch, rev: 4 }), { room: "Hall" }) });
+    again.answer(200, Object.assign(view("d1", { epoch, rev: 3 }), { room: "Kitchen" }), `${epoch}-20`);
+    await settle();
+    assert.deepEqual([mark("room"), input("room").value], ["", "Hall"]);
+    typeInto(input("room"), "Attic");
+    typeInto(input("room"), "Attic", "change");
+    await settle();
+    pending(calls, "PATCH", "/devices/d1").answer(500, {});
+    await settle();
+    assert.match(mark("room"), /^Not saved: /);
+    typeInto(input("room"), "Hall");
+    typeInto(input("room"), "Hall", "change");
+    assert.equal(mark("room"), "", "back to what is saved: nothing is left to say");
+    typeInto(input("comment"), "Two\nlines");
+    typeInto(input("comment"), "Two\nlines", "change");
+    await settle();
+    const note = pending(calls, "PATCH", "/devices/d1");
+    assert.deepEqual([input("comment").localName, note.body], ["textarea", { comment: "Two\nlines" }], "a note keeps its lines");
+    note.answer(200, Object.assign(view("d1", { epoch, rev: 5 }), { room: "Hall", comment: "Two\nlines" }), `${epoch}-22`);
+    await settle();
+    // Typed and undone: a browser reports no "change", and nothing waits that could later replace someone else's room.
+    typeInto(input("room"), "Hal");
+    typeInto(input("room"), "Hall");
+    applyDefaultEvent({ type: "device", epoch, seq: 23, stream, data: Object.assign(view("d1", { epoch, rev: 6 }), { room: "Loft", comment: "Two\nlines" }) });
+    await settle();
+    assert.equal(input("room").value, "Loft");
+    // Back while the cursor is in the note: a browser reports no "change" for a field that is taken away.
+    typeInto(input("comment"), "By the door");
+    displaysPage.update({ name: "d2", tab: "settings" });
+    await settle();
+    const left = pending(calls, "PATCH", "/devices/d1");
+    assert.deepEqual(left.body, { comment: "By the door" });
+    assert.equal(calls.filter((c) => c.method === "PATCH" && c.body.room).length, 3, "the undone room is not sent");
+    assert.equal(calls.some((c) => c.method === "PATCH" && c.url.endsWith("/devices/d2")), false, "nothing goes to the display shown next");
+    assert.equal(root.querySelectorAll(".adm-body").length, 1, "one pane, whatever the leaving one published");
+    assert.equal(input("comment").value, "");
+  } finally {
+    displaysPage.unmount();
+    await drain(calls);
+  }
+});
+
+test("one page per display (PIXD-205): a level dragged on a display that was replaced meanwhile is not sent to its successor", async () => {
+  const calls = heldFetch();
+  const make = (/** @type {string} */ epoch, /** @type {number} */ rev, /** @type {number} */ incarnation) => {
+    const made = view("d1", { epoch, rev, incarnation });
+    made.desired.brightness = { override: 30 };
+    return made;
+  };
+  const { epoch, stream } = bootPages((e) => [make(e, 2, 1)]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const range = root.querySelector('[data-field="brightness"]');
+  const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/brightness")).map((c) => c.body.override);
+  try {
+    range.focus();
+    typeInto(range, "80");
+    assert.equal(root.querySelector(".range .val").textContent, "80 %");
+    applyDefaultEvent({ type: "device", epoch, seq: 20, stream, data: make(epoch, 5, 2) });
+    await settle();
+    assert.deepEqual([range.value, root.querySelector(".range .val").textContent], ["30", "30 %"], "the new display's level, also under the finger");
+    typeInto(range, "85");
+    typeInto(range, "85", "change");
+    await settle();
+    assert.deepEqual(puts(), [], "the drag was meant for the display before");
+    typeInto(range, "60");
+    typeInto(range, "60", "change");
+    await settle();
+    assert.deepEqual(puts(), [60], "the next one is this display's");
+    pending(calls, "PUT", "/brightness").answer(200, make(epoch, 6, 2), `${epoch}-21`);
+    await settle();
+    // Focused and not touched: a level set from elsewhere is where the next key starts from.
+    range.focus();
+    const other = make(epoch, 7, 2); other.desired.brightness = { override: 20 };
+    applyDefaultEvent({ type: "device", epoch, seq: 22, stream, data: other });
+    await settle();
+    assert.equal(range.value, "20");
+    click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
+    await settle();
+    assert.deepEqual(puts(), [60], "Fixed, pressed while it is fixed, keeps its level");
+    // An Ulanzi at its lowest level reports 0 %, which no fixed level can be.
+    const dim = make(epoch, 8, 2); dim.desired.brightness = { override: null }; dim.effective.lastBrightness = 0;
+    applyDefaultEvent({ type: "device", epoch, seq: 23, stream, data: dim });
+    await settle();
+    click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
+    await settle();
+    assert.deepEqual(puts(), [60, 1]);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("one page per display (PIXD-205): the page says when a choice is not saved, marks a choice as selected where nothing shows, and offers no field that cannot be saved", async () => {
+  const calls = heldFetch();
+  const make = (/** @type {string} */ name, /** @type {string} */ epoch, /** @type {(made: any) => void} */ change) => {
+    const made = view(name, { epoch });
+    change(made);
+    return made;
+  };
+  bootPages((e) => [
+    make("away", e, (made) => { made.health = { ...made.health, state: "offline" }; made.desired.scene.source = "ui"; made.desired.choice = { ...made.desired.choice, persisted: false, notSavedReason: "config_invalid" }; }),
+    make("over", e, (made) => { made.desired.scene.source = "overlay"; made.desired.scene.scene = "weather"; made.desired.choice = { ...made.desired.choice, persisted: false, notSavedReason: "config_invalid", overridden: true }; }),
+    make("dark", e, (made) => { made.desired.mode = { value: "stop" }; made.effective.phase = "stopped"; }),
+    make("asked", e, (made) => { made.desired.mode = { value: "stop" }; made.effective.phase = "retrying"; }),
+    make("unseen", e, (made) => { made.desired.mode = { value: "stop" }; made.desired.output = "shadow"; made.effective.phase = "stopped"; }),
+    make("lit", e, () => {}),
+    make("mqtt", e, (made) => { made.origin = "blob"; }),
+  ]);
+  const root = pageRoot();
+  const shown = (/** @type {string} */ name) => { displaysPage.update({ name }); return root.querySelector('.adm-choice[aria-pressed="true"] .adm-now').textContent; };
+  displaysPage.mount(root, { name: "away" });
+  try {
+    assert.doesNotMatch(root.querySelector(".scene-note").textContent, /is saved/);
+    assert.match(root.querySelector(".adm-nowh").textContent, /lost at the next reload or restart/);
+    assert.ok([...root.querySelector(".adm-nowh").querySelectorAll("a")].some((a) => a.getAttribute("href") === "#/system/config"), "and where to repair it");
+    assert.deepEqual([shown("away"), shown("dark"), shown("lit")], ["Selected", "Selected", "Showing now"]);
+    const stopped = (/** @type {string} */ name) => { displaysPage.update({ name }); return /: (.*)$/.exec(root.querySelector(".mode-hint").textContent)?.[1]; };
+    assert.deepEqual([stopped("dark"), stopped("asked"), stopped("unseen")], ["the display is dark.", "the display goes dark as soon as it answers.", "the preview is dark."]);
+    displaysPage.update({ name: "over" });
+    assert.doesNotMatch(root.querySelector(".scene-note").textContent, /is saved/, "an override decides now; the choice is still not saved");
+    assert.match(root.querySelector(".adm-nowh").textContent, /Your choice is not saved: config\.json is not valid/);
+    const off = () => ["displayName", "room", "comment", "showGrid", "pollMs"].map((field) => root.querySelector(`[data-field="${field}"]`).disabled);
+    assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(5).fill(false), true]);
+    displaysPage.update({ name: "mqtt", tab: "settings" });
+    assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(5).fill(true), false]);
+  } finally {
+    displaysPage.unmount();
+    await drain(calls);
+  }
+});
+
+test("one page per display (PIXD-205): the help follows its address: Back closes it, coming again opens it once, and the arrows walk the choices", async (t) => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e })]);
+  const root = pageRoot();
+  const open = () => fakeDocument.body.querySelectorAll(".scrim").length;
+  displaysPage.mount(root, { name: "d1" });
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      displaysPage.update({ name: "d1", recovery: "1" });
+      assert.equal(open(), 1);
+      displaysPage.update({ name: "d1" });
+      assert.equal(open(), 0, "Back leaves the help");
+    }
+    click(root.querySelector('[data-act="recovery"]'));
+    displaysPage.update({ name: "d1", recovery: "1" });
+    assert.equal(open(), 1, "the one that is open is the one");
+    click(fakeDocument.body.querySelector('.scrim [data-act="close"]'));
+    await settle();
+    assert.equal(open(), 0, "closed is closed: no second one waited behind it");
+    applyDefaultEvent({ type: "device-removed", epoch, seq: 30, stream, data: { name: "d1", incarnation: 1 } });
+    assert.equal(root.querySelector(".adm-pixel").hidden, true, "the display is gone");
+    applyDefaultEvent({ type: "device", epoch, seq: 31, stream, data: view("d1", { epoch, rev: 9, incarnation: 2 }) });
+    await settle();
+    assert.deepEqual([root.querySelector(".adm-pixel").hidden, open()], [false, 0], "it is back; the help it was closed on stays closed");
+    root.querySelectorAll(".adm-tab").find((/** @type {any} */ tab) => tab.getAttribute("aria-selected") === "true").focus();
+    displaysPage.update({ add: "1" });
+    assert.deepEqual([root.querySelector(".adm-add").open, fakeDocument.activeElement?.getAttribute("name")], [true, "name"], "the old address of Add opens its form");
+    let tops = 0;
+    const media = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+    t.after(() => { if (media) Object.defineProperty(globalThis, "matchMedia", media); else Reflect.deleteProperty(globalThis, "matchMedia"); });
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: () => ({ matches: false }) });
+    root.querySelector(".adm-pane").scrollIntoView = () => { tops += 1; };
+    displaysPage.update({ add: "1" });
+    let followed = 0;
+    fakeDocument.activeElement.scrollIntoView = () => { followed += 1; };
+    applyDefaultEvent({ type: "device", epoch, seq: 32, stream, data: Object.assign(view("d1", { epoch, rev: 10, incarnation: 2 }), { room: "Hall" }) });
+    await settle();
+    assert.equal(followed, 1, "a list that grows above the Add form takes its field along");
+    displaysPage.update({ name: "d1" });
+    const opened = tops;
+    displaysPage.update({ name: "d1", tab: "settings" });
+    displaysPage.update({ name: "d1" });
+    assert.deepEqual([opened, tops], [1, 1], "on a phone a display opens at its top, and its tabs stay under the finger");
+    const choices = root.querySelectorAll(".adm-choice");
+    choices[0].focus();
+    const key = (/** @type {string} */ name) => { fakeDocument.activeElement.dispatchEvent(new FakeEvent("keydown", { key: name })); return choices.indexOf(fakeDocument.activeElement); };
+    assert.deepEqual([key("ArrowDown"), key("ArrowUp"), key("ArrowUp")], [1, 0, choices.length - 1]);
+    assert.equal(calls.some((c) => c.url.endsWith("/scene") && c.method === "PUT"), false, "an arrow chooses nothing");
+  } finally {
+    displaysPage.unmount();
+    await drain(calls);
+  }
 });

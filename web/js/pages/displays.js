@@ -1,17 +1,17 @@
-/* global document, location, HTMLElement, HTMLFormElement, HTMLImageElement, HTMLInputElement */
+/* global document, location, HTMLElement, HTMLFormElement, HTMLImageElement */
 /**
  * Page: Display Admin (PIXD-138, first version). Every display of the house
  * as one kind of thing: a sidebar grouped by room, and a pane for the
- * selected display with three tabs, Shows, Settings and Advanced. The design
+ * selected display with three tabs, Content, Display and Advanced. The design
  * Markus approved on 2026-12-03 (Fable round 3, artifact RAJhkySxAQDYK6on37cyFo).
  *
  *   #/displays                  the first display (on a phone: the list)
- *   #/displays/<name>           a display, Shows
- *   #/displays/<name>/<tab>     settings or advanced
+ *   #/displays/<name>           a display, Content
+ *   #/displays/<name>/<tab>     settings (Display) or advanced
+ *   #/displays/<name>/recovery  a pixel display with its help open
  *
- * Pixel displays are drawn here from the device store, and act through the
- * requests and operation slots the Devices and Device pages use (ops.js):
- * a scene switch here and there share one slot. Photo frames are the frames
+ * A pixel display's pane is pages/device.js, mounted here for the selected
+ * one: its header, its tabs and every control (PIXD-205). Photo frames are the frames
  * part itself (web/frames/frames.js): this page leaves it the slot
  * [data-wall-frames], marks the selected frame's card, and its stylesheet
  * lays that card out as the pane (its device, its commands, its settings by
@@ -20,8 +20,7 @@
  * (frames/shared.js); this page asks for nothing about them.
  *
  * Not in this version (later phases of PIXD-138): photos on a pixel display,
- * scenes on a frame, LED nights, Identify, removing a pixel display. The
- * full control page of a pixel display stays one link away.
+ * scenes on a frame, LED nights, Identify, removing a pixel display.
  *
  * Owner: UI worker.
  */
@@ -30,14 +29,14 @@ import { addOpenPaper, openPaperPreview, openPaperAddReady, paintOpenPaperAdd } 
 import { tabletStyle } from "../../frames/crop-preview.js";
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
-import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
+import { tabsHtml } from "../components/display-tabs.js";
 import { dot, icon, setAttr, setHtml, setStatusLine } from "../dom.js";
-import { ago, clock, esc, failureMessage } from "../format.js";
-import { deviceSlot, forgetIdle, op, start } from "../ops.js";
+import { ago, esc } from "../format.js";
+import { forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
-import { getSession } from "../session.js";
-import { deviceStatus, pageCondition, previewState, sceneName, showingNow, sizeOf, waitingSettingsLine } from "../view/model.js";
-import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoices, tabOf, turnOf } from "../view/displays-model.js";
+import { page as pixelPane } from "./device.js";
+import { deviceStatus, pageCondition, previewState, sceneName } from "../view/model.js";
+import { NO_ROOM, byRoom, displayHash, frameEntry, pixelEntry, tabOf, turnOf } from "../view/displays-model.js";
 import { framesData } from "../../frames/shared.js";
 import { chipsHtml, presence } from "../../frames/parts.js";
 
@@ -47,41 +46,52 @@ const WIDE = "(min-width: 900px)";
 const wide = () => globalThis.matchMedia?.(WIDE)?.matches ?? true;
 /** @param {ParentNode} host @returns {Map<string, HTMLElement>} the sidebar's rows by display name */
 const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row) => [row.getAttribute("data-id") ?? "", /** @type {HTMLElement} */ (row)]));
-const TABS = /** @type {const} */ ([
-  ["shows", "Shows"],
-  ["settings", "Settings"],
-  ["advanced", "Advanced"],
-]);
-
 /** @type {HTMLElement|null} */
 let root = null;
 /** @type {(() => void)|null} */
 let unsubscribe = null;
-/** @type {{name: string, tab: "shows"|"settings"|"advanced"}} */
-let route = { name: "", tab: "shows" };
+/** @type {{name: string, tab: "shows"|"settings"|"advanced", recovery: boolean, helped: boolean}} recovery: the address asks for the help of the display; helped: it was opened for this visit of the address, so a display that goes and comes back does not open it again */
+let route = { name: "", tab: "shows", recovery: false, helped: false };
+/** The page opened before anything it shows was known: its heading takes the focus when it comes, on a narrow window. */
+let headless = false;
+/** @param {Record<string, string>} params @returns {typeof route} */
+const visit = (params) => ({ name: params.name ?? "", tab: tabOf(params.tab), recovery: params.recovery === "1", helped: false });
 /** What the sidebar was built from: its rows are built anew only when it changes. */
 let listSig = "";
-/** What the pixel pane was built from. */
-let paneSig = "";
 /** Thumbnails of the pixel displays in the sidebar, by name. @type {Map<string, {preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}>} */
 const thumbs = new Map();
-/** The preview in the pane's header. @type {{name: string, preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}|null} */
-let head = null;
-/**
- * The options of what a pixel display shows, under its Shows (PIXD-141): the control page's settings form, one
- * per display and life while Shows is open. Leaving (another tab, display or life, a frame, the page) ends what
- * it previewed, as leaving the control page does. @type {{sig: string, form: ReturnType<typeof createSettingsForm>}|null}
- */
-let opts = null;
+/** The pixel display whose pane is mounted, and what of its address it was given. @type {{name: string, tab: string, recovery: boolean}|null} */
+let pane = null;
+/** A pane is being taken away: what it publishes meanwhile must not mount the next one into the same place. */
+let leaving = false;
 
-/** End the options form's preview and drop the form. */
-function closeOpts() {
-  if (!opts) return;
-  // Taken first: end() can publish to the store at once, and the render that follows may close again (Codex on #79).
-  const closing = opts;
-  opts = null;
-  void closing.form.end();
-  closing.form.destroy();
+/**
+ * The pane of a pixel display (pages/device.js): another display is another
+ * mount, another tab the same one. "" takes it away: leaving ends what its
+ * options previewed.
+ *
+ * @param {string} name
+ */
+function showPixel(name) {
+  // The pane's end can publish to the store at once, and the render that follows comes here again.
+  if (leaving) return;
+  const host = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
+  if (pane && pane.name !== name) {
+    pane = null;
+    leaving = true;
+    try {
+      pixelPane.unmount();
+    } finally {
+      leaving = false;
+    }
+  }
+  if (!name || (pane && pane.tab === route.tab && pane.recovery === route.recovery)) return;
+  const params = { name, tab: route.tab, ...(route.recovery && !route.helped ? { recovery: "1" } : {}) };
+  route.helped = true;
+  const mounted = pane !== null;
+  pane = { name, tab: route.tab, recovery: route.recovery };
+  if (mounted) pixelPane.update(params);
+  else pixelPane.mount(host, params);
 }
 
 /** @returns {import("../view/displays-model.js").DisplayEntry[]} */
@@ -228,7 +238,8 @@ function paintList(list) {
   const host = /** @type {HTMLElement} */ (root?.querySelector(".adm-list"));
   const groups = byRoom(list);
   const sig = JSON.stringify(groups.map((g) => [g.room, g.entries.map((e) => [e.id, e.look, e.title, e.badge])]));
-  if (sig !== listSig) {
+  const rebuilt = sig !== listSig;
+  if (rebuilt) {
     listSig = sig;
     for (const thumb of thumbs.values()) thumb.preview.destroy();
     thumbs.clear();
@@ -290,6 +301,9 @@ function paintList(list) {
       if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now(), moved);
     }
   }
+  // The list came or grew above the Add form someone is in (a bookmark of it opens before the list is known).
+  const typing = /** @type {any} */ (document.activeElement);
+  if (rebuilt && typing?.closest?.(".adm-addf")) typing.scrollIntoView?.({ block: "center" });
 }
 
 /** @param {{preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}} slot @param {any} ps previewState */
@@ -299,240 +313,6 @@ function drawPreview(slot, ps) {
   slot.frame = ps.frame;
   slot.key = key;
   slot.preview.draw(ps.frame, { veil: ps.veil, reason: ps.reason, spinner: ps.spinner, icon: ps.builtin ? "clock" : null });
-}
-
-// --- the pane of a pixel display ----------------------------------------------------
-
-/** @param {string} id @param {string} label @param {string} hint @param {string} control @param {string} key @returns {string} one settings row, the frames' look */
-function rowHtml(id, label, hint, control, key) {
-  return `<div class="fs-row adm-srow" data-key="${esc(key)}">
-    <div class="fs-k"><label class="fs-label" for="${id}">${esc(label)}</label>${hint ? `<span class="fs-hint">${esc(hint)}</span>` : ""}</div>
-    <div class="fs-c">${control}<span class="fs-mark adm-mark" role="status" data-mark="${esc(key)}"></span></div>
-  </div>`;
-}
-
-/**
- * What overrides the display's choice, from the control page's "Showing now" (showingNow): an automation's scene
- * overlay (MQTT, Home Assistant) with Return to your choice, a display that needs recovery, a config that does
- * not parse. Nothing while the display shows what was chosen.
- * @param {any} view @param {any} state @returns {string}
- */
-function nowHtml(view, state) {
-  // A preview that did not reach the display is said by the form's own status line ("Not previewed: …"), under it.
-  const now = showingNow(state, view);
-  const scene = view.desired?.scene ?? {};
-  const overlaid = scene.source === "overlay" || scene.source === "blob";
-  if (!now.action && !overlaid) return "";
-  const src = /** @type {any} */ (now.source);
-  const restoring = op(deviceSlot("restore", view));
-  let action = "";
-  if (now.action?.kind === "return")
-    action = `<button class="btn primary" type="button" data-act="return"${now.action.disabled || restoring.busy ? " disabled" : ""}${now.action.title ? ` title="${esc(now.action.title)}"` : ""}>${restoring.busy ? `${icon("spinner")}${esc(restoring.label || "Clearing the overlay…")}` : `${icon("undo")}${esc(now.action.label)}`}</button>`;
-  else if (now.action?.kind === "recovery") action = `<a class="btn" href="#/devices/${encodeURIComponent(view.name)}/recovery">${icon("info")}${esc(now.action.label)}</a>`;
-  else if (now.action?.kind === "fixconfig") action = `<a class="btn" href="#/config/raw">${icon("file")}Fix config.json</a>`;
-  return `<div class="adm-ovr" data-tint="${esc(now.tint || "")}" role="status">
-      <p class="adm-ovr-t"><b>${esc(now.label)}</b> ${esc(now.showing.name)}</p>
-      <p class="adm-ovr-s">${esc(src.text)}${src.topic ? ` <code>${esc(src.topic)}</code>` : ""}</p>
-      <p class="adm-ovr-s">${esc(now.choice.text)}${now.choice.note ? ` · ${esc(now.choice.note)}` : ""}</p>
-      <div class="adm-ovr-a">${action}${now.action?.kind === "return" && restoring.failure && !restoring.busy ? `<span class="adm-ovr-f">${esc(`Not cleared: ${restoring.failure}`)}</span>` : ""}</div>
-    </div>`;
-}
-
-/** @param {any} view @param {any} state @returns {string} the Shows tab: what overrides it, the one thing it shows, chosen from a list with fit marks (its options follow, in their own host) */
-function showsHtml(view, state) {
-  const choices = showChoices(state, view);
-  const slot = op(deviceSlot("scene", view));
-  const showing = choices.value;
-  const items = choices.items;
-  return `${nowHtml(view, state)}<ul class="adm-choices" aria-label="What ${esc(view.displayName || view.name)} shows">${items
-    .map((o) => {
-      const meta = o.meta;
-      const fit = fitOf(meta, o.value, view);
-      const now = o.value === showing;
-      const busy = slot.busy && slot.value === o.value;
-      const about = meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? "Nothing: the display stays as it is." : "");
-      return `<li><button class="adm-choice" type="button" data-act="scene" data-scene="${esc(o.value)}" aria-pressed="${now}"${slot.busy ? " disabled" : ""}>
-        <span class="adm-choice-t"><b>${esc(o.label)}</b>${now ? `<span class="adm-now">Showing now</span>` : ""}${busy ? `<span class="adm-now">Switching…</span>` : ""}</span>
-        ${about ? `<span class="adm-choice-d">${esc(about)}</span>` : ""}
-        ${fit.text ? `<span class="adm-fit" data-level="${fit.level}">${esc(fit.text)}<span class="adm-bars" aria-hidden="true"><i></i><i></i><i></i></span></span>` : ""}
-      </button></li>`;
-    })
-    .join("")}</ul>
-    <p class="adm-fail" role="alert">${slot.failure ? `${icon("alert")}${esc(slot.failure)}` : ""}</p>`;
-}
-
-/** @param {any} view @param {any} state @returns {string} the Settings tab */
-function settingsHtml(view, state) {
-  const id = "adm-p";
-  const life = esc(lifeOf(view));
-  const rooms = [...new Set([...state.devices.values()].map((v) => v.room).concat((framesData()?.clients ?? []).map((/** @type {any} */ f) => f.room)).filter(Boolean))].sort();
-  const override = view.desired?.brightness?.override;
-  const fixed = typeof override === "number";
-  return `<div class="p-frames adm-pform"><div class="fs adm-form">
-    <fieldset class="fs-g"><legend>Name and room</legend>
-      ${rowHtml(`${id}-name`, "Name", "What the household calls it.", `<input class="input" id="${id}-name" data-field="displayName" data-life="${life}" type="text" maxlength="60" autocomplete="off" placeholder="${esc(view.name)}" value="${esc(view.displayName ?? "")}">`, "displayName")}
-      ${rowHtml(`${id}-room`, "Room", "The sidebar groups the displays by it.", `<input class="input" id="${id}-room" data-field="room" data-life="${life}" type="text" maxlength="40" autocomplete="off" list="${id}-rooms" placeholder="${NO_ROOM}" value="${esc(view.room ?? "")}"><datalist id="${id}-rooms">${rooms.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`, "room")}
-      ${rowHtml(`${id}-note`, "Note", "Shown only here.", `<input class="input" id="${id}-note" data-field="comment" data-life="${life}" type="text" maxlength="200" autocomplete="off" value="${esc(view.comment ?? "")}">`, "comment")}
-    </fieldset>
-    <fieldset class="fs-g"><legend>Picture</legend>
-      <div class="fs-row adm-srow" data-key="brightness">
-        <div class="fs-k"><span class="fs-label" id="${id}-bri-l">Brightness</span><span class="fs-hint">${fixed ? "Fixed at the level below." : "The scene decides, by day and night."}</span></div>
-        <div class="fs-c"><div class="ch fs-seg" role="radiogroup" aria-labelledby="${id}-bri-l">
-          <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-auto" value="auto" data-act="bri-auto"${fixed ? "" : " checked"}><span>Scene decides</span></label>
-          <label class="ch-o"><input class="vh" type="radio" name="${id}-bri" id="${id}-bri-fixed" value="fixed" data-act="bri-fixed"${fixed ? " checked" : ""}><span>Fixed</span></label>
-        </div>
-        <div class="adm-range"${fixed ? "" : " hidden"}><input class="range" id="${id}-bri" type="range" min="1" max="100" step="1" value="${fixed ? override : 60}" aria-labelledby="${id}-bri-l" data-field="brightness" data-life="${life}"><output class="num" for="${id}-bri">${fixed ? override : 60} %</output></div>
-        <span class="fs-mark adm-mark" role="status" data-mark="brightness"></span></div>
-      </div>
-    </fieldset>
-  </div></div>`;
-}
-
-/** @param {any} view @param {any} state @returns {string} the Advanced tab */
-function advancedHtml(view, state) {
-  const now = state.now ?? Date.now();
-  const health = view.health ?? {};
-  const at = (/** @type {string|null|undefined} */ iso) => (iso ? `${clock(Date.parse(iso))} · ${ago(Date.parse(iso), now)}` : "never");
-  const facts = [
-    ["Name in pixdcon", view.name],
-    ["Hardware", view.type === "pixoo" ? "Divoom Pixoo64 · 64×64" : "Ulanzi TC001 (AWTRIX) · 32×8"],
-    ["Address", view.desired?.address?.value ?? "unknown"],
-    ["Connection", "pixdcon pushes every frame"],
-    ["Driving", view.desired?.output === "shadow" ? `Shadow: ${view.desired?.outputProblem ?? "not driving"}` : "Yes"],
-    ["State", `${health.state ?? "unknown"} since ${at(health.since)}`],
-    ["Last frame", at(health.lastFrameAt)],
-    ["Last contact", at(health.lastContactAt)],
-    ["Errors in a row", String(health.consecutiveErrors ?? 0)],
-    ["Last error", health.lastError ? `${health.lastError.message} (${at(health.lastError.at)})` : "none"],
-    ["Saved in", view.origin === "blob" ? "the MQTT config overlay only" : "config.json"],
-  ];
-  return `<dl class="facts adm-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join("")}</dl>
-    <ul class="adm-links">
-      <li><a class="btn" href="#/devices/${encodeURIComponent(view.name)}">${icon("grid")}Control page</a></li>
-      <li><a class="btn" href="#/devices/${encodeURIComponent(view.name)}/edit">${icon("file")}Edit in config.json</a></li>
-      <li><a class="btn" href="#/devices/${encodeURIComponent(view.name)}/recovery">${icon("alert")}Recovery steps</a></li>
-    </ul>`;
-}
-
-/** @param {"shows"|"settings"|"advanced"} tab @param {string} name @returns {string} the tab bar */
-function tabsHtml(tab, name) {
-  return `<div class="adm-tabs" role="tablist" aria-label="Sections">${TABS.map(
-    ([key, label]) => `<a class="adm-tab" role="tab" href="${displayHash(name, key)}" aria-selected="${key === tab}" data-tab="${key}"${key === tab ? "" : ' tabindex="-1"'}>${label}</a>`,
-  ).join("")}</div>`;
-}
-
-/** @param {any} view @returns {string} one life of a device: another epoch of pixdcon or another incarnation is another life */
-const lifeOf = (view) => `${view.name}@${view.epoch ?? ""}/${Number(view.incarnation ?? 0)}`;
-
-/**
- * A settings preview whose end failed (on leaving Shows, another display, the page): it may still show on the
- * display, so the pane says so with Retry, as the control page's title status line does (Codex on #79).
- * @param {any} view @param {any} state @returns {string}
- */
-function endedHtml(view, state) {
-  const ended = failedEnds(view)[0];
-  if (!ended) return `<p class="adm-fail adm-end-fail" role="alert"></p>`;
-  const text = failureMessage(ended.failure, `Settings preview of ${sceneName(state, ended.scene, view.type)} not ended`);
-  return `<p class="adm-fail adm-end-fail" role="alert">${icon("alert")}<span>${esc(text)}</span> <button class="btn" type="button" data-act="end-retry" data-scene="${esc(ended.scene)}"${ended.busy ? " disabled" : ""}>${ended.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry`}</button></p>`;
-}
-
-/** @param {any} view @param {any} state */
-function paintPixel(view, state) {
-  const pane = /** @type {HTMLElement} */ (root?.querySelector(".adm-pixel"));
-  const entry = pixelEntry(view, (key, type) => sceneName(state, key, type));
-  const status = deviceStatus(view, state);
-  // What a settings row's last change did is its slot's (ops.js): busy, or the failure it kept. Name, room and
-  // note have a slot each, so a change of one never waits for, or is lost behind, a change of another.
-  const bri = op(deviceSlot("brightness", view));
-  const rowMarks = ["displayName", "room", "comment"].map((field) => {
-    const own = op(deviceSlot(field, view));
-    return [field, own.busy ? "Saving…" : own.failure ? `Not saved: ${own.failure}` : "", own.failure ? "bad" : ""];
-  });
-  rowMarks.push(["brightness", bri.busy ? bri.label : bri.failure ? `Not set: ${bri.failure}` : "", bri.failure ? "bad" : ""]);
-  // The pane's frame is built once per life of a display: its preview keeps drawing while the rest follows the
-  // store. Another life (a restart of pixdcon, the device removed and added) builds it anew, dropping what was typed.
-  if (paneSig !== lifeOf(view) || !pane.querySelector(".adm-head")) {
-    paneSig = lifeOf(view);
-    closeOpts();
-    pane.innerHTML = `<header class="adm-head"><div class="adm-pv px" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div><section class="adm-opts settings-host" aria-label="Options of what it shows" hidden></section>`;
-    if (head) head.preview.destroy();
-    const host = /** @type {HTMLElement} */ (pane.querySelector(".adm-pv"));
-    head = { name: view.name, preview: createPixelPreview(host, { scale: view.type === "pixoo" ? 4 : 8, grid: false, box: "css", size: sizeOf(view), label: `What ${entry.title} shows` }), frame: undefined, key: "" };
-  }
-  const mode = view.desired?.mode?.value ?? "play";
-  const modeOp = op(deviceSlot("mode", view));
-  const modeBusy = modeOp.busy;
-  setHtml(
-    /** @type {HTMLElement} */ (pane.querySelector(".adm-ht")),
-    `<h2 class="adm-name">${esc(entry.title)}</h2>
-      <p class="adm-hw">${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}</p>
-      <div class="p-frames adm-chips" role="group" aria-label="Status"><span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span><span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span></div>
-      <div class="adm-acts" role="group" aria-label="Playback">
-        <button class="btn ib" type="button" data-act="mode" data-mode="${mode === "play" ? "pause" : "play"}" aria-label="${mode === "play" ? "Pause" : "Play"}" title="${mode === "play" ? "Pause" : "Play"}"${modeBusy ? " disabled" : ""}>${icon(mode === "play" ? "pause" : "play", "")}</button>
-        <button class="btn ib" type="button" data-act="mode" data-mode="stop" aria-label="Stop" title="Stop: the display goes blank"${modeBusy || mode === "stop" ? " disabled" : ""}>${icon("stop", "")}</button>
-        <a class="btn" href="#/devices/${encodeURIComponent(view.name)}">Control page</a>
-      </div>
-      <p class="adm-fail adm-mode-fail" role="alert">${modeOp.failure ? `${icon("alert")}${esc(`Not changed: ${modeOp.failure}`)}` : ""}</p>
-      ${endedHtml(view, state)}`,
-  );
-  setHtml(/** @type {HTMLElement} */ (pane.querySelector(".adm-tabw")), tabsHtml(route.tab, view.name));
-  // Not while a person is in one of its fields (typing, or holding the slider): what they have stays until they
-  // commit it (change); the rows' lines below follow their slots meanwhile.
-  const active = /** @type {HTMLElement|null} */ (document.activeElement);
-  const panel = /** @type {HTMLElement} */ (pane.querySelector(".adm-tabp"));
-  if (!(active instanceof HTMLInputElement && panel.contains(active) && (active.type === "text" || active.type === "range")))
-    setHtml(panel, route.tab === "shows" ? showsHtml(view, state) : route.tab === "settings" ? settingsHtml(view, state) : advancedHtml(view, state));
-  // A field whose own change is saving takes no other until pixdcon answered: a second one would not be sent.
-  for (const field of ["displayName", "room", "comment"]) {
-    const input = /** @type {HTMLInputElement|null} */ (panel.querySelector(`input[data-field="${field}"]`));
-    const busy = op(deviceSlot(field, view)).busy;
-    if (input && input.disabled !== busy) input.disabled = busy;
-  }
-  // The same for brightness, as on the Devices row: slider and choice are held while a level is being set.
-  for (const control of panel.querySelectorAll('[data-field="brightness"], [data-act="bri-auto"], [data-act="bri-fixed"]')) {
-    const input = /** @type {HTMLInputElement} */ (control);
-    if (input.disabled !== bri.busy) input.disabled = bri.busy;
-  }
-  if (head) drawPreview(head, previewState(state, view));
-  paintOpts(view, state, /** @type {HTMLElement} */ (pane.querySelector(".adm-opts")));
-  for (const [key, text, tone] of rowMarks) {
-    const slotEl = /** @type {HTMLElement|null} */ (pane.querySelector(`[data-mark="${key}"]`));
-    if (slotEl) {
-      setHtml(slotEl, esc(text));
-      setAttr(slotEl, "data-tone", tone || null);
-    }
-  }
-}
-
-/**
- * The options of what the display shows, under Shows (PIXD-141): the control page's settings form, fed the same
- * way (device.js render): the scene in this life of the display, its SettingsState from the store, and the
- * context lines. Another display, life or tab closes it (closeOpts).
- * @param {any} view @param {any} state @param {HTMLElement} host
- */
-function paintOpts(view, state, host) {
-  const sig = lifeOf(view);
-  if (route.tab !== "shows" || (opts && opts.sig !== sig)) closeOpts();
-  if (host.hidden !== (route.tab !== "shows")) host.hidden = route.tab !== "shows";
-  if (route.tab !== "shows") return;
-  if (!opts)
-    opts = {
-      sig,
-      form: createSettingsForm(host, { device: view.name, session: getSession }),
-    };
-  const scene = view.desired?.scene?.scene ?? "";
-  opts.form.setScene(scene || null, scene ? sceneName(state, scene, view.type) : undefined, {
-    epoch: view.epoch ?? null,
-    incarnation: Number(view.incarnation ?? 0),
-  });
-  opts.form.update(state.settings.get(`${view.name}/${scene}`), {
-    frozen: state.live.state === "lost",
-    mqttConnected: state.mqtt?.state === "connected",
-    shadow: view.desired?.output === "shadow",
-    configInvalid: state.config?.valid === false,
-    overlayOnly: view.origin === "blob",
-    waiting: scene ? waitingSettingsLine(state, view.name, scene) : null,
-  });
 }
 
 // --- the pane of a frame ----------------------------------------------------------------
@@ -562,13 +342,13 @@ function paintFrame(name) {
 
 // --- painting ----------------------------------------------------------------------------
 
-/** A render runs; one asked for meanwhile runs right after it (the Device page's guard, Codex round 2 on #79). */
+/** A render runs; one asked for meanwhile runs right after it (Codex round 2 on #79). */
 let rendering = false;
 let renderAgain = false;
 
 /**
- * Paint the page. Not inside itself: the options form's cleanup (end, setScene) publishes to the store at once,
- * and a nested paint would build a form in a host about to be replaced, or loop; it runs once this one is done.
+ * Paint the page. Not inside itself: a pane that is mounted or left publishes to the store at once (its options
+ * form ends a preview or loads), and a nested paint would mount it a second time; it runs once this one is done.
  */
 function render() {
   if (!root) return;
@@ -607,90 +387,36 @@ function draw() {
   const pixel = /** @type {HTMLElement} */ (root.querySelector(".adm-pixel"));
   const fslot = /** @type {HTMLElement} */ (root.querySelector(".adm-fslot"));
   const none = /** @type {HTMLElement} */ (root.querySelector(".adm-none"));
-  // Not a pixel display: its options form (if one was open) ends its preview.
-  if (entry?.kind !== "pixel") closeOpts();
   pixel.hidden = entry?.kind !== "pixel";
   fslot.hidden = entry?.kind !== "frame";
   none.hidden = Boolean(entry);
+  showPixel(entry?.kind === "pixel" ? entry.name : "");
   if (!entry) {
-    paneSig = "";
     setHtml(none, !state.loaded || framesData() === null ? "Loading the displays…" : id ? `There is no display “${esc(id)}”.` : "Choose a display.");
     return;
   }
-  if (entry.kind === "pixel") {
-    const view = state.devices.get(entry.name);
-    if (view) paintPixel(view, state);
-  } else {
-    paneSig = "";
-    paintFrame(entry.name);
+  if (entry.kind === "frame") paintFrame(entry.name);
+  if (headless) {
+    headless = false;
+    const heading = /** @type {HTMLElement|undefined} */ ([...root.querySelectorAll("h2.adm-name")].find((each) => !each.closest("[hidden]")));
+    if (!document.activeElement || document.activeElement === document.body) heading?.focus({ preventScroll: true });
   }
 }
 
+/** The address of the old "Add a display" page: the form open, ready to type. */
+function openAdd() {
+  const add = /** @type {HTMLDetailsElement|null} */ (root?.querySelector(".adm-add") ?? null);
+  if (!add) return;
+  add.open = true;
+  /** @type {HTMLElement|null} */ (add.querySelector('[name="name"]'))?.focus();
+}
+
 // --- what the user does --------------------------------------------------------------------
-
-/**
- * One change of a pixel display's entry in config.json (name, room, note):
- * PATCH, in the field's own slot of the device's life, so two fields saved
- * one after the other both go.
- *
- * @param {string} name @param {"displayName"|"room"|"comment"} field @param {string} value
- */
-function patchDevice(name, field, value) {
-  const view = getState().devices.get(name);
-  if (!view || (view[field] ?? "") === value) return;
-  const key = deviceSlot(field, view);
-  start(
-    key,
-    async () =>
-      applyAnswer(
-        await request("PATCH", `/api/v2/devices/${encodeURIComponent(name)}`, { resource: `device:${name}`, key, body: { [field]: value } }),
-      ),
-    { device: name, label: "Saving…", value },
-  );
-  render();
-}
-
-/** @param {string} name @param {string} scene "" for none */
-function chooseScene(name, scene) {
-  const state = getState();
-  const view = state.devices.get(name);
-  if (!view || (view.desired?.scene?.scene ?? "") === scene) return;
-  const key = deviceSlot("scene", view);
-  start(
-    key,
-    async () =>
-      applyAnswer(
-        await request("PUT", `/api/v2/devices/${encodeURIComponent(name)}/scene`, { resource: `device:${name}`, key, body: { scene: scene === "" ? null : scene } }),
-      ),
-    { device: name, label: `Switching to ${sceneName(state, scene, view.type)}…`, value: scene },
-  );
-  render();
-}
-
-/**
- * Return to your choice: clear the automation's scene overlay, in the control page's slot (`restore`), so a
- * press on either page is the same operation. @param {string} name
- */
-function returnToChoice(name) {
-  const view = getState().devices.get(name);
-  if (!view) return;
-  const key = deviceSlot("restore", view);
-  start(
-    key,
-    async () =>
-      applyAnswer(await request("DELETE", `/api/v2/devices/${encodeURIComponent(name)}/scene-overlay`, { resource: `device:${name}`, key })),
-    { device: name, label: "Clearing the overlay…" },
-  );
-  render();
-}
 
 /** This page's openings, and the edits of its Add form: an add's end clears the form and opens the display only if
  *  neither changed meanwhile (what a person typed since is not wiped; the config page's rule). */
 let openings = 0;
 let addRevision = 0;
-
-/** The device slots the admin shows an outcome of (ops.js deviceSlot keys). */
-const ADMIN_SLOT = /^(scene|mode|brightness|restore|displayName|room|comment):/;
 
 /** A display name config.json takes (config-schema.js NAME). */
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
@@ -767,97 +493,27 @@ function onSubmit(event) {
   if (addReady(form) && !op("add-device").busy) addDisplay(form);
 }
 
-/** @param {string} name @param {string} mode */
-function setMode(name, mode) {
-  const view = getState().devices.get(name);
-  if (!view) return;
-  const key = deviceSlot("mode", view);
-  start(
-    key,
-    async () => applyAnswer(await request("PUT", `/api/v2/devices/${encodeURIComponent(name)}/mode`, { resource: `device:${name}`, key, body: { mode } })),
-    { device: name, label: "Changing…", value: mode },
-  );
-  render();
-}
-
-/** @param {string} name @param {number|null} override */
-function setBrightness(name, override) {
-  const view = getState().devices.get(name);
-  if (!view) return;
-  const key = deviceSlot("brightness", view);
-  start(
-    key,
-    async () =>
-      applyAnswer(
-        await request("PUT", `/api/v2/devices/${encodeURIComponent(name)}/brightness`, { resource: `device:${name}`, key, body: { override } }),
-      ),
-    { device: name, label: override === null ? "Back to the scene…" : `Setting ${override} %…`, value: override },
-  );
-  render();
-}
-
-/** @param {Event} event */
-/** @returns {any} the DeviceView of the pixel display the pane shows, null when it shows none */
-function shownView() {
-  const list = entries();
-  const entry = list.find((e) => e.id === selected(list));
-  return entry?.kind === "pixel" ? (getState().devices.get(entry.name) ?? null) : null;
-}
-
-/** @param {Event} event */
-function onClick(event) {
-  // The click may land on a button's icon (an SVG element): the control is the nearest [data-act].
-  const hit = /** @type {any} */ (event.target);
-  const target = /** @type {HTMLElement|null} */ (typeof hit?.closest === "function" ? hit.closest("[data-act]") : null);
-  if (!target || !root?.querySelector(".adm-pixel")?.contains(target)) return;
-  const view = shownView();
-  if (!view) return;
-  const name = view.name;
-  const act = target.getAttribute("data-act");
-  if (act === "scene") chooseScene(name, target.getAttribute("data-scene") ?? "");
-  else if (act === "mode") setMode(name, target.getAttribute("data-mode") ?? "play");
-  else if (act === "return") returnToChoice(name);
-  else if (act === "end-retry") retryEnd(view, String(target.getAttribute("data-scene") ?? ""), getSession());
-  else if (act === "bri-auto") setBrightness(name, null);
-  else if (act === "bri-fixed") {
-    const range = /** @type {HTMLInputElement|null} */ (root.querySelector('[data-field="brightness"]'));
-    setBrightness(name, Math.round(Number(range?.value ?? 60)));
-  }
-}
-
-/** @param {Event} event a committed value: a text field left or Enter, the slider let go */
-function onChange(event) {
-  const input = event.target;
-  if (!(input instanceof HTMLInputElement) || !root?.querySelector(".adm-pixel")?.contains(input)) return;
-  const view = shownView();
-  // A value typed for another life of the device (pixdcon restarted, the device replaced) is not sent to this one.
-  if (!view || input.getAttribute("data-life") !== lifeOf(view)) return;
-  const name = view.name;
-  const field = input.getAttribute("data-field");
-  if (field === "displayName" || field === "room" || field === "comment") patchDevice(name, field, input.value.trim());
-  else if (field === "brightness") setBrightness(name, Math.round(Number(input.value)));
-}
-
-/** @param {Event} event the slider's level while it moves: only its label; in the Add form, its button */
+/** @param {Event} event typed in the Add form: its button, and a new revision of what it holds */
 function onInput(event) {
-  if (event.target instanceof HTMLElement && event.target.closest("form.adm-addf")) {
-    addRevision += 1;
-    paintAdd();
-    return;
-  }
-  const input = event.target;
-  if (!(input instanceof HTMLInputElement) || input.getAttribute("data-field") !== "brightness") return;
-  const out = input.parentElement?.querySelector("output");
-  if (out) out.textContent = `${input.value} %`;
+  if (!(event.target instanceof HTMLElement) || !event.target.closest("form.adm-addf")) return;
+  addRevision += 1;
+  paintAdd();
 }
 
-/** @param {KeyboardEvent} event the arrows walk the sidebar and the tabs */
+/** @param {KeyboardEvent} event the arrows walk the sidebar, the tabs and the choices */
 function onKeydown(event) {
   const target = event.target instanceof HTMLElement ? event.target : null;
   if (!target || !["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
   const tab = target.closest(".adm-tab");
   const row = target.closest(".adm-row");
-  if (tab && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+  const choice = target.closest(".adm-choice");
+  if (choice) {
+    // What the display can show: the arrows go from one to the next, around the ends; Enter or space shows it.
+    const all = /** @type {HTMLElement[]} */ ([...(choice.closest(".adm-choices")?.querySelectorAll(".adm-choice") ?? [])]);
+    const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : all.length - 1;
+    event.preventDefault();
+    all[(all.indexOf(/** @type {HTMLElement} */ (choice)) + step) % all.length]?.focus();
+  } else if (tab && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
     const all = /** @type {HTMLElement[]} */ ([...(tab.parentElement?.querySelectorAll(".adm-tab") ?? [])]);
     const next = all[(all.indexOf(/** @type {HTMLElement} */ (tab)) + (event.key === "ArrowRight" ? 1 : all.length - 1)) % all.length];
     event.preventDefault();
@@ -878,12 +534,14 @@ export const page = {
   mount(target, params) {
     root = target;
     openings += 1;
-    // A fresh opening says nothing of the last one (as the control page; PIXD-152): the idle outcomes of the slots
-    // this page shows go. An operation that runs keeps its slot and says its outcome when it comes.
-    forgetIdle((key) => ADMIN_SLOT.test(key) || key === "add-device");
-    route = { name: params.name ?? "", tab: tabOf(params.tab) };
+    // A fresh opening says nothing of the last one (PIXD-152): the idle outcome of the slot this page shows goes. An
+    // operation that runs keeps its slot and says its outcome when it comes. The pane clears its own.
+    forgetIdle((key) => key === "add-device");
+    route = visit(params);
     listSig = "";
-    paneSig = "";
+    headless = !wide();
+    // The page before left its class on the root it shared.
+    root.className = "";
     root.innerHTML = `<div class="adm">
       <p class="sub" data-cond role="status" hidden></p>
       <div class="adm-pairing" data-wall-pairing></div>
@@ -904,51 +562,55 @@ export const page = {
         </details>
       </aside>
       <section class="adm-pane" aria-label="The selected display">
-        <a class="adm-back" href="#/displays">${icon("prev")}All displays</a>
+        <a class="adm-back" href="#/displays">${icon("arrowl")}All displays</a>
         <div class="adm-none" role="status"></div>
         <div class="adm-pixel" hidden></div>
         <div class="adm-fslot" data-wall-frames data-admin-frames hidden>
-          <header class="adm-head adm-fhead"><div class="adm-ht"><h2 class="adm-name"></h2><p class="adm-hw"></p><div class="p-frames adm-chips" role="group" aria-label="Status"></div></div></header>
+          <header class="adm-head adm-fhead"><div class="adm-ht"><h2 class="adm-name" tabindex="-1"></h2><p class="adm-hw"></p><div class="p-frames adm-chips" role="group" aria-label="Status"></div></div></header>
           <div class="adm-ftabs"></div>
         </div>
       </section>
     </div>`;
-    root.addEventListener("click", onClick);
-    root.addEventListener("change", onChange);
     root.addEventListener("input", onInput);
     root.addEventListener("keydown", onKeydown);
     root.addEventListener("submit", onSubmit);
     unsubscribe = subscribe((state) => state, () => render());
     render();
+    if (params.add === "1") openAdd();
   },
   /** The same page for another display or tab: no new page, the pane follows (router.js). @param {Record<string, string>} params */
   update(params) {
     // A tab taken with the keyboard keeps the focus on the tab bar: its links are drawn anew with the pane.
     const onTab = Boolean(/** @type {any} */ (document.activeElement)?.closest?.(".adm-tab"));
-    route = { name: params.name ?? "", tab: tabOf(params.tab) };
-    paneSig = "";
+    const before = route.name;
+    route = visit(params);
     render();
-    if (onTab)
+    if (params.add === "1") {
+      openAdd();
+      return;
+    }
+    // The help can have opened meanwhile: the focus is in it and stays there.
+    if (onTab && !document.activeElement?.closest?.(".scrim"))
       /** @type {HTMLElement|undefined} */ ([...(root?.querySelectorAll('.adm-tab[aria-selected="true"]') ?? [])].find((tab) => !tab.closest("[hidden]")))?.focus();
-    const pane = /** @type {HTMLElement|null} */ (root?.querySelector(".adm-pane"));
-    if (pane && !wide()) pane.scrollIntoView?.({ block: "start" });
+    const shown = /** @type {HTMLElement|null} */ (root?.querySelector(".adm-pane"));
+    // Another display starts at its top; another tab of the same one stays where the tabs are.
+    if (shown && route.name !== before && !wide()) shown.scrollIntoView?.({ block: "start" });
   },
   unmount() {
     openings += 1;
     // The router mounts the next page into the same root: this page's listeners leave with it (PIXD-151, the
     // openings probe).
-    root?.removeEventListener("click", onClick);
-    root?.removeEventListener("change", onChange);
     root?.removeEventListener("input", onInput);
     root?.removeEventListener("keydown", onKeydown);
     root?.removeEventListener("submit", onSubmit);
     unsubscribe?.();
     unsubscribe = null;
-    closeOpts();
+    if (pane) {
+      pane = null;
+      pixelPane.unmount();
+    }
     for (const thumb of thumbs.values()) thumb.preview.destroy();
     thumbs.clear();
-    head?.preview.destroy();
-    head = null;
     root = null;
   },
 };

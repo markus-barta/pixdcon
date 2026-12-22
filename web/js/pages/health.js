@@ -112,8 +112,8 @@ function render(state) {
         <dt>Base topic</dt><dd class="mono">${esc(base)}</dd>
         <dt>Health</dt><dd>${offline ? `<span class="t3 num">not published while offline</span>` : `<span class="mono">${esc(status)}</span><span class="t3">${reasons.length ? `· ${esc(reasons.join(", "))} ` : ""}· published to …/health every 30 s</span>`}</dd>
         <dt>Last error</dt><dd>${lastError}</dd>
-        ${offline ? `<dt>Waits for MQTT</dt><dd class="t2">Mode, brightness override, clearing overlays</dd>` : ""}
-        <dt>Overlays</dt><dd><span>${inEffect > 0 ? `${inEffect} in effect` : "none in effect"}${offline ? ", as last received" : ""}</span>${inEffect > 0 ? `<span class="t3">· shown on their displays</span>` : ""}</dd>`,
+        ${offline ? `<dt>Waits for MQTT</dt><dd class="t2">Pausing, turning off, brightness, clearing overrides</dd>` : ""}
+        <dt>Overrides</dt><dd><span>${inEffect > 0 ? `${inEffect} in effect` : "none in effect"}${offline ? ", as last received" : ""}</span>${inEffect > 0 ? `<span class="t3">· shown on their displays</span>` : ""}</dd>`,
   );
   const writerLine = blobWriterLine(state);
   setHtml(q(".mq-note"), writerLine ? esc(writerLine) : "");
@@ -130,8 +130,8 @@ function render(state) {
   const rows = troubled
     .map((row) => {
       const stCls = row.status.kind === "shadow" ? "st shadow" : `st ${row.status.dot === "idle" ? "" : row.status.dot}`.trim();
-      const label = row.status.kind === "shadow" ? "Shadow" : row.status.label;
-      return `<div class="ht-row" role="row"><span role="cell"><a href="#/devices/${encodeURIComponent(row.name)}">${esc(row.title)}</a>${row.sub ? ` <span class="mono t3">${esc(row.sub)}</span>` : ""}</span><span role="cell"><span class="${stCls}">${dot(row.status.dot)}${esc(label)}</span></span><span role="cell" class="num${row.lastFrame === "none yet" || row.lastFrame === "not measured" ? " t3" : ""}">${esc(row.lastFrame)}</span><span role="cell" class="num"${row.errorsCls ? ` style="color:var(--${row.errorsCls})"` : ""}>${esc(row.errors)}</span><span role="cell" class="${row.lastError ? "mono" : "t3"}">${esc(row.lastError ?? "none")}</span><span role="cell" class="num${row.powerCyclesMuted ? " t3" : ""}">${esc(row.powerCycles)}</span><span role="cell" class="mono">${esc(row.mqttHealth)}</span></div>`;
+      const label = row.status.label;
+      return `<div class="ht-row" role="row"><span role="cell"><a href="#/displays/${encodeURIComponent(row.name)}">${esc(row.title)}</a>${row.sub ? ` <span class="mono t3">${esc(row.sub)}</span>` : ""}</span><span role="cell"><span class="${stCls}">${dot(row.status.dot)}${esc(label)}</span></span><span role="cell" class="num${row.lastFrame === "none yet" || row.lastFrame === "not measured" ? " t3" : ""}">${esc(row.lastFrame)}</span><span role="cell" class="num"${row.errorsCls ? ` style="color:var(--${row.errorsCls})"` : ""}>${esc(row.errors)}</span><span role="cell" class="${row.lastError ? "mono" : "t3"}">${esc(row.lastError ?? "none")}</span><span role="cell" class="num${row.powerCyclesMuted ? " t3" : ""}">${esc(row.powerCycles)}</span><span role="cell" class="mono">${esc(row.mqttHealth)}</span></div>`;
     })
     .join("");
   setHtml(q(".ht-body"), rows);
@@ -233,7 +233,7 @@ export const page = {
     <div class="sec-h"><h2 id="h-dv">Displays</h2><span class="t3">${esc(HEALTH_RULE)}</span></div>
     <p class="ht-none" role="status"></p>
     <div class="ht" role="table" aria-labelledby="h-dv" hidden>
-      <div class="ht-head" role="row"><span role="columnheader">Display</span><span role="columnheader">Status</span><span role="columnheader">Last frame</span><span role="columnheader">Errors in a row</span><span role="columnheader">Last error</span><span role="columnheader">Power cycles</span><span role="columnheader">MQTT health</span></div>
+      <div class="ht-head" role="row"><span role="columnheader">Display</span><span role="columnheader">Status</span><span role="columnheader">Last picture</span><span role="columnheader">Errors in a row</span><span role="columnheader">Last error</span><span role="columnheader">Restarts by plug</span><span role="columnheader">MQTT health</span></div>
       <div class="ht-body" role="rowgroup"></div>
     </div>
   </section>

@@ -56,16 +56,16 @@ export function openEnlargedPreview(device, opener, options = {}) {
     const title = /** @type {HTMLElement} */ (zoom.querySelector("#zoom-h"));
     if (!view) {
       title.textContent = name;
-      setHtml(/** @type {HTMLElement} */ (zoom.querySelector(".zoom-f")), "pixdcon has no device of this name");
+      setHtml(/** @type {HTMLElement} */ (zoom.querySelector(".zoom-f")), "There is no display of this name");
       return;
     }
     title.textContent = deviceTitle(view);
     const scene = view.desired?.scene ?? {};
     const source =
       scene.source === "overlay"
-        ? "MQTT overlay"
+        ? "set by an override"
         : scene.source === "blob"
-          ? "config overlay"
+          ? "set by a config override"
           : scene.source === "fallback"
             ? "nothing chosen"
             : "your choice";
@@ -90,6 +90,7 @@ export function openEnlargedPreview(device, opener, options = {}) {
       });
     }
     const pv = previewState(state, view);
+    preview.setGrid(Boolean(view.preview?.showGrid));
     // A built-in mode has its tile here too, as in the Display Admin (PIXD-114 B2).
     preview.draw(pv.frame, { veil: pv.veil, reason: pv.reason, spinner: pv.spinner, icon: pv.builtin ? "clock" : null });
     const scale = preview.scale();
@@ -100,8 +101,8 @@ export function openEnlargedPreview(device, opener, options = {}) {
     const received = pv.builtin
       ? "drawn by the display itself"
       : frame?.receivedAt
-        ? `last frame ${clock(frame.receivedAt)}, ${ago(frame.receivedAt, state.now)}`
-        : "no frame yet";
+        ? `last picture ${clock(frame.receivedAt)}, ${ago(frame.receivedAt, state.now)}`
+        : "no picture yet";
     setHtml(
       /** @type {HTMLElement} */ (zoom.querySelector(".zoom-f")),
       `${dot(status.dot)}${esc(status.label)} · ${size.width} × ${size.height} shown at ${scale}× · ${esc(received)} · pixel grid ${view.preview?.showGrid ? "on" : "off"}`,

@@ -1,6 +1,6 @@
 /**
- * The photo frames of the Devices page (web/frames/frames.js, PIXD-136; a
- * page of their own at first, /frames.html, which now sends on to Devices):
+ * The photo frames of the Display Admin (web/frames/frames.js, PIXD-136; a
+ * page of their own at first, /frames.html, which now sends on to Displays):
  * the module is served next to the device app and loaded by index.html, and
  * every API call it makes is a route the frames API declares, with the
  * method the route takes. Its own listeners (click, submit, input), the
@@ -170,7 +170,7 @@ test("frames page: every call(method, path) of the page is a declared frames rou
     assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(path)), path);
 });
 
-test("frames page: the Devices page loads the frames module and leaves it a slot; frames.html sends on to Devices; the fonts are served", async (t) => {
+test("frames page: the Devices page loads the frames module (Displays today) and leaves it a slot; frames.html sends on to Displays; the fonts are served", async (t) => {
   const server = new HttpServer({ port: 0, host: "127.0.0.1", webRoot, logger: quiet, position: () => "e-0" });
   const { port } = await server.start();
   t.after(() => server.stop());
@@ -197,7 +197,7 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   assert.match(source, /act === "pair-accept"\) await answers\.answer\("accept", name, button\.dataset\.code \?\? ""\);/);
   assert.match(source, /act === "pair-reject"\) await answers\.answer\("reject", name, ""\);/);
   assert.doesNotMatch(source, /<section class="fx-pairing"/);
-  // … and no stylesheet rule reorders the Devices page.
+  // … and no stylesheet rule reorders the page.
   const css = await readFile(resolve(webRoot, "app.css"), "utf8");
   assert.doesNotMatch(css, /\border\s*:/, "app.css uses no flex order");
   assert.doesNotMatch(await readFile(resolve(webRoot, "frames/frames.css"), "utf8"), /\border\s*:/, "nor does frames.css");
@@ -205,7 +205,8 @@ test("frames page: the Devices page loads the frames module and leaves it a slot
   const old = await fetch(`http://127.0.0.1:${port}/frames.html`);
   assert.equal(old.status, 200);
   const html = await old.text();
-  assert.match(html, /http-equiv="refresh" content="0; url=\/#\/devices"/);
+  assert.match(html, /http-equiv="refresh" content="0; url=\/#\/displays"/);
+  assert.match(html, /<a href="\/#\/displays">Displays<\/a>/, "and its link leads there too");
   assert.doesNotMatch(html, /<script/);
   // The page's typefaces come from pixdcon itself, never from another host; the two every page opens with are preloaded from there.
   assert.deepEqual([...index.matchAll(/<link rel="preload" href="([^"]+)" as="font" type="font\/woff2" crossorigin \/>/g)].map(([, href]) => href), ["/fonts/instrument-sans.woff2", "/fonts/bricolage-grotesque.woff2"]);
