@@ -634,6 +634,9 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   assert.match(frames, /\.fb-sq\{flex:none;width:32px;padding:0\}/);
   // The name stands beside the preview only while it has 240 px there; on a phone the column is as before.
   assert.match(admin, /\.adm-head\{display:flex;flex-wrap:wrap;align-items:flex-start;gap:20px 28px;padding-bottom:22px\}/);
+  // The frames' rows stack by the width of their form, which has to say that it is measured (PIXD-205).
+  assert.match(admin, /\.adm-pform\{[^}]*container-type:inline-size\}/);
+  assert.match(frames, /@container \(width < 500px\)\{\n\s*\.fs-row\{grid-template-columns:minmax\(0,1fr\)\}/);
   assert.match(admin, /\.adm-ht\{flex:1 1 240px;display:grid;gap:6px;min-width:0\}/);
   assert.match(admin, /@media \(max-width: 899px\)\{[\s\S]*?\n {2}\.adm-head\{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px\}\n {2}\.adm-ht\{flex:none\}/, "a column's flex-basis would be a height");
   // A scene's name is a name: the interface's face in the list of choices and in the sidebar.

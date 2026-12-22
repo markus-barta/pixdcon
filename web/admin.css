@@ -136,7 +136,7 @@
 .adm-opts{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 
 /* Display: the frames' rows (frames.css under .p-frames) */
-.adm-pform{margin-top:0 !important}
+.adm-pform{margin-top:0 !important;container-type:inline-size}
 .adm-pform .input:not(.num){width:100%;max-width:420px}
 .adm-pform .fs-g:first-child{margin-top:4px}
 .adm-pform .fs-k .fs-label{display:block}

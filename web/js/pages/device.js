@@ -712,7 +712,7 @@ function onClick(event) {
       const view = getState().devices.get(name);
       if (button.dataset.value === "auto") setBrightness(null);
       // Fixed already: its level stays as it is.
-      else if ((view?.desired?.brightness?.override ?? null) === null) setBrightness(Math.round(view?.effective?.lastBrightness ?? 50));
+      else if ((view?.desired?.brightness?.override ?? null) === null) setBrightness(Math.min(100, Math.max(1, Math.round(view?.effective?.lastBrightness ?? 50))));
       break;
     }
     case "return":

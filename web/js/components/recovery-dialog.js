@@ -20,7 +20,7 @@ import { deviceSlot, op, start } from "../ops.js";
 import { icon, setHtml } from "../dom.js";
 import { clock, esc, failureMessage } from "../format.js";
 import { applyAnswer, getState } from "../store.js";
-import { deviceTitle, typeLabel } from "../view/model.js";
+import { deviceStatus, deviceTitle, typeLabel } from "../view/model.js";
 
 /**
  * Display errors in a row (render, re-initialisation or brightness) while a
@@ -77,7 +77,11 @@ export function openRecoveryDialog(device, opener) {
   function render() {
     const health = view.health ?? {};
     const errors = Number(health.consecutiveErrors ?? 0);
-    const quiet = health.state === "offline" || health.state === "stale";
+    // A display pixdcon does not use, or only draws a preview for: steps at the display change nothing.
+    const status = deviceStatus(view, getState());
+    const unused = status.kind === "held" || status.kind === "off";
+    const preview = status.kind === "shadow";
+    const quiet = !unused && !preview && (health.state === "offline" || health.state === "stale");
     q("#dlg-h").textContent = quiet ? `${deviceTitle(view)} is ${health.state === "offline" ? "offline" : "delayed"}` : `Troubleshooting ${deviceTitle(view)}`;
     setHtml(
       q(".dlg-h .meta"),
@@ -87,15 +91,15 @@ export function openRecoveryDialog(device, opener) {
     setHtml(
       q(".dlg-b"),
       `${last ? `<div class="lasterr"><span class="t3">Last error</span><span class="mono">${esc(last.message)} · ${esc(clock(last.at))}</span></div>` : ""}
-      <p style="margin:12px 0 0;font-size:13px;line-height:20px;color:var(--text-2)">${health.reason === "scene_error" ? "The display answers, but its scene fails." : quiet ? "pixdcon keeps trying, with pauses of up to 30 s, so the display is back within about 30 s of answering again. Try these in order:" : "Nothing is wrong with this display right now. If it stops, try these in order:"}</p>
-      ${steps(view)}`,
+      <p style="margin:12px 0 0;font-size:13px;line-height:20px;color:var(--text-2)">${unused ? `pixdcon does not use this display now: ${esc(status.meta[0]?.text)}. It can connect again once that has changed.` : preview && health.reason !== "scene_error" ? "Preview only: pixdcon draws the picture for this page and sends nothing to the display." : health.reason === "scene_error" ? "The display answers, but its scene fails." : quiet ? "pixdcon keeps trying, with pauses of up to 30 s, so the display is back within about 30 s of answering again. Try these in order:" : "Nothing is wrong with this display right now. If it stops, try these in order:"}</p>
+      ${unused || (preview && health.reason !== "scene_error") ? "" : steps(view)}`,
     );
     // Retry is an operation in the slot of the device's life (ops.js): a
     // dialog opened again while it runs shows it busy, and its outcome is
     // said in whichever dialog of that device is open.
     const retrying = op(deviceSlot("retry", view));
     const retry = /** @type {HTMLButtonElement} */ (q('[data-act="retry"]'));
-    retry.disabled = retrying.busy;
+    retry.disabled = retrying.busy || unused;
     setHtml(retry, retrying.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry now`);
     const note = q(".retry-note");
     if (retrying.failure) {
@@ -103,7 +107,7 @@ export function openRecoveryDialog(device, opener) {
       note.textContent = failureMessage(retrying.failure, "Not retried");
     } else {
       note.style.color = "";
-      note.textContent = "Connects to the display again and draws the scene anew.";
+      note.textContent = unused ? "" : preview ? "Draws the preview anew; the display is not touched." : "Connects to the display again and draws the scene anew.";
     }
   }
 
