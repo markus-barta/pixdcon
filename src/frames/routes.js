@@ -16,7 +16,6 @@ import { createHash } from "node:crypto";
 import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
-import { openPaperOrientation } from "./openpaper.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
 
@@ -418,23 +417,13 @@ export function registerFrameRoutes(server, frames) {
       checkName(ctx.params.name);
       const photo = ctx.query.get("photo");
       if (photo !== null && !/^[A-Za-z0-9-]{1,64}$/.test(photo)) throw new HttpError(404, "unknown_photo", "No such photo");
-      // The page turns this picture itself, by the way it believes the frame hangs (?h=). A picture made for another
-      // way would lie on its side there, so it is refused; asked before and after, as a frame can turn meanwhile.
-      const h = ctx.query.get("h");
-      const hangs = () => {
-        const client = clients.get(ctx.params.name);
-        const turn = client.type === "openpaper" ? openPaperOrientation(client).buffer : Number(client.settings.orientation) || 0;
-        if (h !== null && h !== String(turn)) throw new HttpError(409, "turned", "The frame hangs another way now");
-      };
-      hangs();
       // A sent photo that was removed is not to stay in the browser's cache.
       const shown = photo ?? (clients.get(ctx.params.name).type === "openpaper" ? frames.openpaper.previewPhoto(ctx.params.name) : null);
-      const png = await frames.preview(ctx.params.name, photo);
-      hangs();
-      return sendBinary(ctx, png, "image/png", isSent(shown ?? "") ? "private, no-store" : "no-cache");
+      // ?h= is the way the page will turn this picture: it gets one made for that way, or none.
+      return sendBinary(ctx, await frames.preview(ctx.params.name, photo, ctx.query.get("h")), "image/png", isSent(shown ?? "") ? "private, no-store" : "no-cache");
     },
     {
-      summary: "An e-paper frame's current picture (or ?photo=<guid>), rendered with its settings; OpenPaper PNG uses the panel's measured colours. ?h=<0|90|180|270>: only if the frame hangs that way",
+      summary: "An e-paper frame's current picture (or ?photo=<guid>), rendered with its settings; OpenPaper PNG uses the panel's measured colours. ?h=<0|90|180|270>: only a picture made for that way of hanging",
       ok: "image/png",
       errors: "404 unknown_photo or no_images, 409 turned, 503 not_ready",
     },
@@ -457,9 +446,13 @@ export function registerFrameRoutes(server, frames) {
       const guid = ctx.params.file.replace(/\.jpg$/, "");
       if (!/^[A-Za-z0-9-]{1,64}$/.test(guid))
         throw new HttpError(404, "unknown_photo", "No such photo");
-      return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", isSent(guid) ? "private, no-store" : "private, max-age=86400");
+      return sendBinary(ctx, await frames.thumbnail(guid, ctx.query.get("source")), "image/jpeg", isSent(guid) ? "private, no-store" : "private, max-age=86400");
     },
-    { summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page", ok: "image/jpeg" },
+    {
+      summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page. ?source=<smartPreview.source>: only of that version of the photo, the one its crop is for",
+      ok: "image/jpeg",
+      errors: "404 unknown_photo, 409 photo_changed",
+    },
   );
 
   // --- left-out photos (PIXD-139, contract 2.3.0): the frame's routes, then the page's ---

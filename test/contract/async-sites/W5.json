@@ -352,7 +352,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/routes.js:191",
+      "site": "src/frames/routes.js:190",
       "id": "route:server.route#7",
       "input": "an HTTP request: POST pair: a frame asks to be paired",
       "metadata": "the frame's new token (hash) and code",
@@ -360,7 +360,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:208",
+      "site": "src/frames/routes.js:207",
       "id": "route:server.route#8",
       "input": "an HTTP request: GET sync of a frame",
       "metadata": "Bearer token",
@@ -368,7 +368,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/routes.js:213",
+      "site": "src/frames/routes.js:212",
       "id": "work:frames.sync#1",
       "input": "the sync answer for a frame",
       "metadata": "none: built from the client store and the album of that moment",
@@ -377,7 +377,7 @@
       "why": "builds the answer from the client store and the album list of that moment and changes only the frame's last-seen time"
     },
     {
-      "site": "src/frames/routes.js:222",
+      "site": "src/frames/routes.js:221",
       "id": "route:server.route#9",
       "input": "an HTTP request: GET a rendered picture or the wedge",
       "metadata": "Bearer token; the image id carries the render settings",
@@ -385,7 +385,7 @@
       "test": "test/contract/frames-api.test.js: frames: a changed render setting gives every picture a new id"
     },
     {
-      "site": "src/frames/routes.js:237",
+      "site": "src/frames/routes.js:236",
       "id": "route:server.route#10",
       "input": "an HTTP request: GET the command long poll of a frame",
       "metadata": "Bearer token",
@@ -393,7 +393,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/routes.js:245",
+      "site": "src/frames/routes.js:244",
       "id": "listener:ctx.req.on(\"close\")#1",
       "input": "the frame hung up during the long poll",
       "metadata": "the request's AbortController",
@@ -401,7 +401,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/routes.js:260",
+      "site": "src/frames/routes.js:259",
       "id": "route:server.route#11",
       "input": "an HTTP request: POST the state of a frame",
       "metadata": "Bearer token; the frame's reported settings and capabilities; command ids in done",
@@ -409,7 +409,7 @@
       "test": "test/contract/frames-api.test.js: frames: iPad settings (contract 2.0)"
     },
     {
-      "site": "src/frames/routes.js:279",
+      "site": "src/frames/routes.js:278",
       "id": "route:server.route#12",
       "input": "an HTTP request: GET the frames overview for the page",
       "metadata": "none: a question",
@@ -418,7 +418,7 @@
       "why": "answers from the frames store and album status of that moment and changes nothing"
     },
     {
-      "site": "src/frames/routes.js:284",
+      "site": "src/frames/routes.js:283",
       "id": "route:server.route#13",
       "input": "an HTTP request: PUT the album link from the page",
       "metadata": "the link (kept on the server, never answered back)",
@@ -426,7 +426,7 @@
       "test": "test/contract/frames-api.test.js: frames: the album link is accepted"
     },
     {
-      "site": "src/frames/routes.js:299",
+      "site": "src/frames/routes.js:298",
       "id": "route:server.route#14",
       "input": "an HTTP request: POST album sync now from the page",
       "metadata": "none",
@@ -434,7 +434,7 @@
       "test": "test/frames/album.test.js: concurrent syncNow"
     },
     {
-      "site": "src/frames/routes.js:306",
+      "site": "src/frames/routes.js:305",
       "id": "route:server.route#15",
       "input": "an HTTP request: POST accept a pairing from the page",
       "metadata": "the code the frame shows",
@@ -442,7 +442,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:325",
+      "site": "src/frames/routes.js:324",
       "id": "route:server.route#16",
       "input": "an HTTP request: POST reject a pairing from the page",
       "metadata": "none",
@@ -450,7 +450,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:336",
+      "site": "src/frames/routes.js:335",
       "id": "route:server.route#17",
       "input": "an HTTP request: PATCH a frame's name or settings from the page",
       "metadata": "schema of the frame",
@@ -458,7 +458,7 @@
       "test": "test/contract/frames-api.test.js: frames: a changed render setting gives every picture a new id"
     },
     {
-      "site": "src/frames/routes.js:357",
+      "site": "src/frames/routes.js:356",
       "id": "route:server.route#18",
       "input": "an HTTP request: POST a command for a frame from the page",
       "metadata": "the frame's command list",
@@ -466,7 +466,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/routes.js:380",
+      "site": "src/frames/routes.js:379",
       "id": "route:server.route#19",
       "input": "an HTTP request: DELETE a frame from the page",
       "metadata": "none",
@@ -474,7 +474,7 @@
       "test": "test/contract/frames-api.test.js: frames: pairing needs the frame's token"
     },
     {
-      "site": "src/frames/routes.js:395",
+      "site": "src/frames/routes.js:394",
       "id": "route:server.route#20",
       "input": "an HTTP request: POST the photo an inkplate shows next from the page (a step through its order, a photo, or null)",
       "metadata": "the frame's order and the album",
@@ -482,7 +482,7 @@
       "test": "test/contract/frames-api.test.js: frames: the page chooses the inkplate's next photo"
     },
     {
-      "site": "src/frames/routes.js:414",
+      "site": "src/frames/routes.js:413",
       "id": "route:server.route#21",
       "input": "an HTTP request: GET the current picture of an inkplate (or, with ?photo, the photo chosen to come next) for the page",
       "metadata": "none: a question",
@@ -490,7 +490,7 @@
       "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API"
     },
     {
-      "site": "src/frames/routes.js:443",
+      "site": "src/frames/routes.js:432",
       "id": "route:server.route#22",
       "input": "an HTTP request: GET the calibration wedge for the page",
       "metadata": "none: a question",
@@ -499,7 +499,7 @@
       "why": "renders the wedge from the frame's current gamma and changes nothing"
     },
     {
-      "site": "src/frames/routes.js:453",
+      "site": "src/frames/routes.js:442",
       "id": "route:server.route#23",
       "input": "an HTTP request: GET an album photo thumbnail for the page",
       "metadata": "none: a question",
@@ -744,7 +744,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/routes.js:468",
+      "site": "src/frames/routes.js:461",
       "id": "route:server.route#24",
       "input": "an HTTP request of a frame: POST /api/v2/clients/{name}/hide or /unhide (one registration for both)",
       "metadata": "the frame's bearer token, its name; the body names the photo and the scope",
@@ -753,7 +753,7 @@
       "test": "test/contract/frames-api.test.js: frames: hide a photo"
     },
     {
-      "site": "src/frames/routes.js:487",
+      "site": "src/frames/routes.js:480",
       "id": "route:server.route#25",
       "input": "an HTTP request of the page: POST /api/v2/frames/hidden/show",
       "metadata": "none: a command of the page; the body names the photo and the scope",
@@ -770,7 +770,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1258",
+      "site": "src/frames/openpaper.js:1261",
       "id": "then:previous.catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -778,7 +778,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1259",
+      "site": "src/frames/openpaper.js:1262",
       "id": "then:previous.catch().then#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -802,7 +802,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:1384",
+      "site": "src/frames/openpaper.js:1387",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -810,7 +810,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1385",
+      "site": "src/frames/openpaper.js:1388",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -818,7 +818,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/routes.js:113",
+      "site": "src/frames/routes.js:112",
       "id": "route:server.route#1",
       "input": "OpenPaper GET/HEAD current.bmp with Basic credentials, ETag and telemetry",
       "metadata": "frame name, current settings and persisted client record",
@@ -826,7 +826,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/routes.js:142",
+      "site": "src/frames/routes.js:141",
       "id": "route:server.route#2",
       "input": "page creates an offline OpenPaper by name and room",
       "metadata": "frame name, current settings and persisted client record",
@@ -834,7 +834,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: schema and one-time Basic credentials"
     },
     {
-      "site": "src/frames/routes.js:152",
+      "site": "src/frames/routes.js:151",
       "id": "route:server.route#3",
       "input": "page requests a replacement OpenPaper password",
       "metadata": "frame name, current settings and persisted client record",
@@ -842,7 +842,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: unsuccessful credential writes"
     },
     {
-      "site": "src/frames/routes.js:163",
+      "site": "src/frames/routes.js:162",
       "id": "route:server.route#4",
       "input": "page asks which album photos this frame may choose or review",
       "metadata": "frame name, current settings and persisted client record",
@@ -850,7 +850,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: left-out and removed current photos"
     },
     {
-      "site": "src/frames/routes.js:171",
+      "site": "src/frames/routes.js:170",
       "id": "route:server.route#5",
       "input": "page requests the OpenPaper calibration card",
       "metadata": "frame name, current settings and persisted client record",
@@ -874,7 +874,7 @@
       "test": "test/frames/spectra.test.js: OpenPaper connection sheet:"
     },
     {
-      "site": "src/frames/routes.js:178",
+      "site": "src/frames/routes.js:177",
       "id": "route:server.route#6",
       "input": "Page requests comparison card from a visible album photo",
       "metadata": "Frame identity, chosen/current photo and current hidden/failed-source lists",
@@ -898,7 +898,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper matching:"
     },
     {
-      "site": "src/frames/routes.js:503",
+      "site": "src/frames/routes.js:496",
       "id": "route:server.route#26",
       "input": "GET tablet decision with bearer authentication",
       "metadata": "frame, guid, source fingerprint and effective aspect",
@@ -906,7 +906,7 @@
       "test": "test/frames/smart-crop.test.js: smart API:"
     },
     {
-      "site": "src/frames/routes.js:508",
+      "site": "src/frames/routes.js:501",
       "id": "route:server.route#27",
       "input": "GET admin crop inspection",
       "metadata": "frame, guid, source fingerprint and effective aspect",
@@ -914,7 +914,7 @@
       "test": "test/frames/smart-crop.test.js: smart API:"
     },
     {
-      "site": "src/frames/routes.js:513",
+      "site": "src/frames/routes.js:506",
       "id": "route:server.route#28",
       "input": "PUT manual crop or reset",
       "metadata": "frame, guid, source fingerprint and effective aspect",
@@ -994,7 +994,7 @@
       "test": "test/frames/crops.test.js: crop review:"
     },
     {
-      "site": "src/frames/routes.js:523",
+      "site": "src/frames/routes.js:516",
       "id": "route:server.route#29",
       "input": "an explicit page action: enable or end OpenPaper test mode",
       "metadata": "frame name, validated boolean, absolute idle deadline and copied frame view",
@@ -1002,7 +1002,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper test-mode action and view have strict shapes"
     },
     {
-      "site": "src/frames/routes.js:536",
+      "site": "src/frames/routes.js:529",
       "id": "route:server.route#30",
       "input": "read OpenPaper queue, aggregate cache usage, last outcomes and recorded failures",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1010,7 +1010,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:541",
+      "site": "src/frames/routes.js:534",
       "id": "route:server.route#31",
       "input": "clear OpenPaper cache",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1018,7 +1018,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:545",
+      "site": "src/frames/routes.js:538",
       "id": "route:server.route#32",
       "input": "read cached variants for a photo",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1026,7 +1026,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:550",
+      "site": "src/frames/routes.js:543",
       "id": "route:server.route#33",
       "input": "delete one photo’s variants",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1034,7 +1034,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:554",
+      "site": "src/frames/routes.js:547",
       "id": "route:server.route#34",
       "input": "set or clear one frame’s photo look",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1042,7 +1042,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/openpaper.js:1621",
+      "site": "src/frames/openpaper.js:1624",
       "id": "timer:this.deps.clock.sleep#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1050,7 +1050,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/openpaper.js:1621",
+      "site": "src/frames/openpaper.js:1624",
       "id": "then:this.deps.clock.sleep().then#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1058,7 +1058,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/routes.js:566",
+      "site": "src/frames/routes.js:559",
       "id": "route:server.route#35",
       "input": "an explicit page action: Back to the photos ends an OpenPaper comparison (DELETE …/comparison-card)",
       "metadata": "frame name; whether a comparison is up (testCard with comparisonPhoto)",
@@ -1066,7 +1066,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: a comparison on the frame says how it stands"
     },
     {
-      "site": "src/frames/routes.js:577",
+      "site": "src/frames/routes.js:570",
       "id": "route:server.route#36",
       "input": "the page asks which renders the samples of a frame's photo are, in every look and with ?methods=1 in every mixing method (GET …/samples)",
       "metadata": "frame name; its settings, photo and orientation of that moment; the render keys those settings would have",
@@ -1074,7 +1074,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: samples of the frame's photo in every look and method"
     },
     {
-      "site": "src/frames/routes.js:587",
+      "site": "src/frames/routes.js:580",
       "id": "route:server.route#37",
       "input": "the page asks for a small picture of a cached render by its key (GET /renders/<key>.webp or .png)",
       "metadata": "render key, turn, and by the extension the panel's view or its dots",
@@ -1083,7 +1083,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: samples of the frame's photo in every look and method"
     },
     {
-      "site": "src/frames/routes.js:597",
+      "site": "src/frames/routes.js:590",
       "id": "route:server.route#38",
       "input": "an explicit page action: try a failed render again (POST /renders/<key>/retry)",
       "metadata": "render key",
@@ -1091,7 +1091,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: the queue says what a render is for"
     },
     {
-      "site": "src/frames/routes.js:601",
+      "site": "src/frames/routes.js:594",
       "id": "route:server.route#39",
       "input": "the page asks for the render cache by photo, a page at a time (GET /render-cache/photos)",
       "metadata": "offset and limit",
@@ -1173,7 +1173,7 @@
       "test": "test/frames/render-cache.test.js: PIXD-192 (6) Spectra guard: a cleanup that stalls does not fail the attempt"
     },
     {
-      "site": "src/frames/routes.js:620",
+      "site": "src/frames/routes.js:613",
       "id": "route:server.route#40",
       "input": "the page uploads a photo for one OpenPaper frame (POST /clients/<name>/photos)",
       "metadata": "the frame's record; the one place for an upload",
@@ -1181,7 +1181,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: one upload at a time"
     },
     {
-      "site": "src/frames/routes.js:631",
+      "site": "src/frames/routes.js:624",
       "id": "route:server.route#41",
       "input": "the page removes a photo sent to one frame (DELETE /clients/<name>/photos/<guid>)",
       "metadata": "the frame's record",
@@ -1189,7 +1189,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: Remove while its delivery is being saved"
     },
     {
-      "site": "src/frames/routes.js:641",
+      "site": "src/frames/routes.js:634",
       "id": "route:server.route#42",
       "input": "the page closes a photo it opened (DELETE /clients/<name>/photos/<guid>/draft)",
       "metadata": "the frame's record: whether the photo was ever chosen (`sentAt`)",
@@ -1197,7 +1197,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: closing the page discards a photo that was never chosen"
     },
     {
-      "site": "src/frames/routes.js:648",
+      "site": "src/frames/routes.js:641",
       "id": "route:server.route#43",
       "input": "the page uses a sent photo again (POST /clients/<name>/photos/<guid>/copy)",
       "metadata": "the frame's record and the photo it is made from",

@@ -23,6 +23,7 @@ import { FrameClients } from "../../src/frames/clients.js";
 import { FramesService } from "../../src/frames/service.js";
 import { decodeSent } from "../../src/frames/sent-photos.js";
 import { PRESETS_REV, preset } from "../../src/frames/looks.js";
+import { fingerprint } from "../../src/frames/smart-crop.js";
 import { looksView } from "../../src/frames/openpaper-admin.js";
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
 import { requireNetGuard, waitFor } from "../helpers/harness.js";
@@ -140,34 +141,71 @@ async function stack(t, options = {}) {
   return { dir, clock, frames, render, call, pair, base, album };
 }
 
-test("frames: a picture asked for with the way a frame hangs (PIXD-201) is refused when the frame hangs another way, also one that turned while it was drawn", async (t) => {
+test("frames: a picture asked for with the way a frame hangs (PIXD-201) is one made for that way, or none, however the frame turns meanwhile", async (t) => {
   const { call, frames, pair, render } = await stack(t);
   await pair("inkplate6", "inkplate", TOKEN_A);
-  const at = "/api/v2/frames/clients/inkplate6/preview.png";
-  const ask = async (/** @type {string} */ query) => {
-    const answer = await call("GET", at + query);
-    return answer.status === 200 ? 200 : [answer.status, answer.body.code];
+  const ask = async (/** @type {string} */ name, /** @type {string} */ query) => {
+    const answer = await call("GET", `/api/v2/frames/clients/${name}/preview.png${query}`);
+    return answer.status === 200 ? Number(/"orientation":(\d+)/.exec(String(answer.body))?.[1]) : [answer.status, answer.body.code];
   };
-  const turn = (/** @type {number} */ orientation) => frames.clients.update("inkplate6", { settings: { orientation } });
-  assert.deepEqual([await ask(""), await ask("?h=0"), await ask("?h=90"), await ask("?h=x")], [200, 200, [409, "turned"], [409, "turned"]]);
-  turn(90);
-  assert.deepEqual([await ask("?h=0"), await ask("?h=90"), await ask("")], [[409, "turned"], 200, 200]);
-  // It turns while its picture is drawn: that picture is for one of the two ways, the page cannot know which.
+  const turn = (/** @type {string} */ name, /** @type {number} */ orientation) => frames.clients.update(name, { settings: { orientation } });
+  const refused = [409, "turned"];
+  assert.deepEqual([await ask("inkplate6", ""), await ask("inkplate6", "?h=0"), await ask("inkplate6", "?h=90"), await ask("inkplate6", "?h=x")], [0, 0, refused, refused]);
+  turn("inkplate6", 90);
+  assert.deepEqual([await ask("inkplate6", "?h=0"), await ask("inkplate6", "?h=90"), await ask("inkplate6", "")], [refused, 90, 90]);
+  // It turns while its picture is drawn: the picture is still for the way asked for.
   const draw = render.renderEink;
-  let turned = 0;
+  let drawn = 0;
   render.renderEink = async (file, options) => {
-    turned += 1;
-    turn(180);
+    drawn += 1;
+    turn("inkplate6", 180);
     return draw(file, options);
   };
-  turn(270);
-  assert.deepEqual(await ask("?h=270"), [409, "turned"]);
-  assert.equal(turned, 1, "the picture was drawn, and the frame turned meanwhile");
+  turn("inkplate6", 270);
+  assert.equal(await ask("inkplate6", "?h=270"), 270);
+  assert.equal(drawn, 1, "the picture was drawn, and the frame turned meanwhile");
   render.renderEink = draw;
-  assert.equal(await ask("?h=180"), 200);
-  // OpenPaper: the way its sensor says (none yet: upright), the same rule.
+
+  // OpenPaper reads its photos' shapes first. It turns during that wait and back while the picture is drawn: what
+  // counts is the way in the render's own settings, not the one before or after.
   assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
-  assert.deepEqual((await call("GET", "/api/v2/frames/clients/paper/preview.png?h=90")).body.code, "turned");
+  const paper = /** @type {any} */ (frames.openpaper);
+  let made = 0;
+  paper.refreshAspects = async () => void turn("paper", 90);
+  paper.rendered = async (/** @type {string} */ name, /** @type {string} */ guid) => {
+    made += 1;
+    const { orientation } = paper.options(name, guid);
+    turn("paper", 0);
+    return Buffer.from(JSON.stringify({ orientation }));
+  };
+  /** @type {any} */ (render).spectraPreview = async (/** @type {Buffer} */ bmp) => bmp;
+  turn("paper", 0);
+  assert.deepEqual(await ask("paper", "?h=0"), refused);
+  assert.equal(made, 0, "refused before anything is drawn");
+  turn("paper", 0);
+  assert.equal(await ask("paper", "?h=90"), 90);
+});
+
+test("frames: a small photo asked for with its crop's version (PIXD-201) is that version, or none", async (t) => {
+  const { call, render, album } = await stack(t);
+  const photo = album.photos()[0];
+  const at = `/api/v2/frames/photos/${photo.guid}.jpg`;
+  const ask = async (/** @type {string} */ source) => {
+    const answer = await call("GET", `${at}?source=${source}`);
+    return answer.status === 200 ? 200 : [answer.status, answer.body.code];
+  };
+  const refused = [409, "photo_changed"];
+  const first = fingerprint(photo);
+  assert.deepEqual([await ask(first), await ask("other"), (await call("GET", at)).status], [200, refused, 200]);
+  // Replaced under the same guid, before it is asked for and while it is read.
+  photo.bytes = 2;
+  assert.deepEqual([await ask(first), await ask(fingerprint(photo))], [refused, 200]);
+  const read = render.thumbnail;
+  render.thumbnail = async (file) => {
+    photo.bytes = 3;
+    return read(file);
+  };
+  assert.deepEqual(await ask(fingerprint(photo)), refused);
 });
 
 test("frames: test-mode route summary qualifies the first normal wake by a fetch in test mode", () => {

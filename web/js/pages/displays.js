@@ -120,8 +120,8 @@ function stateOf(entry, now) {
 
 /**
  * The address of a frame's picture, "" without one. An e-paper frame's says how the frame hangs as well (`h`): the
- * picture is made for that. An overview taken while the frame is turned can say the new way with the old picture's
- * key, and the server refuses a picture for a way the frame no longer hangs.
+ * picture it gets is made for that way, or there is none (an overview taken while the frame is turned can say the new
+ * way with the old picture's key). In the same way a smart crop's address says the version of the photo it is for.
  *
  * @param {any} frame @returns {string}
  */
@@ -138,7 +138,7 @@ function frameThumb(frame) {
     if (typeof render?.next?.guid === "string" && typeof render.next.previewKey === "string") return `${at}photo=${encodeURIComponent(render.next.guid)}&r=${encodeURIComponent(render.next.previewKey)}${hangs}`;
     return `${at}r=${encodeURIComponent(String(render?.showing?.previewKey ?? render?.showing?.id ?? `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`))}${hangs}`;
   }
-  if (frame.smartPreview) return `/api/v2/frames/photos/${encodeURIComponent(frame.smartPreview.guid)}.jpg?r=${encodeURIComponent(frame.smartPreview.source)}`;
+  if (frame.smartPreview) return `/api/v2/frames/photos/${encodeURIComponent(frame.smartPreview.guid)}.jpg?source=${encodeURIComponent(frame.smartPreview.source)}`;
   const id = frame.state?.photo?.id;
   return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) ? `/api/v2/frames/photos/${encodeURIComponent(id)}.jpg?r=1` : "";
 }
