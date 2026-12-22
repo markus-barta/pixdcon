@@ -637,6 +637,17 @@ test("iPad legacy aliases survive restart in both scopes and retire per reported
   assert.deepEqual(answer?.all, [next, old]);
   assert.deepEqual(answer?.device, [next, old]);
   assert.deepEqual((await frames.overview()).hidden.map(h => h.guid), [next, next]);
+  // The photo each iPad reports, by the album's id of it now (PIXD-208): the old id, in any spelling, and a new one.
+  /** @param {FramesService} service */
+  const reported = async (service) => Object.fromEntries((await service.overview()).clients.map((/** @type {any} */ c) => [c.name, c.photoGuid]));
+  assert.deepEqual(await reported(frames), { tablet: null, other: null });
+  frames.clients.report("tablet", { photo: { id: old } });
+  frames.clients.report("other", { photo: { id: old.replaceAll("-", "").toLowerCase() } });
+  assert.deepEqual(await reported(frames), { tablet: next, other: next });
+  frames.clients.report("other", { photo: { id: "99999999-EEEE-4000-8000-000000000009" } });
+  assert.deepEqual(await reported(frames), { tablet: next, other: null });
+  assert.deepEqual(frames.hiddenAnswer("tablet").hidden, answer, "the iPad's own answers are as they were");
+  assert.ok(!("photoGuid" in frames.clients.view("tablet")));
   await frames.stop();
 
   const restart = make();
@@ -658,6 +669,9 @@ test("iPad legacy aliases survive restart in both scopes and retire per reported
   restart.setSource(legacy);
   assert.ok((await restart.syncNow()).ok);
   assert.deepEqual((await again.overview()).hidden.map(h => h.guid), [old, old]);
+  // The album is back at its old source: an iPad that reports the new id shows the old one's photo.
+  again.clients.report("tablet", { photo: { id: next } });
+  assert.equal((await reported(again)).tablet, old);
   assert.ok(again.clients.hiddenFor("other").has(old.replaceAll("-", "")));
   again.hideAt("tablet", { photo: old, scope: "all" }, true);
   assert.deepEqual((await again.overview()).hidden, []);

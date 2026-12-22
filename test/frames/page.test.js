@@ -682,7 +682,7 @@ async function chooserRig(options = {}) {
     return answer ?? {};
   };
   const names = [
-    "pickerMarks", "pickerWhy", "paintPicker", "paintPickerTile", "paintPickerLook", "setPhotoLook", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "noteOnCard", "pickerClick", "pickerKey",
+    "pickerMarks", "pickerWhy", "paintPicker", "paintPickerTile", "paintPickerLook", "setPhotoLook", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "noteOnCard", "lookNoteOnCard", "pickerClick", "pickerKey",
     "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeCacheAsk", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
   ];
   /** @type {any} */
@@ -1318,7 +1318,7 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
   const data = { album: { set: true, photos: 40 } };
   const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
   assert.ok(commandsSource);
-  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
     data, esc, icon, setAttr, setClass, setHtml,
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
@@ -1697,7 +1697,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
   const data = { album: { set: true, photos: 40 } };
   const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
   assert.ok(commandsSource);
-  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
     data, esc, icon, setAttr, setClass, setHtml,
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
@@ -1971,7 +1971,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
     closest: () => ({ getAttribute: () => "paper" }), src: "/A", currentSrc: "/A", complete: true,
   });
   image.setAttribute("src", "/A");
-  const names = ["sendPhotoLook", "savePhotoLook", "setDrawnLook", "lookField", "paintLook", "onInput", "paintDevice", "onPicture"];
+  const names = ["sendPhotoLook", "savePhotoLook", "setDrawnLook", "lookNoteOnCard", "lookField", "paintLook", "onInput", "paintDevice", "onPicture"];
   const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
     data, cards, HTMLElement: Select, HTMLInputElement: class {}, HTMLSelectElement: Select,
     HTMLImageElement: class { static [Symbol.hasInstance](/** @type {unknown} */ target) { return target === image; } },
@@ -2056,7 +2056,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   state.fail = "Unknown look";
   select.value = "grain";
   await api.setDrawnLook(card, "AAAA-1", "grain");
-  assert.deepEqual([card.cmdNote.text, card.cmdNote.tone, JSON.parse(JSON.stringify(card.frame.photoLooks)), select.value], ["The look was not saved: Unknown look", "bad", {}, ""]);
+  assert.deepEqual([card.lookNote.text, card.lookNote.tone, JSON.parse(JSON.stringify(card.frame.photoLooks)), select.value], ["The look was not saved: Unknown look", "bad", {}, ""]);
   state.fail = "";
   // Nothing without a photo, and nothing while the frame is being removed.
   const sent = requests.length;
@@ -2538,7 +2538,7 @@ test("photo chooser (gate r1, 1): with one photo in the album Choose a photo is 
     // A test card is up (OpenPaper) or the frame shows its photo (Inkplate): one photo, and the row has its button.
     const frame = { name: "paper", type, displayName: "Paper", capabilities: ["images"], settings: {}, state: {}, testCard: type === "openpaper" };
     const data = { album: { set: true, photos: 1 }, hidden: [], render: { frames: { paper: { showing: { guid }, next: null } } } };
-    const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+    const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
       data, esc, icon, setAttr, setClass, setHtml,
       cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
       keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),

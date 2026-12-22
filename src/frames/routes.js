@@ -278,7 +278,7 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
     summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests, left-out photos",
-    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken), pairing, hidden: [{guid, scope, at, taken}]}",
+    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken; an iPad also photoGuid: the album photo it reports, null when the album has none of that id), pairing, hidden: [{guid, scope, at, taken}]}",
   });
 
   server.route(
@@ -488,7 +488,7 @@ export function registerFrameRoutes(server, frames) {
     {
       summary: `Show left-out photos again in one step (PIXD-139; several at once, PIXD-200): each entry on every frame (scope all), on one frame (scope frame), or with the photo alone wherever it is left out. All or nothing: one entry that is not valid changes none, and a step that would take more than ${MAX_HIDDEN_ENTRIES} entries away is refused, so what a step answers always fits one request that puts it back. The lists change once: one rev, and a waiting frame is woken once. An entry that is not there changes nothing. An entry in one place may name the time it was left out at (at): it goes only while it still has that time; one that was shown again and left out anew meanwhile stays and is answered in kept. A photo sent to one frame is refused. step: see hide`,
       body: `{entries: [{photo: <photoGuid>, scope?: "all" | "frame", frame?: <frame name>, at?}, …], step?} (1 to ${MAX_HIDDEN_ENTRIES} entries) | one photo as before: {photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}`,
-      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], kept: [the same], warning?} (changed: the entries that went, with the time each was left out at; kept: entries named with another time than they have, still there; warning: see accept)",
+      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], kept: [the same], remaining: [the same], warning?} (changed: the entries that went, with the time each was left out at; kept: entries named with another time than they have, still there; remaining: every entry the named photos still have, in any place; warning: see accept)",
       errors: "400 invalid_request, 404 unknown_client, 409 step_reused (the step id came before with another body)",
     },
   );

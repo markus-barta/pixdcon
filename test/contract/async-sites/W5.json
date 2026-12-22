@@ -548,7 +548,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:1975",
+      "site": "web/frames/frames.js:2005",
       "id": "timer:setTimeout#1",
       "input": "the wait before pixdcon is asked again how the photo stands whose Send or Remove got no answer",
       "metadata": "the photo's guid, the error of the request, the dialog's abort signal (Remove under the picture has none)",
@@ -556,7 +556,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:1976",
+      "site": "web/frames/frames.js:2006",
       "id": "listener:stop.addEventListener(\"abort\")#1",
       "input": "the send dialog was closed while it is not known whether the photo was sent or removed",
       "metadata": "the wait it belongs to",
@@ -564,7 +564,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:3687",
+      "site": "web/frames/frames.js:3718",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, the photo chooser's dialog included (PIXD-186: it sits inside a frame's card)",
       "metadata": "none",
@@ -580,7 +580,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:3688",
+      "site": "web/frames/frames.js:3719",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -588,7 +588,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3689",
+      "site": "web/frames/frames.js:3720",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -596,7 +596,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3690",
+      "site": "web/frames/frames.js:3721",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here)",
       "metadata": "none",
@@ -604,7 +604,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3691",
+      "site": "web/frames/frames.js:3722",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the link editor or the photo chooser), Enter in a typed settings field, and in the photo chooser the arrow, Home, End and page keys and Enter (PIXD-186)",
       "metadata": "none",
@@ -612,7 +612,7 @@
       "test": "test/frames/page.test.js: photo chooser keyboard in the page:"
     },
     {
-      "site": "web/frames/frames.js:3692",
+      "site": "web/frames/frames.js:3723",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -621,7 +621,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3693",
+      "site": "web/frames/frames.js:3724",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -630,7 +630,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3704",
+      "site": "web/frames/frames.js:3735",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -646,7 +646,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:3740",
+      "site": "web/frames/frames.js:3771",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",

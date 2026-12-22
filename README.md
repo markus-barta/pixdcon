@@ -355,7 +355,8 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
   in the foot with **Undo**, which takes back exactly what the step changed: an entry that was
   there before stays, with its time, and so does one that another window showed again and hid
   anew meanwhile, which the line then says. What Undo says is true for each photo: one that is
-  still hidden in another place is said to be still hidden, not shown again. The line also says when a frame may still show the
+  still hidden in another place is said to be still hidden, not shown again, also when another window
+  hid it there after the step. The line also says when a frame may still show the
   photo until its next fetch or sync, when a choice of it as the next photo was taken back, and
   when a frame has no photo left to show. A step pixdcon refused says why and marks nothing. A
   step that got no answer is asked for once more under its id, which pixdcon carries out once; if
@@ -394,14 +395,14 @@ firmware changes for it:
 | --- | --- |
 | `GET /photos` | `{photos: [{guid, taken}]}`: every photo of the album, whatever a frame leaves out or does not match. It needs no frame. Which of them are hidden, and where, is `hidden` of `GET /api/v2/frames`: `[{guid, scope: "all" \| "frame", frame, at, taken}]`. |
 | `POST /hidden/hide` | `{entries: [{photo, scope: "all"} \| {photo, scope: "frame", frame}, …], step?}`, 1 to 1000 entries. Each is hidden for all frames or for the frame it names. `scope: "all"` needs no paired frame. An entry may carry `at`, the time it was hidden at, to put it back as it was. |
-| `POST /hidden/show` | `{entries: [{photo, scope?, frame?, at?}, …], step?}`, 1 to 1000 entries. With `scope` an entry is shown again in that one place; with the photo alone, wherever it is hidden. With `scope` and `at` it goes only while it still has that time: an entry that was shown again and hidden anew meanwhile stays and is answered in `kept`. A step that would take more than 1000 entries away is refused. One photo in the body itself (`{photo, scope, frame?}`, PIXD-139) is taken as before. |
+| `POST /hidden/show` | `{entries: [{photo, scope?, frame?, at?}, …], step?}`, 1 to 1000 entries. With `scope` an entry is shown again in that one place; with the photo alone, wherever it is hidden. With `scope` and `at` it goes only while it still has that time: an entry that was shown again and hidden anew meanwhile stays and is answered in `kept`. `remaining` lists every entry the named photos still have, in any place. A step that would take more than 1000 entries away is refused. One photo in the body itself (`{photo, scope, frame?}`, PIXD-139) is taken as before. |
 
 Both changes are all or nothing: one entry that is not valid (no photo id, an unknown frame, a scope
 that is neither) refuses the request with 400 `invalid_request` or 404 `unknown_client`, and nothing
 changes. They change the lists once, however many photos: one `rev`, one write of `clients.json`
 before the answer, and a frame that waits for commands is woken once. An entry that is there
 already (or, for show, not there) is left as it is. The answer is `{ok, rev, changed: [{guid,
-scope, frame, at, taken}], warning?}` (show: also `kept`, in the same form): `changed` lists
+scope, frame, at, taken}], warning?}` (show: also `kept` and `remaining`, in the same form): `changed` lists
 exactly the entries that were added or removed, never more than 1000. Sent back to the other
 route, each with its `at`, it undoes the step and nothing else, which is what the page's **Undo**
 does. A photo sent to one frame (`sent-…`, [PIXD-174](#a-photo-sent-to-one-frame-pixd-174)) is no
