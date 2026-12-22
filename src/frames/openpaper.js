@@ -14,13 +14,18 @@
  * request and orientation can change or appear between legs, so neither
  * identifies a wake. Ten seconds covers the observed ~1 s pair and our 8 s
  * render budget. Remember each real GET's arrival and exact If-None-Match
- * (including absence). The 30 s retry window starts when that response is
- * prepared, before the final save. This covers a late failure in the ~9 s body, a 15 s
- * stall and 1–3 s retry gaps, refreshed on each retry. A successful 200 needs
- * ~46 s to download, convert and draw before another wake. A new
- * unconditional probe cannot match a real leg with a validator. Firmware
- * error backoff takes at least 5 min. Double-press wakes need no press-time
- * debounce. The wake stays for the whole probe window: an orphan probe then
+ * (including absence). The retry window starts when that response is
+ * prepared, before the final save, and is refreshed on each retry. After an
+ * answer with a body it is 38 s: the firmware gives a body up 15 s after its
+ * last byte and asks again 1–3 s later. With 3 s for the save that leaves
+ * 17 s for the body, ~9 s on good Wi-Fi. No other wake comes that soon: a
+ * successful 200 needs ~46 s to download, convert and draw, at least 40 s
+ * with the fastest body. A 304 has no body to wait for, and the next press
+ * can come sooner after it: 30 s. Every sleep is at least 60 s, in test mode
+ * and after a failed update too (60 to 300 s first, then 15 and 60 min). A
+ * new unconditional probe cannot match a real leg with a validator.
+ * Double-press wakes need no press-time debounce.
+ * The wake stays for the whole probe window: an orphan probe then
  * another pair must not step twice. A button acknowledging the newly offered
  * ETag proves a new wake and starts another at once. Indistinguishable
  * validator-less wakes inside the window share one decision. A lone probe
@@ -58,6 +63,11 @@
  * Remember a real pending button across restart. Its timer retries the
  * step, motion does not.
  * Failed jobs back off per key. Three failures select JJN for that photo.
+ * A photo that does not decode counts once per wake that asked for it, and
+ * three such wakes skip it until its source changes. A file that cannot be
+ * read says nothing about the photo. It ends in the same pending answer, and
+ * three such wakes only pass it by: the server reads the file again after
+ * each album sync, so no wake is spent on finding out.
  * A renderer with no room (pool or queue full, the job shed) is pending too,
  * never an HTTP error: it says nothing about the photo and counts nothing.
  * Render first, persist before answering; serialize requests per frame.
@@ -94,7 +104,7 @@
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
 import { RENDERER_VERSION, CALIBRATION_HASH, encodeBmp, WIDTH, HEIGHT } from "./spectra.js";
-import { intoBuffer } from "./photo-layout.js";
+import { intoBuffer, PHOTO_DECODE_FAILED, PHOTO_PREPARE_FAILED, PHOTO_READ_FAILED, unreadable } from "./photo-layout.js";
 import { pixelText } from "./pixel-font.js";
 import { createHash } from "node:crypto";
 import { FALLBACK_AFTER, geometryId, RenderJobs, researchRender } from "./render-jobs.js";
@@ -123,6 +133,11 @@ import {
 const noRoom = (error) =>
   /** @type {{code?: string}} */ (error)?.code === POOL_UNAVAILABLE ||
   (error instanceof HttpError && error.code === "render_pending");
+/** What can be wrong with a photo's render. A wake never ends in an HTTP
+ * error for one of these, whether or not the failure is on record. */
+const PHOTO_FAULTS = [PHOTO_DECODE_FAILED, PHOTO_READ_FAILED, PHOTO_PREPARE_FAILED];
+/** So many wakes ask for a photo in vain before it is skipped or passed by. */
+const WAKES = 3;
 /** @param {Buffer} bytes @param {string} identity */
 const tagOf = (bytes, identity) =>
   `"${createHash("sha256").update(identity).update(bytes).digest("hex")}"`;
@@ -141,11 +156,18 @@ const RESEARCH_WARM_DELAY_MS = 120_000;
 const CALIBRATED = { dither: "jarvis-judice-ninke", prepare: "calibrated" };
 const FAST_GRACE_MS = 5500;
 export const WAKE_WINDOW_MS = 10_000;
-export const REAL_RETRY_WINDOW_MS = 30_000;
+/** After an answer with a body: 3 s save, a slow body, 15 s stall, 3 s gap. */
+export const REAL_RETRY_WINDOW_MS = 38_000;
+/** After a 304. */
+export const BODYLESS_RETRY_WINDOW_MS = 30_000;
 /** Successful 200 transfer, conversion and draw allowance (~46 s above). */
 export const TRANSFER_DRAW_MS = 46_000;
 /** A repeat with a matching validator downloads the body but skips the draw. */
 const BODY_TRANSFER_MS = 9000;
+/** The same body on weak Wi-Fi, the most the retry window allows for. */
+const SLOW_BODY_MS = 17_000;
+/** The final save's share of that window. A slower one starts over. */
+const SAVE_MS = 3000;
 
 /** Last resort when even the fast worker job has no slot. No source pixels,
  * renderer, claims or playback state. Keep the same tag until real content
@@ -252,6 +274,11 @@ export class OpenPaperFrames {
     this.cache = this.jobs.cache;
     /** @type {Map<string, {fingerprint: string, aspect: number}>} */
     this.aspects = new Map();
+    // Photos whose file could not be read, by frame: the file's version, the
+    // wakes that asked for it, and whether rotation passes it by for now. In
+    // memory: nothing here is for good, and a restart starts over.
+    /** @type {WeakMap<import('./clients.js').ClientRecord, Map<string, {fingerprint: string, wakes: number[], passed: boolean}>>} */
+    this.unread = new WeakMap();
     this.stopped = false;
     this.warmAfter = deps.clock.now() + RESEARCH_WARM_DELAY_MS;
     this.startup = new AbortController();
@@ -281,28 +308,78 @@ export class OpenPaperFrames {
       .photos()
       .filter(
         (p) =>
-          failures[p.guid]?.count >= 3 &&
+          failures[p.guid]?.count >= WAKES &&
           failures[p.guid].fingerprint === this.fingerprint(p.guid),
       );
   }
-  /** @param {string} name @param {string} guid @param {string} fingerprint */
-  async decodeFailed(name, guid, fingerprint) {
+  /** A wake asked for this photo and it does not decode. Each wake counts
+   * once per photo, whichever of its legs saw it, however late the job ended
+   * and whichever wake counted meanwhile. Three wakes skip the photo until
+   * its source changes.
+   * @param {string} name @param {string} guid @param {string} fingerprint @param {number} wake the wake's first arrival */
+  async decodeFailed(name, guid, fingerprint, wake) {
     const c = this.client(name);
     c.decodeFailures ??= {};
     const previous = c.decodeFailures[guid];
-    const count = Math.min(
-      3,
-      previous?.fingerprint === fingerprint ? previous.count + 1 : 1,
-    );
-    c.decodeFailures[guid] = { fingerprint, count };
-    if (
-      count === 3 &&
-      (previous?.fingerprint !== fingerprint || previous.count < 3)
-    )
+    const known = previous?.fingerprint === fingerprint ? previous : null;
+    // A record from before the wakes were kept has a count alone.
+    const wakes = Array.isArray(known?.wakes) ? known.wakes : [];
+    if (wakes.includes(wake)) return;
+    const count = Math.min(WAKES, (known?.count ?? 0) + 1);
+    c.decodeFailures[guid] = { fingerprint, count, wakes: [...wakes, wake].slice(-WAKES) };
+    if (count === WAKES && (known?.count ?? 0) < WAKES)
       this.deps.logger.warn(
         `[Frames] ${name}: skipping photo ${guid} after 3 failed decodes; retry after album sync changes it`,
       );
     await this.deps.clients.save();
+  }
+  /** A wake asked for this photo and its file could not be read. That says
+   * nothing about the photo, but it must not hold the slideshow either: after
+   * three wakes rotation passes it by for now, chosen on the page or not.
+   * @param {string} name @param {string} guid @param {string} fingerprint @param {number} wake the wake's first arrival */
+  #unreadable(name, guid, fingerprint, wake) {
+    const c = this.client(name);
+    const photos = this.unread.get(c) ?? new Map();
+    this.unread.set(c, photos);
+    const known = photos.get(guid);
+    const entry = known?.fingerprint === fingerprint ? known : { fingerprint, wakes: [], passed: false };
+    photos.set(guid, entry);
+    if (!entry.wakes.includes(wake)) entry.wakes = [...entry.wakes, wake].slice(-WAKES);
+    if (entry.passed || entry.wakes.length < WAKES) return;
+    entry.passed = true;
+    this.deps.logger.warn(
+      `[Frames] ${name}: passing by photo ${guid}, its file could not be read in 3 wakes; tried again after each album sync`,
+    );
+  }
+  /** The photos rotation passes by for now. A replaced file is a new one.
+   * @param {string} name */
+  passedBy(name) {
+    const passed = new Set();
+    for (const [guid, entry] of this.unread.get(this.client(name)) ?? [])
+      if (entry.passed && entry.fingerprint === this.fingerprint(guid)) passed.add(guid);
+    return passed;
+  }
+  /** Album sync published its index. Try the passed-by files here: a wake
+   * that finds out for itself can get its answer before the failure and would
+   * hold the slideshow again after every sync. The wakes stay on record, so
+   * one more unreadable answer passes the photo by at once. */
+  async synced() {
+    const passed = [...this.deps.clients.clients.values()]
+      .flatMap((client) => [...(this.unread.get(client) ?? [])])
+      .filter(([, entry]) => entry.passed);
+    for (const guid of new Set(passed.map(([guid]) => guid))) {
+      const photo = this.deps.album.photo(guid);
+      if (!photo) continue;
+      if (await unreadable(photo.file)) {
+        this.deps.album.recheck?.(guid);
+        continue;
+      }
+      // Nothing holds its next render back any more.
+      for (const [key, failure] of [...this.jobs.failures])
+        if (failure.guid === guid && failure.unread) await this.jobs.retry(key);
+      for (const [other, entry] of passed) if (other === guid) entry.passed = false;
+    }
+    this.prewarmAll();
   }
   /** Read upright dimensions once per source identity, only for matching frames.
    * Album derivative dimensions alone can describe the encoded EXIF axes.
@@ -338,15 +415,21 @@ export class OpenPaperFrames {
       .photos()
       .filter((p) => !left.has(keyOf(p.guid)) && !skipped.has(p.guid));
   }
-  /** @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
+  /** `all` may be shown, `open` can be read as far as is known (passing by
+   * never leaves the frame without a photo to try), `photos` suit the frame's
+   * orientation as well.
+   * @param {string} name @param {import('./smart-crop.js').ReviewShape} [review] */
   selection(name, review) {
     const all = this.permitted(name);
+    const passed = this.passedBy(name);
+    const readable = all.filter((p) => !passed.has(p.guid));
+    const open = readable.length ? readable : all;
     const c = this.client(name);
-    if (!c.settings.match_orientation) return { all, photos: all, fallback: false };
+    if (!c.settings.match_orientation) return { all, open, photos: open, fallback: false };
     const landscape = review
       ? review === "landscape"
       : openPaperOrientation(c).landscape;
-    const matching = all.filter((p) => {
+    const matching = open.filter((p) => {
       const aspect = this.aspects.get(p.guid)?.aspect ?? p.width / p.height;
       return (
         !Number.isFinite(aspect) ||
@@ -357,7 +440,8 @@ export class OpenPaperFrames {
     });
     return {
       all,
-      photos: matching.length ? matching : all,
+      open,
+      photos: matching.length ? matching : open,
       fallback: all.length > 0 && matching.length === 0,
     };
   }
@@ -366,16 +450,17 @@ export class OpenPaperFrames {
     return this.selection(name).photos;
   }
   /** Orientation limits navigation. A paused photo and a comparison each
-   * have their own hold, subject to removal, hiding and decode exclusions.
+   * have their own hold, subject to removal, hiding and decode exclusions. A
+   * comparison ends too when its photo is passed by. A paused photo stays.
    * @param {string} name @param {import("./clients.js").Playback} [c] */
   playback(name, c = this.client(name)) {
-    const { all, photos } = this.selection(name);
+    const { all, open, photos } = this.selection(name);
     const permitted = new Set(all.map(p => p.guid));
     const visible = new Set(photos.map(p => p.guid));
     const current = c.current && (this.client(name).paused ? permitted : visible).has(c.current.guid)
       ? c.current.guid : null;
     const choice = c.playlist.next && visible.has(c.playlist.next) ? c.playlist.next : null;
-    const card = c.testCard && (!c.comparisonPhoto || permitted.has(c.comparisonPhoto))
+    const card = c.testCard && (!c.comparisonPhoto || open.some(p => p.guid === c.comparisonPhoto))
       ? c.comparisonPhoto ?? "test-card" : null;
     return { permitted, visible, current, choice, card };
   }
@@ -480,7 +565,7 @@ export class OpenPaperFrames {
         throw new HttpError(
           409,
           "left_out",
-          "This photo is left out or does not match the frame orientation",
+          "This photo is left out, cannot be read right now or does not match the frame orientation",
         );
       guid = p.guid;
     } else if (body.step === 1 || body.step === -1) {
@@ -718,7 +803,7 @@ export class OpenPaperFrames {
   /** @param {import("./render-jobs.js").Request} request */
   fallback({ key, kind, calibrated }) {
     return kind === "photo" && !calibrated &&
-      (this.jobs.failures.get(key)?.count ?? 0) >= FALLBACK_AFTER;
+      this.jobs.methodFailures(key) >= FALLBACK_AFTER;
   }
 
   /** What the frame should show, decided before looking at render
@@ -787,8 +872,10 @@ export class OpenPaperFrames {
   }
 
   /** Persist the alarm before answering. The final write can use up to the
-   * request deadline. Guard both ends of the possible wake window, from
-   * immediate sleep to the full write, download and draw allowance (< 1 min).
+   * request deadline. Before a body it has less: a slower save calculates
+   * the alarm again. The body can take as long as the retry window allows
+   * for. Guard both ends of the possible wake window, from immediate sleep
+   * to the full write, download and draw allowance (< 1 min).
    * @param {string} name @param {number} seconds @param {number} [transfer] */
   deviceSleep(name, seconds, transfer = 0) {
     const c = this.client(name);
@@ -797,7 +884,7 @@ export class OpenPaperFrames {
     const night = /** @type {{start:string,end:string}|null} */ (c.settings.night);
     if (!night) return seconds;
     const zone = this.deps.zone;
-    const allowance = transfer + RENDER_BUDGET_MS;
+    const allowance = transfer ? transfer + SLOW_BODY_MS - BODY_TRANSFER_MS + SAVE_MS : RENDER_BUDGET_MS;
     // Night boundaries and zone transitions are on whole minutes. The
     // allowance is shorter than one minute, so these checks cover the span.
     const dark = (/** @type {number} */ at) => {
@@ -838,12 +925,12 @@ export class OpenPaperFrames {
     const failure = this.jobs.failures.get(request.key);
     if (failure && !this.jobs.active(request.key) &&
         this.deps.clock.now() - failure.last < 1000 * this.retrySeconds(name, failure.count - 1))
-      throw new HttpError(503, "render_pending", "Render retry deferred");
+      throw Object.assign(new HttpError(503, "render_pending", "Render retry deferred"),
+        { unread: this.jobs.lastUnread(request.key) });
     const source = this.fingerprint(guid);
-    const owner = this.client(name);
     const photo = this.deps.album.photo(guid);
     const options = this.options(name, guid, card, calibrated, as);
-    return this.jobs.run(
+    const work = this.jobs.run(
       request,
       background,
       async (control, geometry) => {
@@ -854,39 +941,59 @@ export class OpenPaperFrames {
           return render.renderSpectraCard(options, control);
         if (!photo)
           throw new HttpError(404, "no_images", "No photos for this frame");
-        try {
-          const input = { ...options, ...geometry };
-          if (this.stopped || this.fingerprint(guid) !== source)
-            throw new HttpError(
-              409,
-              "photo_changed",
-              "Photo changed while rendering",
-            );
-          if (request.kind === "comparison") {
-            if (!render.renderSpectraComparison)
-              throw new Error("Spectra comparison unavailable");
-            return await render.renderSpectraComparison(
-              photo.file,
-              { ...input, comparison: "research" },
-              control,
-            );
-          }
-          return await render.renderSpectra(photo.file, input, control);
-        } catch (error) {
-          if (
-            error &&
-            typeof error === "object" &&
-            "code" in error &&
-            error.code === "PHOTO_DECODE_FAILED" &&
-            this.deps.clients.clients.get(name) === owner &&
-            this.fingerprint(guid) === source
-          )
-            await this.decodeFailed(name, guid, source);
-          throw error;
+        const input = { ...options, ...geometry };
+        if (this.stopped || this.fingerprint(guid) !== source)
+          throw new HttpError(
+            409,
+            "photo_changed",
+            "Photo changed while rendering",
+          );
+        if (request.kind === "comparison") {
+          if (!render.renderSpectraComparison)
+            throw new Error("Spectra comparison unavailable");
+          return await render.renderSpectraComparison(
+            photo.file,
+            { ...input, comparison: "research" },
+            control,
+          );
         }
+        return await render.renderSpectra(photo.file, input, control);
       },
       photo ? (control) => this.deps.geometry(photo, options.smart, control) : undefined,
     );
+    try {
+      return await work;
+    } catch (error) {
+      // Look-ahead can find out long before a wake asks: a sync between
+      // them has the file repaired by then.
+      if (/** @type {{code?:string}} */ (error)?.code === PHOTO_READ_FAILED) this.deps.album.recheck?.(guid);
+      throw error;
+    }
+  }
+  /** The render a leg of a wake waits for. Only here does a photo that does
+   * not decode count, or one whose file cannot be read (PIXD-178): on the
+   * wake that asked, not on whoever started the job. Rendering ahead, a
+   * preview or a sample never counts. A decode count is on disk before the
+   * leg answers; a leg that stopped waiting leaves it to the job's end. A
+   * retry held back since the file could not be read is one more such answer:
+   * look-ahead after each album sync could hold back every wake's own try.
+   * @param {number|undefined} wake its first arrival; none for a HEAD
+   * @param {string} name @param {string} guid @param {boolean} card @param {boolean} background @param {boolean} calibrated */
+  async #fetched(wake, name, guid, card, background, calibrated) {
+    const owner = this.client(name);
+    const source = this.fingerprint(guid);
+    try {
+      const bmp = await this.rendered(name, guid, card, background, calibrated, { reason: "fetch" });
+      this.unread.get(owner)?.delete(guid);
+      return bmp;
+    } catch (error) {
+      const { code, unread } = /** @type {{code?:string, unread?:boolean}} */ (error ?? {});
+      if (wake !== undefined && this.deps.clients.clients.get(name) === owner && this.fingerprint(guid) === source) {
+        if (code === PHOTO_DECODE_FAILED) await this.decodeFailed(name, guid, source, wake);
+        else if (code === PHOTO_READ_FAILED || unread) this.#unreadable(name, guid, source, wake);
+      }
+      throw error;
+    }
   }
   /** Startup, automatic album sync and cache deletion share the delay.
    * Explicit settings, previews and device requests are immediately usable. */
@@ -1070,7 +1177,8 @@ export class OpenPaperFrames {
                   Number.isFinite(pending.real.at) &&
                   pending.real.validator === validator &&
                   arrivedAt >= pending.real.at &&
-                  arrivedAt - (pending.real.preparedAt ?? pending.real.at) <= REAL_RETRY_WINDOW_MS));
+                  arrivedAt - (pending.real.preparedAt ?? pending.real.at) <=
+                    (pending.real.body ? REAL_RETRY_WINDOW_MS : BODYLESS_RETRY_WINDOW_MS)));
             // The one device fact that separates two wakes inside a window:
             // a press that names this wake's own offer has drawn it.
             const newButton =
@@ -1167,7 +1275,7 @@ export class OpenPaperFrames {
    * the file is being replaced. Recompute from the current schedule and
    * persist any correction before sending either a deferred or a ready BMP.
    * The original 8 s deadline covers corrections too. A slow write that
-   * uses the retry window's 3 s margin (30 - 9 - 15 - 3) needs a fresh
+   * uses up its 3 s of the retry window (3 + 17 + 15 + 3) needs a fresh
    * preparation time, including across restart.
    * @param {string} name @param {boolean} real @param {number} transfer
    * @param {()=>number} seconds @param {()=>void} rollback */
@@ -1185,6 +1293,9 @@ export class OpenPaperFrames {
       if (real) {
         c.nextFetchAt = prepared + sleep * 1000 + transfer;
         if (leg && prepared > leg.at) leg.preparedAt = prepared;
+        // Only a body can stall. A leg answered anew replaces what it noted.
+        if (leg && transfer) leg.body = true;
+        else if (leg) delete leg.body;
       }
       try {
         await this.deps.clients.save();
@@ -1198,7 +1309,7 @@ export class OpenPaperFrames {
         throw error;
       }
       if (now() >= deadline) return sleep;
-      if (settings === schedule() && (!leg || now() - prepared < 3000)) return sleep;
+      if (settings === schedule() && (!leg || now() - prepared < SAVE_MS)) return sleep;
     }
   }
   /** Answer without changing the offered picture, its actions or the
@@ -1379,15 +1490,17 @@ export class OpenPaperFrames {
       else bmp = await Promise.race([
         // Auto may change orientation between legs. Let the real GET
         // promote this job or preempt the probe's speculative variant.
-        this.rendered(name, guid, card, probe && slow, calibrated, { reason: "fetch" }),
+        this.#fetched(wake?.at, name, guid, card, probe && slow, calibrated),
         this.deps.clock.sleep(grace, wait.signal).then(() => null),
       ]);
     } catch (error) {
       if (!stillSelected()) return reselect();
-      // Decode failures have their own per-source counter. On the third,
-      // stillSelected above already excluded it and selected again.
-      const decode = /** @type {{code?:string}} */ (error)?.code === "PHOTO_DECODE_FAILED";
-      if (!decode && !this.jobs.failures.has(variant.key) && !noRoom(error)) throw error;
+      // A photo's faults have their own counters. On the third wake
+      // stillSelected above already excluded it and selected again. The
+      // failure record may be gone, or never made, when the cache was cleared
+      // under the job.
+      const fault = PHOTO_FAULTS.includes(String(/** @type {{code?:string}} */ (error)?.code));
+      if (!fault && !this.jobs.failures.has(variant.key) && !noRoom(error)) throw error;
       bmp = null;
     } finally {
       wait.abort();

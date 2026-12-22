@@ -10,7 +10,9 @@
  *     download 3 x timeoutMs (120 s). Only one sync runs at a time.
  *   - incremental: a photo is kept as photos/<guid>.<jpg|png> and never
  *     downloaded again while that file is there; only missing photos are
- *     asked for. Leftover *.part files are removed after every sync.
+ *     asked for. One exception: a file that exists but cannot be read
+ *     (`recheck`, PIXD-178) is fetched again and replaced. Leftover *.part
+ *     files are removed after every sync.
  *   - file type: keep only JPEG or PNG. Try smaller candidates when the
  *     bytes are unsupported. Sources may also require a Sharp decode.
  *     A missing link or a failed download is not a reason to take a smaller
@@ -62,6 +64,7 @@ import sharp from "sharp";
 import { ExpiredAccess, isObject, SyncError } from "./album-source.js";
 import { sharedstreams } from "./sharedstreams.js";
 import { photosSharedAlbum } from "./photos-shared-album.js";
+import { unreadable } from "./photo-layout.js";
 export { parseAlbumToken, partitionHost } from "./sharedstreams.js";
 import { systemClock } from "../core/clock.js";
 
@@ -131,6 +134,8 @@ import { systemClock } from "../core/clock.js";
 /** @typedef {{name: string, bytes: number}} Present */
 
 const SOURCES = [sharedstreams, photosSharedAlbum];
+/** The process ran out of something: says nothing about the file it wanted. */
+const EXHAUSTED = ["EMFILE", "ENFILE", "ENOMEM"];
 
 /** @param {unknown} url @param {unknown} [choice] @returns {Source} */
 function resolve(url, choice) {
@@ -472,6 +477,8 @@ export class AlbumSync {
     this.entries = [];
     /** @type {Map<string, IndexEntry>} */
     this.byGuid = new Map();
+    /** Photos whose mirrored file could not be read (recheck). @type {Set<string>} */
+    this.doubted = new Set();
     /** @type {string|null} the album (albumId) the files on disk belong to, null when unknown */
     this.mirrorAlbum = null;
     /** @type {string|null} Adapter of the published index, independent of the pending link. */
@@ -618,6 +625,13 @@ export class AlbumSync {
     if (typeof guid !== "string" || !GUID.test(guid)) return undefined;
     const entry = this.byGuid.get(guid);
     return entry ? { ...entry, file: join(this.dir, entry.file) } : undefined;
+  }
+
+  /** Rendering could not read this photo's file: the next sync reads it, and
+   * downloads the photo again if that fails too.
+   * @param {string} guid */
+  recheck(guid) {
+    this.doubted.add(guid);
   }
 
   /** @returns {AlbumStatus} */
@@ -909,7 +923,17 @@ export class AlbumSync {
         "the new album lists no usable photos, keeping the previous album",
       );
     const guarded = wanted.size === 0 && !foreign;
-    const missing = [...wanted.keys()].filter((guid) => !present.has(guid));
+    // A replaced file loses its photo's manual crops, so fetch one again only
+    // when the file itself is at fault. It stays listed until then.
+    const broken = new Set();
+    for (const guid of [...this.doubted]) {
+      const file = present.get(guid);
+      const why = file && wanted.has(guid) ? await unreadable(join(photosDir, file.name)) : null;
+      if (why === null) this.doubted.delete(guid);
+      else if (!EXHAUSTED.includes(why)) broken.add(guid);
+    }
+    this.check(generation);
+    const missing = [...wanted.keys()].filter((guid) => !present.has(guid) || broken.has(guid));
     const stale = guarded
       ? []
       : [...present.keys()].filter((guid) => !wanted.has(guid));
@@ -957,8 +981,14 @@ export class AlbumSync {
             generation,
             source,
           );
+          const old = present.get(guid);
+          if (old && old.name !== saved.name)
+            try {
+              await rm(join(photosDir, old.name));
+            } catch {}
           // setSource may have run while the file was written: publish nothing then.
           this.check(generation);
+          this.doubted.delete(guid);
           present.set(guid, { name: saved.name, bytes: saved.bytes });
           fresh.set(guid, saved);
           counts.added += 1;

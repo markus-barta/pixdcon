@@ -50,6 +50,7 @@ import { fileURLToPath } from "node:url";
 import * as ort from "onnxruntime-web";
 import sharp from "sharp";
 import { MIN_SHARE } from "./smart-crop.js";
+import { withPhoto } from "./photo-layout.js";
 
 /** The model file (vendored, MIT). */
 export const MODEL_PATH = fileURLToPath(
@@ -320,7 +321,7 @@ function fillInput(input, pixels, width, height, channels, turns) {
 /**
  * The photo upright and scaled down (never up) to a long side of at most
  * INPUT_SIZE, as interleaved pixels.
- * @param {Buffer|string} input
+ * @param {Buffer} input
  */
 async function loadPixels(input) {
   const meta = await sharp(input, { failOn: "error" }).metadata();
@@ -392,7 +393,7 @@ export async function detectFaces(input) {
 
 /** @param {Buffer|string} input @returns {Promise<Face[]>} */
 async function detectNow(input) {
-  const { pixels, width, height, channels } = await loadPixels(input);
+  const { pixels, width, height, channels } = await withPhoto(input, loadPixels);
   const model = await getSession();
   const data = new Float32Array(3 * INPUT_SIZE * INPUT_SIZE);
   /** @type {UprightFace[]} */

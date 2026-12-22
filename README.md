@@ -405,7 +405,8 @@ PUT `{source, aspect, crop}` there using the returned source and aspect. A crop 
 `{left, top, width, height}` in whole EXIF-upright source pixels, or `null` to reset.
 For a specific shape append `?shape=portrait` or `?shape=landscape` to the admin
 photo list, decision GET and PUT. Omit it for the current shape.
-A changed photo or aspect returns 409. An iPad can GET the same decision with Bearer
+A changed photo or aspect returns 409. A photo whose file cannot be read right now returns
+503 `photo_unreadable`: nothing is stored, ask again later. An iPad can GET the same decision with Bearer
 authentication at `/api/v2/clients/<name>/crops/<guid>`. It should report its rotated
 stage as `capabilities.viewport: {width, height}`. Without it the preview uses the
 iPad mini’s 4:3 panel and reported orientation. The existing iPad app renders locally
@@ -478,9 +479,9 @@ expires without consuming a photo; a restart between requests preserves the pair
 neither request has a validator. The probe window covers the observed ~1-second pair and the
 8-second render budget. After committing a real GET, pixdcon remembers its arrival and exact
 `If-None-Match` value or absence. Requests with the same wake signature and validator state
-reuse that decision for 30 seconds from preparation of the real response. This includes
-time spent rendering before the retry window starts. Each retry refreshes the window,
-which survives a restart. An eligible successor already offered keeps its place and display
+reuse that decision for 38 seconds from preparation of the real response, or for 30 seconds
+when that was a 304. This includes time spent rendering before the retry window starts.
+Each retry refreshes the window, which survives a restart. An eligible successor already offered keeps its place and display
 time through album sync, migration, look and settings edits and mode changes, in the variant
 valid at the retry. Three things replace it: the photo stopped being eligible, the page
 asked for a card since, or the page queued a choice the wake did not start with. Selection
@@ -489,11 +490,15 @@ once. A press leaves only the card it found: a card requested after the press, o
 its answer, is shown. Asking again for the same card or photo is a new request.
 Re-selecting the photo on the panel consumes the choice even on a 304. A cold retry can repeat those bytes while
 the new variant renders. Only a button still waiting for its first successful offer
-can leave a step for the following timer. This covers failures late in the
-~9-second body transfer, a 15-second stall and the 1–3-second retry gaps. A new wake
-following a successful 200 needs about 46 seconds
-for transfer, conversion and drawing. A new unconditional probe
-cannot match a conditional real leg. Error backoff takes at least 5 minutes. A probe alone
+can leave a step for the following timer. The window covers a body that stalls: the
+firmware gives it up 15 seconds after its last byte and asks again 1–3 seconds later. With
+3 seconds for the final save that leaves 17 seconds for the body, which takes about 9 on
+good Wi-Fi. No other wake comes that soon. A new wake following a successful 200 needs
+about 46 seconds for transfer, conversion and drawing, at least 40 with the fastest
+transfer. A 304 has no body that can stall, and a new press can follow it sooner, hence
+its shorter window. Every sleep lasts at least 60 seconds, in test mode too. After a failed update
+the frame tries again after 60–300 seconds (its own sleep setting, clamped), then after 15
+and 60 minutes. A new unconditional probe cannot match a conditional real leg. A probe alone
 still expires after 10 seconds. The snapshot lasts the full probe window so an orphan probe
 followed by another pair cannot skip a photo. A button acknowledging the newly offered ETag can start
 a new decision at once; indistinguishable requests without a validator inside the window
@@ -541,10 +546,21 @@ the measured mixture model and all six inks. Current uses that photo’s effecti
 when its method is one of the three, the last quarter shows **Jarvis–Judice–Ninke** on the
 calibrated inks instead, under that name, so no method is shown twice.
 Both cards sleep a full interval counted from each fetch, or until night ends; they never
-shorten sleep because the held photo is overdue. A decode failure keeps the last
-picture and the requested move pending. After three decode failures a photo is skipped,
+shorten sleep because the held photo is overdue. A photo that does not
+decode keeps the last picture and the requested move pending. It counts once per wake that
+asked for it, whether face detection or the renderer found out; rendering ahead, previews
+and samples count nothing. After three such wakes the photo is skipped,
 logged once and listed on the frame card. Its failure count survives restart; an unchanged
 album sync does not retry it. A changed source file or metadata makes it eligible again.
+A file that cannot be read just now (too many open files, missing until the next sync) says
+nothing about the photo and never counts as a decode failure. The frame keeps its picture
+and asks again with the growing delay of a failed render. After three such wakes the
+slideshow passes the photo by for now and goes on with the next, also when it is the one on
+the frame, one chosen on the page (the choice stays pending) or in a comparison (which ends). Passing by never leaves the frame without a
+photo to try, a paused frame keeps its photo, and a restart starts over. After each album
+sync pixdcon reads the file itself and offers the photo again once that works. A changed
+file is a new photo. The sync downloads a photo again when its file is there but cannot be
+read.
 
 200 and 304 carry `ETag` and a valid, non-empty `Last-Modified`. Each frame keeps distinct,
 stable dates across restarts for tags its playback, pending wake or actions still reference
@@ -588,6 +604,8 @@ a button or timer that wraps to the same picture. The server keeps the last vali
 offer separately so a failed replacement cannot force a redraw of the original.
 The night check allows for the final save, the 9 s download of a repeated body
 with a matching validator and the full 46 s transfer and draw for a changed picture.
+With a body it takes the retry window's share for weak Wi-Fi: 3 s for the save and 17 s
+instead of 9 s for the body.
 Schedule changes during that save also apply to the outgoing alarm.
 If a clock change skips the next daylight window or puts morning beyond 24 hours,
 pixdcon looks for an earlier safe minute. If the entire firmware range lacks a
@@ -597,7 +615,7 @@ the only daylight hour falls in the spring clock gap. Test mode keeps its
 attempts. After three failures the frame gets calibrated Jarvis–Judice–Ninke (JJN)
 for that photo, preserving crop, allowed inks, tone and captions. The chosen method
 stays configured. A cache write failure after a pending reply counts toward the
-same limit. The server tracks up to 4096 failed keys. Interrupted research
+same limit; an unreadable photo file does not. The server tracks up to 4096 failed keys. Interrupted research
 attempts survive restart. Other failures stay in memory. A new key or clearing
 the affected cache permits a fresh attempt.
 The output is a top-down 4 bpp BMP with the firmware's six ink indices, so the firmware need
@@ -757,8 +775,9 @@ picture the frame gets next), `next` (rendered ahead), `fetch` (a frame is waiti
 `preview` (the page's picture) or `sample`; `taken` is the photo's day, null for a card.
 Recent outcomes keep the last 32 distinct render keys as `{id,guid,taken,mixing,look,kind,frame,ms,at,ok,error?}`.
 `failures` lists every key with a failure on record, newest first, as
-`{id,guid,taken,look,mixing,kind,frame,error,count,at}`: the retry delay is in force for it, and
-from `count` 3 the fallback. `look`, `mixing`, `kind` and `frame` are null for a failure recovered
+`{id,guid,taken,look,mixing,kind,frame,error,count,unread?,at}`: the retry delay is in force for
+it. `unread` is how many of the `count` attempts could not read the photo's file; the fallback
+comes when `count - unread` reaches 3. `look`, `mixing`, `kind` and `frame` are null for a failure recovered
 from an interrupted-render marker after a restart. `id` is the render key everywhere.
 Timestamps are epoch milliseconds. Progress is a fraction from 0 to 1. Unknown
 progress, start time and estimated remaining milliseconds are null. A frame’s

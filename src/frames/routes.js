@@ -122,7 +122,7 @@ export function registerFrameRoutes(server, frames) {
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
     return HANDLED;
   }, {
-    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit or Smart fill with protected faces and per-photo overrides; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision for 30 s from response preparation, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
+    summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit or Smart fill with protected faces and per-photo overrides; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision for 38 s from preparation of an answer with a body, 30 s after a 304, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
     ok: "200 top-down 1200×1600 4 bpp BMP (six legal ink indices), or 304; ETag, stable Last-Modified per ETag and X-OpenPaper-Sleep-Seconds (60…86400) on both",
     errors: "401 unauthorized (WWW-Authenticate Basic), 404 no_images, 409 wrong_display, 503 render_pending",
   });
@@ -475,12 +475,12 @@ export function registerFrameRoutes(server, frames) {
   server.route("GET", "/api/v2/clients/:name/crops/:guid", async (ctx) => {
     if (auth(ctx).type !== "ipad") throw new HttpError(409, "wrong_type", "Only the iPad renders locally");
     return server.answer(await frames.crop(ctx.params.name, ctx.params.guid));
-  }, { summary: "Bearer iPad smart decision for this photo and reported viewport, in EXIF-upright source pixels. Fit keeps the complete photo.", ok: cropAnswer, errors: "401 unauthorized, 404 unknown_photo, 409 wrong_type | photo_changed" });
+  }, { summary: "Bearer iPad smart decision for this photo and reported viewport, in EXIF-upright source pixels. Fit keeps the complete photo.", ok: cropAnswer, errors: "401 unauthorized, 404 unknown_photo, 409 wrong_type | photo_changed, 503 photo_unreadable (ask again later)" });
 
   server.route("GET", "/api/v2/frames/clients/:name/crops/:guid", async (ctx) => {
     checkName(ctx.params.name);
     return server.answer(await frames.crop(ctx.params.name, ctx.params.guid, undefined, reviewShape(ctx)));
-  }, { summary: "Inspect Smart fill for the current shape or ?shape=portrait|landscape, including kept and ignored faces, detection turns, protected zones, eyes, crop and exceptions", ok: cropAnswer, errors: "400 invalid_shape, 404 unknown_photo, 409 photo_changed" });
+  }, { summary: "Inspect Smart fill for the current shape or ?shape=portrait|landscape, including kept and ignored faces, detection turns, protected zones, eyes, crop and exceptions", ok: cropAnswer, errors: "400 invalid_shape, 404 unknown_photo, 409 photo_changed, 503 photo_unreadable" });
 
   server.route("PUT", "/api/v2/frames/clients/:name/crops/:guid", async (ctx) => {
     checkName(ctx.params.name);
@@ -490,7 +490,7 @@ export function registerFrameRoutes(server, frames) {
     return server.answer({ ...result, ...(await persisted()) });
   }, { summary: "Save a manual Smart fill rectangle for this photo and current shape or ?shape=portrait|landscape, or reset to automatic with null",
     body: "{source, aspect, crop: {left, top, width, height} | null} from the inspection response, integer upright pixels",
-    ok: cropAnswer + " with optional persistence warning", errors: "400 invalid_shape | invalid_crop, 404 unknown_photo, 409 photo_changed" });
+    ok: cropAnswer + " with optional persistence warning", errors: "400 invalid_shape | invalid_crop, 404 unknown_photo, 409 photo_changed, 503 photo_unreadable" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-mode", async (ctx) => {
     checkName(ctx.params.name);

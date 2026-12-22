@@ -3,8 +3,8 @@
  * GET, with fresh RSSI and orientation measurements on each leg. The probe
  * ignores HTTP errors; only transport failures/incomplete bodies retry, up
  * to three attempts, 1–3 s apart. An HTTP error ends the wake immediately.
- * With an injected test clock, a 200 body takes 9 s; a download can fail
- * inside that body or after a stall. Only a failed update clears the
+ * With an injected test clock, a 200 body takes 9 s (`bodyMs` on slower
+ * Wi-Fi); a download can fail inside that body or after a stall. Only a failed update clears the
  * "etag:<tag>" validator. Firmware also compares Last-Modified with that
  * string, including empty == empty.
  */
@@ -128,7 +128,7 @@ export class FakeOpenPaper {
       req.end();
     });
   }
-  /** @param {{wake?: string, method?: string, failDownload?: boolean|number, failAtMs?: number, stallMs?: number, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
+  /** @param {{wake?: string, method?: string, failDownload?: boolean|number, failAtMs?: number, stallMs?: number, bodyMs?: number, headers?: Record<string, string>, forced?: boolean, between?: () => Promise<void>}} [options] */
   async wake(options = {}) {
     this.wakes++;
     try {
@@ -167,7 +167,7 @@ export class FakeOpenPaper {
     }
   }
   /** Exposed to test a restart or a missing real leg, not to skip probes in schedule tests.
-   * @param {{wake?: string, method?: string, failDownload?: boolean, failAtMs?: number, stallMs?: number, headers?: Record<string, string>, forced?: boolean}} [options]
+   * @param {{wake?: string, method?: string, failDownload?: boolean, failAtMs?: number, stallMs?: number, bodyMs?: number, headers?: Record<string, string>, forced?: boolean}} [options]
    */
   async real(options = {}) {
     const method = options.method ?? "GET";
@@ -197,17 +197,16 @@ export class FakeOpenPaper {
     const incomplete =
       response.status === 200 && method !== "HEAD" && !!options.failDownload;
     if (response.status === 200 && method !== "HEAD") {
-      const elapsed = incomplete
-        ? (options.failAtMs ?? 7500)
-        : BODY_TRANSFER_MS;
-      assert.ok(elapsed > 0 && elapsed <= BODY_TRANSFER_MS);
+      const bodyMs = options.bodyMs ?? BODY_TRANSFER_MS;
+      const elapsed = incomplete ? (options.failAtMs ?? 7500) : bodyMs;
+      assert.ok(elapsed > 0 && elapsed <= bodyMs);
       await this.transferDelay(
         elapsed + (incomplete ? (options.stallMs ?? 0) : 0),
       );
       if (incomplete)
         body = body.subarray(
           0,
-          Math.floor((body.length * elapsed) / BODY_TRANSFER_MS),
+          Math.floor((body.length * elapsed) / bodyMs),
         );
     }
     if (response.status === 200 || response.status === 304) {
