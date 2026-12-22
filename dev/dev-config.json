@@ -29,7 +29,8 @@
     "home": { "path": "__REPO__/scenes/pixoo/home.js" },
     "home2": { "path": "__REPO__/scenes/pixoo/home2.js" },
     "home3": { "path": "__REPO__/scenes/pixoo/home3.js" },
-    "health": { "path": "__REPO__/scenes/pixoo/health.js" }
+    "health": { "path": "__REPO__/scenes/pixoo/health.js" },
+    "power_price": { "path": "__REPO__/scenes/pixoo/power_price.js" }
   },
   "mqtt": {
     "baseTopic": "home/hsb1/pixdcon",

@@ -33,7 +33,7 @@ Development, CI and the image use Node 24. The image is published as `ghcr.io/ma
 | `ulanzi-56` | Ulanzi TC001 32×8 | Clock + Nuki/doors/skylights/battery |
 | `ulanzi-57` | Ulanzi TC001 32×8 | Clock + Nuki/doors/skylights/battery |
 | `pixoo-159` | Pixoo64 64×64     | 3-row smart home dashboard (`home3`: no title bar, Model X + Sonnen batteries, Nuki charging, compact media; `home2`: with clock; `home`: UV) |
-| `pixoo-189` | Pixoo64 64×64     | funkeykid educational keyboard display (the scene lives in the funkeykid repository) |
+| `pixoo-189` | Pixoo64 64×64     | Electricity price per hour (`power_price`: cheapest hours, solar yield, house battery, UV index, moon), or funkeykid (the scene lives in the funkeykid repository) |
 
 ---
 

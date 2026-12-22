@@ -1,0 +1,174 @@
+{
+  "name": "power_price--prices-only-from-awattar",
+  "scene": "power_price",
+  "deviceType": "pixoo",
+  "timeZone": "Europe/Vienna",
+  "settings": {
+    "price_topic": "",
+    "solar_topic": "",
+    "battery_topic": "",
+    "uv_index": false
+  },
+  "http": [
+    {
+      "url": "https://api.awattar.at/v1/marketdata*",
+      "body": {
+        "data": [
+          {
+            "start_timestamp": 1797894000000,
+            "end_timestamp": 1797897600000,
+            "marketprice": 112,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797897600000,
+            "end_timestamp": 1797901200000,
+            "marketprice": 108,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797901200000,
+            "end_timestamp": 1797904800000,
+            "marketprice": 104,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797904800000,
+            "end_timestamp": 1797908400000,
+            "marketprice": 101,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797908400000,
+            "end_timestamp": 1797912000000,
+            "marketprice": 106,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797912000000,
+            "end_timestamp": 1797915600000,
+            "marketprice": 123,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797915600000,
+            "end_timestamp": 1797919200000,
+            "marketprice": 158,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797919200000,
+            "end_timestamp": 1797922800000,
+            "marketprice": 194,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797922800000,
+            "end_timestamp": 1797926400000,
+            "marketprice": 227,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797926400000,
+            "end_timestamp": 1797930000000,
+            "marketprice": 211,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797930000000,
+            "end_timestamp": 1797933600000,
+            "marketprice": 186,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797933600000,
+            "end_timestamp": 1797937200000,
+            "marketprice": 169,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797937200000,
+            "end_timestamp": 1797940800000,
+            "marketprice": 157,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797940800000,
+            "end_timestamp": 1797944400000,
+            "marketprice": 152,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797944400000,
+            "end_timestamp": 1797948000000,
+            "marketprice": 164,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797948000000,
+            "end_timestamp": 1797951600000,
+            "marketprice": 189,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797951600000,
+            "end_timestamp": 1797955200000,
+            "marketprice": 235,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797955200000,
+            "end_timestamp": 1797958800000,
+            "marketprice": 312,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797958800000,
+            "end_timestamp": 1797962400000,
+            "marketprice": 338,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797962400000,
+            "end_timestamp": 1797966000000,
+            "marketprice": 284,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797966000000,
+            "end_timestamp": 1797969600000,
+            "marketprice": 216,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797969600000,
+            "end_timestamp": 1797973200000,
+            "marketprice": 173,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797973200000,
+            "end_timestamp": 1797976800000,
+            "marketprice": 149,
+            "unit": "Eur/MWh"
+          },
+          {
+            "start_timestamp": 1797976800000,
+            "end_timestamp": 1797980400000,
+            "marketprice": 127,
+            "unit": "Eur/MWh"
+          }
+        ]
+      }
+    }
+  ],
+  "frames": 1,
+  "now": "2026-12-22T10:15:00+01:00",
+  "mqtt": [
+    {
+      "topic": "homeassistant/sun/sun/elevation",
+      "payload": "14"
+    }
+  ],
+  "note": "Prices of one day alone with 19 cents now, without battery, solar row or UV index."
+}

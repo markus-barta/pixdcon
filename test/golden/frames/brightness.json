@@ -44,6 +44,21 @@
   "home3--noon-car-home-charging": [
     100
   ],
+  "power_price--no-data-after-start": [
+    100
+  ],
+  "power_price--prices-only-from-awattar": [
+    100
+  ],
+  "power_price--summer-afternoon-negative-prices": [
+    100
+  ],
+  "power_price--winter-evening-peak-over-20-cents": [
+    7
+  ],
+  "power_price--winter-morning-battery-charging": [
+    100
+  ],
   "test-pattern--first-frame": [],
   "test-pattern--frame-17": []
 }

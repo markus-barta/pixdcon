@@ -153,6 +153,8 @@ pixdcon/
 │   │   │                  #   heating_fps sets its frame rate, needs the device's minFrameMs ≤ 1000/fps); pool/roof temps beside TE/OL
 │   │   ├── home3.js       # home v3: no title bar; Model X + Sonnen batteries (photo backgrounds in home3-assets/),
 │   │   │                  #   Nuki charging cables, DT/TE row, media with Sync Box link (PIXD-69)
+│   │   ├── power_price.js # electricity price per hour (EPEX Spot from Home Assistant, else awattar.at), solar hours, battery, UV, moon;
+│   │   │                  #   pictures in power_price-assets/, solar hours in .state/power_price-solar.json; an empty topic setting drops its part (PIXD-203)
 │   │   └── health.js      # 4-tab network/device health dashboard (legacy/low priority)
 │   └── ulanzi/
 │       ├── clock_with_homestats.js  # Clock + Nuki/doors/battery/skylights (production); setting call_topic (PIXD-153): a call (gerufen/unterwegs) instead of the battery
@@ -440,7 +442,7 @@ mounts (full table in `docs/DEPLOY.md`):
 ~/docker/mounts/pixdcon2-edge/   →  /data/          (rw; config.json, replaced atomically)
 ~/docker/mounts/pixdcon/scenes/  →  /data/scenes/   (read-only in the container)
 ├── ulanzi/
-└── pixoo/                          (pixoo/.state/ is mounted writable for home3)
+└── pixoo/                          (pixoo/.state/ is mounted writable for home3 and power_price)
 ```
 
 Scene paths in the config are relative to the config file (e.g. `./scenes/ulanzi/clock.js` → `/data/scenes/ulanzi/clock.js`).
@@ -582,7 +584,7 @@ and the live config is the truth (`GET /api/config/file` on hsb1).
 - `ulanzi-57` (Kinderzimmer, 192.168.1.57) → `clock_with_homestats`
 - `ulanzi-62` (Kinderzimmer Groß, 192.168.1.62) → `clock_with_homestats`, with `call_topic` `home/kg/ruf/markus` (PIXD-153: the call to Markus, from Node-RED, OPS-855)
 - `pixoo-159` → `home3`
-- `pixoo-189` (Wohnzimmer) → `funkeykid` or the built-in clock, switched by the Home Assistant remote toggle (an MQTT overlay)
+- `pixoo-189` (Wohnzimmer) → `power_price` (PIXD-203); the Home Assistant remote toggle can switch it to `funkeykid` or the built-in clock (an MQTT overlay)
 
 ### Container vs. Host Mounts
 
@@ -591,7 +593,7 @@ Image (/app/)                     Host mounts
 ├── src/                          ~/docker/mounts/pixdcon2-edge/  → /data/          (rw, config.json)
 ├── lib/                          ~/docker/mounts/pixdcon/scenes/ → /data/scenes/   (ro)
 ├── assets/                       │   ├── ulanzi/
-├── web/                          │   └── pixoo/   (.state/ mounted rw for home3)
+├── web/                          │   └── pixoo/   (.state/ mounted rw for home3, power_price)
 └── node_modules/                 funkeykid scene (FUNK)          → /data/scenes/funkeykid (ro)
 ```
 
