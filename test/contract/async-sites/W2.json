@@ -278,7 +278,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/device.js:896",
+      "site": "web/js/pages/device.js:926",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -286,7 +286,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:897",
+      "site": "web/js/pages/device.js:927",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -295,7 +295,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/device.js:898",
+      "site": "web/js/pages/device.js:928",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -303,7 +303,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:899",
+      "site": "web/js/pages/device.js:929",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
       "metadata": "none: the store calls it after a change it applied",
@@ -353,7 +353,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/router.js:195",
+      "site": "web/js/router.js:197",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "a route change (the address)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -402,7 +402,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:549",
+      "site": "web/js/pages/displays.js:570",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -411,7 +411,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:550",
+      "site": "web/js/pages/displays.js:571",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -420,7 +420,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:551",
+      "site": "web/js/pages/displays.js:572",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -428,7 +428,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:552",
+      "site": "web/js/pages/displays.js:573",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",
@@ -436,7 +436,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:260",
+      "site": "web/js/pages/displays.js:265",
       "id": "listener:img.addEventListener(\"load\")#1",
       "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
       "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",
@@ -445,7 +445,7 @@
       "test": "test/frames/admin.test.js: admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded"
     },
     {
-      "site": "web/js/pages/displays.js:261",
+      "site": "web/js/pages/displays.js:266",
       "id": "listener:img.addEventListener(\"error\")#1",
       "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
       "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",

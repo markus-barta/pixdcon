@@ -50,8 +50,12 @@ const rowsOf = (host) => new Map([...host.querySelectorAll(".adm-row")].map((row
 let root = null;
 /** @type {(() => void)|null} */
 let unsubscribe = null;
-/** @type {{name: string, tab: "shows"|"settings"|"advanced", recovery: boolean}} recovery: the address asks for the help of the display */
-let route = { name: "", tab: "shows", recovery: false };
+/** @type {{name: string, tab: "shows"|"settings"|"advanced", recovery: boolean, helped: boolean}} recovery: the address asks for the help of the display; helped: it was opened for this visit of the address, so a display that goes and comes back does not open it again */
+let route = { name: "", tab: "shows", recovery: false, helped: false };
+/** The page opened before anything it shows was known: its heading takes the focus when it comes, on a narrow window. */
+let headless = false;
+/** @param {Record<string, string>} params @returns {typeof route} */
+const visit = (params) => ({ name: params.name ?? "", tab: tabOf(params.tab), recovery: params.recovery === "1", helped: false });
 /** What the sidebar was built from: its rows are built anew only when it changes. */
 let listSig = "";
 /** Thumbnails of the pixel displays in the sidebar, by name. @type {Map<string, {preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}>} */
@@ -82,7 +86,8 @@ function showPixel(name) {
     }
   }
   if (!name || (pane && pane.tab === route.tab && pane.recovery === route.recovery)) return;
-  const params = { name, tab: route.tab, ...(route.recovery ? { recovery: "1" } : {}) };
+  const params = { name, tab: route.tab, ...(route.recovery && !route.helped ? { recovery: "1" } : {}) };
+  route.helped = true;
   const mounted = pane !== null;
   pane = { name, tab: route.tab, recovery: route.recovery };
   if (mounted) pixelPane.update(params);
@@ -387,6 +392,19 @@ function draw() {
     return;
   }
   if (entry.kind === "frame") paintFrame(entry.name);
+  if (headless) {
+    headless = false;
+    const heading = /** @type {HTMLElement|undefined} */ ([...root.querySelectorAll("h2.adm-name")].find((each) => !each.closest("[hidden]")));
+    if (!document.activeElement || document.activeElement === document.body) heading?.focus({ preventScroll: true });
+  }
+}
+
+/** The address of the old "Add a display" page: the form open, ready to type. */
+function openAdd() {
+  const add = /** @type {HTMLDetailsElement|null} */ (root?.querySelector(".adm-add") ?? null);
+  if (!add) return;
+  add.open = true;
+  /** @type {HTMLElement|null} */ (add.querySelector('[name="name"]'))?.focus();
 }
 
 // --- what the user does --------------------------------------------------------------------
@@ -515,8 +533,11 @@ export const page = {
     // A fresh opening says nothing of the last one (PIXD-152): the idle outcome of the slot this page shows goes. An
     // operation that runs keeps its slot and says its outcome when it comes. The pane clears its own.
     forgetIdle((key) => key === "add-device");
-    route = { name: params.name ?? "", tab: tabOf(params.tab), recovery: params.recovery === "1" };
+    route = visit(params);
     listSig = "";
+    headless = !wide();
+    // The page before left its class on the root it shared.
+    root.className = "";
     root.innerHTML = `<div class="adm">
       <p class="sub" data-cond role="status" hidden></p>
       <div class="adm-pairing" data-wall-pairing></div>
@@ -551,13 +572,15 @@ export const page = {
     root.addEventListener("submit", onSubmit);
     unsubscribe = subscribe((state) => state, () => render());
     render();
+    if (params.add === "1") openAdd();
   },
   /** The same page for another display or tab: no new page, the pane follows (router.js). @param {Record<string, string>} params */
   update(params) {
     // A tab taken with the keyboard keeps the focus on the tab bar: its links are drawn anew with the pane.
     const onTab = Boolean(/** @type {any} */ (document.activeElement)?.closest?.(".adm-tab"));
-    route = { name: params.name ?? "", tab: tabOf(params.tab), recovery: params.recovery === "1" };
+    route = visit(params);
     render();
+    if (params.add === "1") openAdd();
     // The help can have opened meanwhile: the focus is in it and stays there.
     if (onTab && !document.activeElement?.closest?.(".scrim"))
       /** @type {HTMLElement|undefined} */ ([...(root?.querySelectorAll('.adm-tab[aria-selected="true"]') ?? [])].find((tab) => !tab.closest("[hidden]")))?.focus();

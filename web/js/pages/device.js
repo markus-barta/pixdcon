@@ -1,4 +1,4 @@
-/* global document, HTMLButtonElement, HTMLInputElement */
+/* global document, HTMLButtonElement, HTMLInputElement, HTMLTextAreaElement */
 /**
  * The pane of one pixel display in the Display Admin (PIXD-138, PIXD-205).
  * pages/displays.js mounts it beside its sidebar and gives it a display and
@@ -244,6 +244,9 @@ function patch(field, value) {
 const savedField = (view, field) =>
   field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
 
+/** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
+const savedText = (view, field) => (field === "pollMs" ? String(savedField(view, field) / 1000) : savedField(view, field).replace(/\r\n?/g, "\n"));
+
 /** @param {any} view @returns {string} one life of a display: another epoch of pixdcon or another incarnation is another life */
 const lifeOf = (view) => `${view.name}@${view.epoch ?? ""}/${Number(view.incarnation ?? 0)}`;
 
@@ -304,7 +307,7 @@ function drawCondition(state, view, line, frozen) {
 }
 
 /** @param {any} view @returns {boolean} the choice shows, but config.json did not take it */
-const unsaved = (view) => view.desired?.scene?.source === "ui" && view.desired?.choice?.persisted === false;
+const unsaved = (view) => view.desired?.choice?.persisted === false;
 
 /**
  * What decides instead of the person's choice, above the choices: an
@@ -325,13 +328,15 @@ function nowHtml(view, now, overlaid) {
   else if (now.action?.kind === "recovery") action = `<button class="btn" type="button" data-act="recovery">${icon("info")}${esc(now.action.label)}</button>`;
   else if (now.action?.kind === "fixconfig") action = `<a class="btn" href="#/system/config">${icon("file")}${esc(now.action.label)}</a>`;
   // Also beside another action: a display that is offline or preview only still loses the choice at a restart.
-  if (unsaved(view) && view.desired.choice.notSavedReason === "config_invalid" && now.action?.kind !== "fixconfig")
+  const invalid = unsaved(view) && view.desired.choice.notSavedReason === "config_invalid";
+  if (invalid && now.action?.kind !== "fixconfig")
     action += `<a class="btn" href="#/system/config">${icon("file")}Fix config.json</a>`;
   return `<div class="adm-ovr" data-tint="${esc(now.tint || "")}" role="status">
       <p class="adm-ovr-t"><b>${esc(now.label)}:</b> ${esc(now.showing.name)}</p>
       <p class="adm-ovr-s">${esc(src.text)}${src.topic ? `<code>${topicHtml(src.topic)}</code>` : ""}</p>
       ${src.sub ? `<p class="adm-ovr-s">${esc(src.sub)}</p>` : ""}
       <p class="adm-ovr-s"${now.choice.noteTitle ? ` title="${esc(now.choice.noteTitle)}"` : ""}>Your choice: ${esc(now.choice.text)}${now.choice.note ? ` ${esc(now.choice.note)}` : ""}</p>
+      ${unsaved(view) ? `<p class="adm-ovr-s">Your choice is not saved${invalid ? ": config.json is not valid, so the next reload or restart loses it" : ""}.</p>` : ""}
       <div class="adm-ovr-a">${action}${now.action?.kind === "return" && returning.failure && !busy ? `<span class="adm-ovr-f">${esc(failureMessage(returning.failure, "Not cleared"))}</span>` : ""}</div>
     </div>`;
 }
@@ -354,7 +359,7 @@ function choicesHtml(state, view, overlaid, frozen, switching) {
     .map((o) => {
       const fit = fitOf(o.meta, o.value, view);
       const now = o.value === choices.value;
-      const about = o.meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? "pixdcon draws nothing on this display." : "");
+      const about = o.meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? "pixdcon stops drawing. The last picture can stay; Stop turns the display dark." : "");
       const tag = (switching.busy && switching.value === o.value) || pending === o.value ? "Switching…"
         : now && view.health?.state === "starting" && view.desired?.output !== "shadow" ? "Starting…"
         : now ? (dark ? "Selected" : "Showing now")
@@ -564,9 +569,10 @@ function closeForm() {
 /**
  * The fields of the Display tab. What a person has in one (`typed`) stays
  * until it is saved, or until the display's next life, also while another
- * display is shown: a field takes the saved value when that changes, and not
- * while the field has the focus. A field whose own change is on its way takes
- * no other until pixdcon answered; a display that is not in config.json has
+ * display is shown. A field has no value of its own beside that: it shows
+ * what was typed, else what is saved, whoever saved it. A field whose own
+ * change is on its way takes no other until pixdcon answered; a refused one
+ * can be sent again as it is; a display that is not in config.json has
  * no entry these could change, so they wait for "Add to config.json".
  *
  * @param {import("../store.js").ClientState} state @param {any} view
@@ -585,21 +591,20 @@ function drawFields(state, view) {
   for (const field of FIELDS) {
     const input = /** @type {HTMLInputElement} */ (root.querySelector(`[data-field="${field}"]`));
     const own = opOf(field, view);
-    const saved = savedField(view, field);
     const slot = slotOf(field, view) ?? "";
     // Saved: by this field, or by someone else to the same words.
     if (!own.busy && !own.failure && typed.get(slot)?.sent) typed.delete(slot);
-    const held = typed.get(slot);
-    if (anew || (input.dataset.saved !== String(saved) && document.activeElement !== input) || (field === "showGrid" && !own.busy)) {
-      input.dataset.saved = String(saved);
-      if (field === "showGrid") input.checked = saved;
-      else input.value = held ? held.value : field === "pollMs" ? String(saved / 1000) : saved;
+    if (field === "showGrid") {
+      if (!own.busy) input.checked = savedField(view, field);
+    } else {
+      const shown = typed.get(slot)?.value ?? savedText(view, field);
+      if (input.value !== shown) input.value = shown;
     }
     if (field === "displayName") setAttr(input, "placeholder", view.name);
     if (input.disabled !== (own.busy || !listed)) input.disabled = own.busy || !listed;
     const refused = field === "pollMs" && !pollMsOf(input.value);
     const mark = root.querySelector(`[data-mark="${field}"]`);
-    setHtml(mark, own.busy ? esc(own.label) : refused ? "Not saved: enter 1 to 10 seconds." : own.failure ? esc(failureMessage(own.failure, "Not saved")) : "");
+    setHtml(mark, own.busy ? esc(own.label) : refused ? "Not saved: enter 1 to 10 seconds." : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${field === "showGrid" ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
   }
   setHtml(root.querySelector(".adm-pform .sw-l"), view.preview?.showGrid ? "On" : "Off");
@@ -649,8 +654,9 @@ function drawBrightness(view, q, frozen, mqttBlocked) {
   range.disabled = override === null || briDisabled;
   const slid = sliding && sliding.key === slotOf("brightness", view) ? sliding.level : null;
   const shownLevel = slid ?? override ?? last ?? 50;
-  // A drag of the display's last life ends here: the slider goes back, also under the finger.
-  if ((document.activeElement !== range || (sliding && !sliding.sent && slid === null)) && range.value !== String(shownLevel)) range.value = String(shownLevel);
+  // The slider has no level of its own either: what is dragged, else what is set. So a display that was replaced, or
+  // set from elsewhere, never leaves it at a level the next key or drag would start from.
+  if (range.value !== String(shownLevel)) range.value = String(shownLevel);
   const val = q(".range .val");
   setClass(val, `val num${override === null ? " off" : ""}`);
   setHtml(val, esc(percent(slid ?? override ?? last)));
@@ -700,7 +706,8 @@ function onClick(event) {
     case "bri-mode": {
       const view = getState().devices.get(name);
       if (button.dataset.value === "auto") setBrightness(null);
-      else setBrightness(Math.round(view?.effective?.lastBrightness ?? 50));
+      // Fixed already: its level stays as it is.
+      else if ((view?.desired?.brightness?.override ?? null) === null) setBrightness(Math.round(view?.effective?.lastBrightness ?? 50));
       break;
     }
     case "return":
@@ -712,6 +719,13 @@ function onClick(event) {
     case "adopt":
       adopt();
       break;
+    case "field-retry": {
+      const field = FIELDS.find((each) => each === button.dataset.for);
+      const input = /** @type {HTMLInputElement|null} */ (root?.querySelector(`[data-field="${field}"]`) ?? null);
+      if (field && input) commit(field, input);
+      input?.focus();
+      break;
+    }
     case "end-retry": {
       const view = getState().devices.get(name);
       if (view) retryEnd(view, String(button.dataset.scene), getSession());
@@ -724,22 +738,30 @@ function onClick(event) {
 /** @param {Event} event */
 function onInput(event) {
   const target = event.target;
+  if (target instanceof HTMLTextAreaElement) {
+    hold(target);
+    return;
+  }
   if (target instanceof HTMLInputElement && target.dataset.field === "brightness") {
     const key = slotOf("brightness");
     if (key && (!sliding || sliding.sent || sliding.key === key)) sliding = { key, level: Number(target.value) };
     render(getState());
     return;
   }
-  if (!(target instanceof HTMLInputElement) || target.type === "checkbox") return;
+  if (target instanceof HTMLInputElement && target.type !== "checkbox") hold(target);
+}
+
+/** Keep what a field of the Display tab holds now. @param {HTMLInputElement|HTMLTextAreaElement} input */
+function hold(input) {
   const view = getState().devices.get(name);
-  const field = FIELDS.find((each) => each === target.dataset.field);
-  if (view && field && filledFor === lifeOf(view)) typed.set(String(slotOf(field, view)), { value: target.value, sent: false });
+  const field = FIELDS.find((each) => each === input.dataset.field);
+  if (view && field && filledFor === lifeOf(view)) typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
 }
 
 /** @param {Event} event a committed value: a text field left or Enter, the slider let go, a switch */
 function onChange(event) {
   const input = event.target;
-  if (!(input instanceof HTMLInputElement)) return;
+  if (!(input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement)) return;
   const field = input.dataset.field;
   if (field === "brightness") {
     // Let go after the display was replaced: the level was meant for the one before.
@@ -756,7 +778,7 @@ function onChange(event) {
   if (known) commit(known, input);
 }
 
-/** Save one field, when it holds something new that can be saved. @param {typeof FIELDS[number]} known @param {HTMLInputElement} input */
+/** Save one field, when it holds something new that can be saved. @param {typeof FIELDS[number]} known @param {HTMLInputElement|HTMLTextAreaElement} input */
 function commit(known, input) {
   const view = getState().devices.get(name);
   // A value typed for another life of the display (pixdcon restarted, the display replaced) is not sent to this one.
@@ -765,9 +787,17 @@ function commit(known, input) {
     render(getState());
     return;
   }
-  const value = known === "showGrid" ? input.checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
-  if (value !== savedField(view, known)) patch(known, value);
-  else typed.delete(String(slotOf(known, view)));
+  const value = known === "showGrid" ? /** @type {HTMLInputElement} */ (input).checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
+  const same = known === "showGrid" || known === "pollMs" ? value === savedField(view, known) : value === savedText(view, known);
+  if (!same) {
+    patch(known, value);
+    return;
+  }
+  // Back to what is saved: nothing is left to say about it.
+  const slot = String(slotOf(known, view));
+  typed.delete(slot);
+  forgetIdle((key) => key === slot);
+  render(getState());
 }
 
 /**
@@ -846,7 +876,7 @@ const paneHtml = () => `
         <fieldset class="fs-g"><legend>Name and room</legend>
           ${rowHtml("displayName", "Name", "What you call this display.", textInput("displayName", 60))}
           ${rowHtml("room", "Room", "The list of displays is sorted by room.", `${textInput("room", 40, ` list="adm-p-rooms" placeholder="${NO_ROOM}"`)}<datalist id="adm-p-rooms"></datalist>`)}
-          ${rowHtml("comment", "Note", "For you. Shown only here.", textInput("comment", 200))}
+          ${rowHtml("comment", "Note", "For you. Shown only here.", `<textarea class="input" id="adm-p-comment" data-field="comment" rows="2" autocomplete="off"></textarea>`)}
         </fieldset>
         <fieldset class="fs-g"><legend>Preview on this page</legend>
           ${rowHtml("showGrid", "Pixel grid", "Fine lines between the pixels.", `<label class="sw"><input class="vh" type="checkbox" role="switch" id="adm-p-showGrid" data-field="showGrid" aria-labelledby="adm-p-showGrid-l"><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true"></span></label>`)}

@@ -142,6 +142,8 @@
 .adm-pform .fs-unit{font-size:13px;color:var(--text-2)}
 .adm-mark{flex:1 1 100%;color:var(--text-2)}
 .adm-mark:empty{display:none}
+.adm-mark .link{margin-left:4px;text-decoration:underline}
+.adm-pform textarea.input{height:auto;min-height:64px;padding:8px 10px;line-height:20px;resize:vertical}
 .adm-mark[data-tone="bad"]{color:var(--bad)}
 
 /* Advanced: what it shows and why, the overrides on it, how it runs, help */

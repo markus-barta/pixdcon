@@ -3386,7 +3386,7 @@ const R4_KINDS = [
   },
   { name: "device scene", site: "web/js/pages/device.js:111 (scene)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/scene"], begin: (ctx) => r4Click(ctx.root.querySelector('.adm-choice[data-scene="weather"]')) },
   { name: "device mode", site: "web/js/pages/device.js:111 (mode)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/mode"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="mode"][data-mode="pause"]')) },
-  { name: "device brightness", site: "web/js/pages/device.js:111 (brightness)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="bri-mode"][data-value="override"]')), invariant: r4RangeHeld },
+  { name: "device brightness", site: "web/js/pages/device.js:111 (brightness)", page: "device", world: r4d1(), request: ["PUT", "/api/v2/devices/d1/brightness"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="bri-mode"][data-value="auto"]')), invariant: r4RangeHeld },
   {
     name: "device brightness range", site: "web/js/pages/device.js:645 (setBrightness, the range)", page: "device", world: r4d1({ override: 30 }), request: ["PUT", "/api/v2/devices/d1/brightness"],
     begin: (ctx) => {
@@ -7578,7 +7578,7 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
     ["#/devices", "displays", {}], ["#/devices/a%20b", "displays", { name: "a b" }], ["#/devices/d1/recovery", "displays", { name: "d1", recovery: "1" }],
     ["#/devices/d2/enlarged", "enlarged", { name: "d2" }], ["#/unknown", "displays", {}], ["#/devices/%zz", "displays", { name: "%zz" }], ["#///", "displays", {}],
     ["#/displays/d1", "displays", { name: "d1" }], ["#/displays/d1/advanced", "displays", { name: "d1", tab: "advanced" }], ["#/displays/d1/recovery", "displays", { name: "d1", recovery: "1" }],
-    ["#/displays/d2/enlarged", "enlarged", { name: "d2" }], ["#/displays/~recovery/recovery", "displays", { name: "~recovery", tab: "recovery" }], ["#/config/add", "displays", {}],
+    ["#/displays/d2/enlarged", "enlarged", { name: "d2" }], ["#/displays/~recovery/recovery", "displays", { name: "~recovery", tab: "recovery" }], ["#/config/add", "displays", { add: "1" }],
   ];
   for (const [hash, route, params] of examples) assert.deepEqual(router.parseHash(hash), { route, params, nav: "displays" });
   // PIXD-149: System and its sections; the old addresses of Settings, Health, the raw config and Overlays lead to them.
@@ -9558,7 +9558,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // writes, synchronously in the paint that turns or crops the picture anew.
   // Witness: the same "admin sidebar (PIXD-190 B4) …" story, its turns and crops.
   // Old: ec0552d428a5492637bc38e53dc176a3838c77ee2c6f560c55d75345bc0ec024
-  // PIXD-205 one page per display: 438 -> 431 writers; extractor and owner tags
+  // PIXD-205 one page per display: 438 -> 436 writers; extractor and owner tags
   // unchanged. Gone: displays.js's own pane of a pixel display (paintPixel,
   // paintOpts, closeOpts, paneSig, head: -15), device.js's h1, meta line, copy
   // form and missing page, model.js's facts pushes and sceneChoices. New:
@@ -9567,14 +9567,15 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // and config.json does not, by the slot of its display's life: .set on
   // input, .sent with its request, .delete when saved or that life is over),
   // refocus (the choice that had the focus), sliding.sent, tab (the address), wantRecovery,
-  // drawFields (filledFor = epoch/life, dataset.saved, value/checked/disabled
+  // headless and route.helped (one visit of an address), drawFields
+  // (filledFor = epoch/life, value/checked/disabled
   // of the Display tab's own inputs), drawBrightness (moved out of draw),
   // closeForm (form, previewFailure); router.js under, the page below Enlarge.
   // Witnesses: "r4 harness: device …" (its Display tab pieces), "r4 harness:
   // displays …", "one page per display (PIXD-205): …", the router tests, and
   // test/frames/admin.test.js.
   // Old: 6267fc51f05e07c34a3dedce5f084ca79dcabf8e3ad207a0bd7392d756b38215
-  assert.equal(digest, "7c7e1ccd0204b84c5d482b6fe9a4702fef32b8025e5a5dbd52a121076250bb37", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "346284e9cddd8f449e23722865ca674762fe727a0c15ef7be6ecdae6f8146861", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -16947,7 +16948,7 @@ test("PIXD-170: the recovery dialog names the render loop's breaker for the Pixo
 // PIXD-205, the review of the one page per display: what is typed or dragged belongs to the display it was meant for.
 test("one page per display (PIXD-205): a refused field keeps what was typed and why, also after another display was shown; what is typed when the page is left is saved to its own display", async () => {
   const calls = heldFetch();
-  const { epoch } = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
   const root = pageRoot();
   displaysPage.mount(root, { name: "d1", tab: "settings" });
   const input = (/** @type {string} */ field) => root.querySelector(`[data-field="${field}"]`);
@@ -16965,11 +16966,32 @@ test("one page per display (PIXD-205): a refused field keeps what was typed and 
     displaysPage.update({ name: "d1", tab: "settings" });
     assert.equal(input("room").value, "Kitchen", "what was refused is still there");
     assert.match(mark("room"), /^Not saved: /, "and why");
-    typeInto(input("room"), "Kitchen", "change");
+    // A browser reports no change for a field left as it was: the refusal has its own Retry.
+    click(root.querySelector('[data-act="field-retry"][data-for="room"]'));
     await settle();
-    pending(calls, "PATCH", "/devices/d1").answer(200, Object.assign(view("d1", { epoch, rev: 3 }), { room: "Kitchen" }), `${epoch}-13`);
+    const again = pending(calls, "PATCH", "/devices/d1");
+    assert.deepEqual(again.body, { room: "Kitchen" });
+    // Someone else saves another room before the answer: the field shows what is saved in the end.
+    applyDefaultEvent({ type: "device", epoch, seq: 21, stream, data: Object.assign(view("d1", { epoch, rev: 4 }), { room: "Hall" }) });
+    again.answer(200, Object.assign(view("d1", { epoch, rev: 3 }), { room: "Kitchen" }), `${epoch}-20`);
     await settle();
-    assert.equal(mark("room"), "");
+    assert.deepEqual([mark("room"), input("room").value], ["", "Hall"]);
+    typeInto(input("room"), "Attic");
+    typeInto(input("room"), "Attic", "change");
+    await settle();
+    pending(calls, "PATCH", "/devices/d1").answer(500, {});
+    await settle();
+    assert.match(mark("room"), /^Not saved: /);
+    typeInto(input("room"), "Hall");
+    typeInto(input("room"), "Hall", "change");
+    assert.equal(mark("room"), "", "back to what is saved: nothing is left to say");
+    typeInto(input("comment"), "Two\nlines");
+    typeInto(input("comment"), "Two\nlines", "change");
+    await settle();
+    const note = pending(calls, "PATCH", "/devices/d1");
+    assert.deepEqual([input("comment").localName, note.body], ["textarea", { comment: "Two\nlines" }], "a note keeps its lines");
+    note.answer(200, Object.assign(view("d1", { epoch, rev: 5 }), { room: "Hall", comment: "Two\nlines" }), `${epoch}-22`);
+    await settle();
     // Back while the cursor is in the note: a browser reports no "change" for a field that is taken away.
     typeInto(input("comment"), "By the door");
     displaysPage.update({ name: "d2", tab: "settings" });
@@ -17012,6 +17034,17 @@ test("one page per display (PIXD-205): a level dragged on a display that was rep
     typeInto(range, "60", "change");
     await settle();
     assert.deepEqual(puts(), [60], "the next one is this display's");
+    pending(calls, "PUT", "/brightness").answer(200, make(epoch, 6, 2), `${epoch}-21`);
+    await settle();
+    // Focused and not touched: a level set from elsewhere is where the next key starts from.
+    range.focus();
+    const other = make(epoch, 7, 2); other.desired.brightness = { override: 20 };
+    applyDefaultEvent({ type: "device", epoch, seq: 22, stream, data: other });
+    await settle();
+    assert.equal(range.value, "20");
+    click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
+    await settle();
+    assert.deepEqual(puts(), [60], "Fixed, pressed while it is fixed, keeps its level");
   } finally {
     devicePage.unmount();
     await drain(calls);
@@ -17027,6 +17060,7 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
   };
   bootPages((e) => [
     make("away", e, (made) => { made.health = { ...made.health, state: "offline" }; made.desired.scene.source = "ui"; made.desired.choice = { ...made.desired.choice, persisted: false, notSavedReason: "config_invalid" }; }),
+    make("over", e, (made) => { made.desired.scene.source = "overlay"; made.desired.scene.scene = "weather"; made.desired.choice = { ...made.desired.choice, persisted: false, notSavedReason: "config_invalid", overridden: true }; }),
     make("dark", e, (made) => { made.desired.mode = { value: "stop" }; }),
     make("lit", e, () => {}),
     make("mqtt", e, (made) => { made.origin = "blob"; }),
@@ -17039,6 +17073,9 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
     assert.match(root.querySelector(".adm-nowh").textContent, /lost at the next reload or restart/);
     assert.ok([...root.querySelector(".adm-nowh").querySelectorAll("a")].some((a) => a.getAttribute("href") === "#/system/config"), "and where to repair it");
     assert.deepEqual([shown("away"), shown("dark"), shown("lit")], ["Selected", "Selected", "Showing now"]);
+    displaysPage.update({ name: "over" });
+    assert.doesNotMatch(root.querySelector(".scene-note").textContent, /is saved/, "an override decides now; the choice is still not saved");
+    assert.match(root.querySelector(".adm-nowh").textContent, /Your choice is not saved: config\.json is not valid/);
     const off = () => ["displayName", "room", "comment", "showGrid", "pollMs"].map((field) => root.querySelector(`[data-field="${field}"]`).disabled);
     assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(5).fill(false), true]);
     displaysPage.update({ name: "mqtt", tab: "settings" });
@@ -17051,7 +17088,7 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
 
 test("one page per display (PIXD-205): the help follows its address: Back closes it, coming again opens it once, and the arrows walk the choices", async () => {
   const calls = heldFetch();
-  bootPages((e) => [view("d1", { epoch: e })]);
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e })]);
   const root = pageRoot();
   const open = () => fakeDocument.body.querySelectorAll(".scrim").length;
   displaysPage.mount(root, { name: "d1" });
@@ -17068,6 +17105,14 @@ test("one page per display (PIXD-205): the help follows its address: Back closes
     click(fakeDocument.body.querySelector('.scrim [data-act="close"]'));
     await settle();
     assert.equal(open(), 0, "closed is closed: no second one waited behind it");
+    applyDefaultEvent({ type: "device-removed", epoch, seq: 30, stream, data: { name: "d1", incarnation: 1 } });
+    assert.equal(root.querySelector(".adm-pixel").hidden, true, "the display is gone");
+    applyDefaultEvent({ type: "device", epoch, seq: 31, stream, data: view("d1", { epoch, rev: 9, incarnation: 2 }) });
+    await settle();
+    assert.deepEqual([root.querySelector(".adm-pixel").hidden, open()], [false, 0], "it is back; the help it was closed on stays closed");
+    displaysPage.update({ add: "1" });
+    assert.deepEqual([root.querySelector(".adm-add").open, fakeDocument.activeElement?.getAttribute("name")], [true, "name"], "the old address of Add opens its form");
+    displaysPage.update({ name: "d1" });
     const choices = root.querySelectorAll(".adm-choice");
     choices[0].focus();
     const key = (/** @type {string} */ name) => { fakeDocument.activeElement.dispatchEvent(new FakeEvent("keydown", { key: name })); return choices.indexOf(fakeDocument.activeElement); };
