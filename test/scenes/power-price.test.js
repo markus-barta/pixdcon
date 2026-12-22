@@ -39,7 +39,7 @@ async function setup(t, { instant, settings = {}, web = () => null }) {
   let changed = () => {};
   const context = {
     logger: { info() {}, debug() {}, error() {}, warn: (text) => warnings.push(text) },
-    settings: { all: () => current, subscribe: (cb) => ((changed = cb), cb(current), () => {}) },
+    settings: { all: () => current, subscribe: (cb) => ((changed = cb), queueMicrotask(() => cb(current)), () => {}) }, // as pixdcon does: a moment later
     // As the gateway does: after unsubscribeAll nothing subscribes again.
     mqtt: { released: false, subscribe(topic, cb) { if (!this.released) subscriptions.push({ topic, cb }); }, unsubscribeAll() { this.released = true; subscriptions.length = 0; } },
   };
@@ -166,7 +166,7 @@ test("power_price keeps the solar hours over a restart of the same day, and star
   assert.deepEqual(await fs.readdir(join(s.file, "..")), ["power_price-solar.json"], "no temporary file stays");
   const again = Object.create(powerPrice);
   again._boilerStatePath = s.file;
-  const context = { logger: { info() {}, warn() {} }, settings: { subscribe: (cb) => (cb({ uv_index: false }), () => {}) }, mqtt: { subscribe() {}, unsubscribeAll() {} } };
+  const context = { logger: { info() {}, warn() {} }, settings: { all: () => ({ uv_index: false }), subscribe: () => () => {} }, mqtt: { subscribe() {}, unsubscribeAll() {} } };
   await again.init(context);
   assert.equal(again._solar.hours[10], 0.5);
   await again.destroy(context);

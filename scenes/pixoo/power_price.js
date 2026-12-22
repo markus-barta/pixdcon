@@ -305,6 +305,8 @@ export default {
     this._uv = { at: 0, tried: 0, busy: false, hours: new Map() };
     this._elevation = null;
     this._brightness = { level: null, at: 0 };
+    // subscribe() calls back a moment later; the start needs the values now.
+    this._configure(context.settings.all());
     this._unsubscribe = context.settings.subscribe((values) => this._configure(values));
     this._startedAt = Date.now();
     this._timer = setInterval(() => this._poll(), 10_000);
