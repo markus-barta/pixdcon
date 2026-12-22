@@ -777,8 +777,8 @@ test("r2 finding 9, log: lines from the HTTP answer and from the stream are merg
 });
 
 test("r2 finding 10, item 11: a device that an entry of the config overlay (blob) switches off reads 'Disabled by an override', confirmed or not, and never 'disabled in config.json'", () => {
-  for (const confirmed of [true, false]) {
-    const blob = record("blob", "blob", { value: { devices: [{ name: "d1", enabled: false }, { name: "d2", scene: "clock" }] }, confirmed, restricts: null });
+  for (const [confirmed, says] of /** @type {const} */ ([[true, false], [false, false], [true, " False "]])) {
+    const blob = record("blob", "blob", { value: { devices: [{ name: "d1", enabled: says }, { name: "d2", scene: "clock" }] }, confirmed, restricts: null });
     const { store } = loadedStore([view("d1", { enabled: false }), view("d2", { enabled: false })], { overlays: [blob] });
     const state = store.getState();
     const off = state.devices.get("d1");

@@ -303,7 +303,7 @@ function paintList(list) {
   }
   // The list came or grew above the Add form someone is in (a bookmark of it opens before the list is known).
   const typing = /** @type {any} */ (document.activeElement);
-  if (rebuilt && !wide() && typing?.closest?.(".adm-addf")) typing.scrollIntoView?.({ block: "center" });
+  if (rebuilt && typing?.closest?.(".adm-addf")) typing.scrollIntoView?.({ block: "center" });
 }
 
 /** @param {{preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}} slot @param {any} ps previewState */

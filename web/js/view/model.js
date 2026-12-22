@@ -156,7 +156,8 @@ export function switchedOffBy(view, overlays) {
     ) ??
     list.find(
       (record) =>
-        record.kind === "blob" && blobEntry(record, view.name)?.enabled === false,
+        // false, or the text "false" in any case, as the server reads it (src/state/runtime-config.js saysOff).
+        record.kind === "blob" && /^\s*false\s*$/i.test(String(blobEntry(record, view.name)?.enabled)),
     ) ??
     null
   );
