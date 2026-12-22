@@ -239,11 +239,12 @@ export class RenderPool {
 
   /** Does the running job stop for others? Only when it is not the first any
    * more. An upload's decode is over sooner than any other render, so it
-   * stops for nothing but a frame's fetch. */
+   * stops for nothing but a frame's fetch: for any that waits, also behind
+   * a render of the page, as that one would start later too. */
   #givesWay() {
-    const [id, first] = this.#first();
-    if (id === this.active) return false;
-    if (this.pending.get(this.active)?.op === UPLOAD) return fetched(first.control);
+    if (this.#first()[0] === this.active) return false;
+    const upload = this.pending.get(this.active)?.op === UPLOAD;
+    if (upload) return [...this.pending.values()].some((j) => fetched(j.control));
     return [...this.pending.values()].some(
       (j) => !j.control?.background && this.#canPreempt(j.op, j.control),
     );

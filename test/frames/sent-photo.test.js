@@ -1308,6 +1308,30 @@ test("sent photo: a damaged record in a clients.json that can be read does not d
   }
 });
 
+test("sent photo: a wake that names no photo where one belongs does not stop the other frames from loading (PIXD-197)", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  assert.equal(s.current()?.guid, guid);
+  assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { name: "second" })).status, 201);
+  await s.frames().stop();
+  const file = join(s.dir, "clients.json");
+  const backup = await readFile(file, "utf8");
+  for (const next of [5, true, { guid: "b" }, ["b"]]) {
+    const data = JSON.parse(backup);
+    assert.ok(data.clients.paper.wake?.base?.playlist, "a wake is on record");
+    data.clients.paper.wake.base.playlist.next = next;
+    await writeFile(file, JSON.stringify(data));
+    await s.restart();
+    assert.deepEqual([...s.frames().clients.clients.keys()].sort(), ["paper", "second"], JSON.stringify(next));
+    assert.equal(s.frames().clients.get("paper").wake, null, "that wake is not gone back to");
+    assert.equal(s.current()?.guid, guid);
+    await keeps(s, [guid]);
+    await s.frames().stop();
+  }
+  await s.restart();
+});
+
 test("sent photo: an upload's original that cannot be deleted is tried again until it is gone, also with no frame left (PIXD-197)", async (t) => {
   const s = await shown(t);
   const decode = s.render.sentPhoto;

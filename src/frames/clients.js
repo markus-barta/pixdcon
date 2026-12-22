@@ -1732,7 +1732,9 @@ function reviveWake(v) {
   const pointer = (/** @type {any} */ p) =>
     p && typeof p.guid === "string" && Number.isFinite(p.since) && typeof p.etag === "string";
   if (!v || !Number.isFinite(v.at) || typeof v.signature !== "string" || !v.base?.playlist ||
-      (v.base.current && !pointer(v.base.current))) return null;
+      (v.base.current && !pointer(v.base.current)) ||
+      // A photo's id or none: what is read here must not stop the other frames from loading.
+      !["string", "undefined"].includes(typeof (v.base.playlist.next ?? undefined))) return null;
   const { current, playlist, testCard, comparisonPhoto, resumeNormal } = v.base;
   return {
     at: v.at,

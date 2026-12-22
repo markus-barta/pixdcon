@@ -493,13 +493,25 @@ test("render pool: an upload's decode that runs, or is about to run again, stops
   assert.deepEqual(order, ["probe", "upload", "ahead"]);
   assert.equal(pool.worker, worker, "nothing was interrupted");
 
-  // A page's render keeps its place before the probe's. The upload that runs would gain that one nothing by stopping.
+  // A page's render keeps its place before a frame's long one, the probe's or the real GET's. The upload that runs
+  // stops all the same: the frame would wait for its decode as well.
+  for (const [name, frame] of /** @type {const} */ ([["probe", probe], ["fetch", () => pool.renderSpectra(file, {}, control("fetch", false, true))]])) {
+    order = [];
+    asked = 0;
+    work = [upload(), pool.renderSpectra(file, {}, control("page", false, false))];
+    await until(() => order.includes("upload"));
+    await Promise.all([...work, frame()]);
+    assert.deepEqual(order, ["upload", "upload stops", "page", name, "upload"]);
+    assert.equal(asked, 2, "the upload was let in twice, not more");
+  }
+
+  // Without a frame it stops for nobody.
   order = [];
   asked = 0;
-  work = [upload(), pool.renderSpectra(file, {}, control("page", false, false))];
+  work = [upload()];
   await until(() => order.includes("upload"));
-  await Promise.all([...work, probe()]);
-  assert.deepEqual(order, ["upload", "page", "probe"]);
+  await Promise.all([...work, pool.renderSpectra(file, {}, control("page", false, false))]);
+  assert.deepEqual(order, ["upload", "page"]);
 
   // A full queue: an upload is refused rather than taking a probe's place.
   const tight = new RenderPool({ clock: systemClock(), logger: quiet, maxPending: 2, reserve: 0 });
