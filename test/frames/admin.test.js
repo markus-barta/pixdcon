@@ -235,9 +235,39 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   assert.match(page, /if \(img\) paintThumb\(img, frame \? frameThumb\(frame\) : "", Date\.now\(\)\);/);
   assert.match(page, /for \(const img of host\.querySelectorAll\("\.adm-thumb img"\)\) \{\s*img\.addEventListener\("load", onThumb\);\s*img\.addEventListener\("error", onThumb\);\s*\}/);
   assert.doesNotMatch(page, /img\.hidden = !src/);
-  const css = await readFile(new URL("../../web/admin.css", import.meta.url), "utf8");
-  assert.match(css, /\.adm-thumb\[data-pic="none"\]::before\{content:"";display:block;box-sizing:border-box;width:60px;height:44px;/);
-  assert.match(css, /\.adm-thumb\[data-look="paper"\]\[data-pic="none"\]::before\{width:58px;border:4px solid #1c1c1e;border-radius:4px\}/);
+  // Without a picture the drawing stays: the frame with an empty panel.
+  assert.match(page, /<span class="dv" data-kind="\$\{e\.look\}" data-rot="0"><span class="dv-body"><span class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden><\/span><\/span><\/span>/);
+});
+
+test("PIXD-201: every frame hangs in its drawing as it hangs on the wall, by the rule of its card", () => {
+  const eink = { type: "inkplate", capabilities: ["images"] };
+  const open = { type: "openpaper", capabilities: ["images"], settings: { orientation: "auto" } };
+  for (const turn of [0, 90, 180, 270]) {
+    assert.equal(model.turnOf({ ...eink, settings: { orientation: turn } }), turn);
+    assert.equal(model.turnOf({ type: "ipad", capabilities: ["commands"], settings: { orientation: turn } }), turn);
+    assert.equal(model.turnOf({ ...open, effectiveOrientation: { buffer: turn } }), turn, "Auto hangs as the sensor says");
+  }
+  // Nothing said, or nothing known: an e-paper frame as its panel is made, an iPad across.
+  assert.equal(model.turnOf(open), 0);
+  assert.equal(model.turnOf({ ...eink, settings: { orientation: 45 } }), 0);
+  assert.equal(model.turnOf({ type: "ipad", capabilities: [] }), 90);
+  // The card has the same rule.
+  assert.match(frames, /const turn = frame\.type === "openpaper" && frame\.effectiveOrientation\?\.buffer != null\s*\? frame\.effectiveOrientation\.buffer\s*: Number\(frame\.settings\?\.orientation\);/);
+  assert.match(page, /if \(device && frame\) hangThumb\(device, img, frame, e\.look\);/);
+  assert.equal(model.frameEntry({ name: "o", ...open }).look, "openpaper", "a colour panel in a wooden frame, not the Inkplate's grey one");
+});
+
+test("PIXD-201: a device is drawn once, in devices.css, for the sidebar and the card; the OpenPaper L is black wood, a white passe-partout and its panel, to scale", async () => {
+  const [index, admin, card, devices] = await Promise.all([web("index.html"), web("admin.css"), web("frames/frames.css"), web("frames/devices.css")]);
+  const at = (/** @type {string} */ href) => index.indexOf(`href="${href}"`);
+  assert.ok(at("/frames/frames.css") > 0 && at("/frames/frames.css") < at("/frames/devices.css") && at("/frames/devices.css") < at("/admin.css"));
+  for (const [name, css] of Object.entries({ admin, card })) assert.doesNotMatch(css, /\.dv-(?:body|screen)\{(?!border-radius)|\.dv-body::|grayscale/, `${name}: no second drawing`);
+  // 320 × 400 mm outside, 200 × 268 mm of picture: upright, and across with the panel turned in it.
+  const upright = /\.dv\[data-kind="openpaper"\] \.dv-screen\{inset:([\d.]+)% ([\d.]+)%;/.exec(devices);
+  assert.deepEqual(upright?.slice(1).map(Number), [(100 * (400 - 268)) / 2 / 400, (100 * (320 - 200)) / 2 / 320]);
+  const across = /\[data-rot="270"\]\) \.dv-screen\{inset:auto;top:50%;left:50%;width:([\d.]+)%;height:([\d.]+)%;transform:translate\(-50%,-50%\) rotate\(90deg\)\}/.exec(devices);
+  assert.deepEqual(across?.slice(1).map(Number), [(100 * 200) / 400, (100 * 268) / 320]);
+  assert.match(devices, /--wood:calc\(16 \* var\(--mm\)\);aspect-ratio:4\/5;/);
 });
 
 // --- PIXD-191: the shared rules of the polish pass, pinned in the stylesheets and the markup they are written for ---

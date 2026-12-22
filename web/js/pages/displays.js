@@ -27,6 +27,7 @@
  */
 
 import { addOpenPaper, openPaperPreview, openPaperAddReady, paintOpenPaperAdd } from "../../frames/openpaper.js";
+import { tabletStyle } from "../../frames/crop-preview.js";
 import { request } from "../api.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
@@ -36,7 +37,7 @@ import { deviceSlot, forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { getSession } from "../session.js";
 import { deviceStatus, pageCondition, previewState, sceneName, showingNow, sizeOf, waitingSettingsLine } from "../view/model.js";
-import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoices, tabOf } from "../view/displays-model.js";
+import { NO_ROOM, byRoom, displayHash, fitOf, frameEntry, pixelEntry, showChoices, tabOf, turnOf } from "../view/displays-model.js";
 import { framesData } from "../../frames/shared.js";
 import { chipsHtml, presence } from "../../frames/parts.js";
 
@@ -120,8 +121,14 @@ function stateOf(entry, now) {
 /** @param {any} frame @returns {string} the address of a frame's picture, "" without one */
 function frameThumb(frame) {
   if(frame.type==="openpaper") return openPaperPreview(frame,framesData()?.render?.frames?.[frame.name])?.src??"";
-  if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images"))
-    return `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(`${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`)}`;
+  if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images")) {
+    // As in its card (frames.js pictureOf): the photo chosen to come next, else the one pixdcon says it is at.
+    const render = framesData()?.render?.frames?.[frame.name];
+    const at = `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?`;
+    if (typeof render?.next?.guid === "string" && typeof render.next.previewKey === "string") return `${at}photo=${encodeURIComponent(render.next.guid)}&r=${encodeURIComponent(render.next.previewKey)}`;
+    return `${at}r=${encodeURIComponent(String(render?.showing?.previewKey ?? render?.showing?.id ?? `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`))}`;
+  }
+  if (frame.smartPreview) return `/api/v2/frames/photos/${encodeURIComponent(frame.smartPreview.guid)}.jpg?r=${encodeURIComponent(frame.smartPreview.source)}`;
   const id = frame.state?.photo?.id;
   return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) ? `/api/v2/frames/photos/${encodeURIComponent(id)}.jpg?r=1` : "";
 }
@@ -129,7 +136,7 @@ function frameThumb(frame) {
 /**
  * A frame's picture in the sidebar, by what the page knows of it: shown once it loaded, and never a broken image.
  * While it is not there (not asked for yet, not rendered, pixdcon busy) the row shows the drawn frame alone
- * (admin.css `.adm-thumb[data-pic]`). A picture that could not be had is asked for again after a pause that
+ * (devices.css: the panel empty). A picture that could not be had is asked for again after a pause that
  * doubles (8 s to about a minute), and at once when its address changes: a new render has a new one.
  *
  * @param {HTMLImageElement} img the row's picture @param {string} src its address, "" without one @param {number} now
@@ -151,6 +158,21 @@ export function paintThumb(img, src, now) {
   // The picture on screen stays until its successor loaded; one that failed, or none yet, shows nothing of an image.
   img.hidden = state.pic !== "ready" && !(state.pic === "loading" && state.shown === "1");
   if (slot) setAttr(slot, "data-pic", img.hidden ? "none" : "ready");
+}
+
+/**
+ * A frame's drawing in the sidebar hangs as the frame does (devices.css), its picture cut as the frame cuts it. An
+ * e-paper frame's picture is its panel's buffer and turns with the panel; the iPad keeps its photo upright itself.
+ *
+ * @param {HTMLElement} device @param {HTMLElement|null} img @param {any} frame @param {string} look
+ */
+function hangThumb(device, img, frame, look) {
+  const turn = turnOf(frame);
+  setAttr(device, "data-rot", String(turn));
+  if (look !== "pad" || !img) return;
+  const fit = frame.settings?.fit;
+  setAttr(device, "data-fit", fit === "smart" || fit === "fit" ? "fit" : "fill");
+  setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
 }
 
 /** @param {Event} event a sidebar picture arrived or could not be had: the row is painted for it at once */
@@ -188,7 +210,7 @@ function paintList(list) {
         <ul class="adm-rows">${group.entries
           .map(
             (e) => `<li><a class="adm-row" href="${displayHash(e.id)}" data-id="${esc(e.id)}">
-              <span class="adm-thumb" data-look="${e.look}">${e.kind === "frame" ? `<img alt="" decoding="async" hidden>` : ""}</span>
+              <span class="adm-thumb">${e.kind === "frame" ? `<span class="dv" data-kind="${e.look}" data-rot="0"><span class="dv-body"><span class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden></span></span></span>` : `<span class="px" data-look="${e.look}"></span>`}</span>
               <span class="adm-row-t"><span class="adm-row-n">${esc(e.title)}</span><span class="adm-row-s"><span class="adm-badge">${esc(e.badge)}</span><span class="adm-row-c"></span></span></span>
               <span class="adm-row-r"><span class="adm-row-d"></span><span class="adm-row-b num"></span></span>
             </a></li>`,
@@ -205,7 +227,7 @@ function paintList(list) {
     }
     for (const e of list)
       if (e.kind === "pixel") {
-        const slot = /** @type {HTMLElement|null} */ (built.get(e.id)?.querySelector(".adm-thumb") ?? null);
+        const slot = /** @type {HTMLElement|null} */ (built.get(e.id)?.querySelector(".px") ?? null);
         if (slot) thumbs.set(e.id, { preview: createPixelPreview(slot, { scale: 1, grid: false, box: "css", size: e.look === "pixoo" ? { width: 64, height: 64 } : { width: 32, height: 8 } }), frame: undefined, key: "" });
       }
   }
@@ -234,6 +256,8 @@ function paintList(list) {
       const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === e.name);
       const img = /** @type {HTMLImageElement|null} */ (row.querySelector(".adm-thumb img"));
       if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now());
+      const device = /** @type {HTMLElement|null} */ (row.querySelector(".dv"));
+      if (device && frame) hangThumb(device, img, frame, e.look);
     }
   }
 }
@@ -400,7 +424,7 @@ function paintPixel(view, state) {
   if (paneSig !== lifeOf(view) || !pane.querySelector(".adm-head")) {
     paneSig = lifeOf(view);
     closeOpts();
-    pane.innerHTML = `<header class="adm-head"><div class="adm-pv" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div><section class="adm-opts settings-host" aria-label="Options of what it shows" hidden></section>`;
+    pane.innerHTML = `<header class="adm-head"><div class="adm-pv px" data-look="${entry.look}"></div><div class="adm-ht"></div></header><div class="adm-tabw"></div><div class="adm-tabp" role="tabpanel"></div><section class="adm-opts settings-host" aria-label="Options of what it shows" hidden></section>`;
     if (head) head.preview.destroy();
     const host = /** @type {HTMLElement} */ (pane.querySelector(".adm-pv"));
     head = { name: view.name, preview: createPixelPreview(host, { scale: view.type === "pixoo" ? 4 : 8, grid: false, box: "css", size: sizeOf(view), label: `What ${entry.title} shows` }), frame: undefined, key: "" };

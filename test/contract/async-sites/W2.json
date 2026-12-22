@@ -418,7 +418,7 @@
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
     },
     {
-      "site": "web/js/pages/displays.js:862",
+      "site": "web/js/pages/displays.js:886",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -426,7 +426,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:863",
+      "site": "web/js/pages/displays.js:887",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -434,7 +434,7 @@
       "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
-      "site": "web/js/pages/displays.js:864",
+      "site": "web/js/pages/displays.js:888",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -443,7 +443,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:865",
+      "site": "web/js/pages/displays.js:889",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "the arrow keys in the sidebar and the tab bar",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -452,7 +452,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:866",
+      "site": "web/js/pages/displays.js:890",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -460,7 +460,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:867",
+      "site": "web/js/pages/displays.js:891",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Display Admin (and, read at the same time, the frames part's newest answer from frames/shared.js)",
       "metadata": "none: the store calls it after a change it applied",
@@ -468,7 +468,7 @@
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
-      "site": "web/js/pages/displays.js:203",
+      "site": "web/js/pages/displays.js:225",
       "id": "listener:img.addEventListener(\"load\")#1",
       "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
       "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",
@@ -477,7 +477,7 @@
       "test": "test/frames/admin.test.js: admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded"
     },
     {
-      "site": "web/js/pages/displays.js:204",
+      "site": "web/js/pages/displays.js:226",
       "id": "listener:img.addEventListener(\"error\")#1",
       "input": "a frame's picture in the Display Admin's sidebar arrived, or could not be had",
       "metadata": "the <img> itself: the address it was given, how often it failed, when it is tried again",

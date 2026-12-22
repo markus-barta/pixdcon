@@ -19,24 +19,30 @@
 .adm-group{margin-top:14px}
 .adm-room{padding:0 10px 6px;font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
 .adm-rows{list-style:none;margin:0;padding:0;display:grid;gap:2px}
-.adm-row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;color:var(--text);text-decoration:none;position:relative;transition:background-color .12s ease}
+.adm-row{display:grid;grid-template-columns:72px minmax(0,1fr) auto;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;color:var(--text);text-decoration:none;position:relative;transition:background-color .12s ease}
 .adm-row:hover{background:var(--tint)}
 .adm-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .adm-row[aria-current="page"]{background:var(--tint-2)}
 .adm-row[aria-current="page"]::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:2px;background:var(--accent)}
-.adm-thumb{display:grid;place-items:center;width:64px;height:40px}
-.adm-thumb[data-look="pixoo"]{height:56px}
-.adm-thumb .pv{width:auto;max-width:64px;height:auto;max-height:56px;border-radius:3px;background:#000}
-.adm-thumb[data-look="pixoo"] .pv{width:56px;height:56px}
-.adm-thumb[data-look="ulanzi"] .pv{width:64px;height:16px}
-.adm-thumb .pv-empty{width:56px;height:56px;border-radius:3px;font-size:0;overflow:hidden}
-.adm-thumb[data-look="ulanzi"] .pv-empty{width:64px;height:16px}
-.adm-thumb img{display:block;max-width:64px;max-height:44px;border-radius:4px;box-shadow:0 0 0 1px var(--line);object-fit:cover}
-.adm-thumb[data-look="pad"] img{width:60px;height:44px;border:3px solid #f2efe9;border-radius:6px}
-.adm-thumb[data-look="paper"] img{width:58px;height:44px;border:4px solid #1c1c1e;border-radius:4px;filter:grayscale(1)}
-/* A frame without its picture (none yet, not rendered, not to be had): the frame alone, drawn; never a broken image (displays.js paintThumb). */
-.adm-thumb[data-pic="none"]::before{content:"";display:block;box-sizing:border-box;width:60px;height:44px;border:3px solid #f2efe9;border-radius:6px;background:var(--tint-2);box-shadow:0 0 0 1px var(--line)}
-.adm-thumb[data-look="paper"][data-pic="none"]::before{width:58px;border:4px solid #1c1c1e;border-radius:4px}
+/* The display itself, small: a frame is devices.css's .dv, a pixel display its .px case. Each hangs as it does on the
+   wall, across or upright, in a box of one width, so the names stay in line. A frame without its picture (none yet,
+   not rendered, not to be had) is the frame with an empty panel, never a broken image (displays.js paintThumb). */
+.adm-thumb{display:grid;place-items:center;width:72px;min-height:44px}
+.adm-thumb .dv{width:72px;border-radius:2.5px;box-shadow:0 3px 6px -3px rgba(16,24,40,.5)}
+.adm-thumb .dv[data-kind="pad"]{border-radius:7.4%/11.1%}
+.adm-thumb .dv[data-kind="openpaper"]{border-radius:1px}
+.adm-thumb .dv[data-kind="openpaper"]:is([data-rot="0"],[data-rot="180"]){width:51px}
+.adm-thumb .dv[data-kind="paper"]:is([data-rot="90"],[data-rot="270"]){width:51px}
+.adm-thumb .dv[data-kind="pad"]:is([data-rot="0"],[data-rot="180"]){width:43px;border-radius:11.1%/7.4%}
+.adm-thumb .px{box-shadow:inset 0 0 0 .5px rgba(255,255,255,.16),0 3px 6px -3px rgba(16,24,40,.5)}
+.adm-thumb .px[data-look="pixoo"]{padding:3px;border-radius:3px}
+.adm-thumb .px[data-look="ulanzi"]{padding:4.5px 4px;border-radius:4px}
+.adm-thumb .px[data-look="ulanzi"]::before{inset:1px;border-radius:3px}
+.adm-thumb .px[data-look="ulanzi"]::after{height:1px}
+.adm-thumb .px .pv{box-shadow:none}
+.adm-thumb .px[data-look="pixoo"] .pv{width:56px;height:56px}
+.adm-thumb .px[data-look="ulanzi"] .pv{width:64px;height:16px}
+.adm-thumb .pv-empty{font-size:0;overflow:hidden}
 .adm-row-t{display:grid;gap:3px;min-width:0}
 .adm-row-n{font-size:14px;line-height:19px;font-weight:550;overflow-wrap:anywhere}
 .adm-row-s{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px;line-height:16px;color:var(--text-3)}
@@ -55,7 +61,8 @@
 /* The name stands beside the preview while it has 240 px there; with less (a pane of about 520 px at a 980 px
    window) it goes under it, whole, as on a phone. */
 .adm-head{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;padding-bottom:22px}
-.adm-pv{flex:none;display:grid;place-items:center;padding:10px;border-radius:12px;background:#0b0c0e;box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 14px 28px -18px rgba(16,24,40,.6)}
+/* the display in its case: devices.css .px */
+.adm-pv{flex:none}
 .adm-pv[data-look="pixoo"] .pv{width:256px;height:256px}
 .adm-pv[data-look="ulanzi"] .pv{width:320px;height:80px}
 .adm-pv .pv-empty{width:256px;height:256px}
@@ -156,7 +163,7 @@
   .adm-head{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px}
   .adm-ht{flex:none}
   .adm-pv[data-look="pixoo"] .pv,.adm-pv .pv-empty{width:min(256px,calc(100vw - 84px));height:auto;aspect-ratio:1}
-  .adm-pv[data-look="ulanzi"] .pv,.adm-pv[data-look="ulanzi"] .pv-empty{width:min(320px,calc(100vw - 84px));height:auto;aspect-ratio:4}
+  .adm-pv[data-look="ulanzi"] .pv,.adm-pv[data-look="ulanzi"] .pv-empty{width:min(320px,calc(100vw - 104px));height:auto;aspect-ratio:4}
   .adm-tabs{display:flex}
   .adm-tab{flex:1;text-align:center;padding:6px 8px}
   .adm-choice{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "d" "fit";gap:4px}
