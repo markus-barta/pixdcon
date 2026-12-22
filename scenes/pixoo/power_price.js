@@ -4,7 +4,8 @@
  * Markus's POWER_PRICE_RENDERER from Node-RED (hsb1, flow "Pixoo [wz]", 2025-06-05): layout, sizes, colours and
  * pictures are its own.
  *
- *   y 0-9:   clock | house battery | price now in ct/kWh, whole from 10 ct on, one decimal below
+ *   y 0-9:   clock | house battery, or the date as a calendar page or in figures, or nothing (setting beside_clock, PIXD-215) |
+ *            price now in ct/kWh, whole from 10 ct on, one decimal below
  *   y 10-19: solar yield per hour, 1 px per kWh: got (yellow, from the top), forecast (dark, from the bottom); kWh today.
  *            The bars stay inside the panel's darker border, y 11-18: 8 kWh at most (PIXD-213)
  *   y 19-28: sun with the UV index of this hour and the next, moon in its phase
@@ -19,6 +20,7 @@
  *   total_history  hours, and today's kWh: the one above
  *   now_history    hours, and the kW produced now, orange with a unit of its own, where the kWh stand otherwise
  *   total_now      no hours: kW now on the left, kWh today on the right, at the same place all day
+ * While the plant makes nothing, the two layouts with kW give way to the first one (setting solar_at_zero, PIXD-215).
  * The kW are "--" once the battery has not reported for 5 minutes. The forecast's kWh are in the first layout only.
  * Neither they nor the battery's charge are taken from the broker's stored message, or from one whose own Timestamp is
  * older than that.
@@ -41,7 +43,7 @@
  *   https://air-quality-api.open-meteo.com/v1/air-quality   UV index per hour, as in home.js
  *   homeassistant/sun/sun/elevation   brightness, and day or night for sun and moon
  *
- * The settings switch the battery and the UV index off; an empty topic switches its part off as well, so the scene also works where there is no solar plant and no battery.
+ * The settings take the battery and the UV index away; an empty topic switches its part off as well, so the scene also works where there is no solar plant and no battery.
  */
 
 import { createHash } from "node:crypto";
@@ -87,6 +89,8 @@ const SOLAR_TOP = 11; // the first row inside the solar panel
 const SOLAR_ROWS = 8;
 const POWER = [255, 150, 60]; // kW now: never the yellow of the kWh
 const PAST_DAY = [255, 176, 0];
+const DATE = [200, 200, 200]; // today's: never the amber of a past day
+const PAGE = { paper: [190, 190, 190], top: [215, 25, 25], ink: [15, 15, 15] };
 
 // --- values ------------------------------------------------------------------
 
@@ -275,15 +279,22 @@ async function drawGrid(d) {
 }
 
 /** "3.12." from x on, with the year when it is not this one. The points take 1 px, so the longest fits. */
-async function drawDate(d, day, thisYear, x, y) {
+async function drawDate(d, day, thisYear, x, y, color = PAST_DAY) {
   const [year, month, date] = day.split("-").map(Number);
   const parts = [`${date}`, `${month}`, year === thisYear ? "" : String(year % 100).padStart(2, "0")];
   for (const [i, part] of parts.entries()) {
-    await d.drawTextRgbaAligned(part, [x, y], [...PAST_DAY, 255], "left");
+    await d.drawTextRgbaAligned(part, [x, y], [...color, 255], "left");
     x += part.length * 4;
-    if (i < 2) d._blendPixel(x, y + 4, ...PAST_DAY, 255);
+    if (i < 2) d._blendPixel(x, y + 4, ...color, 255);
     x += 2;
   }
+}
+
+/** A page of a tear-off calendar, 9 x 8, where the battery stands otherwise. */
+async function drawPage(d, day) {
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 9; x++) d._blendPixel(29 + x, 1 + y, ...(y < 2 ? PAGE.top : PAGE.paper), 255);
+  const date = String(Number(day.slice(8)));
+  await d.drawTextRgbaAligned(date, [date.length === 1 ? 32 : 30, 3], [...PAGE.ink, 255], "left");
 }
 
 /** `height` rows from the line up, the topmost at `topAlpha`. */
@@ -348,7 +359,18 @@ export default {
   history: { first: "2013-12-22" },
 
   settingsSchema: {
-    show_battery: { type: "boolean", label: "House battery, with its charging sign", group: "Show", default: true },
+    beside_clock: {
+      type: "enum",
+      label: "Next to the clock",
+      group: "Show",
+      default: "battery",
+      options: [
+        { value: "battery", label: "House battery, with its charging sign" },
+        { value: "page", label: "Calendar page" },
+        { value: "date", label: "Date" },
+        { value: "nothing", label: "Nothing" },
+      ],
+    },
     uv_index: { type: "boolean", label: "UV index (from open-meteo.com)", group: "Show", default: true },
     solar_view: {
       type: "enum",
@@ -361,6 +383,7 @@ export default {
         { value: "total_now", label: "Total kWh and current kW" },
       ],
     },
+    solar_at_zero: { type: "boolean", label: "At 0 kW, show total kWh and history", group: "Show", default: true },
     bri_day: { type: "int", label: "Day Brightness", group: "Brightness", default: 100, min: 1, max: 100, step: 1 },
     bri_night: { type: "int", label: "Night Brightness", group: "Brightness", default: 7, min: 1, max: 100, step: 1 },
     price_topic: {
@@ -489,7 +512,11 @@ export default {
       const at = measuredAt(status, now);
       if (now - at > BATTERY_STALE) return;
       if (Number.isFinite(status.USOC)) this._battery = { percent: status.USOC, charging: status.BatteryCharging === true, discharging: status.BatteryDischarging === true, at };
-      if (Number.isFinite(status.Production_W)) this._production = { kw: Math.max(0, status.Production_W) / 1000, at };
+      if (Number.isFinite(status.Production_W)) {
+        const kw = Math.max(0, status.Production_W) / 1000;
+        // Nothing is made: what would read 0,0. It ends a little higher, so dusk does not flip the layout back and forth.
+        this._production = { kw, at, none: kw < 0.05 || (kw < 0.1 && this._production?.none === true) };
+      }
     });
     on("homeassistant/sun/sun/elevation", (message) => {
       this._elevation = numberOf(message) ?? this._elevation;
@@ -690,7 +717,8 @@ export default {
   /** The solar row, in the layout of the setting (header). `past`: a past day, which has no kW now and no forecast. */
   async _drawSolarRow(device, { solar, forecast, past, shift, ms }) {
     const images = this._images;
-    const view = this._cfg.solar_view;
+    const production = !past && this._production && ms - this._production.at <= BATTERY_STALE ? this._production : null;
+    const view = this._cfg.solar_at_zero && production?.none ? "total_history" : this._cfg.solar_view;
     const split = view === "total_now";
     const power = !past && (view === "now_history" || split);
     picture(device, images["header-solar"], 0, 10);
@@ -702,7 +730,7 @@ export default {
     if (power) {
       const right = split ? 17 : shift ? 50 : 11;
       if (split) picture(device, images.kw, right + 2, 13, 250);
-      if (this._production && ms - this._production.at <= BATTERY_STALE) await amount(device, this._production.kw, right, 13, [...POWER, 255]);
+      if (production) await amount(device, production.kw, right, 13, [...POWER, 255]);
       else await device.drawTextRgbaAligned("--", [right, 13], [...POWER, 160], "right");
       if (!split) return;
     }
@@ -754,15 +782,21 @@ export default {
       await device.drawTextRgbaAligned(text, [x, 2], [255, 255, 255, alpha], "left");
     }
 
-    const { show_battery: showBattery, battery_topic: batteryTopic, solar_topic: solarTopic, uv_index: showUv } = this._cfg;
-    if (!past && showBattery && batteryTopic.trim()) drawBattery(device, images, this._battery && ms - this._battery.at <= BATTERY_STALE ? this._battery : null, 10 + Math.floor(245 * wave(10_500)));
+    const { beside_clock: beside, battery_topic: batteryTopic, solar_topic: solarTopic, uv_index: showUv } = this._cfg;
+    const today = dayOf(now);
+    // A past day has its date in place of the clock, and none of these.
+    if (!past && beside === "page") await drawPage(device, today);
+    else if (!past && beside === "date") {
+      // In the middle between the clock and the widest price (45 on; "-9,5" is wider and stands closer).
+      const [, month, date] = today.split("-").map(Number);
+      await drawDate(device, today, now.getFullYear(), 25 + Math.floor((19 - (4 * `${date}${month}`.length + 3)) / 2), 2, DATE);
+    } else if (!past && beside === "battery" && batteryTopic.trim()) drawBattery(device, images, this._battery && ms - this._battery.at <= BATTERY_STALE ? this._battery : null, 10 + Math.floor(245 * wave(10_500)));
 
     const price = prices.get(hourOf(now.getTime()));
     picture(device, images.cent, 56, 2, 250);
     if (price === undefined) await device.drawTextRgbaAligned("--", [56, 2], [255, 255, 255, 130], "right");
     else await amount(device, price, 56, 2, [255, 255, 255, 255]);
 
-    const today = dayOf(now);
     const { solar: counted, days } = this._plant;
     // A day that ended a moment ago is still the one being counted, until the next one's first value.
     const solar = counted?.day === today ? (!past || this._isWhole(counted) ? counted : null) : ((past && days.get(today)) ?? null);
