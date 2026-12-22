@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
 import sharp from "sharp";
-import { fillCrop } from "./photo-layout.js";
+import { fillCrop, withPhoto } from "./photo-layout.js";
 
 /** @typedef {{width:number,height:number}} Size */
 /** @typedef {Size & {left:number,top:number}} Rect */
@@ -196,11 +196,13 @@ async function content(input, image, crop) {
   return { ...crop, [across ? "left" : "top"]: Math.round(fraction * room) };
 }
 
-/** @param {Photo} photo @param {Size} shape @param {Face[]} detections @param {boolean} [failed] */
+/** @param {Photo} photo @param {Size} shape @param {Face[]} detections @param {boolean} [failed]
+ * @throws PHOTO_READ_FAILED: no decision, so none is kept for a file that can be read later (PIXD-198) */
 export async function automatic(photo, shape, detections, failed = false) {
   let image = { width: photo.width, height: photo.height };
+  const bytes = await withPhoto(photo.file, async (bytes) => bytes);
   try {
-    const meta = await sharp(photo.file, { failOn: "error" }).metadata();
+    const meta = await sharp(bytes, { failOn: "error" }).metadata();
     image = {
       width: meta.autoOrient?.width ?? meta.width,
       height: meta.autoOrient?.height ?? meta.height,
@@ -226,7 +228,7 @@ export async function automatic(photo, shape, detections, failed = false) {
   else if (!manualRect(fill, image, shape)) fallback = "aspect does not fit";
   else if (!kept.length) {
     try {
-      crop = await content(photo.file, image, fill);
+      crop = await content(bytes, image, fill);
     } catch {
       // Analysis is optional. Cache a normal fit decision so the renderer
       // can display the source or count its own decode failure.

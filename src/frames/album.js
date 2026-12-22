@@ -11,8 +11,9 @@
  *   - incremental: a photo is kept as photos/<guid>.<jpg|png> and never
  *     downloaded again while that file is there; only missing photos are
  *     asked for. One exception: a file that exists but cannot be read
- *     (`recheck`, PIXD-178) is fetched again and replaced. Leftover *.part
- *     files are removed after every sync.
+ *     (`recheck`, PIXD-178) is fetched again, and replaced once the new
+ *     bytes decode. When that does not help, the next try waits longer each
+ *     time, a day at most. Leftover *.part files are removed after every sync.
  *   - file type: keep only JPEG or PNG. Try smaller candidates when the
  *     bytes are unsupported. Sources may also require a Sharp decode.
  *     A missing link or a failed download is not a reason to take a smaller
@@ -132,6 +133,7 @@ import { systemClock } from "../core/clock.js";
 /** @typedef {import("./album-source.js").Wanted} Wanted */
 /** @typedef {import("./album-source.js").Source} Source */
 /** @typedef {{name: string, bytes: number}} Present */
+/** @typedef {{count: number, until: number}} Repair */
 
 const SOURCES = [sharedstreams, photosSharedAlbum];
 /** The process ran out of something: says nothing about the file it wanted. */
@@ -168,6 +170,8 @@ const TIMEOUT_MS = 40_000;
 const DOWNLOAD_FACTOR = 3;
 const START_DELAY_MS = 5_000;
 const RETRY_DELAY_MS = 2_000;
+/** The longest wait before the same photo's file is replaced again. */
+const REPAIR_MAX_MS = 24 * 60 * 60 * 1000;
 const TIMED_OUT = Symbol("timed out");
 /** mirrorAlbum after a mirror that could not be removed: equal to no album, so its files are foreign. */
 const UNKNOWN_ALBUM = "-";
@@ -479,6 +483,8 @@ export class AlbumSync {
     this.byGuid = new Map();
     /** Photos whose mirrored file could not be read (recheck). @type {Set<string>} */
     this.doubted = new Set();
+    /** Their photos downloaded again: how often in a row, and when the next time may be. @type {Map<string, Repair>} */
+    this.repairs = new Map();
     /** @type {string|null} the album (albumId) the files on disk belong to, null when unknown */
     this.mirrorAlbum = null;
     /** @type {string|null} Adapter of the published index, independent of the pending link. */
@@ -632,6 +638,16 @@ export class AlbumSync {
    * @param {string} guid */
   recheck(guid) {
     this.doubted.add(guid);
+  }
+
+  /** The file is about to be replaced. The disk or the album's own copy can be at fault, and then the new one is no
+   * better: the next time waits, twice as long as the last. Half an interval less, as no sync is on the dot.
+   * @param {string} guid @returns {Repair} */
+  repair(guid) {
+    const now = this.now();
+    const last = this.repairs.get(guid);
+    const count = last && now < last.until + REPAIR_MAX_MS ? last.count + 1 : 1;
+    return { count, until: now + Math.min(REPAIR_MAX_MS, this.intervalMs * (2 ** count - 0.5)) };
   }
 
   /** @returns {AlbumStatus} */
@@ -930,7 +946,7 @@ export class AlbumSync {
       const file = present.get(guid);
       const why = file && wanted.has(guid) ? await unreadable(join(photosDir, file.name)) : null;
       if (why === null) this.doubted.delete(guid);
-      else if (!EXHAUSTED.includes(why)) broken.add(guid);
+      else if (!EXHAUSTED.includes(why) && this.now() >= (this.repairs.get(guid)?.until ?? 0)) broken.add(guid);
     }
     this.check(generation);
     const missing = [...wanted.keys()].filter((guid) => !present.has(guid) || broken.has(guid));
@@ -980,6 +996,7 @@ export class AlbumSync {
             links,
             generation,
             source,
+            broken.has(guid) ? this.repair(guid) : undefined,
           );
           const old = present.get(guid);
           if (old && old.name !== saved.name)
@@ -1101,9 +1118,10 @@ export class AlbumSync {
    *
    * @param {string} photosDir @param {string} guid @param {Wanted} want
    * @param {Map<string,string>} links @param {number} generation @param {Source} source
+   * @param {Repair} [repair] it replaces a file that may still be whole: only with a picture that decodes
    * @returns {Promise<{name: string, bytes: number, width: number, height: number}>}
    */
-  async download(photosDir, guid, want, links, generation, source) {
+  async download(photosDir, guid, want, links, generation, source, repair) {
     for (const derivative of want.candidates) {
       const url = links.get(derivative.checksum);
       if (!url) throw new SyncError("no download link");
@@ -1114,9 +1132,11 @@ export class AlbumSync {
         if (!source.signedRequests || error instanceof SyncError) throw error;
         throw new SyncError("image download failed");
       }
+      // Counted once the bytes are here, whatever comes of them. A failed download is tried again at the next sync.
+      if (repair) this.repairs.set(guid, repair);
       const kind = kindOf(bytes);
       if (kind === null) continue;
-      if (source.verifyDecode) {
+      if (source.verifyDecode || repair) {
         try {
           const image = sharp(bytes, DECODE);
           const info = await uprightSize(image);

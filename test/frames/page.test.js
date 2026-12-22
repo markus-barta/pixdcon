@@ -981,6 +981,16 @@ test("photo chooser: opens from the card as a dialog, lists what the frame's own
   assert.equal(slow.seen.dialogs[0].removed, true);
 });
 
+test("photo chooser: a photo passed by while its file cannot be read is not readable, not in another format (PIXD-198)", async () => {
+  const album = syntheticPhotos(30);
+  // One skipped for good, two passed by for now, four in another format.
+  const frame = { name: "paper", type: "openpaper", capabilities: ["images"], settings: { match_orientation: true }, skippedPhotos: [album[0]], unreadablePhotos: 2 };
+  const data = { album: { set: true, photos: album.length }, hidden: [], render: { frames: { paper: { showing: null, next: null } } } };
+  const rig = await chooserRig({ frame, data, answer: () => ({ photos: album.slice(7) }) });
+  await rig.api.openPicker(rig.card);
+  assert.match(rig.seen.dialogs[0].slot(".pp-sub").innerHTML, /Not offered: 3 not readable · 4 in another format\./);
+});
+
 test("photo chooser: picking, the pages, and Choose: the existing request (POST …/next with the photo), then the card says what comes; a failure stays in the dialog", async () => {
   const album = syntheticPhotos(130);
   /** @type {any} */
