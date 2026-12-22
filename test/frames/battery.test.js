@@ -448,7 +448,7 @@ test("battery, the batteries: which are in it and since when; the question for t
   assert.match(another, /<button class="btn" type="button" data-act="pw-no" data-name="openpaper">Cancel<\/button><\/span><\/div>$/);
   // "New batteries put in" asks first: what it does, the kind of the new ones (the present one until another is picked), and yes or no.
   const fresh = bat(STATES.normal, { ask: "fresh" });
-  assert.equal(text(fresh), "New batteries put in? The charge counts from 100 % again, and the record starts anew. Alkaline Lithium Rechargeable (NiMH) Cancel New batteries are in");
+  assert.equal(text(fresh), "New batteries put in? The record starts anew. Alkaline Lithium Rechargeable (NiMH) Cancel New batteries are in");
   assert.match(fresh, /^<div class="fx-confirm pw-ask" role="group" aria-label="New batteries">/);
   assert.deepEqual([...fresh.matchAll(/data-act="pw-pick" data-name="openpaper" data-kind="([a-z]+)" aria-pressed="(true|false)"/g)].map(([, kind, on]) => [kind, on]), [["alkaline", "true"], ["lithium", "false"], ["nimh", "false"]]);
   assert.deepEqual([...bat(STATES.normal, { ask: "fresh", kind: "nimh" }).matchAll(/data-kind="([a-z]+)" aria-pressed="true"/g)].map(([, kind]) => kind), ["nimh"]);
