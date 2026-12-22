@@ -416,6 +416,32 @@ test("power_price asks for exactly the 25 hours of 25 October, and draws them al
   assert.ok(s.pixel(12 + 2 * 10, 56)[0] > 150, "9:15 is the eleventh hour of that day");
 });
 
+test("power_price: the solar bars start and end inside the panel's border, before and after noon, with a history (PIXD-213)", async (t) => {
+  const full = (value) => ({ day: "2026-12-22", hours: Array(24).fill(value), last: 24 * value });
+  const forecast = JSON.stringify(Array(24).fill(12000));
+  for (const [instant, shift] of [["2026-12-22T10:15:00+01:00", 0], ["2026-12-22T13:15:00+01:00", 24]]) {
+    for (const solar_view of ["total_history", "now_history"]) {
+      const s = await setup(t, { instant, settings: { uv_index: false, show_battery: false, solar_view, solar_forecast_topic: "plant/forecast" }, saved: full(0) });
+      await s.idle();
+      const border = async () => [await s.area(0, 10, 64, 11), await s.area(0, 19, 64, 20)];
+      const column = 12 - shift + 2 * 13; // 13:00: clear of the figures in both halves of the day
+      const free = await border();
+      const empty = [11, 18].map((y) => s.pixel(column, y).join());
+      s.send("plant/forecast", forecast);
+      s.scene._plant.solar.hours.fill(12);
+      assert.deepEqual(await border(), free, `${instant} ${solar_view}: the border stays`);
+      assert.deepEqual([11, 18].map((y) => s.pixel(column, y).join()), ["255,255,0", "255,255,0"], "a full bar fills the inside");
+      assert.notDeepEqual(empty, ["255,255,0", "255,255,0"]);
+      s.scene._plant.solar.hours.fill(1);
+      await s.area();
+      assert.deepEqual([10, 11, 12].map((y) => s.pixel(column, y).join() === "255,255,0"), [false, true, false], "1 kWh is the first row inside");
+      await s.destroy();
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+    }
+  }
+});
+
 test("power_price keeps finished days with their solar hours and draws a past day's row only from them", async (t) => {
   const s = await setup(t, { instant: "2026-12-21T10:15:00+01:00", settings: { uv_index: false }, web: () => extreme });
   const row = () => s.area(0, 10, 64, 19);
@@ -549,15 +575,15 @@ test("power_price knows when the sun sets, to a few minutes", () => {
 
 const ORANGE = "255,150,60";
 const YELLOW = "255,255,0";
-/** What stands in the solar row: the columns of the kW and kWh figures, and whether there are hourly bars on its first line. */
+/** What stands in the solar row: the columns of the kW and kWh figures, and whether there are hourly bars on the first line inside the panel (bars up to 3 kWh end above the lines read for the figures). */
 async function solarRow(s) {
   await s.area();
   const columns = (color) => {
     const at = [];
-    for (let y = 13; y < 18; y++) for (let x = 0; x < 64; x++) if (s.pixel(x, y).join() === color) at.push(x);
+    for (let y = 14; y < 18; y++) for (let x = 0; x < 64; x++) if (s.pixel(x, y).join() === color) at.push(x);
     return at.length ? [Math.min(...at), Math.max(...at)] : null;
   };
-  return { kw: columns(ORANGE), kwh: columns(YELLOW), bars: Array.from({ length: 64 }, (_, x) => s.pixel(x, 10)).some(([r, g, b]) => r > 150 && g > 150 && b < 60) };
+  return { kw: columns(ORANGE), kwh: columns(YELLOW), bars: Array.from({ length: 64 }, (_, x) => s.pixel(x, 11)).some(([r, g, b]) => r > 150 && g > 150 && b < 60) };
 }
 const production = (s, watts, more = {}) => s.send(BATTERY, JSON.stringify({ USOC: 50, Production_W: watts, ...more }));
 
