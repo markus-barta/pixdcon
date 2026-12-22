@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -26,6 +26,7 @@ function setup(t) {
   const git = (...args) =>
     execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo }).toString().trim();
   git("init", "-q", "-b", "main");
+  git("config", "core.abbrev", "12");
   write(repo, { "scenes/ulanzi/clock.js": "clock 1", "scenes/pixoo/home.js": "home", "scenes/pixoo/home-assets/a b.png": "png" });
   git("add", ".");
   git("commit", "-qm", "first scenes");
@@ -100,4 +101,24 @@ test("scene-drift: over ssh it reads the default folder, and a list cut short is
   const cut = run([first, "--ssh", "user@host"], { ...env, CUT: "1" });
   assert.equal(cut.status, 2);
   assert.match(cut.stderr, /incomplete/);
+});
+
+test("scene-drift: a link is not the file, even when the host can follow it", (t) => {
+  const { root, host, first, run } = setup(t);
+  renameSync(join(host, "ulanzi/clock.js"), join(root, "clock.js"));
+  symlinkSync(join(root, "clock.js"), join(host, "ulanzi/clock.js"));
+  const { status, stdout } = run([first, "--dir", host]);
+  assert.equal(status, 1);
+  assert.match(stdout, /^MISSING {4}ulanzi\/clock\.js/m);
+});
+
+test("scene-drift: a clone without the full history does not call a file edited", (t) => {
+  const { host, git, second, run } = setup(t);
+  write(host, { "ulanzi/clock.js": "edited by hand" });
+  assert.match(run([second, "--dir", host]).stdout, /not in git/);
+  git("config", "remote.origin.promisor", "true");
+  const { status, stdout } = run([second, "--dir", host]);
+  assert.equal(status, 1);
+  assert.match(stdout, /origin unknown/);
+  assert.doesNotMatch(stdout, /not in git/);
 });

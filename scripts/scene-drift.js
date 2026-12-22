@@ -26,11 +26,15 @@ import { createHash } from "node:crypto";
 const DEFAULT_DIR = "docker/mounts/pixdcon/scenes";
 /** Not files of a pixdcon release: another project's scene, and what the scenes write themselves. */
 const FOREIGN = [/^funkeykid\//, /(^|\/)\.state\//];
-/** The marker proves the listing is complete: ssh or find can fail halfway. */
+/**
+ * Links are not followed: the container sees only the scene folder, so a link
+ * that works on the host can be broken for the controller. It counts as missing.
+ * The marker proves the listing is complete: ssh or find can fail halfway.
+ */
 const END = "scene-drift: end of list";
 const LIST = `set -euo pipefail
 cd -- "$1"
-find -L . \\( -name .state -o -path ./funkeykid \\) -prune -o -type f -exec sha256sum {} +
+find . \\( -name .state -o -path ./funkeykid \\) -prune -o -type f -exec sha256sum {} +
 echo "${END}"
 `;
 
@@ -61,9 +65,23 @@ function parseArgs(argv) {
   return { release: release.replace(/^sha-/, ""), ssh, dir: dir || DEFAULT_DIR };
 }
 
-/** @param {string[]} args */
+/** Never fetches: a partial clone would otherwise load, and store, what it lacks. @param {string[]} args */
 const git = (args) =>
-  execFileSync("git", args, { maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync("git", args, {
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+/** Does this clone hold every version of every file? */
+function fullHistory() {
+  if (git(["rev-parse", "--is-shallow-repository"]).toString().trim() === "true") return false;
+  try {
+    git(["config", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"]);
+    return false;
+  } catch {
+    return true; // no such setting
+  }
+}
 /** @param {Buffer} data */
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 /** @param {string} path */
@@ -83,7 +101,7 @@ function releaseFiles(commit) {
 /** The host's scene files and their sha256. @param {string} ssh @param {string} dir */
 function hostFiles(ssh, dir) {
   const [command, args] = ssh
-    ? ["ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ssh, `bash -s -- ${dir}`]]
+    ? ["ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UpdateHostKeys=no", ssh, `bash -s -- ${dir}`]]
     : ["bash", ["-s", "--", dir]];
   const lines = execFileSync(command, args, { input: LIST, timeout: 60_000, stdio: ["pipe", "pipe", "pipe"] })
     .toString()
@@ -116,14 +134,13 @@ function origin(name, hash, commit) {
         }
       });
   /** @param {string} rev */
-  const label = (rev) => git(["log", "-1", "--date=short", "--format=%h %ad %s", rev]).toString().trim();
+  const label = (rev) => git(["log", "-1", "--abbrev=7", "--date=short", "--format=%h %ad %s", rev]).toString().trim();
   // The change itself says more than the merge that brought it in.
   const older = find(["--no-merges", commit]) ?? find([commit]);
   if (older) return `older version, the copy step was missed: ${label(older)}`;
   const other = find(["--no-merges", "--all"]) ?? find(["--all"]);
   if (other) return `from a commit outside this release: ${label(other)}`;
-  if (git(["rev-parse", "--is-shallow-repository"]).toString().trim() === "true")
-    return "origin unknown: this clone has no full history";
+  if (!fullHistory()) return "origin unknown: this clone has no full history";
   return "not in git: edited on the host? Stop and ask before overwriting it";
 }
 
@@ -141,7 +158,7 @@ function main() {
       continue;
     }
     drift += 1;
-    console.log(host ? `DIFFERENT  ${name}  (${origin(name, host, commit)})` : `MISSING    ${name}  (not on the host)`);
+    console.log(host ? `DIFFERENT  ${name}  (${origin(name, host, commit)})` : `MISSING    ${name}  (no such file on the host)`);
   }
   for (const name of found.keys()) if (!wanted.has(name)) console.log(`HOST ONLY  ${name}  (not in the release, left alone)`);
   console.log(`${same} of ${wanted.size} scene files match ${commit.slice(0, 7)}${drift ? `, ${drift} do not` : ""}`);
