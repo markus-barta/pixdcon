@@ -230,7 +230,9 @@ for (const state of [
   "solar-total-and-now",
   "calendar-page-and-no-sun",
   "date-next-to-clock",
-  "solar-bars-over-the-unit", // its picture was drawn by the scene of main before PIXD-207
+  "extreme-day-minus-5-to-80-cents",
+  "real-day-minus-50-cents",
+  "solar-bars-over-the-unit", // but for the prices over 20 ct (PIXD-217) as the scene of main before PIXD-207 drew it
 ]) {
   test(`power_price--${state}`, async (t) => {
     await goldenCase(t, `power_price--${state}`);

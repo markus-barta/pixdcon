@@ -10,9 +10,11 @@
  *            The bars stay inside the panel's darker border, y 11-18: 8 kWh at most (PIXD-213)
  *   y 19-28: sun with the UV index of this hour and the next, moon in its phase
  *   y 21-57: price per hour, one bar of 1 px in 2, from midnight; from 12:00 on, from noon
- *            scale 1 px per ct up to 20 ct, then one blinking red pixel per further 10 ct
+ *            scale 1 px per ct up to 20 ct, then to 80 ct bright and deep red in turn, 5 ct each: a pair is 10 ct (PIXD-217)
  *            this hour white, with a mark below; the 3 cheapest shown green; hours gone by dimmed
- *            0 ct: a green point on the line; below 0: one green point under it per 10 ct
+ *            0 ct: a green point on the line; below 0: 1 px per ct to -5 ct, then 1 px per 10 ct in two other greens
+ *            from 40 ct on the red blinks, and the highest price still to come stands beside its peak; sun, moon and
+ *            UV index give way to it, and the scale's top mark is 80. From -1 ct down the lowest one stands at y 58
  *
  * After 12:00 the solar bars start at noon as well, and sun, moon and yield move 24 px to the left.
  *
@@ -61,6 +63,9 @@ const ZERO_Y = 53; // the 0 ct line; bars stand on the row above it
 const CHART_X = 12;
 const HOURS_SHOWN = 26;
 const FULL_BAR_CT = 20;
+const PEAK_CT = 40; // from here on the red blinks and the highest price stands there as a figure
+const PEAK_Y = 21; // that figure, 5 rows high
+const LOW_Y = 58; // the lowest price's
 const BATTERY_STALE = 5 * MINUTE;
 const PRICES_EVERY = 30 * MINUTE; // at most
 const PRICES_NEW = [14, 1]; // a minute after aWATTar has the next day
@@ -84,6 +89,8 @@ const BAR = {
   cheap: { low: [0, 75, 0], high: [0, 200, 0, 200] },
 };
 const FREE = [0, 255, 0];
+const ABOVE = [[255, 0, 0], [150, 0, 0]]; // over 20 ct, 5 ct each
+const BELOW = [[0, 255, 170], [0, 110, 70]]; // under -5 ct, 10 ct each
 const YIELD = [255, 255, 0];
 const SOLAR_TOP = 11; // the first row inside the solar panel
 const SOLAR_ROWS = 8;
@@ -307,25 +314,63 @@ function drawBar(d, x, height, topAlpha, { low, high }) {
   }
 }
 
+/** The rows a price takes above its full bar, 5 ct each up to 80 ct; and below the line, 1 ct each to -5 ct, then 10 ct each. */
+const rowsAbove = (ct) => clamp((ct - FULL_BAR_CT) / 5, 0, 12);
+const rowsBelow = (ct) => (ct >= -5 ? Math.max(0, -ct) : 5 + Math.min(5, (-ct - 5) / 10));
+
+/** `rows` pixels from y on, up or down; the last one is dimmer the less of it is filled, but always to be seen. */
+function drawSteps(d, x, y, up, rows, alpha, colorOf) {
+  for (let i = 0; i < Math.ceil(rows - 1e-9); i++) d._blendPixel(x, up ? y - i : y + i, ...colorOf(i), Math.round(alpha * clamp(rows - i, 0.3, 1)));
+}
+
 function drawPrices(d, shown, blinkOn) {
   for (const { slot, ct, past, now, cheap } of shown) {
     const x = CHART_X + 2 * slot;
     d._blendPixel(x, ZERO_Y, 0, 0, 0, past ? 70 : 90);
     if (Math.abs(ct) < 0.005) d._blendPixel(x, ZERO_Y, ...FREE, past ? 102 : 255);
-    else if (ct < 0)
-      for (let i = 0; i < Math.ceil(Math.min(-ct, 50) / 10); i++) d._blendPixel(x, ZERO_Y + 1 + 2 * i, ...FREE, past ? 102 : 255);
+    else if (ct < 0) drawSteps(d, x, ZERO_Y + 1, false, rowsBelow(ct), past ? 110 : 255, (i) => (i >= 5 ? BELOW[(i - 5) % 2] : now ? [255, 255, 255] : FREE));
     else {
       const colors = now ? BAR.now : cheap ? (past ? BAR.cheapPast : BAR.cheap) : past ? BAR.past : BAR.future;
       const height = Math.min(ct, FULL_BAR_CT);
       const part = height - Math.floor(height);
       drawBar(d, x, Math.ceil(height), part > 0 ? Math.round(part * colors.high[3]) : colors.high[3], colors);
-      for (let i = 0; i < Math.floor((Math.min(ct, 100) - FULL_BAR_CT) / 10); i++) d._blendPixel(x, ZERO_Y - 1 - FULL_BAR_CT - i, 255, 0, 0, blinkOn ? 255 : 125);
+      drawSteps(d, x, ZERO_Y - 1 - FULL_BAR_CT, true, rowsAbove(ct), past ? 110 : ct >= PEAK_CT && !blinkOn ? 130 : 255, (i) => ABOVE[i % 2]);
     }
-    if (now) {
+    // Below 0 the hour's own white pixels stand where the mark would be.
+    if (now && ct > -0.005) {
       d._blendPixel(x, ZERO_Y + 3, 255, 255, 255, 220);
       for (const dx of [-1, 0, 1]) d._blendPixel(x + dx, ZERO_Y + 4, 255, 255, 255, 220);
     }
   }
+}
+
+/** The place for a text of `width` nearest to the hour at `x`, 1 px clear of the hours in `taken`, or null. */
+function placeBeside(x, width, from, taken) {
+  let best = null;
+  for (let left = from; left + width <= 64; left++) {
+    if (taken.some((at) => at >= left - 1 && at <= left + width)) continue;
+    const away = Math.abs(left + (width - 1) / 2 - x);
+    if (best === null || away < best.away) best = { left, away };
+  }
+  return best && best.left;
+}
+
+/** The highest and the lowest price of this hour and those to come, as figures, when they are out of the ordinary. */
+async function drawExtremes(d, shown) {
+  const ahead = shown.filter((hour) => !hour.past);
+  if (!ahead.length) return;
+  const at = ({ slot }) => CHART_X + 2 * slot;
+  const figure = async (hour, y, from, reaches, color) => {
+    const text = String(Math.round(hour.ct));
+    const left = placeBeside(at(hour), text.length * 4 - 1, from, shown.filter(reaches).map(at));
+    if (left !== null) await d.drawTextRgbaAligned(text, [left, y], color, "left");
+  };
+  const top = ahead.reduce((a, b) => (b.ct > a.ct ? b : a));
+  const low = ahead.reduce((a, b) => (b.ct < a.ct ? b : a));
+  // A bar reaches a figure when it comes to the row next to it, or further.
+  if (top.ct >= PEAK_CT) await figure(top, PEAK_Y, CHART_X, ({ ct }) => ZERO_Y - FULL_BAR_CT - Math.ceil(rowsAbove(ct)) <= PEAK_Y + 5, [255, 70, 70, 255]);
+  // So does the mark of this hour.
+  if (low.ct <= -1) await figure(low, LOW_Y, 0, ({ ct, now }) => now || ZERO_Y + Math.ceil(rowsBelow(ct)) >= LOW_Y - 1, [0, 255, 120, 255]);
 }
 
 function drawBattery(d, images, battery, fade) {
@@ -803,16 +848,19 @@ export default {
     const forecast = !past && this._forecast?.day === today ? this._forecast.hours : null;
     if (solarTopic.trim() && (!past || solar)) await this._drawSolarRow(device, { solar, forecast, past, shift, ms });
 
-    picture(device, images.sun, 32 - shift, 19, day ? 225 : 128);
-    picture(device, this._moons[Math.round(((moonPhase(now.getTime()) + 0.5) % 1) * 25)], 58 - shift, 21, day ? 225 : 255);
-    if (showUv && !past) {
+    const shown = shownHours(prices, now);
+    const peak = shown.some((hour) => !hour.past && hour.ct >= PEAK_CT);
+    if (!peak) picture(device, images.sun, 32 - shift, 19, day ? 225 : 128);
+    if (!peak) picture(device, this._moons[Math.round(((moonPhase(now.getTime()) + 0.5) % 1) * 25)], 58 - shift, 21, day ? 225 : 255);
+    if (showUv && !past && !peak) {
       const uv = [this._uv.hours.get(hourOf(ms)), this._uv.hours.get(hourOf(ms) + 1)].map((v) => (v === undefined ? null : Math.round(v)));
       const text = uv[0] === null ? "-" : uv[1] === null || uv[1] === uv[0] ? String(uv[0]) : `${uv[0]}${uv[1] > uv[0] ? "↑" : "↓"}${uv[1]}`;
       await device.drawTextRgbaAligned(text, [43 - shift, 21], [148, 0, 211, day ? 200 : 128], "left");
     }
 
-    drawPrices(device, shownHours(prices, now), ms % 1000 < 500);
-    for (const [text, x, y, alpha] of [["0", 8, 51, 250], ["10", 8, 41, 220], ["20", 8, 31, 190], ["+", 4, 21, 160]])
+    drawPrices(device, shown, ms % 1000 < 500);
+    await drawExtremes(device, shown);
+    for (const [text, x, y, alpha] of [["0", 8, 51, 250], ["10", 8, 41, 220], ["20", 8, 31, 190], peak ? ["80", 8, 21, 160] : ["+", 4, 21, 160]])
       await device.drawTextRgbaAligned(text, [x, y], [155, 155, 155, alpha], "right");
 
     await device.push();
