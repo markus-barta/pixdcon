@@ -133,7 +133,8 @@ export function photoKeyOf(id) {
 }
 
 export class FramesService {
-  /** The answers to the last steps of the page's hiding view, by "<hide|show> <step id>" (`#once`). @type {Map<string, unknown>} */
+  /** The last steps of the page's hiding view, by "<hide|show> <step id>": what was asked, word for word, and the
+   * answer (`#once`). @type {Map<string, {asked: string, answer: unknown}>} */
   #hiddenSteps = new Map();
 
   /**
@@ -1061,7 +1062,7 @@ export class FramesService {
    * @param {"hide"|"show"} kind a step of the one route is not the other's
    * @param {unknown} body @param {() => T} run the step itself
    * @returns {T}
-   * @throws {HttpError} 400 invalid_request: `step` is no id
+   * @throws {HttpError} 400 invalid_request: `step` is no id; 409 step_reused: the id was used for another body
    */
   #once(kind, body, run) {
     const step = /** @type {any} */ (body)?.step;
@@ -1069,9 +1070,14 @@ export class FramesService {
     if (typeof step !== "string" || !STEP_ID.test(step))
       throw new HttpError(400, "invalid_request", "step is an id of 8 to 64 letters, digits and dashes");
     const key = `${kind} ${step}`;
-    if (this.#hiddenSteps.has(key)) return /** @type {T} */ (this.#hiddenSteps.get(key));
+    // The same step is the same request: an id that comes again with another body is not a repeat, and gets no
+    // answer that belongs to another request.
+    const asked = JSON.stringify(body);
+    const known = this.#hiddenSteps.get(key);
+    if (known && known.asked !== asked) throw new HttpError(409, "step_reused", "This step id was used for another request");
+    if (known) return /** @type {T} */ (known.answer);
     const answer = run();
-    this.#hiddenSteps.set(key, answer);
+    this.#hiddenSteps.set(key, { asked, answer });
     if (this.#hiddenSteps.size > MAX_HIDDEN_STEPS) this.#hiddenSteps.delete(this.#hiddenSteps.keys().next().value ?? key);
     return answer;
   }

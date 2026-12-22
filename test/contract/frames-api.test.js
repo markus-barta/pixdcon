@@ -3309,7 +3309,7 @@ test("frames: the page hides photos (PIXD-200): all or nothing: one entry that i
     assert.match(meta("POST", path)?.body ?? "", /\{entries: \[\{photo: <photoGuid>, scope.*\(1 to 1000/, path);
     assert.match(meta("POST", path)?.ok ?? "", /\{ok: true, rev, changed: \[\{guid, scope, frame, at, taken\}\], (?:kept: \[the same\], )?warning\?\}/, path);
     assert.match(meta("POST", path)?.summary ?? "", /All or nothing.*The lists change once/, path);
-    assert.equal(meta("POST", path)?.errors, "400 invalid_request, 404 unknown_client", path);
+    assert.match(meta("POST", path)?.errors ?? "", /^400 invalid_request, 404 unknown_client, 409 step_reused/, path);
   }
   assert.match(meta("GET", "/api/v2/frames/photos")?.ok ?? "", /\{photos: \[\{guid, taken\}\]\}/);
 });
@@ -3518,4 +3518,31 @@ test("frames: the page shows photos again (PIXD-200 r2, 7): the bound is on the 
   assert.deepEqual([most.status, most.body.changed.length, frames.clients.hiddenEntries().length], [200, 1000, 2]);
   const undo = await call("POST", hide, { body: { entries: most.body.changed.map((/** @type {any} */ h) => ({ photo: h.guid, scope: h.scope, ...(h.frame === null ? {} : { frame: h.frame }), at: h.at })) } });
   assert.deepEqual([undo.status, undo.body.changed.length, frames.clients.hiddenEntries().length], [200, 1000, 1002]);
+});
+
+// --- PIXD-200, round 3 -----------------------------------------------------------------------------------------------
+
+test("frames: the page hides photos (PIXD-200 r3, 2): a step id asked for again with another body is refused with 409; the same body is the same step", async (t) => {
+  const { call, frames } = await stack(t, { photos: 3 });
+  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002";
+  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
+  const listed = async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => h.guid).sort();
+  const first = await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }], step: "step-0001-hide" } });
+  assert.deepEqual([first.status, first.body.changed.length], [200, 1]);
+  // The same body: the same step, answered as before.
+  assert.deepEqual((await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }], step: "step-0001-hide" } })).body, first.body);
+  // Another body under that id is no repeat: refused, and not answered with the first step's success.
+  for (const body of [{ entries: [{ photo: B, scope: "all" }], step: "step-0001-hide" }, { entries: [{ photo: "not a photo!", scope: "all" }], step: "step-0001-hide" }, { entries: [{ photo: A, scope: "all" }, { photo: B, scope: "all" }], step: "step-0001-hide" }]) {
+    const reused = await call("POST", hide, { body });
+    assert.deepEqual([reused.status, reused.body.code, reused.body.changed], [409, "step_reused", undefined], JSON.stringify(body));
+  }
+  assert.deepEqual([await listed(), frames.clients.hidden.rev], [[A], 1], "nothing of them was carried out");
+  // Show again likewise.
+  const shown = await call("POST", show, { body: { entries: [{ photo: A }], step: "step-0002-show" } });
+  assert.equal(shown.body.changed.length, 1);
+  assert.deepEqual((await call("POST", show, { body: { entries: [{ photo: A }], step: "step-0002-show" } })).body, shown.body);
+  assert.deepEqual([(await call("POST", show, { body: { entries: [{ photo: B }], step: "step-0002-show" } })).status], [409]);
+  const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
+  registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
+  for (const path of [hide, show]) assert.match(declared.routes().find((route) => route.path === path)?.meta.errors ?? "", /409 step_reused/, path);
 });

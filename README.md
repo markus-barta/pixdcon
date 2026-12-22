@@ -309,7 +309,7 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
 - **Hide photos** (PIXD-200) opens the same grid with every photo of the album, to hide photos and
   to show them again. It is on the **Photos** page, where it hides for all frames and needs no
   paired frame, and on every frame's card, where it also hides for that frame alone and opens on
-  the photo the frame shows. Click photos to tick them, several if you like, across pages; then
+  the photo the frame shows (marked **Now**; for an iPad the photo it reports). Click photos to tick them, several if you like, across pages; then
   **Hide for all frames** or **Hide for** the frame, or **Show again everywhere**. One request
   carries all ticked photos, so the lists change once. A hidden photo stays in the grid, greyed,
   with a line that says where it is hidden (**Hidden for all frames**, **Hidden for** a frame, or
@@ -319,7 +319,8 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   hidden while that list is open joins it at its end. Nothing asks first: what a step did is said
   in the foot with **Undo**, which takes back exactly what the step changed: an entry that was
   there before stays, with its time, and so does one that another window showed again and hid
-  anew meanwhile, which the line then says. The line also says when a frame may still show the
+  anew meanwhile, which the line then says. What Undo says is true for each photo: one that is
+  still hidden in another place is said to be still hidden, not shown again. The line also says when a frame may still show the
   photo until its next fetch or sync, when a choice of it as the next photo was taken back, and
   when a frame has no photo left to show. A step pixdcon refused says why and marks nothing. A
   step that got no answer is asked for once more under its id, which pixdcon carries out once; if
@@ -385,7 +386,8 @@ A request may name its step (`step`: an id of the page's own making, 8 to 64 let
 dashes). A step pixdcon answered before is answered the same again and not carried out a second
 time, so a page whose answer got lost can ask again and still learn what its step changed.
 pixdcon remembers the last 64 steps in memory; after a restart, or that many steps later, a
-repeat is a new step. A refused step is not remembered.
+repeat is a new step. A refused step is not remembered. An id that comes again with another body
+is no repeat: 409 `step_reused`.
 
 What hiding does to a frame is the same whoever hides: its list leaves the photo out from its next
 sync (Inkplate) or fetch (OpenPaper), and the iPad gets the lists with its next answer. A photo

@@ -121,6 +121,8 @@ import {
   photosOf,
   pickerHtml,
   pickerPhotos,
+  reportedPhoto,
+  shownAgainText,
   stepIndex,
   tileState,
   tilesHtml,
@@ -1356,6 +1358,8 @@ async function setPhotoLook(card, select) {
     const which = card.picker.selected === guid ? "The look" : `The look of the photo${taken(photo?.taken) ? ` taken ${taken(photo?.taken)}` : ""}`;
     card.picker.error = `${which} was not saved: ${failed}`;
   }
+  // The chooser that asked is closed and Hide photos open over the card: said on the card, like a late choice.
+  else if (failed && card.picker) noteOnCard(card, `The look was not saved: ${failed}`);
   if (!failed) {
     try {
       const list = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
@@ -1399,6 +1403,20 @@ async function setDrawnLook(card, guid, want) {
 function hiddenRows(picker) {
   if (picker.own && told <= picker.own.after) return picker.own.rows;
   return Array.isArray(data?.hidden) ? data.hidden : [];
+}
+
+/**
+ * The marks of the frame a hiding view was opened from. An e-paper frame's are the chooser's (pixdcon knows what it
+ * shows and gets next). A frame that steps through the album itself, the iPad, says which photo it shows: that one
+ * is its Now.
+ *
+ * @param {Host} card @returns {{now: string, next: string}} none for the album's own view
+ */
+function hideMarks(card) {
+  if (!card.frame) return { now: "", next: "" };
+  const marks = pickerMarks(/** @type {Card} */ (card));
+  if (!marks.now && !data?.render?.frames?.[card.frame.name]) marks.now = reportedPhoto(card.frame, card.picker?.all ?? []);
+  return marks;
 }
 
 /** @param {string} name @returns {string} what a frame is called */
@@ -1462,7 +1480,7 @@ async function loadHiding(card) {
     const known = new Set(picker.all.map((photo) => photo.guid));
     for (const guid of [...(picker.marked ?? [])]) if (!known.has(guid)) picker.marked?.delete(guid);
     listHidden(card);
-    const now = card.frame ? pickerMarks(/** @type {Card} */ (card)).now : "";
+    const { now } = hideMarks(card);
     picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === now));
     picker.page = Math.floor(picker.active / PICKER_PAGE);
   } catch (error) {
@@ -1488,6 +1506,24 @@ async function openHide(card, opener, show = "all") {
   card.el.append(dialog);
   dialog.showModal();
   await loadPicker(card);
+}
+
+/**
+ * Write the tiles of a list and keep in sight what is in sight (PIXD-200 r3). The first tile in sight is found
+ * before the tiles are written; afterwards the list is scrolled by what that tile moved: a page of tiles written
+ * anew, or a row above it that got taller. Where the browser held the place itself, nothing is left to correct; a
+ * tile that is gone, or none in sight, leaves the list as it is scrolled.
+ *
+ * @param {HTMLElement} scroller the chooser's body @param {() => void} paint
+ */
+function keepInSight(scroller, paint) {
+  const edge = scroller.getBoundingClientRect().top;
+  const tiles = () => /** @type {HTMLElement[]} */ ([...scroller.querySelectorAll("button.pp-tile")]);
+  const first = tiles().find((tile) => tile.getBoundingClientRect().bottom > edge);
+  const was = first?.getBoundingClientRect().top ?? 0;
+  paint();
+  const same = first && (first.isConnected ? first : tiles().find((tile) => tile.getAttribute("data-guid") === first.getAttribute("data-guid")));
+  if (same) scroller.scrollTop += same.getBoundingClientRect().top - was;
 }
 
 /**
@@ -1519,11 +1555,13 @@ function paintHide(card) {
   const gone = listed ? [...places.keys()].filter((guid) => !inAlbum.has(guid)).length : 0;
   const hidden = all.filter((photo) => places.has(photo.guid)).length;
   const title = frame ? `${esc(frame.displayName || frame.name)} · ` : "";
+  // Newest first is said while the list on screen is: Hidden is not once a photo joined it at its end.
+  const ordered = photos.every((photo, i) => i === 0 || photos[i - 1].taken >= photo.taken);
   setHtml(
     part(".pp-sub"),
     state === "loading"
       ? `<span>${title}loading the photos…</span>`
-      : `<span>${title}${listed ? `${plural(all.length, "photo")}, newest first` : "the album's photos"}</span>${gone ? `<span class="pp-why">${plural(gone, "hidden photo")} no longer in the album</span>` : ""}`,
+      : `<span>${title}${listed ? `${plural(all.length, "photo")}${ordered ? ", newest first" : ""}` : "the album's photos"}</span>${gone ? `<span class="pp-why">${plural(gone, "hidden photo")} no longer in the album</span>` : ""}`,
   );
   // All photos, or the hidden ones: which is listed, and how many are hidden now.
   for (const button of dialog.querySelectorAll("[data-show]")) {
@@ -1536,27 +1574,36 @@ function paintHide(card) {
 
   const grid = part(".pp-grid");
   setAttr(grid, "aria-busy", state === "loading" ? "true" : null);
+  setAttr(grid, "aria-label", ordered ? "Photos, newest first" : "Photos");
   grid.hidden = state === "empty" || state === "failed";
-  // Written once per page of the list. When a photo joined the list (joinHidden) the page is written anew: the
-  // keyboard stays on its photo.
-  keepFocus(grid, () => setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, name, "hide") : ""));
-  const marks = frame ? pickerMarks(/** @type {Card} */ (card)) : { now: "", next: "" };
-  for (const tile of grid.querySelectorAll("button.pp-tile")) {
-    const index = Number(tile.getAttribute("data-i"));
-    if (!photos[index]) continue;
-    const mine = hideTileState(photos[index], index, { ...marks, marked, active: picker.active, place: places.get(photos[index].guid), titleOf: frameTitle });
-    setAttr(tile, "aria-checked", String(mine.checked));
-    setAttr(tile, "tabindex", mine.tabindex);
-    setAttr(tile, "data-mark", mine.mark || null);
-    setAttr(tile, "data-hidden", mine.hidden ? "" : null);
-    setAttr(tile, "aria-label", mine.label);
-    const badge = tile.querySelector(".pp-badge");
-    if (badge && badge.textContent !== mine.badge) badge.textContent = mine.badge;
-    const where = tile.querySelector(".pp-where");
-    if (where && where.textContent !== mine.where) where.textContent = mine.where;
-    // Cut short on a narrow tile, the line is whole for the pointer.
-    setAttr(where, "title", mine.where || null);
-  }
+  // What is in sight of the list stays in sight while the tiles are written (keepInSight): a page of tiles written
+  // anew, or a row further up that got taller because a hidden line wrapped, would move the photos under the reader.
+  keepInSight(part(".pp-body"), () => {
+    // Written once per page of the list. When a photo joined the list (joinHidden) the page is written anew: the
+    // keyboard goes back to its photo, and the list is not scrolled for that.
+    const active = document.activeElement;
+    const held = active instanceof HTMLElement && grid.contains(active) ? active.getAttribute("data-guid") : null;
+    setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, name, "hide") : "");
+    if (held && !(/** @type {HTMLElement} */ (active)).isConnected)
+      /** @type {HTMLElement|undefined} */ ([...grid.querySelectorAll("button.pp-tile")].find((tile) => tile.getAttribute("data-guid") === held))?.focus({ preventScroll: true });
+    const marks = hideMarks(card);
+    for (const tile of grid.querySelectorAll("button.pp-tile")) {
+      const index = Number(tile.getAttribute("data-i"));
+      if (!photos[index]) continue;
+      const mine = hideTileState(photos[index], index, { ...marks, marked, active: picker.active, place: places.get(photos[index].guid), titleOf: frameTitle });
+      setAttr(tile, "aria-checked", String(mine.checked));
+      setAttr(tile, "tabindex", mine.tabindex);
+      setAttr(tile, "data-mark", mine.mark || null);
+      setAttr(tile, "data-hidden", mine.hidden ? "" : null);
+      setAttr(tile, "aria-label", mine.label);
+      const badge = tile.querySelector(".pp-badge");
+      if (badge && badge.textContent !== mine.badge) badge.textContent = mine.badge;
+      const where = tile.querySelector(".pp-where");
+      if (where && where.textContent !== mine.where) where.textContent = mine.where;
+      // Cut short on a narrow tile, the line is whole for the pointer.
+      setAttr(where, "title", mine.where || null);
+    }
+  });
   const none = part(".pp-none");
   none.hidden = !grid.hidden;
   keepFocus(none, () =>
@@ -1649,8 +1696,13 @@ async function hideStep(card, what, scope = "") {
   const marked = [...picker.marked];
   const entries = undone ? undoEntries(undone.changed) : hideEntries(hid ? "hide" : "show", marked, hiddenPlaces(hiddenRows(picker)), frame);
   if (!entries.length) return;
-  // What the frames show and get next, as it stands before the step (pixdcon takes a hidden choice back).
-  const before = { clients: data?.clients ?? [], rendering: data?.render?.frames };
+  // What the frames show and get next, as it stands before the step (pixdcon takes a hidden choice back); for a
+  // frame pixdcon has no estimate of, the photo it says it shows.
+  const before = { clients: data?.clients ?? [], rendering: { ...data?.render?.frames } };
+  for (const client of before.clients) {
+    const guid = before.rendering[client.name] ? "" : reportedPhoto(client, picker.all ?? []);
+    if (guid) before.rendering[client.name] = { showing: { guid } };
+  }
   // Undo goes away with its step: the keyboard goes to the photos, which stay where they are scrolled to.
   if (what === "undo") /** @type {HTMLElement|null} */ (picker.dialog.querySelector('.pp-tile[tabindex="0"]'))?.focus({ preventScroll: true });
   picker.busy = what;
@@ -1682,14 +1734,17 @@ async function hideStep(card, what, scope = "") {
   picker.busy = "";
   if (answer) {
     const changed = Array.isArray(answer.changed) ? answer.changed : [];
-    picker.own = { rows: applyChanged(hiddenRows(picker), hid, changed), after: asked };
+    const keptRows = Array.isArray(answer.kept) ? answer.kept : [];
+    picker.own = { rows: applyChanged(hiddenRows(picker), hid, changed, keptRows), after: asked };
     const n = photosOf(changed);
     const where = frame ? frameTitle(frame) : "all frames";
     let text = "";
     if (undone) {
       // What another window showed again and hid anew meanwhile is not this step's: pixdcon kept it.
-      const kept = Array.isArray(answer.kept) ? photosOf(answer.kept) : 0;
-      text = n ? `Undone: ${plural(n, "photo")} ${hid ? "hidden again" : "shown again"}.` : kept ? "Not undone." : "Nothing was left to undo.";
+      const kept = photosOf(keptRows);
+      // True for each photo: one the step hid in a second place is not shown again when that place is taken back.
+      const did = hid ? (n ? `${plural(n, "photo")} hidden again` : "") : shownAgainText(changed, picker.own.rows);
+      text = did ? `Undone: ${did}.` : kept ? "Not undone." : "Nothing was left to undo.";
       if (kept) text += ` ${plural(kept, "photo")} ${kept === 1 ? "was" : "were"} hidden again from somewhere else meanwhile and ${kept === 1 ? "stays" : "stay"} hidden.`;
     } else if (hid) text = n ? `${plural(n, "photo")} hidden for ${where}.` : `Already hidden for ${where}.`;
     else text = n ? `${plural(n, "photo")} shown again everywhere.` : "Already shown again everywhere.";
@@ -1761,6 +1816,18 @@ function focusPicked(card) {
   tile.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
+/**
+ * What went wrong with a request of the card's chooser after that chooser was closed: the card's note says it, for
+ * ten seconds. While a view of the chooser covers the card (Hide photos, opened meanwhile) nobody can read the note:
+ * it stays until that view is closed, and has its ten seconds from then (closePicker; PIXD-200 r3).
+ *
+ * @param {Card} card @param {string} text
+ */
+function noteOnCard(card, text) {
+  card.cmdNote = { text, tone: "bad", until: card.picker ? Infinity : Date.now() + 10_000 };
+  if (data) updateCard(card, card.frame, Date.now());
+}
+
 /** @param {Host} card @param {boolean} [refocus] close the chooser; the keyboard goes back to the button that opened it */
 function closePicker(card, refocus = false) {
   const picker = card.picker;
@@ -1768,6 +1835,9 @@ function closePicker(card, refocus = false) {
   card.picker = null;
   if (picker.dialog.open) picker.dialog.close();
   picker.dialog.remove();
+  // A note that waited for the card to be in sight again (noteOnCard) has its time from now.
+  const note = /** @type {Card} */ (card).cmdNote;
+  if (note?.until === Infinity) note.until = Date.now() + 10_000;
   if (!refocus) return;
   // The hiding view was opened by one of several buttons; one that the page wrote anew meanwhile has a successor.
   if (picker.purpose === "hide") (picker.opener?.isConnected ? picker.opener : /** @type {HTMLElement|null} */ (card.el.querySelector(card === shelf ? '.fa-acts [data-act="hide"]' : '[data-act="hide"]')))?.focus();
@@ -1864,10 +1934,7 @@ async function choosePhoto(card) {
     if (card.picker && card.picker.purpose !== "hide" && card.picker.state !== "failed") {
       card.picker.error = failed;
       paintPicker(card);
-    } else {
-      card.cmdNote = { text: failed, tone: "bad", until: Date.now() + 10_000 };
-      if (data) updateCard(card, card.frame, Date.now());
-    }
+    } else noteOnCard(card, failed);
     return;
   }
   if (card.picker === picker) closePicker(card, true);

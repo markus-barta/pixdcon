@@ -681,7 +681,7 @@ async function chooserRig(options = {}) {
     return answer ?? {};
   };
   const names = [
-    "pickerMarks", "pickerWhy", "paintPicker", "paintPickerTile", "paintPickerLook", "setPhotoLook", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "pickerClick", "pickerKey",
+    "pickerMarks", "pickerWhy", "paintPicker", "paintPickerTile", "paintPickerLook", "setPhotoLook", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "noteOnCard", "pickerClick", "pickerKey",
     "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeCacheAsk", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
   ];
   /** @type {any} */

@@ -207,7 +207,7 @@ export function stepIndex(index, key, { columns, total, ctrl = false }) {
 }
 
 /**
- * The pager's words: which photos the page holds and from when they are.
+ * The pager's words: which photos the page holds and from when they are, the newest of them first.
  *
  * @param {Array<{guid: string, taken: string}>} photos @param {number} page
  * @returns {string} "1–60 of 214 · 12 Dec 2026 – 3 Aug 2025"
@@ -217,7 +217,10 @@ export function pageText(photos, page) {
   if (!total) return "";
   const start = page * PAGE;
   const end = Math.min(total, start + PAGE);
-  const [first, last] = [dateOf(photos[start]?.taken ?? ""), dateOf(photos[end - 1]?.taken ?? "")];
+  // From the dates of the photos on the page, not from its first and last tile: the hiding view's list of hidden
+  // photos is not always in order (a photo that becomes hidden joins at its end).
+  const days = photos.slice(start, end).map((photo) => photo.taken ?? "").filter(Boolean).sort();
+  const [first, last] = [dateOf(days.at(-1) ?? ""), dateOf(days[0] ?? "")];
   const range = first && last ? (first === last ? first : `${first} – ${last}`) : first || last;
   const count = total <= PAGE ? `${grouped(total)} ${total === 1 ? "photo" : "photos"}` : `${grouped(start + 1)}–${grouped(end)} of ${grouped(total)}`;
   return range ? `${count} · ${range}` : count;
@@ -396,15 +399,47 @@ export function undoEntries(changed) {
 const sameEntry = (a, b) => a.guid === b.guid && a.scope === b.scope && (a.frame ?? null) === (b.frame ?? null);
 
 /**
- * The hidden list after a change, from the list before it and what the change's answer says it changed: the view
- * shows this until an overview that was asked after the change is in.
+ * The hidden list after a change, from the list before it and what the change's answer says: what it changed, and
+ * what it kept (an entry an Undo named with another time than it has: it is there, as pixdcon has it now, whatever
+ * this list knew of it). The view shows this until an overview that was asked after the change is in.
  *
  * @param {HiddenRow[]} rows @param {boolean} hid the change hid photos (else it showed them again) @param {HiddenRow[]} changed
+ * @param {HiddenRow[]} [kept]
  * @returns {HiddenRow[]}
  */
-export function applyChanged(rows, hid, changed) {
-  if (!hid) return rows.filter((row) => !changed.some((gone) => sameEntry(row, gone)));
-  return [...rows, ...changed.filter((added) => !rows.some((row) => sameEntry(row, added)))];
+export function applyChanged(rows, hid, changed, kept = []) {
+  const after = hid ? [...rows, ...changed.filter((added) => !rows.some((row) => sameEntry(row, added)))] : rows.filter((row) => !changed.some((gone) => sameEntry(row, gone)));
+  return kept.length ? [...after.filter((row) => !kept.some((one) => sameEntry(row, one))), ...kept] : after;
+}
+
+/**
+ * What Undo of a step that hid says, true for each photo (PIXD-200 r3): a photo is shown again only when it is
+ * hidden nowhere now. One the step hid in a second place is still hidden in the first.
+ *
+ * @param {HiddenRow[]} changed the entries Undo took away @param {HiddenRow[]} rows the hidden list after it
+ * @returns {string} "" when it took nothing away
+ */
+export function shownAgainText(changed, rows) {
+  const places = hiddenPlaces(rows);
+  const guids = [...new Set(changed.map((row) => row.guid))];
+  const still = guids.filter((guid) => places.has(guid)).length;
+  const back = guids.length - still;
+  const count = (/** @type {number} */ n) => `${grouped(n)} ${n === 1 ? "photo" : "photos"}`;
+  return [...(back ? [`${count(back)} shown again`] : []), ...(still ? [`${count(still)} still hidden where ${still === 1 ? "it was" : "they were"} hidden before`] : [])].join(", ");
+}
+
+/**
+ * The album photo a frame says it shows (the iPad reports its photo itself; pixdcon has no estimate of it), found by
+ * its id in any spelling.
+ *
+ * @param {any} frame @param {Array<{guid: string}>} photos the album's
+ * @returns {string} its guid as the album spells it, "" when the frame reports none of these photos
+ */
+export function reportedPhoto(frame, photos) {
+  const id = frame?.state?.photo?.id;
+  if (typeof id !== "string" || !id) return "";
+  const key = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
+  return photos.find((photo) => key(photo.guid) === key(id))?.guid ?? "";
 }
 
 /**

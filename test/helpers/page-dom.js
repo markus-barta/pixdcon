@@ -52,10 +52,23 @@ export class El {
   get parentElement() { return this.parent; }
   /** @returns {El[]} its element children, in order */
   get children() { return /** @type {El[]} */ (this.nodes.filter((node) => node instanceof El)); }
-  /** Six tiles to a row, each row 180 px under the one before: all the chooser asks of the layout. */
+  /**
+   * Six tiles to a row, each row 180 px under the one before: all the chooser asks of the layout. A row is 18 px
+   * taller when one of its tiles says where it is hidden in more than 40 characters (a line that wraps once more).
+   */
   get offsetTop() {
-    const tiles = this.parent?.nodes.filter((node) => node instanceof El && node.tag === this.tag) ?? [];
-    return Math.floor(Math.max(0, tiles.indexOf(this)) / 6) * 180;
+    const tiles = /** @type {El[]} */ (this.parent?.nodes.filter((node) => node instanceof El && node.tag === this.tag) ?? []);
+    const row = Math.floor(Math.max(0, tiles.indexOf(this)) / 6);
+    let top = 0;
+    for (let above = 0; above < row; above += 1)
+      top += 180 + (tiles.slice(above * 6, above * 6 + 6).some((tile) => (tile.querySelector(".pp-where")?.textContent ?? "").length > 40) ? 18 : 0);
+    return top;
+  }
+  /** Where it is in the window: a tile by its row and how far its list is scrolled; the list itself 400 px high from 0. */
+  getBoundingClientRect() {
+    const scroller = this.parent?.closest(".pp-body");
+    const top = scroller ? this.offsetTop - scroller.scrollTop : 0;
+    return { top, bottom: top + (scroller ? 180 : 400) };
   }
   set innerHTML(/** @type {string} */ html) {
     for (const node of this.nodes) if (node instanceof El) node.parent = null;
@@ -130,6 +143,9 @@ export class El {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   /** @param {unknown} [options] */
   focus(options) {
+    // As a browser: the keyboard's place is scrolled into sight, unless that is asked not to happen.
+    const scroller = this.parent?.closest(".pp-body");
+    if (scroller && !(/** @type {any} */ (options)?.preventScroll) && (this.offsetTop < scroller.scrollTop || this.offsetTop + 180 > scroller.scrollTop + 400)) scroller.scrollTop = this.offsetTop;
     this.focused += 1;
     // (As a value of this file's realm: the page's code runs in another.)
     this.focusOptions = options === undefined ? undefined : JSON.parse(JSON.stringify(options));
