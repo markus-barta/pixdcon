@@ -2322,18 +2322,18 @@ test("OpenPaper broken photo: the page is told how many photos are passed by, ap
   await synced(s);
   const told = async () => {
     const { clients } = (await s.call("GET", "/api/v2/frames")).body;
-    const { photos } = (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body;
-    return [photos.map((/** @type {{guid: string}} */ p) => p.guid).join(""), clients[0].unreadablePhotos, clients[0].skippedPhotos.length];
+    const { photos, excluded } = (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body;
+    return [photos.map((/** @type {{guid: string}} */ p) => p.guid).join(""), clients[0].unreadablePhotos, clients[0].skippedPhotos.length, excluded];
   };
-  assert.deepEqual(await told(), ["abc", 0, 0]);
+  assert.deepEqual(await told(), ["abc", 0, 0, { d: "format" }]);
   await s.clock.advance(3600_000);
   assert.equal(await wakesUntilChange(s, 6), 3);
-  assert.deepEqual(await told(), ["ac", 1, 0]);
+  assert.deepEqual(await told(), ["ac", 1, 0, { b: "unreadable", d: "format" }], "each with its own reason (PIXD-212)");
   s.frames().clients.hide("paper", "B", "device");
-  assert.deepEqual(await told(), ["ac", 0, 0], "a photo left out counts as that");
+  assert.deepEqual(await told(), ["ac", 0, 0, { d: "format" }], "a photo left out counts as that");
   s.frames().clients.unhide("paper", "B", "device");
   for (const guid of ["A", "C", "D"]) s.frames().clients.hide("paper", guid, "device");
-  assert.deepEqual(await told(), ["b", 0, 0], "passed by, yet offered: there is no other");
+  assert.deepEqual(await told(), ["b", 0, 0, {}], "passed by, yet offered: there is no other");
 });
 
 test("OpenPaper broken photo: a photo's shape that could not be read is read again the next time, a broken one keeps the album's (PIXD-198)", async (t) => {
@@ -3540,6 +3540,7 @@ test("OpenPaper matching: chooser, date/random playback, steps, EXIF axes, near-
   await s.patch({ match_orientation: true, orientation: 90, night: null });
   const list = async () => (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.photos.map((/** @type {{guid: string}} */ p) => p.guid);
   assert.deepEqual(await list(), ["a", "c", "d"]);
+  assert.deepEqual((await s.call("GET", "/api/v2/frames/clients/paper/photos")).body.excluded, { b: "format" });
   assert.equal((await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" })).status, 409);
   for (const order of ["date", "random"]) {
     await s.patch({ order });
@@ -4938,6 +4939,25 @@ test("OpenPaper pause: a new orientation match leaves the fallback photo in plac
   await s.clock.advance(60_000);
   await s.device.wake();
   assert.equal(s.current()?.guid, "b", "hidden photo cannot be held");
+});
+
+test("OpenPaper: Undo of a hidden photo that was chosen to come next gives the choice back, also when the slideshow went on by itself meanwhile (PIXD-212)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 60, night: null, order: "date" });
+  await s.device.wake();
+  const set = (/** @type {any} */ body) => s.call("POST", "/api/v2/frames/hidden/set", body);
+  const next = () => s.frames().clients.get("paper").playlist.next ?? null;
+  assert.equal(s.current()?.guid, "a");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" });
+  assert.equal((await set({ step: "slip-0001", changes: [{ hide: true, frames: "all", photos: ["c"] }] })).status, 200);
+  assert.equal(next(), null);
+  await s.clock.advance(3600_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b", "the slideshow went on");
+  await set({ step: "undo-0001", undo: "slip-0001" });
+  assert.equal(next(), "c");
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "c");
 });
 
 test("OpenPaper preset: partial legacy looks and explicit methods inherit calibrated preparation", async (t) => {

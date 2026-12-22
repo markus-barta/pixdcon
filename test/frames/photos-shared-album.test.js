@@ -655,7 +655,11 @@ test("iPad legacy aliases survive restart in both scopes and retire per reported
   await again.start();
 
   assert.deepEqual(again.hiddenAnswer("tablet").hidden, answer);
-  again.showAgain({ photo: next, scope: "frame", frame: "tablet" });
+  // Shown again on the tablet alone (PIXD-212): the other frame keeps it hidden, by its own list now.
+  again.hideAt("tablet", { photo: next, scope: "device" }, true);
+  assert.deepEqual([again.hiddenAnswer("tablet").hidden?.all, again.hiddenAnswer("other").hidden?.device], [[], [next, old]]);
+  again.hideAt("other", { photo: next, scope: "all" }, true);
+  again.hideAt("tablet", { photo: next, scope: "all" }, false);
   assert.deepEqual(again.hiddenAnswer("tablet").hidden?.device, []);
   again.hideAt("tablet", { photo: old, scope: "device" }, false);
   assert.equal((await again.overview()).hidden.length, 2);

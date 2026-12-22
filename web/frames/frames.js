@@ -66,13 +66,9 @@
  * runs; for OpenPaper the drawn photo's own look),
  * trying things out (OpenPaper's comparison, test card, smart crops, its
  * test mode), and the device's own matters (a new password, which asks
- * first, in place). "Choose a photo" opens a grid of the album's thumbnails
- * (picker.js) for every frame that gets its pictures from pixdcon; its
- * clicks and keys come through this part's own listeners. "Hide photos"
- * (PIXD-200) opens the same grid with another purpose, from a frame's card
- * and from the album: every photo of the album, to hide for all frames or
- * for that frame, and to show again; the album's own view needs no frame
- * (`shelf`). How an action
+ * first, in place). A card's photos are the Photos page's gallery with that
+ * frame chosen (gallery.js, PIXD-212): every photo of the album, to choose
+ * the one it shows next, to hide photos and to show them again. How an action
  * went is said in its group and keeps no line free for it: what went through
  * on the picture stands beside the group's name, what did not gets a line
  * of its own under the buttons.
@@ -104,31 +100,8 @@
 
 import { tabletStyle } from "./crop-preview.js";
 import { inspectCrops } from "./crops.js";
+import { createGallery } from "./gallery.js";
 import { openPaperCountdown, openPaperLiveText, openPaperModeHintHtml, openPaperPreview, openPaperStatusHtml, openPaperTesting, renewOpenPaperPassword } from "./openpaper.js";
-import {
-  PAGE as PICKER_PAGE,
-  applyChanged,
-  carriedOut,
-  columnsOf,
-  hiddenPlaces,
-  hideEffects,
-  hideEntries,
-  hideTileState,
-  lookFieldHtml,
-  notOfferedText,
-  pageCount,
-  pageText,
-  photosOf,
-  pickerHtml,
-  pickerPhotos,
-  reportedPhoto,
-  stepIndex,
-  tileState,
-  tilesHtml,
-  undoEntries,
-  undoneText,
-  waitingHtml,
-} from "./picker.js";
 import { dot, fromHtml, icon, setAttr, setClass, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
 import {
@@ -139,7 +112,6 @@ import {
   captionHtml,
   nextCaptionHtml,
   chipsHtml,
-  hiddenSummaryHtml,
   deviceEmptyHtml,
   factsHtml,
   pairingHtml,
@@ -152,22 +124,19 @@ import {
   statusHtml,
   stepsHtml,
   taken,
-  tileDate,
 } from "./parts.js";
-import { lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
-import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, drawnPhoto, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
+import { lookFieldHtml, lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
+import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, drawnPhoto, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, typicalMs } from "./renders.js";
 import { closeSend, openSend } from "./send.js";
 import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
 import { createPairingAnswers, seatPairing } from "./pairing.js";
-import { SYNC_TIMEOUT_MS, call, reason, refused, syncNote } from "./api.js";
+import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
 
 const TICK_MS = 1000;
 const POLL_MS = 5000;
 const POLL_BUSY_MS = 2000;
-/** Tiles the mosaic has room for at its widest. */
-const TILES = 21;
 /** A sample's small picture that could not be loaded is tried again after this long, doubled with each failure, a minute at most. */
 const SAMPLE_PIC_RETRY_MS = 2000;
 const SAMPLE_PIC_RETRY_MAX_MS = 60_000;
@@ -178,45 +147,6 @@ const SAMPLE_PIC_RETRY_MAX_MS = 60_000;
 const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /** @typedef {{text: string, tone: "ok"|"bad"|"", until: number}} Note */
-
-/**
- * @typedef {object} Picker the open photo chooser of a frame (picker.js)
- * @property {HTMLDialogElement} dialog
- * @property {Array<{guid: string, taken: string, renders?: any[]}>} photos what the frame may show, newest first; for
- *   OpenPaper each with the renders it has (`renders`: an array, empty for none)
- * @property {"loading"|"ready"|"empty"|"failed"} state
- * @property {number} page the page of tiles on screen
- * @property {number} active the photo that is the grid's tab stop, in the whole list
- * @property {string} selected the photo picked so far, "" for none
- * @property {string} error why the list or the choice did not go through
- * @property {"choose"|"hide"} [purpose] what it is open for; without it: to choose
- */
-
-/**
- * @typedef {object} Hiding what the chooser keeps beyond that while it is open to hide photos (PIXD-200). All of it is
- *   the view's own: the page's refresh repaints from it and takes nothing of it away
- * @property {"hide"} purpose
- * @property {HTMLElement|null} opener the button that opened it: the keyboard goes back there
- * @property {Array<{guid: string, taken: string}>} all every photo of the album, newest first (`photos`: the ones
- *   listed, all of them or, as they were when that list was asked for, the hidden ones)
- * @property {"all"|"hidden"} show which photos are listed
- * @property {Set<string>} marked the ticked photos, by guid, across pages
- * @property {""|"hide"|"show"|"undo"} busy the step whose request is on its way; one at a time
- * @property {{text: string, tone: "ok"|"bad", undo: boolean}|null} said how the last step went; `undo`: it can be undone
- * @property {{hid: boolean, changed: any[], marked: string[]}|null} undo what the last step changed, as pixdcon
- *   answered it, and what was ticked for it
- * @property {{rows: any[], after: number}|null} own the hidden list as this view's last change left it, shown until an
- *   overview that was asked after it (`after`: the questions asked until then) is in
- * @property {{hid: boolean, entries: any[], undo: any[]|null, after: number}|null} unsure a step pixdcon gave no
- *   answer to, also not when it was asked for again: whether it was carried out is known once an overview that was
- *   asked after it is in (`after`), and then the line says so; `undo`: of an Undo, what the undone step had changed
- */
-
-/**
- * @typedef {object} Host what the chooser needs of whoever opened it: a frame's card, or `shelf`
- * @property {string} uid @property {HTMLElement} el where its dialog is put @property {any} frame null for the album
- * @property {(Picker & Partial<Hiding>)|null} picker @property {boolean} picking @property {string} choosing
- */
 
 /**
  * @typedef {object} Card what the page keeps of one frame
@@ -232,9 +162,7 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {(Note & {guid: string})|null} lookNote why a photo's look was not saved, and which photo's: a note of its
  *   own, so the outcome of another request does not take it away (PIXD-208)
  * @property {boolean} picking a request about the frame's picture is on its way: Previous or Next, a choice in the
- *   photo chooser, a try of the panel, a new password. One at a time per frame; the guard is the card's, so it holds
- *   when the chooser that asked was closed (and opened anew) meanwhile
- * @property {string} choosing the photo whose choice in the chooser is on its way, "" for none
+ *   gallery, a try of the panel, a new password. One at a time per frame, wherever it was asked for
  * @property {string} cmdSig what the command buttons were built from
  * @property {""|"password"|"remove"} ask the question the card asks before a destructive action: "New password"
  *   or "Remove frame". One at a time (askOn): opening one takes the other back
@@ -244,7 +172,6 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {Note|null} adminNote why the new password did not go through
  * @property {boolean} changesOpen the status line's list of recent picture changes is unfolded
  * @property {string|null} said what the screen reader was last told of the frame's mode and of what waits for it; null before the first paint
- * @property {(Picker & Partial<Hiding>)|null} picker the photo chooser, while it is open (to choose, or to hide photos)
  * @property {string} imgKey the picture asked for
  * @property {"empty"|"loading"|"ready"|"failed"} imgState
  * @property {boolean} imgShown a picture is on screen (OpenPaper only shows the requested preview)
@@ -258,13 +185,15 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  *   when the next try is due, the address of the try that runs or went through, "" between tries, and whether it went
  *   through); `again`: one of them just failed, so pixdcon is asked anew whether its render is still there
  * @property {Map<string, {want: string|null, dirty: boolean}>} looks the photos whose own look is being saved (in the
- *   chooser, or under the picture), by guid: the look last chosen for it, and whether that choice has yet to be sent.
+ *   gallery, or under the picture), by guid: the look last chosen for it, and whether that choice has yet to be sent.
  *   One request at a time per photo; each photo's queue runs by itself, whichever photo is picked meanwhile
  * @property {string} imgRender how the drawn picture's render stood at the last paint (OpenPaper)
  */
 
 /** @type {HTMLElement|null} */
 let root = null;
+/** The Photos page's gallery (gallery.js), in the part from the start. @type {ReturnType<typeof createGallery>|null} */
+let gallery = null;
 /** The block of pairing requests: an element of its own, in the Devices page's slot above the displays. @type {HTMLElement|null} */
 let pairing = null;
 /** Inside the pairing block: its note (how an answer or a removal went) and its requests, painted apart so a note never repaints the requests (PIXD-168). @type {HTMLElement|null} */
@@ -285,13 +214,6 @@ let told = 0;
 let nextUid = 1;
 /** @type {Map<string, Card>} */
 const cards = new Map();
-/**
- * The album's own "Hide photos" (PIXD-200): the chooser without a frame, so it works with none paired. What the
- * chooser needs of a card, and no frame; its dialog sits in the part itself (`el`: the root, set when that is built).
- * @type {Host}
- */
-const shelf = { uid: "fxa", el: /** @type {any} */ (null), frame: null, picker: null, picking: false, choosing: "" };
-
 /**
  * How the OpenPaper renders stand, for all frames (PIXD-190): the cache's totals, the queue, the last outcomes and
  * what failed (`stats`), and the cache by photo (`list`). Asked for only while a card shows them. The cache's
@@ -319,9 +241,12 @@ const ui = {
   /** @type {Note|null} */ albumNote: null,
   linkOpen: false,
   albumConfirm: false,
-  /** The album's card shows its facts, its link and the newest photos large. */
-  albumOpen: false,
+  /** The album's menu is open: its link and its facts. */
+  albumMenu: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
+  /** The album's link was changed when so many overviews had been asked for (Infinity: it is being changed): until one
+   * asked for after it is in, the page shows an album that may be gone. */
+  linkedAt: 0,
   /** What the screen reader heard last of the sync. */
   live: { phase: "", decile: -1, syncing: false },
   /** The speed the page works out when the answer has none. */
@@ -483,15 +408,7 @@ function paintAlbum(album, now) {
   const state = !album.set ? "none" : album.syncing ? "syncing" : album.lastError ? "error" : album.lastOkAt ? "ok" : "idle";
   const section = q(".fx-album");
   setAttr(section, "data-state", state);
-  // Closed, the album is one line like a frame; it opens by itself for what needs room: no album yet, the link's form, a question.
-  // The Photos page (PIXD-148) shows the album opened: it is the page's whole subject.
-  const open = ui.albumOpen || !album.set || ui.linkOpen || ui.albumConfirm || Boolean(root?.closest("[data-album-page]"));
-  setAttr(section, "data-open", open ? "" : null);
-  const toggle = q(".fa-toggle");
-  toggle.hidden = !album.set;
-  setAttr(toggle, "aria-expanded", String(open));
   const source = album.sourceLabel ?? "iCloud (legacy)";
-  q(".fa-kind").textContent = album.transitioning ? "Showing the previous album until the new photos are ready" : "Checked every 15 minutes";
   q("#fx-h-album").textContent = album.set ? `Photo album · ${source}` : "Photo album";
   const photos = Number(album.photos) || 0;
   const total = Number(progress?.total) || 0;
@@ -504,7 +421,7 @@ function paintAlbum(album, now) {
       none: `<span class="st">${dot("idle")}No album</span>`,
       syncing: `<span class="st">${icon("spinner")}Syncing</span>`,
       error: `<span class="st bad">${dot("bad")}Last sync failed</span>`,
-      ok: `<span class="st ok">${dot("ok")}Up to date</span>`,
+      ok: `<span class="st ok">${dot("ok")}${`Up to date, ${agoHtml(album.lastOkAt)}`}</span>`,
       idle: `<span class="st">${dot("idle")}Not synced yet</span>`,
     }[state],
   );
@@ -514,11 +431,14 @@ function paintAlbum(album, now) {
     figure,
     progress && total > 0
       ? `<b class="num">${grouped(done)}</b><span>of ${plural(total, "photo")} downloaded</span>`
-      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>${album.lastSyncAt ? `<span class="fa-fig-sync">· ${album.lastError ? "failed" : "synced"} ${agoHtml(album.lastSyncAt)}</span>` : ""}`,
+      : `<b class="num">${grouped(photos)}</b><span>${photos === 1 ? "photo" : "photos"}</span>`,
   );
 
   // The sync: bar, phase, steps and figures. The bar's element stays, so its width moves.
-  q(".fa-progress").hidden = !album.syncing;
+  // The album is looked at every 15 minutes: that is the word above, and nothing moves for it. Photos that are being
+  // downloaded have the bar; the album's first sync, or a new album's, all of it.
+  const whole = photos === 0 || album.transitioning === true;
+  q(".fa-progress").hidden = !album.syncing || (total === 0 && !whole);
   if (album.syncing) {
     const phase = progress?.phase;
     const determinate = total > 0 && (phase === "downloading" || phase === "finishing");
@@ -532,11 +452,11 @@ function paintAlbum(album, now) {
     q(".fa-phase-t").textContent = `${sentence}…`;
     q(".fa-pct").textContent = determinate ? `${Math.floor(part * 100)} %` : "";
     const steps = q(".fa-steps");
-    steps.hidden = !progress;
+    steps.hidden = !progress || !whole;
     setHtml(steps, progress ? stepsHtml(phase) : "");
     const rate = progress ? rateOf(progress, now) : 0;
     const stats = q(".fa-stats");
-    stats.hidden = !progress;
+    stats.hidden = !progress || !whole;
     setHtml(stats, progress ? statsHtml(progress, rate) : "");
     const started = Number(progress?.startedAt) || 0;
     const elapsed = typeof progress?.elapsedMs === "number" ? progress.elapsedMs : started > 0 ? Math.max(0, now - started) : 0;
@@ -553,6 +473,8 @@ function paintAlbum(album, now) {
     ui.rate = { bytes: 0, at: 0, value: 0 };
   }
 
+  // Another link was set: whatever its sync is doing, these are the photos of the one before until it is through.
+  q(".fa-old").hidden = album.transitioning !== true;
   const error = q(".fa-error");
   error.hidden = !(album.lastError && !album.syncing);
   setHtml(error, album.lastError ? `${icon("alert")}<span><b>The last sync failed.</b> ${esc(album.lastError)}</span>` : "");
@@ -565,7 +487,7 @@ function paintAlbum(album, now) {
       // is the target and the tooltip.
       const token = album.url.replace(/^.*[#/]/, "");
       const shown = `icloud.com · ${token.length > 14 ? `${token.slice(0, 8)}…${token.slice(-4)}` : token}`;
-      facts.push(["Album link", `<a class="fa-url" href="${esc(album.url)}" title="${esc(album.url)}" target="_blank" rel="noopener noreferrer">${esc(shown)}${icon("link")}</a>`]);
+      facts.push([`Album link · ${esc(source)}`, `<a class="fa-url" href="${esc(album.url)}" title="${esc(album.url)}" target="_blank" rel="noopener noreferrer">${esc(shown)}${icon("link")}</a>`]);
     }
     const listed = Number(progress?.albumPhotos) || 0;
     if (progress && total > 0 && !album.transitioning)
@@ -574,7 +496,8 @@ function paintAlbum(album, now) {
     if (album.lastOkAt !== album.lastSyncAt || album.lastError) facts.push(["Last good sync", agoHtml(album.lastOkAt)]);
     const faces = data.render?.faces;
     const all = Number(faces?.total) || 0;
-    if (all > 0) {
+    // Said while it is being worked on: faces are looked for as frames get their pictures.
+    if (all > 0 && (data.clients ?? []).length) {
       const checked = Math.min(all, Number(faces.checked) || 0);
       facts.push(
         checked < all
@@ -591,14 +514,6 @@ function paintAlbum(album, now) {
   q(".fa-intro").hidden = album.set;
   q(".fa-acts").hidden = !album.set || ui.albumConfirm;
   q(".fa-confirm").hidden = !album.set || !ui.albumConfirm;
-  // How many photos are hidden, with the way to them (PIXD-200): the chooser, where they are shown again. The
-  // list that stood here (PIXD-139) is that view's "Hidden".
-  const summary = hiddenSummaryHtml(Array.isArray(data?.hidden) ? data.hidden : []);
-  const hiddenLine = q(".fa-hidden");
-  hiddenLine.hidden = !album.set || ui.albumConfirm || !summary;
-  keepFocus(hiddenLine, () => setHtml(hiddenLine, summary));
-  // An album without a photo has none to hide.
-  setAttr(q('.fa-acts [data-act="hide"]'), "aria-disabled", photos > 0 ? null : "true");
   const sync = q('[data-act="album-sync"]');
   setAttr(sync, "aria-disabled", album.syncing || ui.albumBusy ? "true" : null);
   setHtml(sync, album.syncing ? `${icon("spinner")}Syncing…` : `${icon("reload")}Sync now`);
@@ -612,52 +527,9 @@ function paintAlbum(album, now) {
   note.className = `fa-note slot${ui.albumNote?.tone === "bad" ? " bad" : ""}`;
   setHtml(note, ui.albumNote ? `${icon(ui.albumNote.tone === "bad" ? "alert" : "check")}<span>${esc(ui.albumNote.text)}</span>` : "");
 
-  paintMosaic(album, photos);
-  // The album's own hiding view, while it is open (a frame's is repainted with its card: paintPanel).
-  paintPicker(shelf);
-}
-
-/**
- * The newest photos. Tiles are kept by their guid and only moved, so a
- * photo that arrives during a sync slides in and none is loaded twice.
- *
- * @param {any} album @param {number} photos
- */
-function paintMosaic(album, photos) {
-  const recent = (Array.isArray(album.recent) ? album.recent : [])
-    .filter((/** @type {any} */ p) => p && typeof p.guid === "string" && GUID.test(p.guid))
-    .slice(0, 24);
-  const side = q(".fa-side");
-  // An answer without `recent` (or an album that lists none) has nothing to show beside its count;
-  // room that waits for photos is kept only while a sync brings some.
-  side.hidden = recent.length === 0 && (photos > 0 || !album.syncing);
-  if (side.hidden) return;
-  const list = q(".fa-mosaic");
-  /** @type {Map<string, Element>} */
-  const have = new Map();
-  for (const tile of list.querySelectorAll("li[data-guid]")) have.set(tile.getAttribute("data-guid") ?? "", tile);
-  let anchor = list.firstElementChild;
-  for (const photo of recent) {
-    let tile = have.get(photo.guid);
-    if (tile) have.delete(photo.guid);
-    else {
-      const date = taken(photo.taken);
-      const label = tileDate(photo.taken);
-      tile = fromHtml(
-        `<li class="mz" data-guid="${photo.guid}"><img alt="${date ? `Photo taken ${esc(date)}` : "Photo"}" loading="lazy" decoding="async" src="/api/v2/frames/photos/${encodeURIComponent(photo.guid)}.jpg">${label ? `<span class="mz-d">${esc(label)}</span>` : ""}</li>`,
-      );
-    }
-    if (tile === anchor) anchor = anchor.nextElementSibling;
-    else list.insertBefore(tile, anchor);
-  }
-  for (const tile of have.values()) tile.remove();
-  // Room that waits for photos: while the album syncs, and when it has none.
-  const want = album.syncing || recent.length === 0 ? Math.max(0, TILES - recent.length) : 0;
-  const spare = [...list.querySelectorAll("li.ph")];
-  for (let i = spare.length; i < want; i++) list.append(fromHtml(`<li class="mz ph" aria-hidden="true"></li>`));
-  for (const tile of spare.slice(want)) tile.remove();
-  setAttr(list, "data-wait", album.syncing ? "on" : null);
-  q(".fa-side-n").textContent = recent.length ? "newest first, by the date taken" : "they appear here as they arrive";
+  const menu = q(".fa-menu");
+  menu.hidden = !ui.albumMenu || !album.set;
+  setAttr(q('[data-act="album-menu"]'), "aria-expanded", String(!menu.hidden));
 }
 
 // --- pairing -------------------------------------------------------------------
@@ -787,14 +659,12 @@ function newCard(frame) {
     lookNote: null,
     cmdSig: "",
     picking: false,
-    choosing: "",
     ask: "",
     removing: false,
     tryNote: null,
     adminNote: null,
     changesOpen: false,
     said: null,
-    picker: null,
     imgKey: "",
     imgState: "empty",
     imgShown: false,
@@ -812,6 +682,11 @@ function newCard(frame) {
 /** @param {any} frame @returns {string} what a frame's form is built from */
 function sigOf(frame) {
   return JSON.stringify([frame.schema, frame.settings, frame.ignored, frame.displayName, frame.room, frame.settingsBy, frame.settingsRev, frame.lastSet?.id ?? "", frame.lastSet?.status ?? "", data?.zone]);
+}
+
+/** @param {string} name @returns {string} the Photos page with this frame chosen */
+function photosHref(name) {
+  return `#/photos/${encodeURIComponent(name)}`;
 }
 
 /** @param {Card} card build the form anew from the frame as last answered */
@@ -920,9 +795,9 @@ function paintNote(slot, note) {
 }
 
 /**
- * The picture's row of a frame: for an e-paper frame Choose a photo, between Previous and Next (the photo to come)
+ * The picture's row of a frame: for an e-paper frame the way to its photos, between Previous and Next (the photo to come)
  * when the album has more than one, and under it Pause or Resume of its slideshow (PIXD-193: the iPad's toggle, its
- * glyph and its words; Choose a photo stays the one primary action) and, for an OpenPaper frame, Send a photo, which
+ * glyph and its words; the way to its photos stays the one primary action) and, for an OpenPaper frame, Send a photo, which
  * needs no album (PIXD-174); for a frame that takes commands its transport, and under it what else it takes (Night
  * now, Fetch album). Never a button for `set`. A button's glyph gives way to
  * a spinner while its request runs and to a tick when it was sent.
@@ -938,14 +813,14 @@ function paintCommands(card) {
   // page set (`paused`, parts.js slideshow).
   const playing = typeof frame.paused === "boolean" ? !frame.paused : frame.state?.playing;
   const toggle = commands.includes("pause") && commands.includes("resume") && typeof playing === "boolean";
-  // An e-paper frame takes no commands; its next photo is chosen here and goes out with its next sync. Choose a photo
-  // is there whenever the album has one (with a single photo too: it is the way back from a test card or a dither
-  // comparison); Previous and Next, which step through its order, only when there is more than one.
+  // An e-paper frame takes no commands; its next photo is chosen in the gallery and goes out with its next sync. The
+  // way there is on the card whenever the album has a photo (with a single one too: it is the way back from a test
+  // card or a dither comparison); Previous and Next, which step through its order, only when there is more than one.
   const photos = Number(data.album?.photos) || 0;
   const picks = frame.capabilities.includes("images") && Boolean(data.album?.set) && photos > 0;
   const steps = picks && photos > 1;
   const sends = frame.type === "openpaper";
-  // Hide photos (PIXD-200): on every frame's card while the album has photos to hide.
+  // The Photos page's gallery with this frame chosen (PIXD-212): the one way to its photos, on every frame's card.
   const hides = Boolean(data.album?.set) && photos > 0;
   const sig = `${picks ? `pick|${steps}${toggle ? "|toggle" : ""}` : `${commands.join(",")}|${toggle}`}${sends ? "|send" : ""}${hides ? "|hide" : ""}`;
   // The halves of the device do the same as the buttons, for the pointer (the buttons are the keyboard's).
@@ -972,7 +847,7 @@ function paintCommands(card) {
     if (picks) {
       const step = (/** @type {string} */ by, /** @type {string} */ mark, /** @type {string} */ label) =>
         `<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="${by}" aria-label="${label}" title="${label}">${glyph(icon(mark, ""))}</button>`;
-      row = `${steps ? step("-1", "left", "Previous photo to come") : ""}<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog">${icon("photo", "")}<span>Choose a photo</span></button>${steps ? step("1", "right", "Next photo to come") : ""}`;
+      row = `${steps ? step("-1", "left", "Previous photo to come") : ""}<a class="btn primary fb fb-main" href="${photosHref(frame.name)}">${icon("photo", "")}<span>Choose or hide photos</span></a>${steps ? step("1", "right", "Next photo to come") : ""}`;
       if (toggle) rest = toggleHtml("fb");
     } else {
       const button = (/** @type {string} */ c) => {
@@ -988,7 +863,7 @@ function paintCommands(card) {
       rest = commands.filter((c) => !["prev", "next", "pause", "resume"].includes(c)).map(button).join("");
     }
     if (sends) rest += `<button class="btn fb" type="button" data-act="send" data-name="${name}" aria-haspopup="dialog"><span>Send a photo</span></button>`;
-    if (hides) rest += `<button class="btn fb" type="button" data-act="hide" data-name="${name}" aria-haspopup="dialog"><span>Hide photos</span></button>`;
+    if (hides && !picks) rest += `<a class="btn fb" href="${photosHref(frame.name)}"><span>Hide photos</span></a>`;
     keepFocus(/** @type {HTMLElement} */ (slot.parentElement), () => {
       slot.innerHTML = row;
       more.innerHTML = rest;
@@ -1039,8 +914,7 @@ function cardNote(card) {
 
 /**
  * The panel under a frame's picture, apart from its picture row (paintCommands): the status line, how a try went,
- * OpenPaper's test mode switch with what it has to say, the device's own matters, and the photo chooser while it is
- * open.
+ * OpenPaper's test mode switch with what it has to say, and the device's own matters.
  *
  * @param {Card} card @param {number} now
  */
@@ -1063,7 +937,6 @@ function paintPanel(card, now) {
     setHtml(cq(card, ".fp-mode-hint"), openPaperModeHintHtml(frame, now));
   }
   paintAdmin(card);
-  paintPicker(card);
 }
 
 /**
@@ -1089,170 +962,10 @@ function paintAdmin(card) {
   paintNote(cq(card, ".fp-admin-note"), card.adminNote);
 }
 
-// --- the photo chooser (picker.js): its dialog, its state, its two requests ----------------
-
-/** @param {Card} card @returns {{now: string, next: string}} the photo on the frame and the one chosen to come, "" for none */
-function pickerMarks(card) {
-  const rendering = data?.render?.frames?.[card.frame.name];
-  return {
-    // While a test card is up, no photo is.
-    now: !card.frame.testCard && typeof rendering?.showing?.guid === "string" ? rendering.showing.guid : "",
-    next: typeof rendering?.next?.guid === "string" ? rendering.next.guid : "",
-  };
-}
+// --- one photo on one frame: its own look, and the choice of the next one ----------------------
 
 /**
- * Why the chooser's grid holds fewer photos than the album. The server
- * decides which ones (`…/photos` leaves them out); this counts them for the
- * line that says so: left out of this frame (of it alone, or of every
- * frame), not readable (OpenPaper skips it, or passes it by for now), the
- * rest in another format (OpenPaper's orientation match).
- *
- * @param {Card} card @param {number} offered
- */
-function pickerWhy(card, offered) {
-  const frame = card.frame;
-  const left = new Set();
-  for (const row of Array.isArray(data?.hidden) ? data.hidden : [])
-    if (row.taken !== null && (row.scope === "all" || row.frame === frame.name)) left.add(row.guid);
-  return notOfferedText({
-    album: Number(data?.album?.photos) || 0,
-    offered,
-    leftOut: left.size,
-    unreadable: (frame.skippedPhotos ?? []).length + (Number(frame.unreadablePhotos) || 0),
-    matching: frame.settings?.match_orientation === true,
-    fallback: frame.orientationFallback === true,
-  });
-}
-
-/**
- * The open chooser of a frame, from its state. The page's tiles are written
- * once (they hold the pictures); selection, tab stop and the marks "Now"
- * and "Up next" are set on them, so a poll or a key loads nothing anew.
- *
- * @param {Card} card
- */
-function paintPicker(card) {
-  const picker = card.picker;
-  if (!picker) return;
-  const { dialog, photos, state } = picker;
-  // Closed by the browser itself (its own Escape with nothing in focus, a back gesture): its state goes with it.
-  if (!dialog.open) {
-    closePicker(card);
-    return;
-  }
-  if (picker.purpose === "hide") {
-    paintHide(card);
-    return;
-  }
-  const frame = card.frame;
-  // A request about the frame's picture is on its way (this chooser's choice, one of a chooser closed meanwhile,
-  // Previous or Next, a try): the chooser waits for it.
-  const busy = card.picking;
-  const part = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (dialog.querySelector(selector));
-  setAttr(dialog, "data-state", state);
-  const title = esc(frame.displayName || frame.name);
-  const why = state === "ready" || state === "empty" ? pickerWhy(card, photos.length) : "";
-  setHtml(
-    part(".pp-sub"),
-    state === "loading"
-      ? `<span>${title} · loading its photos…</span>`
-      : `<span>${title}${state === "ready" ? ` · ${plural(photos.length, "photo")}, newest first` : ""}</span>${why ? `<span class="pp-why">${esc(why)}</span>` : ""}${state === "ready" && frame.type === "openpaper" ? `<span class="pp-why pp-key">rendered for this frame's look: it comes without waiting</span>` : ""}`,
-  );
-  const grid = part(".pp-grid");
-  setAttr(grid, "aria-busy", state === "loading" ? "true" : null);
-  grid.hidden = state === "empty" || state === "failed";
-  setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, frame.name) : "");
-  const marks = pickerMarks(card);
-  for (const tile of grid.querySelectorAll("button.pp-tile")) {
-    const index = Number(tile.getAttribute("data-i"));
-    if (!photos[index]) continue;
-    const mine = tileState(photos[index], index, { ...marks, selected: picker.selected, active: picker.active });
-    setAttr(tile, "aria-checked", String(mine.checked));
-    setAttr(tile, "tabindex", mine.tabindex);
-    setAttr(tile, "data-mark", mine.mark || null);
-    // OpenPaper: which renders the photo has, and its own look when it has one (paintPickerTile).
-    setAttr(tile, "aria-label", frame.type === "openpaper" ? paintPickerTile(card, tile, photos[index], mine.label) : mine.label);
-    const badge = tile.querySelector(".pp-badge");
-    if (badge && badge.textContent !== mine.badge) badge.textContent = mine.badge;
-  }
-  const none = part(".pp-none");
-  none.hidden = !grid.hidden;
-  keepFocus(none, () =>
-    setHtml(
-      none,
-      state === "failed"
-        ? `${icon("alert")}<span>The photos could not be loaded: ${esc(picker.error)}</span><button class="btn" type="button" data-act="pp-retry" data-name="${esc(frame.name)}">${icon("reload")}Try again</button>`
-        : state === "empty"
-          ? `<span>This frame has no photo to choose from.</span>`
-          : "",
-    ),
-  );
-  // The pages: only when there is more than one. Its ends are marked, not removed, so the focus stays where it is.
-  const pages = pageCount(photos.length);
-  part(".pp-pager").hidden = state !== "ready" || pages < 2;
-  const range = part(".pp-range");
-  const text = state === "ready" ? pageText(photos, picker.page) : "";
-  if (range.textContent !== text) range.textContent = text;
-  for (const button of dialog.querySelectorAll(".pp-page")) {
-    const to = picker.page + Number(button.getAttribute("data-step"));
-    setAttr(button, "aria-disabled", to < 0 || to >= pages || busy ? "true" : null);
-  }
-  // What is picked, and what choosing it does; or why it did not go through.
-  const chosen = photos.find((photo) => photo.guid === picker.selected);
-  const when =
-    frame.type === "openpaper"
-      ? "comes with the frame's next fetch"
-      : `comes with the frame's next sync${typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : ""}`;
-  const pick = part(".pp-pick");
-  setClass(pick, `pp-pick slot${picker.error && state === "ready" ? " bad" : ""}`);
-  setHtml(
-    pick,
-    state !== "ready"
-      ? ""
-      : picker.error
-        ? `${icon("alert")}<span>${esc(picker.error)}</span>`
-        : chosen
-          ? `<span><b>${esc(taken(chosen.taken) || chosen.taken || "This photo")}</b> ${frame.type === "openpaper" && chosen.renders ? `· ${esc(pickedText(chosen.renders, typicalMs(renders.stats?.recent).get(String(frame.settings?.dither))))}` : when}</span>`
-          : "",
-  );
-  if (frame.type === "openpaper") paintPickerLook(card, Boolean(chosen) && !busy);
-  const go = part(".pp-go");
-  setAttr(go, "aria-disabled", chosen && !busy ? null : "true");
-  setHtml(go, busy ? `${icon("spinner")}${card.choosing ? "Choosing…" : "Choose photo"}` : "Choose photo");
-}
-
-/**
- * What an OpenPaper frame's chooser says of one photo beyond its date (PIXD-190): the renders it has (the one that
- * fits this frame's look is marked: the photo comes without waiting), and its own look when it has one.
- *
- * @param {Card} card @param {Element} tile @param {{guid: string, renders?: any[]}} photo @param {string} label the tile's name so far
- * @returns {string} the tile's name for a screen reader
- */
-function paintPickerTile(card, tile, photo, label) {
-  if (!Array.isArray(photo.renders)) return label;
-  const line = tileRenders(photo.renders, data?.types?.openpaper?.looks);
-  setHtml(tile.querySelector(".pp-rk"), line.html);
-  const own = card.frame.photoLooks?.[photo.guid];
-  const word = own ? ` · ${lookOf(own).name}` : "";
-  const slot = tile.querySelector(".pp-own");
-  if (slot && slot.textContent !== word) slot.textContent = word;
-  return `${label}, ${line.label}${own ? `, its own look: ${lookOf(own).name}` : ""}`;
-}
-
-/**
- * "Look for this photo" in an OpenPaper frame's chooser: the picked photo's own look, or the frame's. It takes a
- * choice once a photo is picked and no request about it runs.
- *
- * @param {Card} card @param {boolean} can
- */
-function paintPickerLook(card, can) {
-  const select = card.picker?.dialog.querySelector("select.pp-look-s");
-  if (select instanceof HTMLSelectElement) lookField(card, select, card.picker?.selected ?? "", can);
-}
-
-/**
- * A "Look for this photo" field, set in place for a photo (the chooser's, and the one under the picture): its first
+ * A "Look for this photo" field, set in place for a photo (the gallery's, and the one under the picture): its first
  * choice names the frame's look, its value is the photo's own look or none.
  *
  * @param {Card} card @param {HTMLSelectElement} select @param {string} guid the photo, "" for none @param {boolean} can
@@ -1273,7 +986,7 @@ function lookField(card, select, guid, can, own = guid ? card.frame.photoLooks?.
 
 /**
  * "Look for this photo" under an OpenPaper frame's picture (PIXD-193): the look of the photo drawn there (the one
- * chosen to come, else the one offered to the frame), its own or the frame's. The chooser's field and request; the
+ * chosen to come, else the one offered to the frame), its own or the frame's. The gallery's field and request; the
  * caption above says which it is, with the way back. Not while a test card or a comparison is up: no photo's look is
  * in question then.
  *
@@ -1311,7 +1024,7 @@ function sendPhotoLook(name, guid, look) {
 
 /**
  * A photo gets a look of its own on a frame, or the frame's again (`PATCH …/photos/<guid>/look`): the one way a
- * single photo's look is saved, from the chooser and from under the picture alike.
+ * single photo's look is saved, from the gallery and from under the picture alike.
  *
  * What is wanted is kept per photo (`card.looks`), and each photo's choices go out by themselves, one request at a
  * time: a choice made while that photo's request runs goes when it is through, and picking another photo meanwhile
@@ -1332,7 +1045,6 @@ async function savePhotoLook(card, guid, want) {
   const mine = { want, dirty: true };
   card.looks.set(guid, mine);
   const name = card.frame.name;
-  paintPicker(card);
   let failed = "";
   while (mine.dirty) {
     mine.dirty = false;
@@ -1356,42 +1068,6 @@ async function savePhotoLook(card, guid, want) {
 }
 
 /**
- * The picked photo gets a look of its own, or the frame's again, in the chooser. The answer is shown at once; which
- * of the photo's renders fits the frame now is asked for quietly, without building the grid anew.
- *
- * @param {Card} card @param {HTMLSelectElement} select
- */
-async function setPhotoLook(card, select) {
-  const picker = card.picker;
-  const guid = picker?.selected ?? "";
-  if (!picker || !guid) return;
-  picker.error = "";
-  const name = card.frame.name;
-  const failed = await savePhotoLook(card, guid, select.value || null);
-  if (failed === null) return;
-  // Always on the card: a chooser that says it too may close at once (a choice that went through closes it), and there
-  // may be none any more, or Hide photos in its place (PIXD-208).
-  if (failed) lookNoteOnCard(card, guid, failed);
-  if (failed && card.picker && card.picker.purpose !== "hide" && card.picker.state !== "failed") {
-    // The field shows what pixdcon has, not what did not go through (lookField); a photo that is no longer the
-    // picked one is named.
-    const photo = card.picker.photos.find((each) => each.guid === guid);
-    const which = card.picker.selected === guid ? "The look" : `The look of the photo${taken(photo?.taken) ? ` taken ${taken(photo?.taken)}` : ""}`;
-    card.picker.error = `${which} was not saved: ${failed}`;
-  }
-  if (!failed) {
-    try {
-      const list = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/photos`);
-      if (card.picker) for (const photo of card.picker.photos) if (Array.isArray(photo.renders)) photo.renders = list.renders?.[photo.guid] ?? [];
-    } catch {
-      // The marks on the tiles stay as they were; the next list has them.
-    }
-  }
-  paintPicker(card);
-  await refresh();
-}
-
-/**
  * The drawn photo gets a look of its own, or the frame's again (PIXD-193): from "Look for this photo" under the
  * picture, and from the caption's "Use the frame's look". How it went is the Picture group's note; that the change
  * waits for the frame is the status line's, and which look the photo has now the caption's.
@@ -1409,573 +1085,51 @@ async function setDrawnLook(card, guid, want) {
   await refresh();
 }
 
-// --- the chooser's hiding view (PIXD-200; picker.js): its list, its painter, its one request per step ---------
-
-/**
- * Everything hidden, as an open hiding view shows it: the overview's list, or, until an overview that was asked
- * after the view's own last change is in, that list as the change's answer left it. So an older overview that
- * arrives late never takes a mark away again.
- *
- * @param {Picker & Partial<Hiding>} picker @returns {any[]}
- */
-function hiddenRows(picker) {
-  if (picker.own && told <= picker.own.after) return picker.own.rows;
-  return Array.isArray(data?.hidden) ? data.hidden : [];
-}
-
-/**
- * The marks of the frame a hiding view was opened from. An e-paper frame's are the chooser's (pixdcon knows what it
- * shows and gets next). A frame that steps through the album itself, the iPad, says which photo it shows: that one
- * is its Now.
- *
- * @param {Host} card @returns {{now: string, next: string}} none for the album's own view
- */
-function hideMarks(card) {
-  if (!card.frame) return { now: "", next: "" };
-  const marks = pickerMarks(/** @type {Card} */ (card));
-  if (!marks.now && !data?.render?.frames?.[card.frame.name]) marks.now = reportedPhoto(card.frame, card.picker?.all ?? []);
-  return marks;
-}
-
-/** @param {string} name @returns {string} what a frame is called */
-function frameTitle(name) {
-  const frame = (data?.clients ?? []).find((/** @type {any} */ one) => one.name === name);
-  return frame?.displayName || name;
-}
-
-/**
- * Which photos the hiding view lists: all of the album, or the hidden ones. The hidden ones are taken when they are
- * asked for: a photo that is shown again keeps its place there (without its mark), so nothing moves under the
- * pointer and Undo has its photos in sight. One that becomes hidden later joins the list (joinHidden).
- *
- * @param {Host} card
- */
-function listHidden(card) {
-  const picker = card.picker;
-  if (!picker) return;
-  const all = picker.all ?? [];
-  const places = hiddenPlaces(hiddenRows(picker));
-  picker.photos = picker.show === "hidden" ? all.filter((photo) => places.has(photo.guid)) : all;
-  picker.state = picker.photos.length ? "ready" : "empty";
-  picker.page = 0;
-  picker.active = 0;
-}
-
-/**
- * "Hidden" lists what is hidden: a photo that became hidden since the list was asked for (in another window, or
- * through Undo) joins it, at its end, so the tiles that are there keep their place and the list never says less than
- * its count.
- *
- * @param {Picker & Partial<Hiding>} picker
- */
-function joinHidden(picker) {
-  if (picker.show !== "hidden" || (picker.state !== "ready" && picker.state !== "empty")) return;
-  const places = hiddenPlaces(hiddenRows(picker));
-  const listed = new Set(picker.photos.map((photo) => photo.guid));
-  const more = (picker.all ?? []).filter((photo) => places.has(photo.guid) && !listed.has(photo.guid));
-  if (!more.length) return;
-  picker.photos = [...picker.photos, ...more];
-  picker.state = "ready";
-}
-
-/**
- * Ask for every photo of the album and put them into the open hiding view: a frame's view on the page of the photo
- * that frame shows. An answer for a view that was closed (or opened anew) meanwhile is dropped.
- *
- * @param {Host} card
- */
-async function loadHiding(card) {
-  const picker = card.picker;
-  if (!picker) return;
-  picker.state = "loading";
-  picker.error = "";
-  paintPicker(card);
-  try {
-    const answer = await call("GET", "/api/v2/frames/photos");
-    if (card.picker !== picker) return;
-    picker.all = pickerPhotos(answer.photos);
-    // A ticked photo that is no longer in the album is no longer ticked.
-    const known = new Set(picker.all.map((photo) => photo.guid));
-    for (const guid of [...(picker.marked ?? [])]) if (!known.has(guid)) picker.marked?.delete(guid);
-    listHidden(card);
-    const { now } = hideMarks(card);
-    picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === now));
-    picker.page = Math.floor(picker.active / PICKER_PAGE);
-  } catch (error) {
-    if (card.picker !== picker) return;
-    picker.state = "failed";
-    picker.error = reason(error);
-  }
-  paintPicker(card);
-  focusPicked(card);
-}
-
-/**
- * Open the hiding view: the chooser's dialog with every photo of the album, for a frame (its card) or for the
- * album (`shelf`), which needs none.
- *
- * @param {Host} card @param {HTMLElement} opener the button that opens it @param {"all"|"hidden"} [show] the photos it lists first
- */
-async function openHide(card, opener, show = "all") {
-  closePicker(card);
-  const dialog = /** @type {HTMLDialogElement} */ (fromHtml(pickerHtml(card.frame, card.uid, "hide")));
-  card.picker = { purpose: "hide", dialog, opener, photos: [], all: [], state: "loading", page: 0, active: 0, selected: "", error: "", show, marked: new Set(), busy: "", said: null, undo: null, own: null, unsure: null };
-  // Inside the card (the album's: inside the part), so its clicks, keys and pictures come through the part's own listeners.
-  card.el.append(dialog);
-  dialog.showModal();
-  await loadPicker(card);
-}
-
-/**
- * Write the tiles of a list and keep in sight what is in sight (PIXD-200 r3). The first tile in sight is found
- * before the tiles are written; afterwards the list is scrolled by what that tile moved: a page of tiles written
- * anew, or a row above it that got taller. Where the browser held the place itself, nothing is left to correct; a
- * tile that is gone, or none in sight, leaves the list as it is scrolled.
- *
- * @param {HTMLElement} scroller the chooser's body @param {() => void} paint
- */
-function keepInSight(scroller, paint) {
-  const edge = scroller.getBoundingClientRect().top;
-  const tiles = () => /** @type {HTMLElement[]} */ ([...scroller.querySelectorAll("button.pp-tile")]);
-  const first = tiles().find((tile) => tile.getBoundingClientRect().bottom > edge);
-  const was = first?.getBoundingClientRect().top ?? 0;
-  paint();
-  const same = first && (first.isConnected ? first : tiles().find((tile) => tile.getAttribute("data-guid") === first.getAttribute("data-guid")));
-  if (same) scroller.scrollTop += same.getBoundingClientRect().top - was;
-}
-
-/**
- * The open hiding view, from its state and the hidden list. As in the chooser the page's tiles are written once;
- * the tick, the grey of a hidden photo, the line that says where it is hidden and the marks of the frame are set on
- * them. Nothing here is taken from the document: a refresh repaints the same view, with its ticks, its page, its
- * tab stop and its Undo.
- *
- * @param {Host} card
- */
-function paintHide(card) {
-  const picker = card.picker;
-  if (!picker) return;
-  settleUnsure(picker);
-  joinHidden(picker);
-  const { dialog, photos, state } = picker;
-  const frame = card.frame;
-  const name = frame?.name ?? "";
-  const all = picker.all ?? [];
-  const marked = picker.marked ?? new Set();
-  const busy = picker.busy ?? "";
-  const part = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (dialog.querySelector(selector));
-  setAttr(dialog, "data-state", state);
-  const rows = hiddenRows(picker);
-  const places = hiddenPlaces(rows);
-  const listed = state === "ready" || state === "empty";
-  // Hidden photos the album no longer has: they are in no grid, so they are counted where the album is.
-  const inAlbum = new Set(all.map((photo) => photo.guid));
-  const gone = listed ? [...places.keys()].filter((guid) => !inAlbum.has(guid)).length : 0;
-  const hidden = all.filter((photo) => places.has(photo.guid)).length;
-  const title = frame ? `${esc(frame.displayName || frame.name)} · ` : "";
-  // Newest first is said while the list on screen is: Hidden is not once a photo joined it at its end.
-  const ordered = photos.every((photo, i) => i === 0 || photos[i - 1].taken >= photo.taken);
-  const turns = ordered ? ["Newer photos", "Older photos"] : ["Previous page", "Next page"];
-  setHtml(
-    part(".pp-sub"),
-    state === "loading"
-      ? `<span>${title}loading the photos…</span>`
-      : `<span>${title}${listed ? `${plural(all.length, "photo")}${ordered ? ", newest first" : ""}` : "the album's photos"}</span>${gone ? `<span class="pp-why">${plural(gone, "hidden photo")} no longer in the album</span>` : ""}`,
-  );
-  // All photos, or the hidden ones: which is listed, and how many are hidden now.
-  for (const button of dialog.querySelectorAll("[data-show]")) {
-    setAttr(button, "aria-pressed", String(button.getAttribute("data-show") === picker.show));
-    setAttr(button, "aria-disabled", listed ? null : "true");
-  }
-  const count = listed && hidden ? ` ${grouped(hidden)}` : "";
-  const counter = part(".pp-show-n");
-  if (counter.textContent !== count) counter.textContent = count;
-
-  const grid = part(".pp-grid");
-  setAttr(grid, "aria-busy", state === "loading" ? "true" : null);
-  setAttr(grid, "aria-label", ordered ? "Photos, newest first" : "Photos");
-  grid.hidden = state === "empty" || state === "failed";
-  // What is in sight of the list stays in sight while the tiles are written (keepInSight): a page of tiles written
-  // anew, or a row further up that got taller because a hidden line wrapped, would move the photos under the reader.
-  keepInSight(part(".pp-body"), () => {
-    // Written once per page of the list. When a photo joined the list (joinHidden) the page is written anew: the
-    // keyboard goes back to its photo, and the list is not scrolled for that.
-    const active = document.activeElement;
-    const held = active instanceof HTMLElement && grid.contains(active) ? active.getAttribute("data-guid") : null;
-    setHtml(grid, state === "loading" ? waitingHtml() : state === "ready" ? tilesHtml(photos, picker.page, name, "hide") : "");
-    if (held && !(/** @type {HTMLElement} */ (active)).isConnected)
-      /** @type {HTMLElement|undefined} */ ([...grid.querySelectorAll("button.pp-tile")].find((tile) => tile.getAttribute("data-guid") === held))?.focus({ preventScroll: true });
-    const marks = hideMarks(card);
-    for (const tile of grid.querySelectorAll("button.pp-tile")) {
-      const index = Number(tile.getAttribute("data-i"));
-      if (!photos[index]) continue;
-      const mine = hideTileState(photos[index], index, { ...marks, marked, active: picker.active, place: places.get(photos[index].guid), titleOf: frameTitle });
-      setAttr(tile, "aria-checked", String(mine.checked));
-      setAttr(tile, "tabindex", mine.tabindex);
-      setAttr(tile, "data-mark", mine.mark || null);
-      setAttr(tile, "data-hidden", mine.hidden ? "" : null);
-      setAttr(tile, "aria-label", mine.label);
-      const badge = tile.querySelector(".pp-badge");
-      if (badge && badge.textContent !== mine.badge) badge.textContent = mine.badge;
-      const where = tile.querySelector(".pp-where");
-      if (where && where.textContent !== mine.where) where.textContent = mine.where;
-      // Cut short on a narrow tile, the line is whole for the pointer.
-      setAttr(where, "title", mine.where || null);
-    }
-  });
-  const none = part(".pp-none");
-  none.hidden = !grid.hidden;
-  keepFocus(none, () =>
-    setHtml(
-      none,
-      state === "failed"
-        ? `${icon("alert")}<span>The photos could not be loaded: ${esc(picker.error)}</span><button class="btn" type="button" data-act="pp-retry" data-name="${esc(name)}">${icon("reload")}Try again</button>`
-        : state === "empty"
-          ? `<span>${picker.show === "hidden" && all.length ? "No photo is hidden." : "The album has no photos yet."}</span>`
-          : "",
-    ),
-  );
-  const pages = pageCount(photos.length);
-  part(".pp-pager").hidden = state !== "ready" || pages < 2;
-  const range = part(".pp-range");
-  const text = state === "ready" ? pageText(photos, picker.page) : "";
-  if (range.textContent !== text) range.textContent = text;
-  for (const button of dialog.querySelectorAll(".pp-page")) {
-    const to = picker.page + Number(button.getAttribute("data-step"));
-    setAttr(button, "aria-disabled", to < 0 || to >= pages ? "true" : null);
-    // Where a page leads is said by date only while the list is in that order.
-    const turn = turns[to < picker.page ? 0 : 1];
-    setAttr(button, "aria-label", turn);
-    setAttr(button, "title", turn);
-  }
-  // How many are ticked (also on other pages), and what can be done with them: a step that would change nothing
-  // for any of them takes no click.
-  const ticked = marked.size ? `${grouped(marked.size)} selected` : "";
-  const tally = part(".pp-n");
-  if (tally.textContent !== ticked) tally.textContent = ticked;
-  const can = (/** @type {"hide"|"show"} */ what, /** @type {string} */ of = "") => listed && !busy && hideEntries(what, marked, places, of).length > 0;
-  setAttr(part('[data-act="pp-unhide"]'), "aria-disabled", can("show") ? null : "true");
-  setAttr(part('[data-act="pp-hide"][data-scope="all"]'), "aria-disabled", can("hide") ? null : "true");
-  if (frame) setAttr(part('[data-act="pp-hide"][data-scope="frame"]'), "aria-disabled", can("hide", name) ? null : "true");
-  // How the last step went, with Undo; while one runs, that it does.
-  const said = part(".pp-said");
-  const note = picker.said;
-  setClass(said, `pp-said slot${!busy && note?.tone === "bad" ? " bad" : ""}`);
-  keepFocus(said, () =>
-    setHtml(
-      said,
-      busy
-        ? `${icon("spinner")}<span>${busy === "hide" ? "Hiding…" : busy === "show" ? "Showing again…" : "Undoing…"}</span>`
-        : note
-          ? `${icon(note.tone === "bad" ? "alert" : "check")}<span>${esc(note.text)}</span>${note.undo && picker.undo ? `<button class="link" type="button" data-act="pp-undo" data-name="${esc(name)}">Undo</button>` : ""}`
-          : "",
-    ),
-  );
-}
-
-/** @returns {string} an id for one step of the hiding view (hideStep), made as this page makes its own name (CONSUMER) */
-function stepId() {
-  return typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `step-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/**
- * A step that got no answer, also not when it was asked for again (hideStep): once an overview that was asked after
- * it is in, the hidden list tells whether pixdcon carried it out. If it did, the line that said the step failed
- * says what is instead, of an Undo in the words its answer would have had. The step's own Undo cannot be had then:
- * the list does not say which entries the step made.
- *
- * @param {Picker & Partial<Hiding>} picker
- */
-function settleUnsure(picker) {
-  const open = picker.unsure;
-  if (!open || told <= open.after || !carriedOut(open.hid, open.entries, hiddenRows(picker))) return;
-  picker.unsure = null;
-  const text = open.undo && !open.hid
-    ? undoneText(open.undo, open.undo, hiddenRows(picker), true)
-    : `pixdcon did not answer, but the photos are ${open.hid ? "hidden" : "shown again"} now.`;
-  picker.said = { text, tone: "ok", undo: false };
-  if (open.undo) picker.undo = null;
-}
-
-/**
- * One step of the hiding view: hide the ticked photos (for all frames, or for the view's frame), show them again,
- * or undo the step before. One request for all of them (`POST /api/v2/frames/hidden/hide` or `…/show`), so the
- * lists change once and a frame is woken once. Its answer says which entries it changed: Undo takes back exactly
- * those, each named with its time, so an entry that was there before stays, and so does one that another window
- * made meanwhile. The answer also says what the photos are still hidden by, and the line of an Undo goes by that
- * (undoneText).
- *
- * Nothing is shown as done before pixdcon said so. A request pixdcon refused says why and leaves the ticks. One
- * that got no answer may have been carried out: it is asked for once more under the step's id, which pixdcon
- * answers with what it answered first and carries out once, so the step's Undo is not lost with a lost answer.
- * Still without an answer, the line says that it failed until an overview shows otherwise (settleUnsure).
- *
- * @param {Host} card @param {"hide"|"show"|"undo"} what @param {string} [scope] "frame": for the view's frame alone
- */
-async function hideStep(card, what, scope = "") {
-  const picker = card.picker;
-  if (!picker || picker.purpose !== "hide" || picker.busy || !picker.marked) return;
-  const undone = what === "undo" ? picker.undo : null;
-  if (what === "undo" && !undone) return;
-  const frame = scope === "frame" ? (card.frame?.name ?? "") : "";
-  if (scope === "frame" && !frame) return;
-  // Undo of a step that hid shows again; of one that showed again, hides.
-  const hid = undone ? !undone.hid : what === "hide";
-  const marked = [...picker.marked];
-  const entries = undone ? undoEntries(undone.changed) : hideEntries(hid ? "hide" : "show", marked, hiddenPlaces(hiddenRows(picker)), frame);
-  if (!entries.length) return;
-  // What the frames show and get next, as it stands before the step (pixdcon takes a hidden choice back); for a
-  // frame pixdcon has no estimate of, the photo it says it shows.
-  const before = { clients: data?.clients ?? [], rendering: { ...data?.render?.frames } };
-  for (const client of before.clients) {
-    const guid = before.rendering[client.name] ? "" : reportedPhoto(client, picker.all ?? []);
-    if (guid) before.rendering[client.name] = { showing: { guid } };
-  }
-  // Undo goes away with its step: the keyboard goes to the photos, which stay where they are scrolled to.
-  if (what === "undo") /** @type {HTMLElement|null} */ (picker.dialog.querySelector('.pp-tile[tabindex="0"]'))?.focus({ preventScroll: true });
-  picker.busy = what;
-  picker.unsure = null;
-  paintPicker(card);
-  const body = { entries, step: stepId() };
-  const ask = () => (hid ? call("POST", "/api/v2/frames/hidden/hide", body) : call("POST", "/api/v2/frames/hidden/show", body));
-  /** @type {any} */
-  let answer = null;
-  let failed = "";
-  /** No answer at all: pixdcon may have carried the step out. */
-  let open = false;
-  try {
-    answer = await ask();
-  } catch (error) {
-    failed = reason(error);
-    if (!refused(error)) {
-      try {
-        answer = await ask();
-        failed = "";
-      } catch (again) {
-        failed = reason(again);
-        open = !refused(again);
-      }
-    }
-  }
-  // Closed meanwhile: the page behind it still gets what changed.
-  if (card.picker !== picker) return void refresh();
-  picker.busy = "";
-  if (answer) {
-    const changed = Array.isArray(answer.changed) ? answer.changed : [];
-    const remaining = Array.isArray(answer.remaining) ? answer.remaining : [];
-    picker.own = { rows: applyChanged(hiddenRows(picker), hid, changed, remaining), after: asked };
-    const n = photosOf(changed);
-    const where = frame ? frameTitle(frame) : "all frames";
-    let text = "";
-    if (undone && !hid) text = undoneText(undone.changed, changed, remaining);
-    else if (undone) text = n ? `Undone: ${plural(n, "photo")} hidden again.` : "Nothing was left to undo.";
-    else if (hid) text = n ? `${plural(n, "photo")} hidden for ${where}.` : `Already hidden for ${where}.`;
-    else text = n ? `${plural(n, "photo")} shown again everywhere.` : "Already shown again everywhere.";
-    if (hid && !undone) text = [text, ...hideEffects({ changed, photos: picker.all ?? [], rows: picker.own.rows, ...before })].join(" ");
-    const warning = typeof answer.warning === "string" ? ` ${answer.warning}` : "";
-    picker.said = { text: `${text}${warning}`, tone: warning ? "bad" : "ok", undo: !undone && changed.length > 0 };
-    // Undo has what was ticked for the step: taken back, the same photos are ticked again.
-    if (undone) picker.marked = new Set(undone.marked.filter((guid) => (picker.all ?? []).some((photo) => photo.guid === guid)));
-    else picker.marked.clear();
-    picker.undo = undone || !changed.length ? null : { hid, changed, marked };
-  } else {
-    picker.said = { text: `Not ${what === "undo" ? "undone" : hid ? "hidden" : "shown again"}: ${failed}`, tone: "bad", undo: what === "undo" };
-    if (open) picker.unsure = { hid, entries, undo: undone?.changed ?? null, after: asked };
-  }
-  paintPicker(card);
-  await refresh();
-}
-
-/**
- * A click in the open hiding view: a photo is ticked or its tick taken away, a page is turned, all photos or the
- * hidden ones are listed, or a step is taken.
- *
- * @param {Host} card @param {HTMLElement} button
- */
-async function hideClick(card, button) {
-  const picker = card.picker;
-  if (!picker || !picker.marked) return;
-  const act = button.dataset.act;
-  if (act === "pp-page") {
-    const page = Math.max(0, Math.min(pageCount(picker.photos.length) - 1, picker.page + Number(button.dataset.step)));
-    if (page === picker.page) return;
-    picker.page = page;
-    picker.active = page * PICKER_PAGE;
-    paintPicker(card);
-    /** @type {HTMLElement} */ (picker.dialog.querySelector(".pp-body")).scrollTop = 0;
-  } else if (act === "pp-show") {
-    const show = button.dataset.show === "hidden" ? "hidden" : "all";
-    if (show === picker.show) return;
-    picker.show = show;
-    listHidden(card);
-    paintPicker(card);
-    /** @type {HTMLElement} */ (picker.dialog.querySelector(".pp-body")).scrollTop = 0;
-  } else if (act === "pp-pick") {
-    // The ticks stand still while a step runs: its outcome is about the photos it was asked for.
-    const index = Number(button.dataset.i);
-    if (picker.busy || !picker.photos[index]) return;
-    const guid = picker.photos[index].guid;
-    if (!picker.marked.delete(guid)) picker.marked.add(guid);
-    picker.active = index;
-    paintPicker(card);
-    focusPicked(card);
-  } else if (act === "pp-hide") await hideStep(card, "hide", button.dataset.scope === "frame" ? "frame" : "");
-  else if (act === "pp-unhide") await hideStep(card, "show");
-  else if (act === "pp-undo") await hideStep(card, "undo");
-}
-
-/**
- * Put the keyboard on the grid's tab stop and bring that photo fully into view: on opening, after every move of the
- * keyboard (arrows, Home, End, Page Up and Down, across pages too) and after a pick. The grid's scroller moves by
- * the least that shows the whole tile ("nearest"), and not at all when it is in view. Focusing alone is not enough:
- * how far a browser scrolls for it is its own matter, and a tile half under the dialog's foot stayed there.
- *
- * @param {Card} card
- */
-function focusPicked(card) {
-  const tile = /** @type {HTMLElement|null} */ (card.picker?.dialog.querySelector('.pp-tile[tabindex="0"]'));
-  if (!tile) return;
-  tile.focus({ preventScroll: true });
-  tile.scrollIntoView({ block: "nearest", inline: "nearest" });
-}
-
-/**
- * What went wrong with a request of the card's chooser after that chooser was closed: the card's note says it, for
- * ten seconds. While a view of the chooser covers the card (Hide photos, opened meanwhile) nobody can read the note:
- * it stays until that view is closed, and has its ten seconds from then (closePicker; PIXD-200 r3).
- *
- * @param {Card} card @param {string} text
- */
-function noteOnCard(card, text) {
-  card.cmdNote = { text, tone: "bad", until: card.picker ? Infinity : Date.now() + 10_000 };
-  if (data) updateCard(card, card.frame, Date.now());
-}
-
-/** Why a photo's look was not saved, on the card as noteOnCard says it, in a note of its own (cardNote).
+/** Why a photo's look was not saved, on the card for ten seconds, in a note of its own (cardNote).
  * @param {Card} card @param {string} guid the photo @param {string} failed */
 function lookNoteOnCard(card, guid, failed) {
-  card.lookNote = { guid, text: `The look was not saved: ${failed}`, tone: "bad", until: card.picker ? Infinity : Date.now() + 10_000 };
+  card.lookNote = { guid, text: `The look was not saved: ${failed}`, tone: "bad", until: Date.now() + 10_000 };
   if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
 }
 
-/** @param {Host} card @param {boolean} [refocus] close the chooser; the keyboard goes back to the button that opened it */
-function closePicker(card, refocus = false) {
-  const picker = card.picker;
-  if (!picker) return;
-  card.picker = null;
-  if (picker.dialog.open) picker.dialog.close();
-  picker.dialog.remove();
-  // A note that waited for the card to be in sight again (noteOnCard) has its time from now.
-  for (const note of [/** @type {Card} */ (card).cmdNote, /** @type {Card} */ (card).lookNote])
-    if (note?.until === Infinity) note.until = Date.now() + 10_000;
-  if (!refocus) return;
-  // The hiding view was opened by one of several buttons; one that the page wrote anew meanwhile has a successor.
-  if (picker.purpose === "hide") (picker.opener?.isConnected ? picker.opener : /** @type {HTMLElement|null} */ (card.el.querySelector(card === shelf ? '.fa-acts [data-act="hide"]' : '[data-act="hide"]')))?.focus();
-  else /** @type {HTMLElement|null} */ (card.el.querySelector('[data-act="choose"]'))?.focus();
-}
-
 /**
- * Ask which photos the frame may show and put them into the open chooser:
- * on the page of the photo whose choice is on its way (a chooser closed
- * meanwhile asked for it), else of the one chosen to come, else of the one
- * on the frame. An answer for a chooser that was closed (or opened anew)
- * meanwhile is dropped.
+ * Choose the photo a frame shows next, in the gallery: the same request as Previous and Next make, with the photo
+ * instead of a step. One request about the frame's picture at a time (`picking`).
  *
- * @param {Card} card
+ * @param {string} name @param {string} guid
+ * @returns {Promise<{why: string, now?: boolean}>} why it did not go through, "" when it did; `now`: the frame shows that
+ *   photo already, so nothing is to come
  */
-async function loadPicker(card) {
-  const picker = card.picker;
-  if (!picker) return;
-  // The hiding view lists the album itself, not what a frame may show (loadHiding).
-  if (picker.purpose === "hide") return loadHiding(card);
-  picker.state = "loading";
-  picker.error = "";
-  paintPicker(card);
-  try {
-    const answer = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos`);
-    if (card.picker !== picker) return;
-    picker.photos = pickerPhotos(answer.photos, answer.renders);
-    picker.state = picker.photos.length ? "ready" : "empty";
-    const marks = pickerMarks(card);
-    picker.active = Math.max(0, picker.photos.findIndex((photo) => photo.guid === (picker.selected || marks.next || marks.now)));
-    picker.page = Math.floor(picker.active / PICKER_PAGE);
-  } catch (error) {
-    if (card.picker !== picker) return;
-    picker.state = "failed";
-    picker.error = reason(error);
-  }
-  paintPicker(card);
-  focusPicked(card);
-}
-
-/**
- * Open the photo chooser of a frame: a dialog over the page, filled when the list is there. When a choice is still on
- * its way (from a chooser closed meanwhile), that photo is the new one's pick and the chooser waits for it.
- *
- * @param {Card} card
- */
-async function openPicker(card) {
-  closePicker(card);
-  const dialog = /** @type {HTMLDialogElement} */ (fromHtml(pickerHtml(card.frame, card.uid)));
-  card.picker = { dialog, photos: [], state: "loading", page: 0, active: 0, selected: card.choosing, error: "" };
-  // Inside the card, so its clicks, keys and pictures come through the part's own listeners.
-  card.el.append(dialog);
-  dialog.showModal();
-  await loadPicker(card);
-}
-
-/**
- * Choose the picked photo as the one the frame shows next: the same request
- * as Previous and Next make, with the photo instead of a step. The chooser
- * closes when it went through, and the card says what comes; when not, it
- * stays open and says why.
- *
- * One request about the frame's picture at a time, and the guard is the
- * card's (`picking`): a chooser closed while its choice runs and opened
- * anew waits for that choice and sends none of its own until it is answered,
- * so a late answer never overwrites a newer choice. What went wrong is said
- * in the chooser that is open then (it shows the same pick), else on the card.
- *
- * @param {Card} card
- */
-async function choosePhoto(card) {
-  const picker = card.picker;
-  if (!picker || card.picking || !picker.selected) return;
-  const name = card.frame.name;
+async function chooseFor(name, guid) {
+  const card = cards.get(name);
+  if (!card) return { why: "The frame was removed." };
+  if (card.picking) return { why: "Another request about this frame's picture is on its way. Try again in a moment." };
   card.picking = true;
-  card.choosing = picker.selected;
-  picker.error = "";
-  paintPicker(card);
   let failed = "";
+  let now = false;
   try {
-    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: picker.selected });
+    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: guid });
+    now = !answer.next;
     const entry = data?.render?.frames?.[name];
     if (entry) entry.next = answer.next ?? null;
-    // No "next" in the answer: the photo is the one the frame shows, so nothing is to come.
-    card.cmdNote = answer.next ? null : { text: "The frame shows that photo now.", tone: "ok", until: Date.now() + 6000 };
+    card.cmdNote = null;
   } catch (error) {
     failed = `Not chosen: ${reason(error)}`;
   }
   card.picking = false;
-  card.choosing = "";
-  if (failed) {
-    // Said in the chooser that is open to choose (it shows the same pick). The hiding view has no place for a
-    // choice's outcome (PIXD-200): with that one open, or none, the card says it.
-    if (card.picker && card.picker.purpose !== "hide" && card.picker.state !== "failed") {
-      card.picker.error = failed;
-      paintPicker(card);
-    } else noteOnCard(card, failed);
-    return;
-  }
-  if (card.picker === picker) closePicker(card, true);
-  // A chooser opened anew meanwhile stays open: it takes a choice again now (updateCard paints it).
-  if (data) updateCard(card, card.frame, Date.now());
-  await refresh();
+  if (!failed) void refresh();
+  return { why: failed, now };
+}
+
+/** When a photo chosen now comes to a frame, in words. @param {any} frame @param {any[]|undefined} rendered the renders it has */
+function comesText(frame, rendered) {
+  if (frame.type === "openpaper") return pickedText(rendered, typicalMs(renders.stats?.recent).get(String(frame.settings?.dither)));
+  return `comes with the frame's next sync${typeof frame.settings?.sync_at === "string" ? ` (${frame.settings.sync_at})` : ""}`;
 }
 
 /**
  * "Send a photo" (PIXD-174, send.js): the dialog asks for the photo, and what it does to the frame's picture goes
- * through here: the look as the chooser saves one, Send and Remove as below.
+ * through here: the look as the gallery saves one, Send and Remove as below.
  *
  * @param {Card} card
  */
@@ -2009,7 +1163,7 @@ async function settle(failed, stop, unsure) {
 }
 
 /**
- * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo.
+ * An uploaded photo is the one the frame shows next: the request and the guard of a choice in the gallery.
  *
  * @param {Card} card @param {string} guid @param {AbortSignal} stop nobody waits for it any more
  * @param {() => void} unsure pixdcon does not answer: it may have been sent or not
@@ -2085,102 +1239,6 @@ async function removeDrawn(card, guid) {
   } catch (error) {
     say(`Not removed: ${reason(error)}`);
   }
-}
-
-/**
- * A click in the open chooser: a photo is picked (a double click chooses
- * it), a page is turned, the choice is made, or the chooser is closed.
- *
- * @param {Card} card @param {HTMLElement} button @param {number} clicks the click's count (2: a double click)
- */
-async function pickerClick(card, button, clicks) {
-  const picker = card.picker;
-  if (!picker) return;
-  const act = button.dataset.act;
-  if (act === "pp-close") closePicker(card, true);
-  else if (act === "pp-retry") await loadPicker(card);
-  // The hiding view's clicks (PIXD-200): none of them waits for a request about a frame's picture.
-  else if (picker.purpose === "hide") await hideClick(card, button);
-  else if (card.picking) return;
-  else if (act === "pp-page") {
-    const page = Math.max(0, Math.min(pageCount(picker.photos.length) - 1, picker.page + Number(button.dataset.step)));
-    if (page === picker.page) return;
-    picker.page = page;
-    picker.active = page * PICKER_PAGE;
-    paintPicker(card);
-    /** @type {HTMLElement} */ (picker.dialog.querySelector(".pp-body")).scrollTop = 0;
-  } else if (act === "pp-pick") {
-    const index = Number(button.dataset.i);
-    if (!picker.photos[index]) return;
-    picker.active = index;
-    picker.selected = picker.photos[index].guid;
-    picker.error = "";
-    paintPicker(card);
-    // The keyboard goes where the pointer picked (a browser that does not focus a clicked button leaves it behind).
-    focusPicked(card);
-    if (clicks >= 2) await choosePhoto(card);
-  } else if (act === "pp-choose") await choosePhoto(card);
-}
-
-/**
- * A key in the open chooser. Escape closes it. On a photo: the arrow keys,
- * Home, End, Page Up and Page Down move (and pick, as in a group of radio
- * buttons), turning the page where the move leads to another; Enter chooses.
- *
- * @param {Card} card @param {KeyboardEvent} event
- */
-function pickerKey(card, event) {
-  const picker = card.picker;
-  if (!picker) return;
-  if (event.key === "Escape") {
-    event.preventDefault();
-    closePicker(card, true);
-    return;
-  }
-  const tile = /** @type {HTMLElement|null} */ (/** @type {any} */ (event.target)?.closest?.(".pp-tile") ?? null);
-  // With nothing in focus (a click beside the photos) the moving keys still move, from the grid's tab stop.
-  const loose = event.target === picker.dialog;
-  // The hiding view (PIXD-200): the keys move and tick nothing; Space and Enter tick the photo in focus, as its
-  // click does (the tile is a button: both keys are its click, and so not this handler's).
-  if (picker.purpose === "hide") {
-    if ((!tile && !loose) || picker.state !== "ready") return;
-    const to = stepIndex(picker.active, event.key, {
-      columns: columnsOf(/** @type {any} */ (picker.dialog.querySelectorAll("button.pp-tile"))),
-      total: picker.photos.length,
-      ctrl: event.ctrlKey || event.metaKey,
-    });
-    if (to === null) return;
-    event.preventDefault();
-    picker.active = to;
-    picker.page = Math.floor(to / PICKER_PAGE);
-    paintPicker(card);
-    focusPicked(card);
-    return;
-  }
-  if ((!tile && !loose) || card.picking || picker.state !== "ready") return;
-  if (event.key === "Enter") {
-    if (!tile) return;
-    event.preventDefault();
-    const index = Number(tile.dataset.i);
-    if (!picker.photos[index]) return;
-    picker.active = index;
-    picker.selected = picker.photos[index].guid;
-    void choosePhoto(card);
-    return;
-  }
-  const to = stepIndex(picker.active, event.key, {
-    columns: columnsOf(/** @type {any} */ (picker.dialog.querySelectorAll("button.pp-tile"))),
-    total: picker.photos.length,
-    ctrl: event.ctrlKey || event.metaKey,
-  });
-  if (to === null) return;
-  event.preventDefault();
-  picker.active = to;
-  picker.selected = picker.photos[to].guid;
-  picker.error = "";
-  picker.page = Math.floor(to / PICKER_PAGE);
-  paintPicker(card);
-  focusPicked(card);
 }
 
 // --- an OpenPaper frame's renders (PIXD-190): samples, the comparison, Rendering and Render cache -------------
@@ -2987,33 +2045,12 @@ function updateCard(card, frame, now) {
   if (frame.type === "openpaper") paintPaper(card, now);
 }
 
-/**
- * A frame is gone while its chooser is open, to choose or to hide photos (it was removed in another window). The
- * chooser is closed, with what was ticked in it: nothing of it could be done for that frame any more. Why is said
- * in the note above the displays, where a removal is said and which stays when the card goes; the keyboard, which
- * was in the chooser, goes to that note.
- *
- * @param {Card} card
- */
-function leaveChooser(card) {
-  const hiding = card.picker?.purpose === "hide";
-  closePicker(card);
-  sayWall(`${card.frame.displayName || card.frame.name} was removed. ${hiding ? "Hide photos" : "Choose a photo"} for it was closed.`, "bad");
-  // Nobody asked for this: the note stays longer than the outcome of a click.
-  if (ui.wall) ui.wall.until = Date.now() + 20_000;
-  if (pairingNote) {
-    setAttr(pairingNote, "tabindex", "-1");
-    pairingNote.focus();
-  }
-}
-
 function paintCards(/** @type {number} */ now) {
   const frames = data.clients ?? [];
   const list = q(".fx-list");
   for (const [name, card] of cards)
     if (!frames.some((/** @type {any} */ f) => f.name === name)) {
-      // Removed, here or in another window. Its open chooser is not left to go with the card (PIXD-200).
-      if (card.picker) leaveChooser(card);
+      // Removed, here or in another window.
       card.el.remove();
       cards.delete(name);
     }
@@ -3057,12 +2094,12 @@ function render() {
   // Nothing of the frames is set up: one quiet line. The album's card comes when it is asked for, or with the first frame.
   const unused = (data.clients ?? []).length === 0 && (data.pairing ?? []).length === 0 && !album.set && !album.syncing;
   // On the Photos page the album is the subject, also before anything is set up (PIXD-148).
-  q(".fx-album").hidden = unused && !ui.albumOpen && !root.closest("[data-album-page]");
-  q(".fx-empty-album").hidden = !unused || ui.albumOpen;
+  q(".fx-album").hidden = unused && !root.closest("[data-album-page]");
   paintMsg();
   paintPairing();
   paintAlbum(album, now);
   paintCards(now);
+  gallery?.paint();
   tickText(now);
   // In the Display Admin the selected frame's card is the one on show: the slot names it. Marked here too, after the
   // cards are drawn, since the admin may have chosen it before the part was seated in its slot (Photos → Displays;
@@ -3213,16 +2250,6 @@ const answers = createPairingAnswers({
   after: refresh,
 });
 
-/**
- * "Show again…" beside the album's count of hidden photos: the hiding view opened on the hidden ones, where they
- * are ticked and shown again (PIXD-200; the list with a button for each, PIXD-139, is that view's "Hidden").
- *
- * @param {HTMLElement} button the keyboard goes back to it
- */
-async function showAgain(button) {
-  await openHide(shelf, button, "hidden");
-}
-
 async function syncAlbum() {
   ui.albumBusy = "sync";
   ui.albumNote = null;
@@ -3241,10 +2268,17 @@ async function syncAlbum() {
   await refresh();
 }
 
+/** @returns {boolean} the album's link is being changed, or was and no overview from after that is in yet */
+function linking() {
+  return ui.linkedAt > 0 && told <= ui.linkedAt;
+}
+
 /** @param {string|null} url the link to set, null to remove it */
 async function setAlbum(url) {
   ui.albumBusy = url ? "save" : "clear";
   ui.albumNote = null;
+  ui.linkedAt = Infinity;
+  render();
   try {
     const source = /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value;
     await call("PUT", "/api/v2/frames/album", url ? { url, source } : { url });
@@ -3257,6 +2291,7 @@ async function setAlbum(url) {
     albumSay(`${url ? "Not saved" : "Not removed"}: ${reason(error)}`, "bad");
   }
   ui.albumBusy = "";
+  ui.linkedAt = asked;
   await refresh();
 }
 
@@ -3308,12 +2343,21 @@ function closeOpen() {
   return closeLink();
 }
 
+/** The album's menu closed (Escape). @returns {boolean} true when it was open */
+function closeAlbumMenu() {
+  if (!ui.albumMenu) return false;
+  ui.albumMenu = false;
+  render();
+  q('[data-act="album-menu"]').focus();
+  return true;
+}
+
 /** The album's question before its link is removed, taken back (its Cancel, or Escape). @returns {boolean} true when it was open */
 function closeAlbumAsk() {
   if (!ui.albumConfirm) return false;
   ui.albumConfirm = false;
   render();
-  q('[data-act="album-clear"]').focus();
+  q('[data-act="album-menu"]').focus();
   return true;
 }
 
@@ -3322,7 +2366,7 @@ function closeLink() {
   if (!ui.linkOpen || !data?.album?.set) return false;
   ui.linkOpen = false;
   render();
-  q('[data-act="album-edit"]').focus();
+  q('[data-act="album-menu"]').focus();
   return true;
 }
 
@@ -3427,21 +2471,15 @@ async function onClick(event) {
   else if (act === "crops" && card) await inspectCrops(card.el, card.frame, refresh);
   else if (act === "pick") await pickNext(button, name);
   else if (act === "album-sync") await syncAlbum();
-  else if (act === "show-again") await showAgain(button);
-  // Hide photos (PIXD-200): the album's own view, which needs no frame, or a frame's; then the clicks in the album's.
-  else if (act === "hide") {
-    if (!name || card) await openHide(card ?? shelf, button);
-  } else if (act?.startsWith("pp-") && !name) await pickerClick(shelf, button, /** @type {MouseEvent} */ (event).detail);
   // Only from the open question, and not while the link is being saved or removed (a double click removes once).
   else if (act === "album-clear-yes") {
     if (ui.albumConfirm && !ui.albumBusy) await setAlbum(null);
   }
-  else if (act === "album-toggle") {
-    ui.albumOpen = button.getAttribute("aria-expanded") !== "true";
-    if (!ui.albumOpen) [ui.linkOpen, ui.albumConfirm] = [false, false];
+  else if (act === "album-menu") {
+    ui.albumMenu = !ui.albumMenu;
     render();
   } else if (act === "album-edit") {
-    ui.linkOpen = true;
+    [ui.linkOpen, ui.albumMenu] = [true, false];
     render();
     const input = /** @type {HTMLInputElement} */ (q("#fx-album-url"));
     if (!input.value && typeof data.album?.url === "string") {
@@ -3450,7 +2488,7 @@ async function onClick(event) {
     }
     input.focus();
   } else if (act === "album-clear") {
-    ui.albumConfirm = true;
+    [ui.albumConfirm, ui.albumMenu] = [true, false];
     render();
     q('.fa-confirm [data-act="album-clear-no"]').focus();
   }
@@ -3459,10 +2497,8 @@ async function onClick(event) {
   else if (act === "album-clear-no") closeAlbumAsk();
   else if (!card) return;
   else if (act?.startsWith("op-")) await openPaperAction(act, card);
-  else if (act === "choose") await openPicker(card);
   else if (act === "send") openSendFor(card);
   else if (act === "sent-remove") await removeDrawn(card, button.dataset.guid ?? "");
-  else if (act?.startsWith("pp-")) await pickerClick(card, button, /** @type {MouseEvent} */ (event).detail);
   // OpenPaper's renders (PIXD-190): the comparison once it is up, a failed render tried again, the cache, Fine-tune's reset.
   else if (act === "cp-back" || act === "cp-use") await compareAction(act, card, button);
   else if (act === "rq-retry") await retryRender(card, button.dataset.id ?? "");
@@ -3533,13 +2569,7 @@ function onInput(event) {
     if (source) /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value = source;
     return;
   }
-  // The chooser's "Look for this photo" (OpenPaper, PIXD-190): the picked photo's own look, saved at once.
-  if (target instanceof HTMLSelectElement && target.classList.contains("pp-look-s")) {
-    const chooser = cards.get(target.dataset.name ?? "");
-    if (chooser) void setPhotoLook(chooser, target);
-    return;
-  }
-  // The same field under an OpenPaper frame's picture (PIXD-193): the drawn photo's own look.
+  // "Look for this photo" under an OpenPaper frame's picture (PIXD-193): the drawn photo's own look.
   if (target instanceof HTMLSelectElement && target.classList.contains("fp-look-s")) {
     const shown = cards.get(target.dataset.name ?? "");
     if (shown && cq(shown, ".fp-look").querySelector("select") === target)
@@ -3600,17 +2630,7 @@ function onKeydown(event) {
   const key = keyboard.key;
   // Enter that confirms an input method's composition (Japanese, Chinese…) is part of typing (Codex round 5 on #83).
   const composing = keyboard.isComposing || keyboard.keyCode === 229;
-  // The album's own hiding view (PIXD-200) names no frame: its keys are the chooser's all the same.
-  if (shelf.picker && event.target instanceof Element && shelf.picker.dialog.contains(event.target)) {
-    pickerKey(shelf, keyboard);
-    return;
-  }
-  // In the photo chooser every key is the chooser's: Escape closes it and nothing behind it.
-  const chooser = event.target instanceof Element ? event.target.closest("dialog.pp") : null;
-  if (chooser) {
-    const card = cards.get(chooser.getAttribute("data-name") ?? "");
-    if (card) pickerKey(card, keyboard);
-  } else if (key === "Escape" && (closeCacheAsk() || closeOpen())) event.preventDefault();
+  if (key === "Escape" && (closeCacheAsk() || closeAlbumMenu() || closeOpen())) event.preventDefault();
   // Enter in a typed field of a settings form: what was typed goes now.
   else if (key === "Enter" && !composing && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
     event.preventDefault();
@@ -3636,8 +2656,9 @@ function onPicture(event) {
     }
     if (data && root?.isConnected) paintDevice(card, Date.now());
     if (data && root?.isConnected && card.frame.type === "openpaper") paintLook(card);
-  } else if (img.parentElement?.classList.contains("mz") || img.parentElement?.classList.contains("pp-img"))
-    img.parentElement.setAttribute(failed ? "data-failed" : "data-loaded", "");
+  }
+  // The gallery's pictures are its own (gallery.js).
+  else if (img.closest(".ga")) return;
   // A sample's picture (PIXD-190): it shows once it is there; one that could not be had is counted and tried again.
   else if (img.closest("[data-sample]")) samplePicture(img, failed);
   else if (failed) img.hidden = true;
@@ -3660,32 +2681,34 @@ function mount(target) {
         <h3>No photo frame is paired yet</h3>
         <p>Start a frame. It shows a six-digit code and its request appears here; compare the two codes and accept.</p>
       </div>
-      <button class="btn fx-empty-album" type="button" data-act="album-toggle" hidden>${icon("photo")}Set up the photo album</button>
     </div>
     <section class="fx-album" aria-labelledby="fx-h-album" data-state="none">
-      <button class="btn fa-toggle" type="button" data-act="album-toggle" aria-expanded="false" aria-controls="fx-album-main" aria-label="Details of the photo album" hidden><span>Details</span>${icon("down", "")}</button>
       <div class="fa-main" id="fx-album-main">
-        <div class="fa-top"><h3 id="fx-h-album">Photo album</h3><span class="fa-pill"></span><span class="fa-kind">iCloud shared album · checked every 15 minutes</span></div>
-        <p class="fa-figure" hidden></p>
+        <div class="fa-top">
+          <h3 class="vh" id="fx-h-album">Photo album</h3>
+          <p class="fa-figure" hidden></p><span class="fa-pill"></span>
+          <div class="fa-acts" hidden>
+            <button class="btn" type="button" data-act="album-sync"></button>
+            <span class="fa-more"><button class="btn" type="button" data-act="album-menu" aria-expanded="false" aria-controls="fx-album-menu">Album${icon("down", "")}</button>
+            <div class="fa-menu" id="fx-album-menu" hidden>
+              <dl class="fa-facts facts" hidden></dl>
+              <button type="button" data-act="album-edit">${icon("link")}Change link</button>
+              <button type="button" data-act="album-clear">${icon("trash")}Remove link</button>
+            </div></span>
+          </div>
+        </div>
         <div class="fa-progress" hidden>
           <div class="fa-bar ind" role="progressbar" aria-label="Album sync" aria-valuemin="0" aria-valuemax="100"><span class="fa-fill"></span></div>
           <div class="fa-phase"><span class="fa-phase-t"></span><span class="fa-pct num"></span></div>
           <ol class="fa-steps" aria-label="Steps of the sync"></ol>
           <dl class="fa-stats"></dl>
         </div>
+        <p class="fa-old" role="status" hidden>These are the photos of the previous album, until those of the new link are ready.</p>
         <p class="fa-error" role="alert" hidden></p>
         <div class="fa-intro" hidden>
           <h4>No album yet</h4>
           <p>Share an album in Photos as a public website and paste its link here. pixdcon downloads the photos and hands them to the frames.</p>
         </div>
-        <dl class="fa-facts facts" hidden></dl>
-        <div class="fa-acts" hidden>
-          <button class="btn" type="button" data-act="album-sync"></button>
-          <button class="btn" type="button" data-act="hide" aria-haspopup="dialog">Hide photos</button>
-          <button class="btn" type="button" data-act="album-edit">${icon("link")}Change link</button>
-          <button class="btn" type="button" data-act="album-clear">${icon("trash")}Remove link</button>
-        </div>
-        <p class="fa-hidden" hidden></p>
         <div class="fa-confirm fx-confirm" role="group" aria-label="Remove the album link" hidden>
           <span>Remove the album link? The frames keep the pictures they have.</span>
           <span class="fx-confirm-b"><button class="btn" type="button" data-act="album-clear-no">Cancel</button><button class="btn danger" type="button" data-act="album-clear-yes">${icon("trash")}Remove link</button></span>
@@ -3708,13 +2731,27 @@ function mount(target) {
         <p class="fa-note slot" role="status" aria-live="polite"></p>
         <p class="vh fa-live" aria-live="polite"></p>
       </div>
-      <div class="fa-side">
-        <div class="fa-side-h"><h4>Newest photos</h4><span class="fa-side-n"></span></div>
-        <ul class="fa-mosaic" aria-label="Newest photos of the album"></ul>
-      </div>
     </section>
+    <div class="ga"></div>
   </div>`;
-  shelf.el = root;
+  gallery = createGallery(q(".ga"), {
+    data: () => data,
+    questions: () => ({ asked, told }),
+    refresh,
+    linking,
+    choose: chooseFor,
+    saveLook: async (name, guid, look) => {
+      const card = cards.get(name);
+      const failed = card ? await savePhotoLook(card, guid, look) : "the frame was removed";
+      if (failed !== null) void refresh();
+      return failed;
+    },
+    lookField: (name, select, guid, can) => {
+      const card = cards.get(name);
+      if (card) lookField(card, select, guid, can);
+    },
+    comes: comesText,
+  });
   root.addEventListener("click", onClick);
   root.addEventListener("submit", onSubmit);
   root.addEventListener("input", onInput);
@@ -3744,12 +2781,14 @@ function mount(target) {
 function place() {
   // The page changed: what was being typed is committed now; the field may be gone without a change event (PIXD-146).
   for (const card of cards.values()) void card.saver.commitDrafts();
-  // … and an open photo chooser closes: its dialog would not survive the part's move. So does Send a photo.
-  for (const card of cards.values()) closePicker(card);
-  closePicker(shelf);
+  // … and an open dialog closes: it would not survive the part's move.
+  gallery?.leave();
+  ui.albumMenu = false;
   closeSend();
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !pairing || !slot) return;
+  // The gallery opens for the frame whose card led there, or for all of them (web/js/pages/photos.js).
+  if (slot.hasAttribute("data-album-page")) gallery?.enter(slot.getAttribute("data-album-page") ?? "");
   // Already in its slot: the Display Admin may have switched it between frames and tabs (attributes on the slot,
   // PIXD-139): painted for that now, not at the next answer.
   if (root.parentElement === slot) {

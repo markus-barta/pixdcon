@@ -1600,13 +1600,10 @@ test("frames: hide a photo (PIXD-139, contract 2.3.0): of one frame or of every 
   assert.ok(bare.settings && typeof bare.settings_rev === "number", "settings without images: no playlist from the server");
   album.setSource("https://www.icloud.com/sharedalbum/#fake");
 
-  // Shown again: by the frame (its own scope), by the page (in the scope it was left out in); 404 for a frame that is not paired.
+  // Shown again: by the frame (its own scope), by the page.
   assert.equal((await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: C, scope: "device" } })).status, 200);
-  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "inkplate6" } })).status, 200);
-  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } })).status, 200);
-  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "no-such-frame" } })).status], [404]);
-  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "inkplate6" } })).body.code], ["invalid_request"], "a frame is named in frame, never in scope");
-  assert.deepEqual([(await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "no photo id", scope: "all" } })).body.code], ["invalid_request"]);
+  assert.equal((await hiding(call).show(["inkplate6"], A)).status, 200);
+  assert.equal((await hiding(call).post({ step: "show-b-all", changes: [{ hide: false, frames: "all", photos: [B] }] })).status, 200);
   const back = await playlist();
   for (const guid of [A, B, C]) assert.ok(back.includes(compactOf(guid)), `${guid} is back`);
   assert.equal((await ipadRev()).all.length, 0);
@@ -1637,7 +1634,7 @@ test("frames: hide a photo (Codex round 1 on #77): one key for every spelling; a
   assert.equal((await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: "11111111aaaa40008000000000000001", scope: "device" } })).body.photo, "11111111-AAAA-4000-8000-000000000001");
   assert.deepEqual(await ids(), ["33333333CCCC40008000000000000003", "22222222BBBB40008000000000000002"]);
   // The same photo in another spelling is the same entry: shown again in upper case with dashes, it is gone from the list.
-  assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body: { photo: "11111111-AAAA-4000-8000-000000000001", scope: "frame", frame: "inkplate6" } })).status, 200);
+  assert.equal((await hiding(call).show(["inkplate6"], "11111111-AAAA-4000-8000-000000000001")).status, 200);
   assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 0);
   // An id that is no UUID but one the frames' paths take is taken (a 400 would read as an acknowledged hide).
   // (Only a UUID's image id is read as one; any other name is the photo's own name, round 4.)
@@ -1886,14 +1883,14 @@ test("frames: every change of the left-out lists is one log line; a repeat says 
   await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B.toLowerCase(), scope: "all" } });
   await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B, scope: "all" } });
   await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: B, scope: "device" } });
-  await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } });
-  await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "frame", frame: "inkplate6" } });
-  await call("POST", "/api/v2/frames/hidden/show", { body: { photo: B, scope: "all" } });
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: B, scope: "all" } });
+  await call("POST", "/api/v2/clients/inkplate6/unhide", { token: TOKEN_A, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: B, scope: "all" } });
   assert.deepEqual(hidden(), [
     `[Frames] ipad-wz leaves out ${B} of every frame (rev 1)`,
     `[Frames] inkplate6 leaves out ${B} of itself (rev 2)`,
-    `[Frames] the page shows again ${B} on every frame (rev 3)`,
-    `[Frames] the page shows again ${B} on inkplate6 (rev 4)`,
+    `[Frames] ipad-wz shows again ${B} on every frame and itself (rev 3)`,
+    `[Frames] inkplate6 shows again ${B} on itself (rev 4)`,
   ]);
   assert.ok(lines.every((line) => !line.includes(TOKEN_A) && !line.includes(TOKEN_B)), "no token in a line");
 });
@@ -2316,9 +2313,11 @@ test("PIXD-190 UI: the cache by photo in pages, the chooser's photos with their 
   assert.equal(page.photos[0].guid, all.photos[1].guid);
   assert.deepEqual((await s.call("GET", `${route}?offset=99`)).body.photos, []);
 
-  // The chooser's list: the frame's photos as before, and beside them the renders of those that have any.
+  // The gallery's list: the frame's photos, why any other that is not hidden is not among them (PIXD-212), and the
+  // renders of those that have any.
   const chooser = (await s.call("GET", `${s.base}/clients/paper/photos`)).body;
-  assert.deepEqual(Object.keys(chooser).sort(), ["photos", "renders"]);
+  assert.deepEqual(Object.keys(chooser).sort(), ["excluded", "photos", "renders"]);
+  assert.deepEqual(chooser.excluded, {});
   assert.ok(chooser.photos.every((/** @type {any} */ photo) => Object.keys(photo).sort().join() === "guid,taken"));
   assert.deepEqual(Object.keys(chooser.renders).sort(), all.photos.map((/** @type {any} */ photo) => photo.guid).sort());
   const mine = chooser.renders[frame.render.guid];
@@ -2327,9 +2326,10 @@ test("PIXD-190 UI: the cache by photo in pages, the chooser's photos with their 
   await s.patch({ look: "grain", accent: "red" });
   const grain = (await s.call("GET", `${s.base}/clients/paper/photos`)).body.renders[frame.render.guid];
   assert.deepEqual(grain.filter((/** @type {any} */ render) => render.fits).map((/** @type {any} */ render) => [render.look, render.mixing]), [["grain", "blue-noise"]]);
-  // Another frame type's list is as it was.
+  // Another frame type has no renders, and takes every photo.
   await s.pair("ink", "inkplate", TOKEN_A);
-  assert.deepEqual(Object.keys((await s.call("GET", `${s.base}/clients/ink/photos`)).body), ["photos"]);
+  const other = (await s.call("GET", `${s.base}/clients/ink/photos`)).body;
+  assert.deepEqual([Object.keys(other).sort(), other.excluded], [["excluded", "photos"], {}]);
 
   // What each look sets, once per type: the page says what was changed from it.
   const types = (await s.call("GET", s.base)).body.types;
@@ -3173,259 +3173,374 @@ test("PIXD-174: a photo sent to one OpenPaper frame: POST …/photos takes its b
   assert.match(await readFile(resolve("README.md"), "utf8"), /JPEG, PNG or WebP of at most 32 MB and 52 megapixels/);
 });
 
-// --- PIXD-200: the page hides photos and shows them again, several at once ----------------------------------------
+// --- PIXD-212: the page changes what the frames show, in one step --------------------------------------------------
 
-test("frames: the page hides photos (PIXD-200): every album photo is listed without a frame; several are hidden for every frame in one step with no frame paired, and the lists change once", async (t) => {
-  const { call, pair, clock, dir } = await stack(t, { photos: 3 });
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
-  // No frame is paired: the album's photos are listed all the same, each with its guid and the day taken alone.
+/** The page's step on the left-out photos: `POST …/hidden/set`, each under an id of its own unless one is given.
+ * @param {(method: string, path: string, opts?: any) => Promise<any>} call */
+function hiding(call) {
+  let n = 0;
+  const post = (/** @type {any} */ body) => call("POST", "/api/v2/frames/hidden/set", { body: { step: `step-${String(++n).padStart(4, "0")}`, ...body } });
+  return {
+    post,
+    hide: (/** @type {any} */ frames, /** @type {string[]} */ ...photos) => post({ changes: [{ hide: true, frames, photos }] }),
+    show: (/** @type {any} */ frames, /** @type {string[]} */ ...photos) => post({ changes: [{ hide: false, frames, photos }] }),
+    rows: async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => `${h.guid.slice(0, 1)} ${h.scope === "all" ? "*" : h.frame}`).sort(),
+  };
+}
+const HID_A = "11111111-AAAA-4000-8000-000000000001", HID_B = "22222222-BBBB-4000-8000-000000000002", HID_C = "33333333-CCCC-4000-8000-000000000003";
+
+test("frames: the page hides photos (PIXD-212): every album photo is listed without a frame; several are hidden on every frame in one step with no frame paired; on disk before the answer", async (t) => {
+  const { call, dir, clock } = await stack(t, { photos: 3 });
+  const [A, B] = [HID_A, HID_B];
   const listed = await call("GET", "/api/v2/frames/photos");
-  assert.equal(listed.status, 200);
-  assert.equal(listed.body.photos.length, 6);
+  assert.deepEqual([listed.status, listed.body.photos.length], [200, 6]);
+  assert.equal((await call("GET", "/api/v2/frames")).body.hiddenRev, 0);
   assert.deepEqual(listed.body.photos.find((/** @type {any} */ p) => p.guid === A), { guid: A, taken: "2023-07-01" });
-  assert.deepEqual((await call("GET", "/api/v2/frames")).body.clients, []);
-
-  // Two photos for every frame, in one request: both are new, and the lists changed once (rev 1, not 2).
-  const hid = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }, { photo: B.toLowerCase(), scope: "all" }] } });
+  const page = hiding(call);
+  const hid = await page.hide("all", A, B.toLowerCase(), A);
   assert.equal(hid.status, 200, JSON.stringify(hid.body));
-  const at = hid.body.changed[0].at;
-  assert.deepEqual(hid.body, { ok: true, rev: 1, changed: [{ guid: A, scope: "all", frame: null, at, taken: "2023-07-01" }, { guid: B, scope: "all", frame: null, at, taken: "2021-02-14" }] });
-  assert.deepEqual((await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => [h.guid, h.scope, h.frame]).sort(), [[A, "all", null], [B, "all", null]]);
-  // On disk before the answer, in the form clients.json always had.
+  const at = hid.body.hidden[0].at;
+  assert.deepEqual(hid.body, { ok: true, rev: 1, changed: [A, B], kept: [], hidden: [{ guid: A, scope: "all", frame: null, at, taken: "2023-07-01" }, { guid: B, scope: "all", frame: null, at, taken: "2021-02-14" }] });
+  assert.deepEqual((await call("GET", "/api/v2/frames")).body.hidden, hid.body.hidden, "the answer's list is the overview's");
   const stored = JSON.parse(await readFile(join(dir, "clients.json"), "utf8"));
   assert.deepEqual([stored.hidden.rev, Object.keys(stored.hidden.all).sort(), stored.hidden.frames], [1, ["11111111AAAA40008000000000000001", "22222222BBBB40008000000000000002"], {}]);
-
-  // A photo hidden already stays as it is, with its time: only the new one is `changed`.
+  // Hidden already: nothing changes, not its time and not the rev.
   await clock.advance(5000);
-  const more = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }, { photo: C, scope: "all" }] } });
-  assert.deepEqual([more.body.rev, more.body.changed.map((/** @type {any} */ h) => [h.guid, h.at])], [2, [[C, at + 5000]]]);
-  const again = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }, { photo: C, scope: "all" }] } });
-  assert.deepEqual([again.status, again.body.rev, again.body.changed], [200, 2, []], "a repeat changes nothing, and no rev");
-  // A frame that is paired afterwards leaves them out from its first list on.
-  await pair("inkplate6", "inkplate", TOKEN_A);
-  const ids = (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
-  assert.equal(ids.length, 3);
-  for (const guid of [A, B, C]) assert.equal(ids.includes(guid.replaceAll("-", "")), false, `${guid} is left out`);
+  const again = await page.hide("all", A);
+  assert.deepEqual([again.body.rev, again.body.changed, again.body.hidden[0].at], [1, [], at]);
 });
 
-test("frames: the page hides photos (PIXD-200): for one frame or for all, with the rules of a frame's own hide; one request wakes a waiting frame once; a chosen photo is taken back", async (t) => {
+test("frames: the last action counts (PIXD-212): hidden on every frame and shown on one stays hidden on the others; every frame at once clears each frame's own; one request wakes a waiting frame once", async (t) => {
   const { call, pair } = await stack(t, { photos: 3 });
   await pair("inkplate6", "inkplate", TOKEN_A);
   await pair("ipad-wz", "ipad", TOKEN_B);
   assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
-  const compactOf = (/** @type {string} */ g) => g.replaceAll("-", "");
-  const playlist = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id.split("-")[0]);
+  const [A, B, C] = [HID_A, HID_B, HID_C];
+  const page = hiding(call);
   const offered = async (/** @type {string} */ name) => (await call("GET", `/api/v2/frames/clients/${name}/photos`)).body.photos.map((/** @type {any} */ p) => p.guid);
   const ipad = async () => (await call("POST", "/api/v2/clients/ipad-wz/state", { token: TOKEN_B, body: { playing: true } })).body.hidden;
 
-  // For one frame: that frame's list alone leaves the photos out (an OpenPaper frame too, which cannot hide by itself).
-  const own = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "frame", frame: "paper" }, { photo: B, scope: "frame", frame: "paper" }] } });
-  assert.deepEqual([own.status, own.body.rev, own.body.changed.map((/** @type {any} */ h) => [h.guid, h.scope, h.frame])], [200, 1, [[A, "frame", "paper"], [B, "frame", "paper"]]]);
-  assert.deepEqual([(await offered("paper")).includes(A), (await offered("paper")).includes(B), (await offered("paper")).includes(C)], [false, false, true]);
-  assert.ok((await offered("inkplate6")).includes(A) && (await playlist()).includes(compactOf(A)), "another frame still shows them");
-  assert.deepEqual(await ipad(), { rev: 1, all: [], device: [] }, "nor are they in the iPad's lists");
-
-  // For every frame, three at once, while the iPad waits for commands: its wait ends once, with all three.
   const waiting = call("GET", "/api/v2/clients/ipad-wz/commands?wait=30", { token: TOKEN_B });
   await new Promise((resolve) => setTimeout(resolve, 20));
-  const all = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [A, B, C].map((photo) => ({ photo, scope: "all" })) } });
-  assert.deepEqual([all.status, all.body.rev, all.body.changed.length], [200, 2, 3], "one rev for the three");
+  await page.hide("all", A, B, C);
   const woke = await waiting;
-  assert.deepEqual([woke.status, woke.body.hidden.rev, woke.body.hidden.all], [200, 2, [A, B, C]]);
-  for (const guid of [A, B, C]) assert.equal((await playlist()).includes(compactOf(guid)), false);
-  // A photo can be left out of every frame and of one frame at once: both entries are listed.
-  const rows = (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => `${h.guid} ${h.scope} ${h.frame}`).sort();
-  assert.deepEqual(rows, [`${A} all null`, `${A} frame paper`, `${B} all null`, `${B} frame paper`, `${C} all null`]);
+  assert.deepEqual([woke.status, woke.body.hidden], [200, { rev: 1, all: [A, B, C], device: [] }]);
 
-  // A photo chosen to come next is taken back when the page hides it, as when a frame does.
-  const D = "00000002-DDDD-4000-8000-000000000000";
-  assert.equal((await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: D } })).body.next?.guid, D);
-  assert.equal((await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.next?.guid, D);
-  assert.equal((await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: D, scope: "frame", frame: "inkplate6" }] } })).status, 200);
-  assert.equal((await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.next ?? null, null, "no choice any more");
-  assert.equal((await playlist()).includes(compactOf(D)), false);
+  // Shown on one frame in one step: there alone. The iPad gets it as its own entry: no firmware changes for it.
+  const shown = await page.show(["paper"], A);
+  assert.deepEqual([shown.body.rev, shown.body.changed], [2, [A]]);
+  assert.deepEqual(await page.rows(), ["1 inkplate6", "1 ipad-wz", "2 *", "3 *"]);
+  assert.deepEqual([(await offered("paper")).includes(A), (await offered("inkplate6")).includes(A)], [true, false]);
+  assert.deepEqual(await ipad(), { rev: 2, all: [B, C], device: [A] });
+  assert.equal(shown.body.hidden.every((/** @type {any} */ h) => h.at === shown.body.hidden[0].at), true, "with the time it was hidden at");
+
+  // One step may hide and show, on different frames, in the order of its changes.
+  const mixed = await page.post({ changes: [{ hide: true, frames: ["paper"], photos: [A] }, { hide: false, frames: ["inkplate6", "ipad-wz"], photos: [A, B] }] });
+  assert.deepEqual([mixed.body.rev, mixed.body.changed], [3, [A, B]]);
+  assert.deepEqual(await page.rows(), ["1 paper", "2 paper", "3 *"]);
+  assert.equal((await page.hide(["paper"], C)).body.changed.length, 0, "hidden there already, by the list of every frame");
+
+  // Every frame at once: no frame's own entry is left.
+  assert.deepEqual((await page.show("all", A, B, C)).body.hidden, []);
+  // A frame itself: shown again on it, whatever hid it there.
+  await page.hide("all", A);
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: A, scope: "device" } });
+  assert.deepEqual(await page.rows(), ["1 inkplate6", "1 paper"]);
 });
 
-test("frames: the page hides photos (PIXD-200): all or nothing: one entry that is not valid changes none; the route has its neighbours' guards", async (t) => {
-  const { call, pair, base } = await stack(t, { photos: 3 });
+test("frames: a photo the page hides (PIXD-212) that was chosen to come next is taken back, on each frame that hides it now", async (t) => {
+  const { call, pair } = await stack(t, { photos: 3 });
   await pair("inkplate6", "inkplate", TOKEN_A);
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002";
-  const now = Date.parse("2026-12-02T10:00:00Z");
-  const good = { photo: A, scope: "all" };
+  await pair("inkplate7", "inkplate", TOKEN_B);
+  const page = hiding(call);
+  const next = async () => { const { frames } = (await call("GET", "/api/v2/frames")).body.render; return [frames.inkplate6.next?.guid ?? null, frames.inkplate7.next?.guid ?? null]; };
+  const D = "00000002-DDDD-4000-8000-000000000000";
+  for (const name of ["inkplate6", "inkplate7"]) assert.equal((await call("POST", `/api/v2/frames/clients/${name}/next`, { body: { photo: D } })).body.next?.guid, D);
+  await page.hide(["inkplate6"], D);
+  assert.deepEqual(await next(), [null, D]);
+  const step = await page.post({ step: "hide-next", changes: [{ hide: true, frames: "all", photos: [D] }] });
+  assert.deepEqual([step.status, await next()], [200, [null, null]]);
+  // Undo gives the choice back with the photo: exactly what the step took, which is not the one the first step took.
+  await page.post({ undo: "hide-next" });
+  assert.deepEqual(await next(), [null, D]);
+  // Not over something chosen since, also when that choice was ended again: the frame's own order was asked for.
+  await page.post({ step: "hide-ended", changes: [{ hide: true, frames: "all", photos: [D] }] });
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: HID_C } });
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: null } });
+  await page.post({ undo: "hide-ended" });
+  assert.deepEqual(await next(), [null, null]);
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: D } });
+  await page.post({ step: "hide-again", changes: [{ hide: true, frames: "all", photos: [D] }] });
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: HID_C } });
+  await page.post({ undo: "hide-again" });
+  assert.deepEqual(await next(), [null, HID_C]);
+});
+
+test("frames: Undo (PIXD-212) of a photo that an Inkplate was handed as its next one and shows by now: it is not made to show it again", async (t) => {
+  const { call, pair, clock } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const page = hiding(call);
+  const list = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id);
+  const shows = (/** @type {string} */ id) => call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: id } });
+  const next = async () => { const { next: one } = (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6; return one && [one.guid, one.handed]; };
+  await shows((await list())[0]);
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  const handed = await list();
+  assert.ok(handed[0].startsWith("11111111"));
+  const before = await next();
+  assert.deepEqual(before, [HID_A, true], "it is on its way");
+  // Hidden by mistake, and taken back at once.
+  await page.post({ step: "slip-0001", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  assert.equal(await next(), null);
+  await page.post({ undo: "slip-0001" });
+  assert.deepEqual(await next(), before);
+  // The frame went through it on its own and is at the one after it: the choice is done.
+  await clock.advance(86_400_000);
+  await shows(handed[1]);
+  assert.equal((await list())[0].startsWith("11111111"), false);
+  assert.equal(await next(), null);
+
+  // The same, but the Undo comes only after the frame went through the photo and synced: the photo is back, and no choice.
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  const again = await list();
+  assert.ok(again[0].startsWith("11111111"));
+  await page.post({ step: "slip-0002", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await clock.advance(86_400_000);
+  await shows(again[0]);
+  await list();
+  const undone = await page.post({ undo: "slip-0002" });
+  assert.deepEqual([undone.body.changed, undone.body.hidden, await next()], [[HID_A], [], null]);
+
+  // Or the frame came to the photo in the list it had before the choice, and said so without a sync.
+  await shows((await list()).find((/** @type {string} */ id) => !id.startsWith("11111111")));
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  assert.deepEqual(await next(), [HID_A, false]);
+  await page.post({ step: "slip-0003", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await shows(again[0]);
+  await page.post({ undo: "slip-0003" });
+  assert.equal(await next(), null, "it is on the frame: nothing is to come");
+
+  // Also when it has gone on by hand to the one after it, each said without a sync.
+  await shows((await list()).find((/** @type {string} */ id) => !id.startsWith("11111111")));
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  await page.post({ step: "slip-0005", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await shows(again[0]);
+  await shows(again[1]);
+  assert.deepEqual([(await page.post({ undo: "slip-0005" })).body.hidden, await next()], [[], null]);
+  await shows(again[0]);
+
+  // What it said before is no such word: it reported this photo, went on by itself, and it is chosen to come again.
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing.guid;
+  for (let hours = 0; (await showing()) === HID_A && hours < 48; hours += 1) await clock.advance(3600_000);
+  assert.notEqual(await showing(), HID_A);
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  const chosen = await next();
+  assert.deepEqual(chosen, [HID_A, false]);
+  await page.post({ step: "slip-0004", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { battery: 80 } });
+  await page.post({ undo: "slip-0004" });
+  assert.deepEqual(await next(), chosen);
+});
+
+test("frames: Undo (PIXD-212) gives an OpenPaper frame its choice and its comparison back, whatever else was set meanwhile", async (t) => {
+  const { call } = await stack(t, { photos: 3 });
+  assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
+  const page = hiding(call);
+  await call("POST", "/api/v2/frames/clients/paper/next", { body: { photo: HID_B } });
+  assert.equal((await call("POST", "/api/v2/frames/clients/paper/comparison-card")).status, 200);
+  const state = async () => { const { clients, render } = (await call("GET", "/api/v2/frames")).body; return [clients[0].testCard, String(clients[0].cardKey).split("-")[0], render.frames.paper.next?.guid ?? null]; };
+  assert.deepEqual(await state(), [true, "comparison", HID_B]);
+  await page.post({ step: "hide-comp", changes: [{ hide: true, frames: "all", photos: [HID_B] }] });
+  assert.deepEqual((await state()).slice(0, 2), [false, "null"]);
+  assert.notEqual((await state())[2], HID_B);
+  // Another photo's look and a setting are no decision on what comes next.
+  await call("PATCH", `/api/v2/frames/clients/paper/photos/${HID_C}/look`, { body: { look: "vivid" } });
+  await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { interval_min: 60 } } });
+  await page.post({ undo: "hide-comp" });
+  assert.deepEqual(await state(), [true, "comparison", HID_B]);
+});
+
+test("frames: Undo (PIXD-212) takes back a step exactly, with the times; a photo changed since then stays as it is and is answered as kept; a step that is no longer known cannot be undone", async (t) => {
+  const { call, clock, pair } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const [A, B, C] = [HID_A, HID_B, HID_C];
+  const page = hiding(call);
+  await page.hide(["inkplate6"], A);
+  await page.hide("all", B);
+  const before = (await call("GET", "/api/v2/frames")).body.hidden;
+  await clock.advance(60_000);
+  // A swap on one frame: what it hides is shown there, what it shows is hidden.
+  const swap = await page.post({ step: "swap-0001", changes: [{ hide: false, frames: ["inkplate6"], photos: [A, B] }, { hide: true, frames: ["inkplate6"], photos: [C] }] });
+  assert.deepEqual(await page.rows(), ["2 ipad-wz", "3 inkplate6"]);
+  const undone = await page.post({ undo: "swap-0001" });
+  assert.deepEqual([undone.status, undone.body.changed, undone.body.kept, undone.body.hidden], [200, swap.body.changed, [], before]);
+
+  // Meanwhile the iPad hid A for itself: A stays as it is now, C goes back.
+  await page.post({ step: "hide-0001", changes: [{ hide: true, frames: "all", photos: [A, C] }] });
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: A, scope: "device" } });
+  const part = await page.post({ undo: "hide-0001" });
+  assert.deepEqual([part.body.changed, part.body.kept], [[C], [A]]);
+  assert.deepEqual(await page.rows(), ["1 *", "1 inkplate6", "1 ipad-wz", "2 *"]);
+  // Undone once; a second Undo of it finds the photos changed since.
+  assert.deepEqual((await page.post({ undo: "hide-0001" })).body.changed, []);
+  // Worked out from lists that are no longer those: refused, and nothing changes.
+  const { rev } = (await page.hide("all", A)).body;
+  assert.deepEqual([(await page.post({ rev: rev - 1, changes: [{ hide: false, frames: "all", photos: [A] }] })).body.code, (await page.post({ rev, changes: [{ hide: true, frames: "all", photos: [A] }] })).status], ["hidden_changed", 200]);
+  const unknown = await page.post({ undo: "never-was-one" });
+  assert.deepEqual([unknown.status, unknown.body.code], [409, "step_unknown"]);
+
+  // Hidden and shown again by a frame since: the lists are as the step left them, and the last action counts all the same.
+  await page.show("all", A, B, C);
+  await page.hide("all", B);
+  await page.post({ step: "show-0000", changes: [{ hide: false, frames: "all", photos: [B] }] });
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: B, scope: "device" } });
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: B, scope: "device" } });
+  const later = await page.post({ undo: "show-0000" });
+  assert.deepEqual([later.body.changed, later.body.kept, later.body.hidden], [[], [B], []]);
+
+  // A frame removed since the step takes its own list with it; the rest is undone all the same.
+  await page.show("all", A, B, C);
+  await page.hide("all", C);
+  await page.post({ step: "show-0001", changes: [{ hide: false, frames: ["inkplate6"], photos: [C] }] });
+  await call("DELETE", "/api/v2/frames/clients/ipad-wz");
+  assert.deepEqual((await page.post({ undo: "show-0001" })).body.changed, [C]);
+  assert.deepEqual(await page.rows(), ["3 *"]);
+});
+
+test("frames: a step (PIXD-212) asked for again under its id is answered with its first answer and carried out once; another body under that id is refused; pixdcon remembers a bounded number of steps", async (t) => {
+  const { call, frames } = await stack(t, { photos: 3 });
+  const page = hiding(call);
+  const body = { step: "once-0001", changes: [{ hide: true, frames: "all", photos: [HID_A] }] };
+  const first = await page.post(body);
+  await page.show("all", HID_A);
+  const repeat = await page.post(body);
+  assert.deepEqual([repeat.body, frames.clients.hidden.rev], [first.body, 2], "the first answer, and nothing done again");
+  assert.equal((await page.post({ ...body, rev: null })).body.code, "invalid_request");
+  for (const more of [{ changes: [{ hide: true, frames: "all", photos: [HID_B] }] }, { rev: 2 }]) {
+    const other = await page.post({ ...body, ...more });
+    assert.deepEqual([other.status, other.body.code], [409, "step_reused"], JSON.stringify(more));
+  }
+  for (let i = 0; i < 64; i += 1) await page.hide("all", HID_C);
+  assert.equal((await page.post({ undo: "once-0001" })).body.code, "step_unknown");
+});
+
+test("frames: a new frame (PIXD-212) starts without the photos that are hidden on every frame, also when they were hidden frame by frame, whichever way it is added; the others' own choices stay their own", async (t) => {
+  const { call, pair } = await stack(t, { photos: 3 });
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const page = hiding(call);
+  // Hidden by the only frame there is: that is every frame.
+  await call("POST", "/api/v2/clients/ipad-wz/hide", { token: TOKEN_B, body: { photo: HID_C, scope: "device" } });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  assert.deepEqual(await page.rows(), ["3 inkplate6", "3 ipad-wz"]);
+  await page.hide(["inkplate6"], HID_A, HID_B);
+  await page.hide(["ipad-wz"], HID_A);
+  assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
+  assert.deepEqual(await page.rows(), ["1 inkplate6", "1 ipad-wz", "1 paper", "2 inkplate6", "3 inkplate6", "3 ipad-wz", "3 paper"], "what one of them shows, the new one shows");
+  assert.equal((await call("GET", "/api/v2/frames/clients/paper/photos")).body.photos.some((/** @type {any} */ photo) => photo.guid === HID_A), false);
+  // The iPad shows A again on every frame: that takes the list of every frame and its own; the others chose for themselves.
+  await call("POST", "/api/v2/clients/ipad-wz/unhide", { token: TOKEN_B, body: { photo: HID_A, scope: "all" } });
+  assert.deepEqual((await page.rows()).filter((/** @type {string} */ row) => row.startsWith("1")), ["1 inkplate6", "1 paper"]);
+});
+
+test("frames: a step on a whole large album (PIXD-212) looks the album through once, not once per photo", async (t) => {
+  const { call, album, pair, frames } = await stack(t, { photos: 5000 });
+  const page = hiding(call);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  // A frame with the whole album in its playlist, as after a sync: hiding a photo it was not to show next leaves that be.
+  const { playlist } = frames.clients.get("inkplate6");
+  let read = 0;
+  playlist.rounds = new Proxy([], { get: (list, key) => ((read += 1), Reflect.get(list, key)) });
+  const every = (await call("GET", "/api/v2/frames/photos")).body.photos.map((/** @type {any} */ photo) => photo.guid);
+  assert.ok(new Set(every).size >= 5000);
+  const real = album.photos;
+  let lists = 0;
+  album.photos = () => ((lists += 1), real());
+  const hid = await page.hide("all", ...every);
+  assert.deepEqual([hid.status, hid.body.changed.length, hid.body.hidden.length], [200, every.length, every.length]);
+  assert.ok(lists <= 30, `the album was listed ${lists} times`);
+  assert.ok(read < 100, `the playlist was read ${read} times`);
+  lists = 0;
+  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, every.length);
+  assert.ok(lists <= 10, `for the overview: ${lists} times`);
+});
+
+test("frames: a step of the page (PIXD-212) is all or nothing: one change that is not valid changes none; the route has its neighbours' guards and is described", async (t) => {
+  const { call, pair, base, frames } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const page = hiding(call);
+  const good = { hide: true, frames: "all", photos: [HID_A] };
   /** @type {Array<[unknown, number, string]>} */
   const refused = [
     [{}, 400, "invalid_request"],
-    [{ entries: [] }, 400, "invalid_request"],
-    [{ entries: good }, 400, "invalid_request"],
-    [{ photos: [A], scope: "all" }, 400, "invalid_request"],
-    [{ entries: Array.from({ length: 1001 }, () => good) }, 400, "invalid_request"],
-    [{ entries: [good, null] }, 400, "invalid_request"],
-    [{ entries: [good, "x"] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: "not a photo!", scope: "all" }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "device" }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "inkplate6" }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "all", frame: "inkplate6" }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "frame" }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "frame", frame: 7 }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "frame", frame: "no-such-frame" }] }, 404, "unknown_client"],
-    [{ entries: [good, { photo: B, scope: "all", at: "yesterday" }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "all", at: 0 }] }, 400, "invalid_request"],
-    [{ entries: [good, { photo: B, scope: "all", at: now + 1 }] }, 400, "invalid_request"],
+    [{ changes: [] }, 400, "invalid_request"],
+    [{ changes: good }, 400, "invalid_request"],
+    [{ changes: [good], undo: "step-0001" }, 400, "invalid_request"],
+    [{ step: "short", changes: [good] }, 400, "invalid_request"],
+    [{ step: undefined, changes: [good] }, 400, "invalid_request"],
+    [{ changes: [good, null] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, hide: "yes" }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, frames: undefined }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, frames: [] }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, frames: "inkplate6" }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, frames: [7] }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, frames: ["no-such-frame"] }] }, 404, "unknown_client"],
+    [{ changes: [good, { ...good, photos: [] }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, photos: ["not a photo!"] }] }, 400, "invalid_request"],
+    [{ changes: [good, { ...good, photos: Array(10_000).fill(HID_B) }] }, 400, "invalid_request"],
   ];
   for (const [body, status, code] of refused) {
-    const answer = await call("POST", "/api/v2/frames/hidden/hide", { body });
+    const answer = await page.post(body);
     assert.deepEqual([answer.status, answer.body.code], [status, code], JSON.stringify(body).slice(0, 120));
   }
-  const after = (await call("GET", "/api/v2/frames")).body;
-  assert.deepEqual(after.hidden, [], "the valid entry beside an invalid one was not taken either");
-  assert.equal((await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: {} })).status, 200);
-  // The largest list is taken, and an entry named twice is one entry.
-  const many = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: Array.from({ length: 1000 }, () => good) } });
-  assert.deepEqual([many.status, many.body.rev, many.body.changed.length], [200, 1, 1]);
-  // Show again takes the same list, checked the same way; a time is for an entry in one place (round 2, finding 1).
-  for (const [body, status] of /** @type {Array<[unknown, number]>} */ ([
-    [{ entries: [] }, 400], [{ entries: [{ photo: A, scope: "all" }, { photo: "not a photo!" }] }, 400], [{ entries: [{ photo: A, scope: "all" }, { photo: A, scope: "frame", frame: "no-such-frame" }] }, 404],
-    [{ entries: [{ photo: A, at: now }] }, 400], [{ entries: [{ photo: A, frame: "inkplate6" }] }, 400], [{ photo: A }, 400], [{ entries: Array.from({ length: 1001 }, () => good) }, 400],
-  ]))
-    assert.equal((await call("POST", "/api/v2/frames/hidden/show", { body })).status, status, JSON.stringify(body).slice(0, 120));
-  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 1, "nothing was shown again by a refused list");
+  assert.deepEqual([await page.rows(), frames.clients.hidden.rev], [[], 0], "the valid change beside an invalid one was not taken either");
+  // The largest step is taken: it fits the server's limit for a body.
+  assert.deepEqual((await page.post({ changes: [{ ...good, photos: Array(10_000).fill(HID_A) }] })).body.changed, [HID_A]);
 
-  // The guards of every write of the page: JSON alone (a form of another site cannot send it), and a JSON object.
-  for (const path of ["/api/v2/frames/hidden/hide", "/api/v2/frames/hidden/show"]) {
-    const form = await fetch(base + path, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ entries: [{ photo: B, scope: "all" }] }) });
-    assert.deepEqual([form.status, /** @type {any} */ (await form.json()).code], [415, "unsupported_media_type"], path);
-    const list = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "[]" });
-    assert.deepEqual([list.status, /** @type {any} */ (await list.json()).code], [400, "json_object_required"], path);
-    assert.equal((await fetch(base + path)).status, 405, `${path} takes POST alone`);
-  }
-  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 1);
-  // Both are in the API's description, with what they take and answer.
+  const path = "/api/v2/frames/hidden/set";
+  const form = await fetch(base + path, { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ step: "form-0001", changes: [{ ...good, photos: [HID_B] }] }) });
+  assert.deepEqual([form.status, /** @type {any} */ (await form.json()).code], [415, "unsupported_media_type"]);
+  assert.equal((await fetch(base + path)).status, 405);
+  assert.deepEqual(await page.rows(), ["1 *"]);
   const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
   registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
-  const meta = (/** @type {string} */ method, /** @type {string} */ path) => declared.routes().find((route) => route.method === method && route.path === path)?.meta;
-  for (const path of ["/api/v2/frames/hidden/hide", "/api/v2/frames/hidden/show"]) {
-    assert.match(meta("POST", path)?.body ?? "", /\{entries: \[\{photo: <photoGuid>, scope.*\(1 to 1000/, path);
-    assert.match(meta("POST", path)?.ok ?? "", /\{ok: true, rev, changed: \[\{guid, scope, frame, at, taken\}\], (?:kept: \[the same\], remaining: \[the same\], )?warning\?\}/, path);
-    assert.match(meta("POST", path)?.summary ?? "", /All or nothing.*The lists change once/, path);
-    assert.match(meta("POST", path)?.errors ?? "", /^400 invalid_request, 404 unknown_client, 409 step_reused/, path);
-  }
-  assert.match(meta("GET", "/api/v2/frames/photos")?.ok ?? "", /\{photos: \[\{guid, taken\}\]\}/);
+  const meta = declared.routes().find((route) => route.method === "POST" && route.path === path)?.meta;
+  assert.match(meta?.summary ?? "", /The last action counts.*All or nothing.*The lists change once/);
+  assert.match(meta?.body ?? "", /\{step, rev\?, changes: .*at most 10000 photos.*\{step, undo/);
+  assert.match(meta?.errors ?? "", /step_reused.*step_unknown/);
 });
 
-test("frames: the page shows photos again (PIXD-200): several at once, wherever each is left out or in one place; what went can be put back exactly as it was; an entry that was there before stays", async (t) => {
-  const { call, pair, frames, clock } = await stack(t, { photos: 3 });
-  await pair("inkplate6", "inkplate", TOKEN_A);
-  await pair("ipad-wz", "ipad", TOKEN_B);
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
-  const hidden = async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => `${h.guid} ${h.scope} ${h.frame} ${h.at}`).sort();
-  const t0 = clock.now();
-  // A is left out by the inkplate itself; later the page leaves A and B out of every frame.
-  await call("POST", "/api/v2/clients/inkplate6/hide", { token: TOKEN_A, body: { photo: A, scope: "device" } });
-  await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }] } });
-  await clock.advance(60_000);
-  const both = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }, { photo: B, scope: "all" }] } });
-  assert.deepEqual(both.body.changed.map((/** @type {any} */ h) => h.guid), [B], "A was left out of every frame before");
-  const before = await hidden();
-  assert.deepEqual(before, [`${A} all null ${t0}`, `${A} frame inkplate6 ${t0}`, `${B} all null ${t0 + 60_000}`]);
-
-  // Undo of that step: exactly what it added goes; the entries that were there before stay, with their times.
-  const undone = await call("POST", "/api/v2/frames/hidden/show", { body: { entries: both.body.changed.map((/** @type {any} */ h) => ({ photo: h.guid, scope: h.scope, ...(h.frame === null ? {} : { frame: h.frame }) })) } });
-  assert.deepEqual([undone.status, undone.body.changed.map((/** @type {any} */ h) => `${h.guid} ${h.scope} ${h.at}`)], [200, [`${B} all ${t0 + 60_000}`]]);
-  assert.deepEqual(await hidden(), [`${A} all null ${t0}`, `${A} frame inkplate6 ${t0}`]);
-
-  // Show again with the photo alone: wherever it is left out, every frame's list and each frame's own, in one step.
-  await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: B, scope: "frame", frame: "ipad-wz" }, { photo: C, scope: "all" }] } });
-  const rev = frames.clients.hidden.rev;
-  await clock.advance(60_000);
-  const shown = await call("POST", "/api/v2/frames/hidden/show", { body: { entries: [{ photo: A }, { photo: B.toLowerCase() }, { photo: "99999999-EEEE-4000-8000-000000000009" }] } });
-  assert.equal(shown.status, 200, JSON.stringify(shown.body));
-  assert.equal(shown.body.rev, rev + 1, "one rev for all of it");
-  assert.deepEqual(shown.body.changed.map((/** @type {any} */ h) => `${h.guid} ${h.scope} ${h.frame} ${h.at} ${h.taken}`).sort(), [
-    `${A} all null ${t0} 2023-07-01`, `${A} frame inkplate6 ${t0} 2023-07-01`, `${B} frame ipad-wz ${t0 + 60_000} 2021-02-14`,
-  ]);
-  assert.deepEqual(await hidden(), [`${C} all null ${t0 + 60_000}`], "C was not named and stays");
-  assert.deepEqual((await call("POST", "/api/v2/frames/hidden/show", { body: { entries: [{ photo: A }] } })).body.changed, [], "a repeat changes nothing");
-  assert.equal(frames.clients.hidden.rev, rev + 1);
-
-  // Undo of Show again: the entries are put back as they were, each in its place and with the time it had.
-  const back = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: shown.body.changed.map((/** @type {any} */ h) => ({ photo: h.guid, scope: h.scope, ...(h.frame === null ? {} : { frame: h.frame }), at: h.at })) } });
-  assert.deepEqual([back.status, back.body.rev, back.body.changed.length], [200, rev + 2, 3]);
-  assert.deepEqual(await hidden(), [`${A} all null ${t0}`, `${A} frame inkplate6 ${t0}`, `${B} frame ipad-wz ${t0 + 60_000}`, `${C} all null ${t0 + 60_000}`]);
-  // In one place only, as before PIXD-200 and now for several: the other entry of the same photo stays.
-  const one = await call("POST", "/api/v2/frames/hidden/show", { body: { entries: [{ photo: A, scope: "all" }, { photo: C, scope: "all" }] } });
-  assert.deepEqual(one.body.changed.map((/** @type {any} */ h) => h.guid).sort(), [A, C]);
-  assert.deepEqual(await hidden(), [`${A} frame inkplate6 ${t0}`, `${B} frame ipad-wz ${t0 + 60_000}`]);
-  // One photo named in the body itself is taken as it was before (PIXD-139), and answers what went.
-  const single = await call("POST", "/api/v2/frames/hidden/show", { body: { photo: A, scope: "frame", frame: "inkplate6" } });
-  assert.deepEqual([single.status, single.body.ok, single.body.changed.length], [200, true, 1]);
-});
-
-test("frames: the page hides photos (PIXD-200): every change is one log line with the step's one rev; when clients.json cannot be written the answer says so and the change stays", async (t) => {
+test("frames: a step of the page (PIXD-212) is logged photo by photo, a large one in part; when clients.json cannot be written the answer says so and the change stays", async (t) => {
   /** @type {string[]} */
   const lines = [];
-  const logger = { ...quiet, info: (/** @type {string} */ line) => lines.push(line) };
-  const { call, pair, frames } = await stack(t, { logger });
+  const { call, pair, frames } = await stack(t, { photos: 30, logger: { ...quiet, info: (/** @type {string} */ line) => lines.push(line) } });
   await pair("inkplate6", "inkplate", TOKEN_A);
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002";
-  const said = () => lines.filter((line) => /leaves out|shows again/.test(line));
-  await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }, { photo: B, scope: "frame", frame: "inkplate6" }] } });
-  await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }] } });
-  await call("POST", "/api/v2/frames/hidden/show", { body: { entries: [{ photo: A }, { photo: B }] } });
+  await pair("ipad-wz", "ipad", TOKEN_B);
+  const page = hiding(call);
+  const said = () => lines.filter((line) => /the page (changes|takes back)/.test(line));
+  await page.post({ step: "logs-0001", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await page.show(["ipad-wz"], HID_A);
+  await page.show("all", HID_A);
   assert.deepEqual(said(), [
-    `[Frames] the page leaves out ${A} of every frame (rev 1)`,
-    `[Frames] the page leaves out ${B} of inkplate6 (rev 1)`,
-    `[Frames] the page shows again ${A} on every frame (rev 2)`,
-    `[Frames] the page shows again ${B} on inkplate6 (rev 2)`,
+    `[Frames] the page changes ${HID_A} to hidden on every frame (rev 1)`,
+    `[Frames] the page changes ${HID_A} to hidden on inkplate6 (rev 2)`,
+    `[Frames] the page changes ${HID_A} to shown on every frame (rev 3)`,
   ]);
-  // The write fails: the photo is left out all the same (the frames get it), and the answer says what is still to do.
+  lines.length = 0;
+  const every = (await call("GET", "/api/v2/frames/photos")).body.photos.map((/** @type {any} */ p) => p.guid);
+  await page.hide("all", ...every);
+  assert.deepEqual([said().length, said().at(-1)], [21, `[Frames] the page changes ${every.length - 20} more photos (rev 4)`]);
+
   const save = frames.clients.save.bind(frames.clients);
   frames.clients.save = async () => { throw new Error("disk full"); };
-  const unsaved = await call("POST", "/api/v2/frames/hidden/hide", { body: { entries: [{ photo: A, scope: "all" }] } });
+  const unsaved = await page.show("all", HID_B);
   frames.clients.save = save;
-  assert.deepEqual([unsaved.status, unsaved.body.changed.length, typeof unsaved.body.warning], [200, 1, "string"]);
+  assert.equal(unsaved.status, 200);
   assert.match(unsaved.body.warning, /could not write it to disk yet/);
-  assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, 1);
+  assert.equal((await page.rows()).length, every.length - 1);
 });
 
-// --- PIXD-200, round 2: what the review of the page's hide and show routes found --------------------------------------
-
-test("frames: the page shows photos again (PIXD-200 r2, 1): an entry named with the time it was hidden at goes only while it is still that entry; one that was hidden anew meanwhile stays and is answered as kept", async (t) => {
-  const { call, clock, frames } = await stack(t);
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002";
-  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
-  const listed = async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => `${h.guid} ${h.scope} ${h.at}`).sort();
-  // One tab hides A and B.
-  const step = (await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }, { photo: B, scope: "all" }] } })).body.changed;
-  const t0 = step[0].at;
-  // Another tab shows A again and, a minute later, hides it again: the same photo in the same place, another entry.
-  await call("POST", show, { body: { entries: [{ photo: A, scope: "all" }] } });
-  await clock.advance(60_000);
-  await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }] } });
-  assert.deepEqual(await listed(), [`${A} all ${t0 + 60_000}`, `${B} all ${t0}`]);
-  const rev = frames.clients.hidden.rev;
-  // The first tab's Undo names each entry with its time: B goes, the other tab's newer A stays and is said.
-  const undone = await call("POST", show, { body: { entries: step.map((/** @type {any} */ h) => ({ photo: h.guid, scope: h.scope, at: h.at })) } });
-  assert.equal(undone.status, 200, JSON.stringify(undone.body));
-  assert.deepEqual(undone.body.changed.map((/** @type {any} */ h) => [h.guid, h.at]), [[B, t0]]);
-  assert.deepEqual(undone.body.kept, [{ guid: A, scope: "all", frame: null, at: t0 + 60_000, taken: "2023-07-01" }]);
-  assert.deepEqual([await listed(), frames.clients.hidden.rev], [[`${A} all ${t0 + 60_000}`], rev + 1]);
-  // Nothing went: no change of the lists, and the entry is still answered as kept.
-  const again = await call("POST", show, { body: { entries: [{ photo: A, scope: "all", at: t0 }] } });
-  assert.deepEqual([again.status, again.body.changed, again.body.kept.length, frames.clients.hidden.rev], [200, [], 1, rev + 1]);
-  // An entry that is gone altogether is neither changed nor kept; without a time an entry goes whatever its time.
-  const gone = await call("POST", show, { body: { entries: [{ photo: B, scope: "all", at: t0 }] } });
-  assert.deepEqual([gone.status, gone.body.changed, gone.body.kept], [200, [], []]);
-  // A time belongs to an entry in one place, and it is a time.
-  for (const entry of [{ photo: A, at: t0 }, { photo: A, scope: "all", at: "then" }, { photo: A, scope: "all", at: 0 }, { photo: A, scope: "all", at: clock.now() + 1 }])
-    assert.deepEqual([(await call("POST", show, { body: { entries: [entry] } })).body.code], ["invalid_request"], JSON.stringify(entry));
-  // With its own time it goes.
-  const mine = await call("POST", show, { body: { entries: [{ photo: A, scope: "all", at: t0 + 60_000 }] } });
-  assert.deepEqual([mine.body.changed.length, mine.body.kept, await listed()], [1, [], []]);
-});
-
-test("frames: the page hides photos (PIXD-200 r2, 2): a photo sent to one frame is no photo of these lists: the routes refuse its id in every spelling before anything changes, and its choice stays", async (t) => {
+test("frames: a photo sent to one frame is no photo of the left-out lists (PIXD-200, PIXD-212): its id is refused in every spelling before anything changes, and its choice stays", async (t) => {
   const s = await paperStack(t);
   await s.settled();
   const { default: sharp } = await import("sharp");
@@ -3433,140 +3548,25 @@ test("frames: the page hides photos (PIXD-200 r2, 2): a photo sent to one frame 
   const uploaded = await fetch(`${s.origin}${s.base}/clients/paper/photos`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Uint8Array(picture) });
   const { guid } = /** @type {any} */ (await uploaded.json());
   assert.match(guid, /^sent-[0-9a-f]{32}$/);
-  // It waits for the frame: the photo chosen to come next.
   assert.equal((await s.call("POST", `${s.base}/clients/paper/next`, { body: { photo: guid } })).body.next.guid, guid);
-  const A = "11111111-AAAA-4000-8000-000000000001";
-  const state = async () => {
-    const view = (await s.call("GET", s.base)).body;
-    return [view.hidden.length, s.frames.clients.hidden.rev, view.render.frames.paper.next?.guid ?? null, view.clients.find((/** @type {any} */ c) => c.name === "paper").sent.map((/** @type {any} */ p) => p.state)];
-  };
-  const before = await state();
-  assert.deepEqual(before, [0, 0, guid, ["waiting"]]);
-  // Its guid, and every spelling that comes to the same key in the lists.
   const key = guid.replace("-", "").toUpperCase();
+  let n = 0;
   for (const photo of [guid, key, key.toLowerCase(), guid.toUpperCase(), `${guid.slice(0, 10)}-${guid.slice(10)}`])
-    for (const entry of [{ photo, scope: "all" }, { photo, scope: "frame", frame: "paper" }]) {
-      // In a list with an album photo: that one is not hidden either.
-      const hid = await s.call("POST", `${s.base}/hidden/hide`, { body: { entries: [{ photo: A, scope: "all" }, entry] } });
-      assert.deepEqual([hid.status, hid.body.code], [400, "invalid_request"], JSON.stringify(entry));
-      assert.match(hid.body.error, /sent to one frame/);
-      const shown = await s.call("POST", `${s.base}/hidden/show`, { body: { entries: [{ photo: A }, { photo: entry.photo }] } });
-      assert.deepEqual([shown.status, shown.body.code], [400, "invalid_request"], JSON.stringify(entry));
+    for (const frames of ["all", ["paper"]]) {
+      const answer = await s.call("POST", `${s.base}/hidden/set`, { body: { step: `sent-step-${++n}`, changes: [{ hide: true, frames, photos: [HID_A, photo] }] } });
+      assert.deepEqual([answer.status, answer.body.code], [400, "invalid_request"], photo);
+      assert.match(answer.body.error, /sent to one frame/);
     }
-  assert.deepEqual(await state(), before, "nothing changed: no entry, no rev, and the photo still waits for the frame");
+  const view = (await s.call("GET", s.base)).body;
+  assert.deepEqual([view.hidden.length, s.frames.clients.hidden.rev, view.render.frames.paper.next?.guid], [0, 0, guid]);
 });
 
-test("frames: the page hides photos (PIXD-200 r2, 6): a step asked for again under its id is answered with its first answer and carried out once; pixdcon remembers a bounded number of steps", async (t) => {
-  const { call, frames } = await stack(t, { photos: 3 });
-  const { MAX_HIDDEN_STEPS } = /** @type {any} */ (await import("../../src/frames/service.js"));
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002";
-  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
-  const listed = async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => h.guid).sort();
-  const entries = [{ photo: A, scope: "all" }, { photo: B, scope: "all" }];
-  const first = await call("POST", hide, { body: { entries, step: "step-0001-hide" } });
-  assert.deepEqual([first.status, first.body.rev, first.body.changed.length], [200, 1, 2]);
-  // The answer got lost: the page asks for the same step again. It gets the first answer, and nothing happens twice.
-  const repeat = await call("POST", hide, { body: { entries, step: "step-0001-hide" } });
-  assert.deepEqual([repeat.status, repeat.body], [200, first.body]);
-  assert.equal(frames.clients.hidden.rev, 1);
-  // Also when the lists moved on meanwhile: another tab showed A again. The step is not carried out a second time.
-  await call("POST", show, { body: { entries: [{ photo: A }] } });
-  assert.deepEqual([(await call("POST", hide, { body: { entries, step: "step-0001-hide" } })).body, await listed(), frames.clients.hidden.rev], [first.body, [B], 2]);
-  // Show again likewise; a step of the one route is not the other's.
-  const shown = await call("POST", show, { body: { entries: [{ photo: B }], step: "step-0001-hide" } });
-  assert.deepEqual([shown.status, shown.body.changed.map((/** @type {any} */ h) => h.guid), await listed()], [200, [B], []]);
-  assert.deepEqual((await call("POST", show, { body: { entries: [{ photo: B }], step: "step-0001-hide" } })).body, shown.body);
-  // A step that was refused is not remembered: asked for again, it is checked again.
-  assert.equal((await call("POST", hide, { body: { entries: [{ photo: "not a photo!", scope: "all" }], step: "step-0002-hide" } })).status, 400);
-  assert.equal((await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }], step: "step-0002-hide" } })).body.changed.length, 1);
-  // What is no step id is refused, and nothing is hidden with it.
-  for (const step of [7, "", "short", "x".repeat(65), "no spaces in it"])
-    assert.deepEqual([(await call("POST", hide, { body: { entries: [{ photo: B, scope: "all" }], step } })).body.code], ["invalid_request"], JSON.stringify(step));
-  assert.deepEqual(await listed(), [A]);
-  // Bounded: after as many further steps as pixdcon remembers, the oldest is forgotten, and asked for again it is a new step.
-  assert.ok(Number.isInteger(MAX_HIDDEN_STEPS) && MAX_HIDDEN_STEPS >= 16 && MAX_HIDDEN_STEPS <= 256, `a small memory: ${MAX_HIDDEN_STEPS}`);
-  for (let i = 0; i < MAX_HIDDEN_STEPS; i += 1) await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }], step: `step-fill-${String(i).padStart(4, "0")}` } });
-  const forgotten = await call("POST", hide, { body: { entries, step: "step-0001-hide" } });
-  assert.deepEqual([forgotten.status, forgotten.body.changed.map((/** @type {any} */ h) => h.guid)], [200, [B]], "carried out now: B was not hidden any more");
-  // The API's description says so, with the number.
-  const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
-  registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
-  const metas = declared.routes().filter(({ path }) => path.startsWith("/api/v2/frames/hidden/")).map(({ meta }) => meta);
-  assert.match(metas.map((meta) => meta.summary).join(" "), new RegExp(`remembers the last ${MAX_HIDDEN_STEPS} steps`));
-  assert.ok(metas.every((meta) => /step\?\}/.test(meta.body ?? "")), "both routes take a step");
-  assert.doesNotMatch(JSON.stringify(metas), /\$\{/, "no placeholder left in a text");
-});
-
-test("frames: the page shows photos again (PIXD-200 r2, 7): the bound is on the entries a step changes, so every step that is taken can be undone; one that would change more is refused before anything changes", async (t) => {
-  const { call, pair, frames } = await stack(t, { photos: 501 });
-  const { MAX_HIDDEN_ENTRIES } = /** @type {any} */ (await import("../../src/frames/service.js"));
-  assert.equal(MAX_HIDDEN_ENTRIES, 1000);
-  await pair("inkplate6", "inkplate", TOKEN_A);
-  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
-  const photos = Array.from({ length: 501 }, (_, i) => `${String(i).padStart(8, "0")}-DDDD-4000-8000-000000000000`);
-  // 501 photos, each hidden for all frames and for one frame: 1002 entries.
-  assert.equal((await call("POST", hide, { body: { entries: photos.map((photo) => ({ photo, scope: "all" })) } })).body.changed.length, 501);
-  assert.equal((await call("POST", hide, { body: { entries: photos.map((photo) => ({ photo, scope: "frame", frame: "inkplate6" })) } })).body.changed.length, 501);
-  const rev = frames.clients.hidden.rev;
-  // Shown again wherever they are hidden, the 501 photos would take 1002 entries away: more than a step may change.
-  const many = await call("POST", show, { body: { entries: photos.map((photo) => ({ photo })) } });
-  assert.deepEqual([many.status, many.body.code], [400, "invalid_request"]);
-  assert.match(many.body.error, /more than 1000/);
-  assert.deepEqual([frames.clients.hiddenEntries().length, frames.clients.hidden.rev], [1002, rev], "nothing went");
-  // 500 photos: 1000 entries, taken; and what it answers undoes it in one step.
-  const most = await call("POST", show, { body: { entries: photos.slice(0, 500).map((photo) => ({ photo })) } });
-  assert.deepEqual([most.status, most.body.changed.length, frames.clients.hiddenEntries().length], [200, 1000, 2]);
-  const undo = await call("POST", hide, { body: { entries: most.body.changed.map((/** @type {any} */ h) => ({ photo: h.guid, scope: h.scope, ...(h.frame === null ? {} : { frame: h.frame }), at: h.at })) } });
-  assert.deepEqual([undo.status, undo.body.changed.length, frames.clients.hiddenEntries().length], [200, 1000, 1002]);
-});
-
-// --- PIXD-200, round 3 -----------------------------------------------------------------------------------------------
-
-test("frames: the page hides photos (PIXD-200 r3, 2): a step id asked for again with another body is refused with 409; the same body is the same step", async (t) => {
-  const { call, frames } = await stack(t, { photos: 3 });
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002";
-  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
-  const listed = async () => (await call("GET", "/api/v2/frames")).body.hidden.map((/** @type {any} */ h) => h.guid).sort();
-  const first = await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }], step: "step-0001-hide" } });
-  assert.deepEqual([first.status, first.body.changed.length], [200, 1]);
-  // The same body: the same step, answered as before.
-  assert.deepEqual((await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }], step: "step-0001-hide" } })).body, first.body);
-  // Another body under that id is no repeat: refused, and not answered with the first step's success.
-  for (const body of [{ entries: [{ photo: B, scope: "all" }], step: "step-0001-hide" }, { entries: [{ photo: "not a photo!", scope: "all" }], step: "step-0001-hide" }, { entries: [{ photo: A, scope: "all" }, { photo: B, scope: "all" }], step: "step-0001-hide" }]) {
-    const reused = await call("POST", hide, { body });
-    assert.deepEqual([reused.status, reused.body.code, reused.body.changed], [409, "step_reused", undefined], JSON.stringify(body));
-  }
-  assert.deepEqual([await listed(), frames.clients.hidden.rev], [[A], 1], "nothing of them was carried out");
-  // Show again likewise.
-  const shown = await call("POST", show, { body: { entries: [{ photo: A }], step: "step-0002-show" } });
-  assert.equal(shown.body.changed.length, 1);
-  assert.deepEqual((await call("POST", show, { body: { entries: [{ photo: A }], step: "step-0002-show" } })).body, shown.body);
-  assert.deepEqual([(await call("POST", show, { body: { entries: [{ photo: B }], step: "step-0002-show" } })).status], [409]);
-  const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
-  registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
-  for (const path of [hide, show]) assert.match(declared.routes().find((route) => route.path === path)?.meta.errors ?? "", /409 step_reused/, path);
-});
-
-test("frames: the page shows photos again (PIXD-208): the answer lists every entry the named photos still have, in any place and whoever made it, and no other photo's", async (t) => {
-  const { call, clock, pair, frames } = await stack(t);
-  await pair("inkplate6", "inkplate", TOKEN_A);
-  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
-  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
-  const mine = { scope: "frame", frame: "inkplate6" };
-  // One window hides A and B for one frame; another then hides A and C for all frames.
-  const step = (await call("POST", hide, { body: { entries: [{ photo: A, ...mine }, { photo: B, ...mine }] } })).body.changed;
-  const t0 = step[0].at;
-  await clock.advance(60_000);
-  await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }, { photo: C, scope: "all" }] } });
-  const undone = await call("POST", show, { body: { entries: step.map((/** @type {any} */ h) => ({ photo: h.guid, ...mine, at: h.at })) } });
-  assert.deepEqual([undone.status, undone.body.changed.map((/** @type {any} */ h) => h.guid), undone.body.kept], [200, [A, B], []]);
-  assert.deepEqual(undone.body.remaining, [{ guid: A, scope: "all", frame: null, at: t0 + 60_000, taken: "2023-07-01" }], "A still, C is not of this step");
-  // An entry that is kept is one of them; a photo shown again wherever it is hidden has none.
-  const kept = await call("POST", show, { body: { entries: [{ photo: A, scope: "all", at: t0 }] } });
-  assert.deepEqual([kept.body.changed, kept.body.kept.length, kept.body.remaining], [[], 1, kept.body.kept]);
-  const all = await call("POST", show, { body: { entries: [{ photo: A }] } });
-  assert.deepEqual([all.body.changed.length, all.body.remaining], [1, []]);
-  // Nothing was there to take away: what is left is said all the same, also for one photo in the body itself.
-  const one = await call("POST", show, { body: { photo: C, ...mine } });
-  assert.deepEqual([one.body.changed, one.body.remaining.map((/** @type {any} */ h) => `${h.guid} ${h.scope}`), frames.clients.hiddenEntries().length], [[], [`${C} all`], 1]);
+test("frames: a photo's JPEG for the page (PIXD-212): small for a tile, large for the gallery's view of one photo", async (t) => {
+  const { call, frames } = await stack(t);
+  /** @type {number[]} */
+  const widths = [];
+  const { thumbnail } = frames.deps.render;
+  frames.deps.render.thumbnail = async (file, width) => { widths.push(width); return thumbnail(file, width); };
+  for (const query of ["", "?size=large", "?size=huge"]) assert.equal((await call("GET", `/api/v2/frames/photos/${HID_A}.jpg${query}`)).status, 200);
+  assert.deepEqual(widths, [320, 1280, 320]);
 });

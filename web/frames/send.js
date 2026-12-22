@@ -3,7 +3,7 @@
  * "Send a photo" (PIXD-174): one photo from this computer for one OpenPaper
  * frame, without the album. A dialog in two steps: the file (picked or
  * dropped), then its crop, its look and its preview. Send chooses it as
- * "Choose a photo" chooses one of the album, so the status line, the caption
+ * The gallery chooses one of the album, so the status line, the caption
  * and the frame's next fetch go on as for any other choice.
  *
  * The preview needs the photo in pixdcon, so it is uploaded as soon as it is
@@ -31,7 +31,8 @@ import { fromHtml, icon, setAttr, setHtml } from "../js/dom.js";
 import { ago, esc } from "../js/format.js";
 import { call, reason, upload } from "./api.js";
 import { makeRow } from "./crops.js";
-import { lookFieldHtml, thumbSrc } from "./picker.js";
+import { lookFieldHtml } from "./looks.js";
+import { thumbSrc } from "./parts.js";
 
 /** What pixdcon takes (sent-photos.js MAX_SENT_BYTES). */
 export const MAX_SENT_MB = 32;
@@ -100,7 +101,7 @@ export function sendHtml(frame, policy) {
  *   saveLook: (guid: string, look: string|null) => Promise<string|null>,
  *   lookField: (select: HTMLSelectElement, guid: string, can: boolean, own: string|null) => void}} page what frames.js
  *   does for it: Send and Remove throw why they did not go through and say `unsure` while they cannot tell, Remove
- *   answers with what is left to say; saveLook and lookField are the chooser's
+ *   answers with what is left to say; saveLook and lookField are the gallery's
  */
 export function openSend(host, frame, page) {
   closeSend();

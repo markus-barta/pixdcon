@@ -9933,7 +9933,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // asked). Witness: "a connection that is back asks for every display's frame
   // once anew" and "first-frame requests remember each device life".
   // Old: 1b4ab1f3b10bb4ad66f721579ecf5c96c5f526acfecc50acac601c1463a24ed2
-  assert.equal(digest, "0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-212 one gallery: 444 writers as before; extractor and owner tags
+  // unchanged. pages/photos.js keeps its slot instead of its root (set at
+  // mount, dropped at unmount) and writes nothing in a continuation. Witness:
+  // "Photos (PIXD-148, PIXD-212): the album and its gallery are a page …".
+  // Old: 0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254
+  assert.equal(digest, "7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

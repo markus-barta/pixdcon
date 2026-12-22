@@ -251,8 +251,8 @@ Comparing the frames with reference pictures is the consumer's job.
 
 ## The web page
 
-`http://<host>:8080` has three entries (PIXD-147): **Displays**, **Photos** (the album,
-**Hide photos** and how many photos are hidden) and **System**.
+`http://<host>:8080` has three entries (PIXD-147): **Displays**, **Photos** (the album and
+its gallery, where everything about photos is done) and **System**.
 
 **Displays** lists every display by room, with new frames' pairing requests on top and **Add a display**
 under the list. A display has one page (PIXD-205):
@@ -301,8 +301,8 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
   Use **Change link** in either direction. **Remove link** clears the mirror immediately.
   The previous album stays visible across failed listings, interrupted downloads and restarts
   until at least 90% of the replacement photos are ready. Hidden choices transfer only for
-  isolated capture times with matching proportions and image content. Check **Hide photos →
-  Hidden** after switching and hide any missed photos again, especially bursts (the view says
+  isolated capture times with matching proportions and image content. Check **Photos →
+  Hidden** after switching and hide any missed photos again, especially bursts (it says there
   how many hidden photos are no longer in the album).
   The iPad keeps its legacy IDs until it reports the new source. New files get fresh
   face detection, crops and decode attempts. See [album rollback](docs/DEPLOY.md#album-rollback)
@@ -321,27 +321,51 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
   for the iPad the page says whether the frame took what was sent.
 - **Under the picture (PIXD-186):** one status line (seen, next fetch or sync, battery, and what
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
-  (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
+  (Previous, **Choose or hide photos**, Next; with a single photo in the album the middle one alone,
   the way back from a test card or a comparison; under them **Pause** or **Resume** of an Inkplate's
   or an OpenPaper frame's slideshow, and for OpenPaper **Send a photo** and **Look for this photo**; the iPad's group is **Slideshow**:
-  previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
+  previous, pause or resume, next, and under them Night now, Fetch album and **Hide photos**), **Try out** (Review
   smart crops; for OpenPaper also **Compare on the frame**, Test card and the Test mode switch) and
   **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
   acts, in place, one question at a time (opening one takes the other back, and each Cancel takes
   back its own); its answer sends one request, however often it is clicked. It shows on the
   **Advanced** tab. A frame's picture requests (Previous, Next, a choice, a try)
-  run one at a time, also when the chooser is closed and opened again while its choice is on its
-  way: it then waits for that choice. How the last action on the picture went is said
+  run one at a time. How the last action on the picture went is said
   beside the group's name (no line is kept for it); a failure gets a line of its own under the
   buttons.
-- **Choose a photo** (Inkplate and OpenPaper) opens a grid of the album's thumbnails, newest
-  first, 60 to a page, with the date taken under each. It lists what the frame would show:
-  photos hidden for it are not in the grid, nor, for OpenPaper with **Matching photos only**,
-  photos of the other format; the head says how many are not offered and why. The photo on the
-  frame is marked **Now**, the one chosen to come **Up next**. Click a photo and **Choose
-  photo**, or double-click it. Keyboard: the arrow keys move (across pages too), Home and End go
-  to the ends of the page, Page Up and Page Down a page on, Enter chooses, Escape closes. The
-  photo the keyboard is on is always scrolled fully into view, on opening too.
+- **The gallery** (PIXD-212) is the **Photos** page: every photo of the album, newest first, by month,
+  without pages; a photo's small picture is loaded when it comes near the window. The album is one
+  line at the top (how many photos, its state, **Sync now**, and **Album** with its link and facts).
+  **Choose or hide photos** and **Hide photos** on a frame's card lead there with that frame chosen
+  (`#/photos/<name>`).
+  - **Frames** says where: all frames, one, or several. It decides what is seen and what every
+    action changes, and every button names it. With one frame or none it is not there. A photo is
+    shown, hidden (greyed, **Hidden**), or different from frame to frame (**Only Kitchen**, **Not
+    Living room**); **All**, **Shown**, **Hidden** and **Differs** list them with their counts.
+  - The circle on a photo selects it (Shift: everything up to it; **Select** beside a month;
+    **Select all**). The bar at the bottom then has **Hide**, **Show**, **Show only these**, **Invert**
+    and **Clear**.
+  - **This choice** changes the whole choice of the frames at the top: **Copy to other frames**
+    (it says before how many photos change on each), **Swap shown and hidden**, **Show everything
+    again**.
+  - A click opens a photo large, with a switch for all frames and one per frame, and for the
+    Inkplate and OpenPaper **Show next**, with when it comes or why it cannot (hidden there, another
+    format with **Matching photos only**, not readable). An OpenPaper frame's photo gets its own
+    look there too. With one frame chosen the photo it shows is marked **Now**, the one chosen to
+    come **Up next**, a photo it would not show with why, and OpenPaper's renders are on the photos.
+  - The last action counts: a photo hidden everywhere can be shown on one frame and stays hidden
+    on the others. New photos of the album are shown on every frame, also after **Show only
+    these**. A new frame starts without the photos that are hidden on every frame.
+  - Every step is one request, all or nothing, and has **Undo**, which takes back exactly that step;
+    a photo that was changed since then, by a frame or in another window, stays as it is, and the
+    line says so. The line also says when a frame may still show a photo until its next fetch or
+    sync, when a choice of it was taken back, and when a frame has nothing left to show. A step
+    that got no answer is asked for once more under its id, which pixdcon carries out once. What did
+    not go as asked is said beside a selection too.
+  - Keyboard: the arrow keys, Home, End and the page keys move, Enter opens the photo, Space
+    selects it, Escape takes the selection back; in the photo's view the arrow keys step.
+
+  Details: [Hiding photos](#hiding-photos-pixd-139-pixd-212).
 - **Send a photo** (OpenPaper, PIXD-174) shows one photo on that frame without adding it to the
   album; no album is needed. Pick or drop a JPEG, PNG or WebP of at most 32 MB and 52 megapixels
   (no HEIC: the installed sharp cannot decode it), set its crop (with Fit on **Smart fill**) and its
@@ -351,29 +375,6 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
   of it, so what you change there does not touch the photo on the frame. Under the picture
   **Remove** deletes it. When pixdcon does not answer after **Send photo**, the dialog stays locked
   until it is known whether the photo was sent. Details: [A photo sent to one frame](#a-photo-sent-to-one-frame-pixd-174).
-- **Hide photos** (PIXD-200) opens the same grid with every photo of the album, to hide photos and
-  to show them again. It is on the **Photos** page, where it hides for all frames and needs no
-  paired frame, and on every frame's card, where it also hides for that frame alone and opens on
-  the photo the frame shows (marked **Now**; for an iPad the photo it reports). Click photos to tick them, several if you like, across pages; then
-  **Hide for all frames** or **Hide for** the frame, or **Show again everywhere**. One request
-  carries all ticked photos, so the lists change once. A hidden photo stays in the grid, greyed,
-  with a line that says where it is hidden (**Hidden for all frames**, **Hidden for** a frame, or
-  both; on a narrow window and on a touch screen the line wraps, elsewhere it is whole in its
-  tooltip); **Show again everywhere** shows it again wherever it is hidden, also for a frame this
-  view was not opened from. **Hidden** in the head lists the hidden photos alone; one that becomes
-  hidden while that list is open joins it at its end. Nothing asks first: what a step did is said
-  in the foot with **Undo**, which takes back exactly what the step changed: an entry that was
-  there before stays, with its time, and so does one that another window showed again and hid
-  anew meanwhile, which the line then says. What Undo says is true for each photo: one that is
-  still hidden in another place is said to be still hidden, not shown again, also when another window
-  hid it there after the step. The line also says when a frame may still show the
-  photo until its next fetch or sync, when a choice of it as the next photo was taken back, and
-  when a frame has no photo left to show. A step pixdcon refused says why and marks nothing. A
-  step that got no answer is asked for once more under its id, which pixdcon carries out once; if
-  that gets no answer either, the line says that it failed until an overview shows that it was
-  carried out after all. A frame that is removed while its view is open closes the view; the note
-  above the displays says why. Keyboard: the chooser's keys move through the photos, Space or
-  Enter ticks the one in focus, Escape closes. Details: [Hiding photos](#hiding-photos-pixd-139-pixd-200).
 
 Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
 an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering. The date sits
@@ -384,16 +385,16 @@ The Inkplate's menu shows small previews of the previous and next photo (setting
 on by default; off opens the menu faster; it changes no picture). Its permanent marks top right can
 be switched off one by one: the battery (`mark_battery`) and the charging line (`mark_charging`); at
 15 % or less the battery shows anyway, error marks always. Previous and Next under the Inkplate's
-picture (or its left and right half), and **Choose a photo** between them, choose the photo it shows next: the list of its next sync (03:30,
+picture (or its left and right half), and **Show next** in the gallery, choose the photo it shows next: the list of its next sync (03:30,
 or at once with a long press on the frame) starts with it, without the photo shown now.
 A frame can leave a photo out (PIXD-139): of itself or of every frame (`POST
 /api/v2/clients/<name>/hide`); its playlist leaves it out from the next sync on, and the iPad gets
-the lists in its answers. The page hides photos and shows them again with **Hide photos**
-([Hiding photos](#hiding-photos-pixd-139-pixd-200)). Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
+the lists in its answers. The page hides photos and shows them again in its gallery
+([Hiding photos](#hiding-photos-pixd-139-pixd-212)). Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
 
-### Hiding photos (PIXD-139, PIXD-200)
+### Hiding photos (PIXD-139, PIXD-212)
 
 A hidden photo is in one or both of two kinds of lists, kept in `clients.json` under `hidden`: for
 all frames (`all`), and per frame (`frames.<name>`). A frame leaves out what is in `all` and in its
@@ -404,27 +405,39 @@ firmware changes for it:
 | Page route under `/api/v2/frames` | |
 | --- | --- |
 | `GET /photos` | `{photos: [{guid, taken}]}`: every photo of the album, whatever a frame leaves out or does not match. It needs no frame. Which of them are hidden, and where, is `hidden` of `GET /api/v2/frames`: `[{guid, scope: "all" \| "frame", frame, at, taken}]`. |
-| `POST /hidden/hide` | `{entries: [{photo, scope: "all"} \| {photo, scope: "frame", frame}, …], step?}`, 1 to 1000 entries. Each is hidden for all frames or for the frame it names. `scope: "all"` needs no paired frame. An entry may carry `at`, the time it was hidden at, to put it back as it was. |
-| `POST /hidden/show` | `{entries: [{photo, scope?, frame?, at?}, …], step?}`, 1 to 1000 entries. With `scope` an entry is shown again in that one place; with the photo alone, wherever it is hidden. With `scope` and `at` it goes only while it still has that time: an entry that was shown again and hidden anew meanwhile stays and is answered in `kept`. `remaining` lists every entry the named photos still have, in any place. A step that would take more than 1000 entries away is refused. One photo in the body itself (`{photo, scope, frame?}`, PIXD-139) is taken as before. |
+| `POST /hidden/set` | One step: `{step, changes: [{hide: true \| false, frames: "all" \| [<name>, …], photos: [<photoGuid>, …]}, …], rev?}`, taken in order, at most 10000 photos in all. `frames: "all"` needs no paired frame. Or its Undo: `{step, undo: <step id>}`. |
 
-Both changes are all or nothing: one entry that is not valid (no photo id, an unknown frame, a scope
-that is neither) refuses the request with 400 `invalid_request` or 404 `unknown_client`, and nothing
-changes. They change the lists once, however many photos: one `rev`, one write of `clients.json`
-before the answer, and a frame that waits for commands is woken once. An entry that is there
-already (or, for show, not there) is left as it is. The answer is `{ok, rev, changed: [{guid,
-scope, frame, at, taken}], warning?}` (show: also `kept` and `remaining`, in the same form): `changed` lists
-exactly the entries that were added or removed, never more than 1000. Sent back to the other
-route, each with its `at`, it undoes the step and nothing else, which is what the page's **Undo**
-does. A photo sent to one frame (`sent-…`, [PIXD-174](#a-photo-sent-to-one-frame-pixd-174)) is no
-photo of these lists: both routes refuse its id, in every spelling. Like every write of the page
-they take `Content-Type: application/json` alone.
+A step is all or nothing: one photo, frame or value that is not valid refuses it with 400
+`invalid_request` or 404 `unknown_client`, and nothing changes. It changes the lists once, however
+many photos: one `rev`, one write of `clients.json` before the answer, and a frame that waits for
+commands is woken once. The answer is `{ok, rev, changed, kept, hidden, warning?}`: `changed` lists
+the photos whose places changed, `hidden` the whole list as it is now, as in the overview (which
+has its number as `hiddenRev`). The page names every photo in question on every frame chosen, also
+where it thinks it is so already: a frame may have changed that a moment ago. A copy and a swap are
+worked out from what is hidden: they name the number they are from (`rev`), and pixdcon refuses them
+with 409 `hidden_changed` when something was hidden or shown again since. A photo
+sent to one frame (`sent-…`, [PIXD-174](#a-photo-sent-to-one-frame-pixd-174)) is no photo of these
+lists: its id is refused, in every spelling. Like every write of the page the route takes
+`Content-Type: application/json` alone.
 
-A request may name its step (`step`: an id of the page's own making, 8 to 64 letters, digits and
-dashes). A step pixdcon answered before is answered the same again and not carried out a second
-time, so a page whose answer got lost can ask again and still learn what its step changed.
-pixdcon remembers the last 64 steps in memory; after a restart, or that many steps later, a
-repeat is a new step. A refused step is not remembered. An id that comes again with another body
-is no repeat: 409 `step_reused`.
+**The last action counts.** "All frames" is every frame at once, not a rule above them. When a photo
+in `all` is shown again on some frames, its entry goes over into the own lists of the others, with
+the time it had; no frame's firmware changes for that. Shown again on every frame, it leaves `all`
+and every frame's own list. The same holds when a frame shows a photo again on itself (`/unhide`
+with `scope: "device"`). `/unhide` with `scope: "all"` takes the entry out of `all` and of that
+frame's own list; another frame's own choice stays. A new frame starts without the photos that are
+hidden on every frame there is: those in `all`, and those each of the frames has in its own list,
+which it then has in its own list too.
+
+`step` is an id of the page's own making, 8 to 64 letters, digits and dashes. A step pixdcon
+answered before is answered the same again and not carried out a second time, so a page whose
+answer got lost can ask again. An id that comes again with another body is refused: 409
+`step_reused`. Undo puts each photo back where it was, with the times it had, and a frame that lost
+a choice of it or a comparison has that again, unless something else was chosen for it or that
+choice ended since, or an Inkplate synced or came to that photo by itself; a photo that was
+hidden or shown again since the step stays and is listed in `kept`. pixdcon remembers the last 64 steps in memory; after
+a restart, or that many steps later, a repeat is a new step and Undo is refused: 409
+`step_unknown`.
 
 What hiding does to a frame is the same whoever hides: its list leaves the photo out from its next
 sync (Inkplate) or fetch (OpenPaper), and the iPad gets the lists with its next answer. A photo
@@ -440,7 +453,7 @@ own show and takes both as commands, as before. An Inkplate's and an OpenPaper f
 is pixdcon's, so pixdcon carries the pause out itself and keeps it in `clients.json` (`paused`: a
 restart keeps it, and a file without it is not paused). While paused nothing advances on its own,
 however long: not by the interval, not with a new day. What a person does still happens as ever:
-Previous, Next, **Choose a photo**, a look, a setting, a button on the frame. The frame wakes as
+Previous, Next, a choice in the gallery, a look, a setting, a button on the frame. The frame wakes as
 often as before, so all of that reaches it as soon as before.
 
 - **OpenPaper:** it takes effect at once. A timer wake keeps its picture: the frame names it
@@ -620,7 +633,7 @@ retries; an HTTP error such as 404, 500 or 503 ends that wake.
 An acknowledged timer changes photo when due, with 3% early tolerance capped at 120 seconds;
 it never advances early across the night pause. Days late still advances once. While the
 slideshow is paused (PIXD-193, above) no timer advances; the rest of this paragraph holds. A button or
-**Next** / **Choose a photo** requests a change. A choice waits for the next eligible
+**Next** / **Show next** requests a change. A choice waits for the next eligible
 photo fetch. While filtered out or behind a comparison it stays pending. Another
 photo's validator cannot confirm it. Previous and Next start from the eligible
 choice or the current picture. A new choice replaces the old one and clearing it
@@ -647,9 +660,9 @@ interval (to night end at night, 60 s in test mode): no render is outstanding, s
 there is nothing to ask again for in a minute. The preview says
 **Offered to the frame** because the server cannot confirm
 that a transfer refreshed the panel. **Test card** holds six flat inks, grey and synthetic
-skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Choose a photo or a button wake.
+skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Show next or a button wake.
 It works without an album or with all photos left out. **Compare on the frame** holds one visible album
-photo in four labelled quarters until Next, Choose a photo, a button wake or **Back to the photos**. **Feedback**, **Balance**, **Print** and **Current**
+photo in four labelled quarters until Next, Show next, a button wake or **Back to the photos**. **Feedback**, **Balance**, **Print** and **Current**
 share the same crop, orientation, tone controls and scan setting. The first three use
 the measured mixture model and all six inks. Current uses that photo’s effective settings;
 when its method is one of the three, the last quarter shows **Jarvis–Judice–Ninke** on the
@@ -670,7 +683,7 @@ good). Passing by never leaves the frame without a photo to try, though a compar
 too. A paused frame keeps its photo, and a restart starts over. After each album sync pixdcon
 reads the file itself and offers the photo again once that works; of its failed renders only
 those that could not read the file are forgotten. `GET /api/v2/frames` counts the photos passed
-by as the frame's `unreadablePhotos`, and the chooser calls them not readable. A changed
+by as the frame's `unreadablePhotos`, and the gallery calls them not readable. A changed
 file is a new photo. The sync downloads a photo again when its file is there but cannot be
 read, and replaces the file only with a picture that decodes. If that does not help, the next
 download waits longer each time, a day at most.
@@ -754,7 +767,7 @@ Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-
 
 A sent photo is one more photo with an id of its own (`sent-` and 32 hex digits) that **Choose a
 photo** delivers: the same choice, wake, retry and confirmation, and the action **Sent photo** in
-the status line. The rotation, the numbers ("15/196"), the chooser and every other frame never see
+the status line. The rotation, the numbers ("15/196"), the gallery and every other frame never see
 it, and it has no number on its picture. From it **Previous** goes back to the album photo
 that was up before it, **Next** to the one after that, also once it was removed.
 
@@ -871,12 +884,12 @@ runs; what waits and what for; the last renders) and **Render
 cache** (how full, amber from 90 % with what the limit does; the photos by size with their
 renders as chips, a green dot on a render that fits a frame's settings as they are now; deletion
 of one photo's renders or of all, each asking in place; the photo a question is about keeps its
-row until the question is answered, also when the list no longer has it). **Choose a photo** says on each tile which renders the photo has
-(marked: rendered for this frame's look, so it comes without waiting) and offers a look of the
-photo's own.
+row until the question is answered, also when the list no longer has it). With the frame chosen, the gallery says on each photo which renders it has
+(marked: rendered for this frame's look, so it comes without waiting), and its view of one photo
+offers a look of the photo's own.
 
 **One photo's own look (PIXD-193).** The frame's look is the default for all its photos. A single
-photo can have its own, set with **Look for this photo**: in **Choose a photo** for the picked
+photo can have its own, set with **Look for this photo**: in the gallery's view of one
 photo, and under the frame's picture (the Picture group) for the photo drawn there.
 When the preview changes, the selector closes until the new photo has loaded. Both are the
 same field and the same request; its first choice, "As the frame: Natural", is the way back. The
@@ -1033,7 +1046,7 @@ playlist or schedule.
   room (pool or queue full, the job shed), `current.bmp` answers as for a render that is still
   running: the frame keeps its picture (304, or the last picture again) and comes back in 60 s.
   No failure is counted, since nothing is wrong with the photo, and it is never an HTTP error.
-- **The cache by photo** and **the chooser.** `GET /render-cache/photos` pages through the cache
+- **The cache by photo** and **the gallery.** `GET /render-cache/photos` pages through the cache
   grouped by photo. `GET /clients/<name>/photos` adds, for OpenPaper only, `renders:
   {<guid>: [{look,mixing,kind,fits}]}` for the listed photos that have any; `fits` marks the
   render this frame would show of the photo now. Other frame types answer `{photos}` as before.
