@@ -367,7 +367,13 @@ function showingCaptionHtml(frame, showing, now) {
     // comes, or why the show stands (the night, the battery, a pause), is "Up next"'s (frameNext).
     if (!date && !shownAt) return "";
     const place = typeof position?.index === "number" ? ` · <span class="num">${grouped(position.index + 1)}${typeof position.total === "number" ? `/${grouped(position.total)}` : ""}</span>` : "";
-    return `<span><b>On the frame now</b>${date ? ` · taken ${esc(date)}` : ""}${place}</span>${shownAt ? `<span>since <span class="num">${esc(whenText(shownAt, now))}</span></span>` : ""}`;
+    // With its screen off (a dark night), or behind the frame's own notice to charge it, the photo is not what one
+    // sees there: it is the last one, and the line under it says why. Said here, where the picture is: "Up next",
+    // which says it too, is on one tab only.
+    const dark = state.screen === "off";
+    const covered = !dark && state.held === "battery";
+    const second = dark ? "The screen is off" : covered ? "The frame waits for charging" : shownAt ? `since <span class="num">${esc(whenText(shownAt, now))}</span>` : "";
+    return `<span><b>${dark || covered ? "Last photo" : "On the frame now"}</b>${date ? ` · taken ${esc(date)}` : ""}${place}</span>${second ? `<span>${second}</span>` : ""}`;
   }
   if (date) parts.push(`Taken ${esc(date)}`);
   if (shownAt) parts.push(`shown ${agoHtml(shownAt)}`);
@@ -465,27 +471,25 @@ export function factsHtml(frame, rendering) {
 }
 
 /**
- * The picture an OpenPaper frame's drawing is of, by its photo: what is on
- * the frame now (PIXD-219). A comparison's photo or the test card
- * ("test-card") once the frame has it, else the photo it was given last;
- * what is still to come is drawn beside it, small.
+ * What an OpenPaper frame was handed last, and whether it has confirmed it (`frame.handed`, PIXD-219): all the page
+ * says is on the frame. A frame names what it holds when it fetches next; until then a picture is sent to it, not
+ * confirmed. pixdcon says which picture that was by the render it gave (its key, its look), not by today's
+ * settings, which a sleeping frame does not have after a change.
  *
- * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
- * @returns {string|null}
+ * @param {any} frame
+ * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: boolean, key: string|null, look: string|null, mixing: string|null, confirmedAt: number|null}|null}
+ *   null: nothing was handed to it yet. kind null: a card whose render pixdcon keeps no more; guid null: a card, or
+ *   a photo that is gone (removed)
  */
-function drawnGuid(frame, rendering) {
-  if (frame.testCard && !cardWaits(frame)) return frame.comparison?.guid ?? "test-card";
-  // A card the frame still has (cardStays): no render pixdcon reports is this picture's.
-  if (cardStays(frame)) return null;
-  const guid = rendering?.showing?.guid;
-  return typeof guid === "string" ? guid : null;
+export function handedOf(frame) {
+  const handed = frame?.handed;
+  return handed && typeof handed === "object" ? handed : null;
 }
 
 /**
  * A test card or a comparison was asked for in the page and the frame does not have it yet: it comes with the
- * frame's next fetch. A comparison says so itself (`offered`, `deliveredAt`); a test card is on its way while the
- * change that asked for it has not gone out (`pictureActions`, newest last: a card whose change is no longer
- * listed is on the frame).
+ * frame's next fetch. A comparison says so itself (`offered`, `deliveredAt`); a test card is on its way while what
+ * the frame was handed last is not a card (it may hold another card meanwhile: a comparison, which is one).
  *
  * @param {any} frame @returns {boolean} false for a frame without a card, and for a card the frame has
  */
@@ -493,56 +497,8 @@ export function cardWaits(frame) {
   if (!frame?.testCard) return false;
   const comparison = frame.comparison;
   if (comparison) return !(comparison.offered || typeof comparison.deliveredAt === "number");
-  const asked = [...(frame.pictureActions ?? [])].reverse().find((/** @type {any} */ action) => /^test[\s_-]*card/i.test(String(action?.kind ?? "")));
-  return Boolean(asked) && !["sent", "delivered", "cancelled"].includes(asked.status);
-}
-
-/** A change of the picture asked for in the page, by what it names: a card, or a photo (pixdcon's kinds: src/frames/clients.js pictureTarget). */
-const CARD_KIND = /^(?:test[\s_-]*card|comparison)/i;
-const PHOTO_KIND = /^(?:photo again|choose|chosen|next|prev|sent photo)/i;
-
-/**
- * A test card or a comparison the frame still has although the page has moved on (PIXD-219). The page chose a
- * photo, or went back to the photos, and that waits for the frame's next fetch: until then the panel keeps the
- * card. pixdcon no longer offers the card (`testCard` is false again), so only the changes tell (`pictureActions`,
- * newest last): one that names a photo still waits, and the last one that reached the frame named a card. A frame
- * that fetched since has no change waiting: what it was given then is on it.
- *
- * @param {any} frame @returns {""|"test card"|"comparison"} which card it still has, "" for none
- */
-export function cardStays(frame) {
-  if (!frame || frame.testCard) return "";
-  const actions = [...(frame.pictureActions ?? [])].reverse();
-  const kind = (/** @type {any} */ action) => String(action?.kind ?? "");
-  if (!actions.some((action) => action?.status === "pending" && PHOTO_KIND.test(kind(action)))) return "";
-  const reached = actions.find((action) => (action?.status === "sent" || action?.status === "delivered") && (CARD_KIND.test(kind(action)) || PHOTO_KIND.test(kind(action))));
-  if (!reached || !CARD_KIND.test(kind(reached))) return "";
-  return /^comparison/i.test(kind(reached)) ? "comparison" : "test card";
-}
-
-/**
- * What an OpenPaper frame's drawing says while it has no picture to show,
- * from how that picture's render stands (`frame.render`, when it is the
- * render of the drawn picture): queued, being rendered, not rendered yet,
- * or not rendered with pixdcon's reason. Nothing here says "rendering" of a
- * render that failed or has not begun.
- *
- * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering
- * @param {(title: string, text: string) => string} lines
- * @returns {string|null} HTML; null when the render's state says nothing of this picture
- */
-function paperEmptyHtml(frame, rendering, lines) {
-  const render = frame.render;
-  if (!render || typeof render !== "object" || render.guid !== drawnGuid(frame, rendering)) return null;
-  if (render.state === "rendering") {
-    const pct = typeof render.progress === "number" ? ` ${Math.max(0, Math.min(100, Math.round(render.progress * 100)))} %` : "";
-    return `<span class="dv-wait">Rendering this picture…${pct}</span>`;
-  }
-  if (render.state === "queued") return lines("Queued", "This picture is rendered as soon as the renderer is free.");
-  if (render.state === "missing") return lines("Not rendered yet", "pixdcon renders this picture before the frame gets it.");
-  if (render.state === "failed")
-    return lines("Not rendered", `${render.error ?? "The render failed"}. ${render.fallback ? "The frame gets this photo with Jarvis–Judice–Ninke instead." : "The frame keeps the picture it shows; pixdcon tries again by itself."}`);
-  return null;
+  const handed = handedOf(frame);
+  return !handed || handed.kind === "photo" || handed.kind === "comparison";
 }
 
 /**
@@ -557,20 +513,31 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
   const lines = (/** @type {string} */ title, /** @type {string} */ text) =>
     `${icon("photo", "")}<b>${esc(title)}</b><span>${esc(text)}</span>`;
   if (state === "ready") return "";
-  // A card the frame still has, and no picture of it here (the page was opened since): what it is, and until when.
-  const stays = frame.type === "openpaper" ? cardStays(frame) : "";
-  if (stays) return lines(stays === "comparison" ? "Comparison" : "Test card", "On the frame until its next fetch.");
-  // OpenPaper: how the picture's render stands is known, so that is said, whether its preview is asked for or failed.
-  const paper = frame.type === "openpaper" && (album?.photos || frame.testCard || rendering?.next || rendering?.showing) ? paperEmptyHtml(frame, rendering, lines) : null;
-  if (paper !== null) return paper;
+  if (frame.type === "openpaper") {
+    // The drawing is of what the frame was handed last, by the render it got (handedOf). Nothing here speaks of a
+    // render that is still to be made: that is the next picture's, and said beside it ("Up next").
+    const handed = handedOf(frame);
+    if (!handed) {
+      // Nothing yet: its first picture comes with its first fetch (also a photo sent to a frame without an album, and
+      // a test card, which needs none).
+      if (rendering?.next || album?.photos || frame.testCard) return lines("Nothing on it yet", "The frame gets its first picture at its first fetch.");
+      if (!album?.set) return lines("No album yet", "Set the album link on the Photos page and this frame gets its pictures.");
+      return album.syncing
+        ? lines("First pictures on their way", album.progress?.total ? `${grouped(Number(album.progress.done) || 0)} of ${grouped(album.progress.total)} photos downloaded.` : "The album is syncing.")
+        : lines("No pictures yet", "The album has no photos so far.");
+    }
+    // A photo that was removed since stays on the panel until the frame fetches; it is not shown here again.
+    if (handed.kind === "photo" && handed.guid === null) return lines("Photo removed", "It is on the frame until its next fetch.");
+    // pixdcon keeps the picture it gave no more (the render cache let go of it).
+    if (handed.key === null) return lines({ comparison: "Comparison", photo: "Photo", card: "Test card" }[String(handed.kind)] ?? "Test picture", "pixdcon no longer has the picture it sent.");
+    if (state === "loading") return '<span class="dv-wait">Loading the picture…</span>';
+    return lines("No preview", "This picture could not be loaded. Trying again shortly.");
+  }
   if (state === "loading") return `<span class="dv-wait">${frame.capabilities.includes("images") ? "Rendering the preview…" : "Loading the photo…"}</span>`;
   if (!frame.capabilities.includes("images"))
     return state === "failed"
       ? lines("Photo not in the album here", "The frame shows a photo pixdcon has no copy of.")
       : lines("No photo reported yet", "The frame says what it shows once its slideshow runs.");
-  // No picture was asked for though one is to come: an OpenPaper frame has none before its first fetch. What it gets
-  // then is beside the drawing ("Up next"), also a photo sent to a frame without an album.
-  if (state === "empty" && frame.type === "openpaper" && (rendering?.next || album?.photos)) return lines("Nothing on it yet", "The frame gets its first picture at its first fetch.");
   if (!album?.set) return lines("No album yet", "Set the album link on the Photos page and this frame gets its pictures.");
   if (!album.photos) {
     const progress = album.progress;
@@ -578,9 +545,6 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
       ? lines("First pictures on their way", progress?.total ? `${grouped(Number(progress.done) || 0)} of ${grouped(progress.total)} photos downloaded.` : "The album is syncing.")
       : lines("No pictures yet", "The album has no photos so far.");
   }
-  // OpenPaper, and nothing known of this picture's render (rendered, or another picture's render is the one pixdcon
-  // reports): the preview itself could not be had.
-  if (frame.type === "openpaper") return lines("No preview", "This picture's preview could not be loaded. Trying again shortly.");
   return lines("Preview not ready", "pixdcon is still rendering this picture. Trying again shortly.");
 }
 

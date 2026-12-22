@@ -582,13 +582,13 @@
     {
       "site": "src/frames/routes.js:516",
       "id": "route:server.route#29",
-      "input": "an HTTP request: GET a frame's battery record",
-      "metadata": "frame name",
-      "fence": "none: built from the record of that moment",
+      "input": "an HTTP request: GET a frame's battery record, with ?intervals= also when the batteries would be empty with each of these intervals (PIXD-219)",
+      "metadata": "frame name; intervals: at most 12 whole minutes from 5 to 1440, refused with 400 before anything is read",
+      "fence": "none: built from the record of that moment; what a wake-up, a picture and a day cost is worked out once for it, whatever the number of intervals",
       "test": "test/frames/power.test.js: frame battery: a real frame's wake-ups through the API"
     },
     {
-      "site": "src/frames/routes.js:526",
+      "site": "src/frames/routes.js:535",
       "id": "route:server.route#30",
       "input": "an HTTP request: POST which batteries are in, or that they are new",
       "metadata": "kind, fresh",
@@ -596,7 +596,7 @@
       "test": "test/frames/power.test.js: frame battery: a real frame's wake-ups through the API"
     },
     {
-      "site": "src/frames/routes.js:545",
+      "site": "src/frames/routes.js:554",
       "id": "route:server.route#31",
       "input": "read OpenPaper queue, aggregate cache usage, last outcomes and recorded failures",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -604,7 +604,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:550",
+      "site": "src/frames/routes.js:559",
       "id": "route:server.route#32",
       "input": "clear OpenPaper cache",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -612,7 +612,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:554",
+      "site": "src/frames/routes.js:563",
       "id": "route:server.route#33",
       "input": "read cached variants for a photo",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -620,7 +620,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:559",
+      "site": "src/frames/routes.js:568",
       "id": "route:server.route#34",
       "input": "delete one photo’s variants",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -628,7 +628,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:563",
+      "site": "src/frames/routes.js:572",
       "id": "route:server.route#35",
       "input": "set or clear one frame’s photo look",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -636,7 +636,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:575",
+      "site": "src/frames/routes.js:584",
       "id": "route:server.route#36",
       "input": "an explicit page action: Back to the photos ends an OpenPaper comparison (DELETE …/comparison-card)",
       "metadata": "frame name; whether a comparison is up (testCard with comparisonPhoto)",
@@ -644,7 +644,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: a comparison on the frame says how it stands"
     },
     {
-      "site": "src/frames/routes.js:586",
+      "site": "src/frames/routes.js:595",
       "id": "route:server.route#37",
       "input": "the page asks which renders the samples of a frame's photo are, in every look and with ?methods=1 in every mixing method (GET …/samples)",
       "metadata": "frame name; its settings, photo and orientation of that moment; the render keys those settings would have",
@@ -652,7 +652,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: samples of the frame's photo in every look and method"
     },
     {
-      "site": "src/frames/routes.js:596",
+      "site": "src/frames/routes.js:605",
       "id": "route:server.route#38",
       "input": "the page asks for a small picture of a cached render by its key (GET /renders/<key>.webp or .png)",
       "metadata": "render key, turn, and by the extension the panel's view or its dots",
@@ -661,7 +661,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: samples of the frame's photo in every look and method"
     },
     {
-      "site": "src/frames/routes.js:606",
+      "site": "src/frames/routes.js:615",
       "id": "route:server.route#39",
       "input": "an explicit page action: try a failed render again (POST /renders/<key>/retry)",
       "metadata": "render key",
@@ -669,7 +669,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: the queue says what a render is for"
     },
     {
-      "site": "src/frames/routes.js:610",
+      "site": "src/frames/routes.js:619",
       "id": "route:server.route#40",
       "input": "the page asks for the render cache by photo, a page at a time (GET /render-cache/photos)",
       "metadata": "offset and limit",
@@ -678,7 +678,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: the cache by photo in pages"
     },
     {
-      "site": "src/frames/routes.js:629",
+      "site": "src/frames/routes.js:638",
       "id": "route:server.route#41",
       "input": "the page uploads a photo for one OpenPaper frame (POST /clients/<name>/photos)",
       "metadata": "the frame's record; the one place for an upload",
@@ -686,7 +686,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: one upload at a time"
     },
     {
-      "site": "src/frames/routes.js:640",
+      "site": "src/frames/routes.js:649",
       "id": "route:server.route#42",
       "input": "the page removes a photo sent to one frame (DELETE /clients/<name>/photos/<guid>)",
       "metadata": "the frame's record",
@@ -694,7 +694,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: Remove while its delivery is being saved"
     },
     {
-      "site": "src/frames/routes.js:650",
+      "site": "src/frames/routes.js:659",
       "id": "route:server.route#43",
       "input": "the page closes a photo it opened (DELETE /clients/<name>/photos/<guid>/draft)",
       "metadata": "the frame's record: whether the photo was ever chosen (`sentAt`)",
@@ -702,7 +702,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: closing the page discards a photo that was never chosen"
     },
     {
-      "site": "src/frames/routes.js:657",
+      "site": "src/frames/routes.js:666",
       "id": "route:server.route#44",
       "input": "the page uses a sent photo again (POST /clients/<name>/photos/<guid>/copy)",
       "metadata": "the frame's record and the photo it is made from",
@@ -710,7 +710,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: Use again is a new draft with the look and the crop"
     },
     {
-      "site": "src/frames/routes.js:666",
+      "site": "src/frames/routes.js:675",
       "id": "route:server.route#45",
       "input": "the page asks for every photo of the album, for the gallery (GET /api/v2/frames/photos, PIXD-200, PIXD-212)",
       "metadata": "none: a question of the page; it names no frame",
@@ -719,7 +719,7 @@
       "test": "test/contract/frames-api.test.js: frames: the page hides photos (PIXD-212): every album photo is listed without a frame"
     },
     {
-      "site": "src/frames/routes.js:671",
+      "site": "src/frames/routes.js:680",
       "id": "route:server.route#46",
       "input": "the page changes what the frames show: photos hidden and shown again, each on every frame or on the frames named, or the Undo of such a step (POST /api/v2/frames/hidden/set, PIXD-212)",
       "metadata": "the step's id, of the page's making; the photos and frames of its changes, or the id of the step it takes back",
@@ -784,7 +784,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:1290",
+      "site": "web/frames/frames.js:1289",
       "id": "timer:setTimeout#1",
       "input": "the wait before pixdcon is asked again how the photo stands whose Send or Remove got no answer",
       "metadata": "the photo's guid, the error of the request, the dialog's abort signal (Remove under the picture has none)",
@@ -792,7 +792,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:1291",
+      "site": "web/frames/frames.js:1290",
       "id": "listener:stop.addEventListener(\"abort\")#1",
       "input": "the send dialog was closed while it is not known whether the photo was sent or removed",
       "metadata": "the wait it belongs to",
@@ -800,11 +800,11 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:3215",
+      "site": "web/frames/frames.js:3328",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, what the gallery on the Photos page does not take itself included",
       "metadata": "none",
-      "fence": "one call of a declared frames route, then a fresh overview; one request about a frame's picture at a time (Previous, Next, a choice in the gallery, a try: the card's picking guard); Remove frame and New password only from their open question, one question per card at a time, each Cancel its own; a removal uses its question up and the card takes no second one until the overview without the frame is in (PIXD-186 gate r1); a word about a frame's batteries (their kind, new ones put in: POST …/power) one at a time per card, new batteries only from their open question (PIXD-219)",
+      "fence": "one call of a declared frames route, then a fresh overview; one request about a frame's picture at a time (Previous, Next, a choice in the gallery, a try: the card's picking guard); Remove frame and New password only from their open question, one question per card at a time, each Cancel its own; a removal uses its question up and the card takes no second one until the overview without the frame is in (PIXD-186 gate r1); a word about a frame's batteries (their kind, new ones put in: POST …/power) one at a time per card, new batteries only from their open question (PIXD-219); pixdcon's answer to it goes into the overview the page holds, and an overview asked before it is dropped when it comes (PIXD-219 r2)",
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
@@ -816,7 +816,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:3216",
+      "site": "web/frames/frames.js:3329",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -824,7 +824,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3217",
+      "site": "web/frames/frames.js:3330",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -832,7 +832,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3218",
+      "site": "web/frames/frames.js:3331",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here); the keyboard leaving a battery's curve (PIXD-219)",
       "metadata": "none",
@@ -840,7 +840,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3219",
+      "site": "web/frames/frames.js:3332",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the album's menu or the link editor), Enter in a typed settings field, the arrows, Home and End on a battery's curve (PIXD-219)",
       "metadata": "none",
@@ -848,7 +848,7 @@
       "test": "test/frames/page.test.js: frame panel (gate r1, 3): a card asks one question at a time"
     },
     {
-      "site": "web/frames/frames.js:3220",
+      "site": "web/frames/frames.js:3333",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -857,7 +857,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3221",
+      "site": "web/frames/frames.js:3334",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -866,7 +866,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3222",
+      "site": "web/frames/frames.js:3335",
       "id": "listener:root.addEventListener(\"pointermove\")#1",
       "input": "the pointer moved over the frames page (PIXD-219): over a battery's curve its crosshair follows",
       "metadata": "none",
@@ -875,7 +875,7 @@
       "test": "test/frames/battery-page.test.js: battery page, the curve's crosshair"
     },
     {
-      "site": "web/frames/frames.js:3223",
+      "site": "web/frames/frames.js:3336",
       "id": "listener:root.addEventListener(\"pointerleave\")#1",
       "input": "the pointer left an element of the frames page (captured: it does not bubble; PIXD-219)",
       "metadata": "none",
@@ -884,11 +884,11 @@
       "test": "test/frames/battery-page.test.js: battery page, the curve's crosshair"
     },
     {
-      "site": "web/frames/frames.js:3234",
+      "site": "web/frames/frames.js:3347",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
-      "fence": "a card with a change that is not through yet is not redrawn; nothing is asked while another page is open; a frame's battery record (GET …/power, PIXD-219) only while its section is in sight, one question per card at a time, anew when the frame woke or its batteries changed",
+      "fence": "a card with a change that is not through yet is not redrawn; nothing is asked while another page is open; a frame's battery record (GET …/power?intervals=, PIXD-219) only while its section is in sight, one question per card at a time, anew when the frame woke, its batteries changed or it was set another way (its night, a pause), and for a number typed into the interval's Custom field once the typing rests (400 ms); only an answer about the batteries the frame has now is taken",
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
@@ -900,7 +900,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:3272",
+      "site": "web/frames/frames.js:3385",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",
@@ -1238,7 +1238,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/openpaper.js:1183",
+      "site": "src/frames/openpaper.js:1214",
       "id": "then:this.rendered().catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -1246,7 +1246,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1269",
+      "site": "src/frames/openpaper.js:1300",
       "id": "then:previous.catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -1254,7 +1254,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1270",
+      "site": "src/frames/openpaper.js:1301",
       "id": "then:previous.catch().then#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -1262,7 +1262,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1144",
+      "site": "src/frames/openpaper.js:1175",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -1270,7 +1270,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:1144",
+      "site": "src/frames/openpaper.js:1175",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -1278,7 +1278,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:1395",
+      "site": "src/frames/openpaper.js:1426",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -1286,7 +1286,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1396",
+      "site": "src/frames/openpaper.js:1427",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -1294,7 +1294,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1222",
+      "site": "src/frames/openpaper.js:1253",
       "id": "then:this.rendered().catch#2",
       "input": "Speculative current/next render completion or decode failure",
       "metadata": "Frame identity, renderer/calibration/source key and current selection",
@@ -1302,7 +1302,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper broken photo: rendering ahead, previews, samples and HEAD never count a decode failure"
     },
     {
-      "site": "src/frames/openpaper.js:1168",
+      "site": "src/frames/openpaper.js:1199",
       "id": "then:this.warm().catch#1",
       "input": "Speculative EXIF metadata inspection and warm completion or failure",
       "metadata": "Frame identity, source fingerprint and current orientation/filter settings",
@@ -1310,7 +1310,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper matching:"
     },
     {
-      "site": "src/frames/openpaper.js:1633",
+      "site": "src/frames/openpaper.js:1664",
       "id": "timer:this.deps.clock.sleep#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1318,7 +1318,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/openpaper.js:1633",
+      "site": "src/frames/openpaper.js:1664",
       "id": "then:this.deps.clock.sleep().then#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1467,7 +1467,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:462",
+      "site": "src/frames/power.js:470",
       "id": "then:this.writing.then#1",
       "input": "the previous write of a battery record ends",
       "metadata": "one chain for all frames",
@@ -1475,7 +1475,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:462",
+      "site": "src/frames/power.js:470",
       "id": "then:this.writing.then().catch#1",
       "input": "a write of a battery record fails",
       "metadata": "none",
@@ -1483,7 +1483,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:524",
+      "site": "src/frames/power.js:547",
       "id": "then:unlink().catch#1",
       "input": "the record of a removed frame is deleted, or was never there",
       "metadata": "frame name",
@@ -1491,7 +1491,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:513",
+      "site": "src/frames/power.js:521",
       "id": "then:this.writing.then#2",
       "input": "the writes before what the page said about the batteries end",
       "metadata": "frame name, kind, fresh",
@@ -1499,7 +1499,7 @@
       "test": "test/frames/power.test.js: frame battery: a place that cannot be written never keeps the frames from starting"
     },
     {
-      "site": "src/frames/power.js:514",
+      "site": "src/frames/power.js:522",
       "id": "then:written.catch#1",
       "input": "writing what the page said about the batteries fails",
       "metadata": "none",

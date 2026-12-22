@@ -899,6 +899,8 @@ export class FramesService {
         skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
         unreadablePhotos: this.openpaper.selection(client.name).passed,
         cardKey:client.testCard ? `${this.openpaper.comparisonPhoto(client.name) ? "comparison" : "test"}-${this.openpaper.key(client.name,this.openpaper.comparisonPhoto(client.name)??"test-card")}-${client.settingsRev}` : null,
+        // What it was handed last and whether it confirmed it (PIXD-219): `showing` is today's render of its photo.
+        handed: this.openpaper.handed(client.name),
       } : client.type === "ipad" ? {
         ...client,
         photoGuid: this.#reportedGuid(client.state),

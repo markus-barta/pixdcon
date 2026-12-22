@@ -5727,18 +5727,20 @@ wakeMatrix.push({
     /** The address of what is on the frame, and of what comes next (PIXD-219: a chosen photo is drawn beside the frame). */
     const preview = async () => {
       const { clients, render } = (await s.call("GET", "/api/v2/frames")).body;
-      return [openPaperPreview(clients[0], render.frames.paper).src, openPaperNextPreview(clients[0], render.frames.paper)?.src ?? ""];
+      return [openPaperPreview(clients[0]).src, openPaperNextPreview(clients[0], render.frames.paper)?.src ?? "", clients[0].handed];
     };
     s.frames().clients.pause("paper", true);
     await s.device.wake();
-    const [old, none] = await preview();
+    const [old, none, handed] = await preview();
     await s.call("POST", paperPath + "/next", { photo: "b" });
     const [still, current] = await preview();
-    assert.match(old, /photo=a&/);
+    // What is on the frame is the render it was handed (PIXD-219 round 2: by its key, whatever is set since).
+    assert.equal(old, `/api/v2/frames/renders/${handed.key}.webp?turn=0`);
+    assert.equal(handed.guid, "a");
     assert.equal(none, "", "paused, and nothing chosen: no other picture is to come");
     assert.equal(still, old, "the frame still has a");
     assert.match(current, /photo=b&/);
-    assert.equal((await s.call("GET", old)).status, 200);
+    assert.deepEqual([(await s.call("GET", old)).status, (await s.call("GET", current)).status], [200, 200]);
     const look = paperPath + "/photos/b/look";
     for (const value of ["vivid", null]) {
       const reply = await s.call("PATCH", look, { look: value });

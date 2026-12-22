@@ -23,6 +23,8 @@ const { tabletStyle } = await import(new URL("../../web/frames/crop-preview.js",
 const { TABS, tabsHtml } = await import(new URL("../../web/js/components/display-tabs.js", import.meta.url).href);
 /** @type {any} */
 const battery = await import(new URL("../../web/frames/battery.js", import.meta.url).href);
+/** @type {any} */
+const openpaperPart = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
 
 const page = await readFile(new URL("../../web/js/pages/displays.js", import.meta.url), "utf8");
 /** The pane of a pixel display, mounted by the page for the selected one (PIXD-205). */
@@ -495,7 +497,7 @@ test("PIXD-201: every frame hangs in its drawing as it hangs on the wall, by the
   assert.equal(model.frameEntry({ name: "o", ...open }).look, "openpaper", "a colour panel in a wooden frame, not the Inkplate's grey one");
 });
 
-test("PIXD-201: an e-paper frame's picture address says how the frame hangs, so a turn asks for a new picture even with the old key", () => {
+test("PIXD-201: an Inkplate's picture address says how the frame hangs, so a turn asks for a new picture even with the old key; an OpenPaper's is the one render it was handed", () => {
   const start = page.indexOf("function frameThumb(");
   const source = page.slice(start, page.indexOf("\n}\n", start) + 2);
   /** @type {any} */
@@ -510,8 +512,17 @@ test("PIXD-201: an e-paper frame's picture address says how the frame hangs, so 
   // A photo chosen to come is not on the frame yet: the list shows what hangs there now (PIXD-219).
   data.render.frames.ink.next = { guid: "G2", previewKey: "k2" };
   assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(270))], [`${at}r=k1&h=0`, `${at}r=k1&h=270`]);
+  // An OpenPaper's is the render the frame was handed last (PIXD-219 r2: `handed`, by its key), as its own page
+  // draws it. That one picture is what the panel has whichever way the frame hangs or is set by now: its address
+  // is the key alone, and the drawing turns it with the panel (hangThumb). Nothing was handed yet: no picture.
   const open = (/** @type {number} */ buffer, /** @type {string} */ key) => ({ name: "op", type: "openpaper", capabilities: ["images"], settings: { orientation: "auto" }, effectiveOrientation: { buffer }, key });
-  assert.deepEqual([frameThumb(open(0, "k")), frameThumb(open(90, "k")), frameThumb(open(90, ""))], ["/op.png?r=k&h=0", "/op.png?r=k&h=90", ""]);
+  assert.deepEqual([frameThumb(open(0, "k")), frameThumb(open(90, "k")), frameThumb(open(90, ""))], ["/op.png?r=k", "/op.png?r=k", ""]);
+  const real = runInNewContext(`${source}\nframeThumb`, { turnOf: model.turnOf, framesData: () => data, openPaperPreview: openpaperPart.openPaperPreview });
+  const has = (/** @type {any} */ handed) => ({ name: "op", type: "openpaper", capabilities: ["images"], settings: { orientation: 90 }, effectiveOrientation: { buffer: 90 }, handed });
+  data.render.frames.op = { showing: { guid: "G1", previewKey: "today" }, next: { guid: "G2", previewKey: "next" } };
+  assert.equal(real(has({ kind: "photo", guid: "G1", key: "abc", look: "natural", mixing: "feedback", confirmedAt: null })), "/api/v2/frames/renders/abc.webp?turn=0", "not today's render of its photo, and not the photo that comes");
+  assert.equal(real(has({ kind: "card", guid: null, key: "def", look: "natural", mixing: null, confirmedAt: 1 })), "/api/v2/frames/renders/def.webp?turn=0", "a test card it has");
+  assert.deepEqual([real(has(null)), real(has({ kind: "photo", guid: null, key: null, look: null, mixing: null, confirmedAt: null }))], ["", ""], "nothing yet, or a photo that was removed");
   // The iPad's photo is upright whichever way it hangs: one address.
   const pad = (/** @type {number} */ orientation) => ({ name: "pad", type: "ipad", capabilities: ["commands"], settings: { orientation }, state: { photo: { id: "A1" } } });
   assert.deepEqual([frameThumb(pad(0)), frameThumb(pad(90))], Array(2).fill("/api/v2/frames/photos/A1.jpg?r=1"));

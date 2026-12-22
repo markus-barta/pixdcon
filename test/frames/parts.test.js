@@ -144,13 +144,17 @@ test("frames parts: the iPad's night (OPS-833): the page says it from `screen` a
   // A dark night: the screen is off, no next photo, `playing` still true.
   const dark = ipad({ playing: true, screen: "off", nightUntil: until, photo, position: { index: 14, total: 192 } });
   assert.deepEqual(said(frameNext(dark, undefined, NOW)), ["Night", "Night (screen off) until tomorrow 07:00"]);
-  assert.equal(text(captionHtml(dark, undefined, NOW)), "On the frame now · taken 20 Aug 2023 · 15/192 since 21:48");
+  // PIXD-219 r2 (11): with its screen off the photo is not what one sees on the frame. It is the last one, and
+  // the caption says why, where the picture is on every tab ("Up next" says the night on Content alone).
+  assert.equal(text(captionHtml(dark, undefined, NOW)), "Last photo · taken 20 Aug 2023 · 15/192 The screen is off");
+  assert.doesNotMatch(captionHtml(dark, undefined, NOW), /On the frame now|since/);
   assert.match(text(chipsHtml(dark, undefined, NOW)), /Night 15 \/ 192$/);
   assert.doesNotMatch(text(chipsHtml(dark, undefined, NOW)), /Playing|Paused/);
   assert.doesNotMatch(chipsHtml(dark, undefined, NOW), /class="chip (?:bad|warn)"/, "a night is no fault");
   // Dimmed, or woken for a while: the show goes on, so the next photo has its time; the night and its end are said under it.
   const dim = ipad({ playing: true, screen: "dim", nightUntil: until, photo, nextAt: NOW + 3 * MIN });
   assert.deepEqual(said(frameNext(dim, undefined, NOW)), ["21:53", "The next photo Night (dim) until tomorrow 07:00"]);
+  assert.equal(text(captionHtml(dim, undefined, NOW)), "On the frame now · taken 20 Aug 2023 since 21:48", "dimmed, the photo is on it");
   assert.match(text(chipsHtml(dim, undefined, NOW)), /Playing$/);
   // After midnight the end is today's: only the time.
   const late = new Date("2026-12-03T01:00:00+01:00").getTime();
@@ -164,6 +168,9 @@ test("frames parts: the iPad's night (OPS-833): the page says it from `screen` a
   assert.match(text(chipsHtml(empty, undefined, NOW)), /Waiting 73 \/ 194$/);
   assert.doesNotMatch(text(chipsHtml(empty, undefined, NOW)), /Playing|Paused/);
   assert.deepEqual(said(frameNext(empty, undefined, NOW)), ["Waiting", "Waits for charging"]);
+  // … and its notice to charge it is what the screen shows: the photo under it is the last one.
+  assert.equal(text(captionHtml(empty, undefined, NOW)), "Last photo · taken 20 Aug 2023 · 73/194 The frame waits for charging");
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, position: { index: 72, total: 194 } }), undefined, NOW)), "On the frame now · taken 20 Aug 2023 · 73/194 since 21:48", "by day, playing: as ever");
 });
 
 test("frames settings: the night's choices: a list of minutes and 'morning' reads as such, false and true are a switch that is a boolean", () => {

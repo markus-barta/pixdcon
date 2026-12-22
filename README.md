@@ -312,10 +312,10 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
   pixdcon keeps only its hash.
 - **Per frame:** the tabs of a pixel display without Settings. In the head two chips: where the
   frame is (last seen) and its charge with the day its batteries last until; the list of displays
-  shows the charge too. On every tab the frame is drawn as it hangs, with **what is on it now**
-  (Inkplate and OpenPaper: the rendered picture, turned as the frame hangs; iPad: the current
-  photo), under it what that is and in whose look, and one line for what of the page's doing has
-  yet to reach the frame. The settings come from the frame's schema: **Content** has what comes
+  shows the charge too. On every tab the frame is drawn as it hangs, with **what is on it**
+  (OpenPaper: the render it was handed last, by its key, turned as the frame hangs; Inkplate: the
+  rendered picture; iPad: the current photo), under it what that is and in which look, and one
+  line for what of the page's doing has yet to reach the frame. The settings come from the frame's schema: **Content** has what comes
   next, the everyday actions, the slideshow and the battery; **Display** the rest (name, room,
   night, picture, the calibration wedge of an Inkplate); **Advanced** the facts, New password
   (OpenPaper) and Remove frame. A setting saves when it is changed (typing and sliding settle
@@ -325,9 +325,21 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
   - **Up next**, beside the picture: the picture that comes next, small, and when (an OpenPaper
     frame's next fetch, counted down; an Inkplate's next change; the iPad's next photo), or in a
     word why none is due (**Paused**, **Stays**). A photo chosen in the page is the **Chosen photo**,
-    with **Keep its own order** and, for OpenPaper, its own **Look for this photo**. The drawing
-    never shows what is still to come: after a test card or a comparison it keeps that card until
-    the frame fetched.
+    with **Keep its own order** and, for OpenPaper, its own **Look for this photo**.
+  - **What an OpenPaper frame has, and what it gets** (PIXD-219). The page says no more than
+    pixdcon knows. `handed` in the frame view is the picture pixdcon gave the frame last: a photo,
+    a test card or a comparison, the key and the look of that render, and `confirmedAt` once the
+    frame named it at a later fetch. That render is the drawing, and the caption says **Sent to
+    the frame** until it is confirmed and **On the frame now** from then; before the first fetch
+    **Nothing on the frame yet**; a photo removed since is "a photo that was removed", not shown
+    again. What is set or asked for while the frame sleeps (another look, a card, a chosen photo)
+    is not on it: it is **Up next**'s, from the render pixdcon hands out at the next fetch
+    (`render`). Another photo: "The next photo by date", the **Chosen photo**, the **First
+    photo**, the **Next photo** after one that is gone. The same photo in other settings: "The
+    same photo, rendered anew", with the look it gets. The render the frame has: **Stays**,
+    "Nothing new at its next fetch" (one photo to show, test mode, a fetch before the next change
+    is due), with when it fetches. A picture that comes says how its render stands while that is
+    not ready (queued, its percent and time left, not rendered).
   - **Picture**, what is done every day: Previous, **Choose or hide photos** (the one main action;
     with a single photo in the album it stands alone, the way back from a test card or a
     comparison), Next, **Pause** or **Resume** of an Inkplate's or an OpenPaper frame's slideshow
@@ -337,15 +349,24 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
     kept for it); a failure gets a line of its own under the buttons.
   - **Try out**, folded away under the picture: Review smart crops; for OpenPaper also **Compare
     on the frame**, Test card and the Test mode switch. It unfolds by itself when one of them
-    begins.
+    begins, and at once when one of them did not go through. The comparison names the photo it
+    would be of before it is sent (the chosen one when a photo is chosen, else the frame's own).
+  - **How a change went** is said beside the control that made it: a photo's look under its
+    **Look for this photo** field (the one under the picture is on every tab), a comparison asked
+    for from Fine-tune beside that button too. The settings' line with its countdown is no live
+    region: what is news of a change is said to a screen reader once, without the clock.
   - **Battery** (`power`, PIXD-218): how full, with the voltage a percentage was worked out from;
     until when the batteries last, as exactly as that is known ("Lasts until about 5 Jan", "early
     Feb", "May") with the range of that day in words; the record so far as a curve with the
     reckoned line to that day; what a new picture, a wake-up without one and a day as the frame is
     set cost; which batteries are in it. **Another kind** and **New batteries put in** ask in
     place; a frame whose batteries' kind was never told asks for it once, with three answers.
-    Under the choices of the interval stands the day the batteries last with each. Low, almost
-    empty, on USB, charging, a frame not heard of for days, a paused slideshow and the first days
+    Under the choices of the interval stands the day the batteries last with each: pixdcon's own
+    reckoning for each interval (`GET …/power?intervals=`), also for a number typed into Custom
+    (asked once the typing rests); the page works out none. Other batteries have another record:
+    the curve of the ones before goes when new ones are told. Low, almost
+    empty, on USB, charging, a frame not heard of for days (no word of charging then: that was
+    so when it was last heard of), a paused slideshow and the first days
     on new batteries (rough figures) each have their words; a frame without `power` shows what
     its own state says, and one without a battery no section.
   - **Device**, on **Advanced** (Remove frame; for OpenPaper also New password), asks before it
@@ -508,7 +529,13 @@ it is likely empty, as a range. OpenPaper's percentage needs the kind of batteri
 cost begins with typical figures and moves to the frame's own over the first days. Frequent pictures
 push the voltage down further than the charge, so days are compared, not hours, and that sag is
 worked out beside the cost. A record that cannot be written never keeps a frame from its pictures. `GET …/power` has
-the record for a curve. Removing a frame removes its record.
+the record for a curve. With `?intervals=30,60,180` (whole minutes from 5 to 1440, at most 12, else
+400; an empty list asks about none) it also answers `intervals: [{interval_min, empty: {likely, from,
+to}|null}]`: when the batteries would be empty with each of these intervals, the frame otherwise as
+it is set (its night, its pause, the photos it may show). Each is the same reckoning as the frame's
+own day, so near the end a slower interval can have days left where the present one has none (the
+voltage at which the frame stops depends on its pace). The costs do not depend on the interval and
+are worked out once per answer. Removing a frame removes its record.
 
 `POST /api/v2/frames/clients/<name>/commands` with `{"name": "pause"}` or `{"name": "resume"}`:
 for an Inkplate or an OpenPaper frame it answers 200 `{name, paused, pauseTaken, warning?}` once
@@ -686,10 +713,11 @@ no eligible picture returns 404 `no_images`. If an established frame loses its
 album, a conditional GET keeps the panel with 304. An unconditional GET can get
 the waiting picture. Neither sends excluded photo bytes. The frame then sleeps one
 interval (to night end at night, 60 s in test mode): no render is outstanding, so
-there is nothing to ask again for in a minute. The page calls what the frame was given last
-**On the frame now**; the server cannot confirm that a transfer refreshed the panel, so what was
-sent and has yet to be confirmed stands in the line under the picture ("sent 15:21, confirmed at
-the next fetch"). **Test card** holds six flat inks, grey and synthetic
+there is nothing to ask again for in a minute. The server cannot confirm that a transfer
+refreshed the panel: the page calls what the frame was given last **Sent to the frame**, and **On
+the frame now** once the frame named that picture at a later fetch (`handed.confirmedAt` in the
+frame view); a change that was sent and has yet to be confirmed stands in the line under the
+picture too ("sent 15:21, confirmed at the next fetch"). **Test card** holds six flat inks, grey and synthetic
 skin-tone ramps, a 1 px border and corner rulers at 10/20/36/50 px until Next, Show next or a button wake.
 It works without an album or with all photos left out. **Compare on the frame** holds one visible album
 photo in four labelled quarters until Next, Show next, a button wake or **Back to the photos**. **Feedback**, **Balance**, **Print** and **Current**

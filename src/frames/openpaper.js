@@ -736,6 +736,37 @@ export class OpenPaperFrames {
       ...(photo.frame === undefined ? {} : { sent: true }),
     };
   }
+  /** What the frame was handed last, and whether it has said so since (PIXD-219): all the page may say is on the frame.
+   * `showing` is the pointer's photo as today's settings render it, which a sleeping frame does not have after a
+   * change; and a card that was asked for is not the card the frame holds. The render pixdcon gave it says which
+   * picture that was and in which look, while the cache has it; the frame confirms it when it names it at its next
+   * fetch (its validator). A photo that is gone (a sent photo that was removed, an album photo that left the album)
+   * is not named again and its render is not pointed to: it is on the panel until the frame fetches, not in the page.
+   * @param {string} name @param {import("./clients.js").Playback} [c] the committed state (not an offer that may still roll back), as every view reads it
+   * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: true, key: string|null, look: string|null, mixing: string|null, confirmedAt: number|null}|null}
+   *   null: nothing was handed yet. kind null: a card whose render is not kept any more. guid null: a card, or a photo that
+   *   is gone. key null (with look and mixing): the render is not kept any more, or is of a photo that is gone. */
+  handed(name, c = this.deps.clients.beforeOffer.get(this.client(name)) ?? this.client(name)) {
+    // An old store has only its photo pointer.
+    const last = c.lastPicture ?? (c.current ? { etag: c.current.etag, key: c.current.renderKey } : null);
+    if (!last) return null;
+    const entry = last.key ? this.cache.entries.get(last.key) : undefined;
+    const pointed = c.current?.etag === last.etag ? c.current : null;
+    const kind = /** @type {"photo"|"card"|"comparison"|null} */ (entry?.kind ?? (pointed ? "photo" : null));
+    const of = kind === "card" ? undefined : (entry?.guid ?? pointed?.guid);
+    const photo = of === undefined ? undefined : this.photoFor(name, of);
+    // Its render, while pixdcon keeps it and the photo it is of is still the frame's.
+    const kept = entry && (of === undefined || photo) ? entry : undefined;
+    return {
+      kind,
+      guid: photo ? photo.guid : null,
+      ...(photo ? (photo.frame === undefined ? { taken: photo.taken } : { sent: /** @type {const} */ (true) }) : {}),
+      key: kept ? kept.key : null,
+      look: kept?.look ?? null,
+      mixing: kept?.mixing ?? null,
+      confirmedAt: c.validatedPicture?.etag === last.etag ? (c.validatedPicture.validatedAt ?? null) : null,
+    };
+  }
   numbering() {
     return [...this.deps.album.photos()].sort(
       (a, b) => a.taken.localeCompare(b.taken) || a.guid.localeCompare(b.guid),

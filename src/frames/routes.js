@@ -74,7 +74,7 @@ export function registerFrameRoutes(server, frames) {
   /** @param {string} name */
   const frameView = (name) => {
     const view=clients.view(name);
-    return view.type==="openpaper" ? {...view,render:frames.openpaper.renderStatus(name),comparison:frames.renders.comparison(name)} : view;
+    return view.type==="openpaper" ? {...view,render:frames.openpaper.renderStatus(name),comparison:frames.renders.comparison(name),handed:frames.openpaper.handed(name)} : view;
   };
 
   /**
@@ -279,7 +279,7 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
     summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests, left-out photos",
-    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken; an iPad also photoGuid: the album photo it reports, null when the album has none of that id), pairing, hidden: [{guid, scope, at, taken}]}",
+    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken; an OpenPaper also handed: what it was handed last, {kind: photo|card|comparison|null, guid, taken?, sent?, key, look, mixing, confirmedAt} with the render's key (GET …/renders/<key>.webp; null when it is cached no more or its photo is gone, as guid is then) and when the frame confirmed it at a later fetch (null: handed, not confirmed), null before its first picture; an iPad also photoGuid: the album photo it reports, null when the album has none of that id), pairing, hidden: [{guid, scope, at, taken}]}",
   });
 
   server.route(
@@ -516,11 +516,20 @@ export function registerFrameRoutes(server, frames) {
   server.route("GET", "/api/v2/frames/clients/:name/power", (ctx) => {
     checkName(ctx.params.name);
     const client = clients.get(ctx.params.name);
-    return server.answer({ power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name, client.type) });
+    // ?intervals=30,60,180: when it would be empty with each of them (PIXD-219). The page shows these beside the choices
+    // of the interval and reckons none itself. (An empty list asks about none: a frame's page without such choices.)
+    const asked = ctx.query.get("intervals");
+    const list = asked === null ? null : asked === "" ? [] : asked.split(",").map((one) => (/^\d{1,4}$/.test(one) ? Number(one) : NaN));
+    if (list && (list.length > 12 || list.some((minutes) => !(minutes >= 5 && minutes <= 1440))))
+      throw new HttpError(400, "invalid_request", "intervals is a list of at most 12 whole minutes from 5 to 1440, separated by commas");
+    return server.answer({
+      power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name, client.type),
+      ...(list ? { intervals: clients.power.intervals(ctx.params.name, client, list) } : {}),
+    });
   }, {
-    summary: "A frame's battery: what is left, what a wake-up and a picture cost, when it is likely empty, and the record it rests on (PIXD-218)",
-    ok: "{power: as in the frame view, points: [{at, volts, percent, usb, drew}]}, oldest first, at most 400",
-    errors: "404 unknown_client",
+    summary: "A frame's battery: what is left, what a wake-up and a picture cost, when it is likely empty, and the record it rests on (PIXD-218). ?intervals=<minutes,…> (at most 12, each 5 to 1440; none: an empty list): also when it would be empty with each of these intervals, the frame otherwise as it is set",
+    ok: "{power: as in the frame view, points: [{at, volts, percent, usb, drew}], oldest first, at most 400, intervals?: [{interval_min, empty: {likely, from, to}|null}] in the order asked; empty null where it is not reckoned (a frame that tells its own percentage, no kind of batteries, on USB)}",
+    errors: "400 invalid_request, 404 unknown_client",
   });
 
   server.route("POST", "/api/v2/frames/clients/:name/power", async (ctx) => {

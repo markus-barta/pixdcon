@@ -24,8 +24,8 @@ import { icon } from "../js/dom.js";
 import { clockShort, esc, grouped } from "../js/format.js";
 import { taken } from "./dates.js";
 import { isNew, lookOf, methodOf, renderName } from "./looks.js";
-import { nextPictureItem, openPaperCountdown, openPaperFetchItem, openPaperNextPreview } from "./openpaper.js";
-import { bytes, cardStays, cardWaits, plural, slideshow, thumbSrc } from "./parts.js";
+import { nextPictureItem, openPaperComing, openPaperCountdown, openPaperFetchItem, openPaperNextPreview, openPaperTesting } from "./openpaper.js";
+import { bytes, cardWaits, handedOf, plural, slideshow, thumbSrc } from "./parts.js";
 
 /** The comparison's quarters as they lie on the panel. */
 const QUARTER_WORDS = ["top left", "top right", "bottom left", "bottom right"];
@@ -140,10 +140,16 @@ export function typicalMs(recent) {
 
 // --- the frame: its comparison, its caption, its alert ----------------------------------------------------
 
+/** @param {any} frame @returns {boolean} the frame confirmed the comparison: it named it at a later fetch (`deliveredAt`) */
+export function compareConfirmed(frame) {
+  return typeof frame?.comparison?.deliveredAt === "number";
+}
+
 /**
  * How a frame's comparison stands, in one word for the page: none; on its
  * way to being rendered; not rendered; rendered and waiting for the frame's
- * fetch; or on the frame (pixdcon answered a fetch with it).
+ * fetch; or with the frame ("shown": pixdcon answered a fetch with it; whether the frame confirmed it since is
+ * compareConfirmed's).
  *
  * @param {any} frame @returns {"idle"|"rendering"|"failed"|"waiting"|"shown"}
  */
@@ -205,6 +211,21 @@ export function quarterText(quarter) {
 }
 
 /**
+ * The photo a comparison would be of, in words: the frame's own (the one in its picture), or the one that is to
+ * come, named as "Up next" names it and by its day; after a card, the photo the frame had last. A comparison that
+ * was asked for is of the photo it says itself.
+ * @param {ReturnType<typeof compareTarget>|undefined} target @param {any} [asked] `frame.comparison` @returns {string} HTML
+ */
+function compareWhich(target, asked) {
+  if (asked) return taken(asked.taken) ? `The photo taken ${esc(taken(asked.taken))}` : "The photo";
+  if (!target) return "A photo";
+  if (target.which === "frame") return "The frame's photo";
+  const day = target.sent ? "" : taken(target.taken);
+  const name = { chosen: "The chosen photo", first: "The frame's first photo", next: "The next photo", before: "The frame's last photo" }[target.which];
+  return `${name}${target.sent ? " (the sent photo)" : day ? ` (taken ${esc(day)})` : ""}`;
+}
+
+/**
  * Try out › Compare on the frame: what it is, its four quarters as they lie
  * on the panel, one button, and a line that says where the comparison is.
  * Once it is on the frame the four cells are the buttons that take the
@@ -218,8 +239,9 @@ export function quarterText(quarter) {
  * for that photo, so taking another method takes the look away.
  *
  * @param {any} frame @param {number} now
- * @param {{busy?: boolean, note?: {text: string, tone: string}|null, current?: unknown}} [view] `current`: the method of
- *   the photo a comparison would be of, as the page reckons it (compareCurrent)
+ * @param {{busy?: boolean, note?: {text: string, tone: string}|null, current?: unknown, target?: ReturnType<typeof compareTarget>}} [view]
+ *   `current`: the method of the photo a comparison would be of, as the page reckons it (compareCurrent); `target`:
+ *   that photo (compareTarget), which the block names before it is sent: not always the one on the frame
  * @returns {string} HTML
  */
 export function compareHtml(frame, now, view = {}) {
@@ -240,11 +262,12 @@ export function compareHtml(frame, now, view = {}) {
     })
     .join("");
   const own = shown ? frame.photoLooks?.[frame.comparison?.guid] : undefined;
+  // "On the frame now" once the frame has confirmed it (it named the comparison at a later fetch); sent until then.
   const text = shown
-    ? `On the frame now. Judge from across the room, then look at faces and sky up close. Which quarter wins?${
+    ? `${compareConfirmed(frame) ? "On the frame now" : "Sent to the frame"}. Judge from across the room, then look at faces and sky up close. Which quarter wins?${
         own ? ` This photo has its own look (${esc(lookOf(own).name)}), which sets its method: taking another method removes that look.` : ""
       }`
-    : "The photo on the frame in four quarters, each labelled with its method.";
+    : `${compareWhich(view.target, frame.comparison)} in four quarters, each labelled with its method.`;
   const back = (/** @type {string} */ word) => `<button class="btn" type="button" data-act="cp-back" data-name="${name}"${off}>${word}</button>`;
   // (A plain button since PIXD-219: the page has one main action, and this is a tool for trying out.)
   let button = `<button class="btn" type="button" data-act="op-comparison" data-name="${name}"${off}>Send the comparison</button>`;
@@ -296,23 +319,27 @@ export function compareLiveText(frame, note) {
     rendering: "The comparison is being rendered.",
     failed: "The comparison was not rendered.",
     waiting: "The comparison is rendered. It comes on the frame's next fetch.",
-    shown: "The comparison is on the frame. Choose the method that wins.",
+    shown: `The comparison ${compareConfirmed(frame) ? "is on the frame" : "was sent to the frame"}. Choose the method that wins.`,
   }[compareState(frame)];
 }
 
 /**
- * Beside "Mixing method": the same comparison, from where the choice is made.
+ * Beside "Mixing method": the same comparison, from where the choice is made. Why it could not be asked for, when
+ * that was tried from here, is said beside the button (PIXD-219): "Try out", where it is said too, may be out of
+ * sight.
  *
  * @param {any} frame @param {boolean} [busy] a request about the frame's picture runs
+ * @param {{text: string}|null} [note] why the comparison asked for here did not go through
  * @returns {string} HTML
  */
-export function comparePointerHtml(frame, busy = false) {
+export function comparePointerHtml(frame, busy = false, note = null) {
   const state = compareState(frame);
   if (state === "rendering") return `${icon("spinner")}<span>Rendering the comparison…</span>`;
   if (state === "failed") return `${icon("alert")}<span>Comparison not rendered</span>`;
   if (state === "waiting") return `${icon("quarters")}<span>Comparison on its way to the frame</span>`;
-  if (state === "shown") return `${icon("quarters")}<span>Comparison on the frame</span>`;
-  return `<button class="link" type="button" data-act="op-comparison" data-name="${esc(frame.name)}"${busy ? ' aria-disabled="true"' : ""}>${icon("quarters")}Compare on the frame</button>`;
+  if (state === "shown") return `${icon("quarters")}<span>Comparison ${compareConfirmed(frame) ? "on the frame" : "sent to the frame"}</span>`;
+  const failed = note ? `<span class="ft-cp-n">${icon("alert")}<span>${esc(note.text)}</span></span>` : "";
+  return `<button class="link" type="button" data-act="op-comparison" data-name="${esc(frame.name)}"${busy ? ' aria-disabled="true"' : ""}>${icon("quarters")}Compare on the frame</button>${failed}`;
 }
 
 /**
@@ -333,34 +360,66 @@ export function photoLook(frame, guid, looks) {
 }
 
 /**
- * The photo on an OpenPaper frame, when it is one (PIXD-219): the photo it was given last. None before its first,
- * and none while a test card or a comparison is up, on its way, or still on the panel after something else was
- * chosen (cardStays): no photo's look is in question then. "Look for this photo" under the picture is for it.
+ * The photo on an OpenPaper frame, when it is one (PIXD-219): the photo it was handed last (handedOf), whatever is
+ * set since. None before its first picture, for a photo that is gone, and while a test card or a comparison is on
+ * it or asked for: no photo's look is in question then. "Look for this photo" under the picture is for it.
  *
- * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
- * @returns {string} its guid, "" for none
+ * @param {any} frame @returns {string} its guid, "" for none
  */
-export function drawnPhoto(frame, rendering) {
-  if (!frame || frame.testCard || frame.comparison || cardStays(frame)) return "";
-  const guid = rendering?.showing?.guid;
-  return typeof guid === "string" ? guid : "";
+export function drawnPhoto(frame) {
+  if (!frame || frame.testCard || frame.comparison) return "";
+  const handed = handedOf(frame);
+  return handed?.kind === "photo" && typeof handed.guid === "string" ? handed.guid : "";
+}
+
+/** A change that names another photo and still waits for the frame: the page chose one (pixdcon's kinds:
+ * src/frames/clients.js pictureTarget). "Photo again" is none: it goes back to the photo the frame had. */
+const CHOICE = /^(?:choose|chosen|next|prev|sent photo)/i;
+
+/**
+ * A photo chosen in the page waits for the frame's next fetch: a sent photo says so itself (`sent[].state`
+ * "waiting"), another by the change that chose it, while that is listed as pending (`pictureActions`).
+ * @param {any} frame @returns {boolean} false also where it is not known: nothing is called chosen then
+ */
+export function choiceWaits(frame) {
+  if ((frame?.sent ?? []).some((/** @type {any} */ photo) => photo?.state === "waiting")) return true;
+  return (frame?.pictureActions ?? []).some((/** @type {any} */ action) => action?.status === "pending" && CHOICE.test(String(action?.kind ?? "")));
 }
 
 /**
- * The photo chosen in the page to come next on an OpenPaper frame (or its first, before it has one), when it is
- * another than the one on the frame: "Look for this photo" beside "Up next" is for it. None while a card is up.
- * After a card that is still on the panel (cardStays) the photo that comes is the chosen one, or without a choice
- * the photo the frame had before the card.
+ * The photo that comes next on an OpenPaper frame and is named beside "Up next", when it is another than the one
+ * on the frame: the photo chosen in the page, the frame's first, or the photo it had before a card it goes back
+ * from. "Look for this photo" beside "Up next" is for it. None while a card is asked for or up, and none for the
+ * next photo of its own order, which nobody chose.
  *
  * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
  * @returns {string} its guid, "" for none
  */
 export function chosenPhoto(frame, rendering) {
   if (!frame || frame.testCard || frame.comparison) return "";
-  const guid = rendering?.next?.guid;
-  const had = rendering?.showing?.guid;
-  if (cardStays(frame)) return typeof guid === "string" ? guid : typeof had === "string" ? had : "";
-  return typeof guid === "string" && guid !== had ? guid : "";
+  const next = rendering?.next?.guid;
+  if (typeof next === "string") return next !== drawnPhoto(frame) ? next : "";
+  const handed = handedOf(frame);
+  const coming = openPaperComing(frame);
+  return handed && handed.kind !== "photo" && coming && coming.guid !== "test-card" && coming.guid === rendering?.showing?.guid ? coming.guid : "";
+}
+
+/**
+ * The photo a comparison would be of, as pixdcon picks it (src/frames/openpaper.js previewPhoto): the photo that
+ * is to come when one is named (chosen in the page, the frame's first, the one after a photo that is gone), else
+ * the frame's own photo. The block that sends the comparison names it, and marks that photo's method as "Current".
+ *
+ * @param {any} frame @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
+ * @returns {{guid: string, taken?: string, sent: boolean, which: "frame"|"chosen"|"first"|"next"|"before"}|null} `which`:
+ *   "frame" the photo on the frame; "before" the photo it had before the card that is on it; null: no photo
+ */
+export function compareTarget(frame, rendering) {
+  const handed = handedOf(frame);
+  const next = rendering?.next;
+  if (typeof next?.guid === "string") return { guid: next.guid, taken: next.taken, sent: next.sent === true, which: !handed ? "first" : choiceWaits(frame) ? "chosen" : "next" };
+  const showing = rendering?.showing;
+  if (typeof showing?.guid === "string") return { guid: showing.guid, taken: showing.taken, sent: showing.sent === true, which: handed?.kind === "photo" && handed.guid === showing.guid ? "frame" : "before" };
+  return null;
 }
 
 /** @param {any} photo `showing` or `next` @param {unknown} total the album's size @returns {string} HTML: " · 5/24", "" without a place */
@@ -369,14 +428,30 @@ function placeHtml(photo, total) {
 }
 
 /**
- * The lines under an OpenPaper frame's picture: what is on the frame now (PIXD-219). The photo it was given last
- * with its place in the album, a comparison or a test card once the frame has it; and in whose look: the frame's
- * or the photo's own, the latter with the way back to the frame's (PIXD-193). While that photo is rendered anew
- * (other settings) the frame keeps what it has, and the line says so. What comes next, and when, is "Up next"'s
- * (paperNext): nothing of it is said here.
+ * In which look the frame has a photo: the look of the render it was handed, with the method where that is not the
+ * look's own. "as the frame" and "own look" are said only where that is still how the photo is set: after a change
+ * the frame has what it had, and its name alone says which.
  *
- * pixdcon knows what it gave the frame, not what the panel drew: what was changed here and has yet to be confirmed
- * by the frame is in the status line under these lines ("sent 15:21, confirmed at the next fetch").
+ * @param {any} frame @param {NonNullable<ReturnType<typeof handedOf>>} handed @param {Record<string, any>|undefined} looks
+ * @returns {{own: boolean, text: string}} `own`: it has its own look, and the way back to the frame's applies
+ */
+function heldLook(frame, handed, looks) {
+  if (typeof handed.look !== "string") return { own: false, text: "" };
+  const name = renderName(handed.look, handed.mixing ?? undefined, looks);
+  const own = handed.guid === null ? undefined : frame.photoLooks?.[handed.guid];
+  if (typeof own === "string") return own === handed.look ? { own: true, text: `own look · ${name}` } : { own: false, text: name };
+  // (An own look brings its method; the frame's look goes with the method the frame is set to.)
+  const set = frame.settings ?? {};
+  return handed.look === set.look && (handed.mixing ?? set.dither) === set.dither ? { own: false, text: `as the frame · ${name}` } : { own: false, text: name };
+}
+
+/**
+ * The lines under an OpenPaper frame's picture: what the frame was handed last (PIXD-219), which is all pixdcon
+ * knows to be on it. "On the frame now" is said of what the frame confirmed (it named that picture at a later
+ * fetch); until then it was "Sent to the frame". The photo with its place in the album, a comparison or a test
+ * card; and in which look the frame has it, with the way back to the frame's look where it has its own (PIXD-193).
+ * What comes next, and when, is "Up next"'s (paperNext): nothing of it is said here, and nothing of today's
+ * settings, which a sleeping frame does not have yet.
  *
  * @param {any} frame
  * @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
@@ -384,101 +459,112 @@ function placeHtml(photo, total) {
  * @returns {string} HTML, "" for a frame pixdcon says nothing of
  */
 export function paperCaptionHtml(frame, rendering, view = {}) {
-  const render = frame.render;
-  const name = render && render.guid !== "test-card" ? renderName(render.look, render.mixing, view.looks) : "";
-  const lead = "<b>On the frame now</b>";
-  if (frame.testCard && !cardWaits(frame)) {
-    if (!frame.comparison) return `<span>${lead} · test card</span><span>Stays until a photo is chosen here or at the frame</span>`;
-    const day = taken(frame.comparison.taken);
-    return `<span>${lead} · comparison${day ? ` · taken ${esc(day)}` : ""}</span><span>${esc(quarters(frame).map((method) => methodOf(method).short).join(", "))}</span>`;
+  const handed = handedOf(frame);
+  if (!handed) return rendering ? "<span><b>Nothing on the frame yet</b></span>" : "";
+  const how = handed.confirmedAt ? "On the frame now" : "Sent to the frame";
+  if (handed.kind === "comparison") {
+    const day = taken(handed.taken);
+    // Its four methods while it is still the comparison that is up.
+    const methods = frame.comparison && frame.comparison.guid === handed.guid ? quarters(frame).map((method) => methodOf(method).short).join(", ") : "";
+    return `<span><b>${how}</b> · comparison${day ? ` · taken ${esc(day)}` : ""}</span>${methods ? `<span>${esc(methods)}</span>` : ""}`;
   }
-  // A card the frame still has, though a photo was chosen since: it is on the panel until the frame fetches.
-  const stays = cardStays(frame);
-  if (stays) return `<span>${lead} · ${stays}</span><span>Until the frame's next fetch</span>`;
-  const showing = rendering?.showing;
-  if (showing && typeof showing === "object") {
-    const look = photoLook(frame, showing.guid, view.looks);
-    // Its own render is on its way (a look or a setting was changed): until then the frame keeps what it has.
-    const anew = render?.guid === showing.guid && (render.state === "rendering" || render.state === "queued" || render.state === "missing");
-    const second = [look ? esc(look.text) : name ? esc(name) : "", anew ? "kept until the new picture is ready" : ""].filter(Boolean).join(" · ");
-    const back = frameLookHtml(frame, showing.guid, look);
-    return `${captionTitle(frame, "On the frame now", showing, placeHtml(showing, view.total))}${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
+  if (handed.kind !== "photo") {
+    // A test card (kind null: a card whose render pixdcon keeps no more). It stays while nothing else was asked for.
+    const stays = frame.testCard && !frame.comparison;
+    return `<span><b>${how}</b> · ${handed.kind === "card" ? "test card" : "a test picture"}</span>${stays ? "<span>Stays until a photo is chosen here or at the frame</span>" : ""}`;
   }
-  return rendering ? "<span><b>Nothing on the frame yet</b></span>" : "";
+  // A photo that was removed since: it is on the panel until the frame fetches, and is not named again.
+  if (handed.guid === null) return `<span><b>${how}</b> · a photo that was removed</span>`;
+  const showing = rendering?.showing?.guid === handed.guid ? rendering.showing : null;
+  const look = heldLook(frame, handed, view.looks);
+  const back = look.own ? frameLookHtml(frame, handed.guid, look) : "";
+  return `${captionTitle(frame, how, { guid: handed.guid, taken: handed.taken, sent: handed.sent === true }, placeHtml(showing, view.total))}${back ? `<span class="cap-act"><span>${esc(look.text)}</span>${back}</span>` : look.text ? `<span>${esc(look.text)}</span>` : ""}`;
 }
 
 /**
- * What an OpenPaper frame gets next, and when (PIXD-219): the block beside its picture.
+ * What an OpenPaper frame gets next, and when (PIXD-219): the block beside its picture. pixdcon says which picture
+ * it hands the frame at its next fetch (`frame.render`); the page says a change only where that is another picture
+ * than the frame holds (openPaperComing), and never promises one that pixdcon does not name.
  *
- *  - `at`: when it comes. "fetch": with the frame's next fetch (the page says that time and counts down to it);
- *    "change": at the photo's own next change, when the next fetch brings none (test mode's fetches); "": no
- *    change is due, and `word` says why in one word ("Paused", "Stays").
- *  - `html`: the lines. A test card or a comparison on its way, with how its render stands; the photo chosen in
- *    the page, in whose look, how its render stands when it is not ready, and the ways back (to the frame's own
- *    order, to the frame's look); else that the next photo of its order follows, with how that one's render
- *    stands while it is not ready. Where no change is due: why, and when the frame fetches next all the same,
- *    which is when it takes what is changed here.
- *  - `photo`: the picture to draw small, when there is another to come (openPaperNextPreview).
+ *  - `at`: "fetch": something new comes with the frame's next fetch (the page says that time and counts down to
+ *    it); "": nothing new comes then, and `word` says in one word how it stands ("Paused", "Stays").
+ *  - `html`: the lines. A test card or a comparison on its way; the photo chosen in the page (or the frame's first)
+ *    with its look and the ways back; the photo it has, rendered anew after a change; the photo it had before a
+ *    card; else that the next photo of its order follows. Each with how its render stands while that is not ready
+ *    (nextPictureItem: queued, its percent and time left, not rendered). Where nothing new comes: why, as far as
+ *    that is known (a pause, a photo that stays, test mode), and when the frame fetches next all the same, which is
+ *    when it takes what is changed here.
+ *  - `photo`: the picture to draw small, when one comes (openPaperNextPreview).
  *
  * @param {any} frame
  * @param {{showing?: any, next?: any}|undefined} rendering `render.frames[name]`
  * @param {{looks?: Record<string, any>, total?: number, now?: number}} [view] what each look sets; the album's size; the time
- * @returns {{at: "fetch"|"change"|"", word: string, html: string, photo: {key: string, src: string, guid: string}|null}}
+ * @returns {{at: "fetch"|"", word: string, html: string, photo: {key: string, src: string, guid: string}|null}}
  */
 export function paperNext(frame, rendering, view = {}) {
   const render = frame.render;
   const now = typeof view.now === "number" ? view.now : 0;
-  const name = render && render.guid !== "test-card" ? renderName(render.look, render.mixing, view.looks) : "";
-  const pending = render?.state === "rendering" || render?.state === "queued" || render?.state === "missing";
+  const handed = handedOf(frame);
   const photo = openPaperNextPreview(frame, rendering);
   const fetchLine = openPaperFetchItem(frame, now);
-  const showing = rendering?.showing;
+  /** Nothing new comes at its next fetch. @param {string} word @param {string} why */
+  const stands = (word, why) => ({ at: /** @type {const} */ (""), word, html: `<span>${why}</span>${fetchLine}`, photo: null });
+  // How the render of what comes stands, while it is not simply ready.
+  const how = render && render.state !== "ready" ? nextPictureItem(render) : "";
   if (frame.testCard) {
     // On the frame: nothing follows it by itself.
-    if (!cardWaits(frame)) return { at: "", word: "Stays", html: `<span>No change on its own</span>${fetchLine}`, photo: null };
-    if (!frame.comparison) return { at: "fetch", word: "", html: "<span><b>Test card</b></span>", photo };
+    if (!cardWaits(frame)) return stands("Stays", "No change on its own");
+    if (!frame.comparison) return { at: "fetch", word: "", html: `<span><b>Test card</b></span>${how}`, photo };
     const state = compareState(frame);
     const day = taken(frame.comparison.taken);
-    const how = state === "failed" ? "not rendered" : state === "rendering" ? "being rendered" : "";
-    return { at: "fetch", word: "", html: `<span><b>Comparison</b>${day ? ` · taken ${esc(day)}` : ""}</span><span>${esc(quarters(frame).map((method) => methodOf(method).short).join(", "))}${how ? ` · ${how}` : ""}</span>`, photo: state === "waiting" ? photo : null };
+    const said = state === "failed" ? "not rendered" : state === "rendering" ? "being rendered" : "";
+    return { at: "fetch", word: "", html: `<span><b>Comparison</b>${day ? ` · taken ${esc(day)}` : ""}</span><span>${esc(quarters(frame).map((method) => methodOf(method).short).join(", "))}${said ? ` · ${said}` : ""}</span>`, photo: state === "waiting" ? photo : null };
   }
-  const next = rendering?.next;
-  if (next && typeof next === "object") {
-    const how = render?.state === "failed" ? "not rendered" : pending ? "rendered first, then it comes" : "";
-    const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
-    const look = photoLook(frame, next.guid, view.looks);
-    // The ways back are items of their own beside the words, apart by a gap: a separator before one would end the
-    // line above it whenever it wraps.
-    return {
-      at: "fetch",
-      word: "",
-      html: `${captionTitle(frame, showing ? "Chosen photo" : "First photo", next, placeHtml(next, view.total))}<span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", how].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}</span>`,
-      photo,
-    };
-  }
-  // Back from a card that is still on the panel, to the photo the frame had before it: that photo comes again, with
-  // the frame's next fetch (also while the slideshow is paused).
-  if (cardStays(frame) && showing && typeof showing === "object") {
-    const look = photoLook(frame, showing.guid, view.looks);
-    const second = look ? esc(look.text) : name ? esc(name) : "";
-    const back = frameLookHtml(frame, showing.guid, look);
-    return { at: "fetch", word: "", html: `${captionTitle(frame, "The photo again", showing, placeHtml(showing, view.total))}${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`, photo };
-  }
-  // No change is due: the slideshow is paused, or the photo is one that stays (a sent photo, SENT_POLICY).
-  if (slideshow(frame).playing === false) return { at: "", word: "Paused", html: `<span>No change on its own</span>${fetchLine}`, photo: null };
-  if (showing?.stays) return { at: "", word: "Stays", html: `<span>The sent photo stays until you remove it</span>${fetchLine}`, photo: null };
-  if (!showing && !photo && !(Number(view.total) > 0)) return { at: "", word: "", html: "", photo: null };
-  // Its own order goes on. The photo pixdcon renders ahead is the one that follows, when it is not the one on the frame.
+  const coming = openPaperComing(frame);
+  const next = rendering?.next && typeof rendering.next === "object" ? rendering.next : null;
   const order = frame.settings?.order === "random" ? "The next photo, shuffled" : "The next photo by date";
-  const due = typeof showing?.nextChangeAt === "number" && showing.nextChangeAt > now;
-  const at = photo || !showing ? "fetch" : due ? "change" : "";
-  return {
-    at,
-    word: "",
-    // No time to say for the change (none reckoned, as in test mode, or one that is overdue): when the frame fetches next.
-    html: `<span>${order}</span>${render && render.state !== "ready" ? nextPictureItem(render) : ""}${at ? "" : fetchLine}`,
-    photo,
+  /** The look a photo gets as it is set now, and the way back from its own. @param {string} guid */
+  const looked = (guid) => {
+    const look = photoLook(frame, guid, view.looks);
+    const name = render && render.guid === guid ? renderName(render.look, render.mixing, view.looks) : "";
+    return { words: look ? esc(look.text) : name ? esc(name) : "", back: frameLookHtml(frame, guid, look) };
   };
+  /** The second line: words, and beside them the ways back (items of their own, apart by a gap: a separator before
+   * one would end the line above it whenever it wraps). @param {string} words @param {string} acts */
+  const second = (words, acts) => (acts ? `<span class="cap-act">${words ? `<span>${words}</span>` : ""}${acts}</span>` : words ? `<span>${words}</span>` : "");
+  if (next && (!coming || coming.guid === next.guid)) {
+    // The photo pixdcon names as the one to come. "Chosen" where a choice made in the page waits (with the way back
+    // to its own order); "First" for a frame that has had no picture; else it is the next one, which nobody chose:
+    // the photo the frame had is gone (removed, hidden), and its order goes on.
+    const chosen = choiceWaits(frame);
+    const { words, back } = looked(next.guid);
+    const own = chosen ? `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>` : "";
+    return { at: "fetch", word: "", html: `${captionTitle(frame, chosen ? "Chosen photo" : handed ? "Next photo" : "First photo", next, placeHtml(next, view.total))}${second(words, `${own}${back}`)}${how}`, photo };
+  }
+  if (coming && coming.guid !== "test-card") {
+    const showing = rendering?.showing;
+    // The photo it has, in other settings (a look or a setting was changed while it sleeps): it comes anew.
+    if (handed?.kind === "photo" && coming.guid === handed.guid) {
+      const { words, back } = looked(coming.guid);
+      return { at: "fetch", word: "", html: `<span>The same photo, rendered anew</span>${second(words, back)}${how}`, photo };
+    }
+    // Back from a card to the photo the frame had before it.
+    if (handed && handed.kind !== "photo" && showing?.guid === coming.guid) {
+      const { words, back } = looked(coming.guid);
+      return { at: "fetch", word: "", html: `${captionTitle(frame, "The photo again", showing, placeHtml(showing, view.total))}${second(words, back)}${how}`, photo };
+    }
+    // Its own order goes on: the photo pixdcon renders ahead is the one that follows.
+    return { at: "fetch", word: "", html: `<span>${order}</span>${how}`, photo };
+  }
+  // Nothing new comes at its next fetch: the slideshow is paused, or the photo is one that stays (a sent photo,
+  // SENT_POLICY).
+  if (slideshow(frame).playing === false) return stands("Paused", "No change on its own");
+  if (rendering?.showing?.stays) return stands("Stays", "The sent photo stays until you remove it");
+  // pixdcon names no picture for it: nothing to say, but for a frame that has one when it fetches next.
+  if (!render) return { at: "", word: "", html: handed ? fetchLine : "", photo: null };
+  if (openPaperTesting(frame, now)) return stands("Stays", "No change while test mode is on");
+  // pixdcon hands it the picture it has: no other photo is due, or it has none to show.
+  return stands("Stays", "Nothing new at its next fetch");
 }
 
 /**

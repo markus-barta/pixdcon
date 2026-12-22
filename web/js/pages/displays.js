@@ -130,17 +130,19 @@ function stateOf(entry, now) {
 }
 
 /**
- * The address of a frame's picture, "" without one. An e-paper frame's says how the frame hangs as well (`h`): the
+ * The address of a frame's picture, "" without one. An Inkplate's says how the frame hangs as well (`h`): the
  * picture it gets is made for that way, or there is none (an overview taken while the frame is turned can say the new
- * way with the old picture's key). In the same way a smart crop's address says the version of the photo it is for.
+ * way with the old picture's key). An OpenPaper's is the one render it was handed last, which the panel has however
+ * it hangs by now. In the same way a smart crop's address says the version of the photo it is for.
  *
  * @param {any} frame @returns {string}
  */
 function frameThumb(frame) {
   const hangs = `&h=${turnOf(frame)}`;
   if (frame.type === "openpaper") {
-    const preview = openPaperPreview(frame, framesData()?.render?.frames?.[frame.name]);
-    return preview ? `${preview.src}${hangs}` : "";
+    // The render the frame was handed last (PIXD-219), as its page draws it: its address names that one picture, which
+    // is what the panel has however the frame is set or hangs by now.
+    return openPaperPreview(frame)?.src ?? "";
   }
   if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images")) {
     // As in its card (frames.js pictureOf): what is on the frame now, the photo pixdcon says it is at. A photo chosen

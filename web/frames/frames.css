@@ -656,6 +656,12 @@
 .p-frames .ft-k .fs-hint{grid-column:1}
 .p-frames .ft-k .ft-cp{grid-column:2;grid-row:1 / span 2;display:flex;align-items:center;gap:6px;min-height:24px;font-size:12px;line-height:18px;color:var(--text-2)}
 .p-frames .ft-k .ft-cp:empty{display:none}
+/* Why the comparison could not be asked for from here: a line of its own under the name and its hint, as wide as
+   both, with all its words. The button stays where it is (its box is taken out, so both lie on the name's grid). */
+.p-frames .ft-k .ft-cp:has(.ft-cp-n){display:contents}
+.p-frames .ft-k .ft-cp:has(.ft-cp-n) > .link{grid-column:2;grid-row:1 / span 2;align-self:end;min-height:24px}
+.p-frames .ft-k .ft-cp-n{grid-column:1 / -1;margin-top:4px;color:var(--bad);text-align:right;text-wrap:pretty}
+.p-frames .ft-cp-n .i{display:inline-block;margin-right:6px;vertical-align:-3px}
 .p-frames .ft-k .fs-mark{grid-column:1 / -1}
 .p-frames .ft-end{display:flex;justify-content:flex-end;margin-top:6px}
 .p-frames .fs-row.off .fs-c{opacity:.5}
@@ -844,6 +850,9 @@
 /* Nothing waits and nothing is on: the last change that arrived is said quietly, without the strip's ground. */
 .p-frames .fx-card[data-open] .fc-device > .fp-status:not(:has(.wait,.on,.bad)){justify-content:center;margin-top:4px;padding:0 4px;background:none;font-size:12px;line-height:18px}
 .p-frames .fx-card[data-open] .fc-device > .fp-look{margin-top:12px}
+/* How a change of a photo's look went, right under the field it was made in (out of the flow while it is empty). */
+.p-frames :is(.fp-look-note,.fn-look-note):not(:empty){margin-top:6px}
+.p-frames .fx-card:not([data-open]) .fp-look-note{display:none}
 .p-frames .fp-try{margin-top:14px;border-top:1px solid var(--line)}
 .p-frames .fp-try > summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;border-radius:6px;list-style:none;cursor:pointer}
 .p-frames .fp-try > summary::-webkit-details-marker{display:none}
@@ -863,6 +872,7 @@
 .p-frames .fn-th{grid-column:1;grid-row:1 / span 3;margin-right:16px}
 .p-frames .fn-t{grid-column:2;grid-row:2}
 .p-frames .fn-look{grid-column:2 / -1;grid-row:3}
+.p-frames .fn-look-note{grid-column:2 / -1}
 /* The when: the clock large, what stands with it ("in 14:19", "tomorrow", "due since") small; a word ("Paused") large too. */
 .p-frames .fn-when{grid-column:3;grid-row:1 / span 2;align-self:center;display:grid;justify-items:end;gap:0;margin-left:16px;font-size:12.5px;line-height:18px;color:var(--text-2);text-align:right;white-space:nowrap}
 .p-frames .fn-when b{font:650 22px/28px var(--display);letter-spacing:-.02em;color:var(--text)}
@@ -870,7 +880,7 @@
 @container fp (max-width:379.98px){
   .p-frames .fn-when{grid-column:2;grid-row:auto;justify-items:start;margin-left:0;text-align:left;display:flex;align-items:baseline;gap:6px}
   .p-frames .fn-t{grid-row:auto}
-  .p-frames .fn-look{grid-column:1 / -1;grid-row:auto}
+  .p-frames :is(.fn-look,.fn-look-note){grid-column:1 / -1;grid-row:auto}
 }
 /* Its small picture hangs as the frame does: the panel's own shape, turned with it (the picture is the panel's
    upright buffer). No case round it: the frame's own drawing is beside it. */
@@ -885,14 +895,6 @@
 .p-frames .fn-th[data-rot="180"] .fn-img{transform:rotate(180deg)}
 .p-frames .fn-th:is([data-state="loading"],[data-state="failed"]){background-image:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);background-size:300% 100%;background-repeat:no-repeat}
 .p-frames .fn-th[data-state="loading"]{animation:fx-shimmer 1.6s linear infinite}
-.p-frames .fn-th .dv-half{padding:0 4px}
-.p-frames .fn-th .dv-half .i{width:14px;height:14px;padding:4px}
-.p-frames .fn-th:hover .dv-half{opacity:.6}
-/* Without a pointer that hovers the two halves would be marks over a picture this small: Previous and Next are the
-   buttons right under it. */
-@media (hover:none){
-  .p-frames .fn-th .dv-half{display:none}
-}
 .p-frames .fn-t{min-width:0;display:grid;gap:3px;align-content:start;font-size:12.5px;line-height:18px;color:var(--text-2)}
 .p-frames .fn-t > span:first-child{font-size:14px;line-height:20px;color:var(--text)}
 .p-frames .fn-t > span:first-child b,.p-frames .fn-t .cap-act:first-child b{font-weight:600}

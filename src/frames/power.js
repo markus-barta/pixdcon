@@ -279,8 +279,10 @@ const tells = (own) => (/** @type {Point} */ p) => (own ? p.percent : p.volts) !
  * What the page shows of a frame's battery.
  *
  * @param {Record} record @param {{type: string, settings: {interval_min?: unknown, night?: unknown}, paused: boolean, now: number, choices?: number}} frame
+ * @param {typeof costOf} [costs] costOf, or its result kept: what a wake-up costs depends on the record alone, not on how
+ *   the frame is set, so who asks about several settings at once works it out once (FramePower)
  */
-export function powerOf(record, { type, settings, paused, now, choices }) {
+export function powerOf(record, { type, settings, paused, now, choices }, costs = costOf) {
   const own = type !== "openpaper";
   const points = record.points.filter(tells(own));
   const last = points[points.length - 1];
@@ -326,7 +328,7 @@ export function powerOf(record, { type, settings, paused, now, choices }) {
   } else if (record.kind === null) learning = { reason: "kind" };
   else {
     const { kind } = record;
-    const { cost: [wake, picture, day], sag, load, spread, typical, wakes, pictures: drawn, days } = costOf(points, kind);
+    const { cost: [wake, picture, day], sag, load, spread, typical, wakes, pictures: drawn, days } = costs(points, kind);
     // Single readings jump a little. The last hours are one reading; a frame that wakes once a day has only its last.
     const recent = points.slice(-5).filter((p) => onBatteries(p) && last.at - p.at < SAG_MS && Math.abs((p.volts ?? 0) - (last.volts ?? 0)) < JUMP_VOLTS);
     percent = percentOf(median(recent.map((p) => p.volts ?? 0)) + sag * load, kind);
@@ -384,6 +386,12 @@ export class FramePower {
     this.records = new Map();
     /** The last answer per frame, with what it was worked out from. @type {Map<string, {key: string, power: ReturnType<typeof powerOf>}>} */
     this.answers = new Map();
+    /** What a wake-up, a picture and a day cost per frame, with the state of the record it was worked out from: a frame's
+     * own figures, each interval that is asked about and its curve rest on the same one (PIXD-219).
+     * @type {Map<string, {key: string, cost: ReturnType<typeof costOf>}>} */
+    this.costs = new Map();
+    /** costOf itself, here so that a test can count how often it runs. @type {typeof costOf} */
+    this.costOf = costOf;
     /** How many photos a frame may choose from (service.js). @type {(name: string) => number} */
     this.choices = () => Infinity;
     /** Writes, one after the other. @type {Promise<void>} */
@@ -517,10 +525,25 @@ export class FramePower {
     if (this.records.get(name) === record) this.#take(record, line, before);
   }
 
+  /** The costs of a frame's record as it stands: worked out when it changed (another wake-up, other batteries), kept
+   * until then. @param {string} name @returns {typeof costOf} */
+  #costs(name) {
+    return (points, kind) => {
+      const last = points[points.length - 1];
+      const key = JSON.stringify([kind, points.length, points[0]?.at, last?.at, last?.volts]);
+      const known = this.costs.get(name);
+      if (known?.key === key) return known.cost;
+      const cost = this.costOf(points, kind);
+      this.costs.set(name, { key, cost });
+      return cost;
+    };
+  }
+
   /** A removed frame's record goes with it. @param {string} name */
   forget(name) {
     this.records.delete(name);
     this.answers.delete(name);
+    this.costs.delete(name);
     this.#write(() => unlink(this.#file(name)).catch((error) => {
       if (error.code !== "ENOENT") throw error;
     }));
@@ -536,9 +559,23 @@ export class FramePower {
     const key = JSON.stringify([choices < 2, last?.at ?? 0, record.points.length, record.kind, record.since, client.settings.interval_min, client.settings.night, client.paused === true, last !== undefined && now >= silentFrom(last.at)]);
     const known = this.answers.get(name);
     if (known?.key === key) return known.power;
-    const power = powerOf(record, { type: client.type, settings: client.settings, paused: client.paused === true, now, choices });
+    const power = powerOf(record, { type: client.type, settings: client.settings, paused: client.paused === true, now, choices }, this.#costs(name));
     this.answers.set(name, { key, power });
     return power;
+  }
+
+  /** When the batteries would be empty at other intervals, the frame otherwise as it is (its night, its pause, the photos
+   * it may show): for each what powerOf says with that interval. Only an OpenPaper's is reckoned: a frame that tells its
+   * own percentage tells its own time left, whatever its interval.
+   * @param {string} name @param {{type: string, settings: {interval_min?: unknown, night?: unknown}, paused?: boolean}} client
+   * @param {number[]} list minutes
+   * @returns {Array<{interval_min: number, empty: {likely: number, from: number, to: number}|null}>} */
+  intervals(name, client, list) {
+    const record = this.records.get(name);
+    if (!record || client.type !== "openpaper") return list.map((interval_min) => ({ interval_min, empty: null }));
+    const frame = { type: client.type, paused: client.paused === true, now: this.deps.clock.now(), choices: this.choices(name) };
+    const costs = this.#costs(name);
+    return list.map((interval_min) => ({ interval_min, empty: powerOf(record, { ...frame, settings: { ...client.settings, interval_min } }, costs)?.empty ?? null }));
   }
 
   /** The curve for the page, oldest first, thinned evenly; its percentage is worked out as the one told beside it.
@@ -551,7 +588,7 @@ export class FramePower {
     /** @type {Map<Point, number>} */
     const rested = new Map();
     if (!own && kind) {
-      const { sag } = costOf(points, kind);
+      const { sag } = this.#costs(name)(points, kind);
       for (const run of stretches(points)) for (const { point, volts, load } of run) rested.set(point, volts < CUTOFF_VOLTS ? 0 : Math.round(percentOf(volts + sag * load, kind)));
     }
     const step = Math.max(1, (points.length - 1) / (most - 1));

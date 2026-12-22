@@ -1,7 +1,8 @@
 /**
  * A frame's battery, as the page says it (PIXD-219): how full it is, until when it lasts, what a picture costs, the
- * record so far as a quiet curve, and what another interval would do to the last day. pixdcon works all of it out
- * and hands it with each frame of `GET /api/v2/frames` as `power` (PIXD-218):
+ * record so far as a quiet curve, and what another interval would do to the last day. pixdcon works all of it out:
+ * the days of other intervals too, which the page asks for with the record (`GET …/power?intervals=`) and words,
+ * and never reckons itself. The battery comes with each frame of `GET /api/v2/frames` as `power` (PIXD-218):
  *
  *   percent 0…100 or null · estimated · volts · usb · charging · level ok|low|critical|unknown · at
  *   batteries {kind alkaline|lithium|nimh|null, cells, since}, null for a built-in battery
@@ -57,6 +58,8 @@ export function powerOf(frame) {
   const battery = state.battery ?? {};
   const none = { batteries: null, record: null, cost: null, plan: null, learning: null };
   if (num(battery.pct) !== null) {
+    // An Inkplate without a battery fitted says a negative percentage: it has none, not an empty one (as pixdcon reads it).
+    if (battery.pct < 0) return null;
     const percent = clamp(Math.round(battery.pct));
     const charging = typeof battery.charging === "boolean" ? battery.charging : null;
     const left = num(battery.leftMin);
@@ -273,101 +276,28 @@ export function dayCost(power) {
   return part(cost.day, "percent") + plan.wakesPerDay * part(cost.wake, "percent") + (num(plan.picturesPerDay) ?? 0) * part(cost.picture, "percent");
 }
 
-/** @param {unknown} hhmm "23:00" @returns {number|null} minutes after midnight */
-function minutesOf(hhmm) {
-  const match = /^([01]?\d|2[0-3]):([0-5]\d)/.exec(String(hhmm ?? ""));
-  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
-}
-
-/**
- * How often an e-paper frame changes its picture in a day: one change every `interval` minutes, and none in the
- * night, where a change that falls into it waits for the night's end (pixdcon's rule: src/frames/playlist.js,
- * framePosition and inNight). The average over four weeks: an interval that does not divide the day has no
- * whole number.
- *
- * @param {unknown} interval minutes @param {{start: string, end: string}|null|undefined} night
- * @returns {number} changes a day; 0 for no interval
- */
-export function changesPerDay(interval, night) {
-  const step = Number(interval);
-  if (!Number.isFinite(step) || step < 1) return 0;
-  const [start, end] = [minutesOf(night?.start), minutesOf(night?.end)];
-  if (start === null || end === null) return 1440 / step;
-  const inNight = (/** @type {number} */ minute) => {
-    const local = ((minute % 1440) + 1440) % 1440;
-    return start < end ? local >= start && local < end : local >= start || local < end;
-  };
-  const days = 28;
-  let at = end;
-  let changes = 0;
-  while (at < end + days * 1440) {
-    changes += 1;
-    at += step;
-    if (inNight(at)) at += (((end - at) % 1440) + 1440) % 1440 || 1440;
-  }
-  return changes / days;
-}
-
-/**
- * What another interval would do to the day the batteries are empty.
- *
- * A day costs `cost.day + wakes × cost.wake + pictures × cost.picture` percent points, so the batteries last
- * `percent / that` days (the contract's rule). The day pixdcon reckons for the present interval is taken as it is,
- * and another interval's day stands to it as the two costs of a day stand to each other, counted from the wake-up
- * the percentage was measured at. So the present interval's day here is always pixdcon's own, and the range of
- * each day comes from the range of the costs. While the slideshow is paused a wake-up brings no picture, at any
- * interval.
- *
- * @param {any} power @param {{interval_min?: unknown, night?: any}|null|undefined} settings the frame's settings as they are saved
- * @param {number[]} intervals minutes, each to be reckoned
- * @param {number} now
- * @returns {Array<{interval: number, likely: number, from: number, to: number}>|null} null while the costs, the plan or the day are not known
- */
-export function whatIf(power, settings, intervals, now) {
-  const { cost, plan, empty } = power ?? {};
-  if (!cost || !plan || !empty || !(plan.wakesPerDay > 0) || num(empty.likely) === null) return null;
-  // Nothing is left to stretch once the batteries are empty, or should be by now.
-  if (untilWords(empty, now, num(power.percent))?.state === "past") return null;
-  const base = num(power.at) ?? now;
-  // How many of its wake-ups bring a picture (none while it is paused), and pixdcon's own count of them a day.
-  const share = Math.max(0, Math.min(1, (num(plan.picturesPerDay) ?? plan.wakesPerDay) / plan.wakesPerDay));
-  const reckoned = changesPerDay(settings?.interval_min, settings?.night);
-  const scale = reckoned > 0 ? plan.wakesPerDay / reckoned : 1;
-  const aDay = (/** @type {number} */ wakes, /** @type {"percent"|"low"|"high"} */ key) => part(cost.day, key) + wakes * (part(cost.wake, key) + share * part(cost.picture, key));
-  if (!(aDay(plan.wakesPerDay, "percent") > 0)) return null;
-  // Never further than five years: a cost of nothing a day would never end.
-  const far = now + 5 * 365 * DAY;
-  const day = (/** @type {number} */ known, /** @type {number} */ wakes, /** @type {"percent"|"low"|"high"} */ key) => {
-    const other = aDay(wakes, key);
-    return other > 0 ? Math.min(far, base + ((known - base) * aDay(plan.wakesPerDay, key)) / other) : far;
-  };
-  return intervals.map((interval) => {
-    const wakes = changesPerDay(interval, settings?.night) * scale;
-    return {
-      interval,
-      likely: day(empty.likely, wakes, "percent"),
-      from: day(num(empty.from) ?? empty.likely, wakes, "high"),
-      to: day(num(empty.to) ?? empty.likely, wakes, "low"),
-    };
-  });
-}
-
 /**
  * Under the choices of the interval: until when the batteries last with each. A line that says what the days are,
- * and a day under each choice, the chosen one marked; a choice without a day (Custom, while another is chosen)
- * has none.
+ * and a day under each choice, the chosen one marked; a choice without a day (Custom, while another is chosen; a
+ * number pixdcon was not asked about yet) has none.
  *
- * @param {Array<{interval: number, likely: number, from: number, to: number}|null>|null} days one per choice, in the choices' order; null: nothing to say
+ * The days are pixdcon's, each reckoned as its own (`GET …/power?intervals=`): the page works out none. Near the
+ * end of a set another interval's day is no share of the present one, since the voltage at which the frame stops
+ * depends on its pace.
+ *
+ * @param {Array<{likely: number, from?: number, to?: number}|null>|null} days one per choice, in the choices' order; null: nothing to say
  * @param {number} chosen the index of the chosen one @param {number} now
  * @param {{paused?: boolean, rough?: boolean}} [view] rough: the days rest on typical figures still ("until roughly")
  * @returns {string} HTML, "" for nothing
  */
 export function whatIfHtml(days, chosen, now, view = {}) {
-  if (!days || !days.some(Boolean)) return "";
-  const cells = days
-    .map((day, i) => {
+  if (!days) return "";
+  const said = days.map((day) => (day ? untilWords(day, now) : null));
+  // Nothing to choose between once no interval has a day ahead (the batteries are empty).
+  if (!said.some((words) => words && words.state !== "past")) return "";
+  const cells = said
+    .map((words, i) => {
       // The day in its two parts: one line where the row is wide, the month under what comes before it where it is narrow.
-      const words = day ? untilWords(day, now) : null;
       return `<span${i === chosen ? ' class="on"' : ""}>${words ? `<span class="wi-a">${esc(words.parts[0])}</span><span class="wi-b">${esc(words.parts[1])}</span>` : ""}</span>`;
     })
     .join("");
@@ -430,10 +360,14 @@ export function powerDetail(power, now) {
  */
 export function powerChipHtml(power, now, href) {
   if (!power) return "";
-  const tone = silent(power) ? "" : toneOf(power);
-  const open = `<a class="chip chip-pw${tone ? ` ${tone}` : ""}${silent(power) ? " off" : ""}" href="${esc(href)}"${voltsText(power) && percentText(power) ? ` title="${esc(voltsText(power))}"` : ""}><span class="vh">Battery</span>`;
+  // A frame that was not heard of for days: what it said last is not how it stands now. Dimmed, and no word of
+  // charging or USB, which were true then.
+  const quiet = silent(power);
+  const tone = quiet ? "" : toneOf(power);
+  const open = `<a class="chip chip-pw${tone ? ` ${tone}` : ""}${quiet ? " off" : ""}" href="${esc(href)}"${voltsText(power) && percentText(power) ? ` title="${esc(voltsText(power))}"` : ""}><span class="vh">Battery</span>`;
   const detail = (/** @type {string} */ text) => (text ? `<span class="chip-d">${esc(text)}</span>` : "");
-  if (percentText(power)) return `${open}${gaugeHtml(power.percent)}${power.charging === true ? icon("bolt") : ""}<span class="num">${percentText(power)}</span>${detail(powerDetail(power, now))}</a>`;
+  if (percentText(power)) return `${open}${gaugeHtml(power.percent)}${!quiet && power.charging === true ? icon("bolt") : ""}<span class="num">${percentText(power)}</span>${detail(powerDetail(power, now))}</a>`;
+  if (quiet) return `${open}${gaugeHtml(null)}${voltsText(power) ? `<span class="num">${voltsText(power)}</span>` : ""}${detail(powerDetail(power, now))}</a>`;
   if (asksKind(power)) return `${open}${gaugeHtml(null)}<span>Which batteries?</span>${detail(voltsText(power))}</a>`;
   if (power.usb === true) return `${open}${icon("plug")}<span>On USB</span>${detail(power.charging === true ? "charging" : "")}</a>`;
   return voltsText(power) ? `${open}${gaugeHtml(null)}<span class="num">${voltsText(power)}</span>${detail(levelOf(power) === "low" ? "low" : "")}</a>` : "";
@@ -461,33 +395,36 @@ export function rowBatteryHtml(entry) {
  * @param {any} power @param {number} now @returns {string} HTML
  */
 export function powerTopHtml(power, now) {
-  const tone = silent(power) ? "" : toneOf(power);
+  const quiet = silent(power);
+  const tone = quiet ? "" : toneOf(power);
   const level = levelOf(power);
   const percent = percentText(power);
+  // (A frame that fell silent: no word of charging or of USB, which were so when it was last heard of.)
+  const usb = !quiet && power.usb === true;
   const tag =
-    silent(power) ? "" : power.charging === true ? `<span class="pw-tag">${icon("bolt")}Charging</span>`
+    quiet ? "" : power.charging === true ? `<span class="pw-tag">${icon("bolt")}Charging</span>`
     : num(power.percent) === 0 ? '<span class="pw-tag">Empty</span>'
     : level === "critical" ? '<span class="pw-tag">Almost empty</span>' : level === "low" ? '<span class="pw-tag">Low</span>' : "";
   const volts = voltsText(power);
   // The figure: the percentage; without one that the frame is on USB, else its voltage, which is then all that is known.
-  const alone = !percent && power.usb !== true && Boolean(volts);
+  const alone = !percent && !usb && Boolean(volts);
   const figure = percent
     ? `<b class="pw-pct num">${Math.round(clamp(power.percent))}<small> %</small></b>`
-    : power.usb === true ? `<b class="pw-pct pw-word">On USB</b>` : alone ? `<b class="pw-pct pw-word num">${volts}</b>` : "";
-  const left = `<div class="pw-fig${tone ? ` ${tone}` : ""}${silent(power) ? " off" : ""}">${gaugeHtml(percent ? power.percent : null, "lg")}${figure}${tag}${volts && !alone ? `<span class="pw-v num"${power.estimated && percent ? ' title="The percentage is worked out from this voltage"' : ""}>${volts}</span>` : ""}</div>`;
+    : usb ? `<b class="pw-pct pw-word">On USB</b>` : alone ? `<b class="pw-pct pw-word num">${volts}</b>` : "";
+  const left = `<div class="pw-fig${tone ? ` ${tone}` : ""}${quiet ? " off" : ""}">${gaugeHtml(percent ? power.percent : null, "lg")}${figure}${tag}${volts && !alone ? `<span class="pw-v num"${power.estimated && percent ? ' title="The percentage is worked out from this voltage"' : ""}>${volts}</span>` : ""}</div>`;
   // Beside it, each thing once: what the figure and its tag say already ("Charging", "Empty", "On USB") is not said
   // again. A headline, and lines under it; any may be missing.
   /** @type {string[]} */
   let said = ["", ""];
   const words = untilWords(power.empty, now, num(power.percent));
-  if (silent(power)) said = [num(power.at) !== null ? `No word since ${sinceText(power.at, now)}` : "No word from the frame for days", percent ? `It was at ${percent} then.` : ""];
+  if (quiet) said = [num(power.at) !== null ? `No word since ${sinceText(power.at, now)}` : "No word from the frame for days", percent ? `It was at ${percent} then.` : ""];
   else if (asksKind(power) || power.charging === true || num(power.percent) === 0) said = ["", ""];
   // A day that is behind us rests on an old measurement (a frame that woke since has a new day): say how old.
   else if (words?.state === "past") said = [words.line, [num(power.at) !== null && now - power.at > 6 * 3_600_000 ? `It was at ${percent} on ${sinceText(power.at, now)}` : "", words.range].filter(Boolean).join("; ")];
   else if (words) said = [words.line, words.range, power.plan?.paused ? "while the slideshow is paused" : ""];
-  else if (power.usb === true) said = ["", percent ? "" : "Its charge cannot be measured while it is plugged in."];
+  else if (usb) said = ["", percent ? "" : "Its charge cannot be measured while it is plugged in."];
   // Its colour is the urgency of the day: hours, or a day of batteries that are almost empty, as the gauge beside it.
-  const urgent = silent(power) || !words ? "" : words.state === "past" || words.state === "hours" || (words.state === "soon" && level === "critical") ? " bad" : words.state === "soon" ? " warn" : "";
+  const urgent = quiet || !words ? "" : words.state === "past" || words.state === "hours" || (words.state === "soon" && level === "critical") ? " bad" : words.state === "soon" ? " warn" : "";
   const under = said.slice(1).filter(Boolean);
   const right = said[0] || under.length ? `<div class="pw-until${urgent}">${said[0] ? `<b>${esc(said[0])}</b>` : ""}${under.map((line) => `<span>${esc(line)}</span>`).join("")}</div>` : "";
   return `${left}${right}`;
@@ -728,9 +665,22 @@ export function curveAt(curve, fraction, now) {
 }
 
 /**
- * What a frame's record was asked for: it is asked anew when this changes (another wake-up, other batteries).
+ * What a frame's record was asked for: it is asked anew when this changes. Another wake-up, other batteries; and
+ * what moves the days pixdcon reckons for the other intervals with it: how the frame is set (its interval, its
+ * night, a pause, the photos it may show), which its own day and its plan follow.
  * @param {any} power @returns {string}
  */
 export function powerSig(power) {
-  return power ? JSON.stringify([power.at ?? null, power.record?.wakes ?? null, power.batteries?.kind ?? null, power.batteries?.since ?? null, power.percent ?? null]) : "";
+  if (!power) return "";
+  return JSON.stringify([power.at ?? null, power.record?.wakes ?? null, power.percent ?? null, recordSig(power), power.empty?.likely ?? null, power.plan?.wakesPerDay ?? null, power.plan?.picturesPerDay ?? null, power.plan?.paused ?? null]);
+}
+
+/**
+ * Which record a battery's figures and curve are of: the batteries that are in, by their kind and since when. Other
+ * batteries have another record: what was measured of the ones before is not theirs (a curve of the old set under
+ * the new one's percentage), and the kind decides what percentage a voltage is.
+ * @param {any} power @returns {string}
+ */
+export function recordSig(power) {
+  return power ? JSON.stringify([power.batteries?.kind ?? null, power.batteries?.since ?? null]) : "";
 }

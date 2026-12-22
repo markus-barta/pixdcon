@@ -15,10 +15,12 @@ import test from "node:test";
 /** @type {any} */
 const battery = await import(new URL("../../web/frames/battery.js", import.meta.url).href);
 const {
-  KINDS, asksKind, batteriesText, changesPerDay, costText, curveAt, curveHtml, curveOf, dayCost, dayLabel, dayParts, gaugeHtml, levelOf, percentText, pictureCost,
+  KINDS, asksKind, batteriesText, costText, curveAt, curveHtml, curveOf, dayCost, dayLabel, dayParts, gaugeHtml, levelOf, percentText, pictureCost,
   picturesPerSet, powerBatteriesHtml, powerChipHtml, powerCostsHtml, powerDetail, powerLiveText, powerNoteHtml, powerOf, powerSig, powerTopHtml, precisionOf,
-  rangeText, rough, rowBatteryHtml, silent, toneOf, untilWords, voltsText, whatIf, whatIfHtml,
+  rangeText, recordSig, rough, rowBatteryHtml, silent, toneOf, untilWords, voltsText, whatIfHtml,
 } = battery;
+/** The Display Admin's list entry of a frame (its battery, its level, whether it charges). @type {any} */
+const { frameEntry } = await import(new URL("../../web/js/view/displays-model.js", import.meta.url).href);
 
 const MIN = 60_000;
 const HOUR = 3_600_000;
@@ -32,7 +34,6 @@ const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>
 
 /** What a wake-up, a picture and a day asleep cost, as pixdcon measured them. */
 const COST = { wake: { percent: 0.017, low: 0.012, high: 0.023, n: 22 }, picture: { percent: 0.06, low: 0.052, high: 0.069, n: 268 }, day: { percent: 0.4, low: 0.3, high: 0.55 } };
-const NIGHT = { start: "23:00", end: "07:00" };
 /** An OpenPaper frame's battery on an ordinary day: 70 %, every 15 minutes by day, empty in about two weeks. @param {any} [more] @returns {any} */
 const power = (more = {}) => ({
   percent: 70, estimated: true, volts: 6.43, usb: false, charging: false, level: "ok", at: NOW - 4 * MIN,
@@ -73,9 +74,13 @@ test("battery: what the page knows of it is pixdcon's `power`; an answer without
     percent: 98, estimated: false, volts: 4.18, usb: null, charging: true, at: NOW, level: "ok", empty: null, batteries: null, record: null, cost: null, plan: null, learning: null,
   });
   assert.deepEqual(
-    [20, 21, 8, 9, 0, 140, -3].map((pct) => { const p = powerOf({ state: { battery: { pct } } }); return [p.percent, p.level]; }),
-    [[20, "low"], [21, "ok"], [8, "critical"], [9, "low"], [0, "critical"], [100, "ok"], [0, "critical"]],
+    [20, 21, 8, 9, 0, 140].map((pct) => { const p = powerOf({ state: { battery: { pct } } }); return [p.percent, p.level]; }),
+    [[20, "low"], [21, "ok"], [8, "critical"], [9, "low"], [0, "critical"], [100, "ok"]],
   );
+  // PIXD-219 r2 (14): an Inkplate without a battery fitted reports a negative percentage. It has none, which is not
+  // an empty one at "0 %, almost empty": nothing is known, as pixdcon reads it (src/frames/power.js powerOf).
+  assert.deepEqual([-1, -3, -0.5].map((pct) => powerOf({ lastSeenAt: NOW, state: { battery: { pct, v: 0.4, charging: false } } })), [null, null, null]);
+  assert.equal(powerChipHtml(powerOf({ state: { battery: { pct: -1 } } }), NOW, "#/x"), "", "and so it has no chip");
   assert.equal(powerOf({ state: { battery: { pct: 5, charging: true } } }).level, "ok", "charging is not low");
   // The minutes an Inkplate says it has left are a day to say, without a range.
   assert.deepEqual(powerOf({ lastSeenAt: NOW, state: { battery: { pct: 60, leftMin: 2880 } } }).empty, { likely: NOW + 2 * DAY, from: NOW + 2 * DAY, to: NOW + 2 * DAY });
@@ -200,87 +205,35 @@ test("battery: a cost is a share of a full set, to the two figures it is known t
   assert.deepEqual([dayCost(STATES.builtIn), dayCost({ cost: COST }), dayCost({ cost: COST, plan: {} }), dayCost(null)], [null, null, null, null]);
 });
 
-test("battery: how often an e-paper frame changes its picture in a day follows pixdcon's rule: every interval, none in the night, where a due change waits for the night's end", () => {
-  // No night: the day divided by the interval.
-  assert.deepEqual([15, 30, 60, 180, 720, 1440].map((interval) => changesPerDay(interval, null)), [96, 48, 24, 8, 2, 1]);
-  // 23:00 to 07:00: sixteen hours of changes, the first at seven.
-  assert.deepEqual([15, 30, 60, 180, 720, 1440].map((interval) => changesPerDay(interval, NIGHT)), [64, 32, 16, 6, 2, 1]);
-  // An interval that does not divide the day: 07:00, 14:00, 21:00, and the one due at 04:00 waits for 07:00.
-  assert.equal(changesPerDay(420, NIGHT), 3);
-  assert.equal(changesPerDay(300, NIGHT), 4);
-  // A night that does not span midnight.
-  assert.equal(changesPerDay(60, { start: "01:00", end: "05:00" }), 20);
-  // Longer than a day: less than one change a day, whatever the night.
-  assert.equal(changesPerDay(2880, null), 0.5);
-  assert.ok(changesPerDay(2880, NIGHT) > 0.45 && changesPerDay(2880, NIGHT) <= 0.5);
-  // Nothing to reckon with: no interval, or a night that is not two times.
-  assert.deepEqual([changesPerDay(0, NIGHT), changesPerDay(undefined, NIGHT), changesPerDay("x", NIGHT), changesPerDay(-5, null)], [0, 0, 0, 0]);
-  assert.deepEqual([changesPerDay(60, { start: "23:00" }), changesPerDay(60, { start: "25:00", end: "07:00" }), changesPerDay("60", undefined)], [24, 24, 24]);
-});
-
-test("battery, what another interval would do: the day pixdcon reckons is taken as it is, and another interval's day stands to it as the two costs of a day stand to each other", () => {
-  const settings = { interval_min: 15, night: NIGHT };
-  const days = whatIf(power(), settings, [30, 60, 180, 720, 1440, 15], NOW);
-  assert.deepEqual(days.map((/** @type {any} */ day) => day.interval), [30, 60, 180, 720, 1440, 15]);
-  // The present interval's day is pixdcon's own, to the millisecond, and so is its range.
-  assert.deepEqual(days[5], { interval: 15, ...power().empty });
-  // The contract's rule (days = percent / (cost.day + wakes × cost.wake + pictures × cost.picture)): where pixdcon's
-  // own day follows it, every other interval's day does too.
-  const base = NOW - 4 * MIN;
-  const aDay = (/** @type {number} */ wakes, /** @type {"percent"|"low"|"high"} */ key) => COST.day[key] + wakes * (COST.wake[key] + COST.picture[key]);
-  const byRule = power({ empty: { likely: base + (70 / aDay(64, "percent")) * DAY, from: base + (70 / aDay(64, "high")) * DAY, to: base + (70 / aDay(64, "low")) * DAY } });
-  const ruled = whatIf(byRule, settings, [30, 60, 180, 720, 1440], NOW);
-  for (const [i, wakes] of [32, 16, 6, 2, 1].entries()) {
-    assert.ok(Math.abs(ruled[i].likely - (base + (70 / aDay(wakes, "percent")) * DAY)) < 1000, `likely, ${wakes} a day`);
-    // The earliest day comes from the highest costs, the latest from the lowest.
-    assert.ok(Math.abs(ruled[i].from - (base + (70 / aDay(wakes, "high")) * DAY)) < 1000, `from, ${wakes} a day`);
-    assert.ok(Math.abs(ruled[i].to - (base + (70 / aDay(wakes, "low")) * DAY)) < 1000, `to, ${wakes} a day`);
-    assert.ok(ruled[i].from < ruled[i].likely && ruled[i].likely < ruled[i].to);
-  }
-  // In figures: 70 % at 5.33 % a day is 13 days; once a day (0.48 % a day) it is 147.
-  assert.deepEqual(ruled.map((/** @type {any} */ day) => Math.round((day.likely - base) / DAY)), [24, 43, 81, 126, 147]);
-  // A longer interval never ends sooner.
-  for (let i = 1; i < 5; i++) assert.ok(days[i].likely > days[i - 1].likely);
-  assert.ok(days[0].likely > days[5].likely, "every 30 minutes lasts longer than every 15");
-  // Paused: a wake-up brings no picture, at any interval, so the interval matters much less.
-  const paused = whatIf(STATES.paused, settings, [15, 1440], NOW);
-  assert.equal(paused[0].likely, STATES.paused.empty.likely);
-  const idle = (/** @type {number} */ wakes) => COST.day.percent + wakes * COST.wake.percent;
-  assert.ok(Math.abs(paused[1].likely - (base + ((STATES.paused.empty.likely - base) * idle(64)) / idle(1))) < 1000);
-  // pixdcon counts the wake-ups of a day itself (its night, its rounding): the page's own count is scaled to it.
-  const counted = whatIf(power({ plan: { wakesPerDay: 60, picturesPerDay: 60, paused: false } }), settings, [15, 30], NOW);
-  assert.equal(counted[0].likely, power().empty.likely);
-  assert.ok(Math.abs(counted[1].likely - (base + ((power().empty.likely - base) * aDay(60, "percent")) / aDay(30, "percent"))) < 1000);
-  // Never further than five years: a day that costs next to nothing would never end.
-  const free = whatIf(power({ cost: { wake: { percent: 0.5 }, picture: { percent: 0.5 }, day: { percent: 0 } } }), { interval_min: 15, night: null }, [1440 * 4000], NOW);
-  assert.ok(free[0].likely <= NOW + 5 * 365 * DAY + 1 && free[0].likely > NOW + 4 * 365 * DAY);
-  // Nothing to say: no costs, no plan, no day; a frame that is not waking; batteries that are empty or should be.
-  for (const [name, one] of Object.entries({
-    kind: STATES.kind, usb: STATES.usb, builtIn: STATES.builtIn, silent: STATES.silent, past: STATES.past, zero: STATES.zero,
-    still: power({ plan: { wakesPerDay: 0, picturesPerDay: 0, paused: false } }), costless: power({ cost: { wake: { percent: 0 }, picture: { percent: 0 }, day: { percent: 0 } } }), none: null,
-  }))
-    assert.equal(whatIf(one, settings, [15, 60], NOW), null, name);
-});
-
-test("battery, under the interval's choices: a day under each, the chosen one marked, in two parts so a narrow row has the months in a line of their own", () => {
-  const days = whatIf(power(), { interval_min: 15, night: NIGHT }, [30, 60, 180, 720, 1440, 15], NOW);
-  const html = whatIfHtml(days, 5, NOW);
+test("battery, under the interval's choices: a day under each as pixdcon said it, the chosen one marked, in two parts so a narrow row has the months in a line of their own", () => {
+  // Until when the batteries last with each interval is pixdcon's answer (GET …/power?intervals=): the page words
+  // each day and reckons none (PIXD-219 r2, 1; test/frames/power.test.js pins the answer).
+  assert.deepEqual([battery.whatIf, battery.changesPerDay], [undefined, undefined]);
+  /** A day as pixdcon answers it. @param {number} days from now */
+  const day = (days) => ({ likely: NOW + days * DAY, from: NOW + days * 0.8 * DAY, to: NOW + days * 1.2 * DAY });
   // Every 30 minutes 25 days, hourly 44, every 3 hours 83, twice a day 130, once a day 151: further away, less exact.
+  const days = [day(25), day(44), day(83), day(130), day(151), power().empty];
+  const html = whatIfHtml(days, 5, NOW);
   assert.equal(text(html), "The batteries last until about 16 Jan early Feb mid- Mar early May May 5 Jan");
   assert.match(html, /^<span class="wi-h"><svg class="bat"[^>]*>.*?<\/svg><span>The batteries last until about<\/span><\/span><span class="wi-r" style="--n:6">/);
   assert.match(html, /<span><span class="wi-a">16 <\/span><span class="wi-b">Jan<\/span><\/span><span><span class="wi-a">early <\/span><span class="wi-b">Feb<\/span><\/span><span><span class="wi-a">mid-<\/span><span class="wi-b">Mar<\/span><\/span>/);
   assert.match(html, /<span><span class="wi-a"><\/span><span class="wi-b">May<\/span><\/span><span class="on"><span class="wi-a">5 <\/span><span class="wi-b">Jan<\/span><\/span><\/span>$/);
   assert.equal(html.match(/class="on"/g)?.length, 1);
-  // A choice without a day (Custom, while another is chosen) keeps its place, empty.
+  // A choice without a day (Custom, while another is chosen; a number pixdcon was not asked about yet) keeps its place, empty.
   assert.match(whatIfHtml([...days.slice(0, 5), null], 0, NOW), /^.*<span class="on"><span class="wi-a">16 <\/span><span class="wi-b">Jan<\/span><\/span>.*<span><\/span><\/span>$/);
+  assert.match(whatIfHtml([null, null, null, null, null, power().empty], 5, NOW), /--n:6">(?:<span><\/span>){5}<span class="on"><span class="wi-a">5 <\/span><span class="wi-b">Jan<\/span><\/span><\/span>$/, "the days of the others come in as pixdcon says them");
   // Paused, and while the figures are typical ones, the line says so.
   assert.match(whatIfHtml(days, 5, NOW, { paused: true }), /<span>While it is paused, the batteries last until about<\/span>/);
   assert.match(whatIfHtml(days, 5, NOW, { rough: true }), /<span>The batteries last until roughly<\/span>/);
   assert.match(whatIfHtml(days, 5, NOW, { paused: true, rough: true }), /<span>While it is paused, the batteries last until roughly<\/span>/);
-  // About a day or hours left: the day's name.
-  assert.match(whatIfHtml([{ interval: 15, likely: NOW + 5 * HOUR, from: NOW, to: NOW + DAY }], 0, NOW), /<span class="wi-a"><\/span><span class="wi-b">tomorrow<\/span>/);
-  // Nothing to say.
+  // About a day or hours left: the day's name. Near the end the days differ by the interval (a slower pace leaves
+  // days where the present one leaves none): each cell says its own.
+  assert.match(whatIfHtml([{ likely: NOW + 5 * HOUR, from: NOW, to: NOW + DAY }], 0, NOW), /<span class="wi-a"><\/span><span class="wi-b">tomorrow<\/span>/);
+  const near = whatIfHtml([{ likely: NOW - DAY, from: NOW - 2 * DAY, to: NOW }, { likely: NOW + 2 * HOUR, from: NOW, to: NOW + DAY }, { likely: NOW + 3.2 * DAY, from: NOW + 2 * DAY, to: NOW + 4 * DAY }], 0, NOW);
+  assert.deepEqual([...near.matchAll(/<span class="wi-b">([^<]*)<\/span>/g)].map(([, word]) => word), ["now", "today", "Dec"]);
+  // Nothing to say: no days at all, none known, or none of them ahead (the batteries are empty with every interval).
   assert.deepEqual([whatIfHtml(null, 0, NOW), whatIfHtml([], 0, NOW), whatIfHtml([null, null], 0, NOW)], ["", "", ""]);
+  assert.equal(whatIfHtml([{ likely: NOW - DAY, from: NOW - 2 * DAY, to: NOW }, { likely: NOW - 2 * DAY, from: NOW - 3 * DAY, to: NOW - DAY }], 0, NOW), "");
 });
 
 test("battery, the indicator: an outline filled as far as it is full; in the head a link to the fuller place that says the charge and until when", () => {
@@ -323,6 +276,28 @@ test("battery, the indicator: an outline filled as far as it is full; in the hea
   );
   assert.match(chip(STATES.charging), /<\/svg><svg class="i[^"]*"[^>]*><use href="#i-bolt"\/><\/svg><span class="num">64 %<\/span>/);
   assert.match(chip(STATES.usb), /<use href="#i-plug"\/><\/svg><span>On USB<\/span><\/a>$/);
+  // PIXD-219 r2 (13): a frame that was not heard of for days keeps what it said last, also that it was on USB and
+  // charging. That was so then: the chip, the section and the list say no "charging" and no "On USB" of it now,
+  // show no bolt and no plug, and are dimmed, with when it was last heard of.
+  const quiet = { at: at("2026-12-18T20:23"), empty: null, learning: { reason: "silent" } };
+  const wasCharging = power({ ...quiet, percent: 64, usb: true, charging: true });
+  const wasOnUsb = power({ ...quiet, percent: null, usb: true, charging: false });
+  assert.equal(text(chip(wasCharging)), "Battery 64 % last heard 18 Dec");
+  assert.equal(text(chip(wasOnUsb)), "Battery 6.43 V last heard 18 Dec");
+  for (const one of [wasCharging, wasOnUsb]) {
+    assert.match(chip(one), /^<a class="chip chip-pw off" /);
+    assert.doesNotMatch(chip(one), /i-bolt|i-plug|charging|On USB/);
+    assert.doesNotMatch(powerTopHtml(one, NOW), /i-bolt|i-plug|Charging|On USB|plugged in/);
+    assert.match(text(powerTopHtml(one, NOW)), /No word since 18 Dec, 20:23/);
+  }
+  assert.equal(text(powerTopHtml(wasCharging, NOW)), "64 % 6.43 V No word since 18 Dec, 20:23 It was at 64 % then.");
+  assert.equal(text(powerTopHtml(wasOnUsb, NOW)), "6.43 V No word since 18 Dec, 20:23");
+  // The Display Admin's list: no bolt and no plug for it either (its last percentage and its level are as they were).
+  const listed = (/** @type {any} */ one) => { const { battery: percent, charging, usb } = frameEntry({ name: "x", type: "openpaper", capabilities: ["images", "battery"], power: one }); return [percent, charging, usb]; };
+  assert.deepEqual([listed(wasCharging), listed(wasOnUsb), listed(STATES.silent)], [[64, false, false], [null, false, false], [4, false, false]]);
+  assert.deepEqual([listed(STATES.charging), listed(STATES.usb), listed(STATES.low)], [[64, true, true], [null, false, true], [17, false, false]]);
+  assert.doesNotMatch(rowBatteryHtml(frameEntry({ name: "x", type: "openpaper", capabilities: ["images", "battery"], power: wasCharging })), /i-bolt|i-plug/);
+  assert.equal(rowBatteryHtml(frameEntry({ name: "x", type: "openpaper", capabilities: ["images", "battery"], power: wasOnUsb })), "");
   // A voltage alone (an answer from before pixdcon reckoned): said as that, low when it is.
   assert.equal(text(chip(powerOf({ state: { volts: 6.43 } }))), "Battery 6.43 V");
   assert.equal(text(chip(powerOf({ state: { volts: 4.1 } }))), "Battery 4.10 V low");
@@ -595,11 +570,19 @@ test("battery: the record is asked for anew when the frame woke or its batteries
   const sigs = [power(), power({ at: NOW }), power({ percent: 69 }), power({ record: { ...power().record, wakes: 391 } }), power({ batteries: { ...power().batteries, kind: "lithium" } }), power({ batteries: { ...power().batteries, since: NOW } })].map(powerSig);
   assert.equal(new Set(sigs).size, sigs.length);
   assert.equal(powerSig(power({ volts: 6.2, level: "low" })), powerSig(power()), "what does not change the record asks nothing");
+  // … and anew when the frame is set another way, which the days of the other intervals follow: its own day and
+  // its plan say so (another interval, another night, a pause, one photo left to show).
+  const set = [power(), power({ empty: { ...power().empty, likely: power().empty.likely + DAY } }), power({ plan: { ...power().plan, wakesPerDay: 32 } }), power({ plan: { ...power().plan, picturesPerDay: 0 } }), power({ plan: { ...power().plan, paused: true } })].map(powerSig);
+  assert.equal(new Set(set).size, set.length);
+  // Which batteries a record is of: their kind, and since when they are in. Nothing else makes it another record.
+  assert.deepEqual([recordSig(power()) === recordSig(power({ at: NOW, percent: 12, record: { from: 1, wakes: 9, pictures: 9 } })), recordSig(null), recordSig(STATES.builtIn)], [true, "", "[null,null]"]);
+  assert.equal(new Set([power(), power({ batteries: { ...power().batteries, kind: "lithium" } }), power({ batteries: { ...power().batteries, since: NOW } })].map(recordSig)).size, 3);
 
   const points = record(at("2026-12-16T18:50"), NOW - 4 * MIN, 100, 70);
   const prettier = await import("prettier");
   for (const [name, one] of Object.entries(STATES)) {
-    const days = whatIf(one, { interval_min: 15, night: NIGHT }, [30, 60, 15], NOW);
+    // (The days of the other intervals as pixdcon would say them: later with a longer interval; none where it says none.)
+    const days = one.empty ? [{ ...one.empty, likely: one.empty.likely + 11 * DAY }, { ...one.empty, likely: one.empty.likely + 30 * DAY }, one.empty] : [null, null, null];
     const pieces = {
       chip: powerChipHtml(one, NOW, "#/displays/~x/battery"),
       row: rowBatteryHtml({ battery: one.percent, level: levelOf(one), usb: one.usb === true, charging: one.charging === true }),

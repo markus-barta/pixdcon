@@ -8,7 +8,7 @@
  * Owner: UI worker.
  */
 
-import { levelOf, powerOf } from "../../frames/battery.js";
+import { levelOf, powerOf, silent } from "../../frames/battery.js";
 
 /**
  * @typedef {object} DisplayEntry
@@ -66,9 +66,10 @@ export function frameEntry(frame) {
     content: "Photos",
     look: frame.type === "openpaper" ? "openpaper" : paper ? "paper" : "pad",
     battery: Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null,
-    charging: power?.charging === true,
+    // (A frame that was not heard of for days: that it charged or was on USB is how it was then, not now.)
+    charging: power?.charging === true && !silent(power),
     level: levelOf(power),
-    usb: power?.usb === true,
+    usb: power?.usb === true && !silent(power),
   };
 }
 

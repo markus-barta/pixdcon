@@ -24,7 +24,7 @@ import { TRANSFER_DRAW_MS } from "../../src/frames/openpaper.js";
 import { CHANGE_TIMEOUT_MS, GET_TIMEOUT_MS, SYNC_TIMEOUT_MS, call, reason, syncNote, timedOut } from "../../web/frames/api.js";
 import { tabletStyle } from "../../web/frames/crop-preview.js";
 import { taken, tileDate } from "../../web/frames/dates.js";
-import { esc } from "../../web/js/format.js";
+import { clockShort, esc } from "../../web/js/format.js";
 
 // Browser helpers use DOM types; load them without pulling those into Node's typecheck.
 /** @type {any} */
@@ -154,6 +154,97 @@ test("frames page: OpenPaper status line (test mode's time left, delivery state)
   assert.match(source, /querySelectorAll\("\[data-op-countdown\]"\)/);
 });
 
+test("settings line (PIXD-219 r2, 10): the line with the countdown to the frame's next fetch is no live region; what is news of a change is said once, without the clock, in a line of the card that stays", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const openpaper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const settings = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
+  // The line itself, as the form is written: plain. Its countdown changes every second (the page's ticker), and
+  // inside a live region every one of those seconds was read out to someone who edits settings.
+  const form = settings.formHtml({ name: "paper", type: "openpaper", capabilities: ["images", "battery"], schema: {}, settings: {} }, "fx1");
+  assert.match(form, /<div class="fs-h"><h4>Settings<\/h4><p class="fs-status"><\/p><\/div>/);
+  assert.doesNotMatch(form.slice(0, form.indexOf("</div>")), /aria-live|role="status"/);
+  let clock = Date.parse("2026-12-19T13:28:50Z");
+  const line = fakeEl();
+  const live = fakeEl();
+  /** @type {string[]} */
+  const failed = [];
+  const saver = { busy: false, note: "", fresh: false, failed: () => failed, pending: () => [] };
+  const paintStatus = runInNewContext(`${functionSource(source, "setStatus")}\n${functionSource(source, "paintStatus")}\npaintStatus`, {
+    icon, esc, setHtml, labelOf: settings.labelOf, agoHtml: parts.agoHtml, openPaperFetchHtml: openpaper.openPaperFetchHtml,
+    markChanged() {}, paintMarks() {}, Date: { now: () => clock },
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    cq: (/** @type {unknown} */ _card, /** @type {string} */ selector) => (selector === ".fs-live" ? live : fakeEl()),
+  });
+  const paper = { name: "paper", type: "openpaper", settingsBy: "server", settings: {}, nextFetchAt: clock + 190_000 };
+  /** @type {any} */
+  const card = { frame: paper, form: { querySelector: (/** @type {string} */ selector) => (selector === ".fs-status" ? line : null) }, saver, setSaid: null };
+  /** One paint; what the screen reader is told by it ("": nothing). */
+  const told = () => {
+    live.textContent = "";
+    paintStatus(card);
+    return live.textContent;
+  };
+  // As the card appears: the sentence that stands there, with the clock that runs. Not news: nothing is said.
+  assert.equal(told(), "");
+  assert.match(line.innerHTML, /^<span>Changes apply on the frame's next fetch<span class="fs-at">, <span class="num">\d\d:\d\d<\/span> · in <span class="num" data-op-countdown="\d+">3:10<\/span><\/span>\.<\/span>$/);
+  // The seconds pass and the line is painted again and again: nothing is said.
+  for (let i = 0; i < 5; i++) {
+    clock += 1000;
+    assert.equal(told(), "", `second ${i + 1}`);
+  }
+  // A change is saved: each step is said once, and what is said has no clock in it.
+  saver.busy = true;
+  assert.equal(told(), "Saving…");
+  assert.equal(told(), "", "not again");
+  [saver.busy, saver.fresh] = [false, true];
+  assert.equal(told(), "Saved. Changes apply on the frame's next fetch.");
+  assert.match(line.innerHTML, /^<span>Saved · Changes apply on the frame's next fetch<span class="fs-at">, /);
+  clock += 1000;
+  assert.equal(told(), "", "the clock moved, the news did not");
+  // Back to the sentence that stands there: clearing the line says nothing.
+  saver.fresh = false;
+  paintStatus(card);
+  assert.equal(live.textContent, "");
+  // What went wrong is said, in the page's words.
+  failed.push("interval_min");
+  assert.equal(told(), `Not saved: ${settings.labelOf("interval_min")}`);
+  failed.length = 0;
+  saver.note = "pixdcon does not answer";
+  assert.equal(told(), "pixdcon does not answer");
+  saver.note = "";
+  paintStatus(card);
+  // A frame that owns its settings (the iPad): how its last set went, without the time that runs beside it.
+  /** @type {any} */
+  const pad = { frame: { name: "pad", type: "ipad", settingsBy: "frame", lastSet: null }, form: card.form, saver, setSaid: null };
+  const padTold = (/** @type {any} */ lastSet, /** @type {string[]} */ ignored = []) => {
+    pad.frame = { ...pad.frame, lastSet, ignored };
+    live.textContent = "";
+    paintStatus(pad);
+    return live.textContent;
+  };
+  assert.equal(padTold(null), "");
+  assert.equal(padTold({ id: 1, status: "pending", args: { interval: 60 }, at: clock }), `Sent, waiting for the frame to take it (${settings.labelOf("interval")})`);
+  assert.equal(padTold({ id: 1, status: "done", args: { interval: 60 }, at: clock }), `Sent, the frame took it (${settings.labelOf("interval")})`);
+  assert.match(line.innerHTML, /the frame took it <span[^>]*data-ago="\d+"[^>]*>/, "the line shows since when; that time is not said");
+  clock += 1000;
+  assert.equal(padTold({ id: 1, status: "done", args: { interval: 60 }, at: clock - 1000 }), "", "a second later: nothing new");
+  assert.equal(padTold({ id: 2, status: "done", args: { interval: 60 }, at: clock }, ["interval"]), `Sent, the frame did not take: ${settings.labelOf("interval")}`);
+  assert.match(padTold({ id: 3, status: "failed", args: { interval: 60 }, at: clock }), /^Not taken \(.*\): the frame was not reachable within 30 s and keeps its values\.$/);
+  // An Inkplate: saved, and when the frame takes it.
+  /** @type {any} */
+  const ink = { frame: { name: "ink", type: "inkplate", settingsBy: "server", settings: { sync_at: "03:30" } }, form: card.form, saver, setSaid: "" };
+  saver.fresh = true;
+  live.textContent = "";
+  paintStatus(ink);
+  assert.equal(live.textContent, "Saved. The frame takes it at its next sync (03:30).");
+  saver.fresh = false;
+  // The line that says it stays in the card while the form is built anew (a region written together with its
+  // text can go unheard), right after the form.
+  const cardHtml = runInNewContext(`${functionSource(source, "cardHtml")}\ncardHtml`, { esc, icon });
+  assert.match(cardHtml({ name: "paper", type: "openpaper", capabilities: ["images"] }, "fx1"), /<div class="fc-settings" id="fx1-more"><\/div>\s*<p class="vh fs-live" aria-live="polite"><\/p>/);
+  assert.doesNotMatch(await readFile(resolve(webRoot, "frames/settings.js"), "utf8"), /class="fs-status"[^>]*(?:aria-live|role=)/);
+});
+
 test("frames page: every call(method, path) of the page is a declared frames route with that method", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   // Send a photo (send.js) has its frame's address in `base`, and its upload is a POST of its own kind.
@@ -182,17 +273,15 @@ test("frames page: every call(method, path) of the page is a declared frames rou
   assert.ok(calls.some(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/x/next"));
   assert.doesNotMatch(await readFile(resolve(webRoot, "frames/gallery-model.js"), "utf8"), /\bcall\(|\bfetch\(|addEventListener|document/);
   const routes = declared();
-  // The battery's two routes (PIXD-219) are the server side's, PIXD-218, built beside this page: the page calls
-  // exactly the two the contract names, and until the frames API declares them here those two are taken on that
-  // word. Once it does, they are held to it like every other call.
-  const agreed = [["GET", "/api/v2/frames/clients/x/power"], ["POST", "/api/v2/frames/clients/x/power"]];
-  assert.deepEqual(calls.filter(({ path }) => path.endsWith("/power")).map(({ method, path }) => [method, path]).sort(), agreed);
-  const served = routes.some((route) => route.regex.test("/api/v2/frames/clients/x/power"));
-  for (const { method, path } of calls)
-    assert.ok(
-      routes.some((route) => route.method === method && route.regex.test(path)) || (!served && agreed.some(([m, at]) => m === method && at === path)),
-      `${method} ${path} is a frames route`,
-    );
+  // The battery's two calls (PIXD-219) are held to the frames API like every other call (it declares both routes
+  // since PIXD-218; PIXD-219 r2, 17: an exception for them let the page call routes that were not there).
+  assert.deepEqual(calls.filter(({ path }) => path.endsWith("/power")).map(({ method, path }) => [method, path]).sort(), [["GET", "/api/v2/frames/clients/x/power"], ["POST", "/api/v2/frames/clients/x/power"]]);
+  for (const { method, path } of calls) assert.ok(routes.some((route) => route.method === method && route.regex.test(path)), `${method} ${path} is a frames route`);
+  // … and the one query the page sends with the record's question is the route's own.
+  assert.match(source, /call\("GET", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/power\?intervals=\$\{intervals\}`\)/);
+  // Without its routes a call is not let through: what this test proves of every call it proves of these two.
+  const without = routes.filter((route) => !route.regex.test("/api/v2/frames/clients/x/power"));
+  assert.deepEqual(calls.filter(({ method, path }) => !without.some((route) => route.method === method && route.regex.test(path))).map(({ method, path }) => `${method} ${path}`).sort(), ["GET /api/v2/frames/clients/x/power", "POST /api/v2/frames/clients/x/power"]);
   // Pictures the page shows.
   for (const path of ["/api/v2/frames/clients/x/preview.png", "/api/v2/frames/clients/x/wedge.png", "/api/v2/frames/photos/x.jpg"])
     assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(path)), path);
@@ -341,8 +430,6 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
       paintPaper: noop,
       // What comes next, "Try out" and the battery (PIXD-219) have theirs.
       paintNext: noop, paintTry: noop, paintPower: noop,
-      // No card is on these frames, or still on them (the drawing keeps a card's picture while it is: parts.js cardStays).
-      cardWaits: () => false, cardStays: () => "",
       typedField: () => false, sigOf: blank,
     },
   );
@@ -374,7 +461,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
   }
 });
 
-test("frames page (PIXD-219): the drawing keeps a card's picture while the frame still has that card after something else was chosen, and lets go of it once the frame fetched", async () => {
+test("frames page (PIXD-219): the drawing is the render the frame was handed, by its key: a look set since, a card asked for and a photo chosen do not change it; it changes when the frame fetched", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const openpaper = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
   /** @type {Record<string, any>} */
@@ -383,51 +470,80 @@ test("frames page (PIXD-219): the drawing keeps a card's picture while the frame
   const data = { album: { set: true, photos: 4 }, render: { frames: { paper: { showing: { guid: "a", previewKey: "key-a" }, next: null } } } };
   const paintDevice = runInNewContext(`${functionSource(source, "pictureOf")}\n${functionSource(source, "paintDevice")}\npaintDevice`, {
     data, setAttr, setHtml, tabletStyle, GUID: /^$/,
-    openPaperPreview: openpaper.openPaperPreview, cardWaits: parts.cardWaits, cardStays: parts.cardStays, deviceEmptyHtml: parts.deviceEmptyHtml,
+    openPaperPreview: openpaper.openPaperPreview, deviceEmptyHtml: parts.deviceEmptyHtml,
+    // (What a page before this had beside them, so that this test runs against that one too and fails on what it draws.)
+    cardWaits: parts.cardWaits, ...(parts.cardStays ? { cardStays: parts.cardStays } : {}),
     cq: (/** @type {any} */ _card, /** @type {string} */ selector) => (slots[selector] ??= fakeEl()),
   });
-  const frame = (/** @type {Record<string, unknown>} */ more) => ({ name: "paper", type: "openpaper", capabilities: ["images"], settings: {}, effectiveOrientation: { buffer: 0 }, render: { guid: "a", state: "ready" }, testCard: false, cardKey: null, pictureActions: [], ...more });
-  const action = (/** @type {string} */ kind, /** @type {string} */ status) => ({ kind, status });
+  /** A render as pixdcon keeps it: the panel from a distance, upright. @param {string} key */
+  const kept = (key) => `/api/v2/frames/renders/${key}.webp?turn=0`;
+  const photo = (/** @type {string} */ guid, /** @type {string} */ key) => ({ kind: "photo", guid, taken: "2026-08-14", key, look: "natural", mixing: "feedback", confirmedAt: null });
+  const frame = (/** @type {Record<string, unknown>} */ more) => ({ name: "paper", type: "openpaper", capabilities: ["images"], settings: { look: "natural" }, effectiveOrientation: { buffer: 0 }, render: { id: "key-a", guid: "a", state: "ready" }, testCard: false, cardKey: null, pictureActions: [], handed: photo("a", "key-a"), ...more });
+  const fresh = (/** @type {any} */ of) => ({ frame: of, imgKey: "", imgShown: false, imgState: "empty", imgFails: 0, retryAt: 0, imgRender: "" });
   /** @type {any} */
-  const card = { frame: frame({}), imgKey: "", imgShown: false, imgState: "empty", imgFails: 0, retryAt: 0, imgRender: "", cardPic: null };
+  const card = fresh(frame({}));
   const img = () => slots[".dv-img"];
   const said = () => slots[".dv-empty"].innerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  // A photo: its picture.
+  /** Paint, with the picture's address made visible when it was not asked for again. */
+  const paint = () => {
+    img().src = "untouched";
+    paintDevice(card, 0);
+    return [card.imgKey, img().src, img().hidden, card.imgState];
+  };
+  // A photo: the render it was handed. (It loads: the page's picture handler shows it.)
   paintDevice(card, 0);
-  assert.deepEqual([card.imgKey, img().src, card.cardPic], ["key-a", "/api/v2/frames/clients/paper/preview.png?photo=a&r=key-a", null]);
-  // A test card on the frame: its picture, which the page remembers.
-  card.frame = frame({ testCard: true, cardKey: "card-1", pictureActions: [action("Test card", "delivered")] });
-  paintDevice(card, 0);
-  assert.deepEqual([card.imgKey, img().src, card.cardPic?.key], ["card-1", "/api/v2/frames/clients/paper/preview.png?r=card-1", "card-1"]);
-  // (It loaded: the page's picture handler shows it.)
+  assert.deepEqual([card.imgKey, img().src, card.imgState], ["key-a", kept("key-a"), "loading"]);
   [card.imgShown, card.imgState, img().hidden] = [true, "ready", false];
-  // A photo is chosen: pixdcon offers the card no longer, the frame still has it until it fetches. The picture stays as
-  // it is: not asked for again, not taken away, and the photo given before the card does not come back into the drawing.
-  card.frame = frame({ pictureActions: [action("Test card", "delivered"), action("Next photo", "pending")] });
+  // PIXD-219 r2 (2): its look is changed while the frame sleeps. pixdcon's photo pointer has today's render and the
+  // frame gets that next; the panel has what it was handed. The drawing stays: nothing is asked for.
+  card.frame = frame({ settings: { look: "vivid" }, render: { id: "key-a-vivid", guid: "a", state: "ready", look: "vivid" } });
+  data.render.frames.paper.showing = { guid: "a", previewKey: "key-a-vivid" };
+  assert.deepEqual(paint(), ["key-a", "untouched", false, "ready"]);
+  // A photo is chosen, a test card is asked for: neither is on the frame before it fetches.
   data.render.frames.paper.next = { guid: "b", previewKey: "key-b" };
-  img().src = "untouched";
+  card.frame = frame({ render: { id: "key-b", guid: "b", state: "ready" }, pictureActions: [{ kind: "Choose photo", status: "pending" }] });
+  assert.deepEqual(paint(), ["key-a", "untouched", false, "ready"]);
+  data.render.frames.paper.next = null;
+  card.frame = frame({ testCard: true, cardKey: "test-1", render: { id: "key-card", guid: "test-card", state: "ready" } });
+  assert.deepEqual(paint(), ["key-a", "untouched", false, "ready"]);
+  // The frame fetched the test card: that render is drawn.
+  const cardOn = { kind: "card", guid: null, key: "key-card", look: "natural", mixing: "feedback", confirmedAt: null };
+  card.frame = frame({ testCard: true, cardKey: "test-1", render: { id: "key-card", guid: "test-card", state: "ready" }, handed: cardOn });
   paintDevice(card, 0);
-  assert.deepEqual([card.imgKey, img().src, img().hidden, card.imgState, card.cardPic?.key], ["card-1", "untouched", false, "ready", "card-1"]);
-  // The frame fetched: the chosen photo is on it, and the card's picture is let go.
-  card.frame = frame({ render: { guid: "b", state: "ready" }, pictureActions: [action("Test card", "delivered"), action("Next photo", "sent")] });
-  data.render.frames.paper = { showing: { guid: "b", previewKey: "key-b" }, next: null };
-  paintDevice(card, 0);
-  assert.deepEqual([card.imgKey, img().src, card.cardPic], ["key-b", "/api/v2/frames/clients/paper/preview.png?photo=b&r=key-b", null]);
-  // A page that was opened while the card is still there has no picture of it: none is drawn (never the photo from
-  // before the card), and the drawing says what is on the frame.
+  assert.deepEqual([card.imgKey, img().src, img().hidden, card.imgState], ["key-card", kept("key-card"), true, "loading"]);
+  [card.imgShown, card.imgState, img().hidden] = [true, "ready", false];
+  // PIXD-219 r2 (3): a comparison is asked for before the frame wakes again. The test card is still on the panel:
+  // it stays in the drawing (the photo from before the card does not come back into it).
+  card.frame = frame({ testCard: true, cardKey: "comparison-1", comparison: { guid: "a", state: "ready", offered: false, deliveredAt: null }, render: { id: "key-cmp", guid: "a", state: "ready" }, handed: cardOn });
+  assert.deepEqual(paint(), ["key-card", "untouched", false, "ready"]);
+  // … also when something else was chosen instead, and for a page that is opened only now: the picture is
+  // pixdcon's, by the key of what it handed out. The page remembers nothing of it.
+  card.frame = frame({ render: { id: "key-b", guid: "b", state: "ready" }, pictureActions: [{ kind: "Test card", status: "delivered" }, { kind: "Next photo", status: "pending" }], handed: cardOn });
+  assert.deepEqual(paint(), ["key-card", "untouched", false, "ready"]);
   /** @type {any} */
-  const late = { frame: frame({ pictureActions: [action("Comparison card", "sent"), action("Photo again", "pending")] }), imgKey: "", imgShown: false, imgState: "empty", imgFails: 0, retryAt: 0, imgRender: "", cardPic: null };
+  const late = fresh(card.frame);
   delete slots[".dv-img"];
   paintDevice(late, 0);
-  assert.deepEqual([late.imgKey, img().hidden, late.imgState, img().src], ["", true, "empty", undefined]);
-  assert.equal(said(), "Comparison On the frame until its next fetch.");
-  // A card that is only on its way is not remembered: the frame does not have it yet.
-  /** @type {any} */
-  const waiting = { frame: frame({ testCard: true, cardKey: "card-2", pictureActions: [action("Test card", "pending")] }), imgKey: "", imgShown: false, imgState: "empty", imgFails: 0, retryAt: 0, imgRender: "", cardPic: null };
-  paintDevice(waiting, 0);
-  assert.equal(waiting.cardPic, null);
-  // Another type of frame has no card to keep.
-  assert.match(functionSource(source, "paintDevice"), /if \(frame\.type === "openpaper"\) \{\s*if \(frame\.testCard && !cardWaits\(frame\)\) card\.cardPic = want;\s*else if \(cardStays\(frame\)\) want = card\.cardPic;\s*else card\.cardPic = null;\s*\}/);
+  assert.deepEqual([late.imgKey, img().src, late.imgState], ["key-card", kept("key-card"), "loading"]);
+  assert.equal(said(), "Loading the picture…");
+  // The frame fetched: what it was handed then is drawn.
+  card.frame = frame({ render: { id: "key-c", guid: "c", state: "ready" }, handed: photo("b", "key-b") });
+  paintDevice(card, 0);
+  assert.deepEqual([card.imgKey, img().src], ["key-b", kept("key-b")]);
+  // PIXD-219 r2 (4): the photo it has was removed. Nothing is drawn (it is not shown again), and the drawing says
+  // what is on the frame, not that nothing is.
+  card.frame = frame({ render: { id: "key-c", guid: "c", state: "ready" }, handed: { ...photo("b", "key-b"), guid: null, key: null } });
+  data.render.frames.paper = { showing: null, next: { guid: "c", previewKey: "key-c" } };
+  paintDevice(card, 0);
+  assert.deepEqual([card.imgKey, img().hidden, card.imgState, img().hasAttribute("src")], ["", true, "empty", false]);
+  assert.equal(said(), "Photo removed It is on the frame until its next fetch.");
+  // Before its first fetch nothing was handed to it.
+  card.frame = frame({ handed: null });
+  paintDevice(card, 0);
+  assert.equal(said(), "Nothing on it yet The frame gets its first picture at its first fetch.");
+  // The page keeps no picture of a card and reckons none from the list of changes.
+  assert.doesNotMatch(source, /cardPic|cardStays/);
+  assert.doesNotMatch(await readFile(resolve(webRoot, "frames/parts.js"), "utf8"), /export function cardStays/);
 });
 
 test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it small: asked for once, shown when it loaded, tried again after a pause that doubles", async () => {
@@ -459,7 +575,10 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
     HTMLImageElement: class { static [Symbol.hasInstance](/** @type {unknown} */ target) { return target === small; } },
     paintDevice() {}, paintLook: (/** @type {any} */ c) => void looked.push(c.nx.guid), samplePicture() {},
   });
-  const frame = (/** @type {Record<string, unknown>} */ more) => ({ name: "paper", displayName: "Hallway", type: "openpaper", capabilities: ["images", "battery"], settings: { order: "date", look: "natural", dither: "feedback" }, nextFetchAt: now + 190_000, testCard: false, pictureActions: [], render: { id: "key-b", guid: "b", look: "natural", mixing: "feedback", state: "ready" }, ...more });
+  // The frame has photo a (`handed`); pixdcon hands it photo b at its next fetch (`render`).
+  const frame = (/** @type {Record<string, unknown>} */ more) => ({ name: "paper", displayName: "Hallway", type: "openpaper", capabilities: ["images", "battery"], settings: { order: "date", look: "natural", dither: "feedback" }, nextFetchAt: now + 190_000, testCard: false, pictureActions: [], render: { id: "key-b", guid: "b", look: "natural", mixing: "feedback", state: "ready" }, handed: { kind: "photo", guid: "a", taken: "2026-08-14", key: "key-a", look: "natural", mixing: "feedback", confirmedAt: now - 60_000 }, ...more });
+  // The clock of a time as the page writes it: the test says nothing of the zone of the machine it runs on.
+  const fetchAt = clockShort(now + 190_000);
   /** @type {any} */
   const card = { frame: frame({}), nx: { key: "", state: "empty", fails: 0, retryAt: 0, want: "", guid: null } };
   cards.set("paper", card);
@@ -467,7 +586,7 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
 
   // The next photo of its order, which pixdcon renders ahead: it comes with the frame's next fetch, counted down.
   api.paintNext(card, now);
-  assert.deepEqual([slots[".fn"].hidden, words(".fn-when"), words(".fn-t")], [false, "14:32 in 3:10", "The next photo by date"]);
+  assert.deepEqual([slots[".fn"].hidden, words(".fn-when"), words(".fn-t")], [false, `${fetchAt} in 3:10`, "The next photo by date"]);
   assert.match(slots[".fn-when"].innerHTML, /data-op-countdown="\d+"/, "the page's ticker counts it down");
   assert.deepEqual([small.src, small.hidden, thumb.hidden, thumb.getAttribute("data-state"), thumb.getAttribute("data-rot")], ["/api/v2/frames/clients/paper/preview.png?photo=b&r=key-b", true, false, "loading", "90"]);
   assert.deepEqual({ ...card.nx }, { key: "key-b", state: "loading", fails: 0, retryAt: 0, want: "b", guid: null });
@@ -492,6 +611,7 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
 
   // Another picture comes (a photo chosen in the page): the one on screen is not it, and it is asked for.
   data.render.frames.paper.next = { guid: "c", taken: "2026-08-03", index: 5, previewKey: "key-c" };
+  card.frame = frame({ render: { id: "key-c", guid: "c", look: "natural", mixing: "feedback", state: "ready" }, pictureActions: [{ kind: "Choose photo", status: "pending" }] });
   api.paintNext(card, now);
   assert.deepEqual([small.src, small.hidden, card.nx.state, card.nx.want, card.nx.guid], ["/api/v2/frames/clients/paper/preview.png?photo=c&r=key-c", true, "loading", "c", null]);
   assert.equal(words(".fn-t"), "Chosen photo · taken 3 Aug 2026 · 5/24 as the frame · Natural · Feedback Keep its own order");
@@ -507,21 +627,38 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
   assert.deepEqual([card.nx.fails, card.nx.retryAt - clock], [2, 8000]);
   assert.match(functionSource(source, "tick"), /if \(card\.nx\.state === "failed" && now >= card\.nx\.retryAt\) stale = true;/);
 
-  // No change is due (paused): the word in the place of the time, when the frame fetches all the same, and no small picture.
+  // A small picture that failed is asked for again at once when its render becomes ready, not only after the pause.
+  card.frame = frame({ render: { id: "key-c", guid: "c", look: "natural", mixing: "feedback", state: "rendering" }, pictureActions: [{ kind: "Choose photo", status: "pending" }] });
+  api.paintNext(card, clock);
+  assert.equal(card.nx.state, "failed");
+  card.frame = frame({ render: { id: "key-c", guid: "c", look: "natural", mixing: "feedback", state: "ready" }, pictureActions: [{ kind: "Choose photo", status: "pending" }] });
+  api.paintNext(card, clock);
+  assert.deepEqual([card.nx.state, small.src], ["loading", "/api/v2/frames/clients/paper/preview.png?photo=c&r=key-c&t=2"]);
+
+  // No change is due (paused; pixdcon hands the frame the picture it has): the word in the place of the time, when
+  // the frame fetches all the same, and no small picture.
   data.render.frames.paper.next = null;
-  card.frame = frame({ paused: true, pauseTaken: true });
+  const held = { id: "key-a", guid: "a", look: "natural", mixing: "feedback", state: "ready" };
+  card.frame = frame({ paused: true, pauseTaken: true, render: held });
   api.paintNext(card, clock);
   assert.deepEqual([slots[".fn-when"].innerHTML, thumb.hidden, small.hidden, small.hasAttribute("src")], ["<b>Paused</b>", true, true, false]);
   assert.deepEqual({ ...card.nx }, { key: "", state: "empty", fails: 0, retryAt: 0, want: "", guid: null });
   assert.equal(small.getAttribute("alt"), "");
-  // The next fetch brings no other photo: the photo's own next change is the time.
-  card.frame = frame({ render: { id: "key-a", guid: "a", look: "natural", mixing: "feedback", state: "ready" } });
+  // PIXD-219 r2 (5): the next fetch brings nothing new. Said as that, with when the frame fetches; no time of a
+  // change stands where the time of what comes would, and no photo is promised.
+  card.frame = frame({ render: held });
   api.paintNext(card, clock);
-  assert.equal(words(".fn-when"), "15:28");
+  assert.deepEqual([slots[".fn-when"].innerHTML, thumb.hidden], ["<b>Stays</b>", true]);
+  assert.match(words(".fn-t"), new RegExp(`^Nothing new at its next fetch Next fetch ${fetchAt} · in \\d:\\d\\d$`));
+  assert.doesNotMatch(functionSource(source, "paintNext"), /nextChangeAt|"change"/, "the page reckons no change of its own");
+  // The frame's settings were changed while it sleeps: the same photo comes anew, small beside the one it has.
+  card.frame = frame({ settings: { order: "date", look: "vivid", dither: "feedback" }, render: { id: "key-a-vivid", guid: "a", look: "vivid", mixing: "feedback", state: "ready" } });
+  api.paintNext(card, clock);
+  assert.deepEqual([words(".fn-t"), small.src, thumb.hidden], ["The same photo, rendered anew as the frame · Vivid · Feedback", "/api/v2/frames/clients/paper/preview.png?photo=a&r=key-a-vivid", false]);
   // Nothing to come at all: the block is out of sight.
   data.album = { set: false, photos: 0 };
   data.render.frames.paper = { showing: null, next: null };
-  card.frame = frame({ render: null });
+  card.frame = frame({ render: null, handed: null });
   api.paintNext(card, clock);
   assert.equal(slots[".fn"].hidden, true);
   // An Inkplate: its photo chosen to come has its picture too, by the same address.
@@ -818,6 +955,8 @@ async function chooserRig(options = {}) {
     call,
     updateCard: () => void (seen.updated += 1),
     paintPanel() {},
+    paintTry() {},
+    paintPointer() {},
     // The battery's questions (PIXD-219) are the card's too (askOn): their slot is painted with the others.
     paintBatteries() {},
     ASKS: runInNewContext(`${source.match(/const ASKS = [^\n]+\n/)?.[0]}\nASKS`),
@@ -888,7 +1027,7 @@ test("a frame's page (PIXD-219): the frame with what is on it, Try out folded aw
   const data = { album: { set: true, photos: 40 } };
   const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
   assert.ok(commandsSource);
-  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "photosHref")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "photosHref")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
     data, esc, icon, setAttr, setClass, setHtml,
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
@@ -935,15 +1074,24 @@ test("a frame's page (PIXD-219): the frame with what is on it, Try out folded aw
     assert.doesNotMatch(html.slice(0, html.indexOf('class="fp-g fp-admin"')), /fp-pass|fc-remove|op-credentials/, "nothing of it among the everyday actions");
     // No loose status paragraphs, no stack of buttons, no dropdown.
     assert.doesNotMatch(html, /op-mode-status|op-actions|op-picker|<select/);
-    // "Up next": its name, the place for when, and the small picture of what comes beside its lines. The picture's
-    // halves step like Previous and Next, for the pointer: an e-paper frame's on that small picture (the photo to
-    // come is what they step), the iPad's on its own picture (its show steps at once).
+    // "Up next": its name, the place for when, and the small picture of what comes beside its lines.
     const upNext = html.slice(html.indexOf('class="fp-g fn"'), html.indexOf('class="fp-g fp-pic"'));
-    assert.match(upNext, /<div class="fn-h"><h4 class="fp-h" id="fx1-g-next">Up next<\/h4><span class="fn-when"><\/span><\/div>\s*<div class="fn-b">\s*<span class="fn-th" data-kind="\w+" data-rot="0" data-state="empty" hidden><img class="fn-img" alt="" decoding="async" hidden>/);
-    assert.equal(upNext.includes('class="dv-half"'), type !== "ipad", `${type}: the halves of what comes next`);
-    assert.equal(html.slice(html.indexOf('class="dv"'), html.indexOf('class="dv-cap"')).includes('class="dv-half"'), type === "ipad", `${type}: the halves of its own picture`);
+    assert.match(upNext, /<div class="fn-h"><h4 class="fp-h" id="fx1-g-next">Up next<\/h4><span class="fn-when"><\/span><\/div>\s*<div class="fn-b">\s*<span class="fn-th" data-kind="\w+" data-rot="0" data-state="empty" hidden><img class="fn-img" alt="" decoding="async" hidden><\/span>/);
+    // PIXD-219 r2 (16): the halves of the frame's own picture step like Previous and Next, for the pointer, on
+    // every type of frame as before the redesign (an iPad's show steps at once, an e-paper frame's steps the photo
+    // that comes). They had moved to the small picture of what comes, which is not there in ordinary states (a
+    // paused show, nothing new to come).
+    assert.equal(upNext.includes('class="dv-half"'), false, `${type}: none on the small picture`);
+    assert.equal((html.slice(html.indexOf('class="dv"'), html.indexOf('class="dv-cap"')).match(/class="dv-half"/g) ?? []).length, 2, `${type}: the halves of its own picture`);
     assert.equal((html.match(/class="dv-half"/g) ?? []).length, 2, "one pair");
     assert.equal(upNext.includes('<div class="fn-look" hidden></div>'), type === "openpaper", `${type}: the look of a photo chosen to come`);
+    // PIXD-219 r2 (9): how a change of a photo's look went is said under the field it was made in: the one under
+    // the picture is in the frame's own column, which every tab shows.
+    assert.equal(html.slice(html.indexOf('class="dv-cap"'), html.indexOf('class="fp-try"')).includes('<div class="fp-look" hidden></div><p class="fp-note fp-look-note slot" role="status" aria-live="polite"></p>'), type === "openpaper", type);
+    assert.equal(upNext.includes('<div class="fn-look" hidden></div><p class="fp-note fn-look-note slot" role="status" aria-live="polite"></p>'), type === "openpaper", type);
+    // PIXD-219 r2 (10): what the settings' line has to tell a screen reader is said in a line of the card that
+    // stays while the form is built anew, right after the form.
+    assert.match(html, /<div class="fc-settings" id="fx1-more"><\/div>\s*<p class="vh fs-live" aria-live="polite"><\/p>/);
     // The battery: a section of its own after the settings, out of sight until pixdcon says something of it.
     assert.match(html, /<section class="pw" aria-labelledby="fx1-g-pw" hidden>\s*<h4 class="fp-h" id="fx1-g-pw" tabindex="-1">Battery<\/h4>/);
 
@@ -1058,7 +1206,7 @@ test("a frame's page (PIXD-219): the frame with what is on it, Try out folded aw
     /else if \(act === "cmd"\) await sendCommand\(button, name\);/,
     /else if \(act === "pick"\) await pickNext\(button, name\);/,
     /else if \(act === "crops" && card\) await inspectCrops\(card\.el, card\.frame, refresh\);/,
-    /else if \(act\?\.startsWith\("op-"\)\) await openPaperAction\(act, card\);/,
+    /else if \(act\?\.startsWith\("op-"\)\) await openPaperAction\(act, card, button\);/,
     /else if \(act === "send"\) openSendFor\(card\);/,
     /else if \(act === "sent-remove"\) await removeDrawn\(card, button\.dataset\.guid \?\? ""\);/,
     /\} else if \(act === "remove-yes"\) await removeFrame\(name\);/,
@@ -1309,7 +1457,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
   const data = { album: { set: true, photos: 40 } };
   const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
   assert.ok(commandsSource);
-  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "photosHref")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "photosHref")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
     data, esc, icon, setAttr, setClass, setHtml,
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
@@ -1539,7 +1687,7 @@ test("look: rapidly reverting a pending own look reports the final saved choice"
   await first;
   assert.deepEqual(sent, ["vivid", null]);
   assert.equal(card.frame.photoLooks.A, undefined);
-  assert.equal(card.cmdNote.text, "The frame's look again");
+  assert.deepEqual([card.lookNote.text, card.lookNote.tone, card.lookNote.guid, card.lookNote.where], ["The frame's look again", "ok", "A", "now"]);
 });
 
 test("look (PIXD-193): the settings say the look is for all photos and where one photo gets its own; \"Look for this photo\" is the gallery's field, under the picture for the photo on the frame and beside Up next for one chosen to come, set in place, and saves with its request", async () => {
@@ -1547,7 +1695,9 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   const looksModule = await import(new URL("../../web/frames/looks.js", import.meta.url).href);
   const { CLIENT_TYPES, defaultsOf } = await import("../../src/frames/schema.js");
   const schema = CLIENT_TYPES.openpaper.settings;
-  const frame = { name: "paper", type: "openpaper", displayName: "Paper", capabilities: ["images", "battery"], schema, settings: defaultsOf(schema), photoLooks: /** @type {Record<string, string>} */ ({}), testCard: false, comparison: null };
+  /** What the frame was handed (PIXD-219): the photo that is on it. @param {string} guid */
+  const has = (guid) => ({ kind: "photo", guid, taken: "2026-08-14", key: `key-${guid}`, look: "natural", mixing: "feedback", confirmedAt: 1 });
+  const frame = { name: "paper", type: "openpaper", displayName: "Paper", capabilities: ["images", "battery"], schema, settings: defaultsOf(schema), photoLooks: /** @type {Record<string, string>} */ ({}), testCard: false, comparison: null, handed: /** @type {any} */ (has("AAAA-1")) };
   // Settings: the heading and its first line.
   const picture = looksModule.pictureHtml("fx1", frame, { rows: {} });
   assert.match(picture, /<span class="fs-label" id="fx1-look-l">Look for all photos<\/span>/);
@@ -1562,7 +1712,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   const cardHtml = runInNewContext(`${functionSource(source, "cardHtml")}\ncardHtml`, { esc, icon });
   const skeleton = cardHtml(frame, "fx1");
   assert.match(skeleton, /<p class="dv-cap"><\/p>\s*<div class="fp-status"[^>]*><\/div>\s*<p class="vh fp-live" aria-live="polite"><\/p>\s*<div class="fp-look" hidden><\/div>/);
-  assert.match(skeleton, /<div class="fn-t"><\/div>\s*<\/div>\s*<div class="fn-look" hidden><\/div>\s*<\/section>/);
+  assert.match(skeleton, /<div class="fn-t"><\/div>\s*<\/div>\s*<div class="fn-look" hidden><\/div><p class="fp-note fn-look-note slot" role="status" aria-live="polite"><\/p>\s*<\/section>/);
   assert.doesNotMatch(cardHtml({ name: "inkplate6", type: "inkplate", capabilities: ["images"] }, "fx2"), /fp-look|fn-look/);
   assert.doesNotMatch(cardHtml({ name: "ipad-wz", type: "ipad", capabilities: ["commands"] }, "fx3"), /fp-look|fn-look/);
   // The field is the gallery's: the same markup but for the class that says whose photo it is for.
@@ -1605,15 +1755,17 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
     closest: () => ({ getAttribute: () => "paper" }), src: "/A", currentSrc: "/A", complete: true,
   });
   image.setAttribute("src", "/A");
-  const names = ["sendPhotoLook", "savePhotoLook", "setDrawnLook", "lookNoteOnCard", "lookField", "paintLook", "onInput", "paintDevice", "onPicture"];
+  // Where how a look's change went is said (PIXD-219 r2, 9): under each field; and "Up next" itself, which may be out of sight.
+  const notes = /** @type {Record<string, any>} */ ({ ".fp-look-note": fakeEl({ className: "fp-note fp-look-note slot" }), ".fn-look-note": fakeEl({ className: "fp-note fn-look-note slot" }), ".fn": fakeEl(), ".dv-note": fakeEl({ className: "dv-note slot" }) });
+  const names = ["sendPhotoLook", "savePhotoLook", "setDrawnLook", "lookField", "paintNote", "paintLook", "onInput", "paintDevice", "onPicture"];
   const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
     data, cards, HTMLElement: Select, HTMLInputElement: class {}, HTMLSelectElement: Select,
     HTMLImageElement: class { static [Symbol.hasInstance](/** @type {unknown} */ target) { return target === image; } },
-    root: { isConnected: true }, deviceEmptyHtml: () => "", pictureOf: () => ({ key: "B", src: "/B" }), cardWaits: () => false, cardStays: () => "",
+    root: { isConnected: true }, deviceEmptyHtml: () => "", pictureOf: () => ({ key: "B", src: "/B" }),
     lookOf: looksModule.lookOf, lookFieldHtml: looksPart.lookFieldHtml, drawnPhoto: rendersPart.drawnPhoto, chosenPhoto: rendersPart.chosenPhoto,
-    setHtml, setAttr, reason,
+    setHtml, setAttr, setClass, icon, esc, reason,
     cq: (/** @type {any} */ _card, /** @type {string} */ selector) =>
-      selector === ".fp-look" ? now.slot : selector === ".fn-look" ? next.slot : selector === ".dv-img" ? image : fakeEl(),
+      selector === ".fp-look" ? now.slot : selector === ".fn-look" ? next.slot : selector === ".dv-img" ? image : (notes[selector] ?? fakeEl()),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
     call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
       requests.push([method, path, JSON.parse(JSON.stringify(body))]);
@@ -1641,6 +1793,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   // The frame got another photo: that one is drawn now, and the field is that photo's, once its picture is there.
   const opened = now.select;
   data.render.frames.paper.showing = { guid: "AAAA-2", taken: "2026-08-03" };
+  card.frame = { ...card.frame, handed: has("AAAA-2") };
   api.paintDevice(card, 0);
   api.paintLook(card);
   assert.deepEqual([image.src, image.hidden, card.imgShown], ["/B", true, false]);
@@ -1693,8 +1846,16 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   assert.equal(next.slot.hidden, true);
   data.render.frames.paper.next = null;
   card.nx = { ...card.nx, want: "", guid: null };
-  // A test card or a comparison is no photo: no field. Nor before the frame was offered one.
-  for (const [more, rendering] of /** @type {Array<[Record<string, unknown>, any]>} */ ([[{ testCard: true }, data.render.frames.paper], [{ testCard: true, comparison: { guid: "AAAA-1" } }, data.render.frames.paper], [{}, { showing: null, next: null }]])) {
+  // A test card or a comparison is no photo: no field, whether it is asked for or on the frame. Nor before the
+  // frame was handed a picture, and none for a photo that is gone (removed while the frame sleeps).
+  for (const [more, rendering] of /** @type {Array<[Record<string, unknown>, any]>} */ ([
+    [{ testCard: true }, data.render.frames.paper],
+    [{ testCard: true, comparison: { guid: "AAAA-1" } }, data.render.frames.paper],
+    [{ handed: { ...has("AAAA-1"), kind: "card", guid: null } }, data.render.frames.paper],
+    [{ handed: { ...has("AAAA-1"), kind: "comparison" } }, data.render.frames.paper],
+    [{ handed: { ...has("AAAA-1"), guid: null, key: null } }, { showing: null, next: null }],
+    [{ handed: null }, { showing: null, next: null }],
+  ])) {
     card.frame = { ...frame, ...more };
     data.render.frames.paper = rendering;
     api.paintLook(card);
@@ -1707,19 +1868,38 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   const select = now.select;
 
   // A choice in it: the chooser's request, for the photo the field stood for; the answer shows at once.
+  const wrote = (/** @type {string} */ selector) => [notes[selector].innerHTML.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, "").replaceAll("&#39;", "'"), notes[selector].className.endsWith(" bad")];
   await api.setDrawnLook(card, "AAAA-1", "vivid");
   assert.deepEqual(requests, [["PATCH", "/api/v2/frames/clients/paper/photos/AAAA-1/look", { look: "vivid" }]]);
-  assert.deepEqual([JSON.parse(JSON.stringify(card.frame.photoLooks)), card.cmdNote.text, card.cmdNote.tone, select.value, state.updated, state.refreshed, card.looks.size], [{ "AAAA-1": "vivid" }, "Own look saved", "ok", "vivid", 1, 1, 0]);
+  assert.deepEqual([JSON.parse(JSON.stringify(card.frame.photoLooks)), card.lookNote.text, card.lookNote.tone, select.value, state.updated, state.refreshed, card.looks.size], [{ "AAAA-1": "vivid" }, "Own look saved", "ok", "vivid", 1, 1, 0]);
+  // PIXD-219 r2 (9): how it went is said right under the field, which stands in the frame's own column on every
+  // tab. Not in the Picture group's line, which only Content shows: there a failure was said to nobody.
+  assert.deepEqual([wrote(".fp-look-note"), wrote(".fn-look-note"), card.cmdNote], [["Own look saved", false], ["", false], null]);
   // The caption's "Use the frame's look", and the field's first choice: null.
   await api.setDrawnLook(card, "AAAA-1", null);
   assert.deepEqual(requests.at(-1), ["PATCH", "/api/v2/frames/clients/paper/photos/AAAA-1/look", { look: null }]);
-  assert.deepEqual([JSON.parse(JSON.stringify(card.frame.photoLooks)), card.cmdNote.text, select.value], [{}, "The frame's look again", ""]);
-  // Not saved: said in the Picture group's line, and the field shows what pixdcon has.
+  assert.deepEqual([JSON.parse(JSON.stringify(card.frame.photoLooks)), card.lookNote.text, select.value], [{}, "The frame's look again", ""]);
+  // Not saved: said under the field, as what went wrong, and the field shows what pixdcon has.
   state.fail = "Unknown look";
   select.value = "grain";
   await api.setDrawnLook(card, "AAAA-1", "grain");
-  assert.deepEqual([card.lookNote.text, card.lookNote.tone, JSON.parse(JSON.stringify(card.frame.photoLooks)), select.value], ["The look was not saved: Unknown look", "bad", {}, ""]);
+  assert.deepEqual([card.lookNote.text, card.lookNote.tone, card.lookNote.where, JSON.parse(JSON.stringify(card.frame.photoLooks)), select.value], ["The look was not saved: Unknown look", "bad", "now", {}, ""]);
+  assert.deepEqual([wrote(".fp-look-note"), wrote(".fn-look-note"), card.cmdNote], [["The look was not saved: Unknown look", true], ["", false], null]);
+  // Asked beside "Up next" (the look of a photo that is to come): said there, under that field; and under the
+  // picture once "Up next" has nothing to say any more and is out of sight.
+  await api.setDrawnLook(card, "AAAA-3", "grain", "next");
+  assert.deepEqual([wrote(".fp-look-note"), wrote(".fn-look-note")], [["", false], ["The look was not saved: Unknown look", true]]);
+  notes[".fn"].hidden = true;
+  api.paintLook(card);
+  assert.deepEqual([wrote(".fp-look-note"), wrote(".fn-look-note")], [["The look was not saved: Unknown look", true], ["", false]]);
+  notes[".fn"].hidden = false;
+  // Saved after all: why it was not is no longer said.
   state.fail = "";
+  await api.setDrawnLook(card, "AAAA-3", null, "next");
+  assert.deepEqual([wrote(".fp-look-note"), wrote(".fn-look-note")], [["", false], ["The frame's look again", false]]);
+  card.lookNote = null;
+  api.paintLook(card);
+  assert.deepEqual([wrote(".fp-look-note"), wrote(".fn-look-note")], [["", false], ["", false]]);
   // Nothing without a photo, and nothing while the frame is being removed.
   const sent = requests.length;
   await api.setDrawnLook(card, "", "vivid");
@@ -1727,11 +1907,14 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   assert.equal(requests.length, sent);
 
   // The page's handlers send it there: the field's input, and the caption's button, each with the photo it carries.
-  assert.match(functionSource(source, "onInput"), /setDrawnLook\(shown, target\.dataset\.guid \?\? "", target\.value \|\| null\)/);
-  assert.match(functionSource(source, "onClick"), /else if \(act === "look-frame"\) await setDrawnLook\(card, button\.dataset\.guid \?\? "", null\);/);
+  assert.match(functionSource(source, "onInput"), /if \(shown && where\) void setDrawnLook\(shown, target\.dataset\.guid \?\? "", target\.value \|\| null, where\);/);
+  assert.match(functionSource(source, "onClick"), /else if \(act === "look-frame"\) await setDrawnLook\(card, button\.dataset\.guid \?\? "", null, button\.closest\("\.fn"\) \? "next" : "now"\);/);
+  // The Picture group's note is the last command's alone.
+  assert.match(functionSource(source, "paintCommands"), /const note = card\.cmdNote;\s*paintNote\(slotNote, note\);/);
+  assert.doesNotMatch(source, /function cardNote|function lookNoteOnCard/);
   assert.match(functionSource(source, "paintPaper"), /paperCaptionHtml\([^;]+;\s*(?:\/\/[^\n]*\n\s*)*paintLook\(card\);/, "painted with the caption it belongs to");
   // The wording is one vocabulary in the three places: the settings, the picture, the chooser.
-  const caption = rendersPart.paperCaptionHtml({ ...frame, photoLooks: { "AAAA-1": "vivid" } }, { showing: { guid: "AAAA-1", taken: "2026-08-14" } }, { looks: undefined, now: 0 });
+  const caption = rendersPart.paperCaptionHtml({ ...frame, photoLooks: { "AAAA-1": "vivid" }, handed: { ...has("AAAA-1"), look: "vivid" } }, { showing: { guid: "AAAA-1", taken: "2026-08-14" } }, { looks: undefined, now: 0 });
   assert.match(caption, /own look · Vivid/);
   assert.match(caption, /data-act="look-frame" data-name="paper" data-guid="AAAA-1">Use the frame's look<\/button>/);
   assert.match(rendersPart.paperCaptionHtml(frame, { showing: { guid: "AAAA-1", taken: "2026-08-14" } }, { looks: undefined, now: 0 }), /as the frame · Natural · Feedback/);
@@ -1744,6 +1927,9 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   assert.match(css, /\.p-frames \.fx-card\[data-open\] \.fc-device > \.fp-look\{margin-top:12px\}/, "under the picture, a row of its own");
   assert.match(css, /\.p-frames \.fn-look\{grid-column:2 \/ -1;grid-row:3\}/, "beside \"Up next\", under its lines");
   assert.match(css, /\.p-frames \.fx-card:not\(\[data-open\]\) :is\(\.fn,\.pw,\.fn-look\)\{display:none\}/);
+  // The notes under the fields: a line of their own when they have something to say, none in a closed card.
+  assert.match(css, /\.p-frames :is\(\.fp-look-note,\.fn-look-note\):not\(:empty\)\{margin-top:6px\}\s*\.p-frames \.fx-card:not\(\[data-open\]\) \.fp-look-note\{display:none\}/);
+  assert.match(css, /\.p-frames \.fn-look-note\{grid-column:2 \/ -1\}/);
 });
 
 test("frame panel: New password asks in the page first; only the open question sends, Cancel and Escape never do; the tries send what they sent before", async () => {
@@ -1761,8 +1947,10 @@ test("frame panel: New password asks in the page first; only the open question s
     const buttons = [fakeEl(), fakeEl()];
     /** @type {string[]} */
     const marked = [];
+    /** What was painted when a request was through, in order. @type {string[]} */
+    const painted = [];
     /** @type {any} */
-    const card = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], settingsRev: 1 }, ask: "", removing: false, picking: false, tryNote: null, adminNote: null, el: fakeEl({ querySelectorAll: (/** @type {string} */ selector) => (selector === ".fp-try button, .fp-admin button" ? buttons : []) }) };
+    const card = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], settingsRev: 1 }, ask: "", removing: false, picking: false, tryNote: null, tryOpen: false, adminNote: null, el: fakeEl({ querySelectorAll: (/** @type {string} */ selector) => (selector === ".fp-try button, .fp-admin button" ? buttons : []) }) };
     const action = runInNewContext(`${functionSource(source, "openPaperAction")}\n${functionSource(source, "askOn")}\nopenPaperAction`, {
       call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
         requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
@@ -1777,10 +1965,12 @@ test("frame panel: New password asks in the page first; only the open question s
       paintAdmin: (/** @type {any} */ c) => void asked.push(c.ask),
       paintRemove() {},
       paintBatteries() {},
-      paintPanel() {},
+      paintPanel: () => void painted.push("panel"),
+      paintTry: () => void painted.push(`try:${card.tryOpen}`),
+      paintPointer: () => void painted.push("pointer"),
       ...deps,
     });
-    return { action, card, focused, asked, requests, buttons, marked };
+    return { action, card, focused, asked, requests, buttons, marked, painted };
   };
 
   // The real password helper, with pixdcon answering 503 to whatever reaches it.
@@ -1905,6 +2095,48 @@ test("frame panel: New password asks in the page first; only the open question s
   assert.equal(failing.card.tryNote.text, "Choose an album photo for the comparison card");
   assert.equal(failing.card.tryNote.tone, "bad");
   assert.equal(failing.card.adminNote, null);
+  // PIXD-219 r2 (9): why a try did not go through is in sight at once. Its note is inside "Try out", which is
+  // folded away: it unfolds for it now (painted right after the request), not with the next overview, by which
+  // time the note's ten seconds may be over.
+  assert.equal(failing.card.tryOpen, true);
+  assert.deepEqual(failing.painted, ["panel", "try:true", "pointer"]);
+  assert.equal(failing.card.tryNote.at, undefined, "asked for under Try out: said there");
+  // Asked for from Fine-tune's "Compare on the frame" (the button is in the settings, far from "Try out" on a
+  // phone): said beside that button as well.
+  const pointer = fakeEl({ closest: (/** @type {string} */ selector) => (selector === ".ft-cp" ? fakeEl() : null) });
+  const fromSettings = rig({ call: async () => { throw new Error("Choose an album photo for the comparison card"); } });
+  await fromSettings.action("op-comparison", fromSettings.card, pointer);
+  assert.deepEqual([fromSettings.card.tryNote.text, fromSettings.card.tryNote.at, fromSettings.card.tryOpen], ["Choose an album photo for the comparison card", "fine-tune", true]);
+  assert.deepEqual(fromSettings.painted, ["panel", "try:true", "pointer"]);
+  // A try that goes through leaves the fold as the person has it (what begins unfolds it with the overview: paintTry).
+  assert.deepEqual([tries.card.tryOpen, tries.card.tryNote, new Set(tries.painted).has("try:true")], [false, null, false]);
+  // A new password's failure is the device group's, and unfolds nothing.
+  assert.equal(real.card.tryOpen, false);
+  // The real fold, and the real pointer: the note unfolds "Try out" even when the person had folded it while a
+  // try was up; and the pointer shows the words only of a try that was asked for from it.
+  const openpaperPart = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+  const fold = fakeEl();
+  const paintTry = runInNewContext(`${functionSource(source, "paintTry")}\npaintTry`, { openPaperTesting: openpaperPart.openPaperTesting, setAttr, cq: () => fold });
+  /** @type {any} */
+  const folded = { frame: { name: "paper", type: "openpaper", testMode: { startedAt: 0, until: Date.now() + 600_000 } }, tryNote: null, tryOpen: false, tried: true };
+  paintTry(folded, Date.now());
+  assert.equal(fold.hasAttribute("open"), false, "test mode is on and the person folded it: it stays folded");
+  Object.assign(folded, { tryNote: failing.card.tryNote, tryOpen: failing.card.tryOpen });
+  paintTry(folded, Date.now());
+  assert.equal(fold.hasAttribute("open"), true);
+  const slot = fakeEl();
+  const paintPointer = runInNewContext(`${functionSource(source, "paintPointer")}\npaintPointer`, { setHtml, comparePointerHtml: rendersPart.comparePointerHtml, keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint() });
+  const formOf = { querySelector: (/** @type {string} */ selector) => (selector === ".ft-cp" ? slot : null) };
+  paintPointer({ frame: failing.card.frame, form: formOf, tryNote: fromSettings.card.tryNote });
+  assert.match(slot.innerHTML, /Compare on the frame<\/button><span class="ft-cp-n">.*<span>Choose an album photo for the comparison card<\/span><\/span>$/);
+  paintPointer({ frame: failing.card.frame, form: formOf, tryNote: failing.card.tryNote });
+  assert.doesNotMatch(slot.innerHTML, /ft-cp-n/);
+  paintPointer({ frame: failing.card.frame, form: null, tryNote: fromSettings.card.tryNote });
+  assert.match(functionSource(source, "paintPaper"), /if \(!form\) return;\s*paintPointer\(card\);/);
+  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
+  // Its line is under the name and its hint, as wide as both, in the colour of what went wrong; the button does not move for it.
+  assert.match(css, /\.p-frames \.ft-k \.ft-cp-n\{grid-column:1 \/ -1;[^}]*color:var\(--bad\)[^}]*\}/);
+  assert.match(css, /\.p-frames \.ft-k \.ft-cp:has\(\.ft-cp-n\) > \.link\{grid-column:2;grid-row:1 \/ span 2;[^}]*\}/);
 });
 
 /**
@@ -2162,9 +2394,11 @@ test("frame panel: a note with nothing to say takes no room, and what went throu
     { name: "ipad-wz", type: "ipad", capabilities: ["commands"] },
   ]) {
     const html = cardHtml(frame, "fx1");
+    // (An OpenPaper frame has two more: how a change of a photo's look went, under each of its two fields.)
+    const paper = frame.type === "openpaper";
     assert.deepEqual(
       [...html.matchAll(/<p class="((?:dv|fp)-note[^"]*)" role="status" aria-live="polite">([^<]*)<\/p>/g)].map(([, cls, inside]) => [cls, inside]),
-      [["fp-note fp-try-note slot", ""], ["dv-note slot", ""], ["fp-note pw-msg slot", ""], ["fp-note fp-admin-note slot", ""]],
+      [...(paper ? [["fp-note fp-look-note slot", ""]] : []), ["fp-note fp-try-note slot", ""], ...(paper ? [["fp-note fn-look-note slot", ""]] : []), ["dv-note slot", ""], ["fp-note pw-msg slot", ""], ["fp-note fp-admin-note slot", ""]],
       frame.type,
     );
     // The picture's note is a child of its group, after the group's name and its buttons (the order it is read in).
