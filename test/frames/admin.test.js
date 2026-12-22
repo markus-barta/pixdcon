@@ -653,6 +653,8 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   // The list of choices ends without a line; the options are in a tab of their own (PIXD-211).
   assert.match(admin, /\.adm-choices > li:last-child \.adm-choice\{border-bottom-color:transparent\}/);
   assert.match(admin, /\.adm-opts\{margin-top:16px\}/);
+  // Four tabs on the smallest phone (PIXD-211).
+  assert.match(admin, /\n@media \(max-width:400px\)\{\.adm-tab\{padding:6px 2px;font-size:13px\}\}/);
 });
 
 test("PIXD-191: every frame's pane holds between a phone and a wide window: the frame beside its panel, its caption under it, the settings across the pane", async () => {
