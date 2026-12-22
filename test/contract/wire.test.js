@@ -468,6 +468,22 @@ test("PIXD-157: a scene that subscribes the same callback to the same topic agai
   context.subscribe("heal/exact", onExact);
   assert.equal(entries(), 0);
 });
+test("PIXD-206: a scene can tell the broker's stored message from one just published", async (t) => {
+  const { gateway, broker } = await gatewayStack(t);
+  await broker.inject("mark/exact", "stored", { retain: true });
+  const context = gateway.sceneContext({ scene: "s", device: "D", token: "one" });
+  /** @type {any[]} */
+  const got = [];
+  context.subscribe("mark/exact", (...message) => got.push(message));
+  context.subscribeWildcard("mark/+", (...message) => got.push(message));
+  await until(() => got.length >= 2);
+  assert.deepEqual([...new Set(got.splice(0).map((message) => JSON.stringify(message)))], ['["stored","mark/exact",{"retain":true}]']);
+  await gateway.settle();
+  await broker.inject("mark/exact", "live", { retain: true });
+  const live = () => got.filter(([payload]) => payload === "live");
+  await until(() => live().length === 2);
+  assert.deepEqual(live(), Array(2).fill(["live", "mark/exact", { retain: false }]));
+});
 test("gateway last will: the will of the CONNECT packet is the health topic of the status base the process started with", async (t) => {
   const topics = createTopics({ statusBaseTopic: "shadow/status" });
   const { gateway, broker } = await gatewayStack(t, {

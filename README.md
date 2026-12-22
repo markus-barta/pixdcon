@@ -206,7 +206,7 @@ What such a scene may rely on (the scene API):
 | `../../lib/pixoo-image.js` | `loadPixooImage(path)`, `drawPixooImage(device, image, x, y)`                                                                                                                         |
 | Pixoo `device`          | `buf` (64×64×3 RGB), `_setPixel(x, y, r, g, b)`, `clear()`, `push()`, `setBrightness(1–100)`, `drawTextRgbaAligned(text, [x, y], rgba, align)`, `drawPixelRgba`, `drawLineRgba`, `drawRectangleRgba` |
 | Ulanzi `device`         | `drawCustom(app)`, `setBrightness(0–255)`, `clear()`, `push(frame)`                                                                                                                      |
-| `context`               | `mqtt.subscribe(topic, cb)`, `mqtt.subscribeWildcard(pattern, cb)`, `mqtt.unsubscribeAll()`, `logger`, `settings`, `deviceName`, `sceneName`                                             |
+| `context`               | `mqtt.subscribe(topic, cb)`, `mqtt.subscribeWildcard(pattern, cb)`, `mqtt.unsubscribeAll()`, `logger`, `settings`, `deviceName`, `sceneName`. `cb(payload, topic, {retain})`: `retain` is true for the broker's stored message, whose age is unknown |
 | `render()`              | returns the milliseconds until the next frame (a number above 0). Anything else, `null` included, is "no wish": the next frame comes after the device's `minFrameMs`. A scene does not end itself |
 
 The version of this contract is the pixdcon2 image digest a consumer pins.

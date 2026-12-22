@@ -228,7 +228,7 @@ export function loopRig(t, options = {}) {
     async show(/** @type {any} */ output) { record("show", output); if (options.deviceError) throw options.deviceError; },
     async setBrightness(/** @type {number} */ value) { record("brightness", value); if (options.brightnessError) throw options.brightnessError; },
     async setPower(/** @type {boolean} */ value) { record("power", value); },
-    async blank() { record("blank", null); },
+    async blank() { record("blank", null); if (options.blankError) throw options.blankError; },
     async activateBuiltin(/** @type {string} */ value) { record("builtin", value); },
     async close() { ready = false; record("close", null); },
   };
@@ -241,7 +241,7 @@ export function loopRig(t, options = {}) {
   };
   const scenes = { async acquire() { return instance; }, async release(/** @type {any} */ old) { await old.release(); }, isCurrent() { return current; } };
   const loop = new RenderLoop(/** @type {any} */ ({ device: { ...device, output: device.output.mode }, driver, health, previews, mqtt, clock, logger,
-    scenes, createSurface: async (/** @type {any} */ _, /** @type {any} */ target) => { sink = target; return { deviceName: "p" }; }, report() {},
+    scenes, createSurface: async (/** @type {any} */ _, /** @type {any} */ target) => { sink = target; return { deviceName: "p" }; }, report() {}, pastDay: () => options.pastDay ?? null,
   }), { scene: "red", mode: "play", brightnessOverride: null, ...options.target });
   t.after(async () => { const stop = loop.stop({ deadlineMs: 5 }); await clock.advance(6); await stop; health.stop(); });
   loop.start();

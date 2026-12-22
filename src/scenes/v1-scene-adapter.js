@@ -172,8 +172,6 @@ export async function createV1Instance(target, deps) {
     throw new SceneError(checked.problem, { ...ref, phase: "contract" });
   const scene = Object.create(checked.exported);
   let active = true;
-  /** init() is through: the instance can be drawn with. */
-  let served = false;
   /** @type {Promise<void>|null} */
   let releasing = null;
   /** @type {Set<Promise<number|null>>} */
@@ -199,26 +197,16 @@ export async function createV1Instance(target, deps) {
   // One wrapper per scene callback: subscribing the same callback again
   // reaches the MQTT context as the same function, which then adds no second
   // handler (PIXD-157, a scene's self-heal loop).
-  /** @type {WeakMap<object, (payload: string) => unknown>} */
-  const exact = new WeakMap();
-  /** @type {WeakMap<object, (payload: string, topic: string) => unknown>} */
-  const wildcard = new WeakMap();
-  /** @param {(payload: string) => unknown} callback */
-  const exactHandler = (callback) => {
-    /** @param {string} payload */
-    const make = (payload) => invoke(() => callback(payload));
+  /** @typedef {import("../mqtt/mqtt-gateway.js").V1MqttCallback} V1MqttCallback */
+  /** @type {WeakMap<object, V1MqttCallback>} */
+  const handlers = new WeakMap();
+  /** @param {V1MqttCallback} callback */
+  const handler = (callback) => {
+    /** @type {V1MqttCallback} */
+    const make = (...message) => invoke(() => callback(...message));
     if (typeof callback !== "function") return make;
-    const known = exact.get(callback) ?? make;
-    exact.set(callback, known);
-    return known;
-  };
-  /** @param {(payload: string, topic: string) => unknown} callback */
-  const wildcardHandler = (callback) => {
-    /** @param {string} payload @param {string} topic */
-    const make = (payload, topic) => invoke(() => callback(payload, topic));
-    if (typeof callback !== "function") return make;
-    const known = wildcard.get(callback) ?? make;
-    wildcard.set(callback, known);
+    const known = handlers.get(callback) ?? make;
+    handlers.set(callback, known);
     return known;
   };
   const past = deps.historyContext?.(ref) ?? null;
@@ -266,10 +254,10 @@ export async function createV1Instance(target, deps) {
     mqtt: {
       deviceName: mqtt.deviceName,
       subscribe(topic, callback) {
-        if (active) mqtt.subscribe(topic, exactHandler(callback));
+        if (active) mqtt.subscribe(topic, handler(callback));
       },
       subscribeWildcard(pattern, callback) {
-        if (active) mqtt.subscribeWildcard(pattern, wildcardHandler(callback));
+        if (active) mqtt.subscribeWildcard(pattern, handler(callback));
       },
       unsubscribeAll: () => mqtt.unsubscribeAll(),
     },
@@ -329,7 +317,7 @@ export async function createV1Instance(target, deps) {
       }
     }
     unsubscribers.clear();
-    past?.close(served);
+    past?.close();
     try {
       mqtt.unsubscribeAll();
     } catch (error) {
@@ -352,7 +340,6 @@ export async function createV1Instance(target, deps) {
       }
     }
     if (typeof scene.init === "function") await scene.init(context());
-    served = true;
   } catch (error) {
     await release();
     throw classify(error, "init");
@@ -361,6 +348,7 @@ export async function createV1Instance(target, deps) {
     ref,
     scene: ref.scene,
     device: ref.device,
+    installed: () => past?.installed(),
     release,
     async renderFrame(surface) {
       if (!active)

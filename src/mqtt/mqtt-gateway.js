@@ -123,10 +123,12 @@ import { freeze } from "../core/values.js";
 /**
  * v1 `ctx.mqtt` (matrix B-008, C-045): scoped to one scene instance on one device.
  *
+ * @typedef {(payload: string, topic: string, packet: {retain: boolean}) => unknown} V1MqttCallback packet.retain: a replay of the broker's stored message, of unknown age, not one just published (PIXD-206)
+ *
  * @typedef {object} V1MqttContext
  * @property {string|null} deviceName
- * @property {(topic: string, cb: (payload: string) => unknown) => void} subscribe exact topic
- * @property {(pattern: string, cb: (payload: string, topic: string) => unknown) => void} subscribeWildcard note the argument order
+ * @property {(topic: string, cb: V1MqttCallback) => void} subscribe exact topic
+ * @property {(pattern: string, cb: V1MqttCallback) => void} subscribeWildcard note the argument order
  * @property {() => void} unsubscribeAll releases the subscriptions of this instance, and of no other
  */
 
@@ -508,7 +510,7 @@ export class MqttGateway extends EventEmitter {
         }
         if (again(topic, callback)) return;
         this.subscribe(owner, topic, (message) => {
-          if (!released) return callback(message.payload);
+          if (!released) return callback(message.payload, message.topic, { retain: message.retain });
         });
         hold(topic, callback);
       },
@@ -516,7 +518,7 @@ export class MqttGateway extends EventEmitter {
         if (released) return;
         if (again(pattern, callback)) return;
         this.subscribe(owner, pattern, (message) => {
-          if (!released) return callback(message.payload, message.topic);
+          if (!released) return callback(message.payload, message.topic, { retain: message.retain });
         });
         hold(pattern, callback);
       },

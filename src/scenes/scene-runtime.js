@@ -80,6 +80,7 @@ export class SupersededLoadError extends SceneError {
  *   "no delay given" (the loop then waits minFrameMs). Rejects with a
  *   DeviceError when the display refused the frame, with a SceneError for
  *   anything else.
+ * @property {() => void} installed called once, when the instance becomes the current one: from now on it speaks for its scene's past day (state/scene-history.js)
  * @property {(options?: SceneReleaseOptions) => Promise<void>} release unsubscribe immediately, drain frames within the budget, then destroy; never rejects
  */
 
@@ -389,6 +390,7 @@ export class SceneRuntime {
         const previous = entry.current;
         entry.current = instance;
         this.instances.add(instance);
+        instance.installed();
         if (previous && !entry.holders.has(previous))
           void this.release(previous);
         return instance;

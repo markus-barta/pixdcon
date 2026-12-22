@@ -82,6 +82,53 @@ test("a quiet display (paused, stopped, built-in mode, no scene) is judged by pr
   }
 });
 
+test("PIXD-206: when the scene goes, a past day on the display is replaced by black, once, also when the display answers only later; today's last picture stays", async (t) => {
+  for (const pastDay of ["2026-12-03", null]) {
+    const r = loopRig(t, { delay: 200000, pastDay }); await flush();
+    const blanks = () => r.calls.filter((c) => c.op === "blank").length;
+    assert.equal(r.renders(), 1);
+    r.options.pastDay = null; // with the scene, its history ends
+    r.options.blankError = new DeviceError("unplugged");
+    r.loop.apply({ scene: null }); await flush();
+    assert.equal(blanks(), pastDay ? 1 : 0);
+    assert.equal(r.previews.get("p")?.rgb[0], 4, "nothing the display did not take is shown as its picture");
+    r.options.blankError = null;
+    await r.clock.advance(10000); await flush();
+    assert.equal(blanks(), pastDay ? 2 : 0);
+    assert.equal(r.previews.get("p")?.rgb[0], pastDay ? 0 : 4);
+    await r.clock.advance(60000);
+    assert.equal(blanks(), pastDay ? 2 : 0);
+    assert.equal(r.loop.status().phase, "idle");
+  }
+});
+
+test("PIXD-206: a scene that fails once today is back leaves black, not the past day; while the day is chosen, its last picture stays", async (t) => {
+  const r = loopRig(t, { delay: 1000, pastDay: "2026-12-03" }); await flush();
+  const blanks = () => r.calls.filter((c) => c.op === "blank").length;
+  r.options.render = async () => { throw new Error("broken"); };
+  await r.clock.advance(1000); await flush();
+  assert.deepEqual([r.loop.status().phase, blanks()], ["retrying", 0]);
+  r.options.pastDay = null;
+  r.loop.redraw();
+  await r.clock.advance(1000); await flush();
+  assert.equal(blanks(), 1);
+  await r.clock.advance(20000); await flush();
+  assert.equal(blanks(), 1);
+});
+
+test("PIXD-206: a redraw asked for while a frame is drawn is not slept over", async (t) => {
+  const held = deferred();
+  const r = loopRig(t, { delay: 200000 }); await flush();
+  r.options.render = async () => { await held.promise; return 200000; };
+  await r.clock.advance(200000); await flush();
+  assert.equal(r.renders(), 2, "the second frame is being drawn");
+  r.loop.redraw();
+  held.resolve(undefined); await flush();
+  assert.equal(r.renders(), 3, "and the third follows at once");
+  await r.clock.advance(100000); await flush();
+  assert.equal(r.renders(), 3, "after which the scene's delay counts again");
+});
+
 test("quiet to play starts a fresh health window without rewriting the last accepted frame", async (t) => {
   for (const hasFrame of [true, false]) {
     const r = loopRig(t, { target: hasFrame ? { mode: "pause" } : { scene: null } });

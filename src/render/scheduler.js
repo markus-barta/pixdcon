@@ -115,6 +115,7 @@ export class Scheduler {
       this.expected = new Map(effective.devices.filter((device) => device.enabled).map((device) => [device.name, device]));
       for (const name of diff.devicesRemoved) this.enqueue(name, async () => {
         if (this.expected.has(name)) return;
+        await this.runtimes.get(name)?.loop.clearPast();
         await this.retire(name);
         if (this.expected.has(name)) return;
         this.deps.previews.remove(name); this.deps.health.unregister(name);
@@ -274,6 +275,8 @@ export class Scheduler {
   /** @param {string} name */
   async rebuild(name) {
     if (this.runtimes.get(name)?.device === this.expected.get(name)) return;
+    // Disabled: nothing is drawn after this runtime, so no past day may stay.
+    if (!this.expected.has(name)) await this.runtimes.get(name)?.loop.clearPast();
     await this.retire(name);
     const device = this.expected.get(name);
     if (device) await this.build(device);
@@ -308,7 +311,7 @@ export class Scheduler {
       });
       this.plugRecoveries.set(name, plugRecovery);
     }
-    const loop = new RenderLoop({ device: { ...device, output: device.output.mode }, driver: driverView, createSurface: this.deps.factories.createSurface, scenes: this.deps.scenes, health, previews, report, mqtt: this.deps.mqtt, clock: this.deps.clock, logger: this.deps.logger, probeIntervalMs: () => this.deps.runtime.get().health.probeIntervalMs, plugRecovery }, target);
+    const loop = new RenderLoop({ device: { ...device, output: device.output.mode }, driver: driverView, createSurface: this.deps.factories.createSurface, scenes: this.deps.scenes, health, previews, report, mqtt: this.deps.mqtt, clock: this.deps.clock, logger: this.deps.logger, probeIntervalMs: () => this.deps.runtime.get().health.probeIntervalMs, pastDay: () => this.deps.state.get(name)?.history?.day ?? null, plugRecovery }, target);
     const record = { device, token, driver, loop, stopFeed: () => {} };
     this.runtimes.set(name, record);
     this.retryAfter.delete(name);

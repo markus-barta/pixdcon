@@ -115,6 +115,37 @@ test("version record: v1's grammar and calendar check, through the shared seam",
 });
 
 // --- Phase 3 ---------------------------------------------------------------------------------------
+test("v1 scene contract: an MQTT callback gets the payload, the topic, and whether the broker replayed a stored message (PIXD-206)", async () => {
+  const contexts = sceneContexts();
+  /** @type {any[]} */
+  const got = [];
+  const instance = await createV1Instance(
+    {
+      ref: { scene: "contract", device: "fake", token: "one" },
+      moduleNamespace: {
+        default: {
+          /** @param {any} ctx */
+          init({ mqtt }) {
+            mqtt.subscribe("a/b", (/** @type {any[]} */ ...message) => got.push(message));
+            mqtt.subscribeWildcard("a/+", (/** @type {any[]} */ ...message) => got.push(message));
+          },
+          render: () => 1000,
+        },
+      },
+    },
+    {
+      ...contexts,
+      settingsTopic: () => "settings",
+      shadowStateDir: null,
+      resources: { assetDirs: [], stateFields: [] },
+      logger: silentLogger,
+    },
+  );
+  await contexts.deliver("a/b", "old", { retain: true });
+  await contexts.deliver("a/b", "new", { retain: false });
+  assert.deepEqual(got, [["old", true], ["old", true], ["new", false], ["new", false]].map(([payload, retain]) => [payload, "a/b", { retain }]));
+  await instance.release();
+});
 test("v1 scene contract: init gets a fresh ctx, render gets the device surface, destroy gets a fresh ctx; afterwards the instance's subscriptions are gone also when destroy threw", async () => {
   const contexts = sceneContexts({ value: { nested: 1 } });
   /** @type {any[]} */

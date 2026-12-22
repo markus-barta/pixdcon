@@ -11,7 +11,7 @@ export function sceneContexts(initial = {}, schema = {}) {
   let values = structuredClone(initial);
   /** @type {Map<string, Set<(values: Record<string, unknown>) => unknown>>} */
   const settings = new Map();
-  /** @type {Map<string, Array<{pattern: string, callback: (payload: string, topic: string) => unknown}>>} */
+  /** @type {Map<string, Array<{pattern: string, callback: import("../../src/mqtt/mqtt-gateway.js").V1MqttCallback}>>} */
   const subscriptions = new Map();
   /** @param {import('../../src/types.js').InstanceRef} ref */
   const settingsContext = (ref) => {
@@ -43,11 +43,11 @@ export function sceneContexts(initial = {}, schema = {}) {
     subscriptions.set(ref.token, callbacks);
     return {
       deviceName: ref.device,
-      /** @param {string} pattern @param {(payload: string) => unknown} callback */
+      /** @param {string} pattern @param {import("../../src/mqtt/mqtt-gateway.js").V1MqttCallback} callback */
       subscribe(pattern, callback) {
         callbacks.push({ pattern, callback });
       },
-      /** @param {string} pattern @param {(payload: string, topic: string) => unknown} callback */
+      /** @param {string} pattern @param {import("../../src/mqtt/mqtt-gateway.js").V1MqttCallback} callback */
       subscribeWildcard(pattern, callback) {
         callbacks.push({ pattern, callback });
       },
@@ -74,8 +74,8 @@ export function sceneContexts(initial = {}, schema = {}) {
           await callback(structuredClone(values));
       }
     },
-    /** @param {string} topic @param {unknown} payload */
-    async deliver(topic, payload) {
+    /** @param {string} topic @param {unknown} payload @param {{retain: boolean}} [packet] */
+    async deliver(topic, payload, packet = { retain: false }) {
       const text =
         typeof payload === "string" ? payload : JSON.stringify(payload);
       for (const callbacks of subscriptions.values()) {
@@ -87,7 +87,7 @@ export function sceneContexts(initial = {}, schema = {}) {
               (part, i) => part === "#" || part === "+" || part === parts[i],
             ) &&
             (filter.at(-1) === "#" || filter.length === parts.length);
-          if (match) await callback(text, topic);
+          if (match) await callback(text, topic, packet);
         }
       }
     },

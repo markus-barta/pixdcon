@@ -159,7 +159,7 @@ pixdcon/
 │   │   ├── home3.js       # home v3: no title bar; Model X + Sonnen batteries (photo backgrounds in home3-assets/),
 │   │   │                  #   Nuki charging cables, DT/TE row, media with Sync Box link (PIXD-69)
 │   │   ├── power_price.js # electricity price per hour (EPEX Spot from Home Assistant, else awattar.at), solar hours, battery, UV, moon;
-│   │   │                  #   pictures in power_price-assets/, solar hours in .state/power_price-solar.json; an empty topic setting drops its part (PIXD-203);
+│   │   │                  #   pictures in power_price-assets/, solar hours in .state/power_price-solar-<hash>.json (one per solar topic); an empty topic setting drops its part (PIXD-203);
 │   │   │                  #   past days with awattar.at's prices (PIXD-206), three layouts of the solar row (PIXD-207)
 │   │   └── health.js      # 4-tab network/device health dashboard (legacy/low priority)
 │   └── ulanzi/
@@ -300,7 +300,11 @@ async init(context) {
 
 - Days are local calendar days: 23 or 25 hours when the clocks change.
 - The same day comes again when the user asks for it after `no_data` or `failed`. A scene never retries on its own.
-- A report for a day that is no longer chosen is ignored. Each change of day or state brings one new frame, also on a paused display.
+- A report for a day that is no longer chosen is ignored, but the core knows only the day: when the same one is chosen
+  again while its first request is still out, the scene has to drop that first answer itself. Of overlapping hot reloads
+  only the instance in service reports; what one reports during its `init` counts from the moment it takes over.
+- Each change of day or state brings one new frame, also on a paused display.
+- When no frame follows a past day (no scene, a scene that fails, a display switched off), the display gets one black picture.
 - Leave out what has no past values instead of drawing today's, and let the picture say that it is a past day.
 - From noon on, `power_price` also draws the following day's prices, as they were known by then; before noon its chart ends at midnight.
 - The choice passes: 30 minutes, another scene, a stop, a replaced scene instance or display runtime, a restart

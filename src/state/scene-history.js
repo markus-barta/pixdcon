@@ -15,9 +15,11 @@
  *
  * What a scene gets (`context.history`, only when it declares a history):
  * the day, a subscription to its changes, and report() for how the data of
- * that day fares. A report counts only for the day chosen now and from an
- * instance that was not released, so a slow answer cannot speak for a later
- * choice.
+ * that day fares. One instance per display and scene is in service: the one
+ * SceneRuntime installed last. It alone reports, and only for the day chosen
+ * now; its end alone brings today back. An instance still in its init, a
+ * superseded one that finishes late and one that was replaced have no say.
+ * What an instance reports during its init counts from its installation.
  *
  * Days are local calendar days of the process time zone, "YYYY-MM-DD". They
  * are stepped with the calendar, never by 24 hours: a day has 23 or 25 of
@@ -59,6 +61,8 @@ import { dayText, isDay } from "../core/values.js";
  * @property {import("../types.js").InstanceRef} ref
  * @property {Set<(day: string|null) => unknown>} callbacks
  * @property {{day: string|null, turn: number}} told what the scene knows
+ * @property {boolean} serving installed, and not replaced since
+ * @property {HistoryReport|null} early the last report before the installation
  */
 
 /** How long a past day stays after the last choice. */
@@ -219,13 +223,23 @@ export class SceneHistory {
       : { day: null, turn: 0 };
   }
 
+  /** @param {Listener} listener @param {HistoryReport} report */
+  accept({ ref }, { day, state, message = null }) {
+    const entry = this.entries.get(ref.device);
+    if (!entry || day === null || day !== this.chosen(ref).day) return;
+    if (entry.state === state && entry.message === message) return;
+    entry.state = state;
+    entry.message = message;
+    this.deps.changed(ref.device);
+  }
+
   /**
-   * One scene instance's access. close(true) ends it for an instance that was
-   * in service: the day it showed goes with it. A replacement that failed to
-   * start closes with false and leaves the running instance its day.
+   * One scene instance's access. The runtime calls installed() when the
+   * instance takes over: a day shown by the one it replaces goes with that
+   * one. close() ends the access, and the day when the instance was in service.
    *
    * @param {import("../types.js").InstanceRef} ref
-   * @returns {SceneHistoryContext & {close: (served: boolean) => void}}
+   * @returns {SceneHistoryContext & {installed: () => void, close: () => void}}
    */
   context(ref) {
     /** @type {Listener} */
@@ -233,11 +247,16 @@ export class SceneHistory {
       ref,
       callbacks: new Set(),
       told: this.chosen(ref),
+      serving: false,
+      early: null,
     };
     const all = this.listeners.get(ref.device) ?? new Set();
     this.listeners.set(ref.device, all.add(listener));
     const open = () => all.has(listener);
     const chosen = () => this.chosen(ref);
+    const today = () => {
+      if (chosen().day !== null) this.back(ref.device);
+    };
     return {
       get day() {
         return open() ? chosen().day : null;
@@ -248,21 +267,31 @@ export class SceneHistory {
           listener.callbacks.delete(callback);
         };
       },
-      report: ({ day, state, message = null }) => {
-        const entry = this.entries.get(ref.device);
-        if (!open() || day === null || day !== chosen().day || !entry) return;
-        if (!["loading", "ready", "no_data", "failed"].includes(state))
-          throw new Error(`Unknown history state: ${String(state)}`);
-        if (entry.state === state && entry.message === message) return;
-        entry.state = state;
-        entry.message = message;
-        this.deps.changed(ref.device);
+      report: (report) => {
+        if (!open()) return;
+        if (!["loading", "ready", "no_data", "failed"].includes(report.state))
+          throw new Error(`Unknown history state: ${String(report.state)}`);
+        if (listener.serving) this.accept(listener, report);
+        else listener.early = report;
       },
-      close: (served) => {
+      installed: () => {
+        if (!open() || listener.serving) return;
+        const before = [...all].find(
+          (other) => other.serving && other.ref.scene === ref.scene,
+        );
+        listener.serving = true;
+        if (before) {
+          before.serving = false;
+          today();
+        }
+        if (listener.early) this.accept(listener, listener.early);
+        listener.early = null;
+      },
+      close: () => {
         if (!all.delete(listener)) return;
         if (all.size === 0 && this.listeners.get(ref.device) === all)
           this.listeners.delete(ref.device);
-        if (served && chosen().day !== null) this.back(ref.device);
+        if (listener.serving) today();
       },
     };
   }

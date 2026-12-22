@@ -19,6 +19,8 @@
  *   now_history    hours, and the kW produced now, orange with a unit of its own, where the kWh stand otherwise
  *   total_now      no hours: kW now on the left, kWh today on the right, at the same place all day
  * The kW are "--" once the battery has not reported for 5 minutes. The forecast's kWh are in the first layout only.
+ * Neither they nor the battery's charge are taken from the broker's stored message, or from one whose own Timestamp is
+ * older than that.
  *
  * A past day (PIXD-206, chosen beside the display's picture) is drawn as it was at this time of day, with its date in
  * place of the clock: that day's prices and moon, and its solar hours when they were counted here. From noon on the
@@ -28,7 +30,9 @@
  * Data sources:
  *   <price_topic>          Home Assistant EPEX Spot: [{start_time, price_per_kwh}] in EUR, yesterday to tomorrow
  *   https://api.awattar.at/v1/marketdata   the same market price, only while the topic has none for this hour, and for a past day
- *   <solar_topic>          today's yield in kWh, counting up; the hours are its steps, kept in .state/ with those of the last 60 days
+ *   <solar_topic>          today's yield in kWh, counting up; the hours are its steps, kept in .state/ with those of the last
+ *                          60 days, one file per topic. A day is kept only when its last value came near sunset or later:
+ *                          the counter is published when it changes, and one that stopped at noon misses the afternoon
  *   <solar_forecast_topic> 24 values in Wh, one per hour of today (none by default: nothing publishes it yet)
  *   <battery_topic>        {USOC, BatteryCharging, BatteryDischarging, Production_W}: the battery, and what the solar plant makes now
  *   https://air-quality-api.open-meteo.com/v1/air-quality   UV index per hour, as in home.js
@@ -37,6 +41,7 @@
  * The settings switch the battery and the UV index off; an empty topic switches its part off as well, so the scene also works where there is no solar plant and no battery.
  */
 
+import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,8 +65,8 @@ const SAVE_EVERY = 5 * MINUTE;
 const BRIGHTNESS_HEARTBEAT = 5 * MINUTE;
 const DAYS_KEPT = 60; // past days with their solar hours
 const PAST_PRICES_KEPT = 4;
-/** A day counted at least until this hour is a whole one, also when the scene did not run through midnight. */
-const SUN_IS_DOWN = 21;
+/** This long before sunset the plant may already have made its last step of the day: clouds, or hills in the west. */
+const LAST_LIGHT = 2 * HOUR;
 const TOPICS = ["price_topic", "solar_topic", "solar_forecast_topic", "battery_topic"];
 
 /** Bars run from the lower colour to the upper one; the fourth value is the bar's alpha. */
@@ -124,6 +129,9 @@ export function pricesFromAwattar(body) {
   return byHour(Array.isArray(rows) ? rows.map((row) => ({ at: row?.start_timestamp, ct: priceOf(row?.marketprice) / 10 })) : []);
 }
 
+/** Whether an answer is aWATTar's list at all: an empty one is, and says that there are no prices. */
+const isAwattarList = (body) => Array.isArray(body?.data) && body.data.every((row) => Number.isFinite(row?.start_timestamp) && Number.isFinite(row.marketprice));
+
 /**
  * The hours the chart shows: from local midnight, or from noon once it is past, as far as prices are known. Hours are
  * counted in real time, so the day the clocks change has 23 or 25 of them.
@@ -163,18 +171,43 @@ export function sameTimeOn(day, now) {
   return at;
 }
 
+/** Sunset on a local day, to a few minutes. Without one that day it is noon in the polar night, midnight in summer. */
+export function sunset(day, latitude, longitude) {
+  const [year, month, date] = day.split("-").map(Number);
+  const noon = Date.UTC(year, month - 1, date, 12);
+  const rad = Math.PI / 180;
+  const n = Math.round((noon - Date.UTC(year, 0, 0, 12)) / 86_400_000);
+  const tilt = 23.45 * rad * Math.sin((2 * Math.PI * (284 + n)) / 365);
+  const b = (2 * Math.PI * (n - 81)) / 364;
+  const equation = 9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b); // minutes the sun is ahead of the clock
+  const half = Math.acos(clamp(-Math.tan(latitude * rad) * Math.tan(tilt), -1, 1)) / rad / 15; // hours
+  return noon - (longitude / 15) * HOUR - equation * MINUTE + half * HOUR;
+}
+
+/** When a battery status was measured: its own local time, or now when it has none, no real one or one ahead of us. */
+function measuredAt(status, now) {
+  const parts = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)$/.exec(status.Timestamp)?.slice(1).map(Number);
+  if (!parts) return now;
+  const [year, month, ...rest] = parts;
+  const at = new Date(year, month - 1, ...rest);
+  // The hour that comes twice in autumn is taken as the later one.
+  const later = new Date(at.getTime() + HOUR);
+  return Math.min(now, (later.getHours() === at.getHours() ? later : at).getTime());
+}
+
 /**
  * Today's yield per hour from a counter that starts at 0 every day: each step belongs to the hour it was seen in.
  * What was counted before the first value is in the total only, as its hours are not known.
+ * `seen` is the time of the last value just published; a `replay` from the broker's store says nothing about when.
  */
-export function countSolar(state, kwh, now) {
+export function countSolar(state, kwh, now, replay = false) {
   const day = dayOf(now);
   const same = state?.day === day;
   const hours = same ? [...state.hours] : Array(24).fill(0);
   // The counter may start again a moment after midnight, so yesterday's last value still counts as the one before.
   const last = state?.last ?? null;
   if (last !== null) hours[now.getHours()] += kwh >= last ? kwh - last : kwh;
-  return { day, hours, last: kwh };
+  return { day, hours, last: kwh, seen: replay ? (same ? state.seen : null) : now.getTime() };
 }
 
 function validSolar(state) {
@@ -182,11 +215,11 @@ function validSolar(state) {
     state.hours.every((v) => Number.isFinite(v) && v >= 0) && Number.isFinite(state.last);
 }
 
-/** The past days of a history file; what is broken in it is left out. @returns {Map<string, {day: string, hours: number[], last: number, topic: string}>} */
+/** The past days of a history file; what is broken in it is left out. @returns {Map<string, {day: string, hours: number[], last: number}>} */
 export function keptDays(saved, today) {
   const rows = Array.isArray(saved?.days) ? saved.days : [];
-  const good = rows.filter((row) => validSolar(row) && /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.day < today && typeof row.topic === "string");
-  return new Map(good.sort((a, b) => (a.day < b.day ? -1 : 1)).slice(-DAYS_KEPT).map(({ day, hours, last, topic }) => [day, { day, hours, last, topic }]));
+  const good = rows.filter((row) => validSolar(row) && /^\d{4}-\d{2}-\d{2}$/.test(row.day) && row.day < today);
+  return new Map(good.sort((a, b) => (a.day < b.day ? -1 : 1)).slice(-DAYS_KEPT).map(({ day, hours, last }) => [day, { day, hours, last }]));
 }
 
 // --- drawing -----------------------------------------------------------------
@@ -353,24 +386,12 @@ export default {
     this._moons = await Promise.all(Array.from({ length: 26 }, (_, i) => loadPixooImage(resolve(ASSETS, "moon", `Moon_${String(i).padStart(2, "0")}.png`))));
 
     // pixdcon knows a scene's history file by this field name and points it elsewhere for a display it only shadows.
+    // The files stand beside it, one per topic (_solarFile); this one is from before that.
     this._boilerStatePath ??= resolve(HERE, ".state", "power_price-solar.json");
-    this._solar = null;
-    /** Finished days with their solar hours, oldest first. */
-    this._days = new Map();
+    /** Reads and writes of the solar files, one after the other. */
+    this._files = Promise.resolve();
     this._savedAt = Date.now();
     this._warned = new Set();
-    try {
-      const saved = jsonOf(await readFile(this._boilerStatePath, "utf8"));
-      const today = dayOf(new Date());
-      this._days = keptDays(saved, today);
-      if (validSolar(saved)) {
-        const { day, hours, last, seen, topic } = saved;
-        if (day === today) this._solar = { day, hours, last };
-        else if (day < today && seen >= SUN_IS_DOWN && typeof topic === "string") this._keepDay({ day, hours, last }, topic);
-      }
-    } catch (error) {
-      if (error.code !== "ENOENT") this._warn("solar history not read", error);
-    }
 
     this._stop = new AbortController();
     this._web = { at: 0, tried: 0, busy: false };
@@ -383,6 +404,7 @@ export default {
     // subscribe() calls back a moment later; the start needs the values now.
     this._configure(context.settings.all());
     this._unsubscribe = context.settings.subscribe((values) => this._configure(values));
+    await this._files; // the first picture has its solar hours
     this._startedAt = Date.now();
     this._timer = setInterval(() => this._poll(), 10_000);
     this._poll();
@@ -419,12 +441,15 @@ export default {
       this._prices = new Map();
       this._web = { at: 0, tried: 0, busy: false };
     }
-    if (before && before.solar_topic !== cfg.solar_topic) this._solar = null;
+    if (before?.solar_topic !== cfg.solar_topic) {
+      if (before) void this._save();
+      this._openPlant(cfg.solar_topic.trim());
+    }
     this._forecast = null;
     this._battery = null;
     this._production = null;
     const on = (topic, take) => {
-      if (topic.trim()) mqtt.subscribe(topic.trim(), (message) => (turn === this._turn ? take(message) : undefined));
+      if (topic.trim()) mqtt.subscribe(topic.trim(), (message, _topic, packet) => (turn === this._turn ? take(message, packet?.retain === true) : undefined));
     };
     on(cfg.price_topic, (message) => {
       const prices = pricesFromTopic(message);
@@ -434,21 +459,31 @@ export default {
         this._web.at = 0;
       }
     });
-    on(cfg.solar_topic, (message) => {
+    const plant = this._plant;
+    on(cfg.solar_topic, (message, replay) => {
       const kwh = numberOf(message);
       if (kwh === null || kwh < 0) return;
-      const before = this._solar;
-      this._solar = countSolar(before, kwh, new Date());
-      if (before && before.day < this._solar.day) this._keepDay(before, cfg.solar_topic.trim());
+      const now = new Date();
+      const count = () => {
+        const before = plant.solar;
+        plant.solar = countSolar(before, kwh, now, replay);
+        if (before && before.day < plant.solar.day) this._keepDay(plant, before);
+      };
+      if (plant.waiting) plant.waiting.push(count);
+      else count();
     });
     on(cfg.solar_forecast_topic, (message) => {
       const hours = jsonOf(message);
       this._forecast = Array.isArray(hours) && hours.length === 24 ? { day: dayOf(new Date()), hours: hours.map((v) => (Number.isFinite(v) && v > 0 ? v : 0)) } : null;
     });
-    on(cfg.battery_topic, (message) => {
+    on(cfg.battery_topic, (message, replay) => {
       const status = jsonOf(message);
-      if (Number.isFinite(status?.USOC)) this._battery = { percent: status.USOC, charging: status.BatteryCharging === true, discharging: status.BatteryDischarging === true, at: Date.now() };
-      if (Number.isFinite(status?.Production_W)) this._production = { kw: Math.max(0, status.Production_W) / 1000, at: Date.now() };
+      if (!status || replay) return;
+      const now = Date.now();
+      const at = measuredAt(status, now);
+      if (now - at > BATTERY_STALE) return;
+      if (Number.isFinite(status.USOC)) this._battery = { percent: status.USOC, charging: status.BatteryCharging === true, discharging: status.BatteryDischarging === true, at };
+      if (Number.isFinite(status.Production_W)) this._production = { kw: Math.max(0, status.Production_W) / 1000, at };
     });
     on("homeassistant/sun/sun/elevation", (message) => {
       this._elevation = numberOf(message) ?? this._elevation;
@@ -494,11 +529,73 @@ export default {
     }
   },
 
-  /** Each day with the topic it was counted from: after a change of the topic it is another plant's. */
-  _keepDay({ day, hours, last }, topic) {
-    this._days.delete(day);
-    this._days.set(day, { day, hours, last, topic });
-    while (this._days.size > DAYS_KEPT) this._days.delete(this._days.keys().next().value);
+  /** Whether a day was counted to its end: by the time of its last value, never by that of a save or of the next one. */
+  _isWhole({ day, seen }) {
+    return Number.isFinite(seen) && seen >= sunset(day, this._cfg.uv_lat, this._cfg.uv_lon) - LAST_LIGHT;
+  },
+
+  /** A finished day goes to the kept ones, unless values are missing at its end. */
+  _keepDay({ days }, solar) {
+    if (!this._isWhole(solar)) return;
+    const { day, hours, last } = solar;
+    days.delete(day);
+    days.set(day, { day, hours, last });
+    while (days.size > DAYS_KEPT) days.delete(days.keys().next().value);
+  },
+
+  /** The file of one solar topic: displays with different plants never write to the same one. */
+  _solarFile(topic) {
+    return this._boilerStatePath.replace(/(\.json)?$/, `-${createHash("sha256").update(topic).digest("hex").slice(0, 12)}.json`);
+  },
+
+  /** Begin with a solar topic: what its file knows, then the values that came while it was read. */
+  _openPlant(topic) {
+    /** days: the finished ones with their solar hours, oldest first. waiting: null once the file was read. */
+    const plant = { topic, solar: null, days: new Map(), waiting: [], saved: "" };
+    this._plant = plant;
+    this._files = this._files.then(async () => {
+      try {
+        const saved = topic ? await this._readPlant(topic) : null;
+        const today = dayOf(new Date());
+        plant.days = keptDays(saved, today);
+        if (validSolar(saved)) {
+          const { day, hours, last, seen } = saved;
+          if (day === today) plant.solar = { day, hours, last, seen: Number.isFinite(seen) ? seen : null };
+          else if (day < today) this._keepDay(plant, { day, hours, last, seen });
+        }
+      } catch (error) {
+        this._warn("solar history not read", error);
+      }
+      const { waiting } = plant;
+      plant.waiting = null;
+      for (const count of waiting) count();
+    });
+  },
+
+  /**
+   * What was saved for a topic, or null. The file from before the topics had their own names none: it goes to the
+   * first one that asks. Renaming it lets exactly one of several displays have it.
+   */
+  async _readPlant(topic) {
+    const own = this._solarFile(topic);
+    const read = async (file) => {
+      try {
+        return jsonOf(await readFile(file, "utf8")) ?? {};
+      } catch (error) {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      }
+    };
+    const isOurs = (file) => file?.topic === undefined || file.topic === topic;
+    let saved = await read(own);
+    const old = saved ? null : await read(this._boilerStatePath);
+    if (old && isOurs(old) && (validSolar(old) || Array.isArray(old.days))) {
+      await rename(this._boilerStatePath, own).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      saved = await read(own);
+    }
+    return isOurs(saved) ? saved : null;
   },
 
   /** The user chose a past day, or null: today. */
@@ -516,10 +613,13 @@ export default {
     const { day } = past;
     const [start, next, end] = [0, 1, 2].map((later) => startOf(day, later).getTime());
     try {
-      const all = pricesFromAwattar(await this._json(`https://api.awattar.at/v1/marketdata?start=${start}&end=${end}`));
+      const body = await this._json(`https://api.awattar.at/v1/marketdata?start=${start}&end=${end}`);
+      if (!isAwattarList(body)) throw new Error("no price list in the answer");
+      const all = pricesFromAwattar(body);
       const until = (last) => new Map([...all].filter(([hour]) => hour >= hourOf(start) && hour < hourOf(last)));
       const prices = { own: until(next), both: until(end) };
-      if (this._stop.signal.aborted) return;
+      // The user may have chosen again meanwhile, also this very day: then the later choice has its own answer to come.
+      if (this._stop.signal.aborted || this._past !== past) return;
       // The chosen day alone decides; without the next one its hours stay empty.
       if (!prices.own.size) return this._history.report({ day, state: "no_data", message: "awattar.at has no prices for this day" });
       this._pastPrices.set(day, prices);
@@ -527,7 +627,7 @@ export default {
       past.prices = prices;
       this._history.report({ day, state: "ready" });
     } catch (error) {
-      if (this._stop.signal.aborted) return;
+      if (this._stop.signal.aborted || this._past !== past) return;
       this._log.warn(`[power_price] no prices for ${day} from awattar.at: ${error?.message ?? error}`);
       this._history.report({ day, state: "failed", message: "awattar.at did not answer." });
     }
@@ -549,23 +649,26 @@ export default {
     }
   },
 
-  async _save() {
+  /** The plant in use now, to its file. */
+  _save() {
     this._savedAt = Date.now();
-    if (!this._solar) return;
-    // seen: the hour until which the day was counted. A day cut short, by a restart or another scene, is no whole one.
-    const now = new Date();
-    const seen = this._solar.day === dayOf(now) ? now.getHours() : 24;
-    const body = JSON.stringify({ ...this._solar, seen, topic: this._cfg.solar_topic.trim(), days: [...this._days.values()] });
-    if (body === this._savedBody) return;
-    const temp = `${this._boilerStatePath}.${process.pid}-${Math.random().toString(36).slice(2)}.tmp`;
-    try {
-      await mkdir(dirname(this._boilerStatePath), { recursive: true });
-      await writeFile(temp, body, "utf8");
-      await rename(temp, this._boilerStatePath);
-      this._savedBody = body;
-    } catch (error) {
-      this._warn("solar history not written", error);
-    }
+    const plant = this._plant;
+    this._files = this._files.then(async () => {
+      if (!plant.solar) return;
+      const body = JSON.stringify({ topic: plant.topic, ...plant.solar, days: [...plant.days.values()] });
+      if (body === plant.saved) return;
+      const file = this._solarFile(plant.topic);
+      const temp = `${file}.${process.pid}-${Math.random().toString(36).slice(2)}.tmp`;
+      try {
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(temp, body, "utf8");
+        await rename(temp, file);
+        plant.saved = body;
+      } catch (error) {
+        this._warn("solar history not written", error);
+      }
+    });
+    return this._files;
   },
 
   async _setBrightness(device, now, day) {
@@ -583,11 +686,14 @@ export default {
     const split = view === "total_now";
     const power = !past && (view === "now_history" || split);
     picture(device, images["header-solar"], 0, 10);
-    if (!split) drawSolar(device, solar?.hours, forecast, shift);
-
+    // The unit first, then the bars, then the figures: a long bar runs over the unit, never over a number.
+    if (!split) {
+      picture(device, power ? images.kw : images.kwh, shift ? 52 : 13, 13, 250);
+      drawSolar(device, solar?.hours, forecast, shift);
+    }
     if (power) {
       const right = split ? 17 : shift ? 50 : 11;
-      picture(device, images.kw, right + 2, 13, 250);
+      if (split) picture(device, images.kw, right + 2, 13, 250);
       if (this._production && ms - this._production.at <= BATTERY_STALE) await amount(device, this._production.kw, right, 13, [...POWER, 255]);
       else await device.drawTextRgbaAligned("--", [right, 13], [...POWER, 160], "right");
       if (!split) return;
@@ -598,7 +704,6 @@ export default {
       else await device.drawTextRgbaAligned("--", [48, 13], [...YIELD, 160], "right");
       return;
     }
-    picture(device, images.kwh, shift ? 52 : 13, 13, 250);
     let right = shift ? 50 : 11;
     if (forecast) {
       const width = await amount(device, forecast.reduce((a, b) => a + b, 0) / 1000, shift ? 50 : 62, 13, [5, 5, 5, 255]);
@@ -650,9 +755,9 @@ export default {
     else await amount(device, price, 56, 2, [255, 255, 255, 255]);
 
     const today = dayOf(now);
-    const kept = past && this._days.get(today);
+    const { solar: counted, days } = this._plant;
     // A day that ended a moment ago is still the one being counted, until the next one's first value.
-    const solar = this._solar?.day === today ? this._solar : kept && kept.topic === solarTopic.trim() ? kept : null;
+    const solar = counted?.day === today ? (!past || this._isWhole(counted) ? counted : null) : ((past && days.get(today)) ?? null);
     const forecast = !past && this._forecast?.day === today ? this._forecast.hours : null;
     if (solarTopic.trim() && (!past || solar)) await this._drawSolarRow(device, { solar, forecast, past, shift, ms });
 

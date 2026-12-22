@@ -305,7 +305,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:216",
+      "site": "src/mqtt/mqtt-gateway.js:218",
       "id": "listener:this.once(\"connect\")#1",
       "input": "first connect notice while start is waiting",
       "metadata": "gateway connection number, fenced by the transport handler",
@@ -314,7 +314,7 @@
       "was": "MqttGateway.start"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:217",
+      "site": "src/mqtt/mqtt-gateway.js:219",
       "id": "timer:this.options.clock.sleep#1",
       "input": "initial connect wait expires or is aborted",
       "metadata": "the start invocation",
@@ -322,7 +322,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:239",
+      "site": "src/mqtt/mqtt-gateway.js:241",
       "id": "timer:this.options.clock.sleep#2",
       "input": "two-second graceful-close budget expires",
       "metadata": "transport retired by stop before the wait",
@@ -331,7 +331,7 @@
       "was": "MqttGateway.stop"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:353",
+      "site": "src/mqtt/mqtt-gateway.js:355",
       "id": "timer:this.options.clock.sleep#3",
       "input": "publish acknowledgement deadline expires or is aborted",
       "metadata": "captured attempt, connection, exact finish closure",
@@ -339,7 +339,7 @@
       "test": "test/contract/wire.test.js: gateway publish outcome:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:354",
+      "site": "src/mqtt/mqtt-gateway.js:356",
       "id": "then:this.options.clock.sleep().then#1",
       "input": "publish acknowledgement deadline expires or is aborted",
       "metadata": "captured attempt, connection, exact finish closure",
@@ -347,7 +347,7 @@
       "test": "test/contract/wire.test.js: gateway publish outcome:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:368",
+      "site": "src/mqtt/mqtt-gateway.js:370",
       "id": "work:client.publish#1",
       "input": "MQTT publish callback returns",
       "metadata": "captured attempt and connection; exact finish closure",
@@ -356,7 +356,7 @@
       "was": "MqttGateway.publish"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:429",
+      "site": "src/mqtt/mqtt-gateway.js:431",
       "id": "subscribe:this.subscribe#1",
       "input": "settle marker echo",
       "metadata": "nonce topic and connection of this settle invocation",
@@ -365,7 +365,7 @@
       "was": "MqttGateway.settle"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:438",
+      "site": "src/mqtt/mqtt-gateway.js:440",
       "id": "timer:this.options.clock.sleep#4",
       "input": "settle marker wait expires or is aborted",
       "metadata": "settle invocation and its AbortController",
@@ -373,7 +373,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:450",
+      "site": "src/mqtt/mqtt-gateway.js:452",
       "id": "work:this.publish#1",
       "input": "settle marker publish outcome",
       "metadata": "attempt and connection captured before waiting for SUBACKs",
@@ -381,7 +381,7 @@
       "test": "test/contract/wire.test.js: gateway settle:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:510",
+      "site": "src/mqtt/mqtt-gateway.js:512",
       "id": "subscribe:this.subscribe#2",
       "input": "message to a scene instance subscription",
       "metadata": "InstanceRef owner and released flag; gateway transport identity",
@@ -390,7 +390,7 @@
       "was": "MqttGateway.sceneContext"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:518",
+      "site": "src/mqtt/mqtt-gateway.js:520",
       "id": "subscribe:this.subscribe#3",
       "input": "message to a scene instance subscription",
       "metadata": "InstanceRef owner and released flag; gateway transport identity",
@@ -398,7 +398,7 @@
       "test": "test/contract/wire.test.js: gateway instance tokens:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:572",
+      "site": "src/mqtt/mqtt-gateway.js:574",
       "id": "listener:client.on(\"connect\")#1",
       "input": "CONNACK on a disposable transport",
       "metadata": "transport attempt",
@@ -406,7 +406,7 @@
       "test": "test/contract/wire.test.js: gateway order:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:582",
+      "site": "src/mqtt/mqtt-gateway.js:584",
       "id": "listener:client.on(\"message\")#1",
       "input": "MQTT PUBLISH packet",
       "metadata": "transport attempt, delivered retain flag, monotonically numbered connection",
@@ -414,7 +414,7 @@
       "test": "test/contract/wire.test.js: gateway: every message"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:597",
+      "site": "src/mqtt/mqtt-gateway.js:599",
       "id": "then:Promise.resolve().catch#1",
       "input": "owner handler rejects",
       "metadata": "the handler promise",
@@ -423,7 +423,7 @@
       "why": "logs rejection without applying state or blocking delivery to other owners"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:605",
+      "site": "src/mqtt/mqtt-gateway.js:607",
       "id": "listener:client.on(\"error\")#1",
       "input": "transport error",
       "metadata": "transport attempt",
@@ -431,7 +431,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:621",
+      "site": "src/mqtt/mqtt-gateway.js:623",
       "id": "listener:client.on(\"close\")#1",
       "input": "transport closes",
       "metadata": "transport attempt and last connection",
@@ -439,7 +439,7 @@
       "test": "test/contract/wire.test.js: gateway order:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:626",
+      "site": "src/mqtt/mqtt-gateway.js:628",
       "id": "timer:this.options.clock.sleep#5",
       "input": "five-second reconnect wait expires or is aborted",
       "metadata": "closed transport attempt and reconnect AbortController",
@@ -447,7 +447,7 @@
       "test": "test/contract/wire.test.js: gateway publish:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:626",
+      "site": "src/mqtt/mqtt-gateway.js:628",
       "id": "then:this.options.clock.sleep().then#2",
       "input": "five-second reconnect wait expires or is aborted",
       "metadata": "closed transport attempt and reconnect AbortController",
@@ -455,7 +455,7 @@
       "test": "test/contract/wire.test.js: gateway publish:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:661",
+      "site": "src/mqtt/mqtt-gateway.js:663",
       "id": "subscribe:client.subscribe#1",
       "input": "SUBACK or subscription failure",
       "metadata": "the subscription promise of this transport",
@@ -465,7 +465,7 @@
       "why": "settles a pacing barrier only; actual messages are fenced and delivered at client.on(message)"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:664",
+      "site": "src/mqtt/mqtt-gateway.js:666",
       "id": "then:ack.then#1",
       "input": "SUBACK barrier promise settles",
       "metadata": "exact pending promise",
@@ -726,7 +726,7 @@
       "test": "test/contract/frames-api.test.js: frames: the controller serves the frames API"
     },
     {
-      "site": "src/state/scene-history.js:196",
+      "site": "src/state/scene-history.js:200",
       "id": "timer:clock.sleep#1",
       "input": "the end of a chosen past day, or local midnight",
       "metadata": "the device's entry and the exact AbortController of this wait",
@@ -734,7 +734,7 @@
       "test": "test/contract/scene-history.test.js: scene history: today comes back 30 minutes"
     },
     {
-      "site": "src/state/scene-history.js:196",
+      "site": "src/state/scene-history.js:200",
       "id": "then:clock.sleep().then#1",
       "input": "the wait passed or was cancelled",
       "metadata": "the device's entry and the exact AbortController of this wait",

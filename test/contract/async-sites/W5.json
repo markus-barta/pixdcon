@@ -2,7 +2,7 @@
   "owner": "W5",
   "rows": [
     {
-      "site": "src/scenes/scene-runtime.js:182",
+      "site": "src/scenes/scene-runtime.js:183",
       "id": "work:this.load#1",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -11,7 +11,7 @@
       "was": "SceneRuntime.acquire"
     },
     {
-      "site": "src/scenes/scene-runtime.js:315",
+      "site": "src/scenes/scene-runtime.js:316",
       "id": "work:this.load#2",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -20,7 +20,7 @@
       "was": "SceneRuntime.invalidate"
     },
     {
-      "site": "src/scenes/scene-runtime.js:361",
+      "site": "src/scenes/scene-runtime.js:362",
       "id": "import:import#1",
       "input": "a per-device scene module import",
       "metadata": "file token, InstanceRef token, captured output mode and runtime entry generation",
@@ -28,7 +28,7 @@
       "test": "test/contract/scenes.test.js: scene runtime order:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:256",
+      "site": "src/scenes/v1-scene-adapter.js:244",
       "id": "subscribe:settings.subscribe#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -37,7 +37,7 @@
       "was": "createV1Instance"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:269",
+      "site": "src/scenes/v1-scene-adapter.js:257",
       "id": "subscribe:mqtt.subscribe#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -45,7 +45,7 @@
       "test": "test/contract/scenes.test.js: v1 scene contract:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:272",
+      "site": "src/scenes/v1-scene-adapter.js:260",
       "id": "subscribe:mqtt.subscribeWildcard#1",
       "input": "scene settings or MQTT callback",
       "metadata": "InstanceRef token and runtime entry generation",
@@ -104,7 +104,7 @@
       "test": "test/contract/scenes.test.js: migration file contract:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:305",
+      "site": "src/scenes/v1-scene-adapter.js:293",
       "id": "timer:setTimeout#1",
       "input": "remaining frame-drain deadline during scene release",
       "metadata": "InstanceRef token, inactive instance, admitted frames and remaining loop stop budget",
@@ -112,7 +112,7 @@
       "test": "test/contract/scenes.test.js: scene release deadline:"
     },
     {
-      "site": "src/scenes/scene-runtime.js:315",
+      "site": "src/scenes/scene-runtime.js:316",
       "id": "then:this.load().catch#1",
       "input": "replacement load rejection",
       "metadata": "entry generation captured when invalidate scheduled it",
@@ -120,7 +120,7 @@
       "test": "test/contract/scenes.test.js: scene reload warnings:"
     },
     {
-      "site": "src/scenes/scene-runtime.js:436",
+      "site": "src/scenes/scene-runtime.js:438",
       "id": "then:promise.then#1",
       "input": "load success or rejection",
       "metadata": "entry, pending promise and map key",
@@ -136,7 +136,7 @@
       "test": "test/contract/scenes.test.js: scenes watcher order:"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:296",
+      "site": "src/scenes/v1-scene-adapter.js:284",
       "id": "then:Promise.resolve().then#1",
       "input": "scheduled release teardown",
       "metadata": "InstanceRef and one shared releasing promise",
@@ -144,7 +144,7 @@
       "test": "test/contract/scenes.test.js: scene release: release and shutdown unsubscribe immediately"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:303",
+      "site": "src/scenes/v1-scene-adapter.js:291",
       "id": "then:Promise.allSettled().then#1",
       "input": "all admitted frames settle",
       "metadata": "snapshot of this instance frames at release",
@@ -152,7 +152,7 @@
       "test": "test/contract/scenes.test.js: scene release deadline: a hung frame"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:373",
+      "site": "src/scenes/v1-scene-adapter.js:361",
       "id": "then:Promise.resolve().then#2",
       "input": "admitted render starts",
       "metadata": "InstanceRef and frame promise registered before yielding",
@@ -1322,7 +1322,7 @@
       "test": "test/frames/send-page.test.js: send a photo: closed without Send the draft is deleted"
     },
     {
-      "site": "src/scenes/v1-scene-adapter.js:235",
+      "site": "src/scenes/v1-scene-adapter.js:223",
       "id": "subscribe:history.subscribe#1",
       "input": "the past day chosen for the display (PIXD-206)",
       "metadata": "InstanceRef and the chosen day's turn (state/scene-history.js)",

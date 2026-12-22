@@ -62,6 +62,13 @@ function world(now = NOON) {
 /** @param {string} token @param {string} [scene] */
 const ref = (token, scene = "s") => ({ scene, device: "d", token });
 
+/** A scene instance in service. @param {ReturnType<typeof world>} w @param {string} token @param {string} [scene] */
+function serving(w, token, scene) {
+  const context = w.history.context(ref(token, scene));
+  context.installed();
+  return context;
+}
+
 /** @param {() => unknown} act @param {number} status @param {string} code */
 const refused = (act, status, code) =>
   assert.throws(act, (/** @type {any} */ error) => error.statusCode === status && error.code === code);
@@ -84,7 +91,7 @@ test("scene history: only a real past day the scene has is taken; a refused one 
 
 test("scene history: today comes back 30 minutes after the last choice, by the clock alone", async () => {
   const w = world();
-  const scene = w.history.context(ref("one"));
+  const scene = serving(w, "one");
   /** @type {Array<string|null>} */
   const told = [];
   scene.subscribe((day) => told.push(day));
@@ -117,7 +124,7 @@ test("scene history: yesterday moves on at local midnight, also over a day of 25
 
 test("scene history: a report counts for the chosen day only, and a day that failed is asked for again on the next choice", () => {
   const w = world();
-  const scene = w.history.context(ref("one"));
+  const scene = serving(w, "one");
   /** @type {Array<string|null>} */
   const told = [];
   scene.subscribe((day) => told.push(day));
@@ -137,18 +144,18 @@ test("scene history: a report counts for the chosen day only, and a day that fai
 
 test("scene history: another scene, a stop and a replaced instance bring today back; a replacement that never served does not", () => {
   const w = world();
-  const running = w.history.context(ref("one"));
+  const running = serving(w, "one");
   w.choose("2026-12-03");
   const failed = w.history.context(ref("two"));
   assert.equal(failed.day, "2026-12-03");
-  failed.close(false);
+  failed.close();
   assert.equal(w.view().day, "2026-12-03");
-  running.close(true);
+  running.close();
   assert.equal(w.view().day, null);
   assert.equal(running.day, null);
   running.report({ day: "2026-12-03", state: "ready" });
 
-  const other = w.history.context(ref("three", "t"));
+  const other = serving(w, "three", "t");
   w.choose("2026-12-03");
   assert.equal(other.day, null, "the day belongs to the scene it was chosen for");
   w.offer({ scene: "t", first: "2020-01-01" });
@@ -160,6 +167,37 @@ test("scene history: another scene, a stop and a replaced instance bring today b
   w.choose("2026-12-04");
   w.history.back("d");
   assert.equal(w.view().day, null, "another display runtime");
+});
+
+test("scene history: of two reloads that overlap, the superseded one neither resets nor speaks for the day its successor shows", () => {
+  const w = world();
+  const first = serving(w, "one");
+  w.choose("2026-12-03");
+  const superseded = w.history.context(ref("two"));
+  const last = w.history.context(ref("three"));
+  last.installed();
+  assert.equal(w.view().day, null, "the replaced instance took its day along");
+  w.choose("2026-12-04");
+  superseded.report({ day: "2026-12-04", state: "failed", message: "from the superseded one" });
+  first.report({ day: "2026-12-04", state: "no_data" });
+  assert.equal(w.view().state, "loading");
+  superseded.close();
+  first.close();
+  assert.equal(w.view().day, "2026-12-04");
+  last.report({ day: "2026-12-04", state: "ready" });
+  assert.equal(w.view().state, "ready");
+  last.close();
+  assert.equal(w.view().day, null);
+});
+
+test("scene history: what an instance reports during its init counts once it is installed", () => {
+  const w = world();
+  w.choose("2026-12-03");
+  const scene = w.history.context(ref("one"));
+  scene.report({ day: "2026-12-03", state: "ready" });
+  assert.equal(w.view().state, "loading");
+  scene.installed();
+  assert.deepEqual([w.view().day, w.view().state], ["2026-12-03", "ready"]);
 });
 
 // --- the whole way ------------------------------------------------------------
@@ -185,13 +223,14 @@ function hybridClock() {
 const SOURCE = `const seen = globalThis.__pixd206 ??= { contexts: [], drawn: [] };
 export default {
   name: "Past", deviceType: "pixoo", history: { first: "2020-01-01" },
-  init(ctx) { this.ctx = ctx; seen.contexts.push(ctx); ctx.history.subscribe((day) => { if (day) ctx.history.report({ day, state: "ready" }); }); },
-  async render(device) { seen.drawn.push(this.ctx.history.day); await device.clear(); await device.push(); return 1000; },
+  async init(ctx) { this.ctx = ctx; seen.contexts.push(ctx); await seen.gate?.(seen.contexts.length); ctx.history.subscribe((day) => { if (day) ctx.history.report({ day, state: "ready" }); }); },
+  async render(device) { seen.drawn.push(this.ctx.history.day); await device.clear(); if (seen.drawn.at(-1)) await device.drawLineRgba([0, 0], [9, 0], [255, 0, 0, 255]); await device.push(); return 1000; },
 };`;
 
 test("scene history: PUT …/history over the running stack", async (t) => {
   const clock = hybridClock();
-  const seen = { /** @type {any[]} */ contexts: [], /** @type {Array<string|null>} */ drawn: [] };
+  /** @type {{contexts: any[], drawn: Array<string|null>, gate: ((instance: number) => Promise<void>|undefined)|null}} gate holds an init */
+  const seen = { contexts: [], drawn: [], gate: null };
   /** @type {any} */ (globalThis).__pixd206 = seen;
   t.after(() => delete (/** @type {any} */ (globalThis).__pixd206));
   let file = "";
@@ -211,6 +250,8 @@ test("scene history: PUT …/history over the running stack", async (t) => {
   const put = (body, device = "pixoo-t") => stack.api(`/api/v2/devices/${device}/history`, { method: "PUT", body });
   const view = () => stack.app.modules.state.view("pixoo-t");
   const drawn = () => seen.drawn.at(-1);
+  /** The display shows a picture of a past day. */
+  const red = () => stack.pixoo.state().lastFrame?.[0] === 255;
   await waitFor(() => seen.drawn.length > 0, "first frame");
   const configBefore = await readFile(stack.configPath, "utf8");
   /** @type {any[]} */
@@ -281,6 +322,44 @@ test("scene history: PUT …/history over the running stack", async (t) => {
     await stack.app.modules.sceneRuntime.invalidate(["past"]);
     await waitFor(() => seen.contexts.length > instances && view().history?.day === null, "back to today");
     await waitFor(() => drawn() === null);
+  });
+
+  await t.test("a reload overtaken by the next one ends without touching the day chosen since", async () => {
+    const { sceneRuntime } = stack.app.modules;
+    const first = seen.contexts.length + 1;
+    let finish = () => {};
+    seen.gate = (instance) => (instance === first ? new Promise((resolve) => (finish = () => resolve(undefined))) : undefined);
+    await sceneRuntime.invalidate(["past"]);
+    await waitFor(() => seen.contexts.length === first, "the first reload in its init");
+    const loading = [...sceneRuntime.pending];
+    await sceneRuntime.invalidate(["past"]);
+    await waitFor(() => sceneRuntime.instances.size === 1 && seen.contexts.length === first + 1, "the second reload in service");
+    await put({ day: "2026-12-03" });
+    await waitFor(() => view().history?.state === "ready" && drawn() === "2026-12-03");
+    finish();
+    await Promise.allSettled(loading);
+    assert.deepEqual([view().history?.day, view().history?.state], ["2026-12-03", "ready"]);
+    seen.gate = null;
+  });
+
+  await t.test("nothing chosen as the scene: the past day does not stay on the display", async () => {
+    await put({ day: "2026-12-03" });
+    await waitFor(red, "the past day on the display");
+    await stack.api(`${url}/scene`, { method: "PUT", body: { scene: null } });
+    await waitFor(() => !red(), "black");
+    await waitFor(() => stack.app.modules.previews.get("pixoo-t")?.rgb[0] === 0, "and its preview");
+    await stack.api(`${url}/scene`, { method: "PUT", body: { scene: "past" } });
+    await waitFor(() => view().effective.phase === "running");
+  });
+
+  await t.test("switched off in the config: neither does it then", async () => {
+    await put({ day: "2026-12-03" });
+    await waitFor(red, "the past day on the display");
+    const enable = (/** @type {boolean} */ on) => stack.app.modules.config.updateDevice("pixoo-t", (/** @type {any} */ device) => { device.enabled = on; });
+    await enable(false);
+    await waitFor(() => !red(), "black");
+    await enable(true);
+    await waitFor(() => view().effective.phase === "running");
   });
 
   await t.test("a rebuilt display runtime: today", async () => {

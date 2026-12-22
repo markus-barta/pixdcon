@@ -258,6 +258,7 @@ export async function renderScenario(mock, scenario, options) {
         day: scenario.history ?? null,
         subscribe: () => () => {},
         report() {},
+        installed() {},
         close() {},
       }),
       settingsTopic: () => "golden/settings",
