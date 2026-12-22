@@ -34,15 +34,21 @@ test("History days: the line says what the display does with the day", () => {
   assert.deepEqual(line({ state: "loading" }), { text: "Loading Thu 3 Dec…", spinner: true });
   assert.deepEqual(line({ state: "ready", until: "2026-12-22T11:45:00Z" }), { text: "The display shows this day. Back to today at 12:45." });
   assert.deepEqual(line({ state: "ready" }, "shadow"), { text: "The preview shows this day." });
+  const ready = (/** @type {any} */ o) => historyLine({ desired: { output: "drive" }, ...o, history: { ...history, day: "2026-12-03", state: "ready" } }).text;
+  for (const state of ["offline", "stale", "starting"]) assert.equal(ready({ health: { state } }), "The display shows this day once it is back.", state);
+  assert.equal(ready({ health: { state: "online" } }), "The display shows this day.");
+  assert.equal(ready({ desired: { output: "drive", mode: { value: "stop" } } }), "The display shows this day once it plays again.");
+  assert.equal(ready({ desired: { output: "shadow" }, health: { state: "shadow" } }), "The preview shows this day.");
   assert.deepEqual(line({ state: "no_data" }), { text: "No prices are kept for this day." });
   assert.deepEqual(line({ state: "failed", message: "Not read." }), { text: "Not read.", bad: true });
 });
 
-test("History days: the line under the picture names the past day once the picture is of it", () => {
-  const caption = (/** @type {string} */ state) => previewCaption(
+test("History days: the line under the picture says when it came, and claims no day: the picture can still be the one before", () => {
+  const caption = (/** @type {string} */ state, health = "online") => previewCaption(
     /** @type {any} */ ({ now: Date.parse("2026-12-22T11:00:01Z"), previews: new Map([["d1", { receivedAt: "2026-12-22T11:00:00Z" }]]) }),
-    { name: "d1", type: "pixoo", size: { width: 64, height: 64 }, desired: { output: "drive", scene: { scene: "power_price" } }, health: { state: "online" }, history: { ...history, day: "2026-12-03", state } },
+    { name: "d1", type: "pixoo", size: { width: 64, height: 64 }, desired: { output: "drive", scene: { scene: "power_price" } }, health: { state: health }, history: { ...history, day: "2026-12-03", state } },
   );
-  assert.equal(caption("ready"), "64 × 64 · shows Thu 3 Dec");
+  assert.equal(caption("ready"), "64 × 64 · picture 12:00:00");
+  assert.equal(caption("ready", "offline"), "Last picture 12:00:00 · 1 s ago");
   assert.equal(caption("loading"), "64 × 64 · picture 12:00:00");
 });

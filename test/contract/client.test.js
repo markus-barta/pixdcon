@@ -32,6 +32,7 @@ import {
   createStore,
   decideFrameAnswer,
   fence as defaultFence,
+  setLive,
   toPreview,
 } from "../../web/js/store.js";
 import { setSession } from "../../web/js/session.js";
@@ -2174,6 +2175,66 @@ test("History (PIXD-206): a scene without past days has no such control, and MQT
   }
 });
 
+test("History (PIXD-206): a day that waits for its turn goes with the scene it was chosen for, and with the page", async () => {
+  for (const left of ["scene", "page"]) {
+    const calls = heldFetch();
+    const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+    const root = pageRoot();
+    devicePage.mount(root, { name: "d1" });
+    const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history")).map((c) => c.body.day);
+    try {
+      for (const day of ["2026-11-10", "2026-11-08"]) typeInto(root.querySelector('[data-field="day"]'), day, "change");
+      await settle();
+      assert.deepEqual(puts(), ["2026-11-10"]);
+      const other = view("d1", { epoch, rev: 3, scene: left === "scene" ? "weather" : "clock", history: HISTORY });
+      if (left === "scene") applyDefaultEvent({ type: "device", epoch, seq: 11, stream, data: other });
+      else devicePage.unmount();
+      pending(calls, "PUT", "/devices/d1/history").answer(200, { ...other, rev: 4 }, `${epoch}-14`);
+      await settle();
+      if (left === "page") devicePage.mount(root, { name: "d1" });
+      await settle();
+      assert.deepEqual(puts(), ["2026-11-10"], `${left}: the day that waited is not sent`);
+      assert.equal(historyText(root.querySelector(".adm-day-t")), "Today");
+    } finally {
+      devicePage.unmount();
+      await drain(calls);
+    }
+  }
+});
+
+test("History (PIXD-206): Retry rests while pixdcon is not reachable, and stays for the same day when a retry is refused", async () => {
+  const calls = heldFetch();
+  const failed = { ...HISTORY, day: "2026-11-10", state: "failed", message: "The prices could not be read." };
+  bootPages((e) => [view("d1", { epoch: e, history: failed })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const retry = () => root.querySelector('[data-act="day-retry"]');
+  const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history")).map((c) => c.body.day);
+  const live = r4State().live;
+  try {
+    setLive({ ...live, state: "lost", lostSince: Date.now() });
+    assert.equal(retry().getAttribute("aria-disabled"), "true");
+    click(retry());
+    await settle();
+    assert.deepEqual(puts(), [], "nothing is sent");
+    setLive(live);
+    for (const [i, day] of ["2026-11-10", "2026-11-10", "2026-11-09", "2026-11-09"].entries()) {
+      if (i === 2) click(root.querySelector('[data-act="day-previous"]'));
+      else click(retry());
+      await settle();
+      assert.equal(puts().length, i + 1);
+      assert.equal(puts().at(-1), day);
+      pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+      await settle();
+      assert.match(historyText(root.querySelector(".hist-hint")), /^Not changed: .* Retry$/);
+    }
+  } finally {
+    setLive(live);
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
 test("r3 gate Q6 (mode, one busy owner across pages): a Pause started in the Display Admin shows busy on the control page, whose mode buttons take no click meanwhile (PIXD-151: first a Devices row's real Pause)", async () => {
   const calls = heldFetch();
   const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
@@ -3352,7 +3413,7 @@ const R4_PAGES = {
         ["brightness", ["epoch", "life", "owner", "token"], `${r4Value(range)}${range?.disabled ? " [disabled]" : ""} | ${r4Text(root.querySelector(".range .val"))} | ${root.querySelectorAll('[data-act="bri-mode"]').map((/** @type {any} */ b) => (b.disabled ? "x" : "o")).join("")}`],
         ["brightness feedback", ["epoch", "life", "owner", "token"], r4Text(root.querySelector(".bri-hint"))],
         // PIXD-206: the day asked for stands on the button while its request runs, a state of the slot.
-        ["history", ["epoch", "life", "token"], `${root.querySelector(".adm-hist")?.hidden ? "hidden" : "shown"} | ${r4Text(root.querySelector(".adm-day-t"))} | ${r4Value(root.querySelector('[data-field="day"]'))} | ${r4Text(root.querySelector(".hist-hint"))} | ${root.querySelector(".adm-day")?.getAttribute("aria-busy")} | ${["day-previous", "day-pick", "day-next", "day-today"].map((act) => (root.querySelector(`[data-act="${act}"]`)?.getAttribute("aria-disabled") === "true" ? "x" : "o")).join("")}`],
+        ["history", ["epoch", "life", "token"], `${root.querySelector(".adm-hist")?.hidden ? "hidden" : "shown"} | ${r4Text(root.querySelector(".adm-day-t"))} | ${r4Value(root.querySelector('[data-field="day"]'))} | ${r4Text(root.querySelector(".hist-hint"))} | ${root.querySelector('[data-act="day-retry"]')?.getAttribute("data-day") ?? "∅"} | ${root.querySelector(".adm-day")?.getAttribute("aria-busy")} | ${["day-previous", "day-pick", "day-next", "day-today"].map((act) => (root.querySelector(`[data-act="${act}"]`)?.getAttribute("aria-disabled") === "true" ? "x" : "o")).join("")}`],
         ["scene", ["epoch", "life", "token"], `${r4Text(root.querySelector(".scene-below"))} | ${r4Text(root.querySelector(".v-src"))} | ${root.querySelectorAll(".adm-choice").map(r4Button).join(" | ")}`],
         ["action and adopt", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr-a [data-act]'))} | ${r4Button(root.querySelector('.adm-cond [data-act="adopt"]'))}`],
       ];
@@ -9694,12 +9755,16 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // Old: 6267fc51f05e07c34a3dedce5f084ca79dcabf8e3ad207a0bd7392d756b38215
   // PIXD-206 History: 431 -> 438 writers; extractor and owner tags unchanged.
   // device.js picked (a day chosen in the calendar while another is on its way,
-  // by the slot of its display's life: set by pickDay, taken or dropped by
-  // drawHistory, reset at mount) and drawHistory's own controls (the date
+  // by the slot of its display's life and the scene it was chosen for: set by
+  // pickDay, taken or dropped by drawHistory, reset at mount and unmount) and drawHistory's own controls (the date
   // field's value and disabled, the Today button's hidden). Witness: "History
   // (PIXD-206): the calendar takes a day …" and "r4 harness: device history …".
   // Old: 7c7e1ccd0204b84c5d482b6fe9a4702fef32b8025e5a5dbd52a121076250bb37
-  assert.equal(digest, "4ccc978dd8cab0d3188f506680285dfb2174a08c003785d916c9e7114f631bfe", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-206 review: 439 -> 440 writers; extractor and owner tags unchanged.
+  // device.js unmount drops picked (+1). Witness: "History (PIXD-206): a day
+  // that waits for its turn goes with the scene it was chosen for, …".
+  // Old: 4ccc978dd8cab0d3188f506680285dfb2174a08c003785d916c9e7114f631bfe
+  assert.equal(digest, "717ad2054641b31c558a53fd9ba13a0ac9bc4f3dba1fca271412a61834dc641c", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

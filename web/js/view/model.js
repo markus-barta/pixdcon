@@ -744,8 +744,9 @@ export function facts(state, view) {
 
 /**
  * The line under a display's picture: its size and when the picture came; or
- * that it is not on the display, that it is the last one before the display
- * went quiet, or which past day it shows (PIXD-206).
+ * that it is not on the display, or that it is the last one before the
+ * display went quiet. It names no past day (PIXD-206): the picture can still
+ * be the one before, and nothing says of which day it is.
  *
  * @param {ClientState} state
  * @param {any} view
@@ -758,8 +759,7 @@ export function previewCaption(state, view) {
   if (showsBuiltin(view)) return `${dims} · drawn by the display itself`;
   const received = state.previews.get(view.name)?.receivedAt ?? null;
   if (!received) return `${dims} · no picture yet`;
-  if (["offline", "stale"].includes(view.health?.state)) return `Last picture ${clock(received)} · ${ago(received, state.now)}`;
-  return view.history?.day && view.history.state === "ready" ? `${dims} · shows ${dayText(view.history.day)}` : `${dims} · picture ${clock(received)}`;
+  return ["offline", "stale"].includes(view.health?.state) ? `Last picture ${clock(received)} · ${ago(received, state.now)}` : `${dims} · picture ${clock(received)}`;
 }
 
 /** @typedef {{day: string|null, until: string|null, first: string, last: string, state: "today"|"loading"|"ready"|"no_data"|"failed", message: string|null}} History a past day on the display (PIXD-206); day null: today; last: yesterday */
@@ -779,7 +779,8 @@ export function historySteps(history, day) {
 }
 
 /**
- * What the display does with the day that was chosen, under the buttons.
+ * What the display does with the day that was chosen, under the buttons. A
+ * day that is ready is on the display only while pixdcon reaches it.
  *
  * @param {any} view @returns {{text: string, spinner?: boolean, bad?: boolean}}
  */
@@ -793,8 +794,13 @@ export function historyLine(view) {
       return { text: "No prices are kept for this day." };
     case "failed":
       return { text: history.message || "This day could not be loaded.", bad: true };
-    default:
-      return { text: `The ${view.desired?.output === "shadow" ? "preview" : "display"} shows this day.${history.until ? ` Back to today at ${clockShort(history.until)}.` : ""}` };
+    default: {
+      const waits = view.desired?.mode?.value === "stop" ? " once it plays again"
+        : ["offline", "stale", "starting"].includes(view.health?.state) ? " once it is back"
+        : "";
+      const what = view.desired?.output === "shadow" ? "The preview shows this day" : `The display shows this day${waits}`;
+      return { text: `${what}.${history.until ? ` Back to today at ${clockShort(history.until)}.` : ""}` };
+    }
   }
 }
 

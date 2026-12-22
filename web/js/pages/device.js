@@ -102,7 +102,7 @@ const typed = new Map();
 let refocus = null;
 /** Brightness typed on the slider, until its own request was answered: the slot it belongs to, the level, and whether the slider was let go. @type {{key: string, level: number, sent?: boolean}|null} */
 let sliding = null;
-/** A day chosen in the calendar while another one was on its way: it goes next, so the last one chosen is the one shown. @type {{key: string, day: string|null}|null} */
+/** A day chosen in the calendar while another one was on its way: it goes next, so the last one chosen is the one shown; only for the scene it was chosen for, and only while the page is open. @type {{key: string, scene: string|null, day: string|null}|null} */
 let picked = null;
 /** Why the settings form's last preview failed (B-175: said in the title status line and on the Display line); null when it worked. @type {string|null} */
 let previewFailure = null;
@@ -706,7 +706,7 @@ function drawHistory(view, q, frozen) {
   const history = view.history ?? null;
   q(".adm-hist").hidden = history === null;
   const own = opOf("history", view);
-  if (picked && (!history || frozen || picked.key !== slotOf("history", view))) picked = null;
+  if (picked && (!history || frozen || picked.key !== slotOf("history", view) || picked.scene !== (view.desired?.scene?.scene ?? null))) picked = null;
   if (!history) return;
   if (picked && !own.busy) {
     const { day } = picked;
@@ -738,6 +738,9 @@ function drawHistory(view, q, frozen) {
   today.hidden = day === null;
   setAttr(today, "aria-disabled", String(frozen || own.busy));
   const line = historyLine(view);
+  // Retry asks again for what pixdcon refused, or for the day whose data did not come.
+  const again = /** @type {string|null} */ (own.failure ? own.value : history.day);
+  const failure = own.failure ? failureMessage(own.failure, "Not changed") : line.bad ? line.text : null;
   const hint = q(".hist-hint");
   const inHint = () => Boolean(document.activeElement?.closest(".hist-hint"));
   const retrying = inHint();
@@ -745,11 +748,9 @@ function drawHistory(view, q, frozen) {
     hint,
     own.busy
       ? `${icon("spinner")} ${esc(own.label)}`
-      : own.failure
-        ? `<span class="bad">${esc(failureMessage(own.failure, "Not changed"))}</span>`
-        : line.bad
-          ? `<span class="bad">${esc(line.text)}</span> <button class="link" type="button" data-act="day-retry">Retry</button>`
-          : `${line.spinner ? `${icon("spinner")} ` : ""}${esc(line.text)}`,
+      : failure
+        ? `<span class="bad">${esc(failure)}</span> <button class="link" type="button" data-act="day-retry" data-day="${esc(again ?? "")}" aria-disabled="${frozen}">Retry</button>`
+        : `${line.spinner ? `${icon("spinner")} ` : ""}${esc(line.text)}`,
   );
   // Retry goes as it is pressed, like Today: the focus stays in the row.
   if (retrying && !(document.activeElement?.isConnected && inHint())) pick.focus();
@@ -776,7 +777,7 @@ function pickDay(input) {
   if (day !== null && (day < history.first || day > history.last)) return;
   const own = opOf("history", view);
   if (own.busy) {
-    picked = { key: String(slotOf("history", view)), day };
+    picked = { key: String(slotOf("history", view)), scene: view.desired?.scene?.scene ?? null, day };
     render(getState());
   } else if (day !== history.day) setDay(day);
 }
@@ -821,11 +822,9 @@ function onClick(event) {
     case "day-today":
       setDay(null);
       break;
-    case "day-retry": {
-      const history = getState().devices.get(name)?.history;
-      if (history?.day) setDay(history.day);
+    case "day-retry":
+      setDay(button.dataset.day || null);
       break;
-    }
     case "day-pick":
       openCalendar();
       break;
@@ -1047,6 +1046,7 @@ export const page = {
   unmount() {
     unsubscribe?.();
     unsubscribe = null;
+    picked = null;
     commitTyped();
     dialog?.close();
     dialog = null;
