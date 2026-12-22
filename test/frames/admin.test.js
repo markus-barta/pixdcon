@@ -274,6 +274,27 @@ test("PIXD-201: every frame hangs in its drawing as it hangs on the wall, by the
   assert.equal(model.frameEntry({ name: "o", ...open }).look, "openpaper", "a colour panel in a wooden frame, not the Inkplate's grey one");
 });
 
+test("PIXD-201: an e-paper frame's picture address says how the frame hangs, so a turn asks for a new picture even with the old key", () => {
+  const start = page.indexOf("function frameThumb(");
+  const source = page.slice(start, page.indexOf("\n}\n", start) + 2);
+  /** @type {any} */
+  const data = { render: { frames: {} } };
+  const openPaperPreview = (/** @type {any} */ frame) => (frame.key ? { key: frame.key, src: `/op.png?r=${frame.key}` } : null);
+  const frameThumb = runInNewContext(`${source}\nframeThumb`, { turnOf: model.turnOf, framesData: () => data, openPaperPreview });
+  const eink = (/** @type {number} */ orientation) => ({ name: "ink", type: "inkplate", capabilities: ["images"], settings: { orientation }, settingsRev: 3, state: { photo: { id: "P1" } } });
+  const at = "/api/v2/frames/clients/ink/preview.png?";
+  assert.equal(frameThumb(eink(0)), `${at}r=3-P1&h=0`);
+  data.render.frames.ink = { showing: { previewKey: "k1" }, next: null };
+  assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(90))], [`${at}r=k1&h=0`, `${at}r=k1&h=90`]);
+  data.render.frames.ink.next = { guid: "G2", previewKey: "k2" };
+  assert.deepEqual([frameThumb(eink(0)), frameThumb(eink(270))], [`${at}photo=G2&r=k2&h=0`, `${at}photo=G2&r=k2&h=270`]);
+  const open = (/** @type {number} */ buffer, /** @type {string} */ key) => ({ name: "op", type: "openpaper", capabilities: ["images"], settings: { orientation: "auto" }, effectiveOrientation: { buffer }, key });
+  assert.deepEqual([frameThumb(open(0, "k")), frameThumb(open(90, "k")), frameThumb(open(90, ""))], ["/op.png?r=k&h=0", "/op.png?r=k&h=90", ""]);
+  // The iPad's photo is upright whichever way it hangs: one address.
+  const pad = (/** @type {number} */ orientation) => ({ name: "pad", type: "ipad", capabilities: ["commands"], settings: { orientation }, state: { photo: { id: "A1" } } });
+  assert.deepEqual([frameThumb(pad(0)), frameThumb(pad(90))], Array(2).fill("/api/v2/frames/photos/A1.jpg?r=1"));
+});
+
 test("PIXD-201: a device is drawn once, in devices.css, for the sidebar and the card; the OpenPaper L is black wood, a white passe-partout and its panel, to scale", async () => {
   const [index, admin, card, devices] = await Promise.all([web("index.html"), web("admin.css"), web("frames/frames.css"), web("frames/devices.css")]);
   const at = (/** @type {string} */ href) => index.indexOf(`href="${href}"`);

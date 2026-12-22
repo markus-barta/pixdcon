@@ -118,15 +118,25 @@ function stateOf(entry, now) {
   return { dot: status?.dot ?? "idle", label: status?.label ?? "Unknown" };
 }
 
-/** @param {any} frame @returns {string} the address of a frame's picture, "" without one */
+/**
+ * The address of a frame's picture, "" without one. An e-paper frame's says how the frame hangs as well (`h`; the
+ * server does not read it): the picture is made for that, and an overview taken while the frame is turned can say
+ * the new way with the old picture's key.
+ *
+ * @param {any} frame @returns {string}
+ */
 function frameThumb(frame) {
-  if(frame.type==="openpaper") return openPaperPreview(frame,framesData()?.render?.frames?.[frame.name])?.src??"";
+  const hangs = `&h=${turnOf(frame)}`;
+  if (frame.type === "openpaper") {
+    const preview = openPaperPreview(frame, framesData()?.render?.frames?.[frame.name]);
+    return preview ? `${preview.src}${hangs}` : "";
+  }
   if (Array.isArray(frame.capabilities) && frame.capabilities.includes("images")) {
     // As in its card (frames.js pictureOf): the photo chosen to come next, else the one pixdcon says it is at.
     const render = framesData()?.render?.frames?.[frame.name];
     const at = `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?`;
-    if (typeof render?.next?.guid === "string" && typeof render.next.previewKey === "string") return `${at}photo=${encodeURIComponent(render.next.guid)}&r=${encodeURIComponent(render.next.previewKey)}`;
-    return `${at}r=${encodeURIComponent(String(render?.showing?.previewKey ?? render?.showing?.id ?? `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`))}`;
+    if (typeof render?.next?.guid === "string" && typeof render.next.previewKey === "string") return `${at}photo=${encodeURIComponent(render.next.guid)}&r=${encodeURIComponent(render.next.previewKey)}${hangs}`;
+    return `${at}r=${encodeURIComponent(String(render?.showing?.previewKey ?? render?.showing?.id ?? `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`))}${hangs}`;
   }
   if (frame.smartPreview) return `/api/v2/frames/photos/${encodeURIComponent(frame.smartPreview.guid)}.jpg?r=${encodeURIComponent(frame.smartPreview.source)}`;
   const id = frame.state?.photo?.id;
