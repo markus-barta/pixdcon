@@ -19,9 +19,9 @@ Development, CI and the image use Node 24. The image is published as `ghcr.io/ma
 
 - Drives multiple pixel displays (Ulanzi/AWTRIX and Pixoo64) simultaneously
 - Runs configurable scene loops per device
-- Web UI on port 8080: live preview, scene management, per-device/per-scene settings
-- Display Admin (`#/displays`, PIXD-138): every display (pixel displays and photo frames) in one page, a sidebar grouped by room and a pane per display with Shows (what it shows, with fit marks), Settings and Advanced; a pixel display's Shows also carries the options of what it shows (the Device page's settings form: live preview, Save, Revert, clear MQTT overlays) and says when an automation (a retained MQTT scene overlay) overrides the choice, with Return to your choice (PIXD-141)
-- MQTT integration: health, state, config publishing; scene overlay control
+- Web page on port 8080: live preview, what each display shows, settings per display and scene
+- Displays (`#/displays`, the Display Admin, PIXD-138, PIXD-205): one page for every display, pixel displays and photo frames, with a sidebar by room and three tabs per display: **Content**, **Display** and **Advanced** ([the web page](#the-web-page))
+- MQTT integration: health, state, config publishing; overrides (MQTT overlays) of what a display shows
 - Hot-reload: config and scene file changes apply without restart
 - Per-device scene settings with schema-driven UI (brightness, show seconds, etc.)
 - Transparent PNG overlay support via `sharp` for pixel-art icons on Pixoo
@@ -240,12 +240,46 @@ Comparing the frames with reference pictures is the consumer's job.
 
 ---
 
+## The web page
+
+`http://<host>:8080` has three entries (PIXD-147): **Displays**, **Photos** (the album and the photos left
+out of the frames) and **System**.
+
+**Displays** lists every display by room, with new frames' pairing requests on top and **Add a display**
+under the list. A display has one page (PIXD-205):
+
+| Part | Pixel display |
+| ---- | ------------- |
+| On every tab | The picture (click it to enlarge it), the state, **Mode** (Play, Pause, Stop) and **Brightness** (Auto: the scene sets it; Fixed: the level of the slider). Both act at once |
+| **Content** | What it shows: a scene, one of the display's built-in modes, or Nothing. Each choice says how well it fits this display; none is blocked. Below are the settings of the scene, with live preview, Save and Revert |
+| **Display** | Name, room and note; the preview's pixel grid and, for an Ulanzi, how often its screen is read. Each field saves by itself |
+| **Advanced** | What it shows and why, its overrides with Clear, how it runs, **Troubleshooting**, and the link to `config.json` for its address, its type and removing it |
+
+An **override (MQTT overlay)** is a retained MQTT message, for example from Home Assistant, that decides
+instead of your choice until it is cleared. **Content** says so, with **Return to** your choice.
+
+States: **Online**, **Starting**, **Idle** (nothing chosen), **Delayed** (no new picture for 30 s),
+**Offline** (2 min), **On hold** (its address comes from an override the MQTT broker has not confirmed),
+**Preview only** (`"output": "shadow"`: nothing is sent to the display) and **Disabled**.
+
+**System** has the sections **Health** (version, MQTT, displays, log), **Scenes**, **Overrides** (those for
+everything; one for a display is on that display), **Configuration** (`config.json` as text) and
+**Appearance** (light or dark).
+
+Addresses: `#/displays/<name>` opens Content, `…/settings` Display, `…/advanced` Advanced, `…/recovery`
+Troubleshooting and `…/enlarged` the large picture; a photo frame's name has a `~` before it. The sections of
+System are `#/system/health`, `scenes`, `overlays`, `config` and `theme`. Old addresses lead to the new place:
+`#/devices/<name>` (the former control page) to the display, `#/devices/<name>/edit` and `#/config/<name>` to
+its Display tab, `#/health`, `#/config`, `#/config/raw` and `#/overlays` to their sections of System.
+
+---
+
 ## Photo frames (PIXD-136)
 
 Frames that fetch from pixdcon instead of being pushed to: an Inkplate 6 e-paper frame (gets a
 playlist of rendered 800×600 pictures with 8 grey levels), OpenPaper L (fetches a colour BMP)
 and the iPad slideshow (gets
-settings and commands). Open **Devices** in the page; the photo frames are listed under the pixel displays:
+settings and commands). They are in **Displays**, beside the pixel displays ([the web page](#the-web-page)):
 
 - **Album** — Open **Photos → Change link** and paste a public album link. The form selects
   **iCloud (legacy)** for `www.icloud.com/sharedalbum/#…` or **iCloud (2026ff)** for
@@ -265,14 +299,15 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
 - **Pairing:** a new frame shows a 6-digit code and asks to be paired; the request appears at the
   top of the page with the code, accept it when the codes match. The frame made up its own token;
   pixdcon keeps only its hash.
-- **Per frame:** a card like a display's row: the device with what it shows (Inkplate: the
+- **Per frame:** the same three tabs as a pixel display. On every tab: the device with what it shows (Inkplate: the
   rendered picture, turned as the frame hangs; iPad: the current photo), status (last seen,
   battery and time left, release, rendered pictures) and commands (iPad: previous, pause or
   resume, next; Inkplate and OpenPaper: pause or resume of the slideshow pixdcon runs for them,
-  PIXD-193). **Settings** opens the card: settings from the frame's schema, the calibration
-  wedge (Inkplate), and Remove frame. A setting saves when it is changed (typing and sliding
+  PIXD-193). The settings come from the frame's schema: **Content** has the slideshow, **Display** the
+  rest (name, room, night, picture, the calibration wedge of an Inkplate), **Advanced** the facts,
+  New password (OpenPaper) and Remove frame. A setting saves when it is changed (typing and sliding
   settle 600 ms first); there is no Save button. The Inkplate takes a change at its next sync;
-  for the iPad the card says whether the frame took what was sent.
+  for the iPad the page says whether the frame took what was sent.
 - **Under the picture (PIXD-186):** one status line (seen, next fetch or sync, battery, and what
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
   (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
@@ -283,7 +318,7 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
   acts, in place, one question at a time (opening one takes the other back, and each Cancel takes
   back its own); its answer sends one request, however often it is clicked. It shows on the
-  Display Admin's **Advanced** tab. A frame's picture requests (Previous, Next, a choice, a try)
+  **Advanced** tab. A frame's picture requests (Previous, Next, a choice, a try)
   run one at a time, also when the chooser is closed and opened again while its choice is on its
   way: it then waits for that choice. How the last action on the picture went is said
   beside the group's name (no line is kept for it); a failure gets a line of its own under the
@@ -306,15 +341,6 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   **Remove** deletes it. When pixdcon does not answer after **Send photo**, the dialog stays locked
   until it is known whether the photo was sent. Details: [A photo sent to one frame](#a-photo-sent-to-one-frame-pixd-174).
 
-The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
-display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
-the photos left out of the frames) and **System**, with its sections Health (version, MQTT, log),
-Scenes, MQTT overlays, raw `config.json` and Theme. The old addresses (`#/health`, `#/config`, `#/config/raw`,
-`#/overlays`) lead to their sections; `#/devices` (the old overview, retired, PIXD-145) leads to Displays, and a
-display's control page stays at `#/devices/<name>`. A retained MQTT
-overlay shows on the display it acts on, with Clear; the overlays of the whole config are in
-System → MQTT overlays. A display's entry in `config.json` opens from its page (Edit).
-
 Pictures: faces found with YuNet (`vendor/yunet/`, MIT) keep the important part in a "fill" crop;
 an e-paper gamma (default 0.65) lifts the shadows before Floyd–Steinberg dithering. The date sits
 bottom left in Cormorant Garamond Italic, the iPad frame's face (`vendor/fonts/caption/`, OFL;
@@ -328,7 +354,7 @@ picture (or its left and right half), and **Choose a photo** between them, choos
 or at once with a long press on the frame) starts with it, without the photo shown now.
 A frame can leave a photo out (PIXD-139): of itself or of every frame (`POST
 /api/v2/clients/<name>/hide`); its playlist leaves it out from the next sync on, and the iPad gets
-the lists in its answers. The Display Admin's **House** row lists the left-out photos with
+the lists in its answers. **Photos** lists the left-out photos with
 **Show again**. Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
@@ -378,7 +404,7 @@ iPad's view is as it was; it reports `playing` itself.
 
 ### Smart fill (PIXD-187)
 
-Under **Displays → Settings → Fit**, choose **Smart fill** to protect detected faces.
+Under **Displays → the frame → Display → Fit**, choose **Smart fill** to protect detected faces.
 New OpenPaper frames start here. Inkplate still starts on **Fill the screen** and existing
 frames keep their saved setting. The iPad owns its settings and must advertise `smart`
 in `capabilities.settings.fit` before the page offers it.
@@ -426,7 +452,7 @@ and needs a separate update to consume these decisions.
 **Displays → Add a display → OpenPaper L** creates an offline frame by name and room.
 Copy its URL, user and password into the vendor firmware's offline settings. The URL uses
 this page's address and must fit the firmware's 128-character limit; use a shorter address
-if needed. The password appears once. **New password** (Advanced tab, under Device) asks for confirmation in the page, then replaces it immediately. Only its
+if needed. The password appears once. **New password** (**Advanced** tab, under Device) asks for confirmation in the page, then replaces it immediately. Only its
 SHA-256 hash is saved; passwords are absent from overview responses and logs.
 
 The native portrait panel is 1200×1600, Spectra 6 (`epd13`). It fetches
@@ -1088,15 +1114,14 @@ All pixdcon topics are prefixed with `home/hsb1/pixdcon/`:
 | `.../<device>/mode`           | subscribe retained | `play` / `pause` / `stop` per device                                              |
 | `.../overlay/device/+/scene`  | subscribe retained | Override the scene for one device                                                 |
 
-A UI scene choice persists to `config.json` and clears that device's retained scene
+A choice on the page (**Content**) persists to `config.json` and clears that device's retained scene
 overlay, including its scene field in a blob overlay. Other devices and overlay
 fields stay intact. While MQTT is offline, the local scene overlay is cleared at
 once and the retained clear waits for reconnect. See `DEVGUIDE.md` for retry and
 restart behavior.
 
-Both device Save buttons merge only edited fields into the latest file config;
-they preserve disabled devices and do not copy overlay values into the file.
-Cards refresh current scenes by device name from `/api/status` after hot reloads.
+The **Display** tab saves each field when you leave it: only that field changes in
+the latest `config.json`, and no overlay value is copied into the file.
 
 Scene settings overlay topics per device + scene:
 

@@ -303,22 +303,6 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:760",
-      "id": "listener:root.addEventListener(\"submit\")#1",
-      "input": "Create copy (Separate copy of this scene)",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot copy:<scene>; what was made, or why not, is said beside the button from the slot; the new scene arrives with the scenes event through decideEvent",
-      "test": "test/contract/client.test.js: r3 sweep (device controls):"
-    },
-    {
-      "site": "web/js/pages/device.js:761",
-      "id": "listener:root.addEventListener(\"keydown\")#1",
-      "input": "arrow keys in the scene radio group",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); the arrow keys choose a scene in the slot scene:<device>@<epoch>/<incarnation>, shared with the Devices page",
-      "test": "test/contract/client.test.js: r3 sweep (device controls):"
-    },
-    {
       "site": "web/js/pages/device.js:762",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
@@ -416,22 +400,6 @@
       "metadata": "mounted opening; monotonic editor and Add revisions; current edit-row visit",
       "fence": "ops captures opening, visit and revision before the action and projects editor callbacks separately from slot feedback",
       "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
-    },
-    {
-      "site": "web/js/pages/displays.js:916",
-      "id": "listener:root.addEventListener(\"click\")#1",
-      "input": "in the pane of a pixel display: a scene chosen in Shows, Play/Pause/Stop, Scene decides or Fixed",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots scene:, mode:, brightness:<device>@<epoch>/<incarnation>, shared with the Devices and Device pages; the scene list is disabled while its slot is busy and says which choice is switching; a refused Play/Pause/Stop is said beside the buttons",
-      "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
-    },
-    {
-      "site": "web/js/pages/displays.js:917",
-      "id": "listener:root.addEventListener(\"change\")#1",
-      "input": "a committed value in the Settings of a pixel display: name, room or note left or entered, the brightness slider let go",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots displayName:, room:, comment: and brightness:<device>@<epoch>/<incarnation>, one per field, so a second field's change never waits behind or is lost to the first's; an unchanged value sends nothing; a value typed for another life of the device (data-life) is not sent; the row's line says Saving… or the failure the slot kept",
-      "test": "test/frames/admin.test.js: admin page: pixel displays act through the Devices page's requests and the operation slots of the device's life"
     },
     {
       "site": "web/js/pages/displays.js:918",

@@ -149,8 +149,12 @@ export function startRouter(root) {
     mounted = PAGES[route] ?? displaysPage;
     current = { route, params };
     mounted.mount(root, params);
-    const title = /** @type {HTMLElement|null} */ (root.querySelector("h1"));
-    title?.focus({ preventScroll: true });
+    // The page's heading, for who listens to it: the first one that shows (a narrow window hides the list of displays
+    // while one is open). Not when the page opened a dialog: the focus is in it.
+    if (!(/** @type {any} */ (document.activeElement)?.closest?.(".scrim"))) {
+      const titles = /** @type {HTMLElement[]} */ ([...root.querySelectorAll('h1, h2[tabindex="-1"]')]);
+      (titles.find((title) => title.checkVisibility?.() ?? true) ?? titles[0])?.focus({ preventScroll: true });
+    }
     window.scrollTo(0, 0);
   }
 
