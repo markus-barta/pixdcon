@@ -276,8 +276,11 @@ function cover(L, A, B, p, at) {
     for (let k = 0; k < 6; k++) p[at + k] += w * q[k];
   }
 }
-/** A photo keeps at least this much of its contrast in its mixtures, or its colours give way until it does (PIXD-216).
- * Of the 205 photos this was found with one kept 0.2 to 0.4 of it, taken in violet light; every other one 0.9 or more. */
+/** A photo that keeps less than this much of its contrast in its mixtures has lost its light and dark (PIXD-216). In
+ * the middle of a gap: of the 205 photos this was found with one kept 0.16 to 0.42 of it, by method and settings, taken
+ * in violet light; no other one less than 0.78. */
+export const CONTRAST_LOST = 0.6;
+/** Its colours give way until it keeps this much. */
 export const CONTRAST_KEPT = 0.85;
 /** A photo flatter than this (standard deviation of its lightness on the paper, L*) has no light and dark to lose. */
 const FLAT = 3;
@@ -315,11 +318,11 @@ export function contrastKept({ lab: [L, A, B], allowed }, part = 1) {
 }
 /** Take the colour of a whole photo back, evenly and only as far as its light and dark need it. A colour far beyond
  * these inks has for its nearest mixture one that gives up light and dark for it: a photo taken in the light of one
- * colour becomes a flat area. A photo that keeps its contrast stays as it is, dot for dot, and so does one that no
+ * colour becomes a flat area. A photo that keeps more than CONTRAST_LOST stays as it is, dot for dot, and so does one that no
  * less colour would help.
  * @param {Target} target @returns {Target} */
 export function withinReach(target) {
-  if (target.mono || contrastKept(target) >= CONTRAST_KEPT) return target;
+  if (target.mono || contrastKept(target) >= CONTRAST_LOST) return target;
   // From the most colour down, since less of it does not always keep more: the first that is enough, then as much more
   // as still is.
   let part = 15 / 16;

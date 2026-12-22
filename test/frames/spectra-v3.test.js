@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { CALIBRATION, renderPixels } from "../../src/frames/spectra.js";
-import { CONTRAST_KEPT, contrastKept, inks, tone, withinReach } from "../../src/frames/mixtures.js";
+import { CONTRAST_KEPT, CONTRAST_LOST, contrastKept, inks, tone, withinReach } from "../../src/frames/mixtures.js";
 import { LOOKS, METHODS, RESEARCH } from "../../src/frames/looks.js";
 
 const width = 120,
@@ -46,7 +46,7 @@ test("Spectra v3: repeatability, research parity and mixture preparation", () =>
       );
   }
 });
-/** A scene of soft shapes, light to dark, in the light of one colour. @param {number[]} light linear RGB, 1 at most */
+/** A scene of soft shapes, light to dark, in the light of one colour. @param {number[]} light linear RGB */
 function litBy(light) {
   const w = 192, h = 192;
   const pixels = new Uint8Array(3 * w * h);
@@ -84,15 +84,18 @@ function match({ rgb: pixels, width: w, height: h }, dots) {
 }
 
 test("Spectra (PIXD-216): a photo in violet light keeps its light and dark with every research method; its colour gives way evenly, along its hue", () => {
-  const violet = litBy([0.42, 0.06, 1]);
+  // As strong as in the photo this was found with: its red, green and blue are 0.26, 0.02 and 0.79 where it is light.
+  const violet = litBy([0.45, 0.035, 1.35]);
   for (const dither of /** @type {const} */ (["feedback", "balance", "print"]))
     for (const look of ["natural", "vivid"]) {
+      const kept = contrastKept(tone({ ...violet, saturation: look === "vivid" ? 1.3 : 1 }, dither, 63));
+      assert.ok(kept < CONTRAST_LOST - 0.05, `${look} ${dither} keeps ${kept.toFixed(2)} by itself`);
       const share = match(violet, renderPixels(violet.rgb, violet.width, violet.height, { look, dither, prepare: "mixtures", brightness: look === "vivid" ? 1.2 : 1 }));
       assert.ok(share > 0.95, `${look} ${dither}: ${share.toFixed(3)}`);
     }
   const target = () => tone({ ...violet, saturation: 1.3 }, "feedback", 63);
   const [before, after] = [target(), target()];
-  assert.ok(withinReach(after) === after && contrastKept(before) < 0.6, `it kept ${contrastKept(before).toFixed(2)}`);
+  assert.ok(withinReach(after) === after && contrastKept(before) < CONTRAST_LOST, `it kept ${contrastKept(before).toFixed(2)}`);
   assert.ok(contrastKept(after) >= CONTRAST_KEPT - 0.02);
   assert.deepEqual(after.lab[0], before.lab[0], "its lightness is as it was");
   const hue = (/** @type {typeof before} */ of, /** @type {number} */ i) => Math.atan2(of.lab[2][i] + 2.6, of.lab[1][i] - 0.92);
