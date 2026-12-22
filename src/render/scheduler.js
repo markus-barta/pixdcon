@@ -93,8 +93,6 @@ export class Scheduler {
     this.rev = -1;
     this.restarts = 0;
     this.stopUntil = 0;
-    /** @type {Set<string>} displays that did not take the black picture at the end of a runtime: the next one that drives them owes it */
-    this.uncleared = new Set();
     /** @type {Map<string, PlugRecovery>} */
     this.plugRecoveries = new Map();
     this.lastWatchdogAt = /** @type {string|null} */ (null);
@@ -308,7 +306,6 @@ export class Scheduler {
       this.plugRecoveries.set(name, plugRecovery);
     }
     const loop = new RenderLoop({ device: { ...device, output: device.output.mode }, driver: driverView, createSurface: this.deps.factories.createSurface, scenes: this.deps.scenes, health, previews, report, mqtt: this.deps.mqtt, clock: this.deps.clock, logger: this.deps.logger, probeIntervalMs: () => this.deps.runtime.get().health.probeIntervalMs, pastDay: () => this.deps.state.get(name)?.history?.day ?? null, plugRecovery }, target);
-    if (device.output.mode === "drive" && this.uncleared.delete(name)) loop.showsPast = true;
     const record = { device, token, driver, loop, stopFeed: () => {} };
     this.runtimes.set(name, record);
     this.retryAfter.delete(name);
@@ -333,8 +330,9 @@ export class Scheduler {
    * The one way a runtime ends, whatever for: it was taken from `runtimes`
    * before, so its loop can send nothing any more. A past day on the display
    * (PIXD-206) is blanked before the driver is given up, also when it is still
-   * chosen: nobody else knows about it. Not when v1 owns the display now, and
-   * within the time the loop has to stop.
+   * chosen: nobody else knows about it. Not when v1 owns the display now or
+   * its address is in doubt (held), once, and within the time the loop has to
+   * stop: a display that is away then keeps its picture until its next one.
    *
    * @param {{device: import('../types.js').EffectiveDevice, driver: import('../drivers/driver.js').DeviceDriver, loop: RenderLoop, stopFeed: () => void}} record
    * @param {number} [deadlineMs]
@@ -345,8 +343,8 @@ export class Scheduler {
     telemetry?.stop(name);
     const stopping = loop.stop({ deadlineMs });
     if (this.active && loop.plugOnOwed) void loop.restorePlugOn();
-    const reason = runtime.device(name)?.output.reason;
-    if (loop.showsPast && reason !== "v1_owner" && reason !== "ownership_unknown") {
+    const now = runtime.device(name);
+    if (loop.showsPast && !now?.held && now?.output.reason !== "v1_owner" && now?.output.reason !== "ownership_unknown") {
       const limit = new AbortController();
       const cleared = await Promise.race([
         driver.blank().then(() => true, () => false),
@@ -355,10 +353,7 @@ export class Scheduler {
       limit.abort();
       const { width, height, drives } = driver.info;
       if (cleared) previews.put(name, { width, height, rgb: new Uint8Array(width * height * 3) }, drives ? "runtime" : "simulated");
-      else {
-        logger.warn(`[Scheduler] ${name}: past day not cleared`);
-        this.uncleared.add(name);
-      }
+      else logger.warn(`[Scheduler] ${name}: past day not cleared`);
     }
     // A shutdown lets the frame in flight finish; a retirement revokes queued transport work immediately, including a drive → shadow change.
     if (!this.active) await stopping;

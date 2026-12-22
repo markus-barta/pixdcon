@@ -78,7 +78,14 @@ subscribe(
 // bootstrap request's: whichever of the two snapshots arrives last, the page
 // ends on the stream's (ordering.js decideSnapshot drops the older source).
 const live = connectLive(
-  { onEvent: applyEvent, onState: setLive },
+  {
+    onEvent: applyEvent,
+    onState(next) {
+      const back = getState().live.state === "lost" && next.state === "live";
+      setLive(next);
+      if (back) askFrames(true);
+    },
+  },
   { fence: fence(), log: true },
 );
 setSession(live.session);
@@ -100,21 +107,27 @@ setInterval(() => {
 }, 1000);
 
 // The first frame of every display: a display that sends no new frames
-// (offline, paused) still shows its last one. One request per device life.
+// (offline, paused) still shows its last one. One request per device life, and
+// one more each time the connection is back: missed frames are not replayed.
 /** @type {Set<string>} */
 const asked = new Set();
 subscribe(
   (state) => state.devices,
-  (devices) => {
-    const state = getState();
-    for (const view of devices.values()) {
+  () => askFrames(false),
+);
+
+/** @param {boolean} anew also where a frame is held or was asked for */
+function askFrames(anew) {
+  const state = getState();
+  for (const view of state.devices.values()) {
+    if (!anew) {
       const key = `${state.epoch}/${view.name}/${view.incarnation}`;
       if (asked.has(key) || state.previews.has(view.name)) continue;
       asked.add(key);
-      void loadFrame(view.name, Number(view.incarnation ?? 0), state.epoch);
     }
-  },
-);
+    void loadFrame(view.name, Number(view.incarnation ?? 0), state.epoch);
+  }
+}
 
 /**
  * @param {string} device
@@ -122,10 +135,11 @@ subscribe(
  * @param {string|null} epoch
  */
 async function loadFrame(device, incarnation, epoch) {
+  const held = getState().previews.get(device);
   try {
     const { generation, frame } = await requestFrame(device);
     applyFrameAnswer(
-      { device, generation, epoch, incarnation },
+      { device, generation, epoch, incarnation, held },
       frame ? toPreview(frame, frame.rgb) : null,
     );
   } catch {

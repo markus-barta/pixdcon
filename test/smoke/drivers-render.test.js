@@ -158,18 +158,12 @@ test("PIXD-206: a display that does not answer holds up a shutdown no longer tha
   await stopping;
 });
 
-test("PIXD-206: the black picture a display did not take is owed by the next runtime", async (t) => {
+test("PIXD-206: a display put on hold, its address in doubt, is sent nothing more", async (t) => {
   const r = await pastRig(t);
-  await r.pixoo.setOffline(true);
-  r.states.get("p").history = null;
-  Object.assign(r.states.get("p").desired.scene, { scene: null });
-  r.change({ minFrameMs: 600 });
-  await until(() => r.tokens.get("p") === 2);
-  await until(() => r.scheduler.loop("p")?.status().phase === "idle" && r.scheduler.loop("p")?.status().nextWakeAt, "its own try failed too");
-  assert.equal(r.red(), 3);
-  await r.pixoo.setOffline(false);
-  await r.clock.advance(10000);
-  await until(() => r.red() === 0, "black");
+  r.change({ enabled: false, held: true });
+  await until(() => !r.scheduler.loop("p"), "retired");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([r.pixoo.state().frames, r.red()], [1, 3]);
 });
 
 test("PIXD-206: a built-in mode after a past day leaves no past preview for the time after it, and its own picture alone", async (t) => {

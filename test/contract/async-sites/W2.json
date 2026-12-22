@@ -178,7 +178,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/main.js:98",
+      "site": "web/js/main.js:105",
       "id": "timer:setInterval#1",
       "input": "the 1 s clock of the page",
       "metadata": "none: a hint (rule 3.0)",
@@ -186,7 +186,7 @@
       "test": "test/contract/client.test.js: client timers:"
     },
     {
-      "site": "web/js/main.js:106",
+      "site": "web/js/main.js:114",
       "id": "subscribe:subscribe#2",
       "input": "the devices the store holds, to ask once per device life for its last frame",
       "metadata": "epoch, device name and incarnation",
@@ -194,7 +194,7 @@
       "test": "test/contract/client.test.js: client previews:"
     },
     {
-      "site": "web/js/main.js:138",
+      "site": "web/js/main.js:152",
       "id": "listener:window.addEventListener(\"pagehide\")#1",
       "input": "the page is left",
       "metadata": "the page's session id",
@@ -278,7 +278,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/device.js:1087",
+      "site": "web/js/pages/device.js:1094",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -286,7 +286,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:1088",
+      "site": "web/js/pages/device.js:1095",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -295,7 +295,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/device.js:1089",
+      "site": "web/js/pages/device.js:1096",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "the brightness slider let go",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -303,7 +303,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:1090",
+      "site": "web/js/pages/device.js:1097",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -312,7 +312,7 @@
       "test": "test/contract/client.test.js: History (PIXD-206):"
     },
     {
-      "site": "web/js/pages/device.js:1091",
+      "site": "web/js/pages/device.js:1098",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
       "metadata": "none: the store calls it after a change it applied",
@@ -371,7 +371,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/store.js:731",
+      "site": "web/js/store.js:733",
       "id": "subscribe:main.subscribe#1",
       "input": "a page's subscription, passed on to the default store",
       "metadata": "none: the store calls it after a change it applied",

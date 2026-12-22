@@ -118,7 +118,7 @@
       "test": "test/smoke/smoke.test.js: render reports in order:"
     },
     {
-      "site": "src/render/scheduler.js:173",
+      "site": "src/render/scheduler.js:171",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "effective config change",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -127,7 +127,7 @@
       "was": "Scheduler.start"
     },
     {
-      "site": "src/render/scheduler.js:174",
+      "site": "src/render/scheduler.js:172",
       "id": "listener:this.deps.state.on(\"desired\")#1",
       "input": "desired device command",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -135,7 +135,7 @@
       "test": "test/smoke/drivers-render.test.js: scheduler in order:"
     },
     {
-      "site": "src/render/scheduler.js:175",
+      "site": "src/render/scheduler.js:173",
       "id": "listener:this.deps.state.on(\"retry\")#1",
       "input": "explicit retry command",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -143,7 +143,7 @@
       "test": "test/smoke/drivers-render.test.js: scheduler in order:"
     },
     {
-      "site": "src/render/scheduler.js:177",
+      "site": "src/render/scheduler.js:175",
       "id": "listener:this.deps.health.on(\"health\")#1",
       "input": "derived health measurement",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -151,7 +151,7 @@
       "test": "test/smoke/smoke.test.js: render reports in order:"
     },
     {
-      "site": "src/render/scheduler.js:180",
+      "site": "src/render/scheduler.js:178",
       "id": "timer:this.deps.clock.every#1",
       "input": "watchdog tick",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -191,7 +191,7 @@
       "test": "test/smoke/drivers-render.test.js: owed ON reports each publish deadline"
     },
     {
-      "site": "src/render/scheduler.js:217",
+      "site": "src/render/scheduler.js:215",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "owed ON retry or shutdown deadline",
       "metadata": "scheduler-owned per-device debt; captured original plug; one shared restore task; owner shutdown deadline",
@@ -304,15 +304,15 @@
       "test": "test/smoke/drivers-render.test.js: mode changes during a stop request"
     },
     {
-      "site": "src/render/scheduler.js:352",
+      "site": "src/render/scheduler.js:350",
       "id": "then:driver.blank().then#1",
       "input": "the display took the black picture over a past day, or did not (PIXD-206)",
       "metadata": "the record that ends, already taken out of runtimes, and its own driver",
       "fence": "one race, awaited before the driver is closed and, in the device's lane, before the next runtime is built; a late answer meets a closed driver and is dropped",
-      "test": "test/smoke/drivers-render.test.js: PIXD-206: the black picture a display did not take"
+      "test": "test/smoke/drivers-render.test.js: PIXD-206: a display that does not answer holds up a shutdown"
     },
     {
-      "site": "src/render/scheduler.js:353",
+      "site": "src/render/scheduler.js:351",
       "id": "timer:clock.sleep#1",
       "input": "the time a runtime has to end is over",
       "metadata": "the record that ends, already taken out of runtimes, and its own driver",
@@ -320,7 +320,7 @@
       "test": "test/smoke/drivers-render.test.js: PIXD-206: a display that does not answer"
     },
     {
-      "site": "src/render/scheduler.js:353",
+      "site": "src/render/scheduler.js:351",
       "id": "then:clock.sleep().then#1",
       "input": "the time a runtime has to end is over",
       "metadata": "the record that ends, already taken out of runtimes, and its own driver",
@@ -328,7 +328,7 @@
       "test": "test/smoke/drivers-render.test.js: PIXD-206: a display that does not answer"
     },
     {
-      "site": "src/render/scheduler.js:176",
+      "site": "src/render/scheduler.js:174",
       "id": "listener:this.deps.state.on(\"history\")#1",
       "input": "another past day, or its data came (PIXD-206)",
       "metadata": "device name; per-device lane position",

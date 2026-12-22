@@ -748,6 +748,14 @@ test("client previews: a frame from the stream is checked before it is drawn (ba
   assert.equal(filling.getState().previews.get("c"), frame);
   const again = beginRequest(filling.fence(), "frame:c");
   assert.equal(filling.applyFrameAnswer({ device: "c", generation: again, epoch: A, incarnation: 4 }, frame).reason, "newer_copy", "a held frame is never replaced by the HTTP one");
+  // PIXD-206: asked for anew after a lost connection, it replaces the frame held then, never a newer one.
+  const anew = { device: "c", generation: again, epoch: A, incarnation: 4, held: frame };
+  const missed = { ...frame, frameSeq: 7 };
+  assert.equal(filling.applyFrameAnswer(anew, missed).action, "apply");
+  assert.equal(filling.getState().previews.get("c"), missed);
+  filling.applyEvent({ type: "preview", epoch: A, seq: 11, stream: s2, data: { device: "c", width: 1, height: 1, source: "runtime", receivedAt: at("18:42:06"), frameSeq: 8, rgbBase64: Buffer.from([1, 2, 3]).toString("base64") } });
+  assert.equal(filling.applyFrameAnswer({ ...anew, held: missed }, frame).reason, "newer_copy", "the stream brought a frame meanwhile");
+  assert.equal(filling.getState().previews.get("c")?.frameSeq, 8);
   assert.equal(clock(frame.receivedAt), "18:41:00");
 });
 
@@ -2237,6 +2245,47 @@ test("History (PIXD-206): Retry rests while pixdcon is not reachable, and stays 
     }
   } finally {
     setLive(live);
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): a typed day that was taken leaves the field with its request; an unfinished one stays", async () => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const input = root.querySelector('[data-field="day"]');
+  const typing = () => root.querySelector(".adm-dayp").hasAttribute("data-typing");
+  const type = (/** @type {string} */ key, /** @type {string} */ value) => {
+    input.dispatchEvent(new FakeEvent("keydown", { key }));
+    typeInto(input, value, "change");
+  };
+  try {
+    input.focus();
+    type("1", "2026-11-01");
+    await settle();
+    assert.equal(typing(), true, "while its request runs");
+    type("0", "2026-11-10");
+    pending(calls, "PUT", "/devices/d1/history").answer(200, view("d1", { epoch, rev: 3, history: { ...HISTORY, day: "2026-11-01", state: "ready" } }), `${epoch}-11`);
+    await settle();
+    assert.equal(typing(), true, "the next digit's day is on its way");
+    pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, "2026-11-01"], "refused: the field holds the day the display shows");
+    type("2", "0002-11-01");
+    applyDefaultEvent({ type: "device", epoch, seq: 12, stream, data: view("d1", { epoch, rev: 4, history: HISTORY }) });
+    await settle();
+    assert.deepEqual([typing(), input.value], [true, "0002-11-01"], "a year half typed stays, also when the display goes back to today");
+    type("6", "2026-11-12");
+    await settle();
+    pending(calls, "PUT", "/devices/d1/history").answer(200, view("d1", { epoch, rev: 5, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }), `${epoch}-13`);
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, "2026-11-12"]);
+    applyDefaultEvent({ type: "device", epoch, seq: 14, stream, data: view("d1", { epoch, rev: 6, history: HISTORY }) });
+    await settle();
+    assert.equal(input.value, "", "back to today, with the focus still in the field");
+  } finally {
     devicePage.unmount();
     await drain(calls);
   }
@@ -5257,7 +5306,7 @@ let r5MainId = 0;
  * @param {any} t @param {Array<[string, string]>} edits @param {string} story
  */
 async function r5Main(t, edits, story) {
-  const state = { loaded: false, epoch: A, devices: new Map(), previews: new Map(), controller: null };
+  const state = { loaded: false, epoch: A, devices: new Map(), previews: new Map(), controller: null, live: { state: "live" } };
   /** @type {any[]} */
   const subscriptions = [];
   /** @type {any[]} */
@@ -5307,9 +5356,9 @@ async function r5Main(t, edits, story) {
       "export class ApiError extends Error {} export const request=b.request, requestFrame=b.requestFrame;",
     ),
     "./store.js": stub(
-      "export const getState=()=>b.state, subscribe=b.subscribe, setLoadError=b.setLoadError; export const applyAnswer=()=>{}, applyEvent=()=>{}, applyFrameAnswer=(owner,frame)=>b.frameAnswers.push({owner,frame}), fence=()=>({}), setLive=()=>{}, tick=()=>{}, toPreview=b.toPreview;",
+      "export const getState=()=>b.state, subscribe=b.subscribe, setLoadError=b.setLoadError; export const applyAnswer=()=>{}, applyEvent=()=>{}, applyFrameAnswer=(owner,frame)=>b.frameAnswers.push({owner,frame}), fence=()=>({}), setLive=(live)=>{b.state.live=live;}, tick=()=>{}, toPreview=b.toPreview;",
     ),
-    "./live.js": stub('export const connectLive=()=>({session:"r5-main"});'),
+    "./live.js": stub('export const connectLive=(handlers)=>{b.live=handlers;return {session:"r5-main"};};'),
     "./router.js": stub("export const startRouter=()=>{};"),
     "./theme.js": stub('export const applyTheme=()=>{}, versionDisplay=()=>"semver";'),
     "./view/model.js": stub(
@@ -5330,7 +5379,7 @@ async function r5Main(t, edits, story) {
       return;
     }
     assert.deepEqual(requests, ["d1"], "one frame for the first life");
-    assert.deepEqual(frameAnswers.map((answer) => answer.owner), [{ device: "d1", generation: 1, epoch: A, incarnation: 1 }], "first-frame admission captures the exact epoch and device life");
+    assert.deepEqual(frameAnswers.map((answer) => answer.owner), [{ device: "d1", generation: 1, epoch: A, incarnation: 1, held: undefined }], "first-frame admission captures the exact epoch and device life");
     if (story === "frame") {
       assert.deepEqual([...frameAnswers[0].frame.rgb], [1, 2, 3], "a present first frame reaches its captured owner");
       return;
@@ -5338,7 +5387,19 @@ async function r5Main(t, edits, story) {
     assert.equal(frameAnswers[0].frame, null, "a no-frame answer still completes its captured admission");
     const deviceSub = subscriptions.find((/** @type {any} */ sub) => sub.select(state) === state.devices);
     assert.ok(deviceSub);
-    if (story === "asked") {
+    if (story === "back") {
+      const held = { frameSeq: 5 };
+      state.previews.set("d1", held);
+      const { onState } = /** @type {any} */ (bridge).live;
+      onState({ state: "live" });
+      onState({ state: "lost" });
+      assert.deepEqual(requests, ["d1"], "nothing is asked for while the connection is there, or gone");
+      onState({ state: "live" });
+      onState({ state: "live" });
+      await settle();
+      assert.deepEqual(requests, ["d1", "d1"], "once it is back, the frame is asked for once");
+      assert.equal(frameAnswers[1].owner.held, held, "in place of the frame held then");
+    } else if (story === "asked") {
       deviceSub.render(state.devices);
       assert.deepEqual(requests, ["d1"], "another device revision does not ask again for the same life");
       state.devices = new Map([["d1", view("d1", { incarnation: 2 })]]);
@@ -5369,6 +5430,12 @@ R5_STORIES.push(
     file: "main.js",
     edits: [["asked.has(key) || state.previews.has(view.name)", "false || state.previews.has(view.name)"]],
     run: (t, m) => r5Main(t, m.__r5Edits ?? [], "asked"),
+  },
+  {
+    name: "a connection that is back asks for every display's frame once anew",
+    file: "main.js",
+    edits: [["if (back) askFrames(true);", ""]],
+    run: (t, m) => r5Main(t, m.__r5Edits ?? [], "back"),
   },
   {
     name: "stream frame arriving before first-frame subscription needs no HTTP request",
@@ -9822,7 +9889,13 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // "History (PIXD-206): a day that waits for its turn goes with the scene it
   // was chosen for, …" and "r4 harness: device history …".
   // Old: f20ca406232e14e6a485a2704173ffe464f1ccab30944284174c32f72502e97e
-  assert.equal(digest, "1b4ab1f3b10bb4ad66f721579ecf5c96c5f526acfecc50acac601c1463a24ed2", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-206 review 3: 444 writers as before; extractor and owner tags
+  // unchanged. main.js asked.add moved from the module's subscriber into
+  // askFrames, which also asks once anew when the connection is back (without
+  // asked). Witness: "a connection that is back asks for every display's frame
+  // once anew" and "first-frame requests remember each device life".
+  // Old: 1b4ab1f3b10bb4ad66f721579ecf5c96c5f526acfecc50acac601c1463a24ed2
+  assert.equal(digest, "0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

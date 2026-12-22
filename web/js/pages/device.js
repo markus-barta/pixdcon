@@ -748,7 +748,8 @@ function drawHistory(view, q, frozen) {
   // A day half chosen, on a phone's wheel or typed, stays as it is until another day is shown.
   const box = q(".adm-dayp");
   const held = document.activeElement === input;
-  if (!held) setAttr(box, "data-typing", null);
+  // A day that was typed and taken is over with its request: from then on the display's day stands there.
+  if (!held || (box.getAttribute("data-typing") === "taken" && !own.busy && !picked)) setAttr(box, "data-typing", null);
   const moved = box.getAttribute("data-day") !== (day ?? "");
   setAttr(box, "data-day", day ?? "");
   if ((!held || (moved && !box.hasAttribute("data-typing"))) && input.value !== (day ?? "")) input.value = day ?? "";
@@ -789,22 +790,22 @@ function openCalendar(input) {
 /** The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
 function onKeydown(event) {
   const input = event.target;
-  if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) setAttr(input.closest(".adm-dayp"), "data-typing", "");
+  if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) typedIs("open", input);
 }
 
-/** @param {HTMLInputElement} input the calendar's field, with another day in it; emptied there: today */
-function pickDay(input) {
-  const view = getState().devices.get(name);
-  const history = view?.history;
-  // A day that is still being typed is no day yet.
-  if (!history || input.validity?.badInput) return;
-  const day = input.value || null;
-  if (day !== null && (day < history.first || day > history.last)) return;
+/** What is typed in the date field: "open" (being typed), or "taken": a day of it is on its way. @param {"open"|"taken"} state @param {HTMLInputElement} input */
+function typedIs(state, input) {
+  const box = input.closest(".adm-dayp");
+  if (state === "open" || box?.hasAttribute("data-typing")) setAttr(box, "data-typing", state);
+}
+
+/** @param {any} view @param {string|null} day a day chosen in the calendar or typed, null: today */
+function pickDay(view, day) {
   const own = opOf("history", view);
   if (own.busy) {
     picked = { key: String(slotOf("history", view)), scene: view.desired?.scene?.scene ?? null, day };
     render(getState());
-  } else if (day !== history.day) setDay(day);
+  } else if (day !== view.history.day) setDay(day);
 }
 
 /** @param {HTMLElement} [opener] the button that asked for it; none: the address did (#/displays/<name>/recovery) */
@@ -931,7 +932,13 @@ function onChange(event) {
     return;
   }
   if (field === "day") {
-    pickDay(input);
+    const shown = getState().devices.get(name);
+    const history = shown?.history;
+    const day = input.value || null;
+    // A day that is still being typed, or outside, is no day yet. Emptied in the calendar: today.
+    if (!history || input.validity?.badInput || (day !== null && (day < history.first || day > history.last))) return;
+    typedIs("taken", input);
+    pickDay(shown, day);
     return;
   }
   const known = FIELDS.find((each) => each === field);
