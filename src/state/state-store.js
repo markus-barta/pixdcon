@@ -22,6 +22,7 @@
  *  - "device-added"   (DeviceView)
  *  - "device-removed" ({name, incarnation})   incarnation: the one that left
  *  - "retry"          ({name})   explicit user wake-up, consumed by Scheduler
+ *  - "history"        ({name})   another day, or its data changed: the scheduler has the display drawn again, also while it is paused
  *
  * Incarnations. Every device that enters the effective config has an
  * incarnation (RuntimeConfig.incarnationOf): a device that leaves and comes
@@ -75,6 +76,9 @@
  *    (overlay service); in memory only when MQTT is not configured at all,
  *    and for a device in shadow.
  *
+ *  - A past day chosen for a scene that has them is in memory only, and
+ *    passes (scene-history.js, PIXD-206).
+ *
  * Owner: core/state worker.
  */
 
@@ -86,6 +90,7 @@ import { apply, decideStamp, drop } from "../core/ordering.js";
 import { NotImplementedError } from "../core/todo.js";
 import { freeze } from "../core/values.js";
 import { resolveScene } from "./precedence.js";
+import { SceneHistory } from "./scene-history.js";
 
 /** @typedef {import("../types.js").DeviceState} DeviceState */
 /** @typedef {import("../types.js").DeviceView} DeviceView */
@@ -128,6 +133,10 @@ export class StateStore extends EventEmitter {
     /** @type {Array<() => void>} */
     this.unwire = [];
     this.ended = false;
+    this.history = new SceneHistory({
+      clock: deps.clock,
+      changed: (name) => this.compute(name),
+    });
     /** @type {SuppressionEvent[]} Authoritative retirements can precede state.start. */
     this.earlySuppressions = [];
     /**
@@ -215,6 +224,7 @@ export class StateStore extends EventEmitter {
   stop() {
     this.active = false;
     this.ended = true;
+    this.history.stop();
     this.earlySuppressions.length = 0;
     this.heldRetires.clear();
     this.removedRetires.clear();
@@ -424,6 +434,7 @@ export class StateStore extends EventEmitter {
       },
       blobKeys: device.blobKeys,
       settingOverlayCount: this.settingOverlayCounts.get(name) ?? 0,
+      history: state.history,
       pending: null,
     });
   }
@@ -715,6 +726,25 @@ export class StateStore extends EventEmitter {
   }
 
   /**
+   * Show a past day on the display, or today again. In memory only; it goes
+   * back to today by itself (scene-history.js, PIXD-206).
+   *
+   * @param {string} name
+   * @param {unknown} day "YYYY-MM-DD", or null for today
+   * @returns {Promise<DeviceView>}
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 400 invalid_day, 409 no_history
+   */
+  async setHistory(name, day) {
+    return this.command(name, async () => {
+      // As it is now: the choice may have run out this very moment.
+      this.compute(name);
+      this.history.choose(name, day);
+      this.compute(name);
+      return this.view(name);
+    });
+  }
+
+  /**
    * "Retry now" in the recovery dialog: wake the loop and re-initialise the display.
    *
    * @param {string} name
@@ -767,6 +797,8 @@ export class StateStore extends EventEmitter {
     )
       return;
     this.tokens.set(name, token);
+    // Another display instance begins with today.
+    this.history.back(name);
   }
 
   /**
@@ -827,6 +859,7 @@ export class StateStore extends EventEmitter {
       this.choices.delete(name);
       this.localControls.delete(name);
       this.tokens.delete(name);
+      this.history.drop(name);
       this.emit("device-removed", { name, incarnation: old.incarnation });
     }
     for (const device of devices) {
@@ -853,6 +886,19 @@ export class StateStore extends EventEmitter {
       () => this.deps.scenes.check(scene, type),
       Object.hasOwn(this.deps.runtime.scenes(), scene) ? null : "unknown scene",
     );
+  }
+
+  /**
+   * The history the display can show: that of its scene, while it shows one.
+   *
+   * @param {import("../types.js").DesiredState} desired
+   * @returns {{scene: string, first: string}|null}
+   */
+  historyOffered({ scene: { scene, problem }, mode, enabled }) {
+    if (scene === null || problem !== null || !enabled || mode.value === "stop")
+      return null;
+    const history = skeletonRead(() => this.deps.scenes.historyOf(scene), null);
+    return history && { scene, first: history.first };
   }
 
   /** @param {string} name */
@@ -992,7 +1038,10 @@ export class StateStore extends EventEmitter {
         appliedBrightness: null,
         nextRetryAt: null,
       },
+      history: this.history.resolve(name, this.historyOffered(desired)),
     });
+    // After the view is out: a scene may answer at once, which computes again.
+    this.history.deliver(name);
   }
 
   /** @param {DeviceState} state */
@@ -1019,6 +1068,12 @@ export class StateStore extends EventEmitter {
     this.states.set(state.name, next);
     if (!previous) this.emit("device-added", this.view(state.name));
     this.emit("device", this.view(state.name));
+    const past = previous?.history?.day ?? null;
+    if (
+      past !== (next.history?.day ?? null) ||
+      (past !== null && previous?.history?.state !== next.history?.state)
+    )
+      this.emit("history", { name: state.name });
     const targets = (
       /** @type {import("../types.js").DesiredState|undefined} */ desired,
     ) => ({

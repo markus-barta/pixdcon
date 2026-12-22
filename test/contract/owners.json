@@ -19,6 +19,7 @@
     "test/contract/ordering-model.test.js",
     "test/contract/ordering-overrides.test.js",
     "test/contract/scene-world.js",
+    "test/contract/scene-history.test.js",
     "test/contract/async-sites.test.js",
     "test/contract/owners.json",
     "test/contract/async-sites/W1.json",
@@ -27,6 +28,7 @@
   "W2": [
     "web/",
     "test/contract/client.test.js",
+    "test/contract/history-ui.test.js",
     "test/contract/harness-r8.js",
     "test/contract/ordering-client.test.js",
     "test/contract/async-sites/W2.json"

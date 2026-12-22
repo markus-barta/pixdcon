@@ -50,6 +50,12 @@
  *    that asks for a delay of 30 s or more shows as stale between its frames;
  *    the longest delay of a shipped scene is 1 s.
  *
+ * A past day (PIXD-206) must not outlast its choice on the display. Where no
+ * new frame will replace it, because the display shows nothing now or its
+ * scene cannot be drawn, the loop sends one black picture; when the runtime
+ * ends, for whatever reason, the scheduler does (Scheduler.end()). Only over a
+ * past day: any other last picture stays as before.
+ *
  * The loop reports, it does not judge: it tells the health model about every
  * good frame, contact and error, and the state store about its phase.
  *
@@ -106,6 +112,7 @@ export const LOOP_DEFAULTS = Object.freeze({
  * @property {import("../types.js").Clock} clock
  * @property {import("../types.js").Logger} logger
  * @property {() => number} [probeIntervalMs] effective health config; default 10000
+ * @property {() => string|null} [pastDay] the past day chosen for the display now, null for today
  * @property {PlugRecovery} [plugRecovery] scheduler-owned debt survives runtime replacement
  */
 
@@ -130,6 +137,11 @@ export class RenderLoop {
     this.stopUntil = /** @type {number|null} */ (null);
     this.plugRecovery = deps.plugRecovery ?? new PlugRecovery({ name: deps.device.name, mqtt: deps.mqtt, clock: deps.clock, logger: deps.logger, until: () => this.running ? Infinity : this.stopUntil ?? 0, report: (nextRetryAt) => this.report({ phase: "retrying", nextRetryAt }) });
     this.pausedFrame = false;
+    this.redraws = 0;
+    /** A past day was chosen when the frame being drawn was begun. */
+    this.framePast = false;
+    /** The picture on the display may be of a past day. */
+    this.showsPast = false;
     this.lastSceneBrightness = /** @type {number|null} */ (null);
     this.appliedNative = /** @type {number|null} */ (null);
     this.instance = /** @type {import('../scenes/scene-runtime.js').SceneInstance|null} */ (null);
@@ -230,6 +242,13 @@ export class RenderLoop {
     this.sleeper?.abort();
   }
 
+  /** What the scene draws changed (PIXD-206): one new frame soon, also while paused, where nothing else would bring one. The waits of a recovery are left alone. */
+  redraw() {
+    this.redraws += 1;
+    this.pausedFrame = false;
+    if (this.errors === 0) this.sleeper?.abort();
+  }
+
   /**
    * @returns {EffectiveState & {alive: boolean, lastTickAt: string|null, nextWakeAt: string|null, consecutiveErrors: number, powerCycleCount: number}}
    * alive false: the task is not running although it should; the scheduler restarts it (A-027)
@@ -252,7 +271,11 @@ export class RenderLoop {
   async show(output) {
     if (!this.running) return;
     const accepted = output.kind === "frame" ? { ...output, frame: { ...output.frame, rgb: output.frame.rgb.slice() } } : output;
+    const past = this.framePast || this.pastDay() !== null;
+    // Before the answer: a display may show what it never confirmed.
+    if (past) this.showsPast = true;
     await this.driver.show(accepted);
+    this.showsPast = past;
     if (!this.running) return;
     const name = this.deps.device.name;
     this.deps.health.frameOk(name);
@@ -265,6 +288,23 @@ export class RenderLoop {
     this.cycles = 0;
     this.deps.health.powerCycles(name, { count: 0, exhausted: false });
     this.report({ frameCount: this.effective.frameCount + 1, showingSince: this.effective.showingSince ?? this.iso(), scene: this.instance?.scene ?? this.target.scene });
+  }
+
+  pastDay() { return this.deps.pastDay?.() ?? null; }
+
+  /** Black over a past day that is no longer chosen, when no frame is about to replace it. A display that does not answer gets it on the next call. */
+  async clearPast() {
+    if (!this.showsPast || this.pastDay() !== null) return;
+    const { name } = this.deps.device;
+    try { await this.driver.blank(); }
+    catch (error) { this.deps.logger.warn(`[RenderLoop] ${name}: past day not cleared: ${String(error)}`); return; }
+    this.showsPast = false;
+    this.putBlack();
+  }
+
+  putBlack() {
+    const { width, height, drives } = this.driver.info;
+    this.deps.previews.put(this.deps.device.name, { width, height, rgb: new Uint8Array(width * height * 3) }, drives ? "runtime" : "simulated");
   }
 
   /** @param {number} native @returns {Promise<boolean>} */
@@ -387,15 +427,14 @@ export class RenderLoop {
           const key = `${target.mode}:${target.scene ?? ""}`;
           if (target.mode === "stop") {
             if (this.quietKey !== key) {
-              try { await this.driver.blank(); }
+              try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
               this.quietKey = key; this.reinit = true;
-              const { width, height } = this.driver.info;
-              this.deps.previews.put(this.deps.device.name, { width, height, rgb: new Uint8Array(width * height * 3) }, this.driver.info.drives ? "runtime" : "simulated");
+              this.putBlack();
             }
             this.report({ phase: "stopped", nextRetryAt: null });
           } else if (builtin) {
@@ -403,12 +442,16 @@ export class RenderLoop {
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
-              this.quietKey = key; this.reinit = false;
+              // The firmware's picture replaced the past day; the stored preview would still have it.
+              if (this.showsPast) this.putBlack();
+              this.quietKey = key; this.reinit = this.showsPast = false;
               this.errors = 0;
             }
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
             this.report({ phase: custom ? "paused" : "idle", scene: target.scene, nextRetryAt: null });
+            if (!custom) await this.clearPast();
+            if (!this.running || version !== this.version) continue;
           } else {
             this.report({ phase: this.instance ? "running" : "starting", nextRetryAt: null });
             if (this.reinit || !this.driver.ready) {
@@ -432,13 +475,16 @@ export class RenderLoop {
             }
             if (!this.running || version !== this.version) continue;
             const startedAt = this.deps.clock.now();
+            const redraws = this.redraws;
+            this.framePast = this.pastDay() !== null;
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
-            this.errors = 0; this.quietKey = ""; this.pausedFrame = true;
+            this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));
-            if (target.mode === "pause" || this.reload || !this.deps.scenes.isCurrent(this.instance)) continue;
+            // Asked to draw again meanwhile: there was no sleep to cut short, so none is begun.
+            if (target.mode === "pause" || this.reload || redraws !== this.redraws || !this.deps.scenes.isCurrent(this.instance)) continue;
             await this.sleep(Math.max(1, wait));
             continue;
           }
@@ -482,6 +528,8 @@ export class RenderLoop {
             if (await this.powerCycle()) continue;
             this.deviceErrors = 0;
           }
+          if (classified instanceof SceneError) await this.clearPast();
+          if (!this.running || version !== this.version || this.retry) continue;
           const backoff = Math.min(LOOP_DEFAULTS.maxBackoffMs, LOOP_DEFAULTS.initialBackoffMs * 2 ** Math.min(30, this.errors - 1));
           this.report({ phase: "retrying", nextRetryAt: new Date(this.deps.clock.now() + backoff).toISOString() });
           await this.waitWithProbes(backoff);

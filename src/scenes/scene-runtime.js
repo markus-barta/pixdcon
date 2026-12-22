@@ -80,6 +80,7 @@ export class SupersededLoadError extends SceneError {
  *   "no delay given" (the loop then waits minFrameMs). Rejects with a
  *   DeviceError when the display refused the frame, with a SceneError for
  *   anything else.
+ * @property {() => void} installed called once, when the instance becomes the current one: from now on it speaks for its scene's past day (state/scene-history.js)
  * @property {(options?: SceneReleaseOptions) => Promise<void>} release unsubscribe immediately, drain frames within the budget, then destroy; never rejects
  */
 
@@ -99,6 +100,7 @@ export class SupersededLoadError extends SceneError {
  * @property {import("./settings-service.js").SettingsService} settings runtimeContext(ref) and releaseContext(ref)
  * @property {(ref: import("../types.js").InstanceRef) => import("../mqtt/mqtt-gateway.js").V1MqttContext} mqttContext built by main.js: the gateway's sceneContext, or the offline stand-in when MQTT is not configured
  * @property {(device: string, scene: string) => string} settingsTopic topics.settingsRoot
+ * @property {(ref: import("../types.js").InstanceRef) => ReturnType<import("../state/scene-history.js").SceneHistory["context"]>} [historyContext] the chosen past day, asked for only when the scene declares a history (PIXD-206)
  * @property {(device: string) => import("../types.js").OutputMode} outputOf the one resolved output policy; "shadow" redirects the scene's state files
  * @property {string} dataDir directory of config.json; shadow state lives in "<dataDir>/.pixdcon2/shadow-state/<device>/"
  * @property {import("../types.js").Logger} logger
@@ -376,6 +378,9 @@ export class SceneRuntime {
                   )
                 : null,
             logger: this.deps.logger,
+            historyContext: meta.history
+              ? this.deps.historyContext
+              : undefined,
           },
         );
         if (!current()) {
@@ -385,6 +390,7 @@ export class SceneRuntime {
         const previous = entry.current;
         entry.current = instance;
         this.instances.add(instance);
+        instance.installed();
         if (previous && !entry.holders.has(previous))
           void this.release(previous);
         return instance;

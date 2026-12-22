@@ -94,7 +94,7 @@
       "was": "PreviewStore.feedFromDevice"
     },
     {
-      "site": "src/render/render-loop.js:180",
+      "site": "src/render/render-loop.js:192",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "pacing, stop deadline or plug wait",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -102,7 +102,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends"
     },
     {
-      "site": "src/render/render-loop.js:306",
+      "site": "src/render/render-loop.js:346",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "frame pacing, quiet/backoff/exhausted probe or plug OFF/ON wait wake",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -110,7 +110,7 @@
       "test": "test/smoke/drivers-render.test.js: slow exhausted probes preserve the cycle budget"
     },
     {
-      "site": "src/render/render-loop.js:426",
+      "site": "src/render/render-loop.js:469",
       "id": "work:this.deps.scenes.acquire#1",
       "input": "scene instance acquired asynchronously",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -118,7 +118,7 @@
       "test": "test/smoke/smoke.test.js: render reports in order:"
     },
     {
-      "site": "src/render/scheduler.js:169",
+      "site": "src/render/scheduler.js:171",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "effective config change",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -127,7 +127,7 @@
       "was": "Scheduler.start"
     },
     {
-      "site": "src/render/scheduler.js:170",
+      "site": "src/render/scheduler.js:172",
       "id": "listener:this.deps.state.on(\"desired\")#1",
       "input": "desired device command",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -135,7 +135,7 @@
       "test": "test/smoke/drivers-render.test.js: scheduler in order:"
     },
     {
-      "site": "src/render/scheduler.js:171",
+      "site": "src/render/scheduler.js:173",
       "id": "listener:this.deps.state.on(\"retry\")#1",
       "input": "explicit retry command",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -143,7 +143,7 @@
       "test": "test/smoke/drivers-render.test.js: scheduler in order:"
     },
     {
-      "site": "src/render/scheduler.js:172",
+      "site": "src/render/scheduler.js:175",
       "id": "listener:this.deps.health.on(\"health\")#1",
       "input": "derived health measurement",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -151,7 +151,7 @@
       "test": "test/smoke/smoke.test.js: render reports in order:"
     },
     {
-      "site": "src/render/scheduler.js:175",
+      "site": "src/render/scheduler.js:178",
       "id": "timer:this.deps.clock.every#1",
       "input": "watchdog tick",
       "metadata": "effective revision, per-device lane position and runtime token",
@@ -191,7 +191,7 @@
       "test": "test/smoke/drivers-render.test.js: owed ON reports each publish deadline"
     },
     {
-      "site": "src/render/scheduler.js:214",
+      "site": "src/render/scheduler.js:215",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "owed ON retry or shutdown deadline",
       "metadata": "scheduler-owned per-device debt; captured original plug; one shared restore task; owner shutdown deadline",
@@ -263,7 +263,7 @@
       "test": "test/smoke/drivers-render.test.js: owed original ON survives shadow"
     },
     {
-      "site": "src/render/render-loop.js:151",
+      "site": "src/render/render-loop.js:163",
       "id": "then:this.run().catch#1",
       "input": "loop task rejection",
       "metadata": "this runtime loop object",
@@ -272,7 +272,7 @@
       "was": "RenderLoop.start"
     },
     {
-      "site": "src/render/render-loop.js:153",
+      "site": "src/render/render-loop.js:165",
       "id": "then:this.run().catch().finally#1",
       "input": "loop task settlement",
       "metadata": "this runtime loop object",
@@ -280,7 +280,7 @@
       "test": "test/smoke/drivers-render.test.js: watchdog restarts a dead runtime only"
     },
     {
-      "site": "src/render/render-loop.js:179",
+      "site": "src/render/render-loop.js:191",
       "id": "then:this.task.then#1",
       "input": "loop task completion during stop",
       "metadata": "stop call and this loop task",
@@ -288,7 +288,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:180",
+      "site": "src/render/render-loop.js:192",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "stop deadline or cancellation",
       "metadata": "stop-local AbortController",
@@ -296,12 +296,44 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:192",
+      "site": "src/render/render-loop.js:204",
       "id": "then:this.deps.scenes.release().catch#1",
       "input": "release rejection after stop deadline",
       "metadata": "captured retired instance",
       "fence": "only logs; instance detached before release, so no replacement is touched",
       "test": "test/smoke/drivers-render.test.js: mode changes during a stop request"
+    },
+    {
+      "site": "src/render/scheduler.js:350",
+      "id": "then:driver.blank().then#1",
+      "input": "the display took the black picture over a past day, or did not (PIXD-206)",
+      "metadata": "the record that ends, already taken out of runtimes, and its own driver",
+      "fence": "one race, awaited before the driver is closed and, in the device's lane, before the next runtime is built; a late answer meets a closed driver and is dropped",
+      "test": "test/smoke/drivers-render.test.js: PIXD-206: a display that does not answer holds up a shutdown"
+    },
+    {
+      "site": "src/render/scheduler.js:351",
+      "id": "timer:clock.sleep#1",
+      "input": "the time a runtime has to end is over",
+      "metadata": "the record that ends, already taken out of runtimes, and its own driver",
+      "fence": "one race, awaited before the driver is closed and, in the device's lane, before the next runtime is built; a late answer meets a closed driver and is dropped",
+      "test": "test/smoke/drivers-render.test.js: PIXD-206: a display that does not answer"
+    },
+    {
+      "site": "src/render/scheduler.js:351",
+      "id": "then:clock.sleep().then#1",
+      "input": "the time a runtime has to end is over",
+      "metadata": "the record that ends, already taken out of runtimes, and its own driver",
+      "fence": "one race, awaited before the driver is closed and, in the device's lane, before the next runtime is built; a late answer meets a closed driver and is dropped",
+      "test": "test/smoke/drivers-render.test.js: PIXD-206: a display that does not answer"
+    },
+    {
+      "site": "src/render/scheduler.js:174",
+      "id": "listener:this.deps.state.on(\"history\")#1",
+      "input": "another past day, or its data came (PIXD-206)",
+      "metadata": "device name; per-device lane position",
+      "fence": "the device lane reads the current runtime; the event only asks for one more frame and carries no day, which the scene reads itself",
+      "test": "test/contract/scene-history.test.js: scene history: PUT "
     }
   ],
   "none": [],

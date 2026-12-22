@@ -239,13 +239,14 @@ export function toPreview(meta, rgb) {
 /**
  * Whether the frame a page asked for over HTTP may fill its slot. It is a
  * measurement and has no rev; the stream's frames are the order. So it is
- * taken only into an empty slot, only when it belongs to the newest request
+ * taken only into an empty slot, or in place of the very frame that was held
+ * when it was asked for (`held`), only when it belongs to the newest request
  * for that device's frame, and only when neither the page's epoch nor the
  * device's life changed since the request was sent.
  *
  * @param {ClientState} state
  * @param {import("./ordering.js").ClientFence} fence
- * @param {{device: string, generation: number, epoch: string|null, incarnation: number}} request what was true when the request was sent
+ * @param {{device: string, generation: number, epoch: string|null, incarnation: number, held?: Preview}} request what was true when the request was sent
  * @returns {Decision}
  */
 export function decideFrameAnswer(state, fence, request) {
@@ -257,7 +258,8 @@ export function decideFrameAnswer(state, fence, request) {
   if (!view) return drop("removed");
   if ((view.incarnation ?? 0) !== request.incarnation)
     return drop("older_incarnation");
-  if (state.previews.has(request.device)) return drop("newer_copy");
+  const held = state.previews.get(request.device);
+  if (held && held !== request.held) return drop("newer_copy");
   return { action: "apply", reason: "current" };
 }
 
@@ -589,10 +591,10 @@ export function createStore() {
   }
 
   /**
-   * The one frame a page asks for over HTTP when it opens (GET
+   * The frame a page asks for over HTTP when it opens or its connection is back (GET
    * /api/v2/devices/<name>/preview); see decideFrameAnswer.
    *
-   * @param {{device: string, generation: number, epoch: string|null, incarnation: number}} request
+   * @param {{device: string, generation: number, epoch: string|null, incarnation: number, held?: Preview}} request
    * @param {Preview|null} preview null: pixdcon has no frame yet (204)
    * @returns {Decision}
    */
@@ -713,7 +715,7 @@ export function applyAnswer(answer) {
 }
 
 /**
- * @param {{device: string, generation: number, epoch: string|null, incarnation: number}} request
+ * @param {{device: string, generation: number, epoch: string|null, incarnation: number, held?: Preview}} request
  * @param {Preview|null} preview
  * @returns {import("./ordering.js").Decision}
  */

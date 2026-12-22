@@ -369,12 +369,14 @@ export async function createApp(env = process.env, overrides = {}) {
       ? (ref) => mqtt.sceneContext(ref)
       : (ref) => offlineSceneContext(ref, logger),
     settingsTopic: topics.settingsRoot,
+    historyContext: (ref) => state.history.context(ref),
     outputOf,
     dataDir,
     logger,
   });
 
   // --- state, health, rendering --------------------------------------------
+  /** @type {StateStore} */
   const state = new StateStore({
     config,
     runtime,

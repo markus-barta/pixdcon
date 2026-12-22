@@ -11,7 +11,7 @@
  *  - Errors are {error, code}; `error` is one sentence for a person, shown
  *    beside the control that caused it (B-175). Codes used across routes:
  *    unknown_device, unknown_scene, unknown_overlay, invalid_mode,
- *    invalid_brightness, invalid_field, invalid_config, config_invalid (file on
+ *    invalid_brightness, invalid_day, no_history, invalid_field, invalid_config, config_invalid (file on
  *    disk), overlay_only_device, not_overlay_only, mqtt_offline,
  *    shadow_output, blob_not_writer, not_implemented.
  *  - Reads are cheap and side-effect free. The page normally needs only
@@ -136,6 +136,17 @@ export const V2_ROUTES = Object.freeze([
     ok: "DeviceView",
     errors: "400 invalid_brightness, 404 unknown_device, 503 mqtt_offline",
     rows: "A-153, B-043, B-073, B-074",
+  },
+  {
+    method: "PUT",
+    path: "/api/v2/devices/:name/history",
+    summary:
+      "Show a past day of the scene on the display, null for today. In memory only: it goes back to today 30 minutes after the last choice, with another scene and with a restart",
+    body: "{day: 'YYYY-MM-DD'|null}",
+    ok: "DeviceView",
+    errors:
+      "400 invalid_day, 404 unknown_device, 409 no_history (the scene has no past days, or the display shows none)",
+    rows: "PIXD-206",
   },
   {
     method: "POST",
@@ -405,6 +416,12 @@ export function registerV2Routes(server, deps) {
           ctx.params.name,
           /** @type {number|null} */ (body.override),
         );
+      }),
+    "PUT /api/v2/devices/:name/history": (ctx) =>
+      deviceCommand(deps, ctx.params.name, async () => {
+        const body = await ctx.body();
+        keys(body, ["day"]);
+        return deps.state.setHistory(ctx.params.name, body.day);
       }),
     "POST /api/v2/devices/:name/retry": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {

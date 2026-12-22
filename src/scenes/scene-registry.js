@@ -9,7 +9,7 @@
  *  - a path resolves against the directory of config.json
  *  - metadata is read by importing the file: default export, or the module
  *    namespace when there is no default; name, pretty_name, description,
- *    deviceType, settingsSchema; missing values fall back as in v1
+ *    deviceType, settingsSchema, history (PIXD-206); missing values fall back as in v1
  *    (name → key, pretty_name → name → key)
  *
  * Fixed:
@@ -59,6 +59,7 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isDay, object } from "../core/values.js";
 import {
   ASSET_DIR_PATTERN,
   STATE_FIELD_PATTERNS,
@@ -121,6 +122,14 @@ export class SceneRegistry extends EventEmitter {
   get(key) {
     const meta = this.entries.get(key);
     return meta ? structuredClone(meta) : undefined;
+  }
+
+  /**
+   * @param {string} key
+   * @returns {SceneMeta["history"]} null when the scene has no past days
+   */
+  historyOf(key) {
+    return this.entries.get(key)?.history ?? null;
   }
 
   /**
@@ -226,6 +235,7 @@ export class SceneRegistry extends EventEmitter {
       deviceType: null,
       settingsSchema: {},
       resources: { assetDirs: [], stateFields: [] },
+      history: null,
       status: "ok",
       error: null,
     };
@@ -264,6 +274,12 @@ export class SceneRegistry extends EventEmitter {
           ? scene.deviceType
           : null;
       meta.settingsSchema = normalized.schema;
+      if (object(scene.history)) {
+        const { first } = scene.history;
+        if (!isDay(first))
+          throw new Error("history.first must be a day, YYYY-MM-DD");
+        meta.history = { first };
+      }
       meta.resources.stateFields = STATE_FIELD_PATTERNS.filter((field) =>
         source.includes(field),
       );

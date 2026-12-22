@@ -226,6 +226,9 @@ for (const state of [
   "summer-afternoon-negative-prices",
   "no-data-after-start",
   "prices-only-from-awattar",
+  "past-day-85-cents",
+  "solar-total-and-now",
+  "solar-bars-over-the-unit", // its picture was drawn by the scene of main before PIXD-207
 ]) {
   test(`power_price--${state}`, async (t) => {
     await goldenCase(t, `power_price--${state}`);

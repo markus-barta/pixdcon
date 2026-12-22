@@ -32,6 +32,7 @@ import {
   createStore,
   decideFrameAnswer,
   fence as defaultFence,
+  setLive,
   toPreview,
 } from "../../web/js/store.js";
 import { setSession } from "../../web/js/session.js";
@@ -64,7 +65,7 @@ const at = (/** @type {string} */ hms) => new Date(`2026-11-16T${hms}+01:00`).to
 
 /**
  * @param {string} name
- * @param {{epoch?: string, incarnation?: number, rev?: number, scene?: string|null, source?: string, output?: string, outputProblem?: string|null, origin?: string, enabled?: boolean, addressSource?: string, health?: string, type?: string}} [o]
+ * @param {{epoch?: string, incarnation?: number, rev?: number, scene?: string|null, source?: string, output?: string, outputProblem?: string|null, origin?: string, enabled?: boolean, addressSource?: string, health?: string, type?: string, history?: any}} [o]
  * @returns {any} DeviceView
  */
 function view(name, o = {}) {
@@ -106,8 +107,11 @@ function view(name, o = {}) {
     blobKeys: [],
     settingOverlayCount: 0,
     pending: null,
+    ...(o.history ? { history: o.history } : {}),
   };
 }
+/** A scene that keeps past days, on today (PIXD-206). */
+const HISTORY = { day: null, until: null, first: "2026-10-20", last: "2026-11-15", state: "today", message: null };
 
 /**
  * @param {string} device
@@ -744,6 +748,14 @@ test("client previews: a frame from the stream is checked before it is drawn (ba
   assert.equal(filling.getState().previews.get("c"), frame);
   const again = beginRequest(filling.fence(), "frame:c");
   assert.equal(filling.applyFrameAnswer({ device: "c", generation: again, epoch: A, incarnation: 4 }, frame).reason, "newer_copy", "a held frame is never replaced by the HTTP one");
+  // PIXD-206: asked for anew after a lost connection, it replaces the frame held then, never a newer one.
+  const anew = { device: "c", generation: again, epoch: A, incarnation: 4, held: frame };
+  const missed = { ...frame, frameSeq: 7 };
+  assert.equal(filling.applyFrameAnswer(anew, missed).action, "apply");
+  assert.equal(filling.getState().previews.get("c"), missed);
+  filling.applyEvent({ type: "preview", epoch: A, seq: 11, stream: s2, data: { device: "c", width: 1, height: 1, source: "runtime", receivedAt: at("18:42:06"), frameSeq: 8, rgbBase64: Buffer.from([1, 2, 3]).toString("base64") } });
+  assert.equal(filling.applyFrameAnswer({ ...anew, held: missed }, frame).reason, "newer_copy", "the stream brought a frame meanwhile");
+  assert.equal(filling.getState().previews.get("c")?.frameSeq, 8);
   assert.equal(clock(frame.receivedAt), "18:41:00");
 });
 
@@ -2060,6 +2072,289 @@ test("r3 gate Q6 (one busy owner across pages): a switch started on the Device p
   }
 });
 
+/** What a part of the History control reads. @param {any} el */
+const historyText = (el) => el.textContent.replace(/\s+/g, " ").trim();
+
+test("History (PIXD-206): the arrows ask for the day beside the one shown, rest while it is on its way without losing the focus, and lead back to today", async () => {
+  const calls = heldFetch();
+  const { epoch } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const button = (/** @type {string} */ which) => root.querySelector(`[data-act="day-${which}"]`);
+  const off = (/** @type {string} */ which) => button(which).getAttribute("aria-disabled") === "true";
+  const day = () => historyText(root.querySelector(".adm-day-t"));
+  const hint = () => historyText(root.querySelector(".hist-hint"));
+  let rev = 3;
+  const press = async (/** @type {string} */ which, /** @type {any} */ asks, /** @type {any} */ history) => {
+    button(which).focus();
+    click(button(which));
+    await settle();
+    const put = pending(calls, "PUT", "/devices/d1/history");
+    assert.deepEqual(put.body, { day: asks });
+    assert.deepEqual([off("previous"), off("next")], [true, true], "both arrows rest while a day is on its way");
+    click(button("previous"));
+    await settle();
+    assert.equal(calls.filter((c) => !c.answered && c.url.endsWith("/history")).length, 1, "a click meanwhile asks for nothing");
+    rev += 1;
+    put.answer(200, view("d1", { epoch, rev, history: { ...HISTORY, ...history } }), `${epoch}-${10 + rev}`);
+    await settle();
+  };
+  try {
+    assert.equal(root.querySelector(".adm-hist").hidden, false);
+    assert.deepEqual([day(), off("previous"), off("next"), button("today").hidden], ["Today", false, true, true]);
+    assert.equal(hint(), "Shows how a past day looked.");
+    await press("previous", "2026-11-15", { day: "2026-11-15", state: "loading" });
+    assert.deepEqual([day(), hint(), button("today").hidden], ["Yesterday", "Loading Sun 15 Nov…", false]);
+    assert.equal(fakeDocument.activeElement, button("previous"), "the arrow keeps the focus");
+    await press("previous", "2026-11-14", { day: "2026-11-14", state: "ready", until: at("12:45:00") });
+    assert.deepEqual([day(), hint()], ["Sat 14 Nov 2026", "The display shows this day. Back to today at 12:45."]);
+    assert.match(historyText(root.querySelector(".adm-chips")), /Past day ?Sat 14 Nov/);
+    await press("next", "2026-11-15", { day: "2026-11-15", state: "no_data" });
+    assert.equal(hint(), "No prices are kept for this day.");
+    await press("next", null, {});
+    assert.deepEqual([day(), off("next")], ["Today", true], "after yesterday comes today");
+    assert.equal(fakeDocument.activeElement, button("next"), "the arrow that ends there keeps the focus");
+    await press("previous", "2026-11-15", { day: "2026-11-15", state: "failed", message: "The prices could not be read." });
+    assert.equal(hint(), "The prices could not be read. Retry");
+    await press("retry", "2026-11-15", { day: "2026-11-15", state: "loading" });
+    assert.equal(fakeDocument.activeElement, button("previous"), "Retry goes and hands its focus to the arrow");
+    await press("today", null, {});
+    assert.equal(button("today").hidden, true);
+    assert.equal(fakeDocument.activeElement, button("previous"), "the button that goes hands its focus to the arrow");
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): the calendar takes a day between the first and the last; the last one chosen while another is on its way goes next; a refusal brings the day before back", async () => {
+  const calls = heldFetch();
+  const { epoch } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const input = root.querySelector('[data-field="day"]');
+  const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history")).map((c) => c.body.day);
+  try {
+    assert.deepEqual([input.getAttribute("min"), input.getAttribute("max")], [HISTORY.first, HISTORY.last]);
+    assert.ok(input.getAttribute("aria-label"), "the date field has a name");
+    let opened = 0;
+    input.showPicker = () => { opened += 1; };
+    assert.equal(input.getAttribute("tabindex"), null, "the date field is the control, for a tap and for Tab");
+    assert.equal(root.querySelectorAll(".adm-dayp button").length, 0, "and the only one");
+    click(input);
+    assert.equal(opened, 1, "a click on the day opens the calendar");
+    delete input.showPicker;
+    click(input);
+    const typing = () => root.querySelector(".adm-dayp").hasAttribute("data-typing");
+    input.focus();
+    input.dispatchEvent(new FakeEvent("keydown", { key: "Tab" }));
+    assert.equal(typing(), false);
+    input.dispatchEvent(new FakeEvent("keydown", { key: "1" }));
+    assert.equal(typing(), true, "the field shows while a day is typed");
+    typeInto(input, "0002-11-10", "change");
+    typeInto(input, "2026-11-16", "change");
+    await settle();
+    assert.deepEqual(puts(), [], "a day outside is not sent");
+    for (const day of ["2026-11-10", "2026-11-09", "2026-11-08"]) typeInto(input, day, "change");
+    await settle();
+    assert.deepEqual(puts(), ["2026-11-10"]);
+    assert.equal(historyText(root.querySelector(".adm-day-t")), "Sun 8 Nov 2026");
+    pending(calls, "PUT", "/devices/d1/history").answer(200, view("d1", { epoch, rev: 3, history: { ...HISTORY, day: "2026-11-10", state: "loading" } }), `${epoch}-13`);
+    await settle();
+    assert.deepEqual(puts(), ["2026-11-10", "2026-11-08"]);
+    pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+    await settle();
+    assert.equal(historyText(root.querySelector(".adm-day-t")), "Tue 10 Nov 2026");
+    assert.match(historyText(root.querySelector(".hist-hint")), /^Not changed: /);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): a scene without past days has no such control, and MQTT offline does not stop it", async () => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  try {
+    devicePage.mount(root, { name: "d1" });
+    assert.equal(root.querySelector(".adm-hist").hidden, true);
+    devicePage.unmount();
+    devicePage.mount(root, { name: "d2" });
+    applyDefaultEvent({ type: "mqtt", epoch, seq: 11, stream, data: { ...r4State().mqtt, state: "offline" } });
+    assert.equal(root.querySelector('[data-act="mode"]').disabled, true, "Mode waits for MQTT");
+    assert.equal(root.querySelector('[data-act="day-previous"]').getAttribute("aria-disabled"), "false");
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): a day that waits for its turn goes with the scene it was chosen for, and with the page", async () => {
+  for (const left of ["scene", "page"]) {
+    const calls = heldFetch();
+    const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+    const root = pageRoot();
+    devicePage.mount(root, { name: "d1" });
+    const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history")).map((c) => c.body.day);
+    try {
+      for (const day of ["2026-11-10", "2026-11-08"]) typeInto(root.querySelector('[data-field="day"]'), day, "change");
+      await settle();
+      assert.deepEqual(puts(), ["2026-11-10"]);
+      const other = view("d1", { epoch, rev: 3, scene: left === "scene" ? "weather" : "clock", history: HISTORY });
+      if (left === "scene") applyDefaultEvent({ type: "device", epoch, seq: 11, stream, data: other });
+      else devicePage.unmount();
+      pending(calls, "PUT", "/devices/d1/history").answer(200, { ...other, rev: 4 }, `${epoch}-14`);
+      await settle();
+      if (left === "page") devicePage.mount(root, { name: "d1" });
+      await settle();
+      assert.deepEqual(puts(), ["2026-11-10"], `${left}: the day that waited is not sent`);
+      assert.equal(historyText(root.querySelector(".adm-day-t")), "Today");
+    } finally {
+      devicePage.unmount();
+      await drain(calls);
+    }
+  }
+});
+
+test("History (PIXD-206): Retry rests while pixdcon is not reachable, and stays for the same day when a retry is refused", async () => {
+  const calls = heldFetch();
+  const failed = { ...HISTORY, day: "2026-11-10", state: "failed", message: "The prices could not be read." };
+  bootPages((e) => [view("d1", { epoch: e, history: failed })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const retry = () => root.querySelector('[data-act="day-retry"]');
+  const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history")).map((c) => c.body.day);
+  const live = r4State().live;
+  try {
+    setLive({ ...live, state: "lost", lostSince: Date.now() });
+    assert.equal(retry().getAttribute("aria-disabled"), "true");
+    click(retry());
+    await settle();
+    assert.deepEqual(puts(), [], "nothing is sent");
+    setLive(live);
+    for (const [i, day] of ["2026-11-10", "2026-11-10", "2026-11-09", "2026-11-09"].entries()) {
+      if (i === 2) click(root.querySelector('[data-act="day-previous"]'));
+      else click(retry());
+      await settle();
+      assert.equal(puts().length, i + 1);
+      assert.equal(puts().at(-1), day);
+      pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+      await settle();
+      assert.match(historyText(root.querySelector(".hist-hint")), /^Not changed: .* Retry$/);
+    }
+  } finally {
+    setLive(live);
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): a typed day that was taken leaves the field with its request; an unfinished one stays", async () => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const input = root.querySelector('[data-field="day"]');
+  const typing = () => root.querySelector(".adm-dayp").hasAttribute("data-typing");
+  const type = (/** @type {string} */ key, /** @type {string} */ value) => {
+    input.dispatchEvent(new FakeEvent("keydown", { key }));
+    typeInto(input, value, "change");
+  };
+  try {
+    input.focus();
+    type("1", "2026-11-01");
+    await settle();
+    assert.equal(typing(), true, "while its request runs");
+    type("0", "2026-11-10");
+    pending(calls, "PUT", "/devices/d1/history").answer(200, view("d1", { epoch, rev: 3, history: { ...HISTORY, day: "2026-11-01", state: "ready" } }), `${epoch}-11`);
+    await settle();
+    assert.equal(typing(), true, "the next digit's day is on its way");
+    pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, "2026-11-01"], "refused: the field holds the day the display shows");
+    type("2", "0002-11-01");
+    applyDefaultEvent({ type: "device", epoch, seq: 12, stream, data: view("d1", { epoch, rev: 4, history: HISTORY }) });
+    await settle();
+    assert.deepEqual([typing(), input.value], [true, "0002-11-01"], "a year half typed stays, also when the display goes back to today");
+    type("6", "2026-11-12");
+    await settle();
+    pending(calls, "PUT", "/devices/d1/history").answer(200, view("d1", { epoch, rev: 5, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }), `${epoch}-13`);
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, "2026-11-12"]);
+    applyDefaultEvent({ type: "device", epoch, seq: 14, stream, data: view("d1", { epoch, rev: 6, history: HISTORY }) });
+    await settle();
+    assert.equal(input.value, "", "back to today, with the focus still in the field");
+    // Emptied key by key: a browser reports the first part only, while the rest still stands.
+    applyDefaultEvent({ type: "device", epoch, seq: 141, stream, data: view("d1", { epoch, rev: 61, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }) });
+    await settle();
+    const before = calls.length;
+    const clear = (/** @type {boolean} */ badInput) => {
+      input.dispatchEvent(new FakeEvent("keydown", { key: "Delete" }));
+      input.value = "";
+      input.validity = { badInput };
+      input.dispatchEvent(new FakeEvent("keyup", { key: "Delete" }));
+    };
+    clear(true);
+    await settle();
+    assert.equal(calls.length, before, "a date with a part missing is no day");
+    clear(false);
+    await settle();
+    const back = pending(calls, "PUT", "/devices/d1/history");
+    assert.deepEqual(back.body, { day: null }, "an empty one is today");
+    back.answer(200, view("d1", { epoch, rev: 62, history: HISTORY }), `${epoch}-142`);
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, ""]);
+    // Walked through with the arrow keys, nothing typed: the field has no day of its own to keep.
+    applyDefaultEvent({ type: "device", epoch, seq: 150, stream, data: view("d1", { epoch, rev: 70, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }) });
+    await settle();
+    input.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" }));
+    assert.deepEqual([typing(), input.value], [true, "2026-11-12"]);
+    applyDefaultEvent({ type: "device", epoch, seq: 160, stream, data: view("d1", { epoch, rev: 80, history: HISTORY }) });
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, ""]);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
+test("History (PIXD-206): a refusal and its Retry go with the scene the day was asked for", async () => {
+  const calls = heldFetch();
+  const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e, history: HISTORY })]);
+  const root = pageRoot();
+  devicePage.mount(root, { name: "d1" });
+  const puts = () => calls.filter((c) => c.method === "PUT" && c.url.endsWith("/devices/d1/history"));
+  const hint = () => historyText(root.querySelector(".hist-hint"));
+  const show = async (/** @type {string} */ scene, /** @type {number} */ rev) => {
+    applyDefaultEvent({ type: "device", epoch, seq: 8 + rev, stream, data: view("d1", { epoch, rev, scene, history: HISTORY }) });
+    await settle();
+  };
+  try {
+    click(root.querySelector('[data-act="day-previous"]'));
+    await settle();
+    pending(calls, "PUT", "/devices/d1/history").answer(500, {});
+    await settle();
+    assert.match(hint(), /^Not changed: .* Retry$/);
+    await show("weather", 3);
+    assert.equal(hint(), "Shows how a past day looked.", "the other scene says nothing of it");
+    assert.equal(root.querySelector('[data-act="day-retry"]'), null);
+    // The same for a request that still runs: its late refusal says nothing.
+    click(root.querySelector('[data-act="day-previous"]'));
+    await settle();
+    const late = pending(calls, "PUT", "/devices/d1/history");
+    await show("clock", 4);
+    assert.equal(historyText(root.querySelector(".adm-day-t")), "Today");
+    late.answer(500, {});
+    await settle();
+    assert.equal(hint(), "Shows how a past day looked.");
+    assert.equal(puts().length, 2);
+  } finally {
+    devicePage.unmount();
+    await drain(calls);
+  }
+});
+
 test("r3 gate Q6 (mode, one busy owner across pages): a Pause started in the Display Admin shows busy on the control page, whose mode buttons take no click meanwhile (PIXD-151: first a Devices row's real Pause)", async () => {
   const calls = heldFetch();
   const { epoch } = bootPages((e) => [view("d1", { epoch: e })]);
@@ -3237,6 +3532,8 @@ const R4_PAGES = {
         // The slider shows the level of its owner: the brightness slot of the device's life whose own request typed it (gate r5a E).
         ["brightness", ["epoch", "life", "owner", "token"], `${r4Value(range)}${range?.disabled ? " [disabled]" : ""} | ${r4Text(root.querySelector(".range .val"))} | ${root.querySelectorAll('[data-act="bri-mode"]').map((/** @type {any} */ b) => (b.disabled ? "x" : "o")).join("")}`],
         ["brightness feedback", ["epoch", "life", "owner", "token"], r4Text(root.querySelector(".bri-hint"))],
+        // PIXD-206: the day asked for stands on the button while its request runs, a state of the slot.
+        ["history", ["epoch", "life", "scene", "token"], `${root.querySelector(".adm-hist")?.hidden ? "hidden" : "shown"} | ${r4Text(root.querySelector(".adm-day-t"))} | ${r4Value(root.querySelector('[data-field="day"]'))} | ${r4Text(root.querySelector(".hist-hint"))} | ${root.querySelector('[data-act="day-retry"]')?.getAttribute("data-day") ?? "∅"} | ${root.querySelector(".adm-day")?.getAttribute("aria-busy")} | ${["day-previous", "day-next", "day-today"].map((act) => (root.querySelector(`[data-act="${act}"]`)?.getAttribute("aria-disabled") === "true" ? "x" : "o")).join("")}${root.querySelector('[data-field="day"]')?.disabled ? "x" : "o"}`],
         ["scene", ["epoch", "life", "token"], `${r4Text(root.querySelector(".scene-below"))} | ${r4Text(root.querySelector(".v-src"))} | ${root.querySelectorAll(".adm-choice").map(r4Button).join(" | ")}`],
         ["action and adopt", ["epoch", "life", "token"], `${r4Text(root.querySelector(".adm-ovr"))} | ${r4Button(root.querySelector('.adm-ovr-a [data-act]'))} | ${r4Button(root.querySelector('.adm-cond [data-act="adopt"]'))}`],
       ];
@@ -3401,6 +3698,8 @@ const R4_KINDS = [
   { name: "device adopt", site: "web/js/pages/device.js:111 (adopt)", page: "device", world: r4d1({ origin: "blob" }), request: ["POST", "/api/v2/devices/d1/adopt"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="adopt"]')) },
   // PIXD-205: a field of the Display tab, saved when it is left (PATCH), in the field's own slot.
   { name: "device patch", site: "web/js/pages/device.js:111 (patch)", page: "device", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"], begin: (ctx) => typeInto(ctx.root.querySelector('[data-field="room"]'), "Bad", "change") },
+  // PIXD-206: a past day on the display, in the History control's own slot.
+  { name: "device history", site: "web/js/pages/device.js:111 (history)", page: "device", world: r4d1({ history: HISTORY }), request: ["PUT", "/api/v2/devices/d1/history"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="day-previous"]')) },
   {
     name: "recovery retry", site: "web/js/components/recovery-dialog.js:101", page: "device", world: r4d1({ health: "offline" }), request: ["POST", "/api/v2/devices/d1/retry"],
     setup: (ctx) => r4Click(ctx.root.querySelector('[data-act="recovery"]')),
@@ -5035,7 +5334,7 @@ let r5MainId = 0;
  * @param {any} t @param {Array<[string, string]>} edits @param {string} story
  */
 async function r5Main(t, edits, story) {
-  const state = { loaded: false, epoch: A, devices: new Map(), previews: new Map(), controller: null };
+  const state = { loaded: false, epoch: A, devices: new Map(), previews: new Map(), controller: null, live: { state: "live" } };
   /** @type {any[]} */
   const subscriptions = [];
   /** @type {any[]} */
@@ -5085,9 +5384,9 @@ async function r5Main(t, edits, story) {
       "export class ApiError extends Error {} export const request=b.request, requestFrame=b.requestFrame;",
     ),
     "./store.js": stub(
-      "export const getState=()=>b.state, subscribe=b.subscribe, setLoadError=b.setLoadError; export const applyAnswer=()=>{}, applyEvent=()=>{}, applyFrameAnswer=(owner,frame)=>b.frameAnswers.push({owner,frame}), fence=()=>({}), setLive=()=>{}, tick=()=>{}, toPreview=b.toPreview;",
+      "export const getState=()=>b.state, subscribe=b.subscribe, setLoadError=b.setLoadError; export const applyAnswer=()=>{}, applyEvent=()=>{}, applyFrameAnswer=(owner,frame)=>b.frameAnswers.push({owner,frame}), fence=()=>({}), setLive=(live)=>{b.state.live=live;}, tick=()=>{}, toPreview=b.toPreview;",
     ),
-    "./live.js": stub('export const connectLive=()=>({session:"r5-main"});'),
+    "./live.js": stub('export const connectLive=(handlers)=>{b.live=handlers;return {session:"r5-main"};};'),
     "./router.js": stub("export const startRouter=()=>{};"),
     "./theme.js": stub('export const applyTheme=()=>{}, versionDisplay=()=>"semver";'),
     "./view/model.js": stub(
@@ -5108,7 +5407,7 @@ async function r5Main(t, edits, story) {
       return;
     }
     assert.deepEqual(requests, ["d1"], "one frame for the first life");
-    assert.deepEqual(frameAnswers.map((answer) => answer.owner), [{ device: "d1", generation: 1, epoch: A, incarnation: 1 }], "first-frame admission captures the exact epoch and device life");
+    assert.deepEqual(frameAnswers.map((answer) => answer.owner), [{ device: "d1", generation: 1, epoch: A, incarnation: 1, held: undefined }], "first-frame admission captures the exact epoch and device life");
     if (story === "frame") {
       assert.deepEqual([...frameAnswers[0].frame.rgb], [1, 2, 3], "a present first frame reaches its captured owner");
       return;
@@ -5116,7 +5415,19 @@ async function r5Main(t, edits, story) {
     assert.equal(frameAnswers[0].frame, null, "a no-frame answer still completes its captured admission");
     const deviceSub = subscriptions.find((/** @type {any} */ sub) => sub.select(state) === state.devices);
     assert.ok(deviceSub);
-    if (story === "asked") {
+    if (story === "back") {
+      const held = { frameSeq: 5 };
+      state.previews.set("d1", held);
+      const { onState } = /** @type {any} */ (bridge).live;
+      onState({ state: "live" });
+      onState({ state: "lost" });
+      assert.deepEqual(requests, ["d1"], "nothing is asked for while the connection is there, or gone");
+      onState({ state: "live" });
+      onState({ state: "live" });
+      await settle();
+      assert.deepEqual(requests, ["d1", "d1"], "once it is back, the frame is asked for once");
+      assert.equal(frameAnswers[1].owner.held, held, "in place of the frame held then");
+    } else if (story === "asked") {
       deviceSub.render(state.devices);
       assert.deepEqual(requests, ["d1"], "another device revision does not ask again for the same life");
       state.devices = new Map([["d1", view("d1", { incarnation: 2 })]]);
@@ -5147,6 +5458,12 @@ R5_STORIES.push(
     file: "main.js",
     edits: [["asked.has(key) || state.previews.has(view.name)", "false || state.previews.has(view.name)"]],
     run: (t, m) => r5Main(t, m.__r5Edits ?? [], "asked"),
+  },
+  {
+    name: "a connection that is back asks for every display's frame once anew",
+    file: "main.js",
+    edits: [["if (back) askFrames(true);", ""]],
+    run: (t, m) => r5Main(t, m.__r5Edits ?? [], "back"),
   },
   {
     name: "stream frame arriving before first-frame subscription needs no HTTP request",
@@ -9601,7 +9918,22 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // displays …", "one page per display (PIXD-205): …", the router tests, and
   // test/frames/admin.test.js.
   // Old: 6267fc51f05e07c34a3dedce5f084ca79dcabf8e3ad207a0bd7392d756b38215
-  assert.equal(digest, "f20ca406232e14e6a485a2704173ffe464f1ccab30944284174c32f72502e97e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-206 History: 436 -> 444 writers; extractor and owner tags unchanged.
+  // device.js picked (a day chosen in the calendar while another is on its way,
+  // by the slot of its display's life and the scene it was chosen for: set by
+  // pickDay, taken or dropped by drawHistory, reset at mount and unmount) and
+  // drawHistory's own controls (the date field's value and disabled, the Today
+  // button's hidden). Witness: "History (PIXD-206): the calendar takes a day …",
+  // "History (PIXD-206): a day that waits for its turn goes with the scene it
+  // was chosen for, …" and "r4 harness: device history …".
+  // Old: f20ca406232e14e6a485a2704173ffe464f1ccab30944284174c32f72502e97e
+  // PIXD-206 review 3: 444 writers as before; extractor and owner tags
+  // unchanged. main.js asked.add moved from the module's subscriber into
+  // askFrames, which also asks once anew when the connection is back (without
+  // asked). Witness: "a connection that is back asks for every display's frame
+  // once anew" and "first-frame requests remember each device life".
+  // Old: 1b4ab1f3b10bb4ad66f721579ecf5c96c5f526acfecc50acac601c1463a24ed2
+  assert.equal(digest, "0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -12474,7 +12806,7 @@ const R5_B1B_NAMES = [
   "config patch", "config adopt", "config add device", "overlays clear",
   "displays add display", "device scene",
   "device mode", "device brightness", "device brightness range", "device return",
-  "device adopt", "device patch", "recovery retry", "health log",
+  "device adopt", "device patch", "device history", "recovery retry", "health log",
 ];
 
 /** Equal retained payloads isolate epoch from overlay contents. The original
@@ -13131,7 +13463,7 @@ async function r5B2LifeCase(t, kind, end, last = false, opsOverride) {
   } finally { stop(); Object.defineProperty(global, "__r8Operation", /** @type {PropertyDescriptor} */ (descriptor)); }
 }
 
-const R5_B2_LIFE_NAMES = ["config patch", "config adopt", "device patch", ...R5_B2_OWNER_NAMES, "recovery retry", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ")).map((kind) => kind.name)];
+const R5_B2_LIFE_NAMES = ["config patch", "config adopt", "device patch", "device history", ...R5_B2_OWNER_NAMES, "recovery retry", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ")).map((kind) => kind.name)];
 for (const name of R5_B2_LIFE_NAMES) {
   const kind = r4KindOf(name);
   for (const end of r4Ends(kind))
@@ -13354,13 +13686,15 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * control page is that pane, and its reads of the scene, mode, brightness,
  * restore and entry slots are the only ones left (the control page's pieces
  * observe them, the Display tab's included).
+ * PIXD-206: 33 -> 34, the History control reads its own slot; the control
+ * page's "history" piece observes it.
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
-  assert.ok(sites.length >= 33, `B3 callback observation: ${sites.length} sources; 32 sources fails`);
+  assert.ok(sites.length >= 34, `B3 callback observation: ${sites.length} sources; 33 sources fails`);
   assert.ok(sites.some((site) => site.id.startsWith("web/js/pages/device.js · state · previewFailure · ")), "B3 callback observation still lists pages/device.js · state · previewFailure");
 }
 
-test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 32 sources fails", async (t) => {
+test("r4 harness: B3 callback observation log retains pages/device.js · state · previewFailure, 33 sources fails", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const evidence = await r7RunAudits(t);
   r5B3RequirePreviewSource(evidence.sites);
@@ -13371,7 +13705,7 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { sites } = await r7RunAudits(t);
   r5B3RequirePreviewSource(sites);
-  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /32 sources fails/);
+  assert.throws(() => r5B3RequirePreviewSource(sites.filter((/** @type {any} */ site) => !site.id.startsWith("web/js/pages/device.js · state · previewFailure · "))), /33 sources fails/);
   const files = r4WebFiles();
   for (const shape of ["spread", "late assignment"]) {
     const changed = files.map((file) => {
@@ -13393,8 +13727,8 @@ test("r4 harness self-test: B3 missing callback source must fail beside its obse
       return { ...file, src: file.src.slice(0, call.start) + replacement + file.src.slice(call.end) };
     });
     const extracted = r7OutcomeSites(changed);
-    assert.equal(extracted.length, 32, shape + ": the historical extraction gap is reproduced");
-    assert.throws(() => r5B3RequirePreviewSource(extracted), /32 sources fails/);
+    assert.equal(extracted.length, 33, shape + ": the historical extraction gap is reproduced");
+    assert.throws(() => r5B3RequirePreviewSource(extracted), /33 sources fails/);
   }
 });
 
