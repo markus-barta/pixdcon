@@ -69,6 +69,7 @@ import { tileRenders } from "./renders.js";
  * @property {() => any} data the last overview
  * @property {() => {asked: number, told: number}} questions how many overviews were asked for, and the newest one that `data` is
  * @property {() => Promise<unknown>} refresh ask for a new overview
+ * @property {() => boolean} linking the album's link is being changed, and no overview from after that is in yet
  * @property {(name: string, guid: string) => Promise<{why: string, now?: boolean}>} choose show this photo next on a frame: why it was not chosen, "" when it was; `now`: the frame shows it already
  * @property {(name: string, guid: string, look: string|null) => Promise<string|null>} saveLook the photo's own look on a frame; "" or why not, null when it joined a request that runs
  * @property {(name: string, select: HTMLSelectElement, guid: string, can: boolean) => void} lookField set a look field in place
@@ -197,7 +198,7 @@ export function createGallery(el, page) {
     return JSON.stringify([album.set === true, album.source, album.url]);
   };
   /** The photos listed are those of an album that is being replaced, or was. */
-  const stale = () => page.data()?.album?.transitioning === true || (Boolean(photos?.length) && albumOf !== albumNow());
+  const stale = () => page.linking() || page.data()?.album?.transitioning === true || (Boolean(photos?.length) && albumOf !== albumNow());
   /** Nothing is to be started: a step runs, or the photos are not the album's any more. */
   const held = () => busy || stale();
 
@@ -612,7 +613,7 @@ export function createGallery(el, page) {
       heard(/** @type {HTMLElement} */ (dialog.querySelector("img")), /** @type {HTMLElement} */ (dialog.querySelector(".gv-pic")));
       open = { dialog, guid, order: guidsOf(listing), note: null, choosing: false };
       el.append(dialog);
-      dialog.addEventListener("close", closed);
+      dialog.addEventListener("close", () => closed(dialog));
       dialog.showModal();
     }
     open.guid = guid;
@@ -620,12 +621,12 @@ export function createGallery(el, page) {
     paint();
   }
 
-  /** The photo's own view is closed: the keyboard is back on its tile. */
-  function closed() {
-    if (!open) return;
-    const { dialog, guid } = open;
-    open = null;
+  /** The photo's own view is closed: the keyboard is back on its tile. @param {HTMLDialogElement} dialog */
+  function closed(dialog) {
     dialog.remove();
+    if (open?.dialog !== dialog) return;
+    const { guid } = open;
+    open = null;
     paint();
     const tile = tiles.get(guid)?.isConnected ? tiles.get(guid) : tiles.get(active);
     tile?.querySelector("button")?.focus({ preventScroll: true });
@@ -693,6 +694,7 @@ export function createGallery(el, page) {
       if (select instanceof HTMLSelectElement) {
         setAttr(select, "data-guid", guid);
         page.lookField(frame.name, select, guid, !barred && !held());
+        if (held()) select.disabled = true;
       }
     }
     const others = clients().filter((client) => !draws(client)).map((client) => titleOf(client.name));
@@ -730,6 +732,7 @@ export function createGallery(el, page) {
 
   /** @param {HTMLSelectElement} select */
   async function saveLook(select) {
+    if (held()) return paint();
     const guid = select.dataset.guid ?? "";
     const name = select.dataset.name ?? "";
     const why = await page.saveLook(name, guid, select.value || null);
@@ -758,8 +761,10 @@ export function createGallery(el, page) {
     copying = { dialog, from, guids, hide, rev: hiddenRev(), of: albumNow() };
     el.append(dialog);
     dialog.addEventListener("close", () => {
-      copying = null;
       dialog.remove();
+      // (Its word comes a moment after it closed: another question may be open by then.)
+      if (copying?.dialog !== dialog) return;
+      copying = null;
       part('[data-ga="menu"]').focus();
     });
     dialog.showModal();

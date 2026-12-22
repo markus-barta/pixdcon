@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1724",
+      "site": "src/frames/clients.js:1725",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1725",
+      "site": "src/frames/clients.js:1726",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1725",
+      "site": "src/frames/clients.js:1726",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -548,7 +548,7 @@
       "test": "test/frames/page.test.js: frames page api: a cut, empty or unreadable good answer is an error"
     },
     {
-      "site": "web/frames/frames.js:1156",
+      "site": "web/frames/frames.js:1159",
       "id": "timer:setTimeout#1",
       "input": "the wait before pixdcon is asked again how the photo stands whose Send or Remove got no answer",
       "metadata": "the photo's guid, the error of the request, the dialog's abort signal (Remove under the picture has none)",
@@ -556,7 +556,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:1157",
+      "site": "web/frames/frames.js:1160",
       "id": "listener:stop.addEventListener(\"abort\")#1",
       "input": "the send dialog was closed while it is not known whether the photo was sent or removed",
       "metadata": "the wait it belongs to",
@@ -564,7 +564,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:2743",
+      "site": "web/frames/frames.js:2755",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, what the gallery on the Photos page does not take itself included",
       "metadata": "none",
@@ -580,7 +580,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:2744",
+      "site": "web/frames/frames.js:2756",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -588,7 +588,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2745",
+      "site": "web/frames/frames.js:2757",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -596,7 +596,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2746",
+      "site": "web/frames/frames.js:2758",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here)",
       "metadata": "none",
@@ -604,7 +604,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2747",
+      "site": "web/frames/frames.js:2759",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the album's menu or the link editor), Enter in a typed settings field",
       "metadata": "none",
@@ -612,7 +612,7 @@
       "test": "test/frames/page.test.js: frame panel (gate r1, 3): a card asks one question at a time"
     },
     {
-      "site": "web/frames/frames.js:2748",
+      "site": "web/frames/frames.js:2760",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -621,7 +621,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2749",
+      "site": "web/frames/frames.js:2761",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -630,7 +630,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:2760",
+      "site": "web/frames/frames.js:2772",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -646,7 +646,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:2798",
+      "site": "web/frames/frames.js:2810",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",
@@ -1321,7 +1321,7 @@
       "test": "test/contract/scene-history.test.js: scene history: PUT "
     },
     {
-      "site": "web/frames/gallery.js:285",
+      "site": "web/frames/gallery.js:286",
       "id": "then:call().catch#1",
       "input": "a step of the gallery got no answer: it is asked for once more",
       "metadata": "the step's id, the same as before",
@@ -1329,7 +1329,7 @@
       "test": "test/frames/gallery.test.js: gallery: a step whose answer is lost is asked for once more under its id"
     },
     {
-      "site": "web/frames/gallery.js:318",
+      "site": "web/frames/gallery.js:319",
       "id": "work:page.refresh#1",
       "input": "the overview after a step",
       "metadata": "the questions asked until then",
@@ -1337,7 +1337,7 @@
       "test": "test/frames/gallery.test.js: gallery: an overview asked for before a step and answered after it takes nothing back"
     },
     {
-      "site": "web/frames/gallery.js:349",
+      "site": "web/frames/gallery.js:350",
       "id": "stream:new IntersectionObserver#1",
       "input": "a tile came near the window",
       "metadata": "the tile's photo",
@@ -1346,7 +1346,7 @@
       "test": "test/frames/gallery.test.js: gallery: a tile is kept by its photo and its picture asked for once"
     },
     {
-      "site": "web/frames/gallery.js:615",
+      "site": "web/frames/gallery.js:616",
       "id": "listener:dialog.addEventListener(\"close\")#1",
       "input": "the view of one photo was closed: by its button, Escape, a click beside it, or because its photo or the page is gone",
       "metadata": "none",
@@ -1355,7 +1355,7 @@
       "test": "test/frames/gallery.test.js: gallery: a photo opened large has a switch"
     },
     {
-      "site": "web/frames/gallery.js:760",
+      "site": "web/frames/gallery.js:763",
       "id": "listener:dialog.addEventListener(\"close\")#2",
       "input": "the question which frames get the copy was closed",
       "metadata": "none",
@@ -1364,7 +1364,7 @@
       "test": "test/frames/gallery.test.js: gallery: show only these, swap, copy to other frames"
     },
     {
-      "site": "web/frames/gallery.js:931",
+      "site": "web/frames/gallery.js:936",
       "id": "listener:el.addEventListener(\"click\")#1",
       "input": "a click in the gallery: a photo opened or selected, frames or a filter chosen, a step, Undo",
       "metadata": "the photo by its guid, the frame by its name, as the button carries them",
@@ -1372,7 +1372,7 @@
       "test": "test/frames/gallery.test.js: gallery: with no frame paired every photo of the album is there"
     },
     {
-      "site": "web/frames/gallery.js:932",
+      "site": "web/frames/gallery.js:937",
       "id": "listener:el.addEventListener(\"keydown\")#1",
       "input": "a key in the gallery: the moving keys, Space, Escape; the arrows in the view of one photo",
       "metadata": "none",
@@ -1381,7 +1381,7 @@
       "test": "test/frames/gallery.test.js: gallery: the keyboard: one tab stop"
     },
     {
-      "site": "web/frames/gallery.js:934",
+      "site": "web/frames/gallery.js:939",
       "id": "listener:el.addEventListener(\"focusin\")#1",
       "input": "the keyboard or a click put the focus on a tile",
       "metadata": "the tile's photo",
@@ -1390,7 +1390,7 @@
       "test": "test/frames/gallery.test.js: gallery: the keyboard: one tab stop"
     },
     {
-      "site": "web/frames/gallery.js:940",
+      "site": "web/frames/gallery.js:945",
       "id": "listener:el.addEventListener(\"input\")#1",
       "input": "a look chosen for the open photo on one frame",
       "metadata": "the photo's guid and the frame's name on the field, set with the photo it stands for",
@@ -1398,7 +1398,7 @@
       "test": "test/frames/gallery.test.js: gallery: a photo opened large has a switch"
     },
     {
-      "site": "web/frames/gallery.js:946",
+      "site": "web/frames/gallery.js:951",
       "id": "listener:document.addEventListener(\"click\")#1",
       "input": "a click beside the gallery's open menu",
       "metadata": "none",
@@ -1407,7 +1407,7 @@
       "test": "test/frames/gallery.test.js: gallery: show only these, swap, copy to other frames"
     },
     {
-      "site": "web/frames/gallery.js:364",
+      "site": "web/frames/gallery.js:365",
       "id": "listener:img.addEventListener(\"load\")#1",
       "input": "a picture of the gallery arrived, also while its tile is not listed",
       "metadata": "none",
@@ -1416,7 +1416,7 @@
       "test": "test/frames/gallery.test.js: gallery: a tile is kept by its photo and its picture asked for once"
     },
     {
-      "site": "web/frames/gallery.js:368",
+      "site": "web/frames/gallery.js:369",
       "id": "listener:img.addEventListener(\"error\")#1",
       "input": "a picture of the gallery could not be had, also while its tile is not listed",
       "metadata": "none",

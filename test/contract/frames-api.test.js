@@ -3299,6 +3299,17 @@ test("frames: Undo (PIXD-212) of a photo that an Inkplate was handed as its next
   await shows(handed[1]);
   assert.equal((await list())[0].startsWith("11111111"), false);
   assert.equal(await next(), null);
+
+  // The same, but the Undo comes only after the frame went through the photo and synced: the photo is back, and no choice.
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  const again = await list();
+  assert.ok(again[0].startsWith("11111111"));
+  await page.post({ step: "slip-0002", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await clock.advance(86_400_000);
+  await shows(again[0]);
+  await list();
+  const undone = await page.post({ undo: "slip-0002" });
+  assert.deepEqual([undone.body.changed, undone.body.hidden, await next()], [[HID_A], [], null]);
 });
 
 test("frames: Undo (PIXD-212) gives an OpenPaper frame its choice and its comparison back, whatever else was set meanwhile", async (t) => {
@@ -3375,6 +3386,7 @@ test("frames: a step (PIXD-212) asked for again under its id is answered with it
   await page.show("all", HID_A);
   const repeat = await page.post(body);
   assert.deepEqual([repeat.body, frames.clients.hidden.rev], [first.body, 2], "the first answer, and nothing done again");
+  assert.equal((await page.post({ ...body, rev: null })).body.code, "invalid_request");
   for (const more of [{ changes: [{ hide: true, frames: "all", photos: [HID_B] }] }, { rev: 2 }]) {
     const other = await page.post({ ...body, ...more });
     assert.deepEqual([other.status, other.body.code], [409, "step_reused"], JSON.stringify(more));

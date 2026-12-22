@@ -1001,13 +1001,14 @@ export class FrameClients {
       const client = this.clients.get(name);
       return client && this.#decisions(client) === decided && !leavesOut(this.#placeOf(this.hiddenKey(key)), name);
     }));
-    for (const { name, guid, playlist, way } of lost.filter(({ kind }) => kind === "choice")) {
+    for (const { name, playlist, way } of lost.filter(({ kind }) => kind === "choice")) {
       const client = this.get(name);
+      // The choice is where it was in the playlist, also one the frame was handed already. A frame that was handed
+      // another list since has gone on without it, or has shown it by now: the photo is back, the choice is not.
+      const same = this.#playbacks(client).filter((state) => state.playlist === playlist);
+      if (!same.length) continue;
       this.decided.set(client, this.#decisions(client) + 1);
-      // The frame was handed no other list since: the choice is where it was, also one that is on the frame already.
-      // Else it is made anew.
-      for (const state of this.#playbacks(client)) if (state.playlist === playlist) Object.assign(state.playlist, way);
-        else this.#choose(state, guid);
+      for (const state of same) Object.assign(state.playlist, way);
       this.openPaperAction(name, "Choose photo");
     }
     for (const { name, guid } of lost.filter(({ kind }) => kind === "comparison")) this.openPaperCard(name, true, guid);

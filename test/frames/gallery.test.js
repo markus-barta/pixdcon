@@ -156,9 +156,10 @@ async function open(t, pairs = [], frame = "", rule) {
   const root = new El("root");
   const el = new El("div");
   root.append(el);
-  const state = { data: /** @type {any} */ (null), asked: 0, told: 0, chosen: /** @type {string[]} */ ([]), looks: /** @type {any[]} */ ([]) };
+  const state = { linking: false, data: /** @type {any} */ (null), asked: 0, told: 0, chosen: /** @type {string[]} */ ([]), looks: /** @type {any[]} */ ([]) };
   const page = {
     data: () => state.data,
+    linking: () => state.linking,
     questions: () => ({ asked: state.asked, told: state.told }),
     refresh: async () => {
       const mine = ++state.asked;
@@ -363,6 +364,15 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   select.fire("input");
   await g.settle();
   assert.deepEqual(g.state.looks, [["paper", A, "vivid"]]);
+  // While the photos are not to be acted on neither is a look, also one that is still being saved.
+  g.state.linking = true;
+  g.gallery.paint();
+  assert.equal(select.disabled, true);
+  select.fire("input");
+  await g.settle();
+  assert.equal(g.state.looks.length, 1);
+  g.state.linking = false;
+  g.gallery.paint();
   // The arrow keys step; at the ends there is nowhere to go.
   dialog().fire("keydown", { key: "ArrowRight" });
   assert.equal(dialog().querySelector("h3").textContent, "14 Jun 2026");
@@ -416,6 +426,7 @@ test("gallery: Copy does what the question said or asks again: something hidden 
   assert.match(g.part(".gv-copy").shown, /^Copy the choice of Kitchen to Hall 1 photo will be hidden Attic 1 photo will be hidden/);
   const ticks = () => g.part(".gv-copy").querySelectorAll("input").map((/** @type {El} */ box) => box.checked);
   g.part(".gv-copy").querySelectorAll("input")[0].checked = false;
+  const first = g.part(".gv-copy");
   // The iPad hides B itself while the question is open.
   await g.call("POST", "/clients/pad/hide", { photo: B, scope: "device" }, TOKENS.pad);
   await g.press("copy-yes");
@@ -423,6 +434,9 @@ test("gallery: Copy does what the question said or asks again: something hidden 
   assert.match(g.part(".gv-copy").shown, /to Something was hidden or shown again meanwhile\. .* Hall 1 photo will be hidden Attic 1 photo will be hidden, 1 photo shown again/);
   assert.deepEqual([ticks(), g.bar()], [[false, true], ""], "the frame that was not to get it still is not; the question says why it is asked again");
   g.part(".gv-copy").querySelectorAll("input")[0].checked = true;
+  // A dialog's word that it closed comes late in a browser: the one before says nothing of the one that is open.
+  g.part(".gv-copy").listeners.forEach(({ type }) => assert.equal(type, "close"));
+  first.fire("close");
   await g.press("copy-yes");
   assert.deepEqual([await g.hidden(), g.part(".gv-copy") ?? null], [["1 ink", "1 pad", "1 paper"], null]);
   assert.match(g.bar(), /^Hall and Attic now show the same photos as Kitchen\./);
@@ -440,6 +454,16 @@ test("gallery: photos of an album that is being replaced are not acted on: nothi
     g.gallery.paint();
     await g.settle();
   };
+  // The link is being changed: pixdcon may have the new album before this page hears of it.
+  g.state.linking = true;
+  g.gallery.paint();
+  assert.equal(g.part(".gv-copy") ?? null, null, "the open question is about photos that go");
+  await g.pick(A);
+  assert.equal(g.part(".ga-bar").hidden, true);
+  g.state.linking = false;
+  g.gallery.paint();
+  await g.press("menu");
+  await g.press("copy");
   // The new album is on its way; until it is through pixdcon lists the photos of the one before, and says so.
   await album({ source: "photos-shared-album", url: "https://new.example/", transitioning: true });
   assert.equal(g.part(".gv-copy") ?? null, null, "the open question is about photos that go");

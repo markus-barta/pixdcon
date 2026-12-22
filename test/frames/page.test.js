@@ -459,18 +459,23 @@ test("album link form selects the matching source on input and sends the chosen 
   const select = { value: "" };
   class Input { id = "fx-album-url"; value = ""; }
   const input = new Input();
-  const ui = {};
+  const ui = { linkedAt: 0 };
   /** @type {string[][]} */
   const requests = [];
-  const {onInput, setAlbum} = runInNewContext(
-    ["albumSourceForLink", "onInput", "setAlbum"].map(name => functionSource(script, name)).join("\n") + "\n({onInput,setAlbum})",
-    {
+  /** What the gallery is told of the link while it changes: held from the click until an overview asked for after it is in. @type {boolean[]} */
+  const held = [];
+  /** @type {any} */
+  const context = { asked: 4, told: 4 };
+  const {onInput, setAlbum, linking} = runInNewContext(
+    ["albumSourceForLink", "onInput", "linking", "setAlbum"].map(name => functionSource(script, name)).join("\n") + "\n({onInput,setAlbum,linking})",
+    Object.assign(context, {
       URL, ui, HTMLElement: Input, HTMLInputElement: Input,
       q: (/** @type {string} */ name) => name === "#fx-album-source" ? select : input,
       call: (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => requests.push([method,path,JSON.stringify(body)]),
-      albumSay() {}, refresh() {},
-    },
+      albumSay() {}, render() { held.push(linking()); }, refresh() { held.push(linking()); context.told = context.asked += 1; },
+    }),
   );
+  assert.equal(linking(), false);
   for (const [url, source] of [
     ["https://photos.icloud.com/shared/album/0Synthetic_Shared-Link123", "photos-shared-album"],
     ["https://www.icloud.com/sharedalbum/#B1aOldSynthetic", "sharedstreams"],
@@ -480,6 +485,7 @@ test("album link form selects the matching source on input and sends the chosen 
     assert.equal(select.value,source);
     await setAlbum(input.value);
     assert.deepEqual(requests.at(-1),["PUT","/api/v2/frames/album",JSON.stringify({url,source})]);
+    assert.deepEqual([held.splice(0), linking()], [[true, true], false]);
   }
 });
 
@@ -607,6 +613,7 @@ async function chooserRig(options = {}) {
     data, ui, cards,
     // How the OpenPaper renders stand (PIXD-190): nothing asked, nothing answered.
     renders: { stats: null, list: null, ask: "", askOn: "", busy: "", note: null },
+    asked: 0, told: 0,
     paintAllRenders() {},
     document: doc,
     Element: Duck,

@@ -244,6 +244,9 @@ const ui = {
   /** The album's menu is open: its link and its facts. */
   albumMenu: false,
   /** @type {""|"save"|"clear"|"sync"} */ albumBusy: "",
+  /** The album's link was changed when so many overviews had been asked for (Infinity: it is being changed): until one
+   * asked for after it is in, the page shows an album that may be gone. */
+  linkedAt: 0,
   /** What the screen reader heard last of the sync. */
   live: { phase: "", decile: -1, syncing: false },
   /** The speed the page works out when the answer has none. */
@@ -2265,10 +2268,17 @@ async function syncAlbum() {
   await refresh();
 }
 
+/** @returns {boolean} the album's link is being changed, or was and no overview from after that is in yet */
+function linking() {
+  return ui.linkedAt > 0 && told <= ui.linkedAt;
+}
+
 /** @param {string|null} url the link to set, null to remove it */
 async function setAlbum(url) {
   ui.albumBusy = url ? "save" : "clear";
   ui.albumNote = null;
+  ui.linkedAt = Infinity;
+  render();
   try {
     const source = /** @type {HTMLSelectElement} */ (q("#fx-album-source")).value;
     await call("PUT", "/api/v2/frames/album", url ? { url, source } : { url });
@@ -2281,6 +2291,7 @@ async function setAlbum(url) {
     albumSay(`${url ? "Not saved" : "Not removed"}: ${reason(error)}`, "bad");
   }
   ui.albumBusy = "";
+  ui.linkedAt = asked;
   await refresh();
 }
 
@@ -2727,6 +2738,7 @@ function mount(target) {
     data: () => data,
     questions: () => ({ asked, told }),
     refresh,
+    linking,
     choose: chooseFor,
     saveLook: async (name, guid, look) => {
       const card = cards.get(name);

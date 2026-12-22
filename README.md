@@ -433,8 +433,8 @@ which it then has in its own list too.
 answered before is answered the same again and not carried out a second time, so a page whose
 answer got lost can ask again. An id that comes again with another body is refused: 409
 `step_reused`. Undo puts each photo back where it was, with the times it had, and a frame that lost
-a choice of it or a comparison has that again, unless something else was chosen for it, or that choice
-ended, since; a photo that was
+a choice of it or a comparison has that again, unless something else was chosen for it, that choice
+ended, or an Inkplate synced since; a photo that was
 hidden or shown again since the step stays and is listed in `kept`. pixdcon remembers the last 64 steps in memory; after
 a restart, or that many steps later, a repeat is a new step and Undo is refused: 409
 `step_unknown`.
