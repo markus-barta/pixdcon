@@ -79,6 +79,7 @@ export function parseHash(hash) {
   // What a display's entry in config.json holds is changed in its Display tab; a display is added under the list.
   if (first === "config" && second && second !== "add") return { route: "displays", params: { name: second, tab: "settings" }, nav: "displays" };
   if (first === "photos" || (first === "displays" && second === "_house")) return { route: "photos", params: {}, nav: "photos" };
+  if (first === "config" && second === "add") return { route: "displays", params: { add: "1" }, nav: "displays" };
   if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
   // #/devices, an empty or unknown address open Displays.
   return { route: "displays", params: {}, nav: "displays" };
@@ -150,8 +151,9 @@ export function startRouter(root) {
     current = { route, params };
     mounted.mount(root, params);
     // The page's heading, for who listens to it: the first one that shows (a narrow window hides the list of displays
-    // while one is open). Not when the page opened a dialog: the focus is in it.
-    if (!(/** @type {any} */ (document.activeElement)?.closest?.(".scrim"))) {
+    // while one is open). Not when the page put the focus somewhere itself: into a dialog, or a form it opened.
+    const active = /** @type {any} */ (document.activeElement);
+    if (!active?.closest?.(".scrim") && !(active && active !== root && root.contains(active))) {
       const titles = /** @type {HTMLElement[]} */ ([...root.querySelectorAll('h1, h2[tabindex="-1"]')]);
       (titles.find((title) => title.checkVisibility?.() ?? true) ?? titles[0])?.focus({ preventScroll: true });
     }

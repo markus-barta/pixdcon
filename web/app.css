@@ -305,6 +305,7 @@ input[type=range]:disabled{opacity:.5}
   .ot-row a.name:hover{text-decoration:underline}
   .ot-row .meta{font-size:12px;line-height:18px;color:var(--text-3);margin-top:2px;overflow-wrap:anywhere}
   .ot-row .v{font-weight:600;color:var(--ovr)}
+  .ot-row > *{min-width:0;overflow-wrap:anywhere}
   .ot-row .act{display:flex;justify-content:flex-end}
   .none{padding:12px 0 0;color:var(--text-2);font-size:13px;line-height:20px}
   .kv{display:grid;grid-template-columns:200px minmax(0,1fr);row-gap:6px;column-gap:24px;padding-top:12px;font-size:13px;line-height:20px}

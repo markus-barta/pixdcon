@@ -568,7 +568,7 @@ export function showingNow(state, view, local = {}) {
   } else if (health.state === "starting" || (showingKey && !health.lastFrameAt && health.state !== "online" && health.state !== "idle"))
     display = { icon: "spinner", text: "Starting · waiting for the first picture" };
   else if (health.state === "idle" || !showingKey)
-    display = { dot: "idle", text: "Idle · nothing is shown until you choose something" };
+    display = { dot: "idle", text: "Idle · pixdcon draws nothing; the last picture can stay" };
   else {
     const parts = ["Online"];
     if (health.lastFrameAt) parts.push(`last picture ${ago(health.lastFrameAt, now)}`);
@@ -714,6 +714,8 @@ export function waitingSettingsLine(state, device, scene) {
  * @returns {Array<{label: string, value: string, cls?: string, mono?: boolean, muted?: boolean}>}
  */
 export function facts(state, view) {
+  /** @type {Record<string, string>} */
+  const STATE_WORDS = { online: "Online", stale: "Delayed", offline: "Offline", starting: "Starting", idle: "Idle" };
   const now = state.now;
   const health = view.health ?? {};
   const shadow = view.desired?.output === "shadow";
@@ -728,6 +730,7 @@ export function facts(state, view) {
     { label: "Name in config.json", value: view.name, mono: true },
     view.desired?.address?.value ? { label: "Address", value: view.desired.address.value, mono: true } : { label: "Address", value: "unknown", muted: true },
     { label: "Saved in", value: view.origin === "blob" ? "nowhere: from an MQTT override only" : "config.json" },
+    ...(health.since && !shadow ? [{ label: "State", value: `${STATE_WORDS[health.state] ?? "Unknown"} since ${at(health.since)}` }] : []),
     { label: "Last picture", ...seen(health.lastFrameAt) },
     { label: "Last answer", ...seen(health.lastContactAt) },
     { label: "Errors in a row", value: String(errors), cls: errors > 0 ? (health.state === "offline" ? "bad" : "warn") : undefined },
