@@ -635,7 +635,7 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   // The name stands beside the preview only while it has 240 px there; on a phone the column is as before.
   assert.match(admin, /\.adm-head\{display:flex;flex-wrap:wrap;align-items:flex-start;gap:20px 28px;padding-bottom:22px\}/);
   assert.match(admin, /\.adm-ht\{flex:1 1 240px;display:grid;grid-template-columns:minmax\(0,1fr\);gap:6px;min-width:0;container:adm-ht\/inline-size\}/);
-  assert.match(admin, /@media \(max-width: 899px\)\{[\s\S]*?\n {2}\.adm-head\{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px\}\n {2}\.adm-ht\{flex:none\}/, "a column's flex-basis would be a height");
+  assert.match(admin, /@media \(max-width: 899px\)\{[\s\S]*?\n {2}\.adm-head\{flex-direction:column;flex-wrap:nowrap;align-items:flex-start;gap:16px\}\n {2}\.adm-ht\{flex:none;width:100%\}/, "a column's flex-basis would be a height");
   // A scene's name is a name: the interface's face in the list of choices and in the sidebar.
   assert.match(admin, /\.adm-choice-t b\{font-size:14px;line-height:20px;font-weight:600\}/);
   assert.match(admin, /\.adm-row-c\{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
