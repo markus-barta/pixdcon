@@ -9,7 +9,7 @@ import { HttpServer } from "../../src/api/http-server.js";
 import { manualClock } from "../../src/core/clock.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
-import { decodeSent, SENT_POLICY } from "../../src/frames/sent-photos.js";
+import { decodeSent } from "../../src/frames/sent-photos.js";
 import { encodeBmp, spectraPreview } from "../../src/frames/spectra.js";
 import { FakeOpenPaper } from "./openpaper-frame.js";
 import { requireNetGuard } from "./harness.js";
@@ -17,6 +17,10 @@ import { requireNetGuard } from "./harness.js";
 export const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const photoTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(6));
 export const cardTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(5));
+/** What the tests assume unless they say otherwise, whatever pixdcon ships with (SENT_POLICY).
+ * @type {import("../../src/frames/sent-photos.js").SentPolicy} */
+const POLICY = { stay: "interval", caption: "none", keepLast: true };
+
 /** @param {import('node:test').TestContext} t @param {string} [start] @param {import("../../src/types.js").Clock} [wallClock] @param {boolean} [lookAhead]
  * @param {Partial<import("../../src/frames/sent-photos.js").SentPolicy>} [policy] what the owner decided about sent photos otherwise than it is by default */
 export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAhead = true, policy = {}) {
@@ -139,7 +143,7 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     render,
     zone: "Europe/Vienna",
     memory,
-    sentPolicy: { ...SENT_POLICY, ...policy },
+    sentPolicy: { ...POLICY, ...policy },
   });
   await frames.start();
   let server = new HttpServer({
@@ -240,7 +244,7 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
       render,
       zone: "Europe/Vienna",
       memory,
-      sentPolicy: { ...SENT_POLICY, ...policy },
+      sentPolicy: { ...POLICY, ...policy },
     });
     if (!lookAhead) frames.openpaper.prewarm = () => {};
     await frames.start();
