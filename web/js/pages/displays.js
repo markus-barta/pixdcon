@@ -238,7 +238,8 @@ function paintList(list) {
   const host = /** @type {HTMLElement} */ (root?.querySelector(".adm-list"));
   const groups = byRoom(list);
   const sig = JSON.stringify(groups.map((g) => [g.room, g.entries.map((e) => [e.id, e.look, e.title, e.badge])]));
-  if (sig !== listSig) {
+  const rebuilt = sig !== listSig;
+  if (rebuilt) {
     listSig = sig;
     for (const thumb of thumbs.values()) thumb.preview.destroy();
     thumbs.clear();
@@ -300,6 +301,9 @@ function paintList(list) {
       if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now(), moved);
     }
   }
+  // The list came or grew above the Add form someone is in (a bookmark of it opens before the list is known).
+  const typing = /** @type {any} */ (document.activeElement);
+  if (rebuilt && typing?.closest?.(".adm-addf")) typing.scrollIntoView?.({ block: "center" });
 }
 
 /** @param {{preview: ReturnType<typeof createPixelPreview>, frame: any, key: string}} slot @param {any} ps previewState */

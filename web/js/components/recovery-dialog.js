@@ -20,7 +20,7 @@ import { deviceSlot, op, start } from "../ops.js";
 import { icon, setHtml } from "../dom.js";
 import { clock, esc, failureMessage } from "../format.js";
 import { applyAnswer, getState } from "../store.js";
-import { deviceStatus, deviceTitle, typeLabel } from "../view/model.js";
+import { deviceTitle, heldBy, switchedOffBy, typeLabel } from "../view/model.js";
 
 /**
  * Display errors in a row (render, re-initialisation or brightness) while a
@@ -32,6 +32,13 @@ import { deviceStatus, deviceTitle, typeLabel } from "../view/model.js";
  * (PIXD-170).
  */
 const BREAKER_ERRORS = 10;
+
+/** What to do instead of a retry where the display is meant to stand still. @type {Record<string, string>} */
+const STILL = {
+  paused: "It is paused: Play connects to it again.",
+  stopped: "It is stopped: Play starts it again.",
+  idle: "Nothing is chosen for it: choose something under Content.",
+};
 
 /**
  * @param {any} view
@@ -78,9 +85,11 @@ export function openRecoveryDialog(device, opener) {
     const health = view.health ?? {};
     const errors = Number(health.consecutiveErrors ?? 0);
     // A display pixdcon does not use, or only draws a preview for: steps at the display change nothing.
-    const status = deviceStatus(view, getState());
-    const unused = status.kind === "held" || status.kind === "off";
-    const preview = status.kind === "shadow";
+    const { overlays } = getState();
+    const unused = heldBy(view, overlays) ? "its address is not confirmed by the MQTT broker" : view.desired?.enabled === false ? `it is disabled ${switchedOffBy(view, overlays) ? "by an override" : "in config.json"}` : "";
+    const preview = view.desired?.output === "shadow";
+    // Where pixdcon draws nothing now, trying again draws nothing either (the render loop's phase).
+    const still = unused ? "" : (STILL[view.effective?.phase] ?? "");
     const quiet = !unused && !preview && (health.state === "offline" || health.state === "stale");
     q("#dlg-h").textContent = quiet ? `${deviceTitle(view)} is ${health.state === "offline" ? "offline" : "delayed"}` : `Troubleshooting ${deviceTitle(view)}`;
     setHtml(
@@ -91,7 +100,7 @@ export function openRecoveryDialog(device, opener) {
     setHtml(
       q(".dlg-b"),
       `${last ? `<div class="lasterr"><span class="t3">Last error</span><span class="mono">${esc(last.message)} · ${esc(clock(last.at))}</span></div>` : ""}
-      <p style="margin:12px 0 0;font-size:13px;line-height:20px;color:var(--text-2)">${unused ? `pixdcon does not use this display now: ${esc(status.meta[0]?.text)}. It can connect again once that has changed.` : preview && health.reason !== "scene_error" ? "Preview only: pixdcon draws the picture for this page and sends nothing to the display." : health.reason === "scene_error" ? "The display answers, but its scene fails." : quiet ? "pixdcon keeps trying, with pauses of up to 30 s, so the display is back within about 30 s of answering again. Try these in order:" : "Nothing is wrong with this display right now. If it stops, try these in order:"}</p>
+      <p style="margin:12px 0 0;font-size:13px;line-height:20px;color:var(--text-2)">${unused ? `pixdcon does not use this display now: ${esc(unused)}. It can connect again once that has changed.` : preview && health.reason !== "scene_error" ? "Preview only: pixdcon draws the picture for this page and sends nothing to the display." : health.reason === "scene_error" ? "The display answers, but its scene fails." : quiet ? "pixdcon keeps trying, with pauses of up to 30 s, so the display is back within about 30 s of answering again. Try these in order:" : "Nothing is wrong with this display right now. If it stops, try these in order:"}</p>
       ${unused || (preview && health.reason !== "scene_error") ? "" : steps(view)}`,
     );
     // Retry is an operation in the slot of the device's life (ops.js): a
@@ -99,7 +108,7 @@ export function openRecoveryDialog(device, opener) {
     // said in whichever dialog of that device is open.
     const retrying = op(deviceSlot("retry", view));
     const retry = /** @type {HTMLButtonElement} */ (q('[data-act="retry"]'));
-    retry.disabled = retrying.busy || unused;
+    retry.disabled = retrying.busy || Boolean(unused || still);
     setHtml(retry, retrying.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry now`);
     const note = q(".retry-note");
     if (retrying.failure) {
@@ -107,7 +116,7 @@ export function openRecoveryDialog(device, opener) {
       note.textContent = failureMessage(retrying.failure, "Not retried");
     } else {
       note.style.color = "";
-      note.textContent = unused ? "" : preview ? "Draws the preview anew; the display is not touched." : "Connects to the display again and draws the scene anew.";
+      note.textContent = unused ? "" : still ? still : preview ? "Draws the preview anew; the display is not touched." : "Connects to the display again and draws the scene anew.";
     }
   }
 
