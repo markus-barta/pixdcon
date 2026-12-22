@@ -689,6 +689,8 @@ async function chooserRig(options = {}) {
     ...picker,
     PICKER_PAGE: picker.PAGE,
     data, ui, cards,
+    // The album's own hiding view (PIXD-200): none is open in these tests.
+    shelf: { uid: "fxa", el: null, frame: null, picker: null, picking: false, choosing: "" },
     // How the OpenPaper renders stand (PIXD-190): nothing asked, nothing answered.
     renders: { stats: null, list: null, ask: "", askOn: "", busy: "", note: null },
     tileRenders: rendersPart.tileRenders, pickedText: rendersPart.pickedText, typicalMs: rendersPart.typicalMs, lookOf: looksPart.lookOf,
@@ -931,7 +933,7 @@ test("photo chooser: opens from the card as a dialog, lists what the frame's own
   // The head says whose photos, how many, and why the album has more.
   const sub = dialog.slot(".pp-sub").innerHTML;
   assert.match(sub, new RegExp(`^<span>Paper &lt;L&gt; · ${offered.length} photos, newest first</span>`));
-  assert.match(sub, /<span class="pp-why">Not offered: 3 left out of this frame · 1 not readable · 20 in another format\.<\/span><span class="pp-why pp-key">rendered for this frame's look: it comes without waiting<\/span>$/);
+  assert.match(sub, /<span class="pp-why">Not offered: 3 hidden for this frame · 1 not readable · 20 in another format\.<\/span><span class="pp-why pp-key">rendered for this frame's look: it comes without waiting<\/span>$/);
   assert.equal(album.length - offered.length, 24);
   // More than one page: the pager shows, with the newer end marked as the end on the first page only.
   assert.equal(dialog.slot(".pp-pager").hidden, false);
@@ -945,17 +947,17 @@ test("photo chooser: opens from the card as a dialog, lists what the frame's own
   // The counting itself.
   const { notOfferedText } = picker;
   assert.equal(notOfferedText({ album: 200, offered: 200 }), "");
-  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 10 }), "Not offered: 10 left out of this frame.");
-  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4, matching: true }), "Not offered: 4 left out of this frame · 6 in another format.");
-  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4 }), "Not offered: 4 left out of this frame · 6 not available.");
-  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2 }), "Not offered: 1 left out of this frame.", "never more than are missing");
+  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 10 }), "Not offered: 10 hidden for this frame.");
+  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4, matching: true }), "Not offered: 4 hidden for this frame · 6 in another format.");
+  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4 }), "Not offered: 4 hidden for this frame · 6 not available.");
+  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2 }), "Not offered: 1 hidden for this frame.", "never more than are missing");
   assert.equal(notOfferedText({ album: 200, offered: 210 }), "", "an album that grew since the overview");
   const fallback = "No photo matches the frame's format, so all otherwise eligible photos are offered.";
   assert.equal(notOfferedText({ album: 200, offered: 200, fallback: true, matching: true }), fallback);
   assert.equal(notOfferedText({ album: 200, offered: 197, fallback: true, matching: true }), `${fallback} Not offered: 3 not available.`);
-  assert.equal(notOfferedText({ album: 200, offered: 197, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 left out of this frame · 1 not readable.`);
-  assert.equal(notOfferedText({ album: 200, offered: 196, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 left out of this frame · 1 not readable · 1 not available.`);
-  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2, fallback: true, matching: true }), `${fallback} Not offered: 1 left out of this frame.`, "fallback still caps exclusions at the missing count");
+  assert.equal(notOfferedText({ album: 200, offered: 197, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 hidden for this frame · 1 not readable.`);
+  assert.equal(notOfferedText({ album: 200, offered: 196, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 hidden for this frame · 1 not readable · 1 not available.`);
+  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2, fallback: true, matching: true }), `${fallback} Not offered: 1 hidden for this frame.`, "fallback still caps exclusions at the missing count");
 
   // With no matching format, the actual dialog keeps the hidden/unreadable counts.
   const excluded = new Set([...hidden, ...unreadable].map((photo) => photo.guid));
@@ -963,7 +965,7 @@ test("photo chooser: opens from the card as a dialog, lists what the frame's own
   const fallbackRig = await chooserRig({ frame: { ...frame, orientationFallback: true }, data, answer: () => ({ photos: eligible }) });
   await fallbackRig.api.openPicker(fallbackRig.card);
   assert.equal(fallbackRig.card.picker.photos.length, 196);
-  assert.match(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /all otherwise eligible photos are offered\. Not offered: 3 left out of this frame · 1 not readable\./);
+  assert.match(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /all otherwise eligible photos are offered\. Not offered: 3 hidden for this frame · 1 not readable\./);
   assert.doesNotMatch(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /every photo is offered|in another format/);
 
   // A frame with no photo to offer, and a list that could not be had: said in the dialog, with a way to try again.
@@ -1306,6 +1308,8 @@ function panelCard(frame) {
 
 /** The button of "Send a photo" on the card of the frame "paper" (PIXD-174). */
 const SEND = '<button class="btn fb" type="button" data-act="send" data-name="paper" aria-haspopup="dialog"><span>Send a photo</span></button>';
+/** The button of "Hide photos" on a frame's card (PIXD-200): on every card while there is an album. @param {string} name */
+const HIDE = (name) => `<button class="btn fb" type="button" data-act="hide" data-name="${name}" aria-haspopup="dialog"><span>Hide photos</span></button>`;
 
 test("frame panel: a status line, then Picture · Try out · Device; every former action is on the card of each type, with one primary action", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
@@ -1374,6 +1378,8 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
       assert.deepEqual([...row.matchAll(/data-act="cmd"(?: data-toggle)? data-name="ipad-wz"(?: data-command="(\w+)")?/g)].map(([, command]) => command ?? "toggle"), ["prev", "toggle", "next"]);
       assert.deepEqual([...more.matchAll(/data-command="(\w+)"[^>]*>.*?<span>([^<]+)<\/span><\/button>/g)].map(([, command, word]) => [command, word]), [["night_now", "Night now"], ["sync", "Fetch album"]]);
       assert.doesNotMatch(`${row}${more}`, /data-command="set"/);
+      // … and last Hide photos (PIXD-200), as on every frame's card.
+      assert.ok(more.endsWith(HIDE(name)), "Hide photos is the row's last");
       assert.equal(card.slot(".fp-cmds2").hidden, false);
       assert.match(row, /<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="ipad-wz">/);
       // The toggle is written in place: what it sends, what it is called, the word on it.
@@ -1394,9 +1400,9 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
       assert.match(row, new RegExp(`^<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="-1" aria-label="Previous photo to come" title="Previous photo to come">`));
       assert.match(row, new RegExp(`<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose a photo</span></button>`));
       assert.match(row, new RegExp(`data-act="pick" data-name="${name}" data-step="1" aria-label="Next photo to come" title="Next photo to come">`));
-      // Under it OpenPaper's Send a photo (PIXD-174); an Inkplate has nothing there.
-      assert.equal(more, type === "openpaper" ? SEND : "");
-      assert.equal(card.slot(".fp-cmds2").hidden, type !== "openpaper");
+      // Under it OpenPaper's Send a photo (PIXD-174), and on every card Hide photos (PIXD-200).
+      assert.equal(more, `${type === "openpaper" ? SEND : ""}${HIDE(name)}`);
+      assert.equal(card.slot(".fp-cmds2").hidden, false);
       assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-step")]), [["pick", "-1"], ["pick", "1"]]);
     }
     // How the last one went. With nothing to say the note is empty (and so takes no room: its own test below).
@@ -1713,7 +1719,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     const more = card.slot(".fp-cmds2").innerHTML;
     // The picture's row is as it was; the toggle is under it, in the row the iPad's other commands have.
     assert.deepEqual(acts(row), ["pick", "choose", "pick"], frame.type);
-    assert.equal(more, `<button class="btn fb" type="button" data-act="cmd" data-toggle data-name="${frame.name}"><span class="fb-i"><span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span><span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span><span class="fb-t"></span></button>` + (frame.type === "openpaper" ? SEND : ""));
+    assert.equal(more, `<button class="btn fb" type="button" data-act="cmd" data-toggle data-name="${frame.name}"><span class="fb-i"><span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span><span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span><span class="fb-t"></span></button>` + (frame.type === "openpaper" ? SEND : "") + HIDE(frame.name));
     assert.equal(card.slot(".fp-cmds2").hidden, false);
     assert.equal((`${row}${more}`.match(/class="btn primary /g) ?? []).length, 1, `${frame.type}: Choose a photo is still the one primary action`);
     assert.match(row, /<button class="btn primary fb fb-main" type="button" data-act="choose"/);
@@ -1733,7 +1739,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     data.album = { set: true, photos: 1 };
     paintCommands(card);
     const send = frame.type === "openpaper" ? ["send"] : [];
-    assert.deepEqual([acts(card.slot(".dv-cmds").innerHTML), acts(card.slot(".fp-cmds2").innerHTML)], [["choose"], ["cmd", ...send]]);
+    assert.deepEqual([acts(card.slot(".dv-cmds").innerHTML), acts(card.slot(".fp-cmds2").innerHTML)], [["choose"], ["cmd", ...send, "hide"]]);
     data.album = { set: true, photos: 40 };
     // No album: nothing to choose from, and the toggle is the group's one action (a frame can be paused before its
     // first photo).
@@ -1743,19 +1749,19 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     paintCommands(bare);
     assert.equal(bare.slot(".fp-pic").hidden, false);
     assert.match(bare.slot(".dv-cmds").innerHTML, /^<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="[\w-]+">/);
-    // The whole of it: an Inkplate has nothing there at all.
+    // The whole of it: an Inkplate has nothing there at all (without an album there is no photo to hide either).
     assert.equal(bare.slot(".fp-cmds2").innerHTML, frame.type === "openpaper" ? SEND : "");
     data.album = { set: true, photos: 40 };
   }
   // A frame whose answer has no `paused` (an older pixdcon): its row is as it was, with no toggle.
   const old = cardOf({ name: "paper", type: "openpaper", capabilities: ["images"], commands: [], state: {} });
   paintCommands(old);
-  assert.deepEqual([acts(old.slot(".dv-cmds").innerHTML), old.slot(".fp-cmds2").innerHTML, old.slot(".fp-cmds2").hidden], [["pick", "choose", "pick"], SEND, false]);
+  assert.deepEqual([acts(old.slot(".dv-cmds").innerHTML), old.slot(".fp-cmds2").innerHTML, old.slot(".fp-cmds2").hidden], [["pick", "choose", "pick"], SEND + HIDE("paper"), false]);
   // … and so is one that lists the commands but says nothing of a pause, or the other way round.
   for (const half of [{ commands: ["pause", "resume"] }, { commands: [], paused: false }]) {
     const card = cardOf({ name: "paper", type: "openpaper", capabilities: ["images"], state: {}, ...half });
     paintCommands(card);
-    assert.equal(card.slot(".fp-cmds2").innerHTML, SEND, JSON.stringify(half));
+    assert.equal(card.slot(".fp-cmds2").innerHTML, SEND + HIDE("paper"), JSON.stringify(half));
   }
   // The stylesheet shows the one glyph that says what the button does, wherever the toggle sits.
   const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");

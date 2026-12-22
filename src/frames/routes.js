@@ -18,6 +18,7 @@ import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
+import { MAX_HIDDEN_ENTRIES } from "./service.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -476,12 +477,12 @@ export function registerFrameRoutes(server, frames) {
     "/api/v2/frames/hidden/show",
     async (ctx) => {
       const answer = frames.showAgain(await ctx.body());
-      await clients.save();
-      return server.answer(answer);
+      return server.answer({ ...answer, ...(await persisted()) });
     },
     {
-      summary: "Show a left-out photo again, in the scope it was left out in (PIXD-139)",
-      body: '{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}',
+      summary: "Show left-out photos again in one step (PIXD-139; several at once, PIXD-200): each entry on every frame (scope all), on one frame (scope frame), or with the photo alone wherever it is left out. All or nothing: one entry that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. An entry that is not there changes nothing",
+      body: `{entries: [{photo: <photoGuid>, scope?: "all" | "frame", frame?: <frame name>}, …]} (1 to ${MAX_HIDDEN_ENTRIES}) | one photo as before: {photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}`,
+      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], warning?} (changed: the entries that went, with the time each was left out at; warning: see accept)",
       errors: "400 invalid_request, 404 unknown_client",
     },
   );
@@ -639,4 +640,25 @@ export function registerFrameRoutes(server, frames) {
     summary: "Use a sent photo again: a new draft from its file, with its look and its crops. What is changed on it does not touch the photo on the frame",
     ok: "201 {guid, width, height, bytes, look: a look or null (the frame's), cropped: whether it has a crop made by hand, warning?}", errors: "404 unknown_client | unknown_photo, 422 broken_photo (its file was damaged since), 500 storage_failed, 503 photo_unreadable | upload_busy",
   });
+  // --- left-out photos from the page (PIXD-200): the album's photos without a frame, and hiding several at once ---
+
+  server.route("GET", "/api/v2/frames/photos", () => server.answer({ photos: frames.albumPhotos() }), {
+    summary: "Every photo of the album, whatever a frame leaves out or does not match: the list the page hides photos from and shows them again in (PIXD-200). It needs no frame; which of them are left out, and where, is the overview's hidden",
+    ok: "{photos: [{guid, taken}]} (empty without an album)",
+  });
+
+  server.route(
+    "POST",
+    "/api/v2/frames/hidden/hide",
+    async (ctx) => {
+      const answer = frames.hidePhotos(await ctx.body());
+      return server.answer({ ...answer, ...(await persisted()) });
+    },
+    {
+      summary: "Leave photos out from the page in one step (PIXD-200): each entry of every frame (scope all) or of one frame (scope frame), with the rules of a frame's own hide: its playlist leaves the photo out from its next sync or fetch on, the iPad gets the lists in its answers, and a choice of the photo to come next is taken back. It needs no paired frame for scope all. All or nothing: one entry that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. An entry that is there already stays as it is, and a photo no longer in the album is taken too, as from a frame. at puts an entry back with the time it had",
+      body: `{entries: [{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}, …]} (1 to ${MAX_HIDDEN_ENTRIES}; each may carry at: the time it was left out at, from a show answer)`,
+      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], warning?} (changed: the entries that are new; warning: see accept)",
+      errors: "400 invalid_request, 404 unknown_client",
+    },
+  );
 }

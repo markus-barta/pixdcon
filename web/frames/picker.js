@@ -26,6 +26,19 @@
  * chooses the photo in focus; Escape closes. The photo in focus is always
  * scrolled fully into view, on opening too (frames.js: focusPicked).
  *
+ * A second purpose (PIXD-200): hiding. The same dialog, grid, pages and keys,
+ * opened by "Hide photos" on the album and on a frame's card. It lists every
+ * photo of the album (`GET /api/v2/frames/photos`), the hidden ones too: they
+ * keep their place, greyed, with a line that says where they are hidden. Here
+ * a photo is ticked, not picked: several at once, across pages (the tiles are
+ * checkboxes; the arrow keys move without ticking, Space or Enter ticks the
+ * photo in focus). The foot then hides the ticked photos for all frames, or
+ * for the frame the view was opened from, or shows them again wherever they
+ * are hidden: one request for all of them, and Undo beside what it did.
+ * "Hidden" in the head lists the hidden photos alone. What changes on a tile
+ * (the tick, the grey, the line) is set in place, so the page's refresh
+ * neither loads a picture anew nor moves the selection or the keyboard.
+ *
  * Owner: UI worker.
  */
 
@@ -90,18 +103,23 @@ function dateOf(text) {
  * slots, filled by frames.js like the marks: its own look beside its date,
  * and a line for the renders it has.
  *
+ * For hiding (PIXD-200) a tile is a checkbox: a box for its tick in the
+ * picture's corner, and under the date a line for where it is hidden.
+ *
  * @param {Array<{guid: string, taken: string, renders?: unknown}>} photos the whole list
  * @param {number} page
- * @param {string} name the frame
+ * @param {string} name the frame, "" for the album's own view
+ * @param {"choose"|"hide"} [purpose]
  * @returns {string} HTML
  */
-export function tilesHtml(photos, page, name) {
+export function tilesHtml(photos, page, name, purpose = "choose") {
   const start = page * PAGE;
+  const hide = purpose === "hide";
   return photos
     .slice(start, start + PAGE)
     .map((photo, k) => {
-      const rendered = Array.isArray(photo.renders);
-      return `<button class="pp-tile" type="button" role="radio" aria-checked="false" tabindex="-1" data-act="pp-pick" data-name="${esc(name)}" data-guid="${esc(photo.guid)}" data-i="${start + k}"><span class="pp-img"><img alt="" loading="lazy" decoding="async" src="${esc(thumbSrc(photo.guid))}"></span><span class="pp-cap"><span class="pp-date">${esc(dateOf(photo.taken)) || "No date"}</span>${rendered ? '<span class="pp-own"></span>' : ""}<span class="pp-badge"></span></span>${rendered ? '<span class="pp-rk"></span>' : ""}</button>`;
+      const rendered = !hide && Array.isArray(photo.renders);
+      return `<button class="pp-tile" type="button" role="${hide ? "checkbox" : "radio"}" aria-checked="false" tabindex="-1" data-act="pp-pick" data-name="${esc(name)}" data-guid="${esc(photo.guid)}" data-i="${start + k}"><span class="pp-img"><img alt="" loading="lazy" decoding="async" src="${esc(thumbSrc(photo.guid))}"></span>${hide ? `<span class="pp-check">${icon("check", "")}</span>` : ""}<span class="pp-cap"><span class="pp-date">${esc(dateOf(photo.taken)) || "No date"}</span>${rendered ? '<span class="pp-own"></span>' : ""}<span class="pp-badge"></span></span>${rendered ? '<span class="pp-rk"></span>' : ""}${hide ? '<span class="pp-where"></span>' : ""}</button>`;
     })
     .join("");
 }
@@ -205,9 +223,11 @@ export function pageText(photos, page) {
 }
 
 /**
- * Why the grid holds fewer photos than the album: what this frame leaves
- * out, what it could not read, and what does not match its format. The
- * server decides which photos those are; this only counts them.
+ * Why the grid holds fewer photos than the album: what is hidden for this
+ * frame (for it alone, or for all frames; the page's one word for a photo a
+ * frame leaves out, PIXD-200), what it could not read, and what does not
+ * match its format. The server decides which photos those are; this only
+ * counts them.
  *
  * @param {{album: number, offered: number, leftOut?: number, unreadable?: number, matching?: boolean, fallback?: boolean}} counts
  *   `matching`: the frame offers only photos of its own format; `fallback`: none matched, so it offers all otherwise eligible photos
@@ -221,7 +241,7 @@ export function notOfferedText({ album, offered, leftOut = 0, unreadable = 0, ma
   const bad = Math.min(missing - left, Math.max(0, unreadable));
   const rest = missing - left - bad;
   const parts = [];
-  if (left) parts.push(`${grouped(left)} left out of this frame`);
+  if (left) parts.push(`${grouped(left)} hidden for this frame`);
   if (bad) parts.push(`${grouped(bad)} not readable`);
   if (rest) parts.push(matching && !fallback ? `${grouped(rest)} in another format` : `${grouped(rest)} not available`);
   return `${explanation ? `${explanation} ` : ""}Not offered: ${parts.join(" · ")}.`;
@@ -250,9 +270,11 @@ export function lookFieldHtml(frame, cls) {
  * slots are filled by frames.js.
  *
  * @param {any} frame @param {string} uid the card's id prefix
+ * @param {"choose"|"hide"} [purpose] "hide": the hiding view (hideHtml), of a frame or, without one, of the album
  * @returns {string} HTML of one <dialog>
  */
-export function pickerHtml(frame, uid) {
+export function pickerHtml(frame, uid, purpose = "choose") {
+  if (purpose === "hide") return hideHtml(frame, uid);
   const name = esc(frame.name);
   return `<dialog class="pp" aria-labelledby="${uid}-pp-h" data-name="${name}" data-state="loading">
     <header class="pp-head">
@@ -274,6 +296,208 @@ export function pickerHtml(frame, uid) {
       <div class="pp-acts">
         <button class="btn" type="button" data-act="pp-close" data-name="${name}">Cancel</button>
         <button class="btn primary pp-go" type="button" data-act="pp-choose" data-name="${name}" aria-disabled="true">Choose photo</button>
+      </div>
+    </footer>
+  </dialog>`;
+}
+
+// --- hiding (PIXD-200): the same chooser with another purpose ------------------------------------------------------
+
+/** A left-out photo as the overview lists it: where it is hidden (every frame, or one frame by its name) and since when.
+ * @typedef {{guid: string, scope: "all"|"frame", frame: string|null, at: number, taken?: string|null}} HiddenRow */
+/** Where one photo is hidden: for every frame, and for which frames by themselves.
+ * @typedef {{all: boolean, frames: string[]}} Place */
+
+/**
+ * Where each photo is hidden, from the overview's list.
+ *
+ * @param {unknown} rows the overview's `hidden`
+ * @returns {Map<string, Place>} by guid; a photo that is not hidden is not in it
+ */
+export function hiddenPlaces(rows) {
+  /** @type {Map<string, Place>} */
+  const places = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row.guid !== "string") continue;
+    const place = places.get(row.guid) ?? { all: false, frames: [] };
+    if (row.scope === "all") place.all = true;
+    else if (typeof row.frame === "string" && !place.frames.includes(row.frame)) place.frames.push(row.frame);
+    else continue;
+    places.set(row.guid, place);
+  }
+  for (const place of places.values()) place.frames.sort();
+  return places;
+}
+
+/**
+ * Where a photo is hidden, in words: the line under its date, and what a screen reader hears.
+ *
+ * @param {Place|undefined} place @param {(name: string) => string} titleOf what a frame is called
+ * @returns {{line: string, label: string}} both "" for a photo that is not hidden
+ */
+export function whereHidden(place, titleOf) {
+  if (!place) return { line: "", label: "" };
+  const names = [...(place.all ? ["all frames"] : []), ...place.frames.map(titleOf)];
+  return { line: `Hidden for ${names.join(" + ")}`, label: `hidden for ${names.join(" and for ")}` };
+}
+
+/**
+ * What changes on a tile of the hiding view while it is open: its tick, whether it is hidden and where, the marks of
+ * the frame it was opened from, and whether it is the grid's tab stop.
+ *
+ * @param {{guid: string, taken: string}} photo
+ * @param {number} index its place in the list on screen
+ * @param {{now?: string, next?: string, marked: Set<string>, active?: number, place?: Place, titleOf: (name: string) => string}} view
+ * @returns {{mark: ""|"now"|"next", badge: string, label: string, checked: boolean, tabindex: "0"|"-1", hidden: boolean, where: string}}
+ */
+export function hideTileState(photo, index, view) {
+  const shown = tileState(photo, index, { now: view.now, next: view.next, active: view.active });
+  const where = whereHidden(view.place, view.titleOf);
+  return { ...shown, label: `${shown.label}${where.label ? `, ${where.label}` : ""}`, checked: view.marked.has(photo.guid), hidden: Boolean(view.place), where: where.line };
+}
+
+/**
+ * What a step asks of pixdcon, for the ticked photos: only what it would change, so a button with nothing to ask
+ * for takes no click.
+ *
+ * @param {"hide"|"show"} what @param {Iterable<string>} guids the ticked photos @param {Map<string, Place>} places
+ * @param {string} [frame] hide for this frame alone; without it, for all frames
+ * @returns {Array<{photo: string, scope?: "all"|"frame", frame?: string}>} the request's `entries`; Show again names
+ *   the photo alone: wherever it is hidden
+ */
+export function hideEntries(what, guids, places, frame = "") {
+  const entries = [];
+  for (const guid of guids) {
+    const place = places.get(guid);
+    if (what === "show") {
+      if (place) entries.push({ photo: guid });
+    } else if (frame) {
+      if (!place?.frames.includes(frame)) entries.push({ photo: guid, scope: /** @type {const} */ ("frame"), frame });
+    } else if (!place?.all) entries.push({ photo: guid, scope: /** @type {const} */ ("all") });
+  }
+  return entries;
+}
+
+/**
+ * Undo: the request that takes back exactly what a step changed (its answer's `changed`). What it hid is shown
+ * again, entry by entry, so an entry that was there before stays; what it showed again is hidden again where it was,
+ * with the time it had.
+ *
+ * @param {boolean} hid the step hid photos @param {HiddenRow[]} changed
+ * @returns {Array<{photo: string, scope: "all"|"frame", frame?: string, at?: number}>}
+ */
+export function undoEntries(hid, changed) {
+  return changed.map((row) => ({ photo: row.guid, scope: row.scope, ...(row.scope === "frame" ? { frame: String(row.frame) } : {}), ...(hid ? {} : { at: row.at }) }));
+}
+
+/** @param {HiddenRow} a @param {HiddenRow} b @returns {boolean} the same entry: the same photo in the same place */
+const sameEntry = (a, b) => a.guid === b.guid && a.scope === b.scope && (a.frame ?? null) === (b.frame ?? null);
+
+/**
+ * The hidden list after a change, from the list before it and what the change's answer says it changed: the view
+ * shows this until an overview that was asked after the change is in.
+ *
+ * @param {HiddenRow[]} rows @param {boolean} hid the change hid photos (else it showed them again) @param {HiddenRow[]} changed
+ * @returns {HiddenRow[]}
+ */
+export function applyChanged(rows, hid, changed) {
+  if (!hid) return rows.filter((row) => !changed.some((gone) => sameEntry(row, gone)));
+  return [...rows, ...changed.filter((added) => !rows.some((row) => sameEntry(row, added)))];
+}
+
+/**
+ * Was a request carried out although its answer did not arrive? Yes when the list now holds everything it asked to
+ * hide, or nothing of what it asked to show again.
+ *
+ * @param {boolean} hid @param {Array<{photo: string, scope?: string, frame?: string}>} entries @param {HiddenRow[]} rows the list now
+ */
+export function carriedOut(hid, entries, rows) {
+  const there = (/** @type {{photo: string, scope?: string, frame?: string}} */ entry) =>
+    rows.some((row) => row.guid === entry.photo && (entry.scope === undefined || (row.scope === entry.scope && (row.frame ?? null) === (entry.frame ?? null))));
+  return entries.length > 0 && (hid ? entries.every(there) : !entries.some(there));
+}
+
+/** @param {HiddenRow[]} changed @returns {number} how many photos a change was about (one hidden in two places is one) */
+export function photosOf(changed) {
+  return new Set(changed.map((row) => row.guid)).size;
+}
+
+/**
+ * What hiding did beyond the list, in plain words: a frame that still shows one of the photos, a photo that was
+ * chosen to come next (pixdcon takes that choice back), and a frame that has nothing left to show.
+ *
+ * @param {object} of
+ * @param {HiddenRow[]} of.changed the entries the step added
+ * @param {Array<{guid: string}>} of.photos every photo of the album
+ * @param {HiddenRow[]} of.rows the hidden list after the step
+ * @param {any[]} of.clients the frames, as the overview had them before the step
+ * @param {Record<string, any>} [of.rendering] `render.frames` of that overview: what each e-paper frame shows and gets next
+ * @returns {string[]} sentences, none when nothing of it applies
+ */
+export function hideEffects({ changed, photos, rows, clients, rendering = {} }) {
+  if (!changed.length || !photos.length) return [];
+  const places = hiddenPlaces(rows);
+  /** @param {string} [name] @returns {boolean} every photo of the album is hidden for this frame (without a name: for all frames) */
+  const noneLeft = (name) => photos.every((photo) => places.get(photo.guid)?.all || (name !== undefined && places.get(photo.guid)?.frames.includes(name)));
+  if (!clients.length) return noneLeft() ? ["No photo is left for a frame to show until you show one again."] : [];
+  const title = (/** @type {any} */ client) => client.displayName || client.name;
+  /** The frames the step reached, each with the photos newly hidden for it. */
+  const reached = clients
+    .map((client) => ({ client, mine: new Set(changed.filter((row) => row.scope === "all" || row.frame === client.name).map((row) => row.guid)) }))
+    .filter(({ mine }) => mine.size > 0);
+  const empty = reached.filter(({ client }) => noneLeft(client.name));
+  const said = [];
+  if (empty.length > 1 && empty.length === clients.length) said.push("The frames have no photo left to show until you show one again.");
+  else for (const { client } of empty) said.push(`${title(client)} has no photo left to show until you show one again.`);
+  for (const { client, mine } of reached) {
+    if (empty.some((one) => one.client === client)) continue;
+    const it = mine.size === 1 ? "it" : "one of them";
+    const frame = rendering[client.name];
+    if (typeof frame?.next?.guid === "string" && mine.has(frame.next.guid))
+      said.push(`${it === "it" ? "It" : "One of them"} was up next on ${title(client)}: that choice is taken back.`);
+    if (typeof frame?.showing?.guid === "string" && mine.has(frame.showing.guid))
+      said.push(`${title(client)} may still show ${it} until its next ${client.type === "openpaper" ? "fetch" : "sync"}.`);
+  }
+  return said;
+}
+
+/**
+ * The hiding view's dialog (PIXD-200): the chooser's head, grid and pages; in the head the choice between all photos
+ * and the hidden ones; in the foot a line for how the last step went (with Undo), how many photos are ticked, and
+ * the steps: Show again, and Hide for all frames, between them Hide for the frame the view was opened from.
+ *
+ * @param {any} frame the frame it was opened from, null for the album's own view
+ * @param {string} uid the id prefix
+ * @returns {string} HTML of one <dialog>
+ */
+export function hideHtml(frame, uid) {
+  const name = esc(frame?.name ?? "");
+  const show = (/** @type {string} */ which, /** @type {string} */ words) =>
+    `<button type="button" data-act="pp-show" data-show="${which}" data-name="${name}" aria-pressed="${which === "all"}">${words}</button>`;
+  const step = (/** @type {string} */ cls, /** @type {string} */ attrs, /** @type {string} */ words) =>
+    `<button class="btn${cls}" type="button" ${attrs} data-name="${name}" aria-disabled="true">${words}</button>`;
+  return `<dialog class="pp pp-hide" aria-labelledby="${uid}-pp-h" data-name="${name}" data-purpose="hide" data-state="loading">
+    <header class="pp-head">
+      <div class="pp-t"><h3 id="${uid}-pp-h">Hide photos</h3><p class="pp-sub"></p></div>
+      <div class="seg pp-show" role="group" aria-label="Photos listed">${show("all", "All photos")}${show("hidden", 'Hidden<span class="pp-show-n num"></span>')}</div>
+      <button class="btn pp-x" type="button" data-act="pp-close" data-name="${name}" aria-label="Close" title="Close">${icon("x", "")}</button>
+    </header>
+    <div class="pp-body">
+      <div class="pp-grid" role="group" aria-label="Photos, newest first"></div>
+      <p class="pp-none" role="status" hidden></p>
+    </div>
+    <footer class="pp-foot">
+      <p class="pp-said slot" role="status" aria-live="polite"></p>
+      <div class="pp-pager" role="group" aria-label="Pages" hidden>
+        <button class="btn pp-page" type="button" data-act="pp-page" data-step="-1" data-name="${name}" aria-label="Newer photos" title="Newer photos">${icon("left", "")}</button>
+        <span class="pp-range num" aria-live="polite"></span>
+        <button class="btn pp-page" type="button" data-act="pp-page" data-step="1" data-name="${name}" aria-label="Older photos" title="Older photos">${icon("right", "")}</button>
+      </div>
+      <span class="pp-n num" role="status"></span>
+      <div class="pp-acts">
+        ${step("", 'data-act="pp-unhide"', "Show again")}
+        ${frame ? step(" primary", 'data-act="pp-hide" data-scope="frame"', `Hide for ${esc(frame.displayName || frame.name)}`) : ""}
+        ${step(frame ? "" : " primary", 'data-act="pp-hide" data-scope="all"', "Hide for all frames")}
       </div>
     </footer>
   </dialog>`;

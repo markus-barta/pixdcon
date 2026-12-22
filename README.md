@@ -257,8 +257,9 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   Use **Change link** in either direction. **Remove link** clears the mirror immediately.
   The previous album stays visible across failed listings, interrupted downloads and restarts
   until at least 90% of the replacement photos are ready. Hidden choices transfer only for
-  isolated capture times with matching proportions and image content. Check **Left out
-  of the frames** after switching and hide any missed photos again, especially bursts.
+  isolated capture times with matching proportions and image content. Check **Hide photos →
+  Hidden** after switching and hide any missed photos again, especially bursts (the view says
+  how many hidden photos are no longer in the album).
   The iPad keeps its legacy IDs until it reports the new source. New files get fresh
   face detection, crops and decode attempts. See [album rollback](docs/DEPLOY.md#album-rollback)
   before switching.
@@ -290,7 +291,7 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   buttons.
 - **Choose a photo** (Inkplate and OpenPaper) opens a grid of the album's thumbnails, newest
   first, 60 to a page, with the date taken under each. It lists what the frame would show:
-  photos left out of it are not in the grid, nor, for OpenPaper with **Matching photos only**,
+  photos hidden for it are not in the grid, nor, for OpenPaper with **Matching photos only**,
   photos of the other format; the head says how many are not offered and why. The photo on the
   frame is marked **Now**, the one chosen to come **Up next**. Click a photo and **Choose
   photo**, or double-click it. Keyboard: the arrow keys move (across pages too), Home and End go
@@ -305,10 +306,24 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   of it, so what you change there does not touch the photo on the frame. Under the picture
   **Remove** deletes it. When pixdcon does not answer after **Send photo**, the dialog stays locked
   until it is known whether the photo was sent. Details: [A photo sent to one frame](#a-photo-sent-to-one-frame-pixd-174).
+- **Hide photos** (PIXD-200) opens the same grid with every photo of the album, to hide photos and
+  to show them again. It is on the **Photos** page, where it hides for all frames and needs no
+  paired frame, and on every frame's card, where it also hides for that frame alone and opens on
+  the photo the frame shows. Click photos to tick them, several if you like, across pages; then
+  **Hide for all frames** or **Hide for** the frame, or **Show again**. One request carries all
+  ticked photos, so the lists change once. A hidden photo stays in the grid, greyed, with a line
+  that says where it is hidden (**Hidden for all frames**, **Hidden for** a frame, or both);
+  **Show again** shows it again wherever it is hidden. **Hidden** in the head lists the hidden
+  photos alone. Nothing asks first: what a step did is said in the foot with **Undo**, which puts
+  back exactly what the step changed (an entry that was there before stays, with its time). The
+  line also says when a frame may still show the photo until its next fetch or sync, when a choice
+  of it as the next photo was taken back, and when a frame has no photo left to show. A step that
+  failed says why and marks nothing. Keyboard: the chooser's keys move through the photos, Space
+  or Enter ticks the one in focus, Escape closes. Details: [Hiding photos](#hiding-photos-pixd-139-pixd-200).
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
-display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
-the photos left out of the frames) and **System**, with its sections Health (version, MQTT, log),
+display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album,
+**Hide photos** and how many photos are hidden) and **System**, with its sections Health (version, MQTT, log),
 Scenes, MQTT overlays, raw `config.json` and Theme. The old addresses (`#/health`, `#/config`, `#/config/raw`,
 `#/overlays`) lead to their sections; `#/devices` (the old overview, retired, PIXD-145) leads to Displays, and a
 display's control page stays at `#/devices/<name>`. A retained MQTT
@@ -328,10 +343,40 @@ picture (or its left and right half), and **Choose a photo** between them, choos
 or at once with a long press on the frame) starts with it, without the photo shown now.
 A frame can leave a photo out (PIXD-139): of itself or of every frame (`POST
 /api/v2/clients/<name>/hide`); its playlist leaves it out from the next sync on, and the iPad gets
-the lists in its answers. The Display Admin's **House** row lists the left-out photos with
-**Show again**. Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
+the lists in its answers. The page hides photos and shows them again with **Hide photos**
+([Hiding photos](#hiding-photos-pixd-139-pixd-200)). Without an album link the Inkplate's sync has no playlist, so it keeps its pictures.
 An Inkplate gets the whole album as one round (at most 400) and keeps it on its card. The API the frames call (`/api/v2/clients/<name>/…`) is specified in PAIMOS knowledge
 `guideline photo-frame-client-api` and pinned by `test/contract/frames-api.test.js`.
+
+### Hiding photos (PIXD-139, PIXD-200)
+
+A hidden photo is in one or both of two kinds of lists, kept in `clients.json` under `hidden`: for
+all frames (`all`), and per frame (`frames.<name>`). A frame leaves out what is in `all` and in its
+own list. A frame fills the lists itself (`POST /api/v2/clients/<name>/hide` and `/unhide`, with
+its token; iPad and Inkplate); the page fills the same lists, with the same rules, and no frame's
+firmware changes for it:
+
+| Page route under `/api/v2/frames` | |
+| --- | --- |
+| `GET /photos` | `{photos: [{guid, taken}]}`: every photo of the album, whatever a frame leaves out or does not match. It needs no frame. Which of them are hidden, and where, is `hidden` of `GET /api/v2/frames`: `[{guid, scope: "all" \| "frame", frame, at, taken}]`. |
+| `POST /hidden/hide` | `{entries: [{photo, scope: "all"} \| {photo, scope: "frame", frame}, …]}`, 1 to 1000 entries. Each is hidden for all frames or for the frame it names. `scope: "all"` needs no paired frame. An entry may carry `at`, the time it was hidden at, to put it back as it was. |
+| `POST /hidden/show` | `{entries: [{photo, scope?, frame?}, …]}`, 1 to 1000 entries. With `scope` an entry is shown again in that one place; with the photo alone, wherever it is hidden. One photo in the body itself (`{photo, scope, frame?}`, PIXD-139) is taken as before. |
+
+Both changes are all or nothing: one entry that is not valid (no photo id, an unknown frame, a scope
+that is neither) refuses the request with 400 `invalid_request` or 404 `unknown_client`, and nothing
+changes. They change the lists once, however many photos: one `rev`, one write of `clients.json`
+before the answer, and a frame that waits for commands is woken once. An entry that is there
+already (or, for show, not there) is left as it is. The answer is `{ok, rev, changed: [{guid,
+scope, frame, at, taken}], warning?}`: `changed` lists exactly the entries that were added or
+removed. Sent back to the other route it undoes the step and nothing else, which is what the
+page's **Undo** does. Like every write of the page they take `Content-Type: application/json` alone.
+
+What hiding does to a frame is the same whoever hides: its list leaves the photo out from its next
+sync (Inkplate) or fetch (OpenPaper), and the iPad gets the lists with its next answer. A photo
+that was chosen to come next is no longer chosen, and a comparison of it ends. The photo a frame
+shows stays on it until that sync or fetch. When every photo is hidden for a frame it has nothing
+to show: an Inkplate's list is empty, and an OpenPaper frame keeps its panel
+([OpenPaper L](#openpaper-l-pixd-173-client-api-240)) until a photo is shown again.
 
 ### Pause and resume (PIXD-193)
 
