@@ -501,7 +501,8 @@ canvas.pv {
   font-weight: 500;
 }
 /* A page title receives the focus after a route change; it is not a control. */
-h1[tabindex="-1"]:focus {
+h1[tabindex="-1"]:focus,
+h2[tabindex="-1"]:focus {
   outline: none;
 }
 /* Overlays: a value that is not in effect (waiting for the broker, item 11;
