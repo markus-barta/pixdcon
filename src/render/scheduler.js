@@ -68,7 +68,7 @@
 import { createLane, decideStamp, whileCurrent } from "../core/ordering.js";
 import { NotImplementedError } from "../core/todo.js";
 import { DeviceError } from "../core/errors.js";
-import { RenderLoop } from "./render-loop.js";
+import { LOOP_DEFAULTS, RenderLoop } from "./render-loop.js";
 import { PlugRecovery } from "./plug-recovery.js";
 
 /**
@@ -93,6 +93,8 @@ export class Scheduler {
     this.rev = -1;
     this.restarts = 0;
     this.stopUntil = 0;
+    /** @type {Set<string>} displays that did not take the black picture at the end of a runtime: the next one that drives them owes it */
+    this.uncleared = new Set();
     /** @type {Map<string, PlugRecovery>} */
     this.plugRecoveries = new Map();
     this.lastWatchdogAt = /** @type {string|null} */ (null);
@@ -115,7 +117,6 @@ export class Scheduler {
       this.expected = new Map(effective.devices.filter((device) => device.enabled).map((device) => [device.name, device]));
       for (const name of diff.devicesRemoved) this.enqueue(name, async () => {
         if (this.expected.has(name)) return;
-        await this.runtimes.get(name)?.loop.clearPast();
         await this.retire(name);
         if (this.expected.has(name)) return;
         this.deps.previews.remove(name); this.deps.health.unregister(name);
@@ -200,10 +201,7 @@ export class Scheduler {
     this.runtimes.clear();
     const recoveryStop = this.stopPlugRecoveries(deadlineMs);
     await Promise.all(records.map(async (record) => {
-      record.stopFeed();
-      await record.loop.stop(options);
-      this.deps.telemetry?.stop(record.device.name);
-      await record.driver.close();
+      await this.end(record, deadlineMs);
     }));
     await recoveryStop;
     await Promise.all([...this.queues.values()].map((lane) => lane.drain()));
@@ -275,8 +273,6 @@ export class Scheduler {
   /** @param {string} name */
   async rebuild(name) {
     if (this.runtimes.get(name)?.device === this.expected.get(name)) return;
-    // Disabled: nothing is drawn after this runtime, so no past day may stay.
-    if (!this.expected.has(name)) await this.runtimes.get(name)?.loop.clearPast();
     await this.retire(name);
     const device = this.expected.get(name);
     if (device) await this.build(device);
@@ -312,6 +308,7 @@ export class Scheduler {
       this.plugRecoveries.set(name, plugRecovery);
     }
     const loop = new RenderLoop({ device: { ...device, output: device.output.mode }, driver: driverView, createSurface: this.deps.factories.createSurface, scenes: this.deps.scenes, health, previews, report, mqtt: this.deps.mqtt, clock: this.deps.clock, logger: this.deps.logger, probeIntervalMs: () => this.deps.runtime.get().health.probeIntervalMs, pastDay: () => this.deps.state.get(name)?.history?.day ?? null, plugRecovery }, target);
+    if (device.output.mode === "drive" && this.uncleared.delete(name)) loop.showsPast = true;
     const record = { device, token, driver, loop, stopFeed: () => {} };
     this.runtimes.set(name, record);
     this.retryAfter.delete(name);
@@ -329,12 +326,43 @@ export class Scheduler {
     if (!record) return;
     this.runtimes.delete(name);
     this.deps.health.unregister(name);
-    record.stopFeed();
-    this.deps.telemetry?.stop(name);
-    const stopping = record.loop.stop();
-    if (record.loop.plugOnOwed) void record.loop.restorePlugOn();
-    // Retirement revokes queued transport work immediately, including a drive → shadow change.
-    await record.driver.close();
+    await this.end(record);
+  }
+
+  /**
+   * The one way a runtime ends, whatever for: it was taken from `runtimes`
+   * before, so its loop can send nothing any more. A past day on the display
+   * (PIXD-206) is blanked before the driver is given up, also when it is still
+   * chosen: nobody else knows about it. Not when v1 owns the display now, and
+   * within the time the loop has to stop.
+   *
+   * @param {{device: import('../types.js').EffectiveDevice, driver: import('../drivers/driver.js').DeviceDriver, loop: RenderLoop, stopFeed: () => void}} record
+   * @param {number} [deadlineMs]
+   */
+  async end({ device: { name }, driver, loop, stopFeed }, deadlineMs = LOOP_DEFAULTS.stopDeadlineMs) {
+    const { clock, logger, previews, runtime, telemetry } = this.deps;
+    stopFeed();
+    telemetry?.stop(name);
+    const stopping = loop.stop({ deadlineMs });
+    if (this.active && loop.plugOnOwed) void loop.restorePlugOn();
+    const reason = runtime.device(name)?.output.reason;
+    if (loop.showsPast && reason !== "v1_owner" && reason !== "ownership_unknown") {
+      const limit = new AbortController();
+      const cleared = await Promise.race([
+        driver.blank().then(() => true, () => false),
+        clock.sleep(deadlineMs, limit.signal).then(() => false),
+      ]);
+      limit.abort();
+      const { width, height, drives } = driver.info;
+      if (cleared) previews.put(name, { width, height, rgb: new Uint8Array(width * height * 3) }, drives ? "runtime" : "simulated");
+      else {
+        logger.warn(`[Scheduler] ${name}: past day not cleared`);
+        this.uncleared.add(name);
+      }
+    }
+    // A shutdown lets the frame in flight finish; a retirement revokes queued transport work immediately, including a drive → shadow change.
+    if (!this.active) await stopping;
+    await driver.close();
     await stopping;
   }
 
@@ -351,8 +379,7 @@ export class Scheduler {
         this.deps.logger.warn(`[Scheduler] ${name}: loop ${status.alive ? "overdue" : "dead"}, restarting`);
         this.runtimes.delete(name);
         this.enqueue(name, async () => {
-          record.stopFeed(); this.deps.telemetry?.stop(name);
-          const stopping = record.loop.stop(); await record.driver.close(); await stopping;
+          await this.end(record);
           if (record.loop.plugOnOwed) void record.loop.restorePlugOn();
           await this.rebuild(name);
         });

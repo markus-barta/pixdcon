@@ -102,6 +102,86 @@ test("PIXD-206: when the scene goes, a past day on the display is replaced by bl
   }
 });
 
+/** A rig whose Pixoo shows a past day, still chosen. @param {import("node:test").TestContext} t @param {any} [options] */
+async function pastRig(t, options = {}) {
+  const r = await rig(t, { delay: 200000, start: false, timeoutMs: 3000, ...options });
+  r.states.get("p").history = { day: "2026-12-03" };
+  await r.scheduler.start();
+  await until(() => r.scheduler.loop("p")?.showsPast === true && r.pixoo.state().lastFrame?.[0] === 3, "the past day on the display");
+  const [p, u] = r.devices;
+  return {
+    ...r,
+    red: () => r.pixoo.state().lastFrame?.[0],
+    /** @param {any} patch null: removed */
+    change: (patch) => r.change(patch ? [{ ...p, ...patch }, u] : [u], patch ? { devicesChanged: { p: Object.keys(patch) } } : { devicesRemoved: ["p"] }),
+  };
+}
+const shadowed = (/** @type {string} */ reason) => ({ output: { mode: "shadow", requested: reason === "config" ? "shadow" : "drive", reason } });
+
+for (const [what, patch] of /** @type {Array<[string, any]>} */ ([["preview only", shadowed("config")], ["disabled", { enabled: false }], ["removed", null]]))
+  test(`PIXD-206: a runtime gives up its display (${what}): the past day is blanked first`, async (t) => {
+    const r = await pastRig(t);
+    r.change(patch);
+    await until(() => r.red() === 0, "black");
+    assert.equal(r.pixoo.state().frames, 2, "and nothing after it");
+  });
+
+test("PIXD-206: v1 took the display back: nothing more is sent to it", async (t) => {
+  for (const reason of ["v1_owner", "ownership_unknown"]) {
+    const r = await pastRig(t);
+    r.change(shadowed(reason));
+    await until(() => r.tokens.get("p") === 2);
+    await until(() => r.previews.get("p")?.source === "simulated");
+    assert.deepEqual([r.pixoo.state().frames, r.red()], [1, 3], reason);
+  }
+});
+
+test("PIXD-206: a graceful shutdown leaves no past day on the display, although it is still chosen; today's picture stays", async (t) => {
+  const r = await pastRig(t);
+  await r.scheduler.stop({ deadlineMs: 2500 });
+  assert.equal(r.red(), 0);
+  const today = await rig(t, { delay: 200000 });
+  await until(() => today.pixoo.state().frames === 1);
+  await today.scheduler.stop({ deadlineMs: 2500 });
+  assert.equal(today.pixoo.state().lastFrame?.[0], 3);
+});
+
+test("PIXD-206: a display that does not answer holds up a shutdown no longer than its budget", async (t) => {
+  const r = await pastRig(t, { timeoutMs: 60000 });
+  r.pixoo.setHang(true);
+  let stopped = false;
+  const stopping = r.scheduler.stop({ deadlineMs: 2500 }).then(() => { stopped = true; });
+  await r.clock.advance(2499); await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(stopped, false, "it waits for the black picture");
+  await r.clock.advance(1);
+  await until(() => stopped, "stopped", 1000);
+  await stopping;
+});
+
+test("PIXD-206: the black picture a display did not take is owed by the next runtime", async (t) => {
+  const r = await pastRig(t);
+  await r.pixoo.setOffline(true);
+  r.states.get("p").history = null;
+  Object.assign(r.states.get("p").desired.scene, { scene: null });
+  r.change({ minFrameMs: 600 });
+  await until(() => r.tokens.get("p") === 2);
+  await until(() => r.scheduler.loop("p")?.status().phase === "idle" && r.scheduler.loop("p")?.status().nextWakeAt, "its own try failed too");
+  assert.equal(r.red(), 3);
+  await r.pixoo.setOffline(false);
+  await r.clock.advance(10000);
+  await until(() => r.red() === 0, "black");
+});
+
+test("PIXD-206: a built-in mode after a past day leaves no past preview for the time after it, and its own picture alone", async (t) => {
+  const r = loopRig(t, { delay: 200000, pastDay: "2026-12-03" }); await flush();
+  r.options.pastDay = null;
+  r.loop.apply({ scene: "builtin:clock" }); await flush();
+  assert.equal(r.previews.get("p")?.rgb[0], 0);
+  r.loop.apply({ scene: null }); await flush();
+  assert.equal(r.previews.get("p")?.rgb[0], 0);
+  assert.equal(r.calls.filter((c) => c.op === "blank").length, 0);
+});
+
 test("PIXD-206: a scene that fails once today is back leaves black, not the past day; while the day is chosen, its last picture stays", async (t) => {
   const r = loopRig(t, { delay: 1000, pastDay: "2026-12-03" }); await flush();
   const blanks = () => r.calls.filter((c) => c.op === "blank").length;

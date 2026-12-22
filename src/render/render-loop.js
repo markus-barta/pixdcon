@@ -51,10 +51,10 @@
  *    the longest delay of a shipped scene is 1 s.
  *
  * A past day (PIXD-206) must not outlast its choice on the display. Where no
- * new frame will replace it, because the display shows nothing now, its scene
- * cannot be drawn or the display is taken out of service (the scheduler calls
- * clearPast() then), one black picture is sent. Only over a past day: any
- * other last picture stays as before.
+ * new frame will replace it, because the display shows nothing now or its
+ * scene cannot be drawn, the loop sends one black picture; when the runtime
+ * ends, for whatever reason, the scheduler does (Scheduler.end()). Only over a
+ * past day: any other last picture stays as before.
  *
  * The loop reports, it does not judge: it tells the health model about every
  * good frame, contact and error, and the state store about its phase.
@@ -272,6 +272,8 @@ export class RenderLoop {
     if (!this.running) return;
     const accepted = output.kind === "frame" ? { ...output, frame: { ...output.frame, rgb: output.frame.rgb.slice() } } : output;
     const past = this.framePast || this.pastDay() !== null;
+    // Before the answer: a display may show what it never confirmed.
+    if (past) this.showsPast = true;
     await this.driver.show(accepted);
     this.showsPast = past;
     if (!this.running) return;
@@ -425,13 +427,13 @@ export class RenderLoop {
           const key = `${target.mode}:${target.scene ?? ""}`;
           if (target.mode === "stop") {
             if (this.quietKey !== key) {
-              try { await this.driver.blank(); }
+              try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
-              this.quietKey = key; this.reinit = true; this.showsPast = false;
+              this.quietKey = key; this.reinit = true;
               this.putBlack();
             }
             this.report({ phase: "stopped", nextRetryAt: null });
@@ -440,6 +442,8 @@ export class RenderLoop {
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
+              // The firmware's picture replaced the past day; the stored preview would still have it.
+              if (this.showsPast) this.putBlack();
               this.quietKey = key; this.reinit = this.showsPast = false;
               this.errors = 0;
             }
