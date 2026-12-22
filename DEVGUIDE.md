@@ -573,7 +573,8 @@ anchor, stable channel sequence and immutable image digests in the release evide
 
 CI ("Build and Push pixdcon2", `.github/workflows/pixdcon2.yml`) runs `npm ci`,
 typecheck, lint, the async-site inventory and every test on Node 24 for each PR
-and main/tag push. Only main/tag pushes build images. A `v*` release tag must
+and main/tag push: six parts at the same time, then "pixdcon2 Node 24 checks", which passes only when all did
+(PIXD-210). Only main/tag pushes build images. A `v*` release tag must
 equal `v` + the version in `version.json`; it publishes `pixdcon2:<version>` with
 an OCI version label. Main pushes publish `latest` and `sha-<short>`. Deployment pin migration and exact-digest rollback verification belong
 to the separate infrastructure review; repository changes alone do not complete adoption.
@@ -731,7 +732,7 @@ only loopback network and holds a hard deadline.
   server contracts, a second run for firmware, late retries, v3 delivery,
   orientation and fit, then a third for legacy BMP and direction-card
   regressions and the original 16 seeded delivery sequences).
-  `test:frames:properties` runs seeds 1–300 in ten runs, one per last digit of the seed.
+  `test:frames:properties` runs seeds 1–300 in ten runs, one per last digit of the seed (`:0-4`, `:5-9`), then `:sent`.
   Each seed emits two `PIXD195` records. Compare only `leg: "real"` for physical draws,
   missing pictures, unsafe alarms, extra button steps, false deliveries and 503s.
   The probe record counts discarded requests. Only completed answers set sleep.
