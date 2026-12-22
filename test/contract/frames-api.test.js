@@ -2313,9 +2313,11 @@ test("PIXD-190 UI: the cache by photo in pages, the chooser's photos with their 
   assert.equal(page.photos[0].guid, all.photos[1].guid);
   assert.deepEqual((await s.call("GET", `${route}?offset=99`)).body.photos, []);
 
-  // The chooser's list: the frame's photos as before, and beside them the renders of those that have any.
+  // The gallery's list: the frame's photos, why any other that is not hidden is not among them (PIXD-212), and the
+  // renders of those that have any.
   const chooser = (await s.call("GET", `${s.base}/clients/paper/photos`)).body;
-  assert.deepEqual(Object.keys(chooser).sort(), ["photos", "renders"]);
+  assert.deepEqual(Object.keys(chooser).sort(), ["excluded", "photos", "renders"]);
+  assert.deepEqual(chooser.excluded, {});
   assert.ok(chooser.photos.every((/** @type {any} */ photo) => Object.keys(photo).sort().join() === "guid,taken"));
   assert.deepEqual(Object.keys(chooser.renders).sort(), all.photos.map((/** @type {any} */ photo) => photo.guid).sort());
   const mine = chooser.renders[frame.render.guid];
@@ -2324,9 +2326,10 @@ test("PIXD-190 UI: the cache by photo in pages, the chooser's photos with their 
   await s.patch({ look: "grain", accent: "red" });
   const grain = (await s.call("GET", `${s.base}/clients/paper/photos`)).body.renders[frame.render.guid];
   assert.deepEqual(grain.filter((/** @type {any} */ render) => render.fits).map((/** @type {any} */ render) => [render.look, render.mixing]), [["grain", "blue-noise"]]);
-  // Another frame type's list is as it was.
+  // Another frame type has no renders, and takes every photo.
   await s.pair("ink", "inkplate", TOKEN_A);
-  assert.deepEqual(Object.keys((await s.call("GET", `${s.base}/clients/ink/photos`)).body), ["photos"]);
+  const other = (await s.call("GET", `${s.base}/clients/ink/photos`)).body;
+  assert.deepEqual([Object.keys(other).sort(), other.excluded], [["excluded", "photos"], {}]);
 
   // What each look sets, once per type: the page says what was changed from it.
   const types = (await s.call("GET", s.base)).body.types;
