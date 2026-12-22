@@ -509,7 +509,8 @@ test("PIXD-201: a device is drawn once, in devices.css, for the sidebar and the 
   const [index, admin, card, devices] = await Promise.all([web("index.html"), web("admin.css"), web("frames/frames.css"), web("frames/devices.css")]);
   const at = (/** @type {string} */ href) => index.indexOf(`href="${href}"`);
   assert.ok(at("/frames/frames.css") > 0 && at("/frames/frames.css") < at("/frames/devices.css") && at("/frames/devices.css") < at("/admin.css"));
-  for (const [name, css] of Object.entries({ admin, card })) assert.doesNotMatch(css, /\.dv-(?:body|screen)\{(?!border-radius)|\.dv-body::|grayscale/, `${name}: no second drawing`);
+  // The chooser greys a hidden photo (PIXD-200): a photo, not a device.
+  for (const [name, css] of Object.entries({ admin, card: card.replace(/^\.pp-tile\[data-hidden\].*$/m, "") })) assert.doesNotMatch(css, /\.dv-(?:body|screen)\{(?!border-radius)|\.dv-body::|grayscale/, `${name}: no second drawing`);
   // 320 × 400 mm outside, 200 × 268 mm of picture: upright, and across with the panel turned in it.
   const upright = /\.dv\[data-kind="openpaper"\] \.dv-screen\{inset:([\d.]+)% ([\d.]+)%;/.exec(devices);
   assert.deepEqual(upright?.slice(1).map(Number), [(100 * (400 - 268)) / 2 / 400, (100 * (320 - 200)) / 2 / 320]);

@@ -76,6 +76,8 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {import("./schema.js").ClientTypeName} ClientTypeName */
 /** @typedef {{kind:"photo"|"card"|"comparison", guid:string|null}} PictureTarget */
 /** @typedef {{etag:string, pictureRevision:number, hiddenRev:number, key?:string, geometry?:string, upgrade?:boolean, validatedAt?:number}} PictureOffer */
+/** A left-out photo, by its key, with where it is left out (every frame, or one frame by its name) and since when.
+ * @typedef {{key: string, scope: "all"|"frame", frame: string|null, at: number}} HiddenEntry */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
 /** @typedef {{guid: string, taken?: string}} AlbumPlace */
 /** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number, taken?: string, replaced?: true}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft. `replaced`: another was sent after it, so it is never again the last one, also when that other one is removed. `taken`: the day it was taken, only while it is drawn (sent-photos.js SENT_POLICY). It stands here and nowhere else: not in the source's fingerprint, not in a pointer */
@@ -892,18 +894,37 @@ export class FrameClients {
    * @returns {boolean} the lists changed
    */
   hide(name, guid, scope) {
-    guid = this.hiddenKey(guid);
-    const list = scope === "all" ? this.hidden.all : (this.hidden.frames.get(name) ?? new Map());
-    if (list.has(guid)) return false;
-    list.set(guid, this.deps.clock.now());
-    if (scope === "device") this.hidden.frames.set(name, list);
-    for (const [other, client] of this.clients) {
-      if (scope === "device" && other !== name) continue;
-      for (const state of this.#playbacks(client))
-        withdraw(state, (one) => this.hiddenKey(legacyKey(one)) === guid, this.#choose);
+    return this.hideAll([{ name, key: guid, scope }]).length > 0;
+  }
+
+  /**
+   * Leave photos out in one step (PIXD-200: the page hides several at once). Each entry is one hide(): of every
+   * frame ("all") or of the frame it names ("device"); a choice of the photo is taken back and a comparison of it
+   * ends, on every frame the entry reaches. The lists change once, however many photos: one rev, one save, and a
+   * waiting frame is woken once. An entry already there stays as it is, with its time.
+   *
+   * @param {Array<{name: string, key: string, scope: "all"|"device", at?: number}>} entries `at`: when it was left
+   *   out, for an entry that is put back as it was (the page's Undo); now otherwise
+   * @returns {HiddenEntry[]} the entries that are new
+   */
+  hideAll(entries) {
+    /** @type {HiddenEntry[]} */
+    const added = [];
+    for (const { name, key, scope, at = this.deps.clock.now() } of entries) {
+      const guid = this.hiddenKey(key);
+      const list = scope === "all" ? this.hidden.all : (this.hidden.frames.get(name) ?? new Map());
+      if (list.has(guid)) continue;
+      list.set(guid, at);
+      if (scope === "device") this.hidden.frames.set(name, list);
+      for (const [other, client] of this.clients) {
+        if (scope === "device" && other !== name) continue;
+        for (const state of this.#playbacks(client))
+          withdraw(state, (one) => this.hiddenKey(legacyKey(one)) === guid, this.#choose);
+      }
+      added.push(scope === "all" ? { key: guid, scope: "all", frame: null, at } : { key: guid, scope: "frame", frame: name, at });
     }
-    this.#hiddenChanged();
-    return true;
+    if (added.length) this.#hiddenChanged();
+    return added;
   }
 
   /** @param {string} key @param {string} guid */
@@ -962,20 +983,62 @@ export class FrameClients {
    * @returns {boolean} the lists changed
    */
   unhide(name, guid, scope, own = false) {
-    guid = this.hiddenKey(guid);
-    let changed = scope === "all" && this.hidden.all.delete(guid);
     // A frame that shows a photo again on every frame shows it again on itself too: its own entry goes as well
-    // (`own`; OMARCHY-IPAD on 2.3.0). Another frame's own choice stays; the page shows each entry again by itself.
-    if (scope === "device" || own) {
-      const list = this.hidden.frames.get(name);
-      if (list?.delete(guid)) {
-        changed = true;
-        if (list.size === 0) this.hidden.frames.delete(name);
-      }
+    // (`own`; OMARCHY-IPAD on 2.3.0). Another frame's own choice stays.
+    return this.unhideAll([
+      ...(scope === "all" ? [{ key: guid, scope: /** @type {const} */ ("all") }] : []),
+      ...(scope === "device" || own ? [{ key: guid, scope: /** @type {const} */ ("device"), name }] : []),
+    ]).gone.length > 0;
+  }
+
+  /**
+   * Show photos again in one step (PIXD-200: the page shows several again at once). An entry names where: on every
+   * frame ("all"), on the frame it names ("device"), or, without a scope, wherever the photo is left out (every
+   * frame's list and each frame's own). The lists change once, however many photos: one rev, one save, one wake.
+   *
+   * An entry that names the time it was left out at (`at`) goes only while it is still that entry. One that was
+   * shown again and left out anew meanwhile is somebody else's: it stays, and is answered as kept (the page's Undo
+   * takes back what its own step made, nothing a later step made).
+   *
+   * What would go is found first and taken only when all of it may go: more than `limit` entries, and nothing goes.
+   *
+   * @param {Array<{key: string, scope?: "all"|"device", name?: string, at?: number}>} entries
+   * @param {number} [limit] the most entries one step takes away
+   * @returns {{gone: HiddenEntry[], kept: HiddenEntry[]}} the entries that went, each with the time it was left out
+   *   at; and those named with another time than they have
+   * @throws {HttpError} 400 invalid_request: more than `limit` entries would go
+   */
+  unhideAll(entries, limit = Infinity) {
+    /** @type {Array<{list: Map<string, number>, entry: HiddenEntry}>} */
+    const found = [];
+    /** @type {HiddenEntry[]} */
+    const kept = [];
+    /** An entry named twice is one entry: the lists a photo was looked up in. @type {Map<string, Set<Map<string, number>>>} */
+    const seen = new Map();
+    /** @param {Map<string, number>|undefined} list @param {string} guid @param {string|null} frame @param {number} [at] */
+    const look = (list, guid, frame, at) => {
+      const since = list?.get(guid);
+      if (list === undefined || since === undefined) return;
+      const lists = seen.get(guid) ?? new Set();
+      if (lists.has(list)) return;
+      seen.set(guid, lists.add(list));
+      /** @type {HiddenEntry} */
+      const entry = frame === null ? { key: guid, scope: "all", frame, at: since } : { key: guid, scope: "frame", frame, at: since };
+      if (at !== undefined && at !== since) kept.push(entry);
+      else found.push({ list, entry });
+    };
+    for (const { key, scope, name, at } of entries) {
+      const guid = this.hiddenKey(key);
+      if (scope !== "device") look(this.hidden.all, guid, null, at);
+      if (scope === "device") look(this.hidden.frames.get(name ?? ""), guid, name ?? "", at);
+      else if (scope === undefined) for (const [frame, list] of this.hidden.frames) look(list, guid, frame, at);
     }
-    if (!changed) return false;
-    this.#hiddenChanged();
-    return true;
+    if (found.length > limit)
+      throw new HttpError(400, "invalid_request", `That would take more than ${limit} hidden entries away at once: show fewer photos again in one step`);
+    for (const { list, entry } of found) list.delete(entry.key);
+    for (const [frame, list] of [...this.hidden.frames]) if (list.size === 0) this.hidden.frames.delete(frame);
+    if (found.length) this.#hiddenChanged();
+    return { gone: found.map(({ entry }) => entry), kept };
   }
 
   /** @param {string} key @returns {boolean} the key is in a left-out list (every frame's or a frame's own) */
@@ -999,9 +1062,9 @@ export class FrameClients {
     return { rev: this.hidden.rev, all: [...this.hidden.all.keys()].sort(), device: [...(this.hidden.frames.get(name)?.keys() ?? [])].sort() };
   }
 
-  /** @returns {Array<{key: string, scope: "all"|"frame", frame: string|null, at: number}>} every left-out photo with where it is left out (every frame, or one frame by its name), newest first */
+  /** @returns {HiddenEntry[]} every left-out photo with where it is left out (every frame, or one frame by its name), newest first */
   hiddenEntries() {
-    /** @type {Array<{key: string, scope: "all"|"frame", frame: string|null, at: number}>} */
+    /** @type {HiddenEntry[]} */
     const rows = [...this.hidden.all].map(([key, at]) => ({ key, scope: /** @type {const} */ ("all"), frame: null, at }));
     for (const [name, list] of this.hidden.frames) for (const [key, at] of list) rows.push({ key, scope: "frame", frame: name, at });
     return rows.sort((a, b) => b.at - a.at || a.key.localeCompare(b.key) || String(a.frame).localeCompare(String(b.frame)));

@@ -58,6 +58,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
 /** @typedef {import("./smart-crop.js").Decision} Decision */
 /** @typedef {{box: Box|null, faces: number, detections?: import("./faces.js").Face[], failed?: boolean, source?: string, decisions?: Record<string, Decision>}} FaceEntry */
 /** @typedef {{guid: string, taken: string, width: number, height: number, file: string, bytes: number, frame?: string}} AlbumPhoto `frame`: only on a sent photo (sent-photos.js), the one frame it is for */
+/** @typedef {{guid: string, scope: "all"|"frame", frame: string|null, at: number, taken: string|null}} HiddenRow a left-out photo as the page gets it: in the album's spelling, where it is left out, since when, and the day it was taken (null: no longer in the album) */
 
 /**
  * @typedef {object} AlbumLike what album.js AlbumSync offers
@@ -94,6 +95,16 @@ const MAX_WARM_PER_FRAME = 400;
 const PREVIEWS_KEPT = 6;
 /** Newest album photos the page shows. */
 const RECENT_PHOTOS = 24;
+/** Left-out entries one request of the page may name (PIXD-200): far more than a person selects, and a body that
+ * names them stays well inside the server's 1 MiB. */
+export const MAX_HIDDEN_ENTRIES = 1000;
+/** Steps of the page's hiding view whose answers pixdcon remembers, to answer a repeat with the first answer. */
+export const MAX_HIDDEN_STEPS = 64;
+/** The id a page gives a step: its own making, letters, digits and dashes. */
+const STEP_ID = /^[A-Za-z0-9-]{8,64}$/;
+/** The key a sent photo's guid ("sent-" and 32 hex digits, sent-photos.js) has in the left-out lists, whatever its
+ * spelling: such a photo is one frame's alone and no photo of these lists. */
+const SENT_KEY = /^SENT[0-9A-F]{32}$/;
 
 /** @param {string} guid */
 const compact = (guid) => guid.replace(/-/g, "");
@@ -122,6 +133,10 @@ export function photoKeyOf(id) {
 }
 
 export class FramesService {
+  /** The last steps of the page's hiding view, by "<hide|show> <step id>": what was asked, word for word, and the
+   * answer (`#once`). @type {Map<string, {asked: string, answer: unknown}>} */
+  #hiddenSteps = new Map();
+
   /**
    * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>, sentPolicy?: import("./sent-photos.js").SentPolicy}} deps
    */
@@ -884,11 +899,7 @@ export class FramesService {
         ? { ...client, smartPreview: this.#tabletPreview(client.name) } : client),
       pairing: this.clients.pendingPairing(),
       // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
-      hidden: this.clients.hiddenEntries().map(({ key, ...row }) => {
-        const legacy = this.clients.legacyGuids.get(key);
-        const guid = legacy && inAlbum.has(legacy) ? legacy : this.#guidOfKey(key);
-        return { guid, ...row, taken: this.deps.album.photo(guid)?.taken ?? null };
-      }),
+      hidden: this.#hiddenRows(this.clients.hiddenEntries()),
     };
   }
 
@@ -995,25 +1006,142 @@ export class FramesService {
   }
 
   /**
-   * POST /api/v2/frames/hidden/show: the page shows a left-out photo again,
-   * where it was left out: of every frame ({scope: "all"}) or of one frame
-   * ({scope: "frame", frame: <name>}; a frame may be called "all").
+   * POST /api/v2/frames/hidden/show: the page shows left-out photos again, in one step (PIXD-200): each where it
+   * names, of every frame ({scope: "all"}) or of one frame ({scope: "frame", frame: <name>}; a frame may be called
+   * "all"), or, with the photo alone, wherever it is left out. One photo named in the body itself is taken as
+   * before (PIXD-139). An entry that is not there changes nothing.
    *
-   * @param {unknown} body
-   * @returns {{ok: true}}
-   * @throws {HttpError} 400 invalid_request, 404 unknown_client
+   * @param {unknown} body {entries: [{photo, scope?, frame?}]} | {photo, scope, frame?}
+   * @returns {{ok: true, rev: number, changed: HiddenRow[]}} `changed`: the entries that went, with the time each
+   *   was left out at, so they can be put back as they were
+   * @throws {HttpError} 400 invalid_request, 404 unknown_client; nothing is changed then
    */
   showAgain(body) {
     const b = /** @type {any} */ (body);
-    const key = this.#keyOf(b?.photo);
-    if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid");
-    if (b?.scope === "all") {
-      if (this.clients.unhide("", key, "all")) this.#logHidden("the page shows again", key, "on every frame");
-    } else if (b?.scope === "frame" && typeof b?.frame === "string") {
-      this.clients.get(b.frame);
-      if (this.clients.unhide(b.frame, key, "device")) this.#logHidden("the page shows again", key, `on ${b.frame}`);
-    } else throw new HttpError(400, "invalid_request", 'scope is "all", or "frame" with frame: a frame\'s name');
-    return { ok: true };
+    return this.#once("show", b, () => {
+      // One photo, named in the body itself, is a list of one (the form of PIXD-139, as before).
+      // (As before, that form's "all" is for all frames whatever else the body names.)
+      const { gone, kept } = this.clients.unhideAll(
+        b?.entries === undefined
+          ? this.#hiddenEntries({ entries: [b?.scope === "all" ? { photo: b.photo, scope: "all" } : { photo: b?.photo, scope: b?.scope, frame: b?.frame }] })
+          : this.#hiddenEntries(b, { anywhere: true }),
+        MAX_HIDDEN_ENTRIES,
+      );
+      for (const { key, frame } of gone) this.#logHidden("the page shows again", key, frame === null ? "on every frame" : `on ${frame}`);
+      return { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: this.#hiddenRows(gone), kept: this.#hiddenRows(kept) };
+    });
+  }
+
+  /**
+   * POST /api/v2/frames/hidden/hide: the page leaves photos out (PIXD-200), each of every frame ({scope: "all"}) or
+   * of one frame ({scope: "frame", frame: <name>}), in one step. A photo chosen to come next on a frame the entry
+   * reaches is taken back, as when a frame leaves it out (clients.js hide). An entry that is there already stays as
+   * it is. `at` puts an entry back with the time it had (the page's Undo of Show again).
+   *
+   * @param {unknown} body {entries: [{photo, scope, frame?, at?}]}
+   * @returns {{ok: true, rev: number, changed: HiddenRow[]}} `changed`: the entries that are new
+   * @throws {HttpError} 400 invalid_request, 404 unknown_client; nothing is changed then
+   */
+  hidePhotos(body) {
+    return this.#once("hide", body, () => {
+      // (Without `anywhere` every entry has its scope.)
+      const changed = this.clients.hideAll(/** @type {Array<{key: string, scope: "all"|"device", name: string, at?: number}>} */ (this.#hiddenEntries(body)));
+      for (const { key, frame } of changed) this.#logHidden("the page leaves out", key, frame === null ? "of every frame" : `of ${frame}`);
+      return { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: this.#hiddenRows(changed) };
+    });
+  }
+
+  /**
+   * A step of the page's hiding view is carried out once (PIXD-200). A request may name its step (`step`, an id of
+   * the page's making). When pixdcon answered that step before, it answers the same again and changes nothing: a
+   * page whose answer got lost asks again and still learns what its step changed, which is what its Undo takes back.
+   * The last MAX_HIDDEN_STEPS answers are kept, in memory alone: after a restart, or that many steps later, a repeat
+   * is a new step. A step that was refused is not kept: asked for again, it is checked again.
+   *
+   * @template T
+   * @param {"hide"|"show"} kind a step of the one route is not the other's
+   * @param {unknown} body @param {() => T} run the step itself
+   * @returns {T}
+   * @throws {HttpError} 400 invalid_request: `step` is no id; 409 step_reused: the id was used for another body
+   */
+  #once(kind, body, run) {
+    const step = /** @type {any} */ (body)?.step;
+    if (step === undefined) return run();
+    if (typeof step !== "string" || !STEP_ID.test(step))
+      throw new HttpError(400, "invalid_request", "step is an id of 8 to 64 letters, digits and dashes");
+    const key = `${kind} ${step}`;
+    // The same step is the same request: an id that comes again with another body is not a repeat, and gets no
+    // answer that belongs to another request.
+    const asked = JSON.stringify(body);
+    const known = this.#hiddenSteps.get(key);
+    if (known && known.asked !== asked) throw new HttpError(409, "step_reused", "This step id was used for another request");
+    if (known) return /** @type {T} */ (known.answer);
+    const answer = run();
+    this.#hiddenSteps.set(key, { asked, answer });
+    if (this.#hiddenSteps.size > MAX_HIDDEN_STEPS) this.#hiddenSteps.delete(this.#hiddenSteps.keys().next().value ?? key);
+    return answer;
+  }
+
+  /**
+   * The entries of a page's request about left-out photos, checked as a whole before anything changes: a list of 1
+   * to MAX_HIDDEN_ENTRIES, each a photo and where. One entry that is not valid refuses all of them.
+   *
+   * An entry in one place may say when it was left out (`at`): to hide, it is put back with that time; to show
+   * again, it goes only while it still has that time (clients.js unhideAll). A photo sent to one frame is not a
+   * photo of these lists and is refused, in every spelling of its id.
+   *
+   * @param {unknown} body
+   * @param {{anywhere?: boolean}} [may] `anywhere`: an entry may leave the scope out, for wherever the photo is
+   *   left out (Show again)
+   * @returns {Array<{key: string, scope?: "all"|"device", name: string, at?: number}>} as clients.js takes them
+   * @throws {HttpError} 400 invalid_request, 404 unknown_client
+   */
+  #hiddenEntries(body, { anywhere = false } = {}) {
+    const list = /** @type {any} */ (body)?.entries;
+    if (!Array.isArray(list) || list.length < 1 || list.length > MAX_HIDDEN_ENTRIES)
+      throw new HttpError(400, "invalid_request", `entries is a list of 1 to ${MAX_HIDDEN_ENTRIES} photos`);
+    const now = this.deps.clock.now();
+    return list.map((entry) => {
+      const key = this.#keyOf(entry?.photo);
+      if (key === null) throw new HttpError(400, "invalid_request", "photo is a photoGuid");
+      if (SENT_KEY.test(key)) throw new HttpError(400, "invalid_request", "A photo sent to one frame is not hidden or shown again here: remove it on its frame");
+      /** @type {{at?: number}} */
+      const since = {};
+      if (entry.at !== undefined) {
+        // The time an entry was left out at: in the past, and of an entry in one place.
+        if (entry.scope === undefined || !Number.isSafeInteger(entry.at) || entry.at <= 0 || entry.at > now)
+          throw new HttpError(400, "invalid_request", "at is the time an entry was left out at: in the past, and with the entry's scope");
+        since.at = entry.at;
+      }
+      if (entry.scope === "all" && (entry.frame === undefined || entry.frame === null)) return { key, scope: /** @type {const} */ ("all"), name: "", ...since };
+      if (entry.scope === "frame" && typeof entry.frame === "string") {
+        this.clients.get(entry.frame);
+        return { key, scope: /** @type {const} */ ("device"), name: entry.frame, ...since };
+      }
+      if (anywhere && entry.scope === undefined && entry.frame === undefined) return { key, name: "" };
+      throw new HttpError(400, "invalid_request", 'scope is "all", or "frame" with frame: a frame\'s name');
+    });
+  }
+
+  /**
+   * Left-out entries as the page gets them: the photo in the album's spelling, where, since when, and the day it
+   * was taken (null for a photo no longer in the album). The overview's `hidden` and a change's `changed`.
+   *
+   * @param {import("./clients.js").HiddenEntry[]} entries
+   * @returns {HiddenRow[]}
+   */
+  #hiddenRows(entries) {
+    const inAlbum = new Set(this.deps.album.photos().map((photo) => photo.guid));
+    return entries.map(({ key, ...row }) => {
+      const legacy = this.clients.legacyGuids.get(key);
+      const guid = legacy && inAlbum.has(legacy) ? legacy : this.#guidOfKey(key);
+      return { guid, ...row, taken: this.deps.album.photo(guid)?.taken ?? null };
+    });
+  }
+
+  /** @returns {Array<{guid: string, taken: string}>} every photo of the album, by the day taken; none without an album */
+  albumPhotos() {
+    return this.deps.album.photos().map(({ guid, taken }) => ({ guid, taken }));
   }
 
   /**

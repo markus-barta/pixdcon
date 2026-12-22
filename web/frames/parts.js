@@ -577,33 +577,16 @@ export function orientGlyph(angle) {
 }
 
 /**
- * The photos left out of the frames (PIXD-139): newest first, each with its
- * picture, the day it was taken, where it is left out ("All frames", or
- * "Only <frame>"), and Show again. A photo left out of several frames is a
- * line per scope, each shown again on its own.
+ * How many photos are hidden, and the way to them (PIXD-200): one line of the album's card. The list that stood
+ * here (PIXD-139: a line per photo and place, each with Show again) is the chooser's hiding view now, opened by this
+ * line on the hidden photos. A photo hidden in two places is one photo; one the album no longer has is not counted
+ * (it is in no grid; the hiding view says how many those are).
  *
  * @param {Array<{guid: string, scope: "all"|"frame", frame: string|null, at: number, taken: string|null}>} hidden GET /api/v2/frames `hidden`
- * @param {any[]} clients the frames, for their names on this page
- * @param {Set<string>} [busy] "<guid>|<frame or "">" of lines whose Show again runs
- * @returns {string} HTML
+ * @returns {string} HTML, "" when no photo of the album is hidden
  */
-export function hiddenHtml(hidden, clients, busy = new Set()) {
-  if (!hidden.length) return "";
-  const title = (/** @type {string} */ name) => {
-    const frame = clients.find((c) => c.name === name);
-    return frame?.displayName || name;
-  };
-  return hidden
-    .map((row) => {
-      const frame = row.scope === "all" ? "" : String(row.frame ?? "");
-      const where = row.scope === "all" ? "All frames" : `Only ${title(frame)}`;
-      const when = row.taken ? `Taken ${taken(row.taken)}` : "No longer in the album";
-      const running = busy.has(`${row.guid}|${frame}`);
-      return `<li class="fh-row">
-        <img class="fh-img" alt="" loading="lazy" decoding="async" src="/api/v2/frames/photos/${esc(row.guid)}.jpg?r=1">
-        <span class="fh-t"><span class="fh-when">${esc(when)}</span><span class="fh-where">${esc(where)}</span></span>
-        <button class="btn fh-show" type="button" data-act="show-again" data-guid="${esc(row.guid)}" data-frame="${esc(frame)}"${running ? ' aria-disabled="true"' : ""}>${running ? `${icon("spinner")}Showing…` : "Show again"}</button>
-      </li>`;
-    })
-    .join("");
+export function hiddenSummaryHtml(hidden) {
+  const n = new Set(hidden.filter((row) => row.taken !== null).map((row) => row.guid)).size;
+  if (!n) return "";
+  return `<span><b class="num">${grouped(n)}</b> ${n === 1 ? "photo" : "photos"} hidden</span><button class="link" type="button" data-act="show-again" aria-haspopup="dialog">Show again…</button>`;
 }
