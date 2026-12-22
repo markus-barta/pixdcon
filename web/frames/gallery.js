@@ -602,7 +602,8 @@ export function createGallery(el, page) {
 
   /** @param {string} guid */
   function openPhoto(guid) {
-    if (!open) {
+    // (One that is closed is still told of for a moment, until its word of that comes.)
+    if (!open?.dialog.open) {
       const dialog = /** @type {HTMLDialogElement} */ (
         fromHtml(`<dialog class="gv" aria-labelledby="gv-h"><div class="gv-pic"><img alt="" decoding="async"><button class="gv-go" type="button" data-ga="go" data-by="-1" aria-label="Newer photo">${icon("left", "")}</button><button class="gv-go" type="button" data-ga="go" data-by="1" aria-label="Older photo">${icon("right", "")}</button></div>
           <div class="gv-side"><header><h3 id="gv-h" tabindex="-1"></h3><button class="btn gv-x" type="button" data-ga="close" aria-label="Close" title="Close">${icon("x", "")}</button></header>

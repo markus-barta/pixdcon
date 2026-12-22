@@ -3310,6 +3310,15 @@ test("frames: Undo (PIXD-212) of a photo that an Inkplate was handed as its next
   await list();
   const undone = await page.post({ undo: "slip-0002" });
   assert.deepEqual([undone.body.changed, undone.body.hidden, await next()], [[HID_A], [], null]);
+
+  // Or the frame came to the photo in the list it had before the choice, and said so without a sync.
+  await shows((await list()).find((/** @type {string} */ id) => !id.startsWith("11111111")));
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  assert.deepEqual(await next(), [HID_A, false]);
+  await page.post({ step: "slip-0003", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await shows(again[0]);
+  await page.post({ undo: "slip-0003" });
+  assert.equal(await next(), null, "it is on the frame: nothing is to come");
 });
 
 test("frames: Undo (PIXD-212) gives an OpenPaper frame its choice and its comparison back, whatever else was set meanwhile", async (t) => {

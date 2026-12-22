@@ -389,6 +389,16 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   dialog().fire("keydown", { key: "ArrowRight" });
   dialog().fire("keydown", { key: "ArrowLeft" });
   dialog().close();
+  // One photo's view closed and another opened before the browser said that the first one closed.
+  await g.click(g.tile(B).querySelector(".ga-o"));
+  const old = dialog();
+  old.open = false;
+  await g.click(g.tile(D).querySelector(".ga-o"));
+  const both = g.el.querySelectorAll(".gv");
+  assert.deepEqual([both.length, both[1].open, both[1].querySelector("h3").textContent], [2, true, "No date"]);
+  old.fire("close");
+  assert.deepEqual([g.el.querySelectorAll(".gv").length, dialog().querySelector("h3").textContent], [1, "No date"]);
+  dialog().close();
   assert.deepEqual([g.tile(C) ?? null, g.el.querySelectorAll('.ga-o[tabindex="0"]').length, doc.activeElement?.isConnected], [null, 1, true]);
 });
 

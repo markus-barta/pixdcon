@@ -4941,6 +4941,25 @@ test("OpenPaper pause: a new orientation match leaves the fallback photo in plac
   assert.equal(s.current()?.guid, "b", "hidden photo cannot be held");
 });
 
+test("OpenPaper: Undo of a hidden photo that was chosen to come next gives the choice back, also when the slideshow went on by itself meanwhile (PIXD-212)", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 60, night: null, order: "date" });
+  await s.device.wake();
+  const set = (/** @type {any} */ body) => s.call("POST", "/api/v2/frames/hidden/set", body);
+  const next = () => s.frames().clients.get("paper").playlist.next ?? null;
+  assert.equal(s.current()?.guid, "a");
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "c" });
+  assert.equal((await set({ step: "slip-0001", changes: [{ hide: true, frames: "all", photos: ["c"] }] })).status, 200);
+  assert.equal(next(), null);
+  await s.clock.advance(3600_000);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "b", "the slideshow went on");
+  await set({ step: "undo-0001", undo: "slip-0001" });
+  assert.equal(next(), "c");
+  assert.equal((await s.device.wake()).status, 200);
+  assert.equal(s.current()?.guid, "c");
+});
+
 test("OpenPaper preset: partial legacy looks and explicit methods inherit calibrated preparation", async (t) => {
   const s = await stack(t);
   await s.frames().stop();

@@ -1001,14 +1001,19 @@ export class FrameClients {
       const client = this.clients.get(name);
       return client && this.#decisions(client) === decided && !leavesOut(this.#placeOf(this.hiddenKey(key)), name);
     }));
-    for (const { name, playlist, way } of lost.filter(({ kind }) => kind === "choice")) {
+    for (const { name, guid, playlist, way } of lost.filter(({ kind }) => kind === "choice")) {
       const client = this.get(name);
-      // The choice is where it was in the playlist, also one the frame was handed already. A frame that was handed
-      // another list since has gone on without it, or has shown it by now: the photo is back, the choice is not.
-      const same = this.#playbacks(client).filter((state) => state.playlist === playlist);
-      if (!same.length) continue;
+      // OpenPaper is given one picture at a time: a choice it did not get still is to come, wherever its slideshow is by
+      // now. Another frame goes through the list it was handed by itself: the choice is where it was in that list, also
+      // one it was handed already; one that was handed another list since has gone on without it, or has shown it, and
+      // so has one that says it shows it. Then the photo is back and the choice is not.
+      const paper = client.type === "openpaper";
+      const at = String(/** @type {any} */ (client.state)?.photo?.id ?? "").split("-")[0].toUpperCase();
+      const states = this.#playbacks(client).filter((state) => paper || (state.playlist === playlist && at !== legacyKey(guid)));
+      if (!states.length) continue;
       this.decided.set(client, this.#decisions(client) + 1);
-      for (const state of same) Object.assign(state.playlist, way);
+      for (const state of states) if (state.playlist === playlist) Object.assign(state.playlist, way);
+        else this.#choose(state, guid);
       this.openPaperAction(name, "Choose photo");
     }
     for (const { name, guid } of lost.filter(({ kind }) => kind === "comparison")) this.openPaperCard(name, true, guid);
