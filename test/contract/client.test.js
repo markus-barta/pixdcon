@@ -7791,7 +7791,7 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
   const stub = (/** @type {string} */ code) => `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
   const replace = /** @type {Record<string, string>} */ ({});
   for (const route of ["config", "config-raw", "device", "devices", "displays", "health", "overlays", "photos"])
-    replace[`./pages/${route}.js`] = stub(`export const page={mount(root,params){globalThis.__r6Routes.log.push(['mount',${JSON.stringify(route)},params]);root.innerHTML='<h1>route</h1>';},unmount(){globalThis.__r6Routes.log.push(['unmount',${JSON.stringify(route)}]);}};`);
+    replace[`./pages/${route}.js`] = stub(`export const page={mount(root,params){globalThis.__r6Routes.log.push(['mount',${JSON.stringify(route)},params]);root.innerHTML='<h1>route</h1><form><input></form>';if(params.add)root.querySelector('input').focus();},unmount(){globalThis.__r6Routes.log.push(['unmount',${JSON.stringify(route)}]);}};`);
   replace["./components/enlarged-preview.js"] = stub("export function openEnlargedPreview(name,opener,options){globalThis.__r6Routes.zoom={name,options};return {close(){globalThis.__r6Routes.log.push(['close',name]);options.onClose();}};}");
   const router = await r5Module("router.js", [], replace);
   const examples = [
@@ -7831,6 +7831,12 @@ test("r4 harness: guard probe r6: route identity, same-route reuse, replacement 
       assert.deepEqual(running.current(), { route: router.parseHash(hash).route, params: router.parseHash(hash).params });
       assert.equal(fakeDocument.activeElement, root.querySelector("h1"), "replacement page receives focus");
     }
+    // The old address of Add (PIXD-205): the form took the focus, and the window with it.
+    let tops = 0; window.scrollTo = () => { tops += 1; };
+    running.go("#/config/add"); window.dispatchEvent(new FakeEvent("hashchange"));
+    assert.deepEqual([fakeDocument.activeElement === root.querySelector("input"), tops], [true, 0]);
+    running.go("#/config/raw"); window.dispatchEvent(new FakeEvent("hashchange"));
+    assert.equal(tops, 1, "any other page starts at its top");
     // The tab is called what the page's entry of the top bar is called (PIXD-114).
     assert.equal(/** @type {any} */ (fakeDocument).title, "System · pixdcon", "the raw config belongs to System (PIXD-149)");
     running.go("#/devices/d1/enlarged"); window.dispatchEvent(new FakeEvent("hashchange"));
@@ -8207,6 +8213,16 @@ test("r4 harness: guard probe r6: recovery focus, copy, device type, current lif
       fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" })); assert.ok(root.querySelector(".scrim"));
       fakeDocument.body.dispatchEvent(new FakeEvent("keydown", { key: "Escape" }));
       assert.equal(root.querySelector(".scrim"), null); assert.equal(fakeDocument.activeElement, opener);
+      dialog.close(); dialog = null;
+    }
+    // PIXD-205: a display pixdcon does not use, or draws only a preview for, gets no steps and no promise.
+    for (const [change, text, off] of /** @type {Array<[any, RegExp, boolean]>} */ ([[{ enabled: false }, /does not use this display now: disabled in config\.json/, true], [{ output: "shadow" }, /sends nothing to the display/, false]])) {
+      const quiet = view("d1", { epoch: world.epoch, health: "online" }); Object.assign(quiet.desired, change);
+      dialog = module.openRecoveryDialog(quiet, opener);
+      const scrim = root.querySelector(".scrim");
+      assert.match(r4Text(scrim.querySelector(".dlg-b")), text);
+      assert.deepEqual([scrim.querySelector(".recov"), scrim.querySelector('[data-act="retry"]').disabled], [null, off]);
+      assert.doesNotMatch(r4Text(scrim), /Nothing is wrong|Connects to the display/);
       dialog.close(); dialog = null;
     }
     const device = view("d1", { epoch: world.epoch, health: "offline" });
@@ -17285,6 +17301,13 @@ test("one page per display (PIXD-205): a level dragged on a display that was rep
     click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
     await settle();
     assert.deepEqual(puts(), [60], "Fixed, pressed while it is fixed, keeps its level");
+    // An Ulanzi at its lowest level reports 0 %, which no fixed level can be.
+    const dim = make(epoch, 8, 2); dim.desired.brightness = { override: null }; dim.effective.lastBrightness = 0;
+    applyDefaultEvent({ type: "device", epoch, seq: 23, stream, data: dim });
+    await settle();
+    click(root.querySelector('[data-act="bri-mode"][data-value="override"]'));
+    await settle();
+    assert.deepEqual(puts(), [60, 1]);
   } finally {
     devicePage.unmount();
     await drain(calls);

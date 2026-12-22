@@ -157,7 +157,8 @@ export function startRouter(root) {
       const titles = /** @type {HTMLElement[]} */ ([...root.querySelectorAll('h1, h2[tabindex="-1"]')]);
       (titles.find((title) => title.checkVisibility?.() ?? true) ?? titles[0])?.focus({ preventScroll: true });
     }
-    window.scrollTo(0, 0);
+    // A form the page opened is where to be: its focus scrolled there.
+    if (!(active && root.contains(active) && active.closest?.("form"))) window.scrollTo(0, 0);
   }
 
   function follow() {
