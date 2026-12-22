@@ -689,6 +689,10 @@ test("Rendering section: loading, idle, a render that runs, what waits, a failur
   // Failures: after three the frame gets the method until now; one recovered after a restart is named as far as it is known; more than four are counted.
   const third = queueHtml({ ...stats, queue: [], failures: [{ ...stats.failures[0], count: 3 }] }, view);
   assert.match(text(third), /Render timed out · 3 times · for Living room frame\. A frame that needs it gets this photo with Jarvis–Judice–Ninke instead\. Try again/);
+  // A photo file that could not be read says nothing about the method (PIXD-178): no fallback is promised for it.
+  const unread = (/** @type {number} */ count) => text(queueHtml({ ...stats, queue: [], failures: [{ ...stats.failures[0], error: "Photo file could not be read", count, unread: 4 }] }, view));
+  assert.match(unread(4), /Photo file could not be read · 4 times · for Living room frame\. pixdcon tries again by itself after a pause; a frame that waits for it keeps its picture\. Try again/);
+  assert.match(unread(7), /7 times · for Living room frame\. A frame that needs it gets this photo with Jarvis–Judice–Ninke instead\./);
   assert.match(text(queueHtml({ ...stats, queue: [], failures: [{ id: KEY("9"), guid: "AAAA-9", taken: null, look: null, mixing: null, kind: null, frame: null, error: "Render interrupted", count: 2, at: NOW }] }, view)), /^Not rendered · A photo no longer in the album Render interrupted · 2 times\. pixdcon tries again by itself/);
   const many = queueHtml({ ...stats, queue: [], failures: Array.from({ length: 6 }, (_, i) => ({ ...stats.failures[0], id: KEY(String(i)) })) }, view);
   assert.equal((many.match(/class="rq-fail"/g) ?? []).length, 4);

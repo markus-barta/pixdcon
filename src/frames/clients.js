@@ -108,7 +108,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string, place?: AlbumPlace|null}|null} [current] OpenPaper delivery pointer. `place`: only on a sent photo (PIXD-174), the album photo that was up before it (null: none yet); the album goes on from there
  * @property {SentPhoto[]} [sent] OpenPaper: the photos sent to this frame alone, in the order of their latest choice (a draft: of its upload), newest last (sent-photos.js)
  * @property {string|null} [comparisonPhoto] Fixed comparison source
- * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
+ * @property {Record<string, {fingerprint: string, count: number, wakes?: number[]}>} [decodeFailures] Failed source revisions; `wakes`: the first arrivals of the wakes counted, at most three
  * @property {Record<string,string>} [photoLooks] OpenPaper photo-specific presets
  * @property {boolean} [retryButton] Real button waiting for a render
  * @property {boolean} [testCard] OpenPaper calibration mode
@@ -122,7 +122,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {PictureOffer|null} [lastPicture] Last real offer, including cards; holds acknowledged test-mode timers despite fresh sensor/source metadata
  * @property {PictureOffer|null} [validatedPicture] The panel can still hold this offer after a later body failed
  * @property {PictureAction[]} [pictureActions] Recent page changes. Navigation and cards require their own content. Only a real validator acknowledges an offer.
- * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"choiceId"|"cardId">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, preparedAt?: number, validator: string|null}}|null} [wake] The device facts that pair the wake, its starting playback and the photo it answered with. Action IDs select content only, never identify a wake.
+ * @property {{at: number, signature: string, base: Pick<ClientRecord, "current"|"playlist"|"testCard"|"comparisonPhoto"|"resumeNormal"|"choiceId"|"cardId">, offered?: NonNullable<ClientRecord['current']>, real?: {at: number, preparedAt?: number, validator: string|null, body?: boolean}}|null} [wake] The device facts that pair the wake, its starting playback and the photo it answered with; `body`: the last answer had one. Action IDs select content only, never identify a wake.
  * @property {Record<string, number>} [modified] Stable HTTP-date seconds per OpenPaper ETag
  * @property {import("./playlist.js").PlaylistState} playlist
  */
@@ -527,7 +527,12 @@ export class FrameClients {
       );
   }
 
-  /** Write clients.json now (serialised). */
+  /** Write clients.json now (serialised). A frame's wake asks for this four
+   * times and once more half a minute later, often with nothing new
+   * (PIXD-177). Only when the file holds these very bytes is there nothing to
+   * do. They are read every time, never remembered: somebody may have put
+   * another file there, and a write may have failed. So whoever deletes a
+   * sent photo's file after this can rely on what is on disk either way. */
   save() {
     const run = async () => {
       /** @type {Record<string, unknown>} */
@@ -542,7 +547,12 @@ export class FrameClients {
         frames: Object.fromEntries([...this.hidden.frames].map(([name, list]) => [name, Object.fromEntries(list)])),
       };
       const unclaimed = this.unclaimed.size ? { unclaimed: [...this.unclaimed] } : {};
-      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden, ...unclaimed }, null, 1)}\n`;
+      const text = Buffer.from(`${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden, ...unclaimed }, null, 1)}\n`);
+      try {
+        if ((await readFile(this.file)).equals(text)) return;
+      } catch {
+        // Missing or unreadable: write it.
+      }
       const temp = `${this.file}.tmp-${process.pid}`;
       await writeFile(temp, text, { mode: 0o600 });
       await rename(temp, this.file);
@@ -1668,7 +1678,8 @@ function reviveWake(v) {
       comparisonPhoto: typeof comparisonPhoto === "string" ? comparisonPhoto : null, resumeNormal: resumeNormal === true },
     ...(pointer(v.offered) ? { offered: v.offered } : {}),
     ...(v.real && Number.isFinite(v.real.at) && (v.real.validator === null || typeof v.real.validator === "string")
-      ? { real: { at: v.real.at, validator: v.real.validator, preparedAt: num(v.real.preparedAt) } } : {}),
+      ? { real: { at: v.real.at, validator: v.real.validator, preparedAt: num(v.real.preparedAt),
+          ...(v.real.body === true ? { body: true } : {}) } } : {}),
   };
 }
 

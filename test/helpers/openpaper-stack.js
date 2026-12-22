@@ -63,8 +63,17 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     setSource: (/** @type {string|null} */ url) => {
       set = url !== null;
     },
-    start() {},
+    /** What the service does after a sync; syncNow here publishes nothing. */
+    mirrored: () => {},
+    start: (/** @type {(() => void)|undefined} */ afterMirror) => {
+      album.mirrored = () => afterMirror?.();
+    },
     stop() {},
+    /** Photos the next sync is to look after. */
+    rechecks: /** @type {string[]} */ ([]),
+    recheck: (/** @type {string} */ guid) => {
+      album.rechecks.push(guid);
+    },
     syncNow: async () => ({
       ok: true,
       photos: photos.length,
@@ -77,6 +86,7 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     fail: false,
     calls: 0,
     bad: new Set(),
+    unread: new Set(),
     renderEink: async () => Buffer.from("inkplate"),
     renderWedge: async () => Buffer.from("wedge"),
     /** The real decoder without the worker around it, asked as the pool asks (render-pool.js).
@@ -94,6 +104,10 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     ) => {
       render.calls++;
       if (render.fail) throw new Error("synthetic render failure");
+      if (render.unread.has(file))
+        throw Object.assign(new Error("synthetic read failure (EMFILE)"), {
+          code: "PHOTO_READ_FAILED",
+        });
       if (render.bad.has(file))
         throw Object.assign(new Error("synthetic decode failure"), {
           code: "PHOTO_DECODE_FAILED",

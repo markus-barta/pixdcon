@@ -33,7 +33,7 @@ import { createHash } from "node:crypto";
 import { drawCoverage, measure } from "./caption-font.js";
 import { captionText } from "./caption-text.js";
 import { CAPTION_EDGES, CAPTION_FONTS, drawPixelCaption, isPixelFont } from "./pixel-font.js";
-import { cleanFocus, intoBuffer, preparePhoto } from "./photo-layout.js";
+import { cleanFocus, intoBuffer, preparePhoto, withPhoto } from "./photo-layout.js";
 
 export const WIDTH = 1200;
 export const HEIGHT = 1600;
@@ -666,8 +666,8 @@ export function encodeBmp(pixels) {
  * @param {{fit: "fill"|"fit"|"smart", crop?: import("./smart-crop.js").Rect|null, focus: import('./photo-layout.js').Box|null}} s
  */
 async function photoRaster(input, w, h, s) {
-  try {
-    const { pipeline, width, height } = await preparePhoto(input, w, h, s);
+  return withPhoto(input, async (bytes) => {
+    const { pipeline, width, height } = await preparePhoto(bytes, w, h, s);
     const rgb = await pipeline
       .flatten({ background: "#ffffff" })
       .removeAlpha()
@@ -675,11 +675,7 @@ async function photoRaster(input, w, h, s) {
       .raw()
       .toBuffer();
     return { rgb, width, height };
-  } catch {
-    throw Object.assign(new Error("Photo could not be decoded"), {
-      code: "PHOTO_DECODE_FAILED",
-    });
-  }
+  });
 }
 
 /** @param {Buffer|string} input @param {Options} [options] */

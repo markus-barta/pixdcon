@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import { MIN_RESEARCH_MEMORY } from "../../src/frames/render-guard.js";
-import { DELETE_RETRY_MS, DRAFT_MS, MAX_DRAFTS, MAX_SENT_BYTES, MAX_SENT_PIXELS, SENT_SIDE } from "../../src/frames/sent-photos.js";
+import { decodeSent, DELETE_RETRY_MS, DRAFT_MS, MAX_DRAFTS, MAX_SENT_BYTES, MAX_SENT_PIXELS, SENT_SIDE } from "../../src/frames/sent-photos.js";
 import { renderSpectra } from "../../src/frames/spectra.js";
 import { waitFor } from "../helpers/harness.js";
 import { stack } from "../helpers/openpaper-stack.js";
@@ -654,6 +654,179 @@ test("sent photo: match orientation and a full decode-failure list do not hold b
   assert.doesNotMatch(gone.body.error, /album/);
 });
 
+/** An album sync ends, and what the service does about it is done. @param {Stack} s */
+async function synced(s) {
+  const op = s.frames().openpaper;
+  const after = op.synced.bind(op);
+  /** @type {Promise<void>|undefined} */
+  let work;
+  op.synced = () => (work = after());
+  s.album.mirrored();
+  op.synced = after;
+  assert.ok(work, "the service passes the sync on");
+  await work;
+  await waitFor(() => !op.jobs.pending.size);
+}
+/** Its file cannot be read from here on: not by the renderer, and with `gone` by nobody.
+ * @param {Stack} s @param {string} guid @param {boolean} [gone] @returns {Promise<string>} the file */
+async function unreadable(s, guid, gone = false) {
+  const file = join(s.dir, "sent", `${guid}.jpg`);
+  if (gone) {
+    await unlink(file);
+    await mkdir(file);
+  }
+  s.render.unread.add(file);
+  return file;
+}
+
+test("sent photo: three wakes that cannot decode it take it back, counted once per wake; looking ahead, previews and syncs count nothing (PIXD-178)", async (t) => {
+  const s = await shown(t);
+  const guid = await draft(s);
+  s.render.bad.add(join(s.dir, "sent", `${guid}.jpg`));
+  await choose(s, guid);
+  const count = () => s.frames().clients.get("paper").decodeFailures?.[guid]?.count ?? 0;
+  for (let i = 0; i < 4; i++) {
+    assert.notEqual((await s.call("GET", `${page}/preview.png?photo=${guid}`)).status, 200);
+    await synced(s);
+  }
+  assert.equal(count(), 0);
+  for (const wakes of [1, 2]) {
+    assert.equal((await timer(s)).status, 304);
+    assert.deepEqual([s.current()?.guid, count()], ["a", wakes]);
+    assert.equal((await view(s)).sent[0].state, "waiting");
+    await synced(s);
+  }
+  assert.equal((await timer(s)).status, 200);
+  assert.deepEqual([s.current()?.guid, count()], ["b", 3]);
+  assert.equal((await view(s)).sent[0].state, "broken");
+  assert.equal(s.frames().clients.get("paper").playlist.next, null);
+});
+
+test("sent photo: one whose file cannot be read is passed by after three wakes and never taken back; no sync downloads anything for it, and one that can read it brings it (PIXD-178)", async (t) => {
+  const s = await shown(t);
+  const guid = await draft(s);
+  await unreadable(s, guid, true);
+  await choose(s, guid);
+  const op = s.frames().openpaper;
+  const client = () => s.frames().clients.get("paper");
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await timer(s)).status, 304);
+    assert.equal(s.current()?.guid, "a");
+    await synced(s);
+  }
+  assert.equal((await timer(s)).status, 200, "the third passes it by");
+  assert.equal(s.current()?.guid, "b", "the album goes on where it was");
+  assert.deepEqual([client().playlist.next, client().decodeFailures?.[guid], (await view(s)).sent[0].state], [guid, undefined, "waiting"]);
+  // A sync reads it again itself: still not there, so no wake is spent on it, and it is not the album's to repair.
+  await synced(s);
+  assert.equal(op.passedBy("paper").has(guid), true);
+  assert.equal((await timer(s)).status, 200);
+  assert.equal(s.current()?.guid, "c");
+  await s.call("GET", `${page}/crops/${guid}`);
+  assert.deepEqual(s.album.rechecks, [], "nobody asks the album's sync to replace it");
+  assert.equal((await s.call("POST", `${page}/next`, { photo: guid })).body.code, "photo_unreadable");
+
+  // On the disk it is fine and only the renderer could not read it: the next sync finds that out.
+  const second = await draft(s);
+  const file = await unreadable(s, second);
+  await choose(s, second);
+  for (let i = 0; i < 3; i++) await timer(s);
+  assert.deepEqual([s.current()?.guid, client().playlist.next], ["d", second]);
+  s.render.unread.delete(file);
+  await timer(s);
+  assert.equal(s.current()?.guid, "a", "nothing tells before a sync");
+  await synced(s);
+  assert.equal((await timer(s)).status, 200);
+  assert.deepEqual([s.current()?.guid, client().playlist.next], [second, null]);
+  await timer(s);
+  assert.equal(s.current()?.guid, "b", "and the album goes on again");
+});
+
+test("sent photo: on the frame and unreadable it gives way after three wakes; paused it stays; with nothing readable at all it stays in the running (PIXD-178)", async (t) => {
+  const s = await shown(t, { interval_min: 60 });
+  const guid = await send(s);
+  await timer(s);
+  assert.equal(s.current()?.guid, guid);
+  const file = await unreadable(s, guid);
+  // Paused, a new setting needs a render that cannot be had: the picture stays, however often it wakes.
+  await s.call("POST", `${page}/commands`, { name: "pause" });
+  await s.patch({ saturation: 1.3 });
+  for (let i = 0; i < 5; i++) assert.equal((await timer(s)).status, 304);
+  assert.equal(s.current()?.guid, guid);
+  assert.equal(s.frames().openpaper.passedBy("paper").has(guid), true);
+  await s.call("POST", `${page}/commands`, { name: "resume" });
+  assert.equal((await timer(s)).status, 200);
+  assert.equal(s.current()?.guid, "b");
+
+  // Nothing can be read, neither its file nor the album's: no wake ends in an error, and it is still what comes next.
+  s.render.unread.delete(file);
+  const next = await draft(s);
+  const nextFile = await unreadable(s, next);
+  for (const photo of s.photos) s.render.unread.add(photo.file);
+  await s.frames().openpaper.jobs.clear();
+  await s.patch({ saturation: 1.2 }); // the one on the panel needs its file again too
+  await choose(s, next);
+  const passed = () => s.frames().openpaper.passedBy("paper").size;
+  for (let i = 0; i < 40 && passed() < 5; i++) {
+    assert.equal((await timer(s)).status, 304);
+    assert.ok(s.device.sleep >= 60 && s.device.sleep <= 3600);
+  }
+  assert.deepEqual([passed(), s.current()?.guid], [5, "b"]);
+  s.render.unread.delete(nextFile);
+  for (let i = 0; i < 2 && s.current()?.guid !== next; i++) await timer(s);
+  assert.equal(s.current()?.guid, next, "no sync needed: it is in the running again");
+
+  // Without an album there is nothing to pass it by for, and no sync that would bring it back.
+  s.album.setSource(null);
+  const last = await draft(s);
+  const lastFile = await unreadable(s, last);
+  await choose(s, last);
+  for (let i = 0; i < 5; i++) assert.equal((await timer(s)).status, 304);
+  assert.equal(s.current()?.guid, next);
+  s.render.unread.delete(lastFile);
+  assert.equal((await timer(s)).status, 200);
+  assert.equal(s.current()?.guid, last);
+});
+
+test("sent photo: a comparison of it is shown, and ends when its file cannot be read in three wakes (PIXD-178)", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  assert.equal((await s.call("POST", `${page}/comparison-card`)).status, 200);
+  assert.equal((await s.device.wake()).status, 200, "the comparison is another picture");
+  const client = () => s.frames().clients.get("paper");
+  assert.deepEqual([client().testCard, client().comparisonPhoto, s.current()?.guid], [true, guid, guid]);
+  await unreadable(s, guid);
+  await s.patch({ saturation: 1.3 });
+  for (let i = 0; i < 2; i++) {
+    assert.equal((await timer(s)).status, 304);
+    assert.equal(client().testCard, true);
+  }
+  assert.equal((await timer(s)).status, 200);
+  assert.deepEqual([client().testCard, client().comparisonPhoto, s.current()?.guid], [false, null, "b"]);
+});
+
+test("sent photo: a file pixdcon cannot read is not called a damaged photo, neither of an upload nor of a copy (PIXD-178)", async (t) => {
+  const s = await shown(t);
+  await assert.rejects(decodeSent(join(s.dir, "nowhere")), { code: "PHOTO_READ_FAILED" });
+  const whole = await picture(400, 300).jpeg().toBuffer();
+  const half = join(s.dir, "half.jpg");
+  await writeFile(half, whole.subarray(0, whole.length / 2));
+  await assert.rejects(decodeSent(half), { code: "PHOTO_DECODE_FAILED" });
+  const decode = s.render.sentPhoto;
+  for (const code of ["PHOTO_READ_FAILED", "PHOTO_PREPARE_FAILED"]) {
+    s.render.sentPhoto = async () => { throw Object.assign(new Error("synthetic"), { code }); };
+    const r = await s.upload(whole);
+    assert.deepEqual([r.status, r.body.code], [503, "upload_busy"], code);
+  }
+  s.render.sentPhoto = decode;
+  const guid = await send(s);
+  await unreadable(s, guid, true);
+  const copy = await s.call("POST", `${page}/photos/${guid}/copy`);
+  assert.deepEqual([copy.status, copy.body.code], [503, "photo_unreadable"]);
+  assert.match(copy.body.error, /cannot be read right now/);
+});
+
 test("sent photo: it has no caption, so a caption setting is no part of its picture and no change of it", async (t) => {
   const s = await shown(t);
   const guid = await send(s);
@@ -911,6 +1084,38 @@ test("sent photo: a file goes only after a clients.json that does not name it is
   await keeps(s, []);
   assert.deepEqual(during.slice(0, 2), [[file], [file]], "still there when the record is written");
   assert.deepEqual((await s.disk()).clients.paper.sent, []);
+});
+
+test("sent photo: a write that is skipped because the disk has it already is no reason to delete a file that the disk still names (PIXD-177)", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  const store = s.frames().clients;
+  await store.save();
+  const file = join(s.dir, "clients.json");
+  const old = await readFile(file);
+  const photo = join(s.dir, "sent", `${guid}.jpg`);
+  // unlink refuses a folder: the record is written, the file is left for later.
+  await unlink(photo);
+  await mkdir(photo);
+  assert.match((await s.call("DELETE", `${page}/photos/${guid}`)).body.warning, /could not delete/);
+  await rmdir(photo);
+  await writeFile(photo, "x");
+  // Meanwhile somebody put the file of before back. pixdcon wrote what it holds already, and has to see that.
+  await writeFile(file, old);
+  await s.clock.advance(DELETE_RETRY_MS);
+  await keeps(s, []);
+  assert.deepEqual((await s.disk()).clients.paper.sent, []);
+  // Nothing new to write at all: the file still goes.
+  const second = await draft(s);
+  const { ino } = await stat(file);
+  store.dropSent("paper", second);
+  await store.save();
+  assert.notEqual((await stat(file)).ino, ino);
+  const written = (await stat(file)).ino;
+  s.frames().sent.unwanted.add(second);
+  await s.frames().sent.clean();
+  assert.deepEqual([await files(s), (await stat(file)).ino], [[], written]);
 });
 
 test("sent photo: a file that cannot be deleted is said and tried again", async (t) => {

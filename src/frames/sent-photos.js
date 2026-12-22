@@ -39,6 +39,7 @@ import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises
 import { join } from "node:path";
 import sharp from "sharp";
 import { HttpError } from "../core/errors.js";
+import { PHOTO_DECODE_FAILED, withPhoto } from "./photo-layout.js";
 import { availableMemory, MIN_RESEARCH_MEMORY } from "./render-guard.js";
 import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { fingerprint } from "./smart-crop.js";
@@ -84,20 +85,18 @@ const busy = (/** @type {string} */ why) => new HttpError(503, "upload_busy", `$
 const broken = () => new HttpError(422, "broken_photo", "This photo is damaged or incomplete.");
 const NO_MEMORY = "pixdcon is short of memory right now.";
 
-/** The photo as it is kept. Runs in the render worker (render-worker.js), after `checked` below.
+/** The photo as it is kept. Runs in the render worker (render-worker.js), after `checked` below. Its errors say what
+ * failed, as a render's do (photo-layout.js): only bytes that are no picture are the photo's fault.
  * @param {string} file @returns {Promise<Buffer>} */
 export async function decodeSent(file) {
-  try {
-    return await sharp(file, { failOn: "error", limitInputPixels: MAX_SENT_PIXELS })
+  return withPhoto(file, (bytes) =>
+    sharp(bytes, { failOn: "error", limitInputPixels: MAX_SENT_PIXELS })
       .autoOrient()
       .resize({ width: SENT_SIDE, height: SENT_SIDE, fit: "inside", withoutEnlargement: true })
       .flatten({ background: "#ffffff" })
       .toColourspace("srgb")
       .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
-      .toBuffer();
-  } catch {
-    throw Object.assign(new Error("Photo could not be decoded"), { code: "PHOTO_DECODE_FAILED" });
-  }
+      .toBuffer());
 }
 
 /** May it be decoded? Every limit is checked on the header, before a pixel is. @param {string} file */
@@ -217,6 +216,8 @@ export class SentPhotos {
       photos: () => album.photos(),
       status: () => album.status(),
       photo: (guid) => album.photo(guid) ?? this.photo(guid),
+      // The album's sync repairs the files of its own mirror. A sent photo is not in it: nothing may fetch or replace one.
+      recheck: (guid) => { if (!isSent(guid)) album.recheck?.(guid); },
     };
   }
 
@@ -302,8 +303,8 @@ export class SentPhotos {
     } catch (error) {
       if (error instanceof HttpError) throw error;
       const code = /** @type {{code?: string}} */ (error)?.code;
-      if (code === "PHOTO_DECODE_FAILED") throw broken();
-      // The worker had no room, ran out of time or of memory: that says nothing about the photo.
+      if (code === PHOTO_DECODE_FAILED) throw broken();
+      // The worker had no room, ran out of time or of memory, or could not read the file: that says nothing about the photo.
       if (code !== POOL_UNAVAILABLE)
         logger.warn(`[Frames] decoding a sent photo failed: ${error instanceof Error ? error.message : String(error)}`);
       throw busy("pixdcon could not get to the photo.");
@@ -364,7 +365,7 @@ export class SentPhotos {
       data = await readFile(this.#file(guid));
     } catch (error) {
       this.deps.logger.warn(`[Frames] reading a sent photo failed: ${String(error)}`);
-      throw broken();
+      throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
     }
     return this.#add(name, data, guid);
   }
