@@ -38,6 +38,9 @@ find . \\( -name .state -o -path ./funkeykid \\) -prune -o -type f -exec sha256s
 echo "${END}"
 `;
 
+/** ssh writes nothing either: the host has to be known already. */
+const KEEP_KNOWN_HOSTS = ["StrictHostKeyChecking=yes", "CheckHostIP=no", "UpdateHostKeys=no"].flatMap((o) => ["-o", o]);
+
 /** @param {string} message @returns {never} */
 function cannot(message) {
   throw new Error(message);
@@ -65,10 +68,9 @@ function parseArgs(argv) {
   return { release: release.replace(/^sha-/, ""), ssh, dir: dir || DEFAULT_DIR };
 }
 
-/** Never fetches: a partial clone would otherwise load, and store, what it lacks. @param {string[]} args */
+/** Never fetches: a partial clone would otherwise load, and store, what it lacks (git 2.45 or newer). @param {string[]} args */
 const git = (args) =>
-  execFileSync("git", args, {
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+  execFileSync("git", ["--no-lazy-fetch", ...args], {
     maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -101,7 +103,7 @@ function releaseFiles(commit) {
 /** The host's scene files and their sha256. @param {string} ssh @param {string} dir */
 function hostFiles(ssh, dir) {
   const [command, args] = ssh
-    ? ["ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "UpdateHostKeys=no", ssh, `bash -s -- ${dir}`]]
+    ? ["ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ...KEEP_KNOWN_HOSTS, ssh, `bash -s -- ${dir}`]]
     : ["bash", ["-s", "--", dir]];
   const lines = execFileSync(command, args, { input: LIST, timeout: 60_000, stdio: ["pipe", "pipe", "pipe"] })
     .toString()
@@ -119,6 +121,7 @@ function hostFiles(ssh, dir) {
 
 /** Where a host file that is not the release's comes from. @param {string} name @param {string} hash @param {string} commit */
 function origin(name, hash, commit) {
+  if (!fullHistory()) return "origin unknown: this clone has no full history";
   const path = `:/scenes/${name}`;
   /** @param {string[]} range */
   const find = (range) =>
@@ -140,7 +143,6 @@ function origin(name, hash, commit) {
   if (older) return `older version, the copy step was missed: ${label(older)}`;
   const other = find(["--no-merges", "--all"]) ?? find(["--all"]);
   if (other) return `from a commit outside this release: ${label(other)}`;
-  if (!fullHistory()) return "origin unknown: this clone has no full history";
   return "not in git: edited on the host? Stop and ask before overwriting it";
 }
 
