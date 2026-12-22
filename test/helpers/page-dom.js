@@ -1,10 +1,7 @@
 /**
- * A document just large enough to run the frames page's own code in a test (PIXD-200): elements built from the
- * markup the page writes, with the attributes, selectors, focus and scrolling its painters and handlers use. Not a
- * browser: nothing is laid out or drawn, so what a page looks like is not tested with it.
- *
- * What it knows of layout is what the chooser asks: `offsetTop` of a tile (six to a row, as the grid is at its
- * widest), and `scrollTop`, which only the page sets.
+ * A document just large enough to run the page's gallery in a test (PIXD-212; first PIXD-200): elements built from the
+ * markup the page writes, with the attributes, selectors, events and focus it uses. Not a browser: nothing is laid out
+ * or drawn, so what a page looks like is not tested with it.
  */
 import assert from "node:assert/strict";
 
@@ -26,7 +23,8 @@ export class El {
     this.focused = 0;
     /** @type {unknown} */ this.focusOptions = undefined;
     /** @type {unknown[]} */ this.scrolled = [];
-    this.scrollTop = 0;
+    /** @type {Record<string, string>} */ this.style = {};
+    /** @type {Array<{type: string, run: (event: any) => void}>} */ this.listeners = [];
     this.dataset = new Proxy(/** @type {Record<string, string>} */ ({}), {
       get: (_, key) => this.attrs.get(`data-${String(key)}`),
       set: (_, key, value) => Boolean(this.attrs.set(`data-${String(key)}`, String(value))),
@@ -52,24 +50,6 @@ export class El {
   get parentElement() { return this.parent; }
   /** @returns {El[]} its element children, in order */
   get children() { return /** @type {El[]} */ (this.nodes.filter((node) => node instanceof El)); }
-  /**
-   * Six tiles to a row, each row 180 px under the one before: all the chooser asks of the layout. A row is 18 px
-   * taller when one of its tiles says where it is hidden in more than 40 characters (a line that wraps once more).
-   */
-  get offsetTop() {
-    const tiles = /** @type {El[]} */ (this.parent?.nodes.filter((node) => node instanceof El && node.tag === this.tag) ?? []);
-    const row = Math.floor(Math.max(0, tiles.indexOf(this)) / 6);
-    let top = 0;
-    for (let above = 0; above < row; above += 1)
-      top += 180 + (tiles.slice(above * 6, above * 6 + 6).some((tile) => (tile.querySelector(".pp-where")?.textContent ?? "").length > 40) ? 18 : 0);
-    return top;
-  }
-  /** Where it is in the window: a tile by its row and how far its list is scrolled; the list itself 400 px high from 0. */
-  getBoundingClientRect() {
-    const scroller = this.parent?.closest(".pp-body");
-    const top = scroller ? this.offsetTop - scroller.scrollTop : 0;
-    return { top, bottom: top + (scroller ? 180 : 400) };
-  }
   set innerHTML(/** @type {string} */ html) {
     for (const node of this.nodes) if (node instanceof El) node.parent = null;
     this.nodes = [];
@@ -96,7 +76,34 @@ export class El {
     for (const node of this.nodes) if (node instanceof El) node.parent = null;
     this.nodes = text ? [String(text)] : [];
   }
-  append(/** @type {El} */ child) { this.nodes.push(child); child.parent = this; }
+  append(/** @type {El[]} */ ...children) {
+    for (const child of children) {
+      child.remove();
+      this.nodes.push(child);
+      child.parent = this;
+    }
+  }
+  replaceChildren(/** @type {El[]} */ ...children) {
+    for (const node of this.nodes) if (node instanceof El) node.parent = null;
+    this.nodes = [];
+    this.append(...children);
+  }
+  /** @param {string} type @param {(event: any) => void} run */
+  addEventListener(type, run) { this.listeners.push({ type, run }); }
+  /** An event on this element, heard by it and by everything above it until it is stopped. @param {string} type @param {Record<string, unknown>} [more] */
+  fire(type, more = {}) {
+    let stopped = false;
+    const event = { type, target: this, prevented: false, preventDefault() { event.prevented = true; }, stopPropagation: () => void (stopped = true), ...more };
+    /** @type {El|null} */
+    let at = this;
+    for (; at && !stopped; at = at.parent) for (const { type: of, run } of at.listeners) if (of === type) run(event);
+    return event;
+  }
+  /** A box's or a field's own state. */
+  get checked() { return this.attrs.has("checked"); }
+  set checked(on) { if (on) this.attrs.set("checked", ""); else this.attrs.delete("checked"); }
+  get value() { return this.attrs.get("value") ?? ""; }
+  set value(text) { this.attrs.set("value", text); }
   remove() {
     if (this.parent) this.parent.nodes = this.parent.nodes.filter((node) => node !== this);
     this.parent = null;
@@ -143,18 +150,18 @@ export class El {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   /** @param {unknown} [options] */
   focus(options) {
-    // As a browser: the keyboard's place is scrolled into sight, unless that is asked not to happen.
-    const scroller = this.parent?.closest(".pp-body");
-    if (scroller && !(/** @type {any} */ (options)?.preventScroll) && (this.offsetTop < scroller.scrollTop || this.offsetTop + 180 > scroller.scrollTop + 400)) scroller.scrollTop = this.offsetTop;
     this.focused += 1;
-    // (As a value of this file's realm: the page's code runs in another.)
-    this.focusOptions = options === undefined ? undefined : JSON.parse(JSON.stringify(options));
+    this.focusOptions = options;
     doc.activeElement = this;
   }
   /** @param {unknown} [options] */
-  scrollIntoView(options) { this.scrolled.push(options === undefined ? undefined : JSON.parse(JSON.stringify(options))); }
+  scrollIntoView(options) { this.scrolled.push(options); }
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.fire("close");
+  }
   /** What a person reads in it: its text, without what is hidden. @returns {string} */
   get shown() {
     if (this.hidden) return "";
@@ -162,12 +169,16 @@ export class El {
   }
 }
 
-/** @param {string} html one element @returns {El} as the page's `fromHtml` builds it */
-export function fromHtml(html) {
-  const template = new El("template");
-  template.innerHTML = html.trim();
-  return /** @type {El} */ (template.content.firstElementChild);
+/**
+ * Make it the document of the page's modules, which are imported after this and find it as a browser's.
+ * @returns {void}
+ */
+export function install() {
+  Object.assign(globalThis, {
+    document: { createElement: (/** @type {string} */ tag) => new El(tag), addEventListener() {}, get activeElement() { return doc.activeElement; } },
+    window: { getComputedStyle: () => ({ gridTemplateColumns: "1px 1px 1px 1px" }) },
+    Element: El, HTMLElement: El,
+    HTMLImageElement: class { static [Symbol.hasInstance](/** @type {any} */ el) { return el?.tag === "img"; } },
+    HTMLSelectElement: class { static [Symbol.hasInstance](/** @type {any} */ el) { return el?.tag === "select"; } },
+  });
 }
-
-/** `CSS.escape` for the names the page looks for: none of them needs escaping. */
-export const CSS = { escape: (/** @type {string} */ text) => text };

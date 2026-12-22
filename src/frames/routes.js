@@ -18,7 +18,7 @@ import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
 import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
-import { MAX_HIDDEN_ENTRIES, MAX_HIDDEN_STEPS } from "./service.js";
+import { MAX_HIDDEN_PHOTOS, MAX_HIDDEN_STEPS } from "./service.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -165,8 +165,8 @@ export function registerFrameRoutes(server, frames) {
     const photos = await frames.availablePhotos(ctx.params.name, reviewShape(ctx));
     // OpenPaper: which of them have renders, so the chooser says what comes without waiting (PIXD-190).
     const renders = clients.get(ctx.params.name).type === "openpaper" ? { renders: frames.renders.photoRenders(ctx.params.name) } : {};
-    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })), ...renders });
-  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape. OpenPaper adds the cached renders of those photos by guid; fits: the render this frame would show now", ok: "{photos: [{guid, taken}], renders?: {<guid>: [{look, mixing, kind, fits}]}}", errors: "400 invalid_shape" });
+    return server.answer({ photos: photos.map(({ guid, taken }) => ({ guid, taken })), excluded: frames.excludedPhotos(ctx.params.name, reviewShape(ctx)), ...renders });
+  }, { summary: "Available album photos for any frame, excluding hidden photos and honouring OpenPaper matching and fallback for the current shape or ?shape=portrait|landscape. excluded: why another photo that is not hidden is not among them. OpenPaper adds the cached renders of those photos by guid; fits: the render this frame would show now", ok: "{photos: [{guid, taken}], excluded: {<guid>: \"unreadable\" | \"format\"}, renders?: {<guid>: [{look, mixing, kind, fits}]}}", errors: "400 invalid_shape" });
 
   server.route("POST", "/api/v2/frames/clients/:name/test-card", async (ctx) => {
     clients.openPaperCard(ctx.params.name, true);
@@ -447,10 +447,10 @@ export function registerFrameRoutes(server, frames) {
       const guid = ctx.params.file.replace(/\.jpg$/, "");
       if (!/^[A-Za-z0-9-]{1,64}$/.test(guid))
         throw new HttpError(404, "unknown_photo", "No such photo");
-      return sendBinary(ctx, await frames.thumbnail(guid, ctx.query.get("source")), "image/jpeg", isSent(guid) ? "private, no-store" : "private, max-age=86400");
+      return sendBinary(ctx, await frames.thumbnail(guid, ctx.query.get("source"), ctx.query.get("size") === "large"), "image/jpeg", isSent(guid) ? "private, no-store" : "private, max-age=86400");
     },
     {
-      summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page. ?source=<smartPreview.source>: only of that version of the photo, the one its crop is for",
+      summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page (320 px; ?size=large: 1280 px). ?source=<smartPreview.source>: only of that version of the photo, the one its crop is for",
       ok: "image/jpeg",
       errors: "404 unknown_photo, 409 photo_changed",
     },
@@ -477,21 +477,6 @@ export function registerFrameRoutes(server, frames) {
         errors: "400 invalid_request, 401 unauthorized",
       },
     );
-
-  server.route(
-    "POST",
-    "/api/v2/frames/hidden/show",
-    async (ctx) => {
-      const answer = frames.showAgain(await ctx.body());
-      return server.answer({ ...answer, ...(await persisted()) });
-    },
-    {
-      summary: `Show left-out photos again in one step (PIXD-139; several at once, PIXD-200): each entry on every frame (scope all), on one frame (scope frame), or with the photo alone wherever it is left out. All or nothing: one entry that is not valid changes none, and a step that would take more than ${MAX_HIDDEN_ENTRIES} entries away is refused, so what a step answers always fits one request that puts it back. The lists change once: one rev, and a waiting frame is woken once. An entry that is not there changes nothing. An entry in one place may name the time it was left out at (at): it goes only while it still has that time; one that was shown again and left out anew meanwhile stays and is answered in kept. A photo sent to one frame is refused. step: see hide`,
-      body: `{entries: [{photo: <photoGuid>, scope?: "all" | "frame", frame?: <frame name>, at?}, …], step?} (1 to ${MAX_HIDDEN_ENTRIES} entries) | one photo as before: {photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}`,
-      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], kept: [the same], remaining: [the same], warning?} (changed: the entries that went, with the time each was left out at; kept: entries named with another time than they have, still there; remaining: every entry the named photos still have, in any place; warning: see accept)",
-      errors: "400 invalid_request, 404 unknown_client, 409 step_reused (the step id came before with another body)",
-    },
-  );
 
   const cropAnswer = "{guid, version, source, aspect, shape, image, mode: crop|fit, crop: {left, top, width, height}, share, rule, eyesOnThird, fallback, faces, confidence, largest, exceptions}";
   server.route("GET", "/api/v2/clients/:name/crops/:guid", async (ctx) => {
@@ -655,16 +640,16 @@ export function registerFrameRoutes(server, frames) {
 
   server.route(
     "POST",
-    "/api/v2/frames/hidden/hide",
+    "/api/v2/frames/hidden/set",
     async (ctx) => {
-      const answer = frames.hidePhotos(await ctx.body());
+      const answer = frames.setHidden(await ctx.body());
       return server.answer({ ...answer, ...(await persisted()) });
     },
     {
-      summary: `Leave photos out from the page in one step (PIXD-200): each entry of every frame (scope all) or of one frame (scope frame), with the rules of a frame's own hide: its playlist leaves the photo out from its next sync or fetch on, the iPad gets the lists in its answers, and a choice of the photo to come next is taken back. It needs no paired frame for scope all. All or nothing: one entry that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. An entry that is there already stays as it is, and a photo no longer in the album is taken too, as from a frame; a photo sent to one frame is refused. at puts an entry back with the time it had. step names the step (an id of the page's making, 8 to 64 letters, digits and dashes): a step pixdcon answered before is answered the same again and carried out once, so a page whose answer got lost can ask again; pixdcon remembers the last ${MAX_HIDDEN_STEPS} steps, until it restarts`,
-      body: `{entries: [{photo: <photoGuid>, scope: "all"} | {photo: <photoGuid>, scope: "frame", frame: <frame name>}, …], step?} (1 to ${MAX_HIDDEN_ENTRIES} entries; each may carry at: the time it was left out at, from a show answer)`,
-      ok: "{ok: true, rev, changed: [{guid, scope, frame, at, taken}], warning?} (changed: the entries that are new; warning: see accept)",
-      errors: "400 invalid_request, 404 unknown_client, 409 step_reused (the step id came before with another body)",
+      summary: `Change what the frames show, in one step (PIXD-212): photos hidden (hide true) or shown again (hide false), each on every frame ("all", which needs no paired frame) or on the frames named. The last action counts: a photo hidden on every frame and shown again on one stays hidden on the others, by their own lists. All or nothing: one change that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. A hidden photo leaves a frame's playlist from its next sync or fetch on, the iPad gets the lists in its answers, and a choice of the photo to come next is taken back. A photo no longer in the album is taken too; a photo sent to one frame is refused. undo takes back a step, named by its id, exactly; photos changed since then stay and are answered in kept. A step asked for again under its id is answered the same and carried out once. pixdcon remembers the last ${MAX_HIDDEN_STEPS} steps, until it restarts`,
+      body: `{step, rev?, changes: [{hide: true|false, frames: "all" | [<frame name>, …], photos: [<photoGuid>, …]}, …]} (at most ${MAX_HIDDEN_PHOTOS} photos in all, changes taken in order) | {step, undo: <step id>}; step: an id of the page's making, 8 to 64 letters, digits and dashes; rev: the hiddenRev the changes were worked out from, refused when it is no longer that`,
+      ok: "{ok: true, rev, changed: [<photoGuid>], kept: [<photoGuid>], hidden: [{guid, scope, frame, at, taken}], warning?} (changed: the photos whose places changed; hidden: the whole list now, as in the overview; warning: see accept)",
+      errors: "400 invalid_request, 404 unknown_client, 409 step_reused (the step id came before with another body) | step_unknown (the step to undo is no longer known) | hidden_changed (rev is not the lists' any more)",
     },
   );
 }

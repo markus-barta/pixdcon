@@ -18,7 +18,7 @@ import test from "node:test";
 // does not follow, as the device app's pages are in the client tests. What
 // these tests call needs no DOM.
 /** @type {any} */
-const { captionHtml, chipsHtml, factsHtml, hiddenSummaryHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+const { captionHtml, chipsHtml, factsHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
 const { bandHtml, formHtml, labelOf, syncRow, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
@@ -221,22 +221,6 @@ test("iPad settings v2 in the page: an int with named presets offers them with C
   assert.match(row("range_years"), /^data-key="range_years" data-kind="set"[\s\S]*Years/);
   assert.deepEqual([...row("range_years").matchAll(/type="checkbox"[^>]*value="([^"]*)"( checked)?/g)].map(([, value, checked]) => [value, Boolean(checked)]), [["2019", true], ["2021", false]]);
   assert.match(row("motion"), /Slow zoom[\s\S]*Weak/);
-});
-
-test("frames parts: the hidden photos are one line of the album's card (PIXD-200; the list of PIXD-139 is the chooser's hiding view): how many photos, and the way to them", () => {
-  const rows = [
-    { guid: "11111111-AAAA-4000-8000-000000000001", scope: "all", frame: null, at: 3, taken: "2023-07-01" },
-    // The same photo hidden for a frame too is one photo; one the album no longer has is in no grid and not counted.
-    { guid: "11111111-AAAA-4000-8000-000000000001", scope: "frame", frame: "inkplate6", at: 2, taken: "2023-07-01" },
-    { guid: "22222222-BBBB-4000-8000-000000000002", scope: "frame", frame: "inkplate6", at: 1, taken: null },
-  ];
-  const one = hiddenSummaryHtml(rows);
-  assert.equal(text(one), "1 photo hidden Show again…");
-  assert.match(one, /<button class="link" type="button" data-act="show-again" aria-haspopup="dialog">Show again…<\/button>$/);
-  assert.equal(text(hiddenSummaryHtml([...rows, { guid: "33333333-CCCC-4000-8000-000000000003", scope: "all", frame: null, at: 4, taken: "2024-05-17" }])), "2 photos hidden Show again…");
-  assert.equal(hiddenSummaryHtml([]), "", "nothing hidden: no line");
-  assert.equal(hiddenSummaryHtml([rows[2]]), "", "only a photo the album no longer has: no line");
-  assert.doesNotMatch(one, /<img|<li/, "no list of pictures on the page any more");
 });
 
 test("frame settings in the approved design (PIXD-140): a few choices as one segmented control, presets as dots on a line (labels thinned past 6), the night on a noon-to-noon band", () => {

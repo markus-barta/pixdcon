@@ -4,7 +4,7 @@
  * and the alert when its next picture was not rendered, the Rendering
  * section (what runs, what waits, what failed, the last ones), the Render
  * cache section (how full, which photo has which renders, the two ways to
- * delete) and a photo's renders on its tile in the chooser.
+ * delete) and a photo's renders on its tile in the gallery.
  *
  * Pure: answers in, HTML out; no DOM, no calls, no listeners. Everything
  * that comes from pixdcon is escaped here. Times that tick are left to the
@@ -25,8 +25,7 @@ import { clockShort, esc, grouped } from "../js/format.js";
 import { taken } from "./dates.js";
 import { isNew, lookOf, methodOf, renderName } from "./looks.js";
 import { openPaperCountdown } from "./openpaper.js";
-import { bytes, plural, whenText } from "./parts.js";
-import { thumbSrc } from "./picker.js";
+import { bytes, plural, thumbSrc, whenText } from "./parts.js";
 
 /** The comparison's quarters as they lie on the panel. */
 const QUARTER_WORDS = ["top left", "top right", "bottom left", "bottom right"];
@@ -660,10 +659,10 @@ export function cacheHtml(stats, list, view) {
   </div>`;
 }
 
-// --- the photo chooser: which renders a photo has ---------------------------------------------------------
+// --- the gallery: which renders a photo has ---------------------------------------------------------
 
 /**
- * A chooser tile's line of renders: the one that fits this frame's look
+ * A tile's line of renders: the one that fits this frame's look
  * (marked: the photo comes without waiting), else what it has, with "+n"
  * for the rest; or that it has none.
  *

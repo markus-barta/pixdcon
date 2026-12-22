@@ -6,7 +6,8 @@
  *                                                         another display or tab updates the page in place
  *   #/displays/<name>/recovery                            that display with its Troubleshooting open
  *   #/displays/<name>/enlarged      components/enlarged-preview.js over the page it was opened from
- *   #/photos                        pages/photos.js       Photos (PIXD-148): the album, its sync, the newest and the left-out photos
+ *   #/photos[/<frame>]              pages/photos.js       Photos (PIXD-148, PIXD-212): the album, its sync, and the gallery of all photos; with a
+ *                                                         frame's name that frame is chosen in it
  *   #/system[/<section>]            System (PIXD-149): health (pages/health.js), scenes, overlays and theme (pages/config.js
  *                                   views), config (pages/config-raw.js); a strip under the bar names the sections
  *
@@ -78,7 +79,8 @@ export function parseHash(hash) {
   }
   // What a display's entry in config.json holds is changed in its Display tab; a display is added under the list.
   if (first === "config" && second && second !== "add") return { route: "displays", params: { name: second, tab: "settings" }, nav: "displays" };
-  if (first === "photos" || (first === "displays" && second === "_house")) return { route: "photos", params: {}, nav: "photos" };
+  if (first === "photos") return { route: "photos", params: second ? { frame: second } : {}, nav: "photos" };
+  if (first === "displays" && second === "_house") return { route: "photos", params: {}, nav: "photos" };
   if (first === "config" && second === "add") return { route: "displays", params: { add: "1" }, nav: "displays" };
   if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
   // #/devices, an empty or unknown address open Displays.

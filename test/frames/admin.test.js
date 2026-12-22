@@ -257,22 +257,27 @@ test("admin page (PIXD-205): a paint asked for while the page or the pane paints
   }
 });
 
-test("Photos (PIXD-148): the album and the left-out photos are a page of their own, not a row of the Displays sidebar", async () => {
+test("Photos (PIXD-148, PIXD-212): the album and its gallery are a page of their own, not a row of the Displays sidebar; a frame's name in the address opens it for that frame", async () => {
   const photos = await readFile(new URL("../../web/js/pages/photos.js", import.meta.url), "utf8");
   const index = await readFile(new URL("../../web/index.html", import.meta.url), "utf8");
   assert.doesNotMatch(page, /_house|HOUSE|paintHouse|data-admin-house/, "no House row or pane in the admin");
-  // The page is a slot for the frames part, which shows its album card opened there.
-  assert.match(photos, /<div class="ph-slot" data-wall-frames data-album-page><\/div>/);
-  assert.match(frames, /Boolean\(root\?\.closest\("\[data-album-page\]"\)\)/, "the album card is open on the Photos page");
-  assert.match(frames, /else if \(act === "show-again"\) await showAgain\(button\);/);
-  // The route, the old House address, and the nav entry beside Displays.
-  assert.match(router, /if \(first === "photos" \|\| \(first === "displays" && second === "_house"\)\) return \{ route: "photos", params: \{\}, nav: "photos" \};/);
+  // The page is a slot for the frames part, which shows its album line and its gallery there, for the frame the
+  // address names or for all of them; the same page with another frame is not built anew.
+  assert.match(photos, /<div class="ph-slot" data-wall-frames><\/div>/);
+  assert.match(photos, /slot\?\.setAttribute\("data-album-page", params\.frame \?\? ""\);/);
+  assert.match(frames, /if \(slot\.hasAttribute\("data-album-page"\)\) gallery\?\.enter\(slot\.getAttribute\("data-album-page"\) \?\? ""\);/);
+  const parseHash = runInNewContext(`${router.slice(router.indexOf("export function parseHash"), router.indexOf("\n}\n", router.indexOf("export function parseHash")) + 2).replace("export ", "")}\nparseHash`, { SYSTEM_SECTIONS: [] });
+  const of = (/** @type {string} */ hash) => JSON.stringify(parseHash(hash));
+  assert.equal(of("#/photos"), JSON.stringify({ route: "photos", params: {}, nav: "photos" }));
+  assert.equal(of("#/photos/ipad%20wz"), JSON.stringify({ route: "photos", params: { frame: "ipad wz" }, nav: "photos" }));
+  assert.equal(of("#/displays/_house"), of("#/photos"), "the old House address");
+  // … and the nav entry beside Displays.
   assert.match(index, /<a href="#\/displays" data-nav="displays">Displays<\/a\s*><a href="#\/photos" data-nav="photos">Photos<\/a/);
 });
 
 test("admin frames (Codex on #84): the frames part marks the admin's chosen card itself, after it draws its cards, so Photos → Displays shows the right frame's controls at once", () => {
   const render = frames.slice(frames.indexOf("function render() {"), frames.indexOf("\n}\n", frames.indexOf("function render() {")));
-  assert.match(render, /paintCards\(now\);\s*tickText\(now\);[\s\S]*?const chosen = root\.closest\("\[data-admin-frame\]"\)\?\.getAttribute\("data-admin-frame"\) \?\? null;[\s\S]*?"data-admin-on", el\.getAttribute\("data-frame"\) === chosen \? "" : null\)/);
+  assert.match(render, /paintCards\(now\);\s*gallery\?\.paint\(\);\s*tickText\(now\);[\s\S]*?const chosen = root\.closest\("\[data-admin-frame\]"\)\?\.getAttribute\("data-admin-frame"\) \?\? null;[\s\S]*?"data-admin-on", el\.getAttribute\("data-frame"\) === chosen \? "" : null\)/);
 });
 
 test("admin page: the router opens #/displays, and another display or tab updates the page in place", () => {
@@ -513,8 +518,7 @@ test("PIXD-201: a device is drawn once, in devices.css, for the sidebar and the 
   const [index, admin, card, devices] = await Promise.all([web("index.html"), web("admin.css"), web("frames/frames.css"), web("frames/devices.css")]);
   const at = (/** @type {string} */ href) => index.indexOf(`href="${href}"`);
   assert.ok(at("/frames/frames.css") > 0 && at("/frames/frames.css") < at("/frames/devices.css") && at("/frames/devices.css") < at("/admin.css"));
-  // The chooser greys a hidden photo (PIXD-200): a photo, not a device.
-  for (const [name, css] of Object.entries({ admin, card: card.replace(/^\.pp-tile\[data-hidden\].*$/m, "") })) assert.doesNotMatch(css, /\.dv-(?:body|screen)\{(?!border-radius)|\.dv-body::|grayscale/, `${name}: no second drawing`);
+  for (const [name, css] of Object.entries({ admin, card })) assert.doesNotMatch(css, /\.dv-(?:body|screen)\{(?!border-radius)|\.dv-body::|grayscale/, `${name}: no second drawing`);
   // 320 × 400 mm outside, 200 × 268 mm of picture: upright, and across with the panel turned in it.
   const upright = /\.dv\[data-kind="openpaper"\] \.dv-screen\{inset:([\d.]+)% ([\d.]+)%;/.exec(devices);
   assert.deepEqual(upright?.slice(1).map(Number), [(100 * (400 - 268)) / 2 / 400, (100 * (320 - 200)) / 2 / 320]);
@@ -684,8 +688,8 @@ test("PIXD-191: every frame's pane holds between a phone and a wide window: the 
   assert.deepEqual([1200 - 832, 980 - 832], [368, 148]);
 });
 
-test("PIXD-191: small things said once: a title's sentence on its baseline, a link inside a sentence, Photos without room for a button it hides", async () => {
-  const [app, admin, config] = await Promise.all([web("app.css"), web("admin.css"), web("js/pages/config.js")]);
+test("PIXD-191: small things said once: a title's sentence on its baseline, a link inside a sentence", async () => {
+  const [app, config] = await Promise.all([web("app.css"), web("js/pages/config.js")]);
   // The sentence beside a page's title stands on the title's baseline with or without an icon before it.
   assert.match(app, /\n\.head\{display:flex;align-items:baseline;gap:16px;margin:0 0 20px;min-height:36px\}/);
   assert.match(app, /\n\.head \.sub\{[^}]*display:flex;align-items:baseline;gap:6px\}\n\.head \.sub > :is\(\.i,\.dot\)\{align-self:center\}/);
@@ -696,10 +700,4 @@ test("PIXD-191: small things said once: a title's sentence on its baseline, a li
   assert.doesNotMatch(config, /class="link" style=/);
   assert.match(config, /`<span>Name, type and IP address, and removing the device: in the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span>`/);
   assert.match(config, /To remove a device or change its IP or type, use the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span><\/div>/);
-  // Photos hides the album's Details button, so nothing is kept free for it there.
-  assert.match(admin, /\.ph-slot\[data-album-page\] \.p-frames \.fa-toggle\{display:none\}/);
-  assert.ok(admin.includes(".ph-slot[data-album-page] .p-frames .fx-album[data-open] :is(.fa-top,.fa-side-h){padding-right:0}"));
-  // … and it comes after the frames' stylesheet, whose strongest rule for that room weighs the same.
-  const index = await web("index.html");
-  assert.ok(index.indexOf('href="/frames/frames.css"') < index.indexOf('href="/admin.css"'));
 });
