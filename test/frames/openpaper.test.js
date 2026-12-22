@@ -1893,8 +1893,14 @@ async function photoOnDisk(s, whole = false) {
   const file = join(s.dir, "b.jpg");
   await (whole ? writeFile(file, "photo") : mkdir(file));
   s.photos[1].file = file;
-  const render = s.render.renderSpectra;
+  const { focus, renderSpectra: render } = s.render;
   const seen = { file, reads: 0 };
+  // Face detection is the first to read a photo.
+  s.render.focus = async (path, width, height) => {
+    if (path !== file) return focus(path, width, height);
+    seen.reads++;
+    return withPhoto(path, () => focus(path, width, height));
+  };
   s.render.renderSpectra = (path, options) => {
     if (path !== file || s.render.unread.has(path)) return render(path, options);
     seen.reads++;
@@ -2004,12 +2010,12 @@ test("OpenPaper broken photo: an unreadable file found out after the answer hold
   for (const guid of ["a", "c", "d"]) await op.rendered("paper", guid);
   await s.device.wake();
   const b = await photoOnDisk(s);
-  const render = s.render.renderSpectra;
+  const { focus } = s.render;
   /** @type {Array<() => void>} */
   let held = [];
-  s.render.renderSpectra = async (file, options) => {
+  s.render.focus = async (file, width, height) => {
     if (file === b.file) await new Promise((resolve) => held.push(() => resolve(undefined)));
-    return render(file, options);
+    return focus(file, width, height);
   };
   await s.clock.advance(3600_000);
   for (let wakes = 1; wakes <= 3; wakes++) {
@@ -2023,7 +2029,7 @@ test("OpenPaper broken photo: an unreadable file found out after the answer hold
     await s.clock.advance(s.device.sleep * 1000);
   }
   // Nobody asks for it again, so no later failure can hold the frame.
-  s.render.renderSpectra = (file, options) => (file === b.file ? Promise.reject(new Error("asked again")) : render(file, options));
+  s.render.focus = (file, width, height) => (file === b.file ? Promise.reject(new Error("asked again")) : focus(file, width, height));
   for (const guid of ["c", "d", "a", "c"]) {
     await synced(s);
     assert.equal((await s.device.wake()).status, 200, guid);
@@ -2213,7 +2219,147 @@ test("OpenPaper broken photo: a crop decision for a file that cannot be read is 
     for (const { status, body } of await ask()) assert.deepEqual([status, body.code], [503, "photo_unreadable"], JSON.stringify(body));
   assert.deepEqual([s.frames().faces.b, s.frames().faceFailures.size, s.album.rechecks.includes("b")], [undefined, 0, true]);
   s.render.focus = focus;
+  // Detection got through and the file fails right after it: no "analysis unavailable" to keep (PIXD-198).
+  const whole = await readFile(file);
+  await rm(file);
+  await mkdir(file);
+  for (const { status, body } of await ask()) assert.deepEqual([status, body.code], [503, "photo_unreadable"], JSON.stringify(body));
+  assert.deepEqual([s.frames().faces.b?.faces, s.frames().faces.b?.decisions], [0, {}]);
+  await rmdir(file);
+  await writeFile(file, whole);
   for (const { status, body } of await ask()) assert.deepEqual([status, body.mode, body.fallback], [200, "crop", null]);
+});
+
+test("OpenPaper broken photo: once a sync can read a file again only its read failures are forgotten; what else failed brings JJN at the third time (PIXD-198)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  await s.patch({ interval_min: 60, night: null, dither: "feedback" });
+  const op = s.frames().openpaper;
+  op.jobs.guard.memory = async () => 1024 ** 3;
+  for (const guid of ["a", "c"]) await op.rendered("paper", guid);
+  await s.device.wake();
+  const b = await photoOnDisk(s, true);
+  const render = s.render.renderSpectra;
+  s.render.renderSpectra = (file, options) =>
+    file === b.file && options.dither === "feedback" && !s.render.unread.has(file)
+      ? Promise.reject(new Error("synthetic render failure")) : render(file, options);
+  await s.clock.advance(3600_000);
+  const { key } = op.request("paper", "b");
+  const failure = () => {
+    const known = op.jobs.failures.get(key);
+    return [known?.count, known?.unread, known?.kind];
+  };
+  for (let count = 1; count <= 5; count++) {
+    if (count === 3) s.render.unread.add(b.file);
+    assert.equal((await s.device.wake()).status, count < 5 ? 304 : 200);
+    assert.deepEqual(failure(), count < 3 ? [count, undefined, "Render failed"] : [count, count - 2, "Photo file could not be read"]);
+    await s.clock.advance(s.device.sleep * 1000);
+  }
+  assert.equal(s.current()?.guid, "c", "passed by");
+  s.render.unread.clear();
+  await synced(s);
+  assert.deepEqual([failure(), op.jobs.stats().failures[0]?.error], [[2, undefined, "Render failed"], "Render failed"]);
+  await s.call("POST", "/api/v2/frames/clients/paper/next", { photo: "b" });
+  assert.equal((await s.device.wake()).status, 200, "nothing holds the third try back");
+  assert.deepEqual([s.current()?.guid, s.current()?.renderKey], ["b", op.request("paper", "b", false, true).key]);
+
+  // The delay that stays is the one of the last failure that counts.
+  for (const [order, count, last] of /** @type {const} */ ([["xrr", 1, 0], ["rxr", 1, 1], ["rrx", 1, 2], ["xrx", 2, 2], ["rr", undefined, undefined]])) {
+    await op.jobs.clear("b");
+    const from = s.clock.now();
+    for (const what of order) {
+      if (what === "r") s.render.unread.add(b.file);
+      else s.render.unread.clear();
+      await assert.rejects(op.rendered("paper", "b", false, true));
+      await s.clock.advance(3600_000);
+    }
+    await op.jobs.readable(key);
+    const known = op.jobs.failures.get(key);
+    assert.deepEqual([known?.count, known && (known.last - from) / 3600_000], [count, last], order);
+  }
+});
+
+for (const changed of [false, true])
+  test(`OpenPaper broken photo: with one eligible photo its comparison ends after three unreadable wakes too, for good${changed ? ", also when the photo's own picture is not there" : ""} (PIXD-198)`, async (t) => {
+    const s = await stack(t);
+    s.photos.splice(1);
+    const file = join(s.dir, "a.jpg");
+    await writeFile(file, "photo");
+    s.photos[0].file = file;
+    await s.patch({ interval_min: 60, night: null });
+    await s.device.wake();
+    const op = s.frames().openpaper;
+    await waitFor(() => !op.jobs.pending.size);
+    s.render.unread.add(file);
+    if (changed) await s.patch({ brightness: 1.1 });
+    await s.call("POST", "/api/v2/frames/clients/paper/comparison-card");
+    const card = () => [s.frames().clients.get("paper").testCard, op.playback("paper").card];
+    for (let count = 1; count <= 3; count++) {
+      await waitFor(() => !op.jobs.pending.size);
+      await s.clock.advance(400_000);
+      assert.equal((await s.device.wake()).status, 304);
+      assert.deepEqual(card(), count < 3 ? [true, "a"] : [false, null], `wake ${count}`);
+    }
+    assert.deepEqual([[...op.passedBy("paper")], op.photos("paper").length], [["a"], 1], "still the photo to try");
+    await s.call("POST", "/api/v2/frames/clients/paper/comparison-card");
+    assert.deepEqual(card(), [true, null], "asked for again: only the choice of a photo falls back on it");
+    await s.clock.advance(400_000);
+    assert.equal((await s.device.wake()).status, 304);
+    assert.deepEqual(card(), [false, null]);
+    s.render.unread.clear();
+    await synced(s);
+    assert.deepEqual([op.passedBy("paper").size, card()], [0, [false, null]], "the file is back, the comparison is not");
+    await s.clock.advance(400_000);
+    assert.equal((await s.device.wake()).status, changed ? 200 : 304);
+    assert.equal(s.frames().clients.get("paper").lastPicture?.key, op.request("paper", "a").key);
+  });
+
+test("OpenPaper broken photo: the page is told how many photos are passed by, apart from those in another format (PIXD-198)", async (t) => {
+  const s = await stack(t);
+  s.photos[3].width = 60; // the only landscape photo
+  await s.patch({ interval_min: 60, night: null, match_orientation: true });
+  await s.device.wake();
+  await photoOnDisk(s);
+  await synced(s);
+  const told = async () => {
+    const { clients } = (await s.call("GET", "/api/v2/frames")).body;
+    const { photos } = (await s.call("GET", "/api/v2/frames/clients/paper/photos")).body;
+    return [photos.map((/** @type {{guid: string}} */ p) => p.guid).join(""), clients[0].unreadablePhotos, clients[0].skippedPhotos.length];
+  };
+  assert.deepEqual(await told(), ["abc", 0, 0]);
+  await s.clock.advance(3600_000);
+  assert.equal(await wakesUntilChange(s, 6), 3);
+  assert.deepEqual(await told(), ["ac", 1, 0]);
+  s.frames().clients.hide("paper", "B", "device");
+  assert.deepEqual(await told(), ["ac", 0, 0], "a photo left out counts as that");
+  s.frames().clients.unhide("paper", "B", "device");
+  for (const guid of ["A", "C", "D"]) s.frames().clients.hide("paper", guid, "device");
+  assert.deepEqual(await told(), ["b", 0, 0], "passed by, yet offered: there is no other");
+});
+
+test("OpenPaper broken photo: a photo's shape that could not be read is read again the next time, a broken one keeps the album's (PIXD-198)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  const op = s.frames().openpaper;
+  const file = join(s.dir, "exif.png");
+  await asymmetricPhoto(file, true); // portrait, encoded as landscape
+  const whole = await readFile(file);
+  Object.assign(s.photos[1], { file, width: 80, height: 60 });
+  await s.patch({ match_orientation: true, orientation: 0, night: null });
+  // Too many open files or a disk error leave size, date and inode as they are.
+  const { fingerprint } = op;
+  op.fingerprint = (guid) => (guid === "b" ? "the same file" : fingerprint.call(op, guid));
+  op.aspects.clear();
+  await rm(file);
+  await mkdir(file);
+  const offered = async () => (await s.frames().availablePhotos("paper")).map((photo) => photo.guid).join("");
+  assert.equal(await offered(), "acd", "the album's word meanwhile");
+  assert.equal(op.aspects.has("b"), false);
+  await rmdir(file);
+  await writeFile(file, whole);
+  assert.equal(await offered(), "abcd");
+  op.aspects.clear();
+  await writeFile(file, "no picture");
+  assert.equal(await offered(), "acd");
+  assert.deepEqual(op.aspects.get("b"), { fingerprint: "the same file", aspect: 80 / 60 });
 });
 
 test("OpenPaper: renderer and calibration identity invalidate every cache key; source replacement at the same size also invalidates", async (t) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -295,6 +295,35 @@ test("smart content: broken pixels after readable metadata cache one whole-photo
   assert.deepEqual(d.exceptions, ["analysis unavailable"]);
   assert.equal(await cache.get(photo, input, entry), d);
   assert.equal(saves, 1);
+});
+
+test("smart content: a file that cannot be read gets no decision, and the real one once it can (PIXD-198)", async (t) => {
+  const { photo } = await fixture(t);
+  const whole = await readFile(photo.file);
+  let saves = 0;
+  const cache = new SmartCropCache(() => saves++);
+  // Too many open files or a disk error leave the file's fingerprint as it is.
+  const input = {
+    shape: tall,
+    version: SMART_VERSION,
+    aspect: "3x4",
+    source: fingerprint(photo),
+    slot: "sample/3x4",
+    manual: null,
+  };
+  for (const entry of [{ faces: 0, box: null }, { faces: 1, box: null, detections: [face(0.5)] }, { faces: 0, box: null, failed: true }]) {
+    const stored = /** @type {import("../../src/frames/service.js").FaceEntry} */ (entry);
+    saves = 0;
+    await rm(photo.file);
+    await mkdir(photo.file);
+    await assert.rejects(cache.get(photo, input, stored), { code: "PHOTO_READ_FAILED" });
+    assert.deepEqual([stored.decisions, saves, cache.pending.size], [{}, 0, 0]);
+    await rmdir(photo.file);
+    await writeFile(photo.file, whole);
+    const d = await cache.get(photo, input, stored);
+    assert.equal(d.fallback, stored.failed ? "analysis unavailable" : null);
+    assert.deepEqual([d.image, saves], [{ width: 1200, height: 600 }, 1]);
+  }
 });
 
 test("smart page: exception filter, guides and clamped move and resize", async (t) => {

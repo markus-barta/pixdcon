@@ -1023,8 +1023,8 @@ function pickerMarks(card) {
  * Why the chooser's grid holds fewer photos than the album. The server
  * decides which ones (`…/photos` leaves them out); this counts them for the
  * line that says so: left out of this frame (of it alone, or of every
- * frame), not readable (OpenPaper skips a photo after three failed decodes),
- * the rest in another format (OpenPaper's orientation match).
+ * frame), not readable (OpenPaper skips it, or passes it by for now), the
+ * rest in another format (OpenPaper's orientation match).
  *
  * @param {Card} card @param {number} offered
  */
@@ -1037,7 +1037,7 @@ function pickerWhy(card, offered) {
     album: Number(data?.album?.photos) || 0,
     offered,
     leftOut: left.size,
-    unreadable: (frame.skippedPhotos ?? []).length,
+    unreadable: (frame.skippedPhotos ?? []).length + (Number(frame.unreadablePhotos) || 0),
     matching: frame.settings?.match_orientation === true,
     fallback: frame.orientationFallback === true,
   });

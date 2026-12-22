@@ -231,7 +231,7 @@
       "test": "test/contract/scenes.test.js: PIXD-163:"
     },
     {
-      "site": "src/frames/album.js:599",
+      "site": "src/frames/album.js:605",
       "id": "timer:this.clock.every#1",
       "input": "the album sync interval (15 min) ticks",
       "metadata": "started flag; ticker handle",
@@ -239,7 +239,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:674",
+      "site": "src/frames/album.js:690",
       "id": "timer:this.clock.every#2",
       "input": "the first sync after the start delay",
       "metadata": "started flag; kick handle (cancelled after its first tick)",
@@ -247,7 +247,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:1182",
+      "site": "src/frames/album.js:1202",
       "id": "timer:this.clock.sleep#1",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -255,7 +255,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:307",
+      "site": "src/frames/album.js:311",
       "id": "iterate:for await#1",
       "input": "the body of one photo download, chunk by chunk",
       "metadata": "none of its own: the chunks belong to the download that is being read",
@@ -264,7 +264,7 @@
       "why": "read inside the download that asked for it, counted against MAX_PHOTO_BYTES and cut off there (PIXD-161); the download as a whole is fenced by the sync generation where its result is applied"
     },
     {
-      "site": "src/frames/album.js:1213",
+      "site": "src/frames/album.js:1233",
       "id": "timer:this.clock.sleep#2",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -272,7 +272,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1233",
+      "site": "src/frames/album.js:1253",
       "id": "fetch:this.deps.fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -280,7 +280,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1234",
+      "site": "src/frames/album.js:1254",
       "id": "fetch:fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -288,7 +288,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1260",
+      "site": "src/frames/album.js:1280",
       "id": "timer:this.clock.sleep#3",
       "input": "the timeout of one iCloud request",
       "metadata": "the request's own race",
@@ -762,7 +762,7 @@
       "test": "test/contract/frames-api.test.js: frames: hide a photo"
     },
     {
-      "site": "src/frames/openpaper.js:1157",
+      "site": "src/frames/openpaper.js:1175",
       "id": "then:this.rendered().catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -770,7 +770,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1240",
+      "site": "src/frames/openpaper.js:1258",
       "id": "then:previous.catch#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -778,7 +778,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1241",
+      "site": "src/frames/openpaper.js:1259",
       "id": "then:previous.catch().then#1",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -786,7 +786,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1118",
+      "site": "src/frames/openpaper.js:1136",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -794,7 +794,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:1118",
+      "site": "src/frames/openpaper.js:1136",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "Delayed research warm-up after service startup",
       "metadata": "One startup deadline and service AbortController",
@@ -802,7 +802,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: startup and DELETE"
     },
     {
-      "site": "src/frames/openpaper.js:1366",
+      "site": "src/frames/openpaper.js:1384",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -810,7 +810,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: accepted BMP"
     },
     {
-      "site": "src/frames/openpaper.js:1367",
+      "site": "src/frames/openpaper.js:1385",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "OpenPaper request, render result or 8 s render deadline",
       "metadata": "frame identity, saved photo/ETag, settings revision and render cache key",
@@ -882,7 +882,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper: comparison card requires a visible photo"
     },
     {
-      "site": "src/frames/openpaper.js:1196",
+      "site": "src/frames/openpaper.js:1214",
       "id": "then:this.rendered().catch#2",
       "input": "Speculative current/next render completion or decode failure",
       "metadata": "Frame identity, renderer/calibration/source key and current selection",
@@ -890,7 +890,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper broken photo: rendering ahead, previews, samples and HEAD never count a decode failure"
     },
     {
-      "site": "src/frames/openpaper.js:1142",
+      "site": "src/frames/openpaper.js:1160",
       "id": "then:this.warm().catch#1",
       "input": "Speculative EXIF metadata inspection and warm completion or failure",
       "metadata": "Frame identity, source fingerprint and current orientation/filter settings",
@@ -1042,7 +1042,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/openpaper.js:1603",
+      "site": "src/frames/openpaper.js:1621",
       "id": "timer:this.deps.clock.sleep#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1050,7 +1050,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/openpaper.js:1603",
+      "site": "src/frames/openpaper.js:1621",
       "id": "then:this.deps.clock.sleep().then#3",
       "input": "Render grace period before the fixed eight-second request deadline",
       "metadata": "Request arrival, active flag, frame and wake snapshot",
@@ -1125,7 +1125,7 @@
       "test": "test/frames/spectra-samples.test.js: Spectra samples (B6): the dot crop is taken where the picture has dots to show"
     },
     {
-      "site": "src/frames/render-jobs.js:477",
+      "site": "src/frames/render-jobs.js:487",
       "id": "then:after.work.catch#1",
       "input": "a render that was let go and stopped has settled. Its marker is removed by then, or one of two things left it: the volume held the removal longer than the guard waits (5 s), so the marker is still there and its removal stays owed for the key (render-guard.js `owed`); or the removal itself failed (an I/O error other than \"not there\", EIO for one), which the guard logs (\"Cannot clear OpenPaper render marker\") and swallows (render-guard.js `remove`), so the marker is still there and nothing is owed for it",
       "metadata": "the render key, and the job that took the stopped one's place in the queue when its picture was asked for again: its own claims (the frames its requests are for, the frames a caller waits for), its priority",

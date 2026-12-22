@@ -878,6 +878,7 @@ export class FramesService {
         effectiveOrientation: openPaperOrientation(this.clients.get(client.name)),
         orientationFallback: this.openpaper.selection(client.name).fallback,
         skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
+        unreadablePhotos: this.openpaper.selection(client.name).passed,
         cardKey:client.testCard ? `${this.openpaper.comparisonPhoto(client.name) ? "comparison" : "test"}-${this.openpaper.key(client.name,this.openpaper.comparisonPhoto(client.name)??"test-card")}-${client.settingsRev}` : null,
       } : client.type === "ipad" && this.clients.get(client.name).settings.fit === "smart"
         ? { ...client, smartPreview: this.#tabletPreview(client.name) } : client),

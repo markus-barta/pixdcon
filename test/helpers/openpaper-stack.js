@@ -11,7 +11,7 @@ import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
 import { decodeSent } from "../../src/frames/sent-photos.js";
 import { encodeBmp, spectraPreview } from "../../src/frames/spectra.js";
-import { FakeOpenPaper } from "./openpaper-frame.js";
+import { FakeOpenPaper, noFaces } from "./openpaper-frame.js";
 import { requireNetGuard } from "./harness.js";
 
 export const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -100,7 +100,7 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
       await control?.research?.start();
       return decodeSent(file);
     },
-    focus: async () => ({ box: null, faces: 0 }),
+    focus: noFaces,
     thumbnail: async () => Buffer.from("thumb"),
     /** @returns {Promise<Buffer>} */
     renderSpectra: async (

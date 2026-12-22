@@ -10,8 +10,27 @@
  */
 import assert from "node:assert/strict";
 import { request } from "node:http";
+import { SMART_VERSION } from "../../src/frames/smart-crop.js";
 
 export const BODY_TRANSFER_MS = 9000;
+
+/** A photo that is only a name has no file for Smart fill to look at (PIXD-198),
+ * so its double of the face detection also says what Smart fill makes of it:
+ * the whole photo.
+ * @param {number} width @param {number} height */
+export function wholePhoto(width, height) {
+  /** @type {import("../../src/frames/smart-crop.js").Decision} */
+  const whole = {
+    image: { width, height }, faces: [], confidence: null, largest: 0, exceptions: [], rule: "fit", eyesOnThird: false,
+    mode: "fit", crop: { left: 0, top: 0, width, height }, share: 1, fallback: null,
+  };
+  return { [`${SMART_VERSION}/3x4`]: whole, [`${SMART_VERSION}/4x3`]: whole };
+}
+
+/** Face detection where a photo is a name ("a") or, in some tests, a path to a real file.
+ * @param {string} file @param {number} width @param {number} height @returns {Promise<import("../../src/frames/service.js").FaceEntry>} */
+export const noFaces = async (file, width, height) =>
+  ({ box: null, faces: 0, ...(file.includes("/") ? {} : { decisions: wholePhoto(width, height) }) });
 class TransportFailure extends Error {}
 
 /** @param {Buffer} bmp */

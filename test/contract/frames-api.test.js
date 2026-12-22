@@ -26,6 +26,7 @@ import { PRESETS_REV, preset } from "../../src/frames/looks.js";
 import { looksView } from "../../src/frames/openpaper-admin.js";
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
 import { requireNetGuard, waitFor } from "../helpers/harness.js";
+import { wholePhoto } from "../helpers/openpaper-frame.js";
 
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
@@ -81,7 +82,7 @@ function fakeRender() {
     },
     renderWedge: async (/** @type {Record<string, unknown>} */ options) => Buffer.from(`WEDGE ${options.gamma}`),
     sentPhoto: decodeSent,
-    focus: async () => ({ box: { x: 0.4, y: 0.3, w: 0.2, h: 0.2 }, faces: 1 }),
+    focus: async (/** @type {string} */ _file, /** @type {number} */ width, /** @type {number} */ height) => ({ box: { x: 0.4, y: 0.3, w: 0.2, h: 0.2 }, faces: 1, decisions: wholePhoto(width, height) }),
     thumbnail: async (/** @type {unknown} */ file) => Buffer.from(`JPEG ${file}`),
   };
 }

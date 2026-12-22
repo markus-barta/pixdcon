@@ -66,8 +66,8 @@ import { HttpError } from "../core/errors.js";
  * @typedef {{frame:string, page:boolean, keys:Set<string>}} Holder */
 /** @typedef {{id:string,guid:string,look:string,mixing:string,kind:string,frame:string,ms:number,at:number,ok:boolean,error?:string}} Recent */
 /** `unread`: how many of the `count` attempts could not read the photo's file. They hold a retry back like any other
- * failure and say nothing about the method (`methodFailures`).
- * @typedef {{guid:string,count:number,last:number,kind:string,unread?:number}} Failure */
+ * failure and say nothing about the method (`methodFailures`). `other`: the last of the others, once one of them came after it.
+ * @typedef {{guid:string,count:number,last:number,kind:string,unread?:number,other?:{last:number,kind:string}}} Failure */
 /** A frame's own holder. A frame's name has no slash (clients.js NAME), so no page's holder is taken for it.
  * @param {string} frame */
 export const frameHolder = (frame) => `frame/${frame}`;
@@ -148,6 +148,16 @@ export class RenderJobs {
    * @param {string} key */
   lastUnread(key) {
     return this.failures.get(key)?.kind === FAILURE_KINDS.get(PHOTO_READ_FAILED);
+  }
+
+  /** The photo's file can be read again: the attempts that could not read it go, with the delay they caused. What
+   * else failed still counts against the method, and waits out its own delay.
+   * @param {string} key */
+  async readable(key) {
+    const failure = this.failures.get(key);
+    const count = this.methodFailures(key);
+    if (failure && count) this.failures.set(key, { guid: failure.guid, count, ...(failure.other ?? { last: failure.last, kind: failure.kind }) });
+    else await this.retry(key);
   }
 
   /** @param {string} key */
@@ -544,12 +554,15 @@ export class RenderJobs {
       ) {
         const before = this.failures.get(key);
         const unread = (before?.unread ?? 0) + (code === PHOTO_READ_FAILED ? 1 : 0);
+        const other = !before || code !== PHOTO_READ_FAILED ? undefined
+          : this.lastUnread(key) ? before.other : { last: before.last, kind: before.kind };
         await this.#record(key, {
           guid,
           count: (before?.count ?? 0) + 1,
           last: this.deps.clock.now(),
           kind: FAILURE_KINDS.get(code ?? "") ?? "Render failed",
           ...(unread ? { unread } : {}),
+          ...(other ? { other } : {}),
         });
         this.failed.set(key, { look, mixing, frame: job.frame, kind });
       }
