@@ -90,6 +90,7 @@ test("harness: every scene loads in the controller's process", async (t) => {
     "pixoo/home2.js",
     "pixoo/home3.js",
     "pixoo/health.js",
+    "pixoo/power_price.js",
   ];
   for (const file of files) {
     const namespace = await import(pathToFileURL(join(scenesDir, file)).href);
@@ -218,6 +219,18 @@ test("home3--night-car-away-battery-discharging", async (t) => {
 test("home3--no-data-after-start", async (t) => {
   await goldenCase(t, "home3--no-data-after-start");
 });
+// PIXD-203: Markus's price display from Node-RED
+for (const state of [
+  "winter-morning-battery-charging",
+  "winter-evening-peak-over-20-cents",
+  "summer-afternoon-negative-prices",
+  "no-data-after-start",
+  "prices-only-from-awattar",
+]) {
+  test(`power_price--${state}`, async (t) => {
+    await goldenCase(t, `power_price--${state}`);
+  });
+}
 
 /** @param {import('node:test').TestContext} t @param {string} name */
 async function goldenCase(t, name) {

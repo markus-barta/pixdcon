@@ -447,6 +447,9 @@ test("OpenPaper page: list/card preview identity changes with delivered photo an
 });
 
 test("OpenPaper page wiring: actual sidebar follows showing.previewKey", async () => {
+  const { turnOf } = await import(
+    new URL("../../web/js/view/displays-model.js", import.meta.url).href
+  );
   const { openPaperPreview } = await import(
     new URL("../../web/frames/openpaper.js", import.meta.url).href
   );
@@ -462,10 +465,12 @@ test("OpenPaper page wiring: actual sidebar follows showing.previewKey", async (
   const thumb = new Function(
     "framesData",
     "openPaperPreview",
+    "turnOf",
     `return (${thumbSource});`,
   )(
     () => ({ render: { frames: { paper: { showing: { previewKey: key } } } } }),
     openPaperPreview,
+    turnOf,
   );
   const frame = {
     name: "paper",

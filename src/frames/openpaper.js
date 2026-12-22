@@ -1214,9 +1214,12 @@ export class OpenPaperFrames {
       void this.rendered(name, guid, false, true, false, { reason: guid === current ? "current" : "next" }).catch(() => {});
     }
   }
-  /** @param {string} name @param {string|null} [guid] */
-  async preview(name, guid = null) {
+  /** @param {string} name @param {string|null} [guid] @param {string|null} [hangs] see FramesService.preview */
+  async preview(name, guid = null, hangs = null) {
     await this.refreshAspects(name);
+    // From here to the render's own options nothing waits: they are for the way read here.
+    if (hangs !== null && hangs !== String(openPaperOrientation(this.client(name)).buffer))
+      throw new HttpError(409, "turned", "The frame hangs another way now");
     if (guid && this.deps.album.photo(guid) && !this.photoFor(name, guid))
       throw new HttpError(404, "unknown_photo", "No such photo for this frame");
     const card = !guid && this.playback(name).card;

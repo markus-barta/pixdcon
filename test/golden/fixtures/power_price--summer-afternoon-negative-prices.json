@@ -1,0 +1,107 @@
+{
+  "name": "power_price--summer-afternoon-negative-prices",
+  "scene": "power_price",
+  "deviceType": "pixoo",
+  "timeZone": "Europe/Vienna",
+  "settings": {
+    "solar_forecast_topic": "home/test/solar-forecast"
+  },
+  "http": [
+    {
+      "url": "https://air-quality-api.open-meteo.com/v1/air-quality*",
+      "body": {
+        "hourly": {
+          "time": [
+            1783202400,
+            1783206000,
+            1783209600,
+            1783213200,
+            1783216800,
+            1783220400,
+            1783224000,
+            1783227600,
+            1783231200,
+            1783234800,
+            1783238400,
+            1783242000,
+            1783245600,
+            1783249200,
+            1783252800
+          ],
+          "uv_index": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            2,
+            4,
+            5,
+            7,
+            7.6,
+            7.4,
+            6.2
+          ]
+        }
+      }
+    }
+  ],
+  "frames": 1,
+  "now": "2026-07-05T13:20:00+02:00",
+  "mqtt": [
+    {
+      "topic": "homeassistant/sun/sun/elevation",
+      "payload": "65"
+    },
+    {
+      "topic": "homeassistant/sensor/epex_spot_data_market_price/data",
+      "payload": "[{\"start_time\":\"2026-07-04T22:00:00.000Z\",\"end_time\":\"2026-07-04T23:00:00.000Z\",\"price_per_kwh\":0.062},{\"start_time\":\"2026-07-04T23:00:00.000Z\",\"end_time\":\"2026-07-05T00:00:00.000Z\",\"price_per_kwh\":0.051},{\"start_time\":\"2026-07-05T00:00:00.000Z\",\"end_time\":\"2026-07-05T01:00:00.000Z\",\"price_per_kwh\":0.044000000000000004},{\"start_time\":\"2026-07-05T01:00:00.000Z\",\"end_time\":\"2026-07-05T02:00:00.000Z\",\"price_per_kwh\":0.039},{\"start_time\":\"2026-07-05T02:00:00.000Z\",\"end_time\":\"2026-07-05T03:00:00.000Z\",\"price_per_kwh\":0.037000000000000005},{\"start_time\":\"2026-07-05T03:00:00.000Z\",\"end_time\":\"2026-07-05T04:00:00.000Z\",\"price_per_kwh\":0.042},{\"start_time\":\"2026-07-05T04:00:00.000Z\",\"end_time\":\"2026-07-05T05:00:00.000Z\",\"price_per_kwh\":0.068},{\"start_time\":\"2026-07-05T05:00:00.000Z\",\"end_time\":\"2026-07-05T06:00:00.000Z\",\"price_per_kwh\":0.081},{\"start_time\":\"2026-07-05T06:00:00.000Z\",\"end_time\":\"2026-07-05T07:00:00.000Z\",\"price_per_kwh\":0.055999999999999994},{\"start_time\":\"2026-07-05T07:00:00.000Z\",\"end_time\":\"2026-07-05T08:00:00.000Z\",\"price_per_kwh\":0.024},{\"start_time\":\"2026-07-05T08:00:00.000Z\",\"end_time\":\"2026-07-05T09:00:00.000Z\",\"price_per_kwh\":0.006},{\"start_time\":\"2026-07-05T09:00:00.000Z\",\"end_time\":\"2026-07-05T10:00:00.000Z\",\"price_per_kwh\":0},{\"start_time\":\"2026-07-05T10:00:00.000Z\",\"end_time\":\"2026-07-05T11:00:00.000Z\",\"price_per_kwh\":-0.013000000000000001},{\"start_time\":\"2026-07-05T11:00:00.000Z\",\"end_time\":\"2026-07-05T12:00:00.000Z\",\"price_per_kwh\":-0.084},{\"start_time\":\"2026-07-05T12:00:00.000Z\",\"end_time\":\"2026-07-05T13:00:00.000Z\",\"price_per_kwh\":-0.125},{\"start_time\":\"2026-07-05T13:00:00.000Z\",\"end_time\":\"2026-07-05T14:00:00.000Z\",\"price_per_kwh\":-0.231},{\"start_time\":\"2026-07-05T14:00:00.000Z\",\"end_time\":\"2026-07-05T15:00:00.000Z\",\"price_per_kwh\":-0.042},{\"start_time\":\"2026-07-05T15:00:00.000Z\",\"end_time\":\"2026-07-05T16:00:00.000Z\",\"price_per_kwh\":0.008},{\"start_time\":\"2026-07-05T16:00:00.000Z\",\"end_time\":\"2026-07-05T17:00:00.000Z\",\"price_per_kwh\":0.059000000000000004},{\"start_time\":\"2026-07-05T17:00:00.000Z\",\"end_time\":\"2026-07-05T18:00:00.000Z\",\"price_per_kwh\":0.11699999999999999},{\"start_time\":\"2026-07-05T18:00:00.000Z\",\"end_time\":\"2026-07-05T19:00:00.000Z\",\"price_per_kwh\":0.16399999999999998},{\"start_time\":\"2026-07-05T19:00:00.000Z\",\"end_time\":\"2026-07-05T20:00:00.000Z\",\"price_per_kwh\":0.142},{\"start_time\":\"2026-07-05T20:00:00.000Z\",\"end_time\":\"2026-07-05T21:00:00.000Z\",\"price_per_kwh\":0.10300000000000001},{\"start_time\":\"2026-07-05T21:00:00.000Z\",\"end_time\":\"2026-07-05T22:00:00.000Z\",\"price_per_kwh\":0.077}]"
+    },
+    {
+      "topic": "homeassistant/sensor/solar_production_daily/state",
+      "payload": "31.2"
+    },
+    {
+      "topic": "home/test/solar-forecast",
+      "payload": "[0,0,0,0,0,100,600,1700,3100,4600,5900,6800,7200,7000,6300,5200,3900,2500,1200,400,0,0,0,0]"
+    },
+    {
+      "topic": "home/ke/sonnenbattery/status",
+      "payload": "{\"USOC\":100,\"BatteryCharging\":false,\"BatteryDischarging\":false}"
+    }
+  ],
+  "boilerHistory": {
+    "day": "2026-07-05",
+    "hours": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4.4,
+      5.6,
+      6.9,
+      7.3,
+      2.2,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "last": 31
+  },
+  "note": "Summer afternoon with minus eight cents, green points under the line for negative hours, solar columns against the dark forecast and a full battery."
+}
