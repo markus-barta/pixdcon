@@ -24,8 +24,9 @@ const WALK_DAYS = 30;
 const MAX_POINTS = 20_000;
 /** A frame that says its own percentage often is recorded at most this often, unless it or the charging changed. */
 const OWN_EVERY_MS = HOUR;
-/** On batteries the voltage recovers by less than this at rest; more, from one wake-up to the next, is another set or a charge. */
-const JUMP_VOLTS = 0.12;
+/** From one wake-up to the next the voltage rises by no more than this beside its recovery from busy hours; more is another
+ * set or a charge. */
+const JUMP_VOLTS = 0.1;
 /** The frame does not draw below this, whatever the batteries are. */
 const CUTOFF_VOLTS = 4;
 /** Compared days, and percent points spent in them, before the figures count as this frame's own; never asked for longer than two weeks. */
@@ -60,8 +61,9 @@ export const KINDS = {
  * makers say: 40 to 50 days at a picture an hour on 3 Ah for one frame with this panel, six months at a picture a day
  * for the OpenPaper. */
 const TYPICAL = { wake: [8, 6], picture: [22, 12], day: [185, 120] };
-/** Percent points the voltage sags for each picture a day the frame is made to draw. */
-const TYPICAL_SAG = [0.08, 0.1];
+/** Volts the set sags for each picture a day the frame is made to draw: typically, and the most that is looked at. */
+const TYPICAL_SAG = 0.00125;
+const MOST_SAG = 0.005;
 
 /** @param {unknown} kind @returns {kind is Kind} */
 export const isKind = (kind) => typeof kind === "string" && Object.hasOwn(KINDS, kind);
@@ -89,19 +91,33 @@ function median(values) {
 /** @param {Point} p */
 const onBatteries = (p) => p.usb !== true && p.charging !== true;
 
-/** The points on batteries, in stretches in which nothing was charged or exchanged. @param {Point[]} points */
+/** How busy a frame is, in pictures a day, a while after a wake-up: what it was then, and the picture it may have drawn,
+ * both forgotten over SAG_MS. @param {number} load @param {boolean} draws @param {number} ms */
+const loadAfter = (load, draws, ms) => (load + (draws ? DAY / SAG_MS : 0)) * Math.exp(-ms / SAG_MS);
+
+/** The points on batteries, in stretches in which nothing was charged or exchanged, each with how busy the frame was.
+ * @param {Point[]} points @returns {Array<Array<{point: Point, volts: number, load: number, drawn: boolean}>>} `drawn`: a picture since the one before */
 export function stretches(points) {
-  /** @type {Point[][]} */
+  /** @type {ReturnType<typeof stretches>} */
   const all = [];
-  /** @type {Point|null} */
+  /** @type {{point: Point, volts: number, load: number}|null} */
   let last = null;
-  for (const p of points) {
-    if (p.volts === undefined) continue;
-    if (onBatteries(p)) {
-      if (last && last.volts !== undefined && p.volts - last.volts < JUMP_VOLTS) all[all.length - 1].push(p);
-      else all.push([p]);
-      last = p;
-    } else last = null;
+  for (const point of points) {
+    const { volts } = point;
+    if (volts === undefined) continue;
+    if (!onBatteries(point)) {
+      last = null;
+      continue;
+    }
+    const drawn = last !== null && drew(last.point, point);
+    /** @type {number} */
+    let load = last ? loadAfter(last.load, drawn, point.at - last.point.at) : 0;
+    if (last && volts - last.volts < JUMP_VOLTS + MOST_SAG * Math.max(0, last.load - load)) all[all.length - 1].push({ point, volts, load, drawn });
+    else {
+      load = 0;
+      all.push([{ point, volts, load, drawn: false }]);
+    }
+    last = { point, volts, load };
   }
   return all;
 }
@@ -143,8 +159,9 @@ function solveAbove(a, b, floor) {
 
 /**
  * What a wake-up, a picture and a day cost, in percent points of a set, and how far the voltage sags when the frame is
- * busy. The percentage at each day's middle is the start of its stretch, less the wake-ups, pictures and days since,
- * less the sag; the unknown figures start as typical ones, each as unsure as it is, and the days move them. Only
+ * busy. The percentage at each day's middle, from the voltage it would have rested, is the start of its stretch, less
+ * the wake-ups, pictures and days since. The costs start as typical ones, each as unsure as it is, and the days move
+ * them. The sag is not linear in percent, so a row of sags is tried, and each counts by how well the days fit it. Only
  * differences within a stretch count: where it began is not known. A voltage above the curve's end is no evidence that
  * nothing was spent, so such a day is left out.
  *
@@ -152,51 +169,74 @@ function solveAbove(a, b, floor) {
  */
 export function costOf(points, kind) {
   const { joules, unsure, curve } = KINDS[kind];
-  const typical = [...[TYPICAL.wake, TYPICAL.picture, TYPICAL.day].map(([mean, sd]) => [(mean / joules) * 100, (sd / joules) * 100]), TYPICAL_SAG];
+  const typical = [TYPICAL.wake, TYPICAL.picture, TYPICAL.day].map(([mean, sd]) => [(mean / joules) * 100, (sd / joules) * 100]);
   const noise = (unsure / 2) ** 2;
-  const a = typical.map(([, sd], i) => typical.map((_, j) => (i === j ? 1 / sd ** 2 : 0)));
-  const b = typical.map(([mean, sd]) => mean / sd ** 2);
   let wakes = 0;
   let pictures = 0;
   let days = 0;
-  let load = 0;
-  for (const run of stretches(points)) {
-    let drawn = 0;
-    load = 0;
-    /** Per day: wake-ups, pictures and days since the stretch began, how busy the frame is (pictures a day), percent. @type {Map<number, number[][]>} */
+  const runs = stretches(points);
+  /** Per stretch and day, the middle of: wake-ups, pictures and days since the stretch began, volts, load. @type {number[][][]} */
+  const stretchRows = [];
+  for (const run of runs) {
+    /** @type {Map<number, number[][]>} */
     const byDay = new Map();
-    run.forEach((p, i) => {
-      if (i) {
-        const draws = drew(run[i - 1], p);
-        load = load * Math.exp((run[i - 1].at - p.at) / SAG_MS) + (draws ? DAY / SAG_MS : 0);
-        if (draws) drawn++;
-      }
-      const day = Math.floor((p.at - run[0].at) / DAY);
-      const volts = p.volts ?? 0;
-      const row = [i, drawn, (p.at - run[0].at) / DAY, load, volts / CELLS >= curve[0][0] ? NaN : percentOf(volts, kind)];
-      const list = byDay.get(day);
+    let drawn = 0;
+    run.forEach((one, i) => {
+      if (one.drawn) drawn++;
+      const age = (one.point.at - run[0].point.at) / DAY;
+      const row = [i, drawn, age, one.volts, one.load];
+      const list = byDay.get(Math.floor(age));
       if (list) list.push(row);
-      else byDay.set(day, [row]);
+      else byDay.set(Math.floor(age), [row]);
     });
-    pictures += drawn;
-    wakes += run.length - 1 - drawn;
-    const rows = [...byDay.values()].filter((list) => list.every((row) => !Number.isNaN(row[4])))
+    const rows = [...byDay.values()].filter((list) => list.every((row) => row[3] / CELLS < curve[0][0]))
       .map((list) => [0, 1, 2, 3, 4].map((k) => median(list.map((row) => row[k]))));
     if (rows.length < 2) continue;
     days += rows[rows.length - 1][2] - rows[0][2];
-    const middle = [0, 1, 2, 3, 4].map((k) => rows.reduce((sum, row) => sum + row[k], 0) / rows.length);
-    for (const row of rows) {
-      const x = [0, 1, 2, 3].map((k) => middle[k] - row[k]);
-      for (let i = 0; i < 4; i++) {
-        for (let j = 0; j < 4; j++) a[i][j] += (x[i] * x[j]) / noise;
-        b[i] += (x[i] * (row[4] - middle[4])) / noise;
-      }
-    }
+    pictures += drawn;
+    wakes += run.length - 1 - drawn;
+    stretchRows.push(rows);
   }
-  // Nothing costs less than nothing: at least a tenth of the typical figure. The sag may be none.
-  const x = solveAbove(a, b, typical.map(([mean], i) => (i < 3 ? mean / 10 : 0)));
-  const spread = solve(a, b).inverse;
-  return { cost: x.slice(0, 3), sag: x[3], load, spread, typical: typical.slice(0, 3).map(([mean]) => mean), wakes, pictures, days };
+  const floor = typical.map(([mean]) => mean / 10);
+  /** @type {Array<{sag: number, cost: number[], misfit: number, spread: number[][]}>} */
+  const tried = [];
+  for (let sag = 0; sag <= MOST_SAG + 1e-9; sag += MOST_SAG / 40) {
+    const a = typical.map(([, sd], i) => typical.map((_, j) => (i === j ? 1 / sd ** 2 : 0)));
+    const b = typical.map(([mean, sd]) => mean / sd ** 2);
+    /** @type {Array<[number[], number]>} */
+    const compared = [];
+    for (const rows of stretchRows) {
+      const percent = rows.map((row) => percentOf(row[3] + sag * row[4], kind));
+      const middle = [0, 1, 2].map((k) => rows.reduce((sum, row) => sum + row[k], 0) / rows.length);
+      const mean = percent.reduce((sum, one) => sum + one, 0) / rows.length;
+      rows.forEach((row, r) => {
+        const x = middle.map((m, k) => m - row[k]);
+        const y = percent[r] - mean;
+        compared.push([x, y]);
+        for (let i = 0; i < 3; i++) {
+          for (let j = 0; j < 3; j++) a[i][j] += (x[i] * x[j]) / noise;
+          b[i] += (x[i] * y) / noise;
+        }
+      });
+    }
+    // Nothing costs less than nothing: at least a tenth of the typical figure.
+    const cost = solveAbove(a, b, floor);
+    let misfit = ((sag - TYPICAL_SAG) / TYPICAL_SAG) ** 2;
+    typical.forEach(([mean, sd], i) => { misfit += ((cost[i] - mean) / sd) ** 2; });
+    for (const [x, y] of compared) misfit += (y - x.reduce((sum, one, i) => sum + one * cost[i], 0)) ** 2 / noise;
+    tried.push({ sag, cost, misfit, spread: solve(a, b).inverse });
+  }
+  const best = Math.min(...tried.map(({ misfit }) => misfit));
+  const weight = tried.map(({ misfit }) => Math.exp((best - misfit) / 2));
+  const all = weight.reduce((sum, one) => sum + one, 0);
+  /** @param {(one: (typeof tried)[number]) => number} of */
+  const mean = (of) => tried.reduce((sum, one, i) => sum + weight[i] * of(one), 0) / all;
+  const cost = [0, 1, 2].map((i) => mean((one) => one.cost[i]));
+  return {
+    cost, sag: mean((one) => one.sag),
+    spread: cost.map((_, i) => cost.map((__, j) => mean((one) => one.spread[i][j] + (one.cost[i] - cost[i]) * (one.cost[j] - cost[j])))),
+    typical: typical.map(([one]) => one), wakes, pictures, days, load: runs[runs.length - 1]?.at(-1)?.load ?? 0,
+  };
 }
 
 /** A new picture was drawn between two wake-ups. A frame that holds none after a failed fetch (empty tag) drew none. @param {Point} before @param {Point} after */
@@ -204,8 +244,9 @@ const drew = (before, after) => before.tag !== undefined && !!after.tag && befor
 
 /** How often a frame wakes and draws, as it is set now: a month of its schedule walked through, in which a change that
  * would fall into the night waits for its end (playlist.js). A sleep is never longer than a day.
- * @param {{interval_min?: unknown, night?: unknown}} settings @param {boolean} paused @returns {Plan} */
-export function planOf(settings, paused) {
+ * @param {{interval_min?: unknown, night?: unknown}} settings @param {boolean} paused @param {number} [choices] photos it may show:
+ * with one alone it wakes and draws nothing @returns {Plan} */
+export function planOf(settings, paused, choices = Infinity) {
   const interval = Math.max(1, Number(settings.interval_min) || 60);
   const night = /** @type {{start: string, end: string}|null} */ (settings.night ?? null);
   const dark = night ? (minutesOf(night.end) - minutesOf(night.start) + 1440) % 1440 : 0;
@@ -221,7 +262,7 @@ export function planOf(settings, paused) {
     }
     changes = count / (at / 1440);
   }
-  return { wakesPerDay: Math.max(1, changes), picturesPerDay: paused ? 0 : changes, paused };
+  return { wakesPerDay: Math.max(1, changes), picturesPerDay: paused || choices < 2 ? 0 : changes, paused };
 }
 
 /** When a frame that was last heard of then counts as silent. @param {number} at */
@@ -233,12 +274,13 @@ const round = (n, digits) => Number(n.toFixed(digits));
 /**
  * What the page shows of a frame's battery.
  *
- * @param {Record} record @param {{type: string, settings: {interval_min?: unknown, night?: unknown}, paused: boolean, now: number}} frame
+ * @param {Record} record @param {{type: string, settings: {interval_min?: unknown, night?: unknown}, paused: boolean, now: number, choices?: number}} frame
  */
-export function powerOf(record, { type, settings, paused, now }) {
-  const { points } = record;
-  const last = points[points.length - 1];
+export function powerOf(record, { type, settings, paused, now, choices }) {
   const own = type !== "openpaper";
+  // An OpenPaper tells volts, the others their percentage: a line without it is none of this frame's.
+  const points = record.points.filter((p) => (own ? p.percent : p.volts) !== undefined);
+  const last = points[points.length - 1];
   if (!last) {
     // Told which batteries are in, or that they are new, and not woken since: the page has something to say already.
     if (own || (record.kind === null && record.since === null)) return null;
@@ -246,7 +288,7 @@ export function powerOf(record, { type, settings, paused, now }) {
       percent: null, estimated: true, volts: null, usb: null, charging: null, level: "unknown", at: null,
       batteries: { kind: record.kind, cells: CELLS, since: record.since },
       record: { from: record.since, wakes: 0, pictures: 0 },
-      cost: null, plan: planOf(settings, paused), empty: null,
+      cost: null, plan: planOf(settings, paused, choices), empty: null,
       learning: record.kind === null ? { reason: "kind" } : { reason: "few-days", have: 0, need: LEARN_DAYS },
     };
   }
@@ -254,7 +296,7 @@ export function powerOf(record, { type, settings, paused, now }) {
   for (let i = 1; i < points.length; i++) if (drew(points[i - 1], points[i])) pictures++;
   const usb = last.usb ?? null;
   const charging = last.charging ?? null;
-  const plan = own ? null : planOf(settings, paused);
+  const plan = own ? null : planOf(settings, paused, choices);
   const silent = now >= silentFrom(last.at);
   /** @type {number|null} */
   let percent = null;
@@ -270,7 +312,7 @@ export function powerOf(record, { type, settings, paused, now }) {
     let since = points.length - 1;
     while (since > 0 && onBatteries(points[since - 1]) && (points[since].percent ?? 0) - (points[since - 1].percent ?? 0) < OWN_CHARGED && last.at - points[since - 1].at < 14 * DAY) since--;
     const left = points.slice(since).filter((p) => p.left !== undefined && p.left > 0).map((p) => p.at + Number(p.left) * 60_000);
-    if (left.length && last.left !== undefined && last.left > 0 && onBatteries(last))
+    if (left.length && onBatteries(last))
       empty = { likely: Math.round(median(left)), from: Math.min(...left), to: Math.max(...left) };
   } else if (last.usb === true || last.charging === true) learning = { reason: record.kind === null ? "kind" : "usb" };
   else if ((last.volts ?? 0) < CUTOFF_VOLTS) {
@@ -280,9 +322,12 @@ export function powerOf(record, { type, settings, paused, now }) {
   else {
     const { kind } = record;
     const { cost: [wake, picture, day], sag, load, spread, typical, wakes, pictures: drawn, days } = costOf(points, kind);
-    // Single readings jump a little. The last hours are one reading, a frame that wakes once a day has only its last.
-    const recent = points.slice(-5).filter((p) => onBatteries(p) && p.volts !== undefined && last.at - p.at < SAG_MS && Math.abs(p.volts - (last.volts ?? 0)) < JUMP_VOLTS);
-    percent = Math.min(100, percentOf(median(recent.map((p) => p.volts ?? 0)), kind) + sag * load);
+    // Single readings jump a little. The last hours are one reading; a frame that wakes once a day has only its last.
+    const recent = points.slice(-5).filter((p) => onBatteries(p) && last.at - p.at < SAG_MS && Math.abs((p.volts ?? 0) - (last.volts ?? 0)) < JUMP_VOLTS);
+    percent = percentOf(median(recent.map((p) => p.volts ?? 0)) + sag * load, kind);
+    // It stops at the cut-off as it is measured, sagging as it will at this pace: what is left then is of no use to it.
+    const rest = plan && plan.picturesPerDay ? Math.exp(-DAY / plan.picturesPerDay / SAG_MS) : 0;
+    const stop = percentOf(CUTOFF_VOLTS + sag * (DAY / SAG_MS) * (rest / (1 - rest)), kind);
     /** @param {number} mean @param {number} i @returns {Cost} */
     const told = (mean, i) => {
       const sd = 1.28 * Math.sqrt(Math.max(0, spread[i][i]));
@@ -297,7 +342,7 @@ export function powerOf(record, { type, settings, paused, now }) {
     for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) spreadOf += rate[i] * rate[j] * spread[i][j];
     const sd = 1.28 * Math.sqrt(Math.max(0, spreadOf));
     /** @param {number} left @param {number} each */
-    const date = (left, each) => Math.round(last.at + (Math.max(0, left) / each) * DAY);
+    const date = (left, each) => Math.round(last.at + (Math.max(0, left - stop) / each) * DAY);
     const off = 1.28 * KINDS[kind].unsure;
     empty = {
       likely: date(percent, daily),
@@ -334,6 +379,8 @@ export class FramePower {
     this.records = new Map();
     /** The last answer per frame, with what it was worked out from. @type {Map<string, {key: string, power: ReturnType<typeof powerOf>}>} */
     this.answers = new Map();
+    /** How many photos a frame may choose from (service.js). @type {(name: string) => number} */
+    this.choices = () => Infinity;
     /** Writes, one after the other. @type {Promise<void>} */
     this.writing = Promise.resolve();
   }
@@ -388,7 +435,8 @@ export class FramePower {
       if (isKind(line.batteries.kind)) record.kind = line.batteries.kind;
       if (line.batteries.fresh === true) {
         record.since = line.at;
-        record.points = [];
+        // One that woke while this was being written is of the new set.
+        record.points = record.points.filter((p) => p.at > line.at);
       }
       return;
     }
@@ -435,10 +483,13 @@ export class FramePower {
 
   /** A frame with its own percentage reported. @param {string} name @param {Point} point */
   told(name, point) {
-    if (point.percent === undefined) return;
+    // Below nothing: an Inkplate without a battery.
+    if (point.percent === undefined || point.percent < 0) return;
     const { points } = this.#record(name);
     const last = points[points.length - 1];
-    if (last && (point.at <= last.at || (point.percent === last.percent && point.charging === last.charging && point.at - last.at < OWN_EVERY_MS))) return;
+    // An Inkplate tells its percentage as it syncs, and the time left a moment later.
+    const news = !last || point.percent !== last.percent || point.charging !== last.charging || (point.left !== undefined && last.left === undefined);
+    if (last && (point.at <= last.at || (!news && point.at - last.at < OWN_EVERY_MS))) return;
     this.#append(name, point);
   }
 
@@ -446,10 +497,12 @@ export class FramePower {
    * @param {string} name @param {{kind?: Kind, fresh?: boolean}} batteries */
   async batteries(name, batteries) {
     const line = { at: this.deps.clock.now(), batteries };
+    const record = this.#record(name);
     const written = this.writing.then(() => appendFile(this.#file(name), `${JSON.stringify(line)}\n`, { mode: 0o600 }));
     this.writing = written.catch(() => {});
     await written;
-    this.#take(this.#record(name), line);
+    // The frame may have been removed meanwhile, and another one have its name.
+    if (this.records.get(name) === record) this.#take(record, line);
   }
 
   /** A removed frame's record goes with it. @param {string} name */
@@ -467,10 +520,11 @@ export class FramePower {
     if (!record) return null;
     const now = this.deps.clock.now();
     const last = record.points[record.points.length - 1];
-    const key = JSON.stringify([last?.at ?? 0, record.points.length, record.kind, record.since, client.settings.interval_min, client.settings.night, client.paused === true, last !== undefined && now >= silentFrom(last.at)]);
+    const choices = client.type === "openpaper" ? this.choices(name) : Infinity;
+    const key = JSON.stringify([choices < 2, last?.at ?? 0, record.points.length, record.kind, record.since, client.settings.interval_min, client.settings.night, client.paused === true, last !== undefined && now >= silentFrom(last.at)]);
     const known = this.answers.get(name);
     if (known?.key === key) return known.power;
-    const power = powerOf(record, { type: client.type, settings: client.settings, paused: client.paused === true, now });
+    const power = powerOf(record, { type: client.type, settings: client.settings, paused: client.paused === true, now, choices });
     this.answers.set(name, { key, power });
     return power;
   }
