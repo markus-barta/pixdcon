@@ -24,6 +24,7 @@ import {
   interaction,
   tone as paperTone,
   separate,
+  withinReach,
 } from "./mixtures.js";
 import { diffuse, search } from "./placement.js";
 import { METHODS, RESEARCH, comparisonMethods, preset } from "./looks.js";
@@ -93,8 +94,8 @@ const linear = (/** @type {number} */ v) =>
 const LUT = Float32Array.from({ length: 256 }, (_, i) => linear(i / 255));
 const INKS = CALIBRATION.inks;
 
-// 6: a comparison whose photo has a research method shows the method until now in its last quarter.
-export const RENDERER_VERSION = 6;
+// 7: a photo that lost its light and dark to a colour these inks cannot do keeps them (mixtures.js withinReach).
+export const RENDERER_VERSION = 7;
 export const CALIBRATION_HASH = createHash("sha256")
   .update(JSON.stringify([CALIBRATION, solids, interaction]))
   .digest("hex");
@@ -559,6 +560,8 @@ export function renderPixels(rgb, width, height, options) {
     s.dither,
     allowed,
   );
+  // What the mixtures or the search are to come to; the classic methods on the calibrated inks use neither.
+  if (measured || refined) withinReach(target);
   progress(0.09);
   let fractions;
   if (measured) fractions = separate(target);

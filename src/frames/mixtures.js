@@ -247,14 +247,111 @@ function lookup(x, y, z) {
   }
   return v;
 }
+/** The mixtures of the inks allowed, kept until other inks are. @param {number} allowed */
+function load(allowed) {
+  if (palette === allowed) return;
+  memo.clear();
+  gamut = tree(catalog(allowed));
+  palette = allowed;
+}
+
+/** The coverage of the six inks for one colour, between the mixtures of the eight colours round it, added to `p` from
+ * `at` on. @param {number} L @param {number} A @param {number} B @param {Float32Array|number[]} p @param {number} at */
+function cover(L, A, B, p, at) {
+  const l = L / 2,
+    a = A / 2,
+    b = B / 2,
+    x = Math.floor(l),
+    y = Math.floor(a),
+    z = Math.floor(b);
+  for (let corner = 0; corner < 8; corner++) {
+    const dx = corner & 1,
+      dy = (corner >> 1) & 1,
+      dz = corner >> 2;
+    const w =
+      (dx ? l - x : 1 - l + x) *
+      (dy ? a - y : 1 - a + y) *
+      (dz ? b - z : 1 - b + z);
+    const q = lookup(x + dx, y + dy, z + dz);
+    for (let k = 0; k < 6; k++) p[at + k] += w * q[k];
+  }
+}
+/** A photo that keeps less than this much of its contrast in its mixtures has lost its light and dark (PIXD-216). In
+ * the middle of a gap: of the 205 photos this was found with one kept 0.16 to 0.42 of it, by method and settings, taken
+ * in violet light; no other one less than 0.78. */
+export const CONTRAST_LOST = 0.6;
+/** Its colours give way until it keeps this much. */
+export const CONTRAST_KEPT = 0.85;
+/** A photo flatter than this (standard deviation of its lightness on the paper, L*) has no light and dark to lose. */
+const FLAT = 3;
+/** The black-to-white axis at a lightness. @param {number} L @param {number} c 1 for a*, 2 for b* */
+const axis = (L, c) =>
+  inks[0][c] + (inks[1][c] - inks[0][c]) * clamp((L - inks[0][0]) / (inks[1][0] - inks[0][0]));
+/** Pixels looked at to see whether a photo has lost its contrast, and for each share of its colour tried then. */
+const SAMPLE = 20_000,
+  SAMPLE_EACH = 5_000;
+/** How much of a photo's contrast its mixtures keep, from an even sample of its pixels: the slope of their lightness over
+ * the photo's. 1 for a flat photo.
+ * @param {Target} target @param {number} [part] how much of each colour, as its distance from the axis, is asked for
+ * @param {number} [sample] how many pixels */
+export function contrastKept({ lab: [L, A, B], allowed, width }, part = 1, sample = SAMPLE) {
+  load(allowed);
+  // One pixel from every cell of a grid, each elsewhere in its cell: from every part of the photo, whatever its size and
+  // whichever row or column is unlike the others.
+  const step = Math.ceil(Math.sqrt(L.length / sample)),
+    height = L.length / width,
+    within = (/** @type {number} */ cell) => Math.floor(((cell * 0.618) % 1) * step);
+  const p = [0, 0, 0, 0, 0, 0];
+  let n = 0,
+    x = 0,
+    y = 0,
+    xx = 0,
+    xy = 0;
+  for (let v = 0; v * step < height; v++)
+    for (let u = 0; u * step < width; u++) {
+      const row = v * step + within(u),
+        col = u * step + within(v);
+      if (row >= height || col >= width) continue;
+      const i = row * width + col,
+        l = L[i],
+        a0 = axis(l, 1),
+        b0 = axis(l, 2);
+      p.fill(0);
+      cover(l, a0 + part * (A[i] - a0), b0 + part * (B[i] - b0), p, 0);
+      const kept = predict(p)[0];
+      n++;
+      x += l;
+      y += kept;
+      xx += l * l;
+      xy += l * kept;
+    }
+  const spread = xx / n - (x / n) ** 2;
+  return spread < FLAT * FLAT ? 1 : (xy / n - (x / n) * (y / n)) / spread;
+}
+/** Take the colour of a whole photo back, evenly and only as far as its light and dark need it. A colour far beyond
+ * these inks has for its nearest mixture one that gives up light and dark for it: a photo taken in the light of one
+ * colour becomes a flat area. A photo that keeps more than CONTRAST_LOST stays as it is, dot for dot, and so does one that no
+ * less colour would help.
+ * @param {Target} target @returns {Target} */
+export function withinReach(target) {
+  if (target.mono || contrastKept(target) >= CONTRAST_LOST) return target;
+  // From the most colour down in small steps, since less of it does not always keep more: the first that is enough.
+  let part = 63 / 64;
+  while (part > 0 && contrastKept(target, part, SAMPLE_EACH) < CONTRAST_KEPT) part -= 1 / 64;
+  if (part <= 0) return target;
+  const [L, A, B] = target.lab;
+  for (let i = 0; i < L.length; i++) {
+    const a0 = axis(L[i], 1),
+      b0 = axis(L[i], 2);
+    A[i] = a0 + part * (A[i] - a0);
+    B[i] = b0 + part * (B[i] - b0);
+  }
+  return target;
+}
 /** @param {Target} target */
 export function separate({ lab: [L, A, B], mono, allowed }) {
   const p = new Float32Array(6 * L.length);
-  if (!mono && palette !== allowed) {
-    memo.clear();
-    gamut = tree(catalog(allowed));
-    palette = allowed;
-  }
+  if (!mono) load(allowed);
   for (let i = 0; i < L.length; i++) {
     const j = 6 * i;
     if (mono) {
@@ -263,29 +360,13 @@ export function separate({ lab: [L, A, B], mono, allowed }) {
       p[j] = 1 - w;
       continue;
     }
-    const l = L[i] / 2,
-      a = A[i] / 2,
-      b = B[i] / 2,
-      x = Math.floor(l),
-      y = Math.floor(a),
-      z = Math.floor(b);
-    for (let corner = 0; corner < 8; corner++) {
-      const dx = corner & 1,
-        dy = (corner >> 1) & 1,
-        dz = corner >> 2;
-      const w =
-        (dx ? l - x : 1 - l + x) *
-        (dy ? a - y : 1 - a + y) *
-        (dz ? b - z : 1 - b + z);
-      const q = lookup(x + dx, y + dy, z + dz);
-      for (let k = 0; k < 6; k++) p[j + k] += w * q[k];
-    }
+    cover(L[i], A[i], B[i], p, j);
   }
   return p;
 }
 
 /** @typedef {{rgb: Uint8Array,width:number,height:number,saturation:number}} Raster */
-/** @typedef {{lab:Float32Array[],mask:Uint8Array,mono:boolean,allowed:number,scratch:Float32Array[]}} Target */
+/** @typedef {{lab:Float32Array[],mask:Uint8Array,mono:boolean,allowed:number,scratch:Float32Array[],width:number}} Target */
 /** Scale Lab to paper contrast, gradually admitting the shadow cast.
  * @param {Raster} frame */
 function reference({ width, height, rgb, saturation }) {
@@ -359,5 +440,5 @@ export function tone(frame, mode, allowed) {
     const bias = W[2] + (K[2] - W[2]) * (1 - t) ** 3;
     B[i] = bias + (B[i] - bias) * gain;
   }
-  return { lab: [L, A, B], mask, mono, allowed: mono ? 3 : allowed, scratch };
+  return { lab: [L, A, B], mask, mono, allowed: mono ? 3 : allowed, scratch, width };
 }
