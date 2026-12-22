@@ -823,7 +823,10 @@ test("hide photos: the stylesheet: a hidden photo is greyed, its line and the fo
   const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
   assert.match(css, /\.pp-tile\[data-hidden\] \.pp-img\[data-loaded\] img\{opacity:\.32;filter:grayscale\(1\)\}/);
   assert.match(css, /\.pp-where\{display:block;min-height:18px;[^}]*white-space:nowrap;overflow:hidden;text-overflow:ellipsis\}/);
-  assert.match(css, /\.pp-said\{flex:1 1 100%;/);
+  // As high as the Undo link in it, so a step's answer moves nothing (seen in a browser: 4 px).
+  assert.match(css, /\.pp-said\{flex:1 1 100%;min-width:0;min-height:24px;/);
+  // Beside a tile with a longer line the dates of a row stay level (seen in a browser at 390 px).
+  assert.match(css, /\.pp-hide \.pp-tile\{align-content:start\}/);
   assert.match(css, /\.pp-check\{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:20px;height:20px;border-radius:6px;/);
   assert.match(css, /\.pp-tile\[aria-checked="true"\] \.pp-check\{background:var\(--accent\);box-shadow:none;color:var\(--accent-text\)\}/);
   // The tick: its box is centred on the 24 grid to a quarter unit; its ink sits about one unit low, which is 0.6 px
