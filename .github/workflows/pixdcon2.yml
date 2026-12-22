@@ -113,6 +113,10 @@ jobs:
         with:
           node-version: "24"
 
+      # Here as well, so a part that leaves out test:scripts, and this with it, is noticed.
+      - name: No test is left out of the parts
+        run: node --test test/scripts/ci-parts.test.js
+
       - name: Validate release coordinate and tag
         id: version
         run: |
