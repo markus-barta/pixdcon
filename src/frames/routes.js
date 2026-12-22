@@ -612,7 +612,7 @@ export function registerFrameRoutes(server, frames) {
     summary: "Upload one photo for this OpenPaper frame alone; it never joins the album and no other frame shows it. The answer's guid works like an album photo's in …/crops/:guid, …/photos/:guid/look, …/preview.png?photo= and …/next, which sends it: the frame shows it at its next fetch and until its next regular change, then the album goes on where it was. Kept upright, in sRGB and at most 3200 px, without any metadata. pixdcon keeps the one sent last (how long it stays, whether its date is drawn and whether the last one is kept: types.openpaper.sent of GET /api/v2/frames, the values of SENT_POLICY); one that was never sent goes after a day, or when newer ones take its place (four are kept)",
     takes: "application/octet-stream",
     body: `the file's bytes: JPEG, PNG or WebP (no HEIC), at most ${MAX_SENT_BYTES / 1024 ** 2} MB and ${MAX_SENT_PIXELS / 1e6} megapixels; its name and type are not asked for`,
-    ok: "201 {guid, width, height, bytes, warning?}",
+    ok: "201 {guid, width, height, bytes, look: null, cropped: false, warning?}",
     errors: "400 upload_incomplete, 404 unknown_client, 409 wrong_type, 413 photo_too_large, 415 unsupported_photo | unsupported_media_type, 422 broken_photo, 500 storage_failed, 503 upload_busy",
   });
   server.route("DELETE", "/api/v2/frames/clients/:name/photos/:guid", async (ctx) => {
@@ -637,6 +637,6 @@ export function registerFrameRoutes(server, frames) {
     return drafted(ctx, await frames.sent.again(ctx.params.name, ctx.params.guid));
   }, {
     summary: "Use a sent photo again: a new draft from its file, with its look and its crops. What is changed on it does not touch the photo on the frame",
-    ok: "201 {guid, width, height, bytes, warning?}, as an upload's", errors: "404 unknown_client | unknown_photo, 500 storage_failed, 503 photo_unreadable",
+    ok: "201 {guid, width, height, bytes, look: a look or null (the frame's), cropped: whether it has a crop made by hand, warning?}", errors: "404 unknown_client | unknown_photo, 422 broken_photo (its file was damaged since), 500 storage_failed, 503 photo_unreadable | upload_busy",
   });
 }

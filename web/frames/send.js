@@ -16,7 +16,8 @@
  * Send waits for the look and the crop: what is on the screen is what goes to
  * the frame. One that was not saved is said until it is. While Send runs
  * nothing can be changed, and it runs until pixdcon said whether it has the
- * photo: what is changed on a photo that was sent changes the frame.
+ * photo: what is changed on a photo that was sent changes the frame. Remove
+ * runs until pixdcon said whether it is gone.
  *
  * The requests about the frame's picture and the look of a photo are
  * frames.js's (`page`), one at a time per frame like all of them. The crop
@@ -34,8 +35,8 @@ import { lookFieldHtml, thumbSrc } from "./picker.js";
 
 /** What pixdcon takes (sent-photos.js MAX_SENT_BYTES). */
 export const MAX_SENT_MB = 32;
-/** A crop waits for the photo's faces to be found, and that for the picture being rendered. */
-const CROP_TIMEOUT_MS = 90_000;
+/** What needs the renderer waits for the picture it is at: a crop for the photo's faces, a copy for its file's check. */
+const RENDERER_TIMEOUT_MS = 90_000;
 
 /** Closes the dialog that is open: it is modal, so there is one. @type {(() => void)|null} */
 let shut = null;
@@ -94,11 +95,12 @@ export function sendHtml(frame, policy) {
 /**
  * @param {HTMLElement} host the frame's card
  * @param {any} frame
- * @param {{policy?: {stay?: string, keepLast?: boolean}, send: (guid: string, stop: AbortSignal, unsure: () => void) => Promise<void>, remove: (guid: string) => Promise<string>, refresh: () => Promise<void>,
+ * @param {{policy?: {stay?: string, keepLast?: boolean}, send: (guid: string, stop: AbortSignal, unsure: () => void) => Promise<void>,
+ *   remove: (guid: string, stop: AbortSignal, unsure: () => void) => Promise<string>, refresh: () => Promise<void>,
  *   saveLook: (guid: string, look: string|null) => Promise<string|null>,
- *   lookField: (select: HTMLSelectElement, guid: string, can: boolean) => void}} page what frames.js does for it:
- *   Send and Remove throw why they did not go through, Remove answers with what is left to say; Send says `unsure`
- *   while it cannot tell; saveLook and lookField are the chooser's
+ *   lookField: (select: HTMLSelectElement, guid: string, can: boolean, own: string|null) => void}} page what frames.js
+ *   does for it: Send and Remove throw why they did not go through and say `unsure` while they cannot tell, Remove
+ *   answers with what is left to say; saveLook and lookField are the chooser's
  */
 export function openSend(host, frame, page) {
   closeSend();
@@ -112,11 +114,14 @@ export function openSend(host, frame, page) {
   let busy = "";
   /** How the last change of that photo's look and of its crop stand: being saved, or why it was not. `want`: the look. */
   let edits = unchanged();
+  /** pixdcon has a crop for it that somebody made: a draft of the last photo comes with that one's. */
+  let cropped = false;
   /** Previews asked for: each has an address of its own. */
   let views = 0;
 
-  function unchanged() {
-    return { look: { saving: false, failed: "", want: /** @type {string|null} */ (null) }, crop: { saving: false, failed: "" } };
+  /** @param {string|null} [look] the look it starts with, as pixdcon said it when it made the draft */
+  function unchanged(look = null) {
+    return { look: { saving: false, failed: "", want: look }, crop: { saving: false, failed: "" } };
   }
 
   /** The dialog from its state, and what there is to say: a change that was not saved until it is.
@@ -138,9 +143,9 @@ export function openSend(host, frame, page) {
     setAttr(part('[data-send="go"]'), "aria-disabled", guid && !busy && saved ? null : "true");
     part("input").disabled = busy !== "";
     const look = part(".sp-look-s");
-    if (look) page.lookField(look, guid, guid !== "" && !busy);
-    // It shows what was asked for: Send waits for that one, or for another choice.
-    if (look && ofLook.failed) look.value = ofLook.want ?? "";
+    // It shows what the draft came with or what was asked for since: when that failed, Send waits for it, or for
+    // another choice. The overview may be older than both.
+    if (look) page.lookField(look, guid, guid !== "" && !busy, ofLook.want);
     part(".pp-pick").classList.toggle("bad", bad);
     setHtml(part(".pp-pick"), said.length ? `${busy ? icon("spinner") : bad ? icon("alert") : ""}${said.join(" ")}` : "");
   }
@@ -177,11 +182,9 @@ export function openSend(host, frame, page) {
     if (closed.signal.aborted) return void discard(photo.guid);
     if (guid) void discard(guid);
     guid = photo.guid;
-    edits = unchanged();
-    // The frame as pixdcon has it now: a draft of the last photo comes with its look.
-    await page.refresh();
+    edits = unchanged(photo.look);
+    cropped = photo.cropped;
     busy = "";
-    if (closed.signal.aborted) return;
     paint(photo.warning ?? "", !!photo.warning);
     await show();
   }
@@ -197,7 +200,7 @@ export function openSend(host, frame, page) {
       slot.textContent = "Loading…";
       const url = `${base}/crops/${encodeURIComponent(id)}`;
       try {
-        const decision = await call("GET", url, undefined, CROP_TIMEOUT_MS);
+        const decision = await call("GET", url, undefined, RENDERER_TIMEOUT_MS);
         if (closed.signal.aborted || id !== guid) return;
         slot.replaceChildren(
           makeRow("Crop", decision, url, async () => {
@@ -211,7 +214,7 @@ export function openSend(host, frame, page) {
         );
       } catch (error) {
         if (closed.signal.aborted || id !== guid) return;
-        slot.textContent = reason(error);
+        slot.textContent = `${reason(error)}${cropped ? ". The crop saved for this photo is kept." : ""}`;
       }
     }
     draw();
@@ -232,13 +235,12 @@ export function openSend(host, frame, page) {
   async function run(what, id) {
     busy = what;
     paint(what === "send" ? "Sending…" : "Removing…");
+    const unsure = () => paint(`pixdcon does not answer. Checking whether the photo was ${what === "send" ? "sent" : "removed"}…`);
     let failed = "";
     /** @type {string|void} */
     let left = "";
     try {
-      left = await (what === "send"
-        ? page.send(id, closed.signal, () => paint("pixdcon does not answer. Checking whether the photo was sent…"))
-        : page.remove(id));
+      left = await (what === "send" ? page.send(id, closed.signal, unsure) : page.remove(id, closed.signal, unsure));
     } catch (error) {
       failed = `Not ${what === "send" ? "sent" : "removed"}: ${reason(error)}`;
     }
@@ -278,7 +280,7 @@ export function openSend(host, frame, page) {
     else if (act === "remove") await run("remove", lastSent(frame).guid);
     else if (act === "look") await setLook(edits.look.want);
     else if (act === "again") {
-      await open("Opening…", "Not opened", () => call("POST", `${base}/photos/${encodeURIComponent(lastSent(frame).guid)}/copy`));
+      await open("Opening…", "Not opened", () => call("POST", `${base}/photos/${encodeURIComponent(lastSent(frame).guid)}/copy`, undefined, RENDERER_TIMEOUT_MS));
     } else if (act === "go") {
       // A crop that was dragged and not saved would not be on the picture.
       if (part(".sc-row.editing")) paint("Save the crop or cancel it first", true);

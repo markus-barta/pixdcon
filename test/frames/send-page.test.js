@@ -196,7 +196,7 @@ async function page(t, settings = {}, policy = {}) {
     render: () => Object.assign(card, { frame: context.data.clients[0] }), POLL_BUSY_MS: 5, setTimeout, Promise,
     /** @type {() => Promise<boolean>} the page's own */ refresh: async () => false,
   };
-  const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "sendPhoto", "removeSent", "removeDrawn"].map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
+  const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "settle", "sendPhoto", "removeSent", "removeDrawn"].map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
   const open = () => {
     run.openSendFor(card);
     return /** @type {El} */ (card.el.querySelector("dialog"));
@@ -415,9 +415,10 @@ test("send a photo: the last one can be used again or removed; Remove under the 
   await press(dialog, "go");
   await p.run.removeDrawn(p.card, p.guid());
   assert.deepEqual([await files(p.s), p.card.cmdNote.text, p.context.data.render.frames.paper.next], [[], "Sent photo removed", null]);
-  // Gone already (removed on another page): said under the picture.
+  // Gone already (removed on another page): it is not there, which is what was wanted.
+  p.card.cmdNote = null;
   await p.run.removeDrawn(p.card, guid);
-  assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone], ["Not removed: This frame has no such sent photo", "bad"]);
+  assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone], ["Sent photo removed", "ok"]);
 });
 
 test("send a photo: Send waits until the look and the crop are saved; one that was not is said until it is", async (t) => {
@@ -796,4 +797,104 @@ test("send a photo: a sent photo is named as one wherever a photo's day would st
   const frame = { type: "openpaper", capabilities: ["images"], render: { guid, state: "queued" } };
   assert.match(parts.deviceEmptyHtml(frame, { set: false, photos: 0 }, "loading", { next: { guid } }), /<b>Queued<\/b>/);
   assert.match(parts.deviceEmptyHtml({ ...frame, render: null }, { set: false, photos: 0 }, "empty", {}), /<b>No album yet<\/b>/);
+});
+
+test("send a photo: Use again shows the look and the crop pixdcon gave the copy, also when it cannot say how the frame stands (PIXD-197 round 2)", async (t) => {
+  const p = await page(t);
+  let dialog = p.open();
+  await pick(dialog, await p.file());
+  await dialog.querySelector('[data-crop="edit"]').fire("click");
+  await dialog.querySelector('[data-crop="save"]').fire("click");
+  await press(dialog, "go");
+  const guid = p.guid();
+  await p.s.call("PATCH", `/api/v2/frames/clients/paper/photos/${guid}/look`, { look: "vivid" });
+
+  // Every overview from here on is lost, and so is the crop.
+  p.answered((line) => { if (line === OVERVIEW || line.includes("/crops/")) throw new Error("synthetic loss"); });
+  dialog = p.open();
+  await press(dialog, "again");
+  const copy = p.guid();
+  assert.notEqual(copy, guid);
+  assert.equal(p.card.frame.photoLooks?.[copy], undefined, "the page's overview is older than the copy");
+  assert.deepEqual([dialog.querySelector(".sp-look-s").value, dialog.querySelector(".sp-look-s").disabled, status(dialog)], ["vivid", false, ""]);
+  assert.equal(dialog.querySelector(".sp-crop").textContent, "synthetic loss. The crop saved for this photo is kept.");
+  assert.equal(button(dialog, "go").getAttribute("aria-disabled"), null);
+  // Changed here, it is that one.
+  dialog.querySelector(".sp-look-s").value = "natural";
+  await dialog.querySelector(".sp-look-s").fire("change");
+  assert.equal(p.s.frames().clients.get("paper").photoLooks?.[copy], "natural");
+  assert.equal(dialog.querySelector(".sp-look-s").value, "natural");
+  // Another photo starts with the frame's look, and has no crop of its own.
+  await pick(dialog, await p.file());
+  assert.equal(dialog.querySelector(".sp-look-s").value, "");
+  assert.equal(dialog.querySelector(".sp-crop").textContent, "synthetic loss");
+});
+
+test("send a photo: a Remove whose answer got lost is settled by what pixdcon has, in the dialog and under the picture (PIXD-197 round 2)", async (t) => {
+  const p = await page(t);
+  const overviews = () => p.requests.filter(({ line }) => line === OVERVIEW).length;
+  const removal = (/** @type {string} */ line) => /^DELETE .*sent-[0-9a-f]{32}$/.test(line);
+  const lost = (/** @type {string} */ line) => { if (removal(line) || line === OVERVIEW) throw new Error("synthetic loss"); };
+  const send = async () => {
+    const dialog = p.open();
+    await pick(dialog, await p.file());
+    await press(dialog, "go");
+    return p.guid();
+  };
+  /** Wait until pixdcon was asked in vain a few times. */
+  const unsure = async () => {
+    const before = overviews();
+    await waitFor(() => overviews() >= before + 3, "it goes on asking");
+  };
+  const CHECKING = "pixdcon does not answer. Checking whether the photo was removed…";
+
+  // Removed, only the answer was lost: the dialog has it no more.
+  await send();
+  p.answered((line) => { if (removal(line)) throw new Error("synthetic loss"); });
+  let dialog = p.open();
+  await press(dialog, "remove");
+  assert.deepEqual([dialog.querySelector(".sp-last"), status(dialog), await files(p.s)], [null, "", []]);
+  assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone], ["Sent photo removed", "ok"]);
+  dialog.close();
+
+  // pixdcon does not answer at all: nothing else is done with the photo until it does.
+  p.answered(() => {});
+  for (const arrives of [true, false]) {
+    const guid = await send();
+    dialog = p.open();
+    if (arrives) p.answered(lost);
+    else p.hold(lost);
+    const removing = press(dialog, "remove");
+    await unsure();
+    assert.equal(status(dialog), CHECKING);
+    assert.equal(dialog.querySelector(".pp-pick").classList.contains("bad"), false);
+    for (const act of ["again", "remove"]) assert.equal(button(dialog, act).getAttribute("aria-disabled"), "true");
+    p.answered(() => {});
+    p.hold(() => {});
+    await removing;
+    assert.deepEqual([dialog.querySelector(".sp-last") === null, status(dialog)], arrives ? [true, ""] : [false, "Not removed: synthetic loss"]);
+    assert.deepEqual(await files(p.s), arrives ? [] : [`${guid}.jpg`]);
+    dialog.close();
+  }
+
+  // The same under the picture; closed or not, nobody asks on once it is known.
+  const guid = p.guid();
+  p.answered(lost);
+  const removing = p.run.removeDrawn(p.card, guid);
+  await unsure();
+  assert.deepEqual([p.card.cmdNote.text, p.card.picking], [CHECKING, false]);
+  p.answered(() => {});
+  await removing;
+  assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone, await files(p.s)], ["Sent photo removed", "ok", []]);
+  // The dialog closed while it is unknown: nobody asks any more.
+  await send();
+  dialog = p.open();
+  p.answered(lost);
+  const given = press(dialog, "remove");
+  await unsure();
+  dialog.close();
+  await given;
+  const asked = overviews();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(overviews(), asked);
 });

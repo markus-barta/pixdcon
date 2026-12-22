@@ -896,6 +896,7 @@ test("sent photo: Use again is a new draft with the look and the crop; what is c
   assert.match(copy.body.guid, /^sent-[0-9a-f]{32}$/);
   assert.notEqual(copy.body.guid, guid);
   assert.deepEqual([copy.body.width, copy.body.height], [60, 40]);
+  assert.deepEqual([copy.body.look, copy.body.cropped], ["vivid", true], "what it starts with is in the answer");
   await keeps(s, [guid, copy.body.guid]);
   assert.deepEqual(await readFile(join(s.dir, "sent", `${copy.body.guid}.jpg`)), await readFile(join(s.dir, "sent", `${guid}.jpg`)));
   assert.equal((await stat(join(s.dir, "sent", `${copy.body.guid}.jpg`))).mode & 0o777, 0o600);
@@ -1280,6 +1281,8 @@ test("sent photo: a damaged record in a clients.json that can be read does not d
     ["the list", (paper) => { paper.sent = { 0: paper.sent[0] }; }, true],
     ["the frame's type", (paper) => { paper.type = "openpape"; }, true],
     ["its id", (paper) => { paper.sent[0].guid = guid.slice(0, 20); }, false],
+    ["one digit of its id", (paper) => { paper.sent[0].guid = guid.slice(0, -1) + (guid.endsWith("0") ? "1" : "0"); }, false],
+    ["the list, now empty", (paper) => { paper.sent = []; }, false],
     ["the whole list", (paper) => { paper.sent = null; }, false],
     ["the whole frame", (_, all) => { all.paper = null; }, false],
   ];
@@ -1615,4 +1618,154 @@ test("sent photo: keepLast false deletes it once the frame has moved on and no w
   assert.deepEqual((await view(s)).sent.map((/** @type {any} */ photo) => [photo.guid, photo.state]), [[bad, "broken"], [open, "draft"]]);
   const good = await send(s);
   await keeps(s, [open, good]);
+});
+
+// --- PIXD-197, round 2 -----------------------------------------------------------------------------------------------
+
+test("sent photo: the day it was taken is in its record alone; decided otherwise, no file has it any more, and a manual crop stays either way (PIXD-197 round 2)", async (t) => {
+  const s = await shown(t, { fit: "smart", date: "day" }, { caption: "taken" });
+  const day = "2024-05-17";
+  const rect = { left: 7, top: 4, width: 27, height: 36 };
+  const client = () => s.frames().clients.get("paper");
+  const manual = (/** @type {string} */ guid) => /** @type {any} */ (s.frames().openpaper.options("paper", guid)).smart.manual;
+  const drawn = (/** @type {string} */ guid, card = false) => /** @type {any} */ (s.frames().openpaper.options("paper", guid, card)).taken;
+  const crop = async (/** @type {string} */ guid) => {
+    const { source, aspect } = (await s.call("GET", `${page}/crops/${guid}`)).body;
+    assert.equal((await s.call("PUT", `${page}/crops/${guid}`, { source, aspect, crop: rect })).status, 200);
+  };
+  /** Every file pixdcon wrote, as text. @returns {Promise<Array<[string, string]>>} */
+  const written = async () => {
+    await s.frames().clients.save();
+    const names = (await readdir(s.dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+    return Promise.all(names.map(async (entry) => /** @type {[string, string]} */ ([entry.name, await readFile(join(entry.parentPath, entry.name), "latin1")])));
+  };
+  const guid = await draft(s, await dated().jpeg().toBuffer());
+  await crop(guid);
+  await choose(s, guid);
+  await timer(s);
+  assert.deepEqual([s.current()?.guid, client().wake?.offered?.guid], [guid, guid], "two pointers name it");
+  assert.deepEqual([drawn(guid), drawn(guid, true)], [day, ""], "a comparison draws no date");
+  const told = JSON.stringify(client());
+  assert.equal(told.split(day).length, 2, "once, in its record");
+  assert.ok(!("taken" in (s.current() ?? {})));
+  assert.equal(s.current()?.place?.taken, "2026-01-01", "the album photo's place has its own");
+  const renders = () => [...s.frames().openpaper.cache.entries.values()].filter((row) => row.guid === guid).map((row) => row.key);
+  const shownKey = String(s.current()?.renderKey);
+  assert.ok(renders().includes(shownKey), "the render with the date on it is kept");
+  // Not drawn, it is no part of the picture either.
+  await s.patch({ date: "off" });
+  assert.equal(drawn(guid), "");
+  const without = s.frames().openpaper.key("paper", guid);
+  await s.patch({ date: "day" });
+  assert.notEqual(s.frames().openpaper.key("paper", guid), without);
+
+  await s.restart({ caption: "none" });
+  await waitFor(() => s.frames().openpaper.jobs.pending.size === 0, "what is rendered ahead is there");
+  assert.deepEqual((await written()).filter(([, text]) => text.includes(day)).map(([name]) => name), []);
+  assert.ok(!renders().includes(shownKey), "no picture with the date on it is left");
+  assert.ok(!(await written()).some(([name]) => name.startsWith(shownKey)));
+  assert.equal(s.frames().openpaper.key("paper", guid), without, "the photo it is without a date");
+  assert.deepEqual(manual(guid), rect);
+  // The album's sync prunes crops of other files: this is the same one. A copy takes the crop with it.
+  s.album.mirrored();
+  assert.deepEqual(manual(guid), rect);
+  const copy = (await s.call("POST", `${page}/photos/${guid}/copy`)).body;
+  assert.deepEqual([copy.cropped, manual(copy.guid)], [true, rect]);
+  // It is still up, drawn once more without the date, and then left alone.
+  assert.equal((await s.device.wake({ wake: "motion" })).status, 200);
+  const { draws } = s.device;
+  assert.equal((await s.device.wake({ wake: "motion" })).status, 304);
+  assert.deepEqual([s.current()?.guid, s.device.draws], [guid, draws]);
+
+  // The other way: a photo from before has no day, keeps its crop and its picture.
+  await s.restart({ caption: "taken" });
+  assert.deepEqual([drawn(guid), manual(guid), manual(copy.guid)], ["", rect, rect]);
+  s.album.mirrored();
+  assert.deepEqual(manual(guid), rect);
+  assert.equal((await s.device.wake({ wake: "motion" })).status, 304);
+  assert.equal(s.device.draws, draws);
+});
+
+test("sent photo: a choice that waits, or the wake alone, that names a photo without a record keeps every file; one that was removed does not (PIXD-197 round 2)", async (t) => {
+  const s = await shown(t);
+  const file = join(s.dir, "clients.json");
+  const orphan = `sent-${"3".repeat(32)}`;
+  /** Start with a changed clients.json and a file nobody names. @param {(paper: any) => void} change */
+  const start = async (change) => {
+    await s.frames().stop();
+    const data = await s.disk();
+    change(data.clients.paper);
+    await writeFile(file, JSON.stringify(data));
+    await writeFile(join(s.dir, "sent", `${orphan}.jpg`), "x");
+    await s.restart();
+  };
+  const guid = await send(s);
+  await s.frames().stop();
+  const waiting = await readFile(file, "utf8");
+  await start((paper) => { assert.equal(paper.playlist.next, guid); paper.sent = []; });
+  assert.deepEqual(await files(s), [`${guid}.jpg`, `${orphan}.jpg`].sort(), "a choice names it");
+  await s.frames().stop();
+  await writeFile(file, waiting);
+  await s.restart();
+  await timer(s);
+  await timer(s);
+  assert.equal(s.current()?.guid, "b");
+  await s.frames().stop();
+  const moved = await readFile(file, "utf8");
+  await start((paper) => { assert.equal(paper.wake.base.current.guid, guid); paper.sent = []; });
+  assert.deepEqual(await files(s), [`${guid}.jpg`, `${orphan}.jpg`].sort(), "the wake names it");
+  await s.frames().stop();
+  await writeFile(file, moved);
+  await start(() => {});
+  assert.deepEqual(await files(s), [`${guid}.jpg`], "with its record there, a file nobody names goes");
+
+  // Removed while the frame shows it, and its file could not be deleted before pixdcon stopped: that is no damage.
+  await choose(s, guid);
+  await timer(s);
+  assert.equal(s.current()?.guid, guid);
+  const photo = join(s.dir, "sent", `${guid}.jpg`);
+  await unlink(photo);
+  await mkdir(photo);
+  assert.match((await s.call("DELETE", `${page}/photos/${guid}`)).body.warning, /could not delete its file yet/);
+  await rmdir(photo);
+  await writeFile(photo, "x");
+  await start((paper) => assert.equal(paper.current.guid, guid));
+  assert.deepEqual(await files(s), []);
+  await s.frames().clients.save();
+  assert.ok(!("unclaimed" in (await s.disk())));
+  // Named no more, it is not remembered either: the next one that is removed takes its place.
+  await timer(s);
+  await timer(s);
+  await s.call("DELETE", `${page}/photos/${await send(s)}`);
+  assert.equal(s.frames().clients.get("paper").gone, undefined);
+});
+
+test("sent photo: used again after its file was damaged it is called damaged, and no draft is made of it (PIXD-197 round 2)", async (t) => {
+  const s = await shown(t);
+  const guid = await draft(s, await picture(400, 300).jpeg().toBuffer());
+  await choose(s, guid);
+  const file = join(s.dir, "sent", `${guid}.jpg`);
+  const whole = await readFile(file);
+  for (const [what, bytes] of /** @type {Array<[string, Buffer]>} */ ([
+    ["cut in its header", whole.subarray(0, 100)],
+    ["cut in its pixels, the header whole", whole.subarray(0, whole.length / 2)],
+    ["empty", Buffer.alloc(0)],
+    ["something else", randomBytes(whole.length)],
+  ])) {
+    await writeFile(file, bytes);
+    const r = await s.call("POST", `${page}/photos/${guid}/copy`);
+    assert.deepEqual([r.status, r.body.code], [422, "broken_photo"], what);
+    assert.match(r.body.error, /damaged/);
+    await keeps(s, [guid]);
+  }
+  // Whole again it can be used, byte for byte; a renderer without room says nothing about it.
+  await writeFile(file, whole);
+  const decode = s.render.sentPhoto;
+  s.render.sentPhoto = async () => { throw Object.assign(new Error("synthetic"), { code: "POOL_UNAVAILABLE" }); };
+  const busy = await s.call("POST", `${page}/photos/${guid}/copy`);
+  assert.deepEqual([busy.status, busy.body.code], [503, "upload_busy"]);
+  s.render.sentPhoto = decode;
+  const copy = await s.call("POST", `${page}/photos/${guid}/copy`);
+  assert.deepEqual([copy.status, copy.body.look, copy.body.cropped], [201, null, false]);
+  assert.deepEqual(await readFile(join(s.dir, "sent", `${copy.body.guid}.jpg`)), whole);
 });

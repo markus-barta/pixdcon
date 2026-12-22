@@ -9,8 +9,11 @@
  *  - the last `reserve` of those places are a frame's alone (its own fetch:
  *    `delivery`, or an Inkplate GET): whatever the page asks for, and
  *    however much of it, a frame that fetches finds room
- *  - the decode of an uploaded photo (`sent-photo`) waits for every fetch,
- *    also for one that needs a long render, and stops for it when it runs
+ *  - who goes first is asked in one place (`#first`): when the worker is
+ *    free, when a job runs, and once a long render or an upload's decode
+ *    may start. The decode of an uploaded photo (`sent-photo`) goes after
+ *    whatever a frame fetches, also with a probe and also a long render,
+ *    and before the rest
  *  - a job that takes longer than `timeoutMs` fails, and the worker is
  *    ended and started again with the next job (a picture that hangs the
  *    renderer cannot block the others for ever)
@@ -45,10 +48,11 @@ export function promote(control, inkplate = false, delivery = false) {
  * delivery interrupt another long render (including itself).
  * @param {RenderControl} [control] */
 const urgent = (control) => control?.inkplate || (control?.delivery && !control.research);
-/** The decode of an upload (sent-photos.js) is no render and nobody's picture yet: whatever a frame fetches goes
- * before it, a long render as well. Between two long renders nothing changes.
- * @param {string} op @param {RenderControl} [control] the other job's */
-const yieldsTo = (op, control) => op === "sent-photo" && !!control?.delivery;
+/** Is it for a frame that fetches? With the probe (in the background) or the real GET, a short render or a long one.
+ * @param {RenderControl} [control] */
+const fetched = (control) => !!(control?.inkplate || control?.delivery);
+/** The decode of an upload (sent-photos.js): no render, and nobody's picture yet. */
+const UPLOAD = "sent-photo";
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
 // Full-panel research renders sampled below 40 MiB of live JS heap.
 // Leave room for face detection and varied inputs. V8 limits exclude
@@ -177,7 +181,6 @@ export class RenderPool {
   #canPreempt(op, control) {
     const active = this.pending.get(this.active);
     if (urgent(control) && active?.control?.research) return true;
-    if (active && yieldsTo(active.op, control)) return true;
     return (
       active?.control?.background &&
       active.op !== "focus" &&
@@ -208,30 +211,53 @@ export class RenderPool {
     }
   }
 
+  /** Who goes first, of all that is here, a running job included. Every
+   * question about the order is this one: with two answers, two jobs can
+   * each wait for the other for ever.
+   * An upload's decode goes after what frames fetch and before the rest:
+   * while one is here, what nobody waits for comes last. A render the page
+   * waits for keeps its place before a frame's long one (a probe's, or one
+   * that came later), and so then before the upload too. */
+  #first() {
+    let entries = [...this.pending];
+    const upload = entries.find(([, j]) => j.op === UPLOAD);
+    if (upload) {
+      if (!entries.some(([, j]) => fetched(j.control))) return upload;
+      entries = entries.filter(([, j]) => fetched(j.control) || (!j.control?.background && j.op !== UPLOAD));
+    }
+    // Of what nobody waits for, a small picture's decode goes before a
+    // render: it is short, bounded in number by who asks for it
+    // (openpaper-admin.js), and shows a render that is there already.
+    return (
+      entries.find(([, j]) => j.control?.inkplate) ??
+      entries.find(([, j]) => urgent(j.control)) ??
+      entries.find(([, j]) => !j.control?.background) ??
+      entries.find(([, j]) => j.op === "spectra-preview") ??
+      entries[0]
+    );
+  }
+
+  /** Does the running job stop for others? Only when it is not the first any
+   * more. An upload's decode is over sooner than any other render, so it
+   * stops for nothing but a frame's fetch. */
+  #givesWay() {
+    const [id, first] = this.#first();
+    if (id === this.active) return false;
+    if (this.pending.get(this.active)?.op === UPLOAD) return fetched(first.control);
+    return [...this.pending.values()].some(
+      (j) => !j.control?.background && this.#canPreempt(j.op, j.control),
+    );
+  }
+
   /** @returns {Promise<void>} */
   async #pump() {
     if (this.stopped || this.retiring || this.preparing || !this.pending.size)
       return;
-    const entries = [...this.pending];
-    // Of what nobody waits for, a small picture's decode goes before a
-    // render: it is short, bounded in number by who asks for it
-    // (openpaper-admin.js), and shows a render that is there already.
-    const [id, job] =
-      entries.find(([, j]) => j.control?.inkplate) ??
-      entries.find(([, j]) => urgent(j.control)) ??
-      entries.find(([, j]) => !j.control?.background && !entries.some(([, other]) => yieldsTo(j.op, other.control))) ??
-      entries.find(([, j]) => j.op === "spectra-preview") ??
-      entries[0];
     if (this.active) {
-      if (
-        entries.some(
-          ([, j]) =>
-            !j.control?.background && this.#canPreempt(j.op, j.control),
-        )
-      )
-        void this.#interrupt();
+      if (this.#givesWay()) void this.#interrupt();
       return;
     }
+    const [id, job] = this.#first();
     if (job.control?.research) {
       // Check at dispatch, including on resumption. Never mark a queued
       // job as running while another render occupies the worker.
@@ -245,15 +271,7 @@ export class RenderPool {
         this.preparing = false;
       }
       if (!this.pending.has(id)) return this.#pump();
-      if (
-        [...this.pending.values()].some(
-          (j) =>
-            j !== job &&
-            (urgent(j.control) ||
-              yieldsTo(job.op, j.control) ||
-              (job.control?.background && !j.control?.background)),
-        )
-      ) {
+      if (this.#first()[0] !== id) {
         job.control.research.pause();
         return this.#pump();
       }
@@ -302,9 +320,10 @@ export class RenderPool {
     // At capacity, shed the newest speculative job before refusing a
     // preview, card or device fetch. Prefer a job that hasn't started.
     if (this.pending.size >= room && !control?.background) {
+      // An upload sheds nothing that goes before it.
       const candidates = [...this.pending]
         .reverse()
-        .filter(([, job]) => job.control?.background);
+        .filter(([, job]) => job.control?.background && (op !== UPLOAD || !fetched(job.control)));
       const victim =
         candidates.find(([id]) => id !== this.active) ??
         (this.#canPreempt(op, control) ? candidates[0] : undefined);
@@ -370,7 +389,7 @@ export class RenderPool {
 
   /** An uploaded photo as it is kept (sent-photos.js decodeSent). @param {string} file @param {RenderControl} [control] @returns {Promise<Buffer>} */
   sentPhoto(file, control) {
-    return this.#call("sent-photo", { file }, control);
+    return this.#call(UPLOAD, { file }, control);
   }
 
   /**

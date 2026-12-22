@@ -12,7 +12,8 @@
  * after a clients.json that does not name it is on disk (`clean`): whatever stops pixdcon in between, no record is
  * left without its file. What no record names is deleted at start, but only beside a clients.json that could be
  * read: files found beside a missing or damaged one stay for good (`unclaimed` in clients.json), so its backup can
- * still be restored, and so does the file of a single record that was damaged. What no record ever named (an upload as
+ * still be restored, and so does the file of a single record that was damaged. Damaged it is also when a frame shows or
+ * waits for a sent photo it has no record of. What no record ever named (an upload as
  * it came, one half-written) goes at once; what cannot be deleted then is tried again (`#scrap`).
  *
  * WHAT THE OWNER DECIDES is in `SENT_POLICY` below, a value each: how long a sent photo stays on the frame, whether
@@ -30,7 +31,8 @@
  * No HEIC: the installed sharp reads its header but has no HEVC decoder (tested with a file from macOS, sharp
  * 0.35.5). What is kept is a new JPEG: upright, sRGB, on white, no larger than a frame can use, and without any
  * metadata, so no place and no date either. Only where the date is to be drawn (`caption`) is the day it was taken read
- * from the upload and kept, in the record.
+ * from the upload and kept, in the record and nowhere else: a pointer has none, and to a crop, a look or a face box the
+ * photo is the same with and without it. Drawn no more, it goes at the next start, with the renders that show it.
  *
  * MEMORY. An upload is never held in memory: it goes to a file as it comes. Its pixels are decoded in the frames'
  * one render worker (render-pool.js), where one job runs at a time: so an upload and a render can never need their
@@ -220,7 +222,13 @@ export class SentPhotos {
   /** The files and the records agree again after a stop at any point. */
   async start() {
     const { clients, logger } = this.deps;
-    if (this.policy.caption === "none") clients.forgetTaken();
+    if (this.policy.caption === "none") {
+      // The pictures with a day on them first, then the day: stopped in between, the next start does it again.
+      for (const { sent = [] } of clients.clients.values())
+        for (const { guid, taken } of sent) if (taken !== undefined) this.#track(Promise.resolve(this.deps.forget(guid)));
+      await Promise.all(this.deleting);
+      clients.forgetTaken();
+    }
     /** @type {string[]} */
     let names = [];
     try {
@@ -350,7 +358,8 @@ export class SentPhotos {
   }
 
   /** Its turn in the render worker: behind a frame's fetch, which may also interrupt it (it then starts again).
-   * @param {string} file @returns {Promise<Buffer>} */
+   * @param {string} file @returns {Promise<Buffer>} the photo as it is kept
+   * @throws {HttpError} 422 it is damaged; 503 it is not known, for want of memory or of the worker */
   async #decode(file) {
     const { render, logger } = this.deps;
     if (!render.sentPhoto) throw new Error("Photo decoder unavailable");
@@ -380,7 +389,9 @@ export class SentPhotos {
    * that name when the page asked: removed meanwhile, there is no draft of it, whoever has its name now
    * @param {Buffer} data the JPEG as it is kept
    * @param {{taken?: string, like?: string}} from the day it was taken; or the sent photo it is made from: gone
-   *   meanwhile, there is no draft of it */
+   *   meanwhile, there is no draft of it
+   * @returns {Promise<{guid: string, width: number, height: number, bytes: number, look: string|null, cropped: boolean}>}
+   *   with what a draft made from another photo starts with: that one's look, and whether it has a crop of its own */
   async #add(name, owner, data, { taken = "", like }) {
     const { clients, clock } = this.deps;
     const present = () => !this.stopped && clients.clients.get(name) === owner && (!like || this.photo(like)?.frame === name);
@@ -397,11 +408,12 @@ export class SentPhotos {
       throw new HttpError(404, there ? "unknown_photo" : "unknown_client", there ? "This photo was removed" : `The frame ${name} was removed meanwhile`);
     }
     clients.addSent(name, { guid, at: clock.now(), sentAt: null, width, height, bytes: data.length, ...(taken ? { taken } : {}) });
-    if (like)
-      clients.likeSent(name, { guid: like, source: fingerprint(this.photo(like)) }, { guid, source: fingerprint(this.photo(guid)) });
+    const own = like
+      ? clients.likeSent(name, { guid: like, source: fingerprint(this.photo(like)) }, { guid, source: fingerprint(this.photo(guid)) })
+      : { look: null, cropped: false };
     this.sweep(name);
     this.#later();
-    return { guid, width, height, bytes: data.length };
+    return { guid, width, height, bytes: data.length, ...own };
   }
 
   /** On disk as a whole or not at all. @param {string} guid @param {Buffer} data */
@@ -424,7 +436,8 @@ export class SentPhotos {
     }
   }
 
-  /** "Use again": a new draft from a photo that is there, with its look and its crops.
+  /** "Use again": a new draft from a photo that is there, with its look and its crops. Its file may have been damaged
+   * since it was stored, so it is decoded once before it is taken over as it is.
    * @param {string} name @param {string} guid */
   async again(name, guid) {
     this.#own(name, guid);
@@ -436,6 +449,12 @@ export class SentPhotos {
     } catch (error) {
       this.deps.logger.warn(`[Frames] reading a sent photo failed: ${String(error)}`);
       throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
+    }
+    try {
+      await this.#decode(this.#file(guid));
+    } catch (error) {
+      this.#own(name, guid); // Removed meanwhile: that is why.
+      throw error;
     }
     return this.#add(name, owner, data, { taken, like: guid });
   }

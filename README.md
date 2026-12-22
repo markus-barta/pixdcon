@@ -661,15 +661,15 @@ Three things about it are the owner's to decide (PIXD-197). They are values in o
 | `SENT_POLICY` | |
 | --- | --- |
 | `stay` | `"interval"`: until the frame's next regular change. `"until-removed"`: until it is removed, another picture is chosen or a button is pressed. The frame then treats the photo as if it were paused, and only while the photo is up |
-| `caption` | `"none"`. `"taken"`: the day the photo was taken, as **Date on the picture** writes it; without one in the photo, nothing. Of the EXIF only that day is kept (in `clients.json`), read at the upload and checked; back at `"none"` it is dropped at the next start. Never a number |
+| `caption` | `"none"`. `"taken"`: the day the photo was taken, as **Date on the picture** writes it; without one in the photo, nothing. Of the EXIF only that day is kept (in the photo's record in `clients.json`, nowhere else), read at the upload and checked; back at `"none"` it is dropped at the next start, with the renders that show it. Never a number |
 | `keepLast` | `true`: the photo sent last is kept to be sent again. `false`: it is deleted once the frame has moved on and nothing names it any more (its wake may still ask for it, so that is one wake later). One that could not be decoded stays until it is removed or another is sent, so that the page can say so |
 
 | Route (`/api/v2/frames/clients/<name>`) | |
 | --- | --- |
-| `POST …/photos` | the file's bytes as `application/octet-stream`; 201 `{guid, width, height, bytes, warning?}`. Nothing changes for the frame |
+| `POST …/photos` | the file's bytes as `application/octet-stream`; 201 `{guid, width, height, bytes, look: null, cropped: false, warning?}`. Nothing changes for the frame |
 | `GET`/`PUT …/crops/<guid>`, `PATCH …/photos/<guid>/look`, `GET …/preview.png?photo=<guid>` | as for an album photo, on its own frame alone |
 | `POST …/next {photo: guid}` | sends it |
-| `POST …/photos/<guid>/copy` | "Use again": a new draft from its file, with its look and crops; 201 as an upload |
+| `POST …/photos/<guid>/copy` | "Use again": a new draft from its file, with its look and crops; 201 as an upload, with that look (`null`: the frame's) and whether it has a crop made by hand. 422 `broken_photo` when the file was damaged since it was stored |
 | `DELETE …/photos/<guid>` | removes it: file, renders, crop and look. Still to come, it is taken back; on the frame, the album's next photo follows at the next fetch. `warning` when it is no longer shown but its file could not be deleted yet (tried again) |
 | `DELETE …/photos/<guid>/draft` | the page is done with it: `{ok, discarded}`. Deleted only if it was never sent, which pixdcon decides |
 
@@ -694,8 +694,8 @@ needs too much memory), 415 `unsupported_photo` or `unsupported_media_type`, 422
 `photo_unreadable` (the file of a photo that is there cannot be read right now). What a file is, its first
 bytes, its header and a full decode say, never its name or type; the limits are checked on the header, before a pixel
 is decoded. An upload goes to a file as it comes and is decoded in the frames' one render worker, so its pixels are
-never in memory together with a render's, and a frame's fetch goes first, whatever it needs: a decode that runs stops
-for it and starts again after it.
+never in memory together with a render's. What a frame fetches goes first, with its probe or its real GET, a short render
+or a long one: a decode that runs stops for it and starts again after it. The decode goes before the renderer's other work.
 
 pixdcon keeps a new JPEG in `frames/sent/` (folder 0700, files 0600): upright, sRGB, at most
 3200 px, without EXIF, GPS or any other metadata. The file as it was uploaded is deleted at once; when that fails it is
@@ -705,7 +705,8 @@ when its page closes, at the latest after a day; at most four of them are kept p
 this. How long a photo stays is decided in one place (`#kept` in `src/frames/sent-photos.js`).
 A file is deleted only after a `clients.json` that no longer names it is on disk. When `clients.json` is missing or
 damaged at start, no file is deleted: the photos stay in `frames/sent/` (listed in `clients.json` as `unclaimed`), so
-restoring its backup brings them back. The same goes for a photo whose own record in it is damaged.
+restoring its backup brings them back. The same goes for a photo whose own record in it is damaged, and for all of them
+when a frame shows or waits for a sent photo that has no record and was not removed.
 
 **Before a rollback** to a version without this feature, remove the sent photos on the page. Then wait until the page
 shows an album photo as **delivered** for each frame that showed one: choose one, and its line under the picture goes

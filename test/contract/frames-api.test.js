@@ -3045,7 +3045,8 @@ test("PIXD-174: a photo sent to one OpenPaper frame: POST …/photos takes its b
   const octets = { "Content-Type": "application/octet-stream" };
   const made = await upload(octets);
   assert.equal(made.status, 201);
-  assert.deepEqual(Object.keys(made.body), ["guid", "width", "height", "bytes"]);
+  assert.deepEqual(Object.keys(made.body), ["guid", "width", "height", "bytes", "look", "cropped"]);
+  assert.deepEqual([made.body.look, made.body.cropped], [null, false], "a new photo has neither");
   assert.match(made.body.guid, /^sent-[0-9a-f]{32}$/);
   assert.deepEqual([made.body.width, made.body.height], [90, 60]);
   const { guid } = made.body;
@@ -3080,7 +3081,7 @@ test("PIXD-174: a photo sent to one OpenPaper frame: POST …/photos takes its b
 
   // Used again: a draft of its own. A page that closes lets go of a draft, never of what was sent.
   const copy = await s.call("POST", `${at}/photos/${guid}/copy`);
-  assert.deepEqual([copy.status, Object.keys(copy.body)], [201, ["guid", "width", "height", "bytes"]]);
+  assert.deepEqual([copy.status, Object.keys(copy.body)], [201, ["guid", "width", "height", "bytes", "look", "cropped"]]);
   assert.deepEqual((await sent()).map((/** @type {any} */ photo) => [photo.guid, photo.state]), [[copy.body.guid, "draft"], [guid, "showing"]]);
   for (const [photo, discarded] of [[guid, false], [copy.body.guid, true], [copy.body.guid, false]]) {
     const answer = await s.call("DELETE", `${at}/photos/${photo}/draft`);

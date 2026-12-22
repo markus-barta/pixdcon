@@ -757,7 +757,8 @@ export class OpenPaperFrames {
     const letters = /** @type {Record<string, unknown>} */ (settings);
     if (!pixelCaption(raw, card, card && !!this.comparisonPhoto(name))) delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;
-    if (own && raw.date === "off" && !card) delete letters.caption_inset;
+    const undated = own && (card || raw.date === "off");
+    if (undated && !card) delete letters.caption_inset;
     return {
       ...settings,
       ...(c.settings.fit === "smart"
@@ -778,7 +779,7 @@ export class OpenPaperFrames {
           : raw.number === "x/y"
             ? `${index}/${all.length}`
             : "",
-      taken: photo?.taken ?? "",
+      taken: undated ? "" : (photo?.taken ?? ""),
     };
   }
   /** @param {string} name @param {string} guid @param {object} [options] */
@@ -1705,8 +1706,8 @@ export class OpenPaperFrames {
           etag,
           renderKey: variant.key,
           settingsRev: c.rev,
-          taken: photo?.taken,
-          ...(photo?.frame === undefined ? {}
+          // The day of a sent photo is in its record alone (sent-photos.js).
+          ...(photo?.frame === undefined ? { taken: photo?.taken }
             : { place: place && { guid: place.guid, taken: place.taken } }),
         },
         decision.playlist,

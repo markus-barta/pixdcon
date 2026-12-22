@@ -1170,8 +1170,9 @@ function paintPickerLook(card, can) {
  * choice names the frame's look, its value is the photo's own look or none.
  *
  * @param {Card} card @param {HTMLSelectElement} select @param {string} guid the photo, "" for none @param {boolean} can
+ * @param {string|null} [own] the photo's own look, from whoever knows better than the overview (Send a photo)
  */
-function lookField(card, select, guid, can) {
+function lookField(card, select, guid, can, own = guid ? card.frame.photoLooks?.[guid] : null) {
   const frame = card.frame;
   const first = select.options[0];
   const text = `As the frame: ${lookOf(frame.settings?.look).name}`;
@@ -1180,7 +1181,7 @@ function lookField(card, select, guid, can) {
   // would take the keyboard away). Another photo's save says nothing here.
   const saving = guid ? card.looks.get(guid) : undefined;
   if (!saving) select.disabled = !can;
-  const value = saving ? (saving.want ?? "") : (guid && frame.photoLooks?.[guid]) || "";
+  const value = (saving ? saving.want : own) ?? "";
   if (select.value !== value) select.value = value;
 }
 
@@ -1451,17 +1452,33 @@ function openSendFor(card) {
   openSend(card.el, card.frame, {
     policy: data?.types?.openpaper?.sent,
     send: (guid, stop, unsure) => sendPhoto(card, guid, stop, unsure),
-    remove: (guid) => removeSent(card, guid),
+    remove: (guid, stop, unsure) => removeSent(card, guid, stop, unsure),
     saveLook: (guid, look) => savePhotoLook(card, guid, look),
-    lookField: (select, guid, can) => lookField(card, select, guid, can),
+    lookField: (select, guid, can, own) => lookField(card, select, guid, can, own),
     refresh,
   });
 }
 
 /**
- * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo. When the request
- * fails, its answer may be all that got lost: pixdcon says whether the photo was chosen, and until it answers nobody
- * knows. So this goes on asking, and ends only with what pixdcon said.
+ * How everything stands after a request. When it failed, its answer may be all that got lost: pixdcon knows whether it
+ * was carried out, and until it says so nobody else does. So this goes on asking, and ends only with what it said.
+ *
+ * @param {unknown} failed why the request failed, null when it did not
+ * @param {AbortSignal|undefined} stop nobody waits for it any more
+ * @param {() => void} unsure pixdcon does not answer: it may have been carried out or not
+ */
+async function settle(failed, stop, unsure) {
+  while (!(await refresh()) && failed && !stop?.aborted) {
+    unsure();
+    await new Promise((done) => {
+      setTimeout(done, POLL_BUSY_MS);
+      stop?.addEventListener("abort", done, { once: true });
+    });
+  }
+}
+
+/**
+ * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo.
  *
  * @param {Card} card @param {string} guid @param {AbortSignal} stop nobody waits for it any more
  * @param {() => void} unsure pixdcon does not answer: it may have been sent or not
@@ -1484,13 +1501,7 @@ async function sendPhoto(card, guid, stop, unsure) {
     card.picking = false;
   }
   if (!failed && data && cards.get(name) === card) updateCard(card, card.frame, Date.now());
-  while (!(await refresh()) && failed && !stop.aborted) {
-    unsure();
-    await new Promise((done) => {
-      setTimeout(done, POLL_BUSY_MS);
-      stop.addEventListener("abort", done, { once: true });
-    });
-  }
+  await settle(failed, stop, unsure);
   if (failed && !card.frame.sent?.some((/** @type {any} */ photo) => photo.guid === guid && photo.sentAt !== null)) throw failed;
 }
 
@@ -1498,34 +1509,50 @@ async function sendPhoto(card, guid, stop, unsure) {
  * A sent photo is deleted in pixdcon. One that waits for the frame no longer comes; one the frame shows gives way to
  * the album with its next fetch.
  *
- * @param {Card} card @param {string} guid @returns {Promise<string>} what is left to say ("" for nothing)
- * @throws why it was not removed
+ * @param {Card} card @param {string} guid @param {AbortSignal|undefined} stop nobody waits for it any more
+ * @param {() => void} unsure pixdcon does not answer: it may be removed or not
+ * @returns {Promise<string>} what is left to say ("" for nothing)
+ * @throws why it was not removed; stopped before it was known, why nobody knows
  */
-async function removeSent(card, guid) {
+async function removeSent(card, guid, stop, unsure) {
   if (card.picking) throw new Error("another request about this frame's picture is still running");
   card.picking = true;
+  /** @type {unknown} */
+  let failed = null;
   let left = "";
-  try {
-    const answer = await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos/${encodeURIComponent(guid)}`);
-    if (typeof answer.warning === "string") left = answer.warning;
+  const removed = () => {
     card.cmdNote = left
       ? { text: left, tone: "bad", until: Date.now() + 10_000 }
       : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000 };
+  };
+  try {
+    const answer = await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos/${encodeURIComponent(guid)}`);
+    if (typeof answer.warning === "string") left = answer.warning;
+    removed();
+  } catch (error) {
+    failed = error;
   } finally {
     card.picking = false;
   }
-  await refresh();
+  await settle(failed, stop, unsure);
+  if (!failed) return left;
+  if (card.frame.sent?.some((/** @type {any} */ photo) => photo.guid === guid)) throw failed;
+  removed();
+  if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
   return left;
 }
 
 /** "Remove" under the picture. @param {Card} card @param {string} guid */
 async function removeDrawn(card, guid) {
   if (card.picking || card.removing) return;
-  try {
-    await removeSent(card, guid);
-  } catch (error) {
-    card.cmdNote = { text: `Not removed: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+  const say = (/** @type {string} */ text) => {
+    card.cmdNote = { text, tone: "bad", until: Date.now() + 20_000 };
     if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
+  };
+  try {
+    await removeSent(card, guid, undefined, () => say("pixdcon does not answer. Checking whether the photo was removed…"));
+  } catch (error) {
+    say(`Not removed: ${reason(error)}`);
   }
 }
 

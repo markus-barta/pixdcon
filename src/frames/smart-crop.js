@@ -20,6 +20,7 @@ export const SMART_VERSION = 2;
 export const MIN_SHARE = 0.15;
 
 /** Same identity as the original OpenPaper renderer, including replacement at the same path and size.
+ * The day of a sent photo is none of it: it is kept or not as the owner decides (sent-photos.js), of the same file.
  * @param {Photo|undefined} photo @param {boolean} [requireFile] During pruning, a failed stat is not proof of replacement. */
 export function fingerprint(photo, requireFile = false) {
   if (!photo) return "missing";
@@ -32,7 +33,7 @@ export function fingerprint(photo, requireFile = false) {
     // The renderer reports missing inputs.
   }
   return createHash("sha256")
-    .update(JSON.stringify([photo, file]))
+    .update(JSON.stringify([photo.frame === undefined ? photo : { ...photo, taken: "" }, file]))
     .digest("hex");
 }
 
