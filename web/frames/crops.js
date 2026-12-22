@@ -12,12 +12,16 @@ import {
 } from "./crop-preview.js";
 
 /** A photo with its crop, to look at and to change. `title` goes before its shape. `tell(saving, failed)`: how its last
- * change stands, for who must not go on without it; a cancelled one is none ("Send a photo"). */
+ * change stands, for who must not go on without it; a cancelled one is none ("Send a photo"). When a change fails, all
+ * that got lost may be its answer: Cancel then goes back to the crop pixdcon has, which it asks for, and is through only
+ * with that. */
 export function makeRow(title, decision, url, refresh, tell = () => {}) {
   const row = document.createElement("article");
   let draft,
     drag,
-    saving = false;
+    saving = false,
+    // The last change failed, so `decision` may no longer be the crop pixdcon has.
+    unsure = false;
   function paint() {
     row.className = "sc-row" + (draft ? " editing" : "");
     row.dataset.exception = String(Number(visibleDecision(decision, true)));
@@ -25,7 +29,7 @@ export function makeRow(title, decision, url, refresh, tell = () => {}) {
       <div class="sc-detail"><b>${esc(title)} · ${decision.shape.width} × ${decision.shape.height}</b>
       <p>${esc(decisionLine(decision))}</p>
       ${draft ? "<p>Drag to move. Resize from the bottom right. A manual crop may cut faces.</p>" : ""}
-      <div class="sc-actions">${draft ? '<button class="btn primary" data-crop="save">Save crop</button><button class="btn" data-crop="cancel">Cancel</button>' : '<button class="btn" data-crop="edit">Edit crop</button>'}
+      <div class="sc-actions">${draft ? '<button class="btn primary" data-crop="save">Save crop</button>' : ""}${draft || unsure ? '<button class="btn" data-crop="cancel">Cancel</button>' : '<button class="btn" data-crop="edit">Edit crop</button>'}
       ${decision.rule === "manual" ? '<button class="btn" data-crop="reset">Reset to automatic</button>' : ""}</div>
       <span role="status">${esc(decision.warning ?? "")}</span></div>`;
   }
@@ -79,7 +83,7 @@ export function makeRow(title, decision, url, refresh, tell = () => {}) {
   row.addEventListener("click", async (e) => {
     const action = e.target.dataset.crop;
     if (!action || saving) return;
-    if (action === "edit" || action === "cancel") {
+    if (action === "edit" || (action === "cancel" && !unsure)) {
       draft = action === "edit" ? initialCrop(decision) : null;
       if (!draft) tell(false, "");
       paint();
@@ -91,19 +95,27 @@ export function makeRow(title, decision, url, refresh, tell = () => {}) {
     tell(true, "");
     for (const button of row.querySelectorAll("button")) button.disabled = true;
     try {
-      decision = await call("PUT", url, {
-        source: decision.source,
-        aspect: decision.aspect,
-        crop: action === "reset" ? null : draft,
-      });
+      decision =
+        action === "cancel"
+          ? await call("GET", url)
+          : await call("PUT", url, {
+              source: decision.source,
+              aspect: decision.aspect,
+              crop: action === "reset" ? null : draft,
+            });
       saved = true;
+      unsure = false;
       tell(false, "");
       draft = null;
       if (row.isConnected) paint();
       await refresh();
     } catch (error) {
+      if (!saved) {
+        unsure = true;
+        paint();
+        tell(false, reason(error));
+      }
       row.querySelector('[role="status"]').textContent = reason(error);
-      if (!saved) tell(false, reason(error));
     } finally {
       saving = false;
       for (const button of row.querySelectorAll("button"))

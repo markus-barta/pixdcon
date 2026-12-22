@@ -108,6 +108,8 @@ class El {
   addEventListener(/** @type {string} */ type, /** @type {any} */ run, capture = false) { this.listeners.push({ type, run, capture }); }
   /** @param {string} type @param {object} [init] @param {boolean} [bubbles] settles when every listener has */
   async fire(type, init = {}, bubbles = true) {
+    // As a browser: nothing in an inert part is pressed.
+    if (type === "click" && this.closest("[inert]")) return { prevented: false };
     const event = { type, target: this, prevented: false, preventDefault() { event.prevented = true; }, ...init };
     /** @type {El[]} */
     const path = [];
@@ -156,9 +158,10 @@ const files = async (s) => {
  * The page on an OpenPaper frame that shows photo a: its requests go to the server, and are listed.
  *
  * @param {import("node:test").TestContext} t @param {Record<string, unknown>} [settings]
+ * @param {Partial<import("../../src/frames/sent-photos.js").SentPolicy>} [policy]
  */
-async function page(t, settings = {}) {
-  const s = await stack(t);
+async function page(t, settings = {}, policy = {}) {
+  const s = await stack(t, undefined, undefined, true, policy);
   await s.patch({ interval_min: 30, night: null, fit: "smart", ...settings });
   await s.device.wake();
   const real = globalThis.fetch;
@@ -188,9 +191,12 @@ async function page(t, settings = {}) {
     call: api.call, reason: api.reason, data: overview, cards: new Map([["paper", card]]), Date, Error,
     openSend, paintPicker() {}, say() {}, updates: 0, updateCard: () => context.updates++,
     lookOf: (/** @type {string} */ look) => ({ name: look }),
-    refresh: async () => Object.assign(card, { frame: (Object.assign(context.data, await view(s))).clients[0] }),
+    // What refresh() counts and paints, and how soon it is asked again.
+    asked: 0, answered: 0, told: 0, asking: 0, lastAskedAt: 0, lastAnswerAt: 0, loadError: "", setFrames() {},
+    render: () => Object.assign(card, { frame: context.data.clients[0] }), POLL_BUSY_MS: 5, setTimeout, Promise,
+    /** @type {() => Promise<boolean>} the page's own */ refresh: async () => false,
   };
-  const run = runInNewContext(["sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "sendPhoto", "removeSent", "removeDrawn"].map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
+  const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "sendPhoto", "removeSent", "removeDrawn"].map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
   const open = () => {
     run.openSendFor(card);
     return /** @type {El} */ (card.el.querySelector("dialog"));
@@ -200,10 +206,12 @@ async function page(t, settings = {}) {
     s, card, context, requests, run, open, file,
     hold: (/** @type {typeof hold} */ next) => (hold = next),
     answered: (/** @type {typeof answered} */ next) => (answered = next),
-    lines: () => requests.map(({ line }) => line.replace("/api/v2/frames/clients/paper", "").replace(/sent-[0-9a-f]{32}/g, "ID")),
+    // Not the page's look at how everything stands.
+    lines: () => requests.filter(({ line }) => line !== OVERVIEW).map(({ line }) => line.replace("/api/v2/frames/clients/paper", "").replace(/sent-[0-9a-f]{32}/g, "ID")),
     guid: () => s.frames().clients.get("paper").sent?.at(-1)?.guid ?? "",
   };
 }
+const OVERVIEW = "GET /api/v2/frames";
 const status = (/** @type {El} */ dialog) => dialog.querySelector(".pp-pick").textContent;
 const button = (/** @type {El} */ dialog, /** @type {string} */ act) => dialog.querySelector(`[data-send="${act}"]`);
 const press = (/** @type {El} */ dialog, /** @type {string} */ act) => button(dialog, act).fire("click");
@@ -277,8 +285,8 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
   assert.ok(p.context.updates > 0);
   const looks = p.context.data.types.openpaper.looks;
   const caption = () => renders.paperCaptionHtml(p.card.frame, p.context.data.render.frames.paper, { looks, total: 2, now: p.s.clock.now() });
-  assert.match(caption(), /^<span><b>Up next<\/b> · sent photo<\/span>/);
-  assert.match(caption(), new RegExp(`data-act="sent-remove" data-name="paper" data-guid="${guid}">Remove</button>`));
+  // Remove stands on the line that names the photo, not where the words about its look may leave no room for it.
+  assert.match(caption(), new RegExp(`^<span class="cap-act"><span><b>Up next</b> · sent photo</span><button class="link" type="button" data-act="sent-remove" data-name="paper" data-guid="${guid}">Remove</button></span><span class="cap-act">`));
   assert.match(paper.openPaperStatusHtml(p.card.frame, p.s.clock.now()), /Sent photo/);
   const action = () => p.card.frame.pictureActions.find((/** @type {any} */ one) => one.kind === "Sent photo").status;
   assert.equal(action(), "pending");
@@ -286,8 +294,8 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
   await p.context.refresh();
   assert.equal(p.s.current()?.guid, guid);
   assert.equal(action(), "sent");
-  assert.match(caption(), /^<span><b>Offered to the frame<\/b> · sent photo<\/span>/);
-  assert.match(caption(), /data-act="sent-remove"/);
+  assert.match(caption(), /^<span class="cap-act"><span><b>Offered to the frame<\/b> · sent photo<\/span><button [^>]*data-act="sent-remove"[^>]*>Remove<\/button><\/span><span/);
+  assert.equal(caption().match(/data-act="sent-remove"/g)?.length, 1);
 });
 
 test("send a photo: dropped anywhere on the dialog; not two at once, nothing too large, and why pixdcon refused one", async (t) => {
@@ -546,6 +554,176 @@ test("send a photo: an answer that got lost, a second page and a dialog closed t
   await p.s.frames().sent.discardDraft("paper", p.guid());
   await press(dialog, "go");
   assert.equal(status(dialog), "Not sent: pixdcon no longer has this photo. Choose it on your device again.");
+});
+
+test("send a photo: with every answer lost after Send nothing can be changed until pixdcon says whether it has the photo (PIXD-197)", async (t) => {
+  const p = await page(t);
+  const sent = () => (p.s.frames().clients.get("paper").sent ?? []).map((/** @type {any} */ photo) => [photo.guid, photo.sentAt !== null]);
+  const overviews = () => p.requests.filter(({ line }) => line === OVERVIEW).length;
+  const lost = (/** @type {string} */ line) => { if (line.endsWith("/next") || line === OVERVIEW) throw new Error("synthetic loss"); };
+  /** Press Send, and wait until pixdcon was asked in vain a few times. @param {El} dialog */
+  const unsure = async (dialog) => {
+    const before = overviews();
+    const sending = press(dialog, "go");
+    await waitFor(() => overviews() >= before + 3, "it goes on asking");
+    assert.equal(status(dialog), "pixdcon does not answer. Checking whether the photo was sent…");
+    assert.equal(dialog.querySelector(".pp-pick").classList.contains("bad"), false, "not known to have failed");
+    assert.equal(dialog.open, true);
+    return { sending };
+  };
+  /** Whatever could change the photo. @param {El} dialog */
+  const locked = async (dialog) => {
+    for (const each of dialog.querySelectorAll("[data-send]"))
+      assert.equal(each.getAttribute("aria-disabled"), each.getAttribute("data-send") === "close" ? null : "true", each.textContent);
+    assert.deepEqual([dialog.querySelector("input").disabled, dialog.querySelector(".sp-look-s").disabled, dialog.querySelector(".sp-edit").hasAttribute("inert")], [true, true, true]);
+    const before = p.lines().length;
+    for (const act of ["go", "other", "again", "remove"]) await button(dialog, act)?.fire("click");
+    await dialog.querySelector('.sp-crop [data-crop="edit"]').fire("click");
+    await drag(dialog, "drop", [await p.file()]);
+    assert.equal(dialog.querySelector(".sc-row.editing"), null);
+    assert.equal(p.lines().length, before, "nothing was asked for");
+  };
+
+  // It has it: only its answers were lost.
+  let dialog = p.open();
+  await pick(dialog, await p.file());
+  const first = p.guid();
+  p.answered(lost);
+  let { sending } = await unsure(dialog);
+  await locked(dialog);
+  assert.deepEqual(sent(), [[first, true]]);
+  p.answered(() => {});
+  await sending;
+  assert.deepEqual([dialog.open, sent()], [false, [[first, true]]]);
+  assert.equal(p.context.data.render.frames.paper.next.guid, first);
+
+  // It never got the request: once it says so, the photo can be changed and sent.
+  dialog = p.open();
+  await pick(dialog, await p.file());
+  const second = p.guid();
+  p.hold(lost);
+  ({ sending } = await unsure(dialog));
+  await locked(dialog);
+  p.hold(() => {});
+  await sending;
+  assert.deepEqual([status(dialog), dialog.open], ["Not sent: synthetic loss", true]);
+  assert.deepEqual([dialog.querySelector(".sp-edit").hasAttribute("inert"), button(dialog, "go").getAttribute("aria-disabled"), dialog.querySelector(".sp-look-s").disabled], [false, null, false]);
+  assert.deepEqual(sent().at(-1), [second, false]);
+  await press(dialog, "go");
+  assert.deepEqual([dialog.open, sent()], [false, [[second, true]]]);
+
+  // Closed before it is known: pixdcon decides whether the photo was a draft.
+  let answers = 0;
+  for (const taken of [true, false]) {
+    dialog = p.open();
+    await pick(dialog, await p.file());
+    const guid = p.guid();
+    const deleted = answers + 1;
+    if (taken) p.answered(lost);
+    else p.hold(lost);
+    ({ sending } = await unsure(dialog));
+    p.answered((line) => { if (line.startsWith("DELETE")) answers++; else lost(line); });
+    dialog.close();
+    await sending;
+    await waitFor(() => answers === deleted);
+    const asked = overviews();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(overviews(), asked, "nobody asks any more");
+    p.hold(() => {});
+    p.answered((line) => { if (line.startsWith("DELETE")) answers++; });
+    assert.equal(sent().some(([one, was]) => one === guid && was), taken);
+    assert.equal((await files(p.s)).some((name) => name === `${guid}.jpg`), taken);
+  }
+});
+
+test("send a photo: a crop whose answer got lost is cancelled to the crop pixdcon has, never to the old one, and Send waits for that (PIXD-197)", async (t) => {
+  const p = await page(t);
+  const dialog = p.open();
+  await pick(dialog, await p.file());
+  const crop = dialog.querySelector(".sp-crop");
+  const act = (/** @type {string} */ name) => crop.querySelector(`[data-crop="${name}"]`).fire("click");
+  const buttons = () => crop.querySelectorAll("[data-crop]").map((/** @type {El} */ each) => each.getAttribute("data-crop"));
+  const go = () => button(dialog, "go").getAttribute("aria-disabled");
+  const views = () => Number(/r=(\d+)$/.exec(dialog.querySelector(".dv-screen img").src)?.[1]);
+  const shown = () => /** @type {string} */ (crop.querySelector(".sc-window").getAttribute("style"));
+  const stored = () => Object.values(p.s.frames().clients.get("paper").crops ?? {})[0]?.crop;
+  const lose = (/** @type {string} */ method) => (/** @type {string} */ line) => { if (line.startsWith(method) && line.includes("/crops/")) throw new Error("synthetic loss"); };
+  const automatic = shown();
+
+  // Moved and saved: pixdcon has it, the page does not know.
+  await act("edit");
+  for (let i = 0; i < 5; i++) await crop.querySelector(".sc-stage").fire("keydown", { key: "ArrowRight", shiftKey: false });
+  p.answered(lose("PUT"));
+  await act("save");
+  assert.deepEqual([go(), status(dialog)], ["true", "The crop was not saved: synthetic loss"]);
+  assert.ok(stored());
+  // Cancel asks which crop it has. Without an answer it is not through, and nothing goes to the frame.
+  p.answered(lose("GET"));
+  await act("cancel");
+  assert.deepEqual([go(), status(dialog), buttons()], ["true", "The crop was not saved: synthetic loss", ["save", "cancel"]]);
+  await press(dialog, "go");
+  assert.equal(p.lines().some((line) => line.endsWith("/next")), false);
+  p.answered(() => {});
+  const before = views();
+  await act("cancel");
+  assert.deepEqual([go(), status(dialog), buttons()], [null, "", ["edit", "reset"]], "the manual crop is the current one");
+  assert.notEqual(shown(), automatic);
+  assert.ok(shown().includes(`left:${(100 * Number(stored()?.left)) / 90}%`), `${shown()} is ${JSON.stringify(stored())}`);
+  assert.equal(views(), before + 1, "and the preview is of it");
+
+  // The same for a reset, which has nothing that is dragged: there is a Cancel for it.
+  p.answered(lose("PUT"));
+  await act("reset");
+  assert.deepEqual([go(), stored(), buttons()], ["true", undefined, ["cancel", "reset"]]);
+  p.answered(() => {});
+  await act("cancel");
+  assert.deepEqual([go(), status(dialog), buttons(), shown()], [null, "", ["edit"], automatic]);
+  // One that never arrived: the crop from before is what it has, and it said so.
+  await act("edit");
+  p.hold(lose("PUT"));
+  await act("save");
+  p.hold(() => {});
+  const asked = p.lines().filter((line) => line.startsWith("GET /crops/")).length;
+  await act("cancel");
+  assert.deepEqual([go(), shown(), stored()], [null, automatic, undefined]);
+  assert.equal(p.lines().filter((line) => line.startsWith("GET /crops/")).length, asked + 1);
+  // Cancelled without a change: nothing to ask.
+  await act("edit");
+  await act("cancel");
+  assert.equal(p.lines().filter((line) => line.startsWith("GET /crops/")).length, asked + 1);
+});
+
+test("send a photo: the dialog and the caption say what the owner decided (PIXD-197)", async (t) => {
+  for (const [policy, text] of /** @type {const} */ ([
+    [{}, "Shown until the next regular change. Not added to the album."],
+    [{ keepLast: false }, "Shown until the next regular change, then deleted. Not added to the album."],
+    [{ stay: "until-removed" }, "Shown until you remove it or choose another picture. Not added to the album."],
+    [{ stay: "until-removed", keepLast: false }, "Shown until you remove it or choose another picture, then deleted. Not added to the album."],
+  ])) {
+    const p = await page(t, {}, policy);
+    const dialog = p.open();
+    assert.equal(dialog.querySelector(".pp-why").textContent, text);
+    await pick(dialog, await p.file());
+    await press(dialog, "go");
+    await p.s.device.wake();
+    await p.context.refresh();
+    const caption = renders.paperCaptionHtml(p.card.frame, p.context.data.render.frames.paper, { looks: p.context.data.types.openpaper.looks, total: 2, now: p.s.clock.now() });
+    assert.match(caption, "stay" in policy ? /stays until you remove it<\/span>$/ : /next change <span class="num">/);
+    assert.doesNotMatch(caption, "stay" in policy ? /next change/ : /stays until/);
+    closeSend();
+  }
+  // With a day to draw it is still named as what it is.
+  const showing = { guid: `sent-${"0".repeat(32)}`, taken: "2024-05-17", sent: true };
+  assert.match(renders.paperCaptionHtml({ name: "paper", settings: {} }, { showing }), /<b>Offered to the frame<\/b> · sent photo<\/span>/);
+});
+
+test("send a photo: the dialog is as tall as what is in it, but on a phone the whole screen; a caption's words and its links share a line (PIXD-197)", async () => {
+  const css = await readFile(new URL("../../web/frames/frames.css", import.meta.url), "utf8");
+  // "auto" is not that: a modal dialog is held at the top and at the bottom, so it would take all the height it may.
+  assert.match(css, /@media \(min-width:561px\)\{\.sp\{height:fit-content;max-height:90dvh\}\}/);
+  assert.doesNotMatch(css, /\.sp\{[^}]*height:auto/);
+  assert.match(css, /@media \(max-width:560px\)\{\s*\.pp\{width:100vw;max-width:none;height:100dvh;max-height:none/);
+  assert.match(css, /\.dv-cap > \.cap-act\{[^}]*align-items:baseline/);
 });
 
 test("send a photo: a file that could not be deleted is said where Remove was pressed; a photo that cannot be read is said on the card and not offered again", async (t) => {

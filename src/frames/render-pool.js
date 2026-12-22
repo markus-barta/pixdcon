@@ -9,6 +9,8 @@
  *  - the last `reserve` of those places are a frame's alone (its own fetch:
  *    `delivery`, or an Inkplate GET): whatever the page asks for, and
  *    however much of it, a frame that fetches finds room
+ *  - the decode of an uploaded photo (`sent-photo`) waits for every fetch,
+ *    also for one that needs a long render, and stops for it when it runs
  *  - a job that takes longer than `timeoutMs` fails, and the worker is
  *    ended and started again with the next job (a picture that hangs the
  *    renderer cannot block the others for ever)
@@ -43,6 +45,10 @@ export function promote(control, inkplate = false, delivery = false) {
  * delivery interrupt another long render (including itself).
  * @param {RenderControl} [control] */
 const urgent = (control) => control?.inkplate || (control?.delivery && !control.research);
+/** The decode of an upload (sent-photos.js) is no render and nobody's picture yet: whatever a frame fetches goes
+ * before it, a long render as well. Between two long renders nothing changes.
+ * @param {string} op @param {RenderControl} [control] the other job's */
+const yieldsTo = (op, control) => op === "sent-photo" && !!control?.delivery;
 const WORKER_URL = new URL("./render-worker.js", import.meta.url);
 // Full-panel research renders sampled below 40 MiB of live JS heap.
 // Leave room for face detection and varied inputs. V8 limits exclude
@@ -171,6 +177,7 @@ export class RenderPool {
   #canPreempt(op, control) {
     const active = this.pending.get(this.active);
     if (urgent(control) && active?.control?.research) return true;
+    if (active && yieldsTo(active.op, control)) return true;
     return (
       active?.control?.background &&
       active.op !== "focus" &&
@@ -212,7 +219,7 @@ export class RenderPool {
     const [id, job] =
       entries.find(([, j]) => j.control?.inkplate) ??
       entries.find(([, j]) => urgent(j.control)) ??
-      entries.find(([, j]) => !j.control?.background) ??
+      entries.find(([, j]) => !j.control?.background && !entries.some(([, other]) => yieldsTo(j.op, other.control))) ??
       entries.find(([, j]) => j.op === "spectra-preview") ??
       entries[0];
     if (this.active) {
@@ -243,6 +250,7 @@ export class RenderPool {
           (j) =>
             j !== job &&
             (urgent(j.control) ||
+              yieldsTo(job.op, j.control) ||
               (job.control?.background && !j.control?.background)),
         )
       ) {

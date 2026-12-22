@@ -14,7 +14,9 @@
  * deletes the draft after a day.
  *
  * Send waits for the look and the crop: what is on the screen is what goes to
- * the frame. One that was not saved is said until it is.
+ * the frame. One that was not saved is said until it is. While Send runs
+ * nothing can be changed, and it runs until pixdcon said whether it has the
+ * photo: what is changed on a photo that was sent changes the frame.
  *
  * The requests about the frame's picture and the look of a photo are
  * frames.js's (`page`), one at a time per frame like all of them. The crop
@@ -48,14 +50,21 @@ export function lastSent(frame) {
   return (Array.isArray(frame.sent) ? frame.sent : []).find((/** @type {any} */ photo) => photo.sentAt !== null);
 }
 
-/** @param {any} frame @returns {string} HTML of one <dialog> */
-export function sendHtml(frame) {
+/** What becomes of a photo that is sent, as the owner decided it (sent-photos.js SENT_POLICY).
+ * @param {{stay?: string, keepLast?: boolean}} [policy] @returns {string} */
+export function fateText(policy) {
+  const gone = policy?.keepLast === false ? ", then deleted" : "";
+  return `Shown until ${policy?.stay === "until-removed" ? "you remove it or choose another picture" : "the next regular change"}${gone}. Not added to the album.`;
+}
+
+/** @param {any} frame @param {{stay?: string, keepLast?: boolean}} [policy] @returns {string} HTML of one <dialog> */
+export function sendHtml(frame, policy) {
   const last = lastSent(frame);
   const smart = frame.settings?.fit === "smart";
   const buffer = frame.effectiveOrientation?.buffer ?? Number(frame.settings?.orientation);
   return `<dialog class="pp sp" aria-labelledby="sp-h" data-name="${esc(frame.name)}">
     <header class="pp-head">
-      <div class="pp-t"><h3 id="sp-h">Send a photo</h3><p class="pp-sub"><span>${esc(frame.displayName || frame.name)}</span><span class="pp-why">Shown until the next regular change. Not added to the album.</span></p></div>
+      <div class="pp-t"><h3 id="sp-h">Send a photo</h3><p class="pp-sub"><span>${esc(frame.displayName || frame.name)}</span><span class="pp-why">${esc(fateText(policy))}</span></p></div>
       <button class="btn pp-x" type="button" data-send="close" aria-label="Close" title="Close">${icon("x", "")}</button>
     </header>
     <div class="pp-body">
@@ -85,16 +94,16 @@ export function sendHtml(frame) {
 /**
  * @param {HTMLElement} host the frame's card
  * @param {any} frame
- * @param {{send: (guid: string) => Promise<void>, remove: (guid: string) => Promise<string>, refresh: () => Promise<void>,
+ * @param {{policy?: {stay?: string, keepLast?: boolean}, send: (guid: string, stop: AbortSignal, unsure: () => void) => Promise<void>, remove: (guid: string) => Promise<string>, refresh: () => Promise<void>,
  *   saveLook: (guid: string, look: string|null) => Promise<string|null>,
  *   lookField: (select: HTMLSelectElement, guid: string, can: boolean) => void}} page what frames.js does for it:
- *   Send and Remove throw why they did not go through, Remove answers with what is left to say; saveLook and
- *   lookField are the chooser's
+ *   Send and Remove throw why they did not go through, Remove answers with what is left to say; Send says `unsure`
+ *   while it cannot tell; saveLook and lookField are the chooser's
  */
 export function openSend(host, frame, page) {
   closeSend();
   const base = `/api/v2/frames/clients/${encodeURIComponent(frame.name)}`;
-  const dialog = /** @type {HTMLDialogElement} */ (fromHtml(sendHtml(frame)));
+  const dialog = /** @type {HTMLDialogElement} */ (fromHtml(sendHtml(frame, page.policy)));
   const part = (/** @type {string} */ selector) => /** @type {any} */ (dialog.querySelector(selector));
   const closed = new AbortController();
   /** The photo it is about, a draft of this dialog; "" before there is one. */
@@ -122,6 +131,8 @@ export function openSend(host, frame, page) {
     bad ||= !busy && !!(ofLook.failed || ofCrop.failed);
     part(".sp-pick").hidden = guid !== "";
     part(".sp-edit").hidden = guid === "";
+    // The crop's buttons are not this dialog's own: none of them while something runs.
+    part(".sp-edit").toggleAttribute("inert", busy !== "");
     part('[data-send="other"]').hidden = guid === "";
     for (const button of dialog.querySelectorAll('[data-send]:not([data-send="close"])')) setAttr(button, "aria-disabled", busy ? "true" : null);
     setAttr(part('[data-send="go"]'), "aria-disabled", guid && !busy && saved ? null : "true");
@@ -225,7 +236,9 @@ export function openSend(host, frame, page) {
     /** @type {string|void} */
     let left = "";
     try {
-      left = await (what === "send" ? page.send(id) : page.remove(id));
+      left = await (what === "send"
+        ? page.send(id, closed.signal, () => paint("pixdcon does not answer. Checking whether the photo was sent…"))
+        : page.remove(id));
     } catch (error) {
       failed = `Not ${what === "send" ? "sent" : "removed"}: ${reason(error)}`;
     }

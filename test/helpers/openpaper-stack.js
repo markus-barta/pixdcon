@@ -9,7 +9,7 @@ import { HttpServer } from "../../src/api/http-server.js";
 import { manualClock } from "../../src/core/clock.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
-import { decodeSent } from "../../src/frames/sent-photos.js";
+import { decodeSent, SENT_POLICY } from "../../src/frames/sent-photos.js";
 import { encodeBmp, spectraPreview } from "../../src/frames/spectra.js";
 import { FakeOpenPaper } from "./openpaper-frame.js";
 import { requireNetGuard } from "./harness.js";
@@ -17,8 +17,9 @@ import { requireNetGuard } from "./harness.js";
 export const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const photoTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(6));
 export const cardTemplate = encodeBmp(new Uint8Array(1200 * 1600).fill(5));
-/** @param {import('node:test').TestContext} t @param {string} [start] @param {import("../../src/types.js").Clock} [wallClock] @param {boolean} [lookAhead] */
-export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAhead = true) {
+/** @param {import('node:test').TestContext} t @param {string} [start] @param {import("../../src/types.js").Clock} [wallClock] @param {boolean} [lookAhead]
+ * @param {Partial<import("../../src/frames/sent-photos.js").SentPolicy>} [policy] what the owner decided about sent photos otherwise than it is by default */
+export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAhead = true, policy = {}) {
   requireNetGuard();
   const dir = await mkdtemp(join(tmpdir(), "pixd173-"));
   const clock = manualClock(Date.parse(start));
@@ -138,6 +139,7 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     render,
     zone: "Europe/Vienna",
     memory,
+    sentPolicy: { ...SENT_POLICY, ...policy },
   });
   await frames.start();
   let server = new HttpServer({
@@ -225,7 +227,9 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
   const current = () => frames.clients.get("paper").current;
   const patch = (/** @type {Record<string, unknown>} */ settings) =>
     call("PATCH", "/api/v2/frames/clients/paper", { settings });
-  const restart = async () => {
+  /** @param {Partial<import("../../src/frames/sent-photos.js").SentPolicy>} [changed] a new version came with another answer of the owner's */
+  const restart = async (changed = {}) => {
+    Object.assign(policy, changed);
     await frames.stop();
     await server.stop();
     frames = new FramesService({
@@ -236,6 +240,7 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
       render,
       zone: "Europe/Vienna",
       memory,
+      sentPolicy: { ...SENT_POLICY, ...policy },
     });
     if (!lookAhead) frames.openpaper.prewarm = () => {};
     await frames.start();

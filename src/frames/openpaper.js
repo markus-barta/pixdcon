@@ -106,6 +106,10 @@
  * `playback` finds (eligible, but never in the selection) and in what `plan`
  * goes on from: its pointer carries the album's `place`, and neither the
  * rounds nor that place move while it is chosen or shown.
+ * How long it stays is the owner's (SENT_POLICY.stay): until its interval is
+ * over, or until it is removed or left. The latter is the hold of a paused
+ * frame, asked of the pointer instead of the frame (`stays`), so it is no
+ * state either: once the pointer is on the album again, so is the schedule.
  */
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
@@ -118,7 +122,7 @@ import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
-import { isSent } from "./sent-photos.js";
+import { isSent, SENT_POLICY } from "./sent-photos.js";
 import { OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption, pruneModified } from "./clients.js";
 import {
   buildPlaylist,
@@ -273,9 +277,11 @@ export class OpenPaperFrames {
   /** `album` also finds a photo sent to one frame by its id (sent-photos.js); its photos() are the album's alone.
    * @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').PhotoSource, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
    * geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, control?:import('./render-pool.js').RenderControl) => Promise<object>,
-   * knownGeometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => object|undefined}} deps */
+   * knownGeometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => object|undefined,
+   * sentPolicy?: import('./sent-photos.js').SentPolicy}} deps */
   constructor(deps) {
     this.deps = deps;
+    this.sentPolicy = deps.sentPolicy ?? SENT_POLICY;
     /** @type {Map<string, Promise<unknown>>} */
     this.locks = new Map();
     this.jobs = new RenderJobs(deps, `${RENDERER_VERSION}/${CALIBRATION_HASH}`);
@@ -323,6 +329,15 @@ export class OpenPaperFrames {
    * @param {string} name */
   sent(name) {
     return (this.client(name).sent ?? []).map((p) => p.guid).filter((guid) => !this.#broken(name, guid));
+  }
+  /** Does the frame stay on this picture until somebody changes it? Paused,
+   * on any. Otherwise only on a photo sent to it, if the owner wants that
+   * (SENT_POLICY.stay): then all that a pause does holds for as long as the
+   * pointer is on it, and nothing else asks for either of the two.
+   * @param {string} name @param {string|null} [guid] what its pointer names */
+  stays(name, guid = this.client(name).current?.guid) {
+    return !!this.client(name).paused ||
+      (this.sentPolicy.stay === "until-removed" && !!guid && this.sent(name).includes(guid));
   }
   /** A photo of the album, or one sent to this very frame.
    * @param {string} name @param {string} guid */
@@ -491,7 +506,7 @@ export class OpenPaperFrames {
     const readable = open.some(p => !passed.has(p.guid)) ? sent.filter(guid => !passed.has(guid)) : sent;
     const permitted = new Set([...all.map(p => p.guid), ...sent]);
     const visible = new Set([...photos.map(p => p.guid), ...readable]);
-    const current = c.current && (this.client(name).paused ? permitted : visible).has(c.current.guid)
+    const current = c.current && (this.stays(name, c.current.guid) ? permitted : visible).has(c.current.guid)
       ? c.current.guid : null;
     const choice = c.playlist.next && visible.has(c.playlist.next) ? c.playlist.next : null;
     const compared = c.comparisonPhoto;
@@ -506,17 +521,19 @@ export class OpenPaperFrames {
     const { card, choice, current } = this.playback(name);
     return (card && this.client(name).comparisonPhoto) ?? choice ?? current ?? this.plan(name).items[0]?.guid;
   }
-  /** @param {string} name @param {number} [since] */
+  /** @param {string} name @param {number} [since] @param {string|null} [guid] the picture it is asked of */
   nextAt(
     name,
     since = this.client(name).testCard
       ? this.deps.clock.now()
       : this.client(name).current?.since,
+    guid = this.client(name).current?.guid,
   ) {
     const c = this.client(name);
     if (c.testMode && c.testMode.until > this.deps.clock.now()) return null;
-    // Paused: no change is due. (Its sleep is a full interval from the request, as for any pointer without one.)
-    if (c.paused) return null;
+    // Paused, or on a photo it stays on: no change is due. (Its sleep is a full interval from the request, as for
+    // any pointer without one.)
+    if (this.stays(name, guid)) return null;
     if (since === undefined) return null;
     since = Math.max(since, c.normalSince ?? since);
     const s = c.settings;
@@ -537,8 +554,8 @@ export class OpenPaperFrames {
     const local = localParts(at, this.deps.zone);
     return !inNight(local.hour * 60 + local.minute, /** @type {any} */ (c.settings.night));
   }
-  /** @param {string} name @param {number} [since] */
-  sleepSeconds(name, since = undefined) {
+  /** @param {string} name @param {number} [since] @param {string} [guid] the picture it is asked of */
+  sleepSeconds(name, since = undefined, guid = undefined) {
     const now = this.deps.clock.now();
     const c = this.client(name);
     if (c.testMode && c.testMode.until > now)
@@ -549,13 +566,13 @@ export class OpenPaperFrames {
     const p = localParts(now, this.deps.zone);
     const interval = Number(c.settings.interval_min);
     // Paused, the frame wakes as it would after a change now: an interval on, and never inside the night.
-    const idle = c.paused
+    const idle = this.stays(name, guid)
       ? framePosition({ shownAt: now, now, intervalMin: interval, night, tz: this.deps.zone }).nextAt
       : null;
     const at =
       inNight(p.hour * 60 + p.minute, night) && night
         ? nextLocalTime(now, night.end, this.deps.zone, 0)
-        : (this.nextAt(name, since) ?? idle ?? now + interval * 60_000);
+        : (this.nextAt(name, since, guid) ?? idle ?? now + interval * 60_000);
     return Math.max(60, Math.min(86400, Math.ceil((at - now) / 1000)));
   }
   /** Where a frame stands in the album: at the photo of its pointer, or,
@@ -640,8 +657,9 @@ export class OpenPaperFrames {
         throw new HttpError(404, "no_images", "No photos for this frame");
       const { choice, current } = this.playback(name);
       // From a sent photo a step goes back into the album, to the photos
-      // either side of the gap it stands in.
-      const sent = own.includes(choice ?? current ?? "");
+      // either side of the gap it stands in, also once it was removed.
+      const behind = c.current?.place !== undefined;
+      const sent = choice ? own.includes(choice) : behind;
       const place = this.#place(c);
       const from = sent ? (place?.guid ?? null) : (choice ?? current);
       if (body.step === 1 && (sent || from === current))
@@ -649,7 +667,7 @@ export class OpenPaperFrames {
       else {
         const order = buildPlaylist({
           photos: sent ? this.#albumAround(place) : this.deps.album.photos(), state: c.playlist,
-          lastShown: own.includes(current ?? "") ? (place?.guid ?? null) : current,
+          lastShown: behind ? (place?.guid ?? null) : current,
           order: c.settings.order === "random" ? "random" : "date", count: 0,
         }).state.rounds[0];
         const at = Math.max(0, from ? order.indexOf(from) : 0);
@@ -719,9 +737,12 @@ export class OpenPaperFrames {
     );
     const orientation = openPaperOrientation(c);
     const photo = this.deps.album.photo(guid);
-    // A sent photo has no date and no place in the album, so it never has a caption, whatever is set for one:
-    // its key says so, and a change of the caption is no change of its picture.
-    if (photo?.frame !== undefined) raw.date = raw.number = "off";
+    // A sent photo has no place in the album, so it never has a number, and a date only where one was kept
+    // (SENT_POLICY.caption), whatever is set for them: its key says so, and a change of what it does not show is no
+    // change of its picture.
+    const own = photo?.frame !== undefined;
+    if (own) raw.number = "off";
+    if (own && !photo.taken) raw.date = "off";
     const look = patch ? undefined : c.photoLooks?.[guid];
     const settings = {
       ...raw,
@@ -736,7 +757,7 @@ export class OpenPaperFrames {
     const letters = /** @type {Record<string, unknown>} */ (settings);
     if (!pixelCaption(raw, card, card && !!this.comparisonPhoto(name))) delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;
-    if (photo?.frame !== undefined && !card) delete letters.caption_inset;
+    if (own && raw.date === "off" && !card) delete letters.caption_inset;
     return {
       ...settings,
       ...(c.settings.fit === "smart"
@@ -914,7 +935,7 @@ export class OpenPaperFrames {
 
     const acknowledged = !!validator && (validator === state.current?.etag ||
       (offered?.guid === state.current?.guid && validator === offered?.etag));
-    const due = state.current ? this.nextAt(name, state.current.since) : null;
+    const due = state.current ? this.nextAt(name, state.current.since, state.current.guid) : null;
     // An orphan unconditional leg can have repeated the base photo. Only
     // the later validator can promote that hold to an acknowledged due step.
     const timerStep = timer && acknowledged && !state.resumeNormal && this.#timerDue(c, due, now);
@@ -1371,7 +1392,7 @@ export class OpenPaperFrames {
     const now = this.deps.clock.now;
     const deadline = (real && c.wake?.real ? c.wake.real.at : now()) + RENDER_BUDGET_MS;
     const schedule = () => JSON.stringify([c.settings.night, c.settings.interval_min,
-      c.paused, !!c.testMode && c.testMode.until > now()]);
+      this.stays(name), !!c.testMode && c.testMode.until > now()]);
     for (;;) {
       const settings = schedule();
       const sleep = this.deviceSleep(name, seconds(), transfer);
@@ -1522,7 +1543,7 @@ export class OpenPaperFrames {
     // repeat or the waiting picture always leaves a short retry.
     const speculative = probe && !!lastPicture && decision.held;
     const cacheOnly = probe && !!lastPicture && (key === effective.key ||
-      (decision.held && (c.paused || lastPicture.pictureRevision === (c.pictureRevision ?? 0))));
+      (decision.held && (this.stays(name) || lastPicture.pictureRevision === (c.pictureRevision ?? 0))));
     const repeatSource = prior &&
       (prior.kind === "card" || this.eligible(name, prior.guid)) &&
       (!validator || WAITING_TAGS.includes(validator) || replay ||
@@ -1679,7 +1700,7 @@ export class OpenPaperFrames {
         name,
         {
           guid,
-          since: !replay && (resuming || (!c.paused && c.lastPicture?.upgrade && !upgrade))
+          since: !replay && (resuming || (!this.stays(name, guid) && c.lastPicture?.upgrade && !upgrade))
             ? this.deps.clock.now() : decision.since,
           etag,
           renderKey: variant.key,
@@ -1743,10 +1764,10 @@ export class OpenPaperFrames {
     // motion or reset wake cannot pay a step a press is owed: ask again
     // soon, paused or not. Everything else sleeps by the schedule.
     const owed = c.retryButton && !button;
-    const interval = () => upgrade || owed ? this.retrySeconds(name, 0) : this.sleepSeconds(
-      name,
-      probe && (!decision.held || resuming) && !card ? decision.since : undefined,
-    );
+    // A probe commits nothing: what it would move to is not the pointer yet.
+    const ahead = () => probe && (!decision.held || resuming) && !card;
+    const interval = () => upgrade || owed ? this.retrySeconds(name, 0)
+      : ahead() ? this.sleepSeconds(name, decision.since, guid) : this.sleepSeconds(name);
     const transfer = etag === validator ? 0 : TRANSFER_DRAW_MS;
     let sleep;
     if (!head && !probe && wake)

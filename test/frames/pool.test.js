@@ -308,3 +308,59 @@ test("render pool: a photo that is sent is decoded in the same worker, never bes
   await writeFile(broken, "not a picture");
   await assert.rejects(pool.sentPhoto(broken, upload()), { code: "PHOTO_DECODE_FAILED" });
 });
+
+test("render pool: whatever a frame fetches goes before an upload's decode, a long render too: one that waits, one that runs, one about to run again; two long renders keep their order (PIXD-197)", async (t) => {
+  const { file } = await photo(t);
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  /** @type {string[]} */
+  let order = [];
+  /** What the admission of an upload waits for. @type {() => Promise<void>|void} */
+  let admission = () => {};
+  /** @param {string} name @param {{delivery?: boolean, inkplate?: boolean, research?: boolean}} [how] */
+  const control = (name, { delivery = false, inkplate = false, research = true } = {}) => ({
+    background: false, delivery, inkplate,
+    progress(/** @type {number|null} */ value) { if (value === 0) order.push(name); },
+    ...(research ? { research: { start: async () => { if (name === "upload") await admission(); }, pause() { order.push(`${name} stops`); } } } : {}),
+  });
+  const upload = () => pool.sentPhoto(file, control("upload"));
+  const long = (/** @type {string} */ name, delivery = false) => pool.renderSpectra(file, {}, control(name, { delivery }));
+  const started = async (/** @type {string} */ name) => {
+    while (!order.includes(name)) await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  // It waits, and the fetch comes after it: an Inkplate has the worker meanwhile.
+  await Promise.all([pool.renderEink(file, {}, control("inkplate", { inkplate: true, research: false })), upload(), long("fetch", true)]);
+  assert.deepEqual(order, ["inkplate", "fetch", "upload"]);
+
+  // It runs: it stops for the fetch and runs again after it. A comparison is as long a render.
+  order = [];
+  const decoding = upload();
+  await started("upload");
+  await Promise.all([decoding, pool.renderSpectraComparison(file, {}, control("fetch", { delivery: true }))]);
+  assert.deepEqual(order, ["upload", "upload stops", "fetch", "upload"]);
+
+  // It was let in and is about to run (again) when the fetch comes.
+  order = [];
+  const asked = Promise.withResolvers(), gate = Promise.withResolvers();
+  admission = async () => {
+    asked.resolve(undefined);
+    await gate.promise;
+  };
+  const admitted = upload();
+  await asked.promise;
+  const fetch = long("fetch", true);
+  gate.resolve(undefined);
+  await Promise.all([admitted, fetch]);
+  assert.deepEqual(order, ["upload stops", "fetch", "upload"]);
+
+  // Two long renders: the fetch neither stops the page's nor goes before one that waited longer; the upload is last.
+  order = [];
+  const first = long("page 1");
+  await started("page 1");
+  pool.worker?.emit("message", { id: pool.active, progress: 0.1 });
+  const worker = pool.worker;
+  await Promise.all([first, long("page 2"), upload(), long("fetch", true)]);
+  assert.deepEqual(order, ["page 1", "page 2", "fetch", "upload"]);
+  assert.equal(pool.worker, worker);
+});

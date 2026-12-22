@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import { MIN_RESEARCH_MEMORY } from "../../src/frames/render-guard.js";
-import { decodeSent, DELETE_RETRY_MS, DRAFT_MS, MAX_DRAFTS, MAX_SENT_BYTES, MAX_SENT_PIXELS, SENT_SIDE } from "../../src/frames/sent-photos.js";
+import { decodeSent, DELETE_RETRY_MS, DRAFT_MS, MAX_DRAFTS, MAX_SENT_BYTES, MAX_SENT_PIXELS, SENT_POLICY, SENT_SIDE, takenDay } from "../../src/frames/sent-photos.js";
 import { renderSpectra } from "../../src/frames/spectra.js";
 import { waitFor } from "../helpers/harness.js";
 import { stack } from "../helpers/openpaper-stack.js";
@@ -62,9 +62,10 @@ async function timer(s, options = {}) {
   await s.clock.advance(Math.max(0, Number(s.frames().clients.get("paper").nextFetchAt) - s.clock.now()));
   return s.device.wake(options);
 }
-/** A frame on photo a, no night. @param {import("node:test").TestContext} t @param {Record<string, unknown>} [settings] */
-async function shown(t, settings = {}) {
-  const s = await stack(t);
+/** A frame on photo a, no night. @param {import("node:test").TestContext} t @param {Record<string, unknown>} [settings]
+ * @param {Partial<import("../../src/frames/sent-photos.js").SentPolicy>} [policy] */
+async function shown(t, settings = {}, policy = {}) {
+  const s = await stack(t, undefined, undefined, true, policy);
   await s.patch({ interval_min: 30, night: null, ...settings });
   await s.device.wake();
   return s;
@@ -1259,4 +1260,359 @@ test("sent photo: the real renderer draws one with captions switched on as the p
   const none = await renderSpectra(file, { ...options, date: "off", number: "" });
   assert.ok((await renderSpectra(file, { ...options, date: "month" })).equals(none), "no date: no caption and no space for one");
   assert.ok(!(await renderSpectra(file, { ...options, date: "month", taken: "2026-05-01" })).equals(none), "a date would be drawn");
+});
+
+// --- PIXD-197: what the final gate found ---------------------------------------------------------------------------
+
+test("sent photo: a damaged record in a clients.json that can be read does not delete the photo's file, and the backup brings it back (PIXD-197)", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  await s.frames().stop();
+  const file = join(s.dir, "clients.json");
+  const backup = await readFile(file, "utf8");
+  const nobody = `sent-${"2".repeat(32)}`;
+  /** @type {Array<[string, (paper: any, all: any) => void, boolean]>} what is damaged; whether every record still says whose it was */
+  const cases = [
+    ["its width", (paper) => { paper.sent[0].width = -1; }, true],
+    ["its size in bytes", (paper) => { delete paper.sent[0].bytes; }, true],
+    ["when it was sent", (paper) => { paper.sent[0].sentAt = "yesterday"; }, true],
+    ["the list", (paper) => { paper.sent = { 0: paper.sent[0] }; }, true],
+    ["the frame's type", (paper) => { paper.type = "openpape"; }, true],
+    ["its id", (paper) => { paper.sent[0].guid = guid.slice(0, 20); }, false],
+    ["the whole list", (paper) => { paper.sent = null; }, false],
+    ["the whole frame", (_, all) => { all.paper = null; }, false],
+  ];
+  for (const [what, damage, named] of cases) {
+    const data = JSON.parse(backup);
+    damage(data.clients.paper, data.clients);
+    await writeFile(file, JSON.stringify(data));
+    await writeFile(join(s.dir, "sent", `${nobody}.jpg`), "x");
+    // One nobody names goes as ever, unless nothing says any more which one the damaged record named.
+    const kept = named ? [guid] : [guid, nobody].sort();
+    for (let i = 0; i < 2; i++) {
+      await s.restart();
+      assert.deepEqual(await files(s), kept.map((one) => `${one}.jpg`), `${what}, start ${i + 1}`);
+      await s.frames().clients.save();
+      assert.deepEqual((await s.disk()).unclaimed, kept, what);
+    }
+    await s.frames().stop();
+    await writeFile(file, backup);
+    await s.restart();
+    await keeps(s, [guid]);
+    assert.equal(s.current()?.guid, guid, what);
+    await s.frames().stop();
+  }
+});
+
+test("sent photo: an upload's original that cannot be deleted is tried again until it is gone, also with no frame left (PIXD-197)", async (t) => {
+  const s = await shown(t);
+  const decode = s.render.sentPhoto;
+  let original = "";
+  s.render.sentPhoto = async (file, control) => {
+    const data = await decode(file, control);
+    // unlink refuses a folder.
+    original = file;
+    await unlink(file);
+    await mkdir(file);
+    return data;
+  };
+  const left = () => original.slice(original.lastIndexOf("/") + 1);
+  const guid = await draft(s);
+  assert.match(left(), /^sent-[0-9a-f]{32}\.upload$/);
+  assert.deepEqual(await files(s), [`${guid}.jpg`, left()].sort());
+  // Not yet at the next try either.
+  await s.clock.advance(DELETE_RETRY_MS);
+  await Promise.all(s.frames().sent.deleting);
+  assert.deepEqual(await files(s), [`${guid}.jpg`, left()].sort());
+  await rmdir(original);
+  await writeFile(original, "GPS");
+  await s.clock.advance(DELETE_RETRY_MS);
+  await keeps(s, [guid]);
+  // The last frame is removed meanwhile: nothing but this file is left to do.
+  await draft(s);
+  assert.equal((await s.call("DELETE", page)).status, 200);
+  assert.deepEqual(await files(s), [left()]);
+  await rmdir(original);
+  await writeFile(original, "GPS");
+  await s.clock.advance(DELETE_RETRY_MS);
+  await Promise.all(s.frames().sent.deleting);
+  assert.deepEqual(await files(s), []);
+  // Left by a stop, it goes at the start, or as soon after it as it can.
+  await mkdir(original);
+  await s.restart();
+  assert.deepEqual(await files(s), [left()]);
+  await rmdir(original);
+  await writeFile(original, "GPS");
+  await s.clock.advance(DELETE_RETRY_MS);
+  await Promise.all(s.frames().sent.deleting);
+  assert.deepEqual(await files(s), []);
+});
+
+for (const [type, again] of /** @type {const} */ ([
+  ["OpenPaper", async (/** @type {Stack} */ s) => { assert.equal((await s.call("POST", "/api/v2/frames/openpaper", { name: "paper", room: "Room" })).status, 201); }],
+  ["Inkplate", async (/** @type {Stack} */ s) => {
+    s.frames().clients.requestPairing("paper", "t".repeat(24), { type: "inkplate", code: "123456" });
+    s.frames().clients.acceptPairing("paper", "123456");
+  }],
+]))
+  test(`sent photo: an upload is for the frame that was there when it began, not for an ${type} given its name meanwhile (PIXD-197)`, async (t) => {
+    const s = await shown(t);
+    const decode = s.render.sentPhoto;
+    s.render.sentPhoto = async (file, control) => {
+      assert.equal((await s.call("DELETE", page)).status, 200);
+      await again(s);
+      return decode(file, control);
+    };
+    const r = await s.upload(await jpeg());
+    assert.deepEqual([r.status, r.body.code], [404, "unknown_client"], JSON.stringify(r.body));
+    assert.equal(r.body.error, "The frame paper was removed meanwhile");
+    assert.equal(s.frames().clients.get("paper").sent, undefined, "the new frame has nothing of it");
+    await Promise.all(s.frames().sent.deleting);
+    assert.deepEqual(await files(s), []);
+  });
+
+test("sent photo: Previous goes to the album photo before it also when it was removed and the frame has not fetched since (PIXD-197)", async (t) => {
+  const s = await shown(t);
+  await timer(s);
+  assert.equal(s.current()?.guid, "b");
+  const guid = await send(s);
+  await timer(s);
+  assert.equal(s.current()?.guid, guid);
+  assert.equal((await s.call("DELETE", `${page}/photos/${guid}`)).status, 200);
+  for (const [step, wanted] of /** @type {const} */ ([[-1, "b"], [1, "c"]])) {
+    await choose(s, null);
+    assert.equal((await s.call("POST", `${page}/next`, { step })).body.next.guid, wanted, `step ${step}`);
+  }
+});
+
+// --- PIXD-197: what the owner decides (SENT_POLICY) ------------------------------------------------------------------
+
+test("sent photo: the policy is one object, its first values hold unless they are changed, and the page is told (PIXD-197)", async (t) => {
+  assert.deepEqual(SENT_POLICY, { stay: "interval", caption: "none", keepLast: true });
+  const s = await stack(t);
+  assert.deepEqual((await s.call("GET", "/api/v2/frames")).body.types.openpaper.sent, SENT_POLICY);
+  await s.restart({ keepLast: false, stay: "until-removed" });
+  assert.deepEqual((await s.call("GET", "/api/v2/frames")).body.types.openpaper.sent, { stay: "until-removed", caption: "none", keepLast: false });
+});
+
+test("sent photo: stay until-removed keeps it up, wake for wake as a paused frame does, without a pause (PIXD-197)", async (t) => {
+  const settings = { interval_min: 180, night: { start: "23:00", end: "07:00" } };
+  /** @param {Stack} s @param {boolean} paused */
+  const days = async (s, paused) => {
+    const guid = await send(s);
+    await timer(s);
+    if (paused) await s.call("POST", `${page}/commands`, { name: "pause" });
+    /** @type {unknown[]} */
+    const log = [];
+    const wake = async (/** @type {string} */ reason) => {
+      const r = await timer(s, { wake: reason });
+      log.push([reason, r.status, s.device.sleep, new Date(s.clock.now()).toISOString(), s.current()?.guid === guid, s.device.draws]);
+    };
+    for (let day = 0; day < 2; day++) for (const reason of ["timer", "timer", "motion", "timer", "reset", "timer", "timer"]) await wake(reason);
+    await s.restart();
+    // Its look changes: drawn again, and it stays. Then again, while its file cannot be read: what is up stays up.
+    assert.equal((await s.call("PATCH", `${page}/photos/${guid}/look`, { look: "vivid" })).status, 200);
+    await wake("timer");
+    const file = await unreadable(s, guid);
+    assert.equal((await s.call("PATCH", `${page}/photos/${guid}/look`, { look: "poster" })).status, 200);
+    for (let i = 0; i < 5; i++) await wake("timer");
+    assert.equal(s.frames().openpaper.passedBy("paper").has(guid), true);
+    s.render.unread.delete(file);
+    await synced(s);
+    await wake("timer");
+    assert.equal(s.current()?.guid, guid);
+    return { log, guid };
+  };
+  const paused = await shown(t, settings);
+  const { log: wanted } = await days(paused, true);
+  const s = await shown(t, settings, { stay: "until-removed" });
+  const { log, guid } = await days(s, false);
+  assert.deepEqual(log, wanted);
+  assert.equal(log.length, 21);
+  // Nothing says that the frame is paused, and the photo is what says that no change is due.
+  const { clients, render } = (await s.call("GET", "/api/v2/frames")).body;
+  assert.equal(clients[0].paused, false);
+  assert.deepEqual([render.frames.paper.showing.guid, render.frames.paper.showing.nextChangeAt, render.frames.paper.showing.stays], [guid, null, true]);
+  const other = (await paused.call("GET", "/api/v2/frames")).body.render.frames.paper.showing;
+  assert.deepEqual([other.nextChangeAt, "stays" in other], [null, false], "of a pause the frame says it");
+});
+
+test("sent photo: stay until-removed ends with Remove, another choice or a button, and the album is on time again (PIXD-197)", async (t) => {
+  const s = await shown(t, {}, { stay: "until-removed" });
+  const showing = async () => (await s.call("GET", "/api/v2/frames")).body.render.frames.paper.showing;
+  /** Up, and there for a good while. */
+  const up = async () => {
+    const guid = await send(s);
+    await timer(s);
+    for (let i = 0; i < 4; i++) assert.equal((await timer(s)).status, 304);
+    assert.equal(s.current()?.guid, guid);
+    return guid;
+  };
+  const next = async (/** @type {string} */ guid) => {
+    const now = await showing();
+    assert.deepEqual([now.guid, now.nextChangeAt, "stays" in now], [guid, Number(s.current()?.since) + 30 * 60_000, false]);
+  };
+  const first = await up();
+  assert.equal((await s.call("DELETE", `${page}/photos/${first}`)).status, 200);
+  await timer(s);
+  await next("b");
+  await timer(s);
+  assert.equal(s.current()?.guid, "c", "due after its interval");
+  await up();
+  await s.device.wake({ wake: "button" });
+  await next("d");
+  await timer(s);
+  assert.equal(s.current()?.guid, "a");
+  await up();
+  await choose(s, "c");
+  await timer(s);
+  await next("c");
+  // By default it leaves after its interval.
+  await s.restart({ stay: "interval" });
+  await send(s);
+  await timer(s);
+  await timer(s);
+  assert.equal(s.current()?.guid, "d");
+});
+
+/** A synthetic picture with all a camera may write into it. */
+const dated = (/** @type {string} */ taken = "2024:05:17 10:11:12") => picture().withExif({
+  IFD0: { Copyright: "SECRET-OWNER", DateTime: "2025:12:01 08:00:00" }, IFD2: { DateTimeOriginal: taken },
+  IFD3: { GPSLatitudeRef: "N", GPSLatitude: "1/1 2/1 3/1" },
+});
+
+test("sent photo: the day it was taken is read from the EXIF alone and checked; whatever is damaged is no date (PIXD-197)", async () => {
+  /** A TIFF whose first directory leads to the one with DateTimeOriginal. @param {string} text @param {"II"|"MM"} [order] */
+  const tiff = (text, order = "II") => {
+    const b = Buffer.alloc(64);
+    const u16 = (/** @type {number} */ v, /** @type {number} */ at) => (order === "II" ? b.writeUInt16LE(v, at) : b.writeUInt16BE(v, at));
+    const u32 = (/** @type {number} */ v, /** @type {number} */ at) => (order === "II" ? b.writeUInt32LE(v, at) : b.writeUInt32BE(v, at));
+    b.write(order);
+    u16(42, 2), u32(8, 4);
+    u16(1, 8), u16(0x8769, 10), u16(4, 12), u32(1, 14), u32(26, 18);
+    u16(1, 26), u16(0x9003, 28), u16(2, 30), u32(20, 32), u32(44, 36);
+    b.write(text, 44);
+    return b;
+  };
+  const now = Date.parse("2026-12-10T09:00:00Z");
+  const day = (/** @type {string} */ text) => takenDay(tiff(text), now);
+  assert.equal(day("2024:05:17 10:11:12"), "2024-05-17");
+  assert.equal(takenDay(tiff("2024:05:17 10:11:12", "MM"), now), "2024-05-17");
+  assert.equal(takenDay(Buffer.concat([Buffer.from("Exif\0\0"), tiff("2024:02:29 00:00:00")]), now), "2024-02-29");
+  assert.equal(day("2026:12:11 01:00:00"), "2026-12-11", "already tomorrow where it was taken");
+  for (const text of ["2026:12:12 00:00:00", "0000:00:00 00:00:00", "2023:02:29 10:00:00", "2024:13:01 10:00:00", "2024:00:10 10:00:00", "1826:01:01 10:00:00",
+    "    :  :     :  :  ", "2024-05-17 10:11:12", "2024:05:17", "<b>2024:05:17 10:1", ""]) assert.equal(day(text), "", JSON.stringify(text));
+  const whole = tiff("2024:05:17 10:11:12");
+  for (let end = 0; end < whole.length - 1; end++) assert.equal(takenDay(whole.subarray(0, end), now), "", `cut after ${end}`);
+  assert.equal(takenDay(undefined, now), "");
+  assert.equal(takenDay(randomBytes(64), now), "");
+  // An offset far away, and a directory that says it is endless.
+  const far = tiff("2024:05:17 10:11:12");
+  far.writeUInt32LE(0xfffffff0, 4);
+  assert.equal(takenDay(far, now), "");
+  const endless = tiff("2024:05:17 10:11:12");
+  endless.writeUInt16LE(0xffff, 8);
+  endless.writeUInt16LE(0, 10);
+  assert.equal(takenDay(endless, now), "");
+});
+
+test("sent photo: caption taken draws the day it was taken as the frame writes dates, and keeps nothing else of the EXIF (PIXD-197)", async (t) => {
+  const s = await shown(t, { date: "day", number: "x/y", caption_font: "small" }, { caption: "taken" });
+  const op = s.frames().openpaper;
+  const record = (/** @type {string} */ guid) => s.frames().clients.get("paper").sent?.find((photo) => photo.guid === guid);
+  const drawn = (/** @type {string} */ guid) => {
+    const { date, taken, number } = /** @type {Record<string, unknown>} */ (op.options("paper", guid));
+    return [date, taken, number];
+  };
+  for (const bytes of [await dated().png().toBuffer(), await dated().webp().toBuffer(), await dated().jpeg().toBuffer()]) {
+    const guid = await draft(s, bytes);
+    assert.deepEqual(Object.keys(record(guid) ?? {}).sort(), ["at", "bytes", "guid", "height", "sentAt", "taken", "width"]);
+    assert.deepEqual(drawn(guid), ["day", "2024-05-17", ""], "never a number: it has no place in the album");
+    const kept = await readFile(join(s.dir, "sent", `${guid}.jpg`));
+    for (const word of ["Exif", "2024", "SECRET", "GPS"]) assert.ok(!kept.includes(word), word);
+  }
+  // Without a date of its own (only when the file was changed), or with one that cannot be: none is drawn.
+  for (const bytes of [await jpeg(), await picture().withExif({ IFD0: { DateTime: "2024:05:17 10:11:12" } }).jpeg().toBuffer(), await dated("2124:05:17 10:11:12").jpeg().toBuffer()]) {
+    const guid = await draft(s, bytes);
+    assert.ok(!("taken" in (record(guid) ?? {})));
+    assert.deepEqual(drawn(guid), ["off", "", ""]);
+  }
+  const guid = await draft(s, await dated().jpeg().toBuffer());
+  await choose(s, guid);
+  await timer(s);
+  await s.device.wake({ wake: "motion" });
+  await s.frames().clients.save();
+  const disk = await readFile(join(s.dir, "clients.json"), "utf8");
+  assert.ok(disk.includes('"taken": "2024-05-17"'));
+  for (const word of ["10:11", "SECRET", "2025", "GPS"]) assert.ok(!disk.includes(word), word);
+  // What it shows is a change of its picture, what it does not show is none.
+  const client = () => s.frames().clients.get("paper");
+  for (const [settings, seen] of /** @type {Array<[Record<string, unknown>, boolean]>} */ ([
+    [{ number: "x" }, false], [{ date: "month" }, true], [{ caption_edge: "none" }, true], [{ caption_inset: 80 }, true], [{ caption_font: "classic", number: "off" }, true],
+    [{ caption_edge: "ring" }, false], [{ date: "off" }, true], [{ caption_inset: 60 }, false], [{ caption_font: "small" }, false], [{ date: "year" }, true],
+  ])) {
+    const [key, actions] = [op.key("paper", guid), client().pictureActions?.at(-1)?.id];
+    assert.equal((await s.patch(settings)).status, 200);
+    const what = JSON.stringify(settings);
+    assert.deepEqual([op.key("paper", guid) !== key, client().pictureActions?.at(-1)?.id !== actions], [seen, seen], what);
+  }
+  // Used again it has its day; the page still calls it a sent photo.
+  const copy = (await s.call("POST", `${page}/photos/${guid}/copy`)).body.guid;
+  assert.deepEqual(drawn(copy), ["year", "2024-05-17", ""]);
+  assert.equal((await s.call("GET", "/api/v2/frames")).body.render.frames.paper.showing.sent, true);
+  // Damaged in clients.json it is no date, and the photo is still there. Decided otherwise, none is kept.
+  await timer(s);
+  await choose(s, guid);
+  await timer(s);
+  await s.frames().stop();
+  const data = await s.disk();
+  for (const photo of data.clients.paper.sent) if (photo.guid === copy) photo.taken = { day: 1 };
+  await writeFile(join(s.dir, "clients.json"), JSON.stringify(data));
+  await s.restart();
+  assert.deepEqual([record(copy)?.taken, record(guid)?.taken], [undefined, "2024-05-17"]);
+  await s.restart({ caption: "none" });
+  assert.equal(record(guid)?.taken, undefined);
+  await s.frames().clients.save();
+  assert.ok((await s.disk()).clients.paper.sent.every((/** @type {any} */ photo) => !("taken" in photo)));
+  assert.equal(/** @type {Record<string, unknown>} */ (s.frames().openpaper.options("paper", guid)).date, "off");
+});
+
+test("sent photo: by default nothing of the EXIF is kept, the day neither (PIXD-197)", async (t) => {
+  const s = await shown(t, { date: "day" });
+  const guid = await draft(s, await dated().jpeg().toBuffer());
+  const { date, taken } = /** @type {Record<string, unknown>} */ (s.frames().openpaper.options("paper", guid));
+  assert.deepEqual([date, taken], ["off", ""]);
+  await s.frames().clients.save();
+  assert.ok(!(await readFile(join(s.dir, "clients.json"), "utf8")).includes("2024"));
+});
+
+test("sent photo: keepLast false deletes it once the frame has moved on and no wake can ask for it any more (PIXD-197)", async (t) => {
+  const s = await shown(t, {}, { keepLast: false });
+  const guid = await send(s);
+  await keeps(s, [guid]);
+  await timer(s);
+  await keeps(s, [guid]);
+  await timer(s);
+  assert.equal(s.current()?.guid, "b");
+  await keeps(s, [guid]); // this wake may still ask again from where it started
+  await timer(s);
+  await keeps(s, []);
+  assert.equal((await s.call("POST", `${page}/photos/${guid}/copy`)).status, 404);
+  assert.deepEqual((await view(s)).sent, []);
+  // Never fetched and given up: nothing refers to it at once. A draft stays while its page has it.
+  const given = await send(s);
+  const open = await draft(s);
+  await choose(s, "a");
+  await keeps(s, [open]);
+  assert.notEqual(given, open);
+  await timer(s);
+  // One that cannot be decoded is said until it is removed or another is sent.
+  const bad = await send(s);
+  s.render.bad.add(join(s.dir, "sent", `${bad}.jpg`));
+  await s.frames().openpaper.jobs.clear();
+  for (let i = 0; i < 6; i++) await timer(s);
+  assert.deepEqual((await view(s)).sent.map((/** @type {any} */ photo) => [photo.guid, photo.state]), [[bad, "broken"], [open, "draft"]]);
+  const good = await send(s);
+  await keeps(s, [open, good]);
 });

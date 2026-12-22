@@ -609,7 +609,7 @@ export function registerFrameRoutes(server, frames) {
     const photo = await frames.sent.take(ctx.params.name, ctx.req);
     return drafted(ctx, photo);
   }, {
-    summary: "Upload one photo for this OpenPaper frame alone; it never joins the album and no other frame shows it. The answer's guid works like an album photo's in …/crops/:guid, …/photos/:guid/look, …/preview.png?photo= and …/next, which sends it: the frame shows it at its next fetch and until its next regular change, then the album goes on where it was. Kept upright, in sRGB and at most 3200 px, without any metadata. pixdcon keeps the one sent last; one that was never sent goes after a day, or when newer ones take its place (four are kept)",
+    summary: "Upload one photo for this OpenPaper frame alone; it never joins the album and no other frame shows it. The answer's guid works like an album photo's in …/crops/:guid, …/photos/:guid/look, …/preview.png?photo= and …/next, which sends it: the frame shows it at its next fetch and until its next regular change, then the album goes on where it was. Kept upright, in sRGB and at most 3200 px, without any metadata. pixdcon keeps the one sent last (how long it stays, whether its date is drawn and whether the last one is kept: types.openpaper.sent of GET /api/v2/frames, the values of SENT_POLICY); one that was never sent goes after a day, or when newer ones take its place (four are kept)",
     takes: "application/octet-stream",
     body: `the file's bytes: JPEG, PNG or WebP (no HEIC), at most ${MAX_SENT_BYTES / 1024 ** 2} MB and ${MAX_SENT_PIXELS / 1e6} megapixels; its name and type are not asked for`,
     ok: "201 {guid, width, height, bytes, warning?}",

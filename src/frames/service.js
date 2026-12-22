@@ -123,7 +123,7 @@ export function photoKeyOf(id) {
 
 export class FramesService {
   /**
-   * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>}} deps
+   * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>, sentPolicy?: import("./sent-photos.js").SentPolicy}} deps
    */
   constructor(deps) {
     this.deps = deps;
@@ -855,9 +855,11 @@ export class FramesService {
       const photo = state.current && permitted.has(state.current.guid)
         ? this.openpaper.photoView(name, state.current.guid) : null;
       const pending = choice ?? (current ? null : this.openpaper.plan(name, null, state, visible).items[0]?.guid);
-      const nextChangeAt = this.openpaper.nextAt(name, state.testCard ? this.deps.clock.now() : state.current?.since);
+      const nextChangeAt = this.openpaper.nextAt(name, state.testCard ? this.deps.clock.now() : state.current?.since, state.current?.guid);
+      // Not by the pause, which the frame's own view says: the photo itself is to stay (SENT_POLICY.stay).
+      const stays = !client.paused && this.openpaper.stays(name, state.current?.guid);
       frames[name] = { total: 0, ready: 0, queued: 0,
-        showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt, offered: true } : null,
+        showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt, offered: true, ...(stays ? { stays } : {}) } : null,
         next: pending ? this.openpaper.photoView(name, pending) : null };
     }
     return {
@@ -865,8 +867,9 @@ export class FramesService {
       render: { faces: { checked, withFaces, total: photos.length }, frames },
       zone: this.zone,
       types: Object.fromEntries(
-        // What each OpenPaper look sets (PIXD-190): the page says what was changed from it, and resets to it.
-        Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities, ...(type === "openpaper" ? { looks: looksView() } : {}) }]),
+        // What each OpenPaper look sets (PIXD-190): the page says what was changed from it, and resets to it. And what
+        // becomes of a photo that is sent to one (PIXD-197, SENT_POLICY).
+        Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities, ...(type === "openpaper" ? { looks: looksView(), sent: this.sent.policy } : {}) }]),
       ),
       clients: this.clients.list().map(client=>client.type==="openpaper" ? {
         ...client,

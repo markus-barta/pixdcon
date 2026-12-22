@@ -373,28 +373,27 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
   if (frame.testCard) return `<span><b>Test card</b></span><span>Stays until a photo is chosen here or at the frame</span>`;
   const next = rendering?.next;
   if (next && typeof next === "object") {
-    const day = taken(next.taken);
     const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(view.total) > 0 ? `/${Number(view.total)}` : ""}</span>` : "";
     const when = render?.state === "failed" ? "not rendered" : pending ? "rendered first, then it comes" : "comes on the frame's next fetch";
     const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
     const look = photoLook(frame, next.guid, view.looks);
     // The way back is an item of its own beside the words, apart by a gap: a separator before it would end the line
     // above it whenever it wraps.
-    return `<span><b>Up next</b>${next.sent ? " · sent photo" : day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}${removeHtml(frame, next)}</span>`;
+    return `${captionTitle(frame, "Up next", next, place)}<span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}</span>`;
   }
   const showing = rendering?.showing;
   if (showing && typeof showing === "object") {
-    const day = taken(showing.taken);
     const due = typeof showing.nextChangeAt === "number" && typeof view.now === "number" && showing.nextChangeAt > view.now;
     const look = photoLook(frame, showing.guid, view.looks);
     const second = [
       look ? esc(look.text) : name ? esc(name) : "",
-      pending ? "kept until the new picture is ready" : due ? `next change <span class="num">${esc(whenText(showing.nextChangeAt, /** @type {number} */ (view.now)))}</span>` : "",
+      // Of a photo that is to stay (SENT_POLICY) nothing else says why no change is due; of a pause the status line does.
+      pending ? "kept until the new picture is ready" : showing.stays ? "stays until you remove it" : due ? `next change <span class="num">${esc(whenText(showing.nextChangeAt, /** @type {number} */ (view.now)))}</span>` : "",
     ]
       .filter(Boolean)
       .join(" · ");
-    const back = frameLookHtml(frame, showing.guid, look) + removeHtml(frame, showing);
-    return `<span><b>Offered to the frame</b>${showing.sent ? " · sent photo" : day ? ` · taken ${esc(day)}` : ""}</span>${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
+    const back = frameLookHtml(frame, showing.guid, look);
+    return `${captionTitle(frame, "Offered to the frame", showing)}${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
   }
   return "";
 }
@@ -408,6 +407,19 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
  */
 function frameLookHtml(frame, guid, look) {
   return look?.own ? `<button class="link" type="button" data-act="look-frame" data-name="${esc(frame.name)}" data-guid="${esc(String(guid))}">Use the frame's look</button>` : "";
+}
+
+/**
+ * The first line under a frame's picture: how the photo stands and which it is, by its day, or as a sent one with its
+ * Remove right beside those words.
+ *
+ * @param {any} frame @param {string} how @param {any} photo @param {string} [place] HTML of its number in the album
+ * @returns {string} HTML
+ */
+function captionTitle(frame, how, photo, place = "") {
+  const day = taken(photo.taken);
+  const words = `<span><b>${how}</b>${photo.sent ? " · sent photo" : day ? ` · taken ${esc(day)}` : ""}${place}</span>`;
+  return photo.sent ? `<span class="cap-act">${words}${removeHtml(frame, photo)}</span>` : words;
 }
 
 /** A sent photo can be removed where it is named (PIXD-174). @param {any} frame @param {any} photo @returns {string} HTML */

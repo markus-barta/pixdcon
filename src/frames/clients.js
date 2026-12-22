@@ -78,7 +78,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {{etag:string, pictureRevision:number, hiddenRev:number, key?:string, geometry?:string, upgrade?:boolean, validatedAt?:number}} PictureOffer */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
 /** @typedef {{guid: string, taken?: string}} AlbumPlace */
-/** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft */
+/** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number, taken?: string}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft. `taken`: the day it was taken, only while it is drawn (sent-photos.js SENT_POLICY) */
 /** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"validatedPicture"|"nextFetchAt">} Playback */
 
 /**
@@ -146,8 +146,6 @@ export function pixelCaption(settings, card, comparison) {
 
 /** @param {string} key */
 const letterSetting = (key) => key === "caption_font" || key === "caption_edge";
-/** What a photo without a date and a number never shows (PIXD-174). @param {string} key */
-const captionSetting = (key) => letterSetting(key) || key === "caption_inset" || key === "date" || key === "number";
 
 /** @param {string} token */
 export function tokenHash(token) {
@@ -281,10 +279,12 @@ export class FrameClients {
     this.listeners = new Set();
     /** load() conformed a frame's settings to the schema (a setting was added). */
     this.revived = false;
-    /** load() read a whole clients.json: only then does a sent photo it does not name belong to nobody. */
+    /** load() read a whole clients.json, every sent photo's id included: only then does one it does not name belong to
+     * nobody. */
     this.loaded = false;
-    /** Sent photos found beside a clients.json that was missing or damaged: they stay, so that restoring its backup
-     * brings them back, however often pixdcon starts before that (sent-photos.js). @type {Set<string>} */
+    /** Sent photos found beside a clients.json that was missing or damaged, or whose own record in it was: they stay,
+     * so that restoring its backup brings them back, however often pixdcon starts before that (sent-photos.js).
+     * @type {Set<string>} */
     this.unclaimed = new Set();
     /**
      * Photos left out (PIXD-139, "hide photo"): for every frame (all) and per
@@ -315,9 +315,14 @@ export class FrameClients {
     try {
       const data = JSON.parse(text);
       this.revived = false;
+      const unclaimed = new Set(Array.isArray(data.unclaimed) ? data.unclaimed.filter((/** @type {unknown} */ guid) => typeof guid === "string") : []);
+      let whole = !!data.clients && typeof data.clients === "object" && !Array.isArray(data.clients);
       for (const [name, raw] of Object.entries(data.clients ?? {})) {
-        if (!NAME.test(name) || !isClientType(/** @type {any} */ (raw)?.type)) continue;
-        this.clients.set(name, this.#revive(/** @type {any} */ (raw)));
+        if (NAME.test(name) && isClientType(/** @type {any} */ (raw)?.type)) this.clients.set(name, this.#revive(/** @type {any} */ (raw)));
+        // A damaged record of a sent photo is dropped, and one of a frame that is dropped: the photo's file is not.
+        const lost = lostSent(raw, this.clients.get(name)?.sent);
+        for (const guid of lost.guids) unclaimed.add(guid);
+        whole &&= lost.named;
       }
       if (this.revived) this.#dirty();
       this.hidden = reviveHidden(data.hidden, new Set(this.clients.keys()));
@@ -329,8 +334,8 @@ export class FrameClients {
               p && NAME.test(p.name) && isClientType(p.type) && CODE.test(p.code),
           )
         : [];
-      this.unclaimed = new Set(Array.isArray(data.unclaimed) ? data.unclaimed.filter((/** @type {unknown} */ guid) => typeof guid === "string") : []);
-      this.loaded = !!data.clients && typeof data.clients === "object" && !Array.isArray(data.clients);
+      this.unclaimed = unclaimed;
+      this.loaded = whole;
     } catch (error) {
       const aside = `${this.file}.broken-${this.deps.clock.now()}`;
       await rename(this.file, aside);
@@ -406,7 +411,7 @@ export class FrameClients {
         comparisonPhoto: typeof raw.comparisonPhoto === "string" ? raw.comparisonPhoto : null,
         wake: reviveWake(raw.wake),
         modified: raw.modified && typeof raw.modified === "object" ? Object.fromEntries(Object.entries(raw.modified).filter(([tag, second]) => /^"[a-f0-9]{64}"$/.test(tag) && Number.isSafeInteger(second) && Number.isFinite(new Date(Number(second) * 1000).getTime()))) : {},
-        ...(Array.isArray(raw.sent) ? { sent: raw.sent.filter(sentPhoto) } : {}),
+        ...(Array.isArray(raw.sent) ? { sent: raw.sent.filter(sentPhoto).map(datedSent) } : {}),
         decodeFailures: raw.decodeFailures && typeof raw.decodeFailures === "object" ? Object.fromEntries(Object.entries(raw.decodeFailures).filter(([,v]) => v && typeof v === "object" && typeof v.fingerprint === "string" && Number.isInteger(v.count) && v.count > 0)) : {},
       } : {}),
       displayName: typeof raw.displayName === "string" ? raw.displayName : "",
@@ -1025,6 +1030,15 @@ export class FrameClients {
     this.#dirty();
   }
 
+  /** Sent photos are shown without their date now (sent-photos.js SENT_POLICY): then none is kept. */
+  forgetTaken() {
+    for (const client of this.clients.values()) {
+      if (!client.sent?.some((photo) => photo.taken !== undefined)) continue;
+      client.sent = client.sent.map(({ taken: _, ...photo }) => photo);
+      this.#dirty();
+    }
+  }
+
   /** @param {string} name @param {SentPhoto} photo */
   addSent(name, photo) {
     const client = this.get(name);
@@ -1188,12 +1202,19 @@ export class FrameClients {
           // Keep the deployed tag salt. The variant key and BMP already
           // include the effective picture, independently of schedule edits.
           client.etagRev ??= client.rev;
-          // A sent photo has no caption, whatever is set for one.
-          const bare = this.#playbacks(client).every((state) => !state.testCard &&
-            client.sent?.some((photo) => photo.guid === (state.playlist.next ?? state.current?.guid)));
-          inactive = bare ? changed.every(captionSetting) : changed.every(letterSetting) &&
-            !pixelCaption(client.settings, !!client.testCard, !!client.comparisonPhoto) &&
-            !pixelCaption({ ...client.settings, ...taken }, !!client.testCard, !!client.comparisonPhoto);
+          // A sent photo never has a number, and a date only where it was kept, whatever is set for them.
+          const sent = this.#playbacks(client).map((state) => state.testCard ? undefined
+            : client.sent?.find((photo) => photo.guid === (state.playlist.next ?? state.current?.guid)));
+          const own = sent.every((photo) => photo !== undefined);
+          const undated = own && sent.every((photo) => !photo?.taken);
+          const drawn = (/** @type {Record<string, unknown>} */ settings) =>
+            own ? { ...settings, number: "off", ...(undated ? { date: "off" } : {}) } : settings;
+          const both = [client.settings, { ...client.settings, ...taken }].map(drawn);
+          const seen = (/** @type {string} */ key) =>
+            letterSetting(key) ? both.some((settings) => pixelCaption(settings, !!client.testCard, !!client.comparisonPhoto))
+              : own && ["date", "number"].includes(key) ? both[0][key] !== both[1][key]
+                : own && key === "caption_inset" ? both.some((settings) => settings.date !== "off") : true;
+          inactive = !changed.some(seen);
         }
         client.rev += 1;
         for (const key of changed) client.settings[key] = taken[key];
@@ -1564,7 +1585,7 @@ export class FrameClients {
         // file cannot be read.
         sent: (client.sent ?? []).map(({ guid, at, sentAt, width, height }) => ({
           guid, at, sentAt, width, height,
-          state: (client.decodeFailures?.[guid]?.count ?? 0) >= 3 ? "broken" : sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
+          state: undecodable(client, guid) ? "broken" : sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
             : committed.current?.guid === guid ? "showing" : "past",
         })).reverse(),
         testCard: committed.testCard === true,
@@ -1652,6 +1673,31 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const sentPhoto = (v) =>
   v && typeof v.guid === "string" && /^sent-[0-9a-f]{32}$/.test(v.guid) && Number.isFinite(v.at) &&
   (v.sentAt === null || Number.isFinite(v.sentAt)) && [v.width, v.height, v.bytes].every((n) => Number.isSafeInteger(n) && n > 0);
+
+/** Its date, if it has one, is a day (sent-photos.js takenDay). @param {SentPhoto} photo @returns {SentPhoto} */
+function datedSent({ taken, ...photo }) {
+  return typeof taken === "string" && /^\d{4}-\d\d-\d\d$/.test(taken) ? { ...photo, taken } : photo;
+}
+
+/**
+ * The sent photos a frame's record in clients.json names and the store has not taken over: entries that are damaged,
+ * all of them when the frame is.
+ *
+ * @param {any} raw @param {SentPhoto[]} [kept]
+ * @returns {{guids: string[], named: boolean}} their ids; `named`: every entry has one, so none is lost unseen
+ */
+function lostSent(raw, kept = []) {
+  if (!raw || typeof raw !== "object") return { guids: [], named: false };
+  const entries = Array.isArray(raw.sent) ? raw.sent : raw.sent === undefined ? [] : [raw.sent];
+  const ids = entries.map((/** @type {unknown} */ entry) => JSON.stringify(entry).match(/sent-[0-9a-f]{32}(?![0-9a-f])/g) ?? []);
+  return {
+    guids: ids.flat().filter((/** @type {string} */ guid) => !kept.some((photo) => photo.guid === guid)),
+    named: ids.every((/** @type {string[]} */ found) => found.length > 0),
+  };
+}
+
+/** Three wakes could not decode this sent photo. @param {ClientRecord} client @param {string} guid */
+export const undecodable = (client, guid) => (client.decodeFailures?.[guid]?.count ?? 0) >= 3;
 
 /** @param {any} v @returns {PictureOffer|null} */
 function reviveOffer(v) {

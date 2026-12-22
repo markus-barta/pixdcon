@@ -224,6 +224,8 @@ let asking = 0;
 /** Questions asked, and the newest one whose outcome was taken: an older answer that arrives later is dropped. */
 let asked = 0;
 let answered = 0;
+/** The newest question whose answer `data` is. */
+let told = 0;
 let nextUid = 1;
 /** @type {Map<string, Card>} */
 const cards = new Map();
@@ -364,6 +366,8 @@ function albumSay(text, tone) {
   ui.albumNote = { text, tone, until: tone === "bad" ? Infinity : Date.now() + 8000 };
 }
 
+/** Ask pixdcon how everything stands, and show it.
+ * @returns {Promise<boolean>} the page has the answer to this question, or to a later one */
 async function refresh() {
   const mine = ++asked;
   asking++;
@@ -371,7 +375,7 @@ async function refresh() {
   try {
     const answer = await call("GET", "/api/v2/frames");
     if (mine > answered) {
-      answered = mine;
+      answered = told = mine;
       data = answer;
       setFrames(answer);
       loadError = "";
@@ -386,6 +390,7 @@ async function refresh() {
     asking--;
   }
   render();
+  return told >= mine;
 }
 
 function pollEvery() {
@@ -1444,7 +1449,8 @@ async function choosePhoto(card) {
  */
 function openSendFor(card) {
   openSend(card.el, card.frame, {
-    send: (guid) => sendPhoto(card, guid),
+    policy: data?.types?.openpaper?.sent,
+    send: (guid, stop, unsure) => sendPhoto(card, guid, stop, unsure),
     remove: (guid) => removeSent(card, guid),
     saveLook: (guid, look) => savePhotoLook(card, guid, look),
     lookField: (select, guid, can) => lookField(card, select, guid, can),
@@ -1454,11 +1460,14 @@ function openSendFor(card) {
 
 /**
  * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo. When the request
- * fails, its answer may be all that got lost: pixdcon says whether the photo was chosen.
+ * fails, its answer may be all that got lost: pixdcon says whether the photo was chosen, and until it answers nobody
+ * knows. So this goes on asking, and ends only with what pixdcon said.
  *
- * @param {Card} card @param {string} guid @throws why it was not sent
+ * @param {Card} card @param {string} guid @param {AbortSignal} stop nobody waits for it any more
+ * @param {() => void} unsure pixdcon does not answer: it may have been sent or not
+ * @throws why it was not sent; stopped before it was known, why nobody knows
  */
-async function sendPhoto(card, guid) {
+async function sendPhoto(card, guid, stop, unsure) {
   if (card.picking) throw new Error("another request about this frame's picture is still running");
   const name = card.frame.name;
   /** @type {unknown} */
@@ -1475,7 +1484,13 @@ async function sendPhoto(card, guid) {
     card.picking = false;
   }
   if (!failed && data && cards.get(name) === card) updateCard(card, card.frame, Date.now());
-  await refresh();
+  while (!(await refresh()) && failed && !stop.aborted) {
+    unsure();
+    await new Promise((done) => {
+      setTimeout(done, POLL_BUSY_MS);
+      stop.addEventListener("abort", done, { once: true });
+    });
+  }
   if (failed && !card.frame.sent?.some((/** @type {any} */ photo) => photo.guid === guid && photo.sentAt !== null)) throw failed;
 }
 

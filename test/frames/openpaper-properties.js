@@ -113,8 +113,9 @@ function due(since, minutes, window, at) {
   return at >= next || (!dark(next, window) && at >= next - Math.min(120_000, interval * 0.03));
 }
 
-/** @param {Stack} s @param {number} seed @param {()=>Promise<void>} upgrade @param {Event[]} [script] */
-async function sequence(s, seed, upgrade, script = tape(seed)) {
+/** @param {Stack} s @param {number} seed @param {()=>Promise<void>} upgrade @param {Event[]} [script]
+ * @param {boolean} [untilRemoved] a sent photo stays until it is removed or left (SENT_POLICY.stay, PIXD-197) */
+async function sequence(s, seed, upgrade, script = tape(seed), untilRemoved = false) {
   const clients = () => s.frames().clients;
   const c = () => clients().get("paper");
   const op = () => s.frames().openpaper;
@@ -157,6 +158,8 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
     interval_min: 30, night: /** @type {typeof night|null} */ (night), brightness: 1, look: "natural",
   };
   const testing = () => model.until > now();
+  /** No timer goes on from this photo. @param {string|null} guid */
+  const stays = guid => model.paused || (untilRemoved && !!guid && own.has(guid));
   const eligibleChoice = () => model.choice && eligible(model.choice.guid) ? model.choice : undefined;
   const activeCard = () => model.card && (model.card.kind === "card" || eligible(model.card.guid))
     ? model.card : undefined;
@@ -433,7 +436,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       const inTest = testing();
       const owed = model.owed && timer;
       const pressed = (button || owed) && !stepped;
-      const dueTimer = timer && !owed && !model.paused && !model.resume && !model.upgrade &&
+      const dueTimer = timer && !owed && !stays(base) && !model.resume && !model.upgrade &&
         !inTest && !!validator && validator === model.photoTag &&
         due(model.since, model.interval_min, model.night, arrival);
       const r = await s.call("GET", s.credentials.path, undefined, {
@@ -531,8 +534,8 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       }
       if (offered && guid && answer?.pixels) {
         if (!card) {
-          if (!stepped && (move || model.resume || (model.upgrade && !model.paused) ||
-              (timer && !inTest && !model.paused && validator !== model.photoTag &&
+          if (!stepped && (move || model.resume || (model.upgrade && !stays(guid)) ||
+              (timer && !inTest && !stays(base) && validator !== model.photoTag &&
                 arrival >= model.since + model.interval_min * 60_000)))
             model.since = arrival;
           // Re-anchor on the observed offer after checking it, so a
@@ -737,14 +740,27 @@ export function propertySequences(stack, upgrade) {
     assert.deepEqual([metrics.own, metrics.due, metrics.redraws], [2, 1, 5]);
     assert.match(trace.at(-1) ?? "", / c$/);
   });
+  // One that is to stay until it is removed (PIXD-197): due timers leave it
+  // up and draw nothing, and once it is gone the album is on time again.
+  test("OpenPaper sequences: the property model keeps a sent photo that stays, and follows the album once it is removed", async t => {
+    const s = await stack(t, undefined, undefined, false, { stay: "until-removed" });
+    const script = ["first", "send", "timer", "timer", "timer", "take back", "timer", "timer"]
+      .map(name => ({ name, index: 1, gap: name === "timer" ? 1_800_000 : 61_000, edit: 0, delay: 0 }));
+    const { metrics, violations, trace } = await sequence(s, 1, () => upgrade(s), script, true);
+    assert.deepEqual(violations, [], trace.join(" / "));
+    assert.deepEqual([metrics.own, metrics.due, metrics.redraws], [4, 1, 4]);
+    assert.match(trace.at(-1) ?? "", / c$/);
+  });
   // Seeds 1 to 300 keep their tapes. The 30 after them have the events of a
-  // sent photo in between (PIXD-174), and a run of their own (package.json).
-  for (let seed = 1; seed <= 330; seed++) {
+  // sent photo in between (PIXD-174), the last 15 with one that stays
+  // (PIXD-197). Each of the two has a run of its own (package.json).
+  for (let seed = 1; seed <= 345; seed++) {
     const more = seed > 300 ? sentEvents : [];
-    test("OpenPaper properties: " + (more.length ? "sent photo " : "") + "seed " + seed, async t => {
+    const untilRemoved = seed > 330;
+    test("OpenPaper properties: " + (more.length ? "sent photo " + (untilRemoved ? "that stays " : "") : "") + "seed " + seed, async t => {
       const start = "2026-12-10T" + (17 + seed % 5) + ":29:51Z";
-      const s = await stack(t, start, undefined, false);
-      const { metrics, legs, shuffledDraws, violations, trace } = await sequence(s, seed, () => upgrade(s), tape(seed, more));
+      const s = await stack(t, start, undefined, false, untilRemoved ? { stay: "until-removed" } : {});
+      const { metrics, legs, shuffledDraws, violations, trace } = await sequence(s, seed, () => upgrade(s), tape(seed, more), untilRemoved);
       t.diagnostic("PIXD195 " + JSON.stringify({ seed, leg: "probe", requests: legs.probe }));
       t.diagnostic("PIXD195 " + JSON.stringify({ seed, leg: "real", requests: legs.real,
         completed: legs.completed, lost: legs.lost, ...metrics, shuffledDraws }));
