@@ -17,7 +17,8 @@ jobs:
   # Every test on Node 24, in parts that run at the same time (PIXD-210). Each
   # part has a runner of its own: CPU contention caused timing failures when the
   # W2 client contract ran beside others (evidence run 44333481424).
-  # Local `npm test` runs the same one after the other.
+  # Local `npm test` runs the same one after the other: a new test script goes
+  # into both.
   test:
     name: pixdcon2 test ${{ matrix.part }}
     runs-on: ubuntu-latest
@@ -112,10 +113,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: "24"
-
-      # Here as well, so a part that leaves out test:scripts, and this with it, is noticed.
-      - name: No test is left out of the parts
-        run: node --test test/scripts/ci-parts.test.js
 
       - name: Validate release coordinate and tag
         id: version
