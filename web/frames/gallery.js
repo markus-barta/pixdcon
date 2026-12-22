@@ -62,7 +62,7 @@ import { tileRenders } from "./renders.js";
 /** @typedef {import("./gallery-model.js").Photo} Photo */
 /** @typedef {import("./gallery-model.js").Change} Change */
 /** @typedef {"all"|"shown"|"hidden"|"mixed"} Filter */
-/** @typedef {{text: string, tone: "ok"|"bad", keep?: boolean, undo?: {step: string, selected: string[]}|null}} Said */
+/** `keep`: said beside a selection too. @typedef {{text: string, tone: "ok"|"bad", keep?: boolean, undo?: {step: string, selected: string[]}|null}} Said */
 
 /**
  * @typedef {object} Page what the gallery needs of the frames page
@@ -147,8 +147,7 @@ export function createGallery(el, page) {
   /** How the last step went, with the step Undo takes back and what was selected for it. `keep`: it is said beside a
    * selection too, since something did not go as asked. @type {Said|null} */
   let said = null;
-  /** What did not go through in a photo's own view that is closed or shows another photo by now: said on the page, beside
-   * how the last step went, so its Undo stays. */
+  /** What did not go through last: said beside how the last step went that did, so its Undo stays. */
   let trouble = "";
   /** The gallery is on the page (enter, leave): the part it sits in serves the Display Admin too. */
   let awake = false;
@@ -158,7 +157,7 @@ export function createGallery(el, page) {
    * done here went, and for which photo. @type {{dialog: HTMLDialogElement, guid: string, order: string[], note: {of: string, said: Said}|null, choosing: boolean}|null} */
   let open = null;
   /** The question which frames get one frame's choice, with what that choice was when it was asked, and its number.
-   * @type {{dialog: HTMLDialogElement, from: string, guids: string[], hide: (guid: string) => boolean, rev: number}|null} */
+   * @type {{dialog: HTMLDialogElement, from: string, guids: string[], hide: (guid: string) => boolean, rev: number, of: string}|null} */
   let copying = null;
 
   // --- what is what --------------------------------------------------------------------------------------------------
@@ -195,10 +194,10 @@ export function createGallery(el, page) {
   /** @returns {string} which album the overview is about */
   const albumNow = () => {
     const album = page.data()?.album ?? {};
-    return JSON.stringify([album.source, album.url, album.transitioning === true]);
+    return JSON.stringify([album.set === true, album.source, album.url]);
   };
-  /** The photos listed are those of an album that was replaced. */
-  const stale = () => Boolean(photos?.length) && albumOf !== albumNow();
+  /** The photos listed are those of an album that is being replaced, or was. */
+  const stale = () => page.data()?.album?.transitioning === true || (Boolean(photos?.length) && albumOf !== albumNow());
   /** Nothing is to be started: a step runs, or the photos are not the album's any more. */
   const held = () => busy || stale();
 
@@ -217,7 +216,8 @@ export function createGallery(el, page) {
       return;
     }
     loading = true;
-    const of = albumNow();
+    // While an album is being replaced pixdcon lists the photos of the one before: they are not the new one's.
+    const of = album.transitioning === true ? "" : albumNow();
     try {
       const answer = await call("GET", "/api/v2/frames/photos");
       photos = photosOf(answer.photos);
@@ -305,11 +305,16 @@ export function createGallery(el, page) {
       if (!of) selected.clear();
       // Undone: what was selected for the step is selected again.
       for (const guid of taking?.selected ?? []) selected.add(guid);
-      // An Undo that failed can be tried again; a step that failed leaves nothing to undo.
-    } else said = { text: why, tone: "bad", keep: true, undo: taking };
-    if (open && of) open.note = { of, said };
-    paint();
-    part(".ga-live").textContent = said.text;
+      trouble = "";
+      if (open && of) open.note = { of, said };
+      part(".ga-live").textContent = said.text;
+      paint();
+    } else if (of) sayOf(of, { text: why, tone: "bad" });
+    else {
+      // The step before this one stands, and so does its Undo.
+      part(".ga-live").textContent = trouble = why;
+      paint();
+    }
     await page.refresh();
     return code;
   }
@@ -502,7 +507,7 @@ export function createGallery(el, page) {
     // Hidden photos the album no longer has are in no list: they are counted where the hidden ones are listed.
     const album = new Set(guidsOf(all()));
     const gone = show === "hidden" ? [...now].filter(([guid, place]) => !album.has(guid) && stateOf(place, mine) !== "shown").length : 0;
-    const words = [why, gone ? `${grouped(gone)} hidden ${gone === 1 ? "photo is" : "photos are"} no longer in the album.` : "", stale() ? "The album was replaced. Its photos are being loaded; until then nothing can be changed here." : failed && photos?.length ? `The list of photos could not be refreshed (${failed}): it may not be the album as it is now.` : ""].filter(Boolean).join(" ");
+    const words = [why, gone ? `${grouped(gone)} hidden ${gone === 1 ? "photo is" : "photos are"} no longer in the album.` : "", stale() ? "The album is being replaced. Until its photos are here nothing can be changed." : failed && photos?.length ? `The list of photos could not be refreshed (${failed}): it may not be the album as it is now.` : ""].filter(Boolean).join(" ");
     const line = part(".ga-why");
     line.hidden = !words;
     if (line.textContent !== words) line.textContent = words;
@@ -583,7 +588,7 @@ export function createGallery(el, page) {
     const frame = single();
     if (frame) void askOffer(frame.name);
     // A question about photos that are no longer the album's is not to be answered.
-    if (copying && stale()) copying.dialog.close();
+    if (copying && (stale() || copying.of !== albumNow())) copying.dialog.close();
     paintList();
     paintTiles();
     paintTools();
@@ -682,12 +687,12 @@ export function createGallery(el, page) {
       const small = line.querySelector("small");
       if (small && small.textContent !== words) small.textContent = words;
       setHtml(line.querySelector(".gv-rk"), frame.type === "openpaper" && !barred && offer?.renders[guid]?.length ? tileRenders(offer.renders[guid], page.data()?.types?.openpaper?.looks).html : "");
-      setAttr(button, "aria-disabled", barred || there || (!offer?.guids && !offer?.failed) || open.choosing ? "true" : null);
+      setAttr(button, "aria-disabled", barred || there || (!offer?.guids && !offer?.failed) || open.choosing || held() ? "true" : null);
       setAttr(button, "aria-label", `Show next on ${titleOf(frame.name)}`);
       const select = line.querySelector("select");
       if (select instanceof HTMLSelectElement) {
         setAttr(select, "data-guid", guid);
-        page.lookField(frame.name, select, guid, !barred);
+        page.lookField(frame.name, select, guid, !barred && !held());
       }
     }
     const others = clients().filter((client) => !draws(client)).map((client) => titleOf(client.name));
@@ -712,7 +717,7 @@ export function createGallery(el, page) {
 
   /** @param {string} name */
   async function chooseNext(name) {
-    if (!open || open.choosing) return;
+    if (!open || open.choosing || held()) return;
     const mine = open;
     const { guid } = open;
     mine.choosing = true;
@@ -737,20 +742,20 @@ export function createGallery(el, page) {
 
   /** Ask which frames get one frame's choice. What is copied is what the question says: pixdcon takes it only while
    * nothing was hidden or shown again since; else it is asked again with the new counts.
-   * @param {string} from @param {boolean} [again] */
-  function openCopy(from, again = false) {
+   * @param {string} from @param {string[]} [again] asked again: the frames it was confirmed for, which stay the ones ticked */
+  function openCopy(from, again) {
     const guids = guidsOf(all());
     const now = places();
     const hide = (/** @type {string} */ guid) => hiddenOn(now.get(guid), from);
     const lines = names().filter((name) => name !== from).map((name) => {
       const counts = copyCounts(guids, now, from, name);
       const words = [counts.hide ? `${photoCount(counts.hide)} will be hidden` : "", counts.show ? `${photoCount(counts.show)} shown again` : ""].filter(Boolean).join(", ");
-      return `<label class="gv-row"><span>${esc(titleOf(name))}<small>${esc(words || "Shows the same already")}</small></span><input type="checkbox" value="${esc(name)}"${words ? " checked" : " disabled"}></label>`;
+      return `<label class="gv-row"><span>${esc(titleOf(name))}<small>${esc(words || "Shows the same already")}</small></span><input type="checkbox" value="${esc(name)}"${!words ? " disabled" : !again || again.includes(name) ? " checked" : ""}></label>`;
     });
     const dialog = /** @type {HTMLDialogElement} */ (
       fromHtml(`<dialog class="gv-copy" aria-labelledby="gv-copy-h"><form method="dialog"><h3 id="gv-copy-h">Copy the choice of ${esc(titleOf(from))} to</h3>${again ? '<p class="gv-again" role="status">Something was hidden or shown again meanwhile. This is what it would change now.</p>' : ""}${lines.join("")}<div class="gv-acts"><button class="btn" type="button" data-ga="copy-no">Cancel</button><button class="btn primary" type="button" data-ga="copy-yes">Copy</button></div></form></dialog>`)
     );
-    copying = { dialog, from, guids, hide, rev: hiddenRev() };
+    copying = { dialog, from, guids, hide, rev: hiddenRev(), of: albumNow() };
     el.append(dialog);
     dialog.addEventListener("close", () => {
       copying = null;
@@ -770,8 +775,8 @@ export function createGallery(el, page) {
     // (Its counts change with every step, so a refused one says nothing but the question again.)
     const code = await step({ rev, changes: changesTo(guids, { scope: chosen, names: names() }, hide) }, () => `${titles} now ${chosen.length === 1 ? "shows" : "show"} the same photos as ${source}.`);
     if (code !== "hidden_changed" || !awake || !names().includes(from)) return;
-    said = null;
-    openCopy(from, true);
+    trouble = "";
+    openCopy(from, chosen);
     paint();
   }
 

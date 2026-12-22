@@ -304,6 +304,18 @@ test("gallery: a step whose answer is lost is asked for once more under its id a
   assert.equal(g.steps().length, 4, "a refusal is an answer: it is not asked again");
   assert.deepEqual([g.badges()[1], g.tile(A).hasAttribute("data-on")], ["", true]);
   assert.match(g.bar(), /^Not changed: Not today 1 selected Invert Clear Hide/, "said beside the selection, not behind it; nothing of it to undo");
+  // The step before it stands, and can still be undone.
+  g.net.rule = null;
+  await g.press("hide");
+  g.net.rule = async (line, go) => (line.endsWith("/hidden/set") ? new Response(JSON.stringify({ error: "Not today", code: "invalid_request" }), { status: 400, headers: { "Content-Type": "application/json" } }) : go());
+  await g.click(g.tile(B).querySelector(".ga-o"));
+  await g.click(g.part(".gv-row"));
+  assert.match(g.part(".gv-note").shown, /^Not changed: Not today$/);
+  g.part(".gv").close();
+  assert.match(g.bar(), /^1 photo hidden\. .*Undo$/);
+  g.net.rule = null;
+  await g.press("undo");
+  assert.deepEqual([await g.hidden(), g.tile(A).hasAttribute("data-on")], [[], true]);
 
   g.net.rule = async (line, go) => { if (line.endsWith("/hidden/set")) throw new TypeError("no route"); return go(); };
   await g.press("hide");
@@ -402,33 +414,61 @@ test("gallery: Copy does what the question said or asks again: something hidden 
   await g.press("menu");
   await g.press("copy");
   assert.match(g.part(".gv-copy").shown, /^Copy the choice of Kitchen to Hall 1 photo will be hidden Attic 1 photo will be hidden/);
+  const ticks = () => g.part(".gv-copy").querySelectorAll("input").map((/** @type {El} */ box) => box.checked);
+  g.part(".gv-copy").querySelectorAll("input")[0].checked = false;
   // The iPad hides B itself while the question is open.
   await g.call("POST", "/clients/pad/hide", { photo: B, scope: "device" }, TOKENS.pad);
   await g.press("copy-yes");
   assert.deepEqual(await g.hidden(), ["1 ink", "2 pad"], "nothing was changed");
   assert.match(g.part(".gv-copy").shown, /to Something was hidden or shown again meanwhile\. .* Hall 1 photo will be hidden Attic 1 photo will be hidden, 1 photo shown again/);
+  assert.deepEqual([ticks(), g.bar()], [[false, true], ""], "the frame that was not to get it still is not; the question says why it is asked again");
+  g.part(".gv-copy").querySelectorAll("input")[0].checked = true;
   await g.press("copy-yes");
   assert.deepEqual([await g.hidden(), g.part(".gv-copy") ?? null], [["1 ink", "1 pad", "1 paper"], null]);
   assert.match(g.bar(), /^Hall and Attic now show the same photos as Kitchen\./);
   assert.deepEqual(g.steps().at(-1).changes, [{ hide: false, frames: ["paper", "pad"], photos: [C, B, D] }, { hide: true, frames: ["paper", "pad"], photos: [A] }], "each photo once, however many frames");
 });
 
-test("gallery: photos of an album that was replaced are not acted on: nothing can be changed until the new album's are here, also when they cannot be had at first", async (t) => {
+test("gallery: photos of an album that is being replaced are not acted on: nothing can be changed until the new album's are here, also when they cannot be had at first", async (t) => {
   const g = await open(t, ["ink", "pad"]);
   await g.chip("ink");
   await g.press("menu");
   await g.press("copy");
+  /** @param {Record<string, unknown>} more */
+  const album = async (more) => {
+    g.state.data = { ...g.state.data, album: { ...g.state.data.album, ...more } };
+    g.gallery.paint();
+    await g.settle();
+  };
+  // The new album is on its way; until it is through pixdcon lists the photos of the one before, and says so.
+  await album({ source: "photos-shared-album", url: "https://new.example/", transitioning: true });
+  assert.equal(g.part(".gv-copy") ?? null, null, "the open question is about photos that go");
+  assert.match(g.part(".ga-why").shown, /^The album is being replaced\./);
+  await g.pick(A);
+  assert.equal(g.part(".ga-bar").hidden, true);
+  await g.click(g.tile(A).querySelector(".ga-o"));
+  await g.click(g.part(".gv-row"));
+  assert.deepEqual([g.steps().length, g.part('.gv-f[data-frame="ink"] button').getAttribute("aria-disabled")], [0, "true"]);
+  g.part(".gv").close();
+  // It is through, but its photos cannot be had.
   g.net.rule = async (line, go) => { if (line === "GET /api/v2/frames/photos") throw new TypeError("no route"); return go(); };
-  g.state.data = { ...g.state.data, album: { ...g.state.data.album, source: "photos-shared-album", url: "https://new.example/" } };
-  g.gallery.paint();
-  await g.settle();
-  assert.equal(g.part(".gv-copy") ?? null, null, "the open question is about photos that are gone");
-  assert.match(g.part(".ga-why").shown, /^The album was replaced\./);
+  await album({ transitioning: false, lastOkAt: 9 });
+  assert.match(g.part(".ga-why").shown, /^The album is being replaced\./);
   await g.pick(A);
   assert.equal(g.part(".ga-bar").hidden, true);
   await g.press("menu");
   assert.deepEqual(["swap", "reset"].map((what) => g.part(`[data-ga="${what}"]`).getAttribute("aria-disabled")), ["true", "true"]);
   assert.equal(g.part('[data-ga="all"]').getAttribute("aria-disabled"), "true");
+  await g.press("menu");
+  // The album's link is removed while a question about its photos is open.
+  g.net.rule = null;
+  const other = await open(t, ["ink", "pad"]);
+  await other.chip("ink");
+  await other.press("menu");
+  await other.press("copy");
+  other.state.data = { ...other.state.data, album: { set: false, photos: 0 } };
+  other.gallery.paint();
+  assert.equal(other.part(".gv-copy") ?? null, null);
 });
 
 test("gallery: how a step went is said for the frames and the photo it was taken with, whatever is chosen or open when the answer comes", async (t) => {

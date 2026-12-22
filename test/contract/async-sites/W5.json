@@ -296,7 +296,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:560",
+      "site": "src/frames/clients.js:562",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -304,7 +304,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:561",
+      "site": "src/frames/clients.js:563",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -312,7 +312,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:567",
+      "site": "src/frames/clients.js:569",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -320,7 +320,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:602",
+      "site": "src/frames/clients.js:604",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1714",
+      "site": "src/frames/clients.js:1724",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1715",
+      "site": "src/frames/clients.js:1725",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1715",
+      "site": "src/frames/clients.js:1725",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -728,7 +728,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/clients.js:617",
+      "site": "src/frames/clients.js:619",
       "id": "then:this.ackChain.catch#1",
       "input": "an earlier acknowledgement check finished, possibly with a failed write",
       "metadata": "the acknowledgement chain",
@@ -736,7 +736,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/clients.js:618",
+      "site": "src/frames/clients.js:620",
       "id": "then:this.ackChain.catch().then#1",
       "input": "this report's turn to make sure its acknowledgement is on disk",
       "metadata": "ackPending flag; strict order of the chain",
@@ -1329,7 +1329,7 @@
       "test": "test/frames/gallery.test.js: gallery: a step whose answer is lost is asked for once more under its id"
     },
     {
-      "site": "web/frames/gallery.js:313",
+      "site": "web/frames/gallery.js:318",
       "id": "work:page.refresh#1",
       "input": "the overview after a step",
       "metadata": "the questions asked until then",
@@ -1337,7 +1337,7 @@
       "test": "test/frames/gallery.test.js: gallery: an overview asked for before a step and answered after it takes nothing back"
     },
     {
-      "site": "web/frames/gallery.js:344",
+      "site": "web/frames/gallery.js:349",
       "id": "stream:new IntersectionObserver#1",
       "input": "a tile came near the window",
       "metadata": "the tile's photo",
@@ -1346,7 +1346,7 @@
       "test": "test/frames/gallery.test.js: gallery: a tile is kept by its photo and its picture asked for once"
     },
     {
-      "site": "web/frames/gallery.js:610",
+      "site": "web/frames/gallery.js:615",
       "id": "listener:dialog.addEventListener(\"close\")#1",
       "input": "the view of one photo was closed: by its button, Escape, a click beside it, or because its photo or the page is gone",
       "metadata": "none",
@@ -1355,7 +1355,7 @@
       "test": "test/frames/gallery.test.js: gallery: a photo opened large has a switch"
     },
     {
-      "site": "web/frames/gallery.js:755",
+      "site": "web/frames/gallery.js:760",
       "id": "listener:dialog.addEventListener(\"close\")#2",
       "input": "the question which frames get the copy was closed",
       "metadata": "none",
@@ -1364,7 +1364,7 @@
       "test": "test/frames/gallery.test.js: gallery: show only these, swap, copy to other frames"
     },
     {
-      "site": "web/frames/gallery.js:926",
+      "site": "web/frames/gallery.js:931",
       "id": "listener:el.addEventListener(\"click\")#1",
       "input": "a click in the gallery: a photo opened or selected, frames or a filter chosen, a step, Undo",
       "metadata": "the photo by its guid, the frame by its name, as the button carries them",
@@ -1372,7 +1372,7 @@
       "test": "test/frames/gallery.test.js: gallery: with no frame paired every photo of the album is there"
     },
     {
-      "site": "web/frames/gallery.js:927",
+      "site": "web/frames/gallery.js:932",
       "id": "listener:el.addEventListener(\"keydown\")#1",
       "input": "a key in the gallery: the moving keys, Space, Escape; the arrows in the view of one photo",
       "metadata": "none",
@@ -1381,7 +1381,7 @@
       "test": "test/frames/gallery.test.js: gallery: the keyboard: one tab stop"
     },
     {
-      "site": "web/frames/gallery.js:929",
+      "site": "web/frames/gallery.js:934",
       "id": "listener:el.addEventListener(\"focusin\")#1",
       "input": "the keyboard or a click put the focus on a tile",
       "metadata": "the tile's photo",
@@ -1390,7 +1390,7 @@
       "test": "test/frames/gallery.test.js: gallery: the keyboard: one tab stop"
     },
     {
-      "site": "web/frames/gallery.js:935",
+      "site": "web/frames/gallery.js:940",
       "id": "listener:el.addEventListener(\"input\")#1",
       "input": "a look chosen for the open photo on one frame",
       "metadata": "the photo's guid and the frame's name on the field, set with the photo it stands for",
@@ -1398,7 +1398,7 @@
       "test": "test/frames/gallery.test.js: gallery: a photo opened large has a switch"
     },
     {
-      "site": "web/frames/gallery.js:941",
+      "site": "web/frames/gallery.js:946",
       "id": "listener:document.addEventListener(\"click\")#1",
       "input": "a click beside the gallery's open menu",
       "metadata": "none",
@@ -1407,7 +1407,7 @@
       "test": "test/frames/gallery.test.js: gallery: show only these, swap, copy to other frames"
     },
     {
-      "site": "web/frames/gallery.js:359",
+      "site": "web/frames/gallery.js:364",
       "id": "listener:img.addEventListener(\"load\")#1",
       "input": "a picture of the gallery arrived, also while its tile is not listed",
       "metadata": "none",
@@ -1416,7 +1416,7 @@
       "test": "test/frames/gallery.test.js: gallery: a tile is kept by its photo and its picture asked for once"
     },
     {
-      "site": "web/frames/gallery.js:363",
+      "site": "web/frames/gallery.js:368",
       "id": "listener:img.addEventListener(\"error\")#1",
       "input": "a picture of the gallery could not be had, also while its tile is not listed",
       "metadata": "none",

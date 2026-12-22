@@ -148,4 +148,6 @@
   .ga-x,.gv-x{width:40px}
   .gv-x{height:40px}
 }
+/* four filters with counts of four digits on the smallest phones: the count under its word */
+@media (max-width:420px){.ga-show{height:48px}.ga-show button{flex-direction:column;gap:0;line-height:17px}}
 @media (prefers-reduced-motion:reduce){.ga *,.gv *{transition:none !important}}

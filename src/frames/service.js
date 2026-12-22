@@ -1068,7 +1068,7 @@ export class FramesService {
       throw new HttpError(400, "invalid_request", "step is an id of 8 to 64 letters, digits and dashes");
     if ((b.undo === undefined) === (b.changes === undefined))
       throw new HttpError(400, "invalid_request", "A step has changes, or undo: the id of the step it takes back");
-    const asked = JSON.stringify(b.undo === undefined ? b.changes : b.undo);
+    const asked = JSON.stringify([b.changes ?? null, b.undo ?? null, b.rev ?? null]);
     const known = this.#hiddenSteps.get(b.step);
     if (known && known.asked !== asked) throw new HttpError(409, "step_reused", "This step id was used for another request");
     if (known) return known.answer;

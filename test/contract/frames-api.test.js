@@ -3276,6 +3276,31 @@ test("frames: a photo the page hides (PIXD-212) that was chosen to come next is 
   assert.deepEqual(await next(), [null, HID_C]);
 });
 
+test("frames: Undo (PIXD-212) of a photo that an Inkplate was handed as its next one and shows by now: it is not made to show it again", async (t) => {
+  const { call, pair, clock } = await stack(t, { photos: 3 });
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const page = hiding(call);
+  const list = async () => (await call("GET", "/api/v2/clients/inkplate6/sync", { token: TOKEN_A })).body.images.map((/** @type {any} */ i) => i.id);
+  const shows = (/** @type {string} */ id) => call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { showing: id } });
+  const next = async () => { const { next: one } = (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6; return one && [one.guid, one.handed]; };
+  await shows((await list())[0]);
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  const handed = await list();
+  assert.ok(handed[0].startsWith("11111111"));
+  const before = await next();
+  assert.deepEqual(before, [HID_A, true], "it is on its way");
+  // Hidden by mistake, and taken back at once.
+  await page.post({ step: "slip-0001", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  assert.equal(await next(), null);
+  await page.post({ undo: "slip-0001" });
+  assert.deepEqual(await next(), before);
+  // The frame went through it on its own and is at the one after it: the choice is done.
+  await clock.advance(86_400_000);
+  await shows(handed[1]);
+  assert.equal((await list())[0].startsWith("11111111"), false);
+  assert.equal(await next(), null);
+});
+
 test("frames: Undo (PIXD-212) gives an OpenPaper frame its choice and its comparison back, whatever else was set meanwhile", async (t) => {
   const { call } = await stack(t, { photos: 3 });
   assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
@@ -3350,8 +3375,10 @@ test("frames: a step (PIXD-212) asked for again under its id is answered with it
   await page.show("all", HID_A);
   const repeat = await page.post(body);
   assert.deepEqual([repeat.body, frames.clients.hidden.rev], [first.body, 2], "the first answer, and nothing done again");
-  const other = await page.post({ ...body, changes: [{ hide: true, frames: "all", photos: [HID_B] }] });
-  assert.deepEqual([other.status, other.body.code], [409, "step_reused"]);
+  for (const more of [{ changes: [{ hide: true, frames: "all", photos: [HID_B] }] }, { rev: 2 }]) {
+    const other = await page.post({ ...body, ...more });
+    assert.deepEqual([other.status, other.body.code], [409, "step_reused"], JSON.stringify(more));
+  }
   for (let i = 0; i < 64; i += 1) await page.hide("all", HID_C);
   assert.equal((await page.post({ undo: "once-0001" })).body.code, "step_unknown");
 });
