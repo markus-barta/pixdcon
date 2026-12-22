@@ -14,15 +14,58 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  checks:
-    # Stable required-check name; no path filters or PR skips. npm test runs
-    # every contract, including the real-server UI shapes and their fakes.
-    name: pixdcon2 Node 24 checks
+  # Every test on Node 24, in parts that run at the same time (PIXD-210). Each
+  # part has a runner of its own: CPU contention caused timing failures when the
+  # W2 client contract ran beside others (evidence run 44333481424).
+  # Local `npm test` runs the same one after the other: a new test script goes
+  # into both.
+  test:
+    name: pixdcon2 test ${{ matrix.part }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    outputs:
-      version: ${{ steps.version.outputs.version }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: static, golden, contract and smoke
+            run: |
+              npm run typecheck
+              npm run lint
+              npm run sites
+              shopt -s nullglob
+              files=()
+              for file in test/golden/*.test.js test/contract/*.test.js test/smoke/*.test.js; do
+                [[ "$file" == test/contract/client.test.js ]] && continue
+                files+=("$file")
+              done
+              if (( ${#files[@]} == 0 )) || [[ " ${files[*]} " == *" test/contract/client.test.js "* ]]; then
+                echo "Invalid test file list: empty or contains the W2 client contract" >&2
+                exit 1
+              fi
+              node test/helpers/run.js "${files[@]}"
+          # In one piece: it registers most of its tests while it runs, and with a
+          # name pattern --test-force-exit ends it before they are known, green.
+          - part: client contract
+            run: node test/helpers/run.js test/contract/client.test.js
+          # The shipped scenes on the real scene surface, their helpers in lib/,
+          # and the release-coordinate and AWTRIX-rescue scripts (ported from
+          # v1's Node 22 job in PIXD-135).
+          - part: scenes, frames and scripts
+            run: |
+              npm run test:scenes
+              npm run test:frames:core
+              npm run test:frames:spectra-golden
+              npm run test:frames:spectra-checks
+              npm run test:frames:properties:sent
+              npm run test:scripts
+          - part: OpenPaper
+            run: npm run test:frames:openpaper
+          # The 300-seed OpenPaper property suite (PIXD-195).
+          - part: OpenPaper seeds 0-4
+            run: npm run test:frames:properties:0-4
+          - part: OpenPaper seeds 5-9
+            run: npm run test:frames:properties:5-9
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -34,6 +77,43 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
 
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        timeout-minutes: 6
+        env:
+          # For each run of test/helpers/run.js; locally it is 55 s.
+          PIXDCON2_TEST_DEADLINE_MS: "240000"
+        run: ${{ matrix.run }}
+
+  checks:
+    # Stable required-check name; no path filters or PR skips. It always runs:
+    # a skipped required check would count as passed.
+    name: pixdcon2 Node 24 checks
+    needs: test
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Every part passed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: |
+          echo "tests: $RESULT"
+          [[ "$RESULT" == success ]]
+
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
       - name: Validate release coordinate and tag
         id: version
         run: |
@@ -43,56 +123,6 @@ jobs:
             version="$(node scripts/verify-versioning.mjs)"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Check async-site inventory
-        run: npm run sites
-
-      # Evidence run 44333481424: CPU contention caused timing failures while
-      # the single-file W2 client suite was still running at the 120 s deadline.
-      # Run it separately with a larger CI budget; local `npm test` is unchanged.
-      - name: Test golden, contract (except client) and smoke
-        timeout-minutes: 3
-        env:
-          PIXDCON2_TEST_DEADLINE_MS: "120000"
-        run: |
-          shopt -s nullglob
-          files=()
-          for file in test/golden/*.test.js test/contract/*.test.js test/smoke/*.test.js; do
-            [[ "$file" == test/contract/client.test.js ]] && continue
-            files+=("$file")
-          done
-          if (( ${#files[@]} == 0 )) || [[ " ${files[*]} " == *" test/contract/client.test.js "* ]]; then
-            echo "Invalid test file list: empty or contains the W2 client contract" >&2
-            exit 1
-          fi
-          node test/helpers/run.js "${files[@]}"
-
-      - name: Test the W2 client contract
-        timeout-minutes: 6
-        env:
-          PIXDCON2_TEST_DEADLINE_MS: "300000"
-        run: node test/helpers/run.js test/contract/client.test.js
-
-      # The shipped scenes on the real scene surface, their helpers in lib/,
-      # and the release-coordinate and AWTRIX-rescue scripts (ported from v1's
-      # Node 22 job in PIXD-135).
-      - name: Test scenes, photo frames and scripts
-        # 8: the 300-seed OpenPaper property suite (PIXD-195) adds ten runs of
-        # up to ~30 s each to the earlier ~2.5 min.
-        timeout-minutes: 8
-        run: |
-          npm run test:scenes
-          npm run test:frames
-          npm run test:scripts
 
   # PUBLIC repository: native runners per platform, without QEMU.
   # Move this workflow to self-hosted runners BEFORE making the repo private.
