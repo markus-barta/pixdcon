@@ -140,6 +140,36 @@ async function stack(t, options = {}) {
   return { dir, clock, frames, render, call, pair, base, album };
 }
 
+test("frames: a picture asked for with the way a frame hangs (PIXD-201) is refused when the frame hangs another way, also one that turned while it was drawn", async (t) => {
+  const { call, frames, pair, render } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const at = "/api/v2/frames/clients/inkplate6/preview.png";
+  const ask = async (/** @type {string} */ query) => {
+    const answer = await call("GET", at + query);
+    return answer.status === 200 ? 200 : [answer.status, answer.body.code];
+  };
+  const turn = (/** @type {number} */ orientation) => frames.clients.update("inkplate6", { settings: { orientation } });
+  assert.deepEqual([await ask(""), await ask("?h=0"), await ask("?h=90"), await ask("?h=x")], [200, 200, [409, "turned"], [409, "turned"]]);
+  turn(90);
+  assert.deepEqual([await ask("?h=0"), await ask("?h=90"), await ask("")], [[409, "turned"], 200, 200]);
+  // It turns while its picture is drawn: that picture is for one of the two ways, the page cannot know which.
+  const draw = render.renderEink;
+  let turned = 0;
+  render.renderEink = async (file, options) => {
+    turned += 1;
+    turn(180);
+    return draw(file, options);
+  };
+  turn(270);
+  assert.deepEqual(await ask("?h=270"), [409, "turned"]);
+  assert.equal(turned, 1, "the picture was drawn, and the frame turned meanwhile");
+  render.renderEink = draw;
+  assert.equal(await ask("?h=180"), 200);
+  // OpenPaper: the way its sensor says (none yet: upright), the same rule.
+  assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
+  assert.deepEqual((await call("GET", "/api/v2/frames/clients/paper/preview.png?h=90")).body.code, "turned");
+});
+
 test("frames: test-mode route summary qualifies the first normal wake by a fetch in test mode", () => {
   const server = new HttpServer({ port: 0, webRoot, logger: quiet });
   registerFrameRoutes(server, /** @type {any} */ ({ clients: {} }));

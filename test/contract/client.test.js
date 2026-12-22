@@ -9590,12 +9590,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // Witness: "admin sidebar (PIXD-190 B4) …" in test/frames/admin.test.js
   // runs paintThumb/onThumb through load, error, backoff and a new address.
   // PIXD-201 sidebar drawing: 436 -> 437 writers; extractor and owner tags
-  // unchanged. displays.js hangThumb (+1): shown on the row's own img dataset
-  // (the owner of paintThumb's writes above), synchronously in the paint that
-  // turns an e-paper frame's drawing, before that paint's paintThumb reads it.
-  // Witness: the same "admin sidebar (PIXD-190 B4) …" story, its turns.
+  // unchanged. displays.js paintThumb (+1): state.shown on the row's own img
+  // dataset, like its other writes, synchronously in the paint that turns or
+  // crops the row's picture anew while the next one loads.
+  // Witness: the same "admin sidebar (PIXD-190 B4) …" story, its turns and crops.
   // Old: ec0552d428a5492637bc38e53dc176a3838c77ee2c6f560c55d75345bc0ec024
-  assert.equal(digest, "6b5cd51ae5666ab6eae94bd89516bedb1a9ee4e8bbc05a9a3545c562a099c49f", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "216e2c3a89a55b94e69a5008451672dde2816c42d2da1480a9aa68dc52145fb1", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {

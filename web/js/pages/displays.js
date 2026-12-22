@@ -119,9 +119,9 @@ function stateOf(entry, now) {
 }
 
 /**
- * The address of a frame's picture, "" without one. An e-paper frame's says how the frame hangs as well (`h`; the
- * server does not read it): the picture is made for that, and an overview taken while the frame is turned can say
- * the new way with the old picture's key.
+ * The address of a frame's picture, "" without one. An e-paper frame's says how the frame hangs as well (`h`): the
+ * picture is made for that. An overview taken while the frame is turned can say the new way with the old picture's
+ * key, and the server refuses a picture for a way the frame no longer hangs.
  *
  * @param {any} frame @returns {string}
  */
@@ -150,8 +150,10 @@ function frameThumb(frame) {
  * doubles (8 s to about a minute), and at once when its address changes: a new render has a new one.
  *
  * @param {HTMLImageElement} img the row's picture @param {string} src its address, "" without one @param {number} now
+ * @param {boolean} [moved] its turn or crop changed (hangThumb): the picture before it would lie on its side, or in
+ *   another photo's crop, so it does not stay; the picture asked for, once there, shows in its new crop at once
  */
-export function paintThumb(img, src, now) {
+export function paintThumb(img, src, now, moved = false) {
   const slot = img.parentElement;
   const state = img.dataset;
   if (state.want !== src) {
@@ -165,6 +167,7 @@ export function paintThumb(img, src, now) {
     state.pic = "loading";
     img.src = `${src}${src.includes("?") ? "&" : "?"}t=${state.fails}`;
   }
+  if (moved && state.pic === "loading") state.shown = "0";
   // The picture on screen stays until its successor loaded; one that failed, or none yet, shows nothing of an image.
   img.hidden = state.pic !== "ready" && !(state.pic === "loading" && state.shown === "1");
   if (slot) setAttr(slot, "data-pic", img.hidden ? "none" : "ready");
@@ -175,22 +178,21 @@ export function paintThumb(img, src, now) {
  * e-paper frame's picture is its panel's buffer and turns with the panel; the iPad keeps its photo upright itself, and
  * a smart crop places it (tabletStyle).
  *
- * That geometry, a turn or a crop, belongs to one picture. So there is one rule for every change of it: the picture on
- * screen does not stay for its successor (paintThumb keeps it only while `shown` is "1"), as it would lie on its side
- * or in another photo's crop until that loaded. Called before paintThumb for this. The same picture in a new crop has
- * the same address, is there already, and shows at once.
+ * That geometry, a turn or a crop, belongs to one picture, so a change of it is said to paintThumb, which then does
+ * not keep the picture on screen for its successor.
  *
  * @param {HTMLElement} device @param {HTMLElement} img @param {any} frame @param {string} look
+ * @returns {boolean} the geometry changed
  */
 function hangThumb(device, img, frame, look) {
   const turn = String(turnOf(frame));
   const crop = look === "pad" ? tabletStyle(frame.smartPreview, Number(turn)) : null;
-  if (img.getAttribute("style") !== crop || (look !== "pad" && device.getAttribute("data-rot") !== turn)) img.dataset.shown = "0";
+  const moved = img.getAttribute("style") !== crop || (look !== "pad" && device.getAttribute("data-rot") !== turn);
   setAttr(device, "data-rot", turn);
   setAttr(img, "style", crop);
-  if (look !== "pad") return;
   const fit = frame.settings?.fit;
-  setAttr(device, "data-fit", fit === "smart" || fit === "fit" ? "fit" : "fill");
+  setAttr(device, "data-fit", look !== "pad" ? null : fit === "smart" || fit === "fit" ? "fit" : "fill");
+  return moved;
 }
 
 /** @param {Event} event a sidebar picture arrived or could not be had: the row is painted for it at once */
@@ -274,8 +276,8 @@ function paintList(list) {
       const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === e.name);
       const img = /** @type {HTMLImageElement|null} */ (row.querySelector(".adm-thumb img"));
       const device = /** @type {HTMLElement|null} */ (row.querySelector(".dv"));
-      if (device && img && frame) hangThumb(device, img, frame, e.look);
-      if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now());
+      const moved = device && img && frame ? hangThumb(device, img, frame, e.look) : false;
+      if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now(), moved);
     }
   }
 }
