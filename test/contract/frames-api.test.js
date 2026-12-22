@@ -3319,6 +3319,18 @@ test("frames: Undo (PIXD-212) of a photo that an Inkplate was handed as its next
   await shows(again[0]);
   await page.post({ undo: "slip-0003" });
   assert.equal(await next(), null, "it is on the frame: nothing is to come");
+
+  // What it said before is no such word: it reported this photo, went on by itself, and it is chosen to come again.
+  const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing.guid;
+  for (let hours = 0; (await showing()) === HID_A && hours < 48; hours += 1) await clock.advance(3600_000);
+  assert.notEqual(await showing(), HID_A);
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  const chosen = await next();
+  assert.deepEqual(chosen, [HID_A, false]);
+  await page.post({ step: "slip-0004", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await call("POST", "/api/v2/clients/inkplate6/state", { token: TOKEN_A, body: { battery: 80 } });
+  await page.post({ undo: "slip-0004" });
+  assert.deepEqual(await next(), chosen);
 });
 
 test("frames: Undo (PIXD-212) gives an OpenPaper frame its choice and its comparison back, whatever else was set meanwhile", async (t) => {

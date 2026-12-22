@@ -82,8 +82,9 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @typedef {{all: number|null, frames: Map<string, number>}} HiddenPlace */
 /** What a frame lost when a photo was hidden: the choice of it to come next, or the comparison of it; and the number of
  * the last decision made for that frame until then (`decided`). Of a choice also how far it had come: in which
- * playlist, whether the frame was handed it, and where the playlist goes on after it (`way`).
- * @typedef {{name: string, kind: "choice"|"comparison", guid: string, decided: number, playlist: Playback["playlist"], way: ChoiceWay}} PlayMove */
+ * playlist, whether the frame was handed it, and where the playlist goes on after it (`way`); and how often the frame
+ * had said until then which photo it shows (`said`).
+ * @typedef {{name: string, kind: "choice"|"comparison", guid: string, decided: number, said: number, playlist: Playback["playlist"], way: ChoiceWay}} PlayMove */
 /** @typedef {Pick<Playback["playlist"], "next"|"nextHanded"|"nextFrom"|"nextHandedAt"|"beforeChoice"|"resume">} ChoiceWay */
 /** One photo whose places a change moved: where it was left out, where it is now, the number of that move (a later one
  * has another), and the frames that lost a choice or a comparison of it.
@@ -333,6 +334,8 @@ export class FrameClients {
     /** How many decisions on what a frame shows were made since the start: a choice of the next photo or its end, a card
      * or its end. Undo gives back what a hidden photo lost only while none was made since. @type {WeakMap<ClientRecord, number>} */
     this.decided = new WeakMap();
+    /** How often a frame said since the start which photo it shows. @type {WeakMap<ClientRecord, number>} */
+    this.said = new WeakMap();
     /** One canonical row per scope. Preserve the exact old GUID for independent iPad syncs.
      * @type {Map<string,string>} 2026ff key -> legacy photoGuid */
     this.legacyGuids = new Map();
@@ -1001,15 +1004,15 @@ export class FrameClients {
       const client = this.clients.get(name);
       return client && this.#decisions(client) === decided && !leavesOut(this.#placeOf(this.hiddenKey(key)), name);
     }));
-    for (const { name, guid, playlist, way } of lost.filter(({ kind }) => kind === "choice")) {
+    for (const { name, guid, said, playlist, way } of lost.filter(({ kind }) => kind === "choice")) {
       const client = this.get(name);
       // OpenPaper is given one picture at a time: a choice it did not get still is to come, wherever its slideshow is by
       // now. Another frame goes through the list it was handed by itself: the choice is where it was in that list, also
       // one it was handed already; one that was handed another list since has gone on without it, or has shown it, and
-      // so has one that says it shows it. Then the photo is back and the choice is not.
+      // so has one that has said since that it shows it. Then the photo is back and the choice is not.
       const paper = client.type === "openpaper";
       const at = String(/** @type {any} */ (client.state)?.photo?.id ?? "").split("-")[0].toUpperCase();
-      const states = this.#playbacks(client).filter((state) => paper || (state.playlist === playlist && at !== legacyKey(guid)));
+      const states = this.#playbacks(client).filter((state) => paper || (state.playlist === playlist && !(at === legacyKey(guid) && (this.said.get(client) ?? 0) > said)));
       if (!states.length) continue;
       this.decided.set(client, this.#decisions(client) + 1);
       for (const state of states) if (state.playlist === playlist) Object.assign(state.playlist, way);
@@ -1072,7 +1075,7 @@ export class FrameClients {
             for (const [kind, guid] of /** @type {const} */ ([["choice", state.playlist.next], ["comparison", state.comparisonPhoto]]))
               if (guid && mine(guid) && !plays.some((play) => play.name === name && play.kind === kind)) {
                 const { next, nextHanded, nextFrom, nextHandedAt, beforeChoice, resume } = state.playlist;
-                plays.push({ name, kind, guid, decided: this.#decisions(client), playlist: state.playlist, way: { next, nextHanded, nextFrom, nextHandedAt, beforeChoice, resume } });
+                plays.push({ name, kind, guid, decided: this.#decisions(client), said: this.said.get(client) ?? 0, playlist: state.playlist, way: { next, nextHanded, nextFrom, nextHandedAt, beforeChoice, resume } });
               }
             withdraw(state, mine, this.#choose);
           }
@@ -1559,6 +1562,8 @@ export class FrameClients {
     // reports the chosen photo, another photo than the one it showed when
     // the list went out, or a picture drawn after that.
     const chosen = client.playlist;
+    // Only a fresh report counts, never inherited telemetry.
+    if (text(/** @type {any} */ (body.photo)?.id, 64) ?? text(body.showing, 64)) this.said.set(client, (this.said.get(client) ?? 0) + 1);
     if (chosen?.next) {
       const flat = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
       const shown = String(state?.photo?.id ?? "").split("-")[0].toUpperCase();

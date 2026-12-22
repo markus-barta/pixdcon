@@ -346,6 +346,7 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   const dialog = () => g.part(".gv");
   const row = (/** @type {string} */ name) => dialog().querySelector(`.gv-row[data-name="${name}"]`);
   const line = (/** @type {string} */ name) => dialog().querySelector(`.gv-f[data-frame="${name}"]`);
+  assert.equal(doc.activeElement, dialog().querySelector("h3"), "the keyboard is in the view, on what is always there");
   assert.deepEqual([dialog().open, dialog().querySelector("h3").textContent, dialog().querySelector("img").getAttribute("src")], [true, "2 Jul 2026", `/api/v2/frames/photos/${A}.jpg?size=large`]);
   assert.deepEqual(["", "paper", "ink", "pad"].map((name) => row(name).getAttribute("aria-checked")), ["true", "true", "true", "true"]);
   assert.deepEqual([line("paper") !== null, line("ink") !== null, line("pad")], [true, true, null], "an iPad steps through the album itself");
@@ -374,10 +375,16 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   g.state.linking = false;
   g.gallery.paint();
   // The arrow keys step; at the ends there is nowhere to go.
+  const large = dialog().querySelector("img");
   dialog().fire("keydown", { key: "ArrowRight" });
   assert.equal(dialog().querySelector("h3").textContent, "14 Jun 2026");
+  // The picture of the photo before is gone at once, however long the new one takes: its small one stands in.
+  assert.deepEqual([large.isConnected, dialog().querySelectorAll("img").length, dialog().querySelector("img").getAttribute("src"), dialog().querySelector(".gv-pic").style.backgroundImage], [false, 1, `/api/v2/frames/photos/${B}.jpg?size=large`, `url("/api/v2/frames/photos/${B}.jpg")`]);
+  dialog().querySelector('.gv-go[data-by="-1"]').focus();
   dialog().fire("keydown", { key: "ArrowLeft" });
+  assert.equal(doc.activeElement?.getAttribute("data-by"), "-1");
   dialog().fire("keydown", { key: "ArrowLeft" });
+  assert.equal(doc.activeElement, dialog().querySelector("h3"), "its button went with the end of the list");
   assert.deepEqual([dialog().querySelector("h3").textContent, dialog().querySelector('.gv-go[data-by="-1"]').hidden], ["20 Jul 2026", true]);
   dialog().close();
   assert.deepEqual([g.part(".gv") ?? null, doc.activeElement], [null, g.tile(C).querySelector(".ga-o")], "the keyboard is back on the photo it was at");

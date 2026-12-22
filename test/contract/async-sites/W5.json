@@ -296,7 +296,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/clients.js:562",
+      "site": "src/frames/clients.js:565",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -304,7 +304,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:563",
+      "site": "src/frames/clients.js:566",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -312,7 +312,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:569",
+      "site": "src/frames/clients.js:572",
       "id": "then:this.deps.clock.sleep().then().catch#1",
       "input": "the save delay of clients.json expires or is cancelled",
       "metadata": "saveDue and the pending save's AbortController",
@@ -320,7 +320,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:604",
+      "site": "src/frames/clients.js:607",
       "id": "then:this.saving.then#1",
       "input": "the previous write of clients.json finished",
       "metadata": "the serialised write chain",
@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1730",
+      "site": "src/frames/clients.js:1735",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1731",
+      "site": "src/frames/clients.js:1736",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1731",
+      "site": "src/frames/clients.js:1736",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -728,7 +728,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/clients.js:619",
+      "site": "src/frames/clients.js:622",
       "id": "then:this.ackChain.catch#1",
       "input": "an earlier acknowledgement check finished, possibly with a failed write",
       "metadata": "the acknowledgement chain",
@@ -736,7 +736,7 @@
       "test": "test/frames/logic.test.js: acknowledged commands: overlapping batches"
     },
     {
-      "site": "src/frames/clients.js:620",
+      "site": "src/frames/clients.js:623",
       "id": "then:this.ackChain.catch().then#1",
       "input": "this report's turn to make sure its acknowledgement is on disk",
       "metadata": "ackPending flag; strict order of the chain",
@@ -1346,7 +1346,7 @@
       "test": "test/frames/gallery.test.js: gallery: a tile is kept by its photo and its picture asked for once"
     },
     {
-      "site": "web/frames/gallery.js:617",
+      "site": "web/frames/gallery.js:616",
       "id": "listener:dialog.addEventListener(\"close\")#1",
       "input": "the view of one photo was closed: by its button, Escape, a click beside it, or because its photo or the page is gone",
       "metadata": "none",
@@ -1355,7 +1355,7 @@
       "test": "test/frames/gallery.test.js: gallery: a photo opened large has a switch"
     },
     {
-      "site": "web/frames/gallery.js:764",
+      "site": "web/frames/gallery.js:775",
       "id": "listener:dialog.addEventListener(\"close\")#2",
       "input": "the question which frames get the copy was closed",
       "metadata": "none",
@@ -1364,7 +1364,7 @@
       "test": "test/frames/gallery.test.js: gallery: show only these, swap, copy to other frames"
     },
     {
-      "site": "web/frames/gallery.js:937",
+      "site": "web/frames/gallery.js:948",
       "id": "listener:el.addEventListener(\"click\")#1",
       "input": "a click in the gallery: a photo opened or selected, frames or a filter chosen, a step, Undo",
       "metadata": "the photo by its guid, the frame by its name, as the button carries them",
@@ -1372,7 +1372,7 @@
       "test": "test/frames/gallery.test.js: gallery: with no frame paired every photo of the album is there"
     },
     {
-      "site": "web/frames/gallery.js:938",
+      "site": "web/frames/gallery.js:949",
       "id": "listener:el.addEventListener(\"keydown\")#1",
       "input": "a key in the gallery: the moving keys, Space, Escape; the arrows in the view of one photo",
       "metadata": "none",
@@ -1381,7 +1381,7 @@
       "test": "test/frames/gallery.test.js: gallery: the keyboard: one tab stop"
     },
     {
-      "site": "web/frames/gallery.js:940",
+      "site": "web/frames/gallery.js:951",
       "id": "listener:el.addEventListener(\"focusin\")#1",
       "input": "the keyboard or a click put the focus on a tile",
       "metadata": "the tile's photo",
@@ -1390,7 +1390,7 @@
       "test": "test/frames/gallery.test.js: gallery: the keyboard: one tab stop"
     },
     {
-      "site": "web/frames/gallery.js:946",
+      "site": "web/frames/gallery.js:957",
       "id": "listener:el.addEventListener(\"input\")#1",
       "input": "a look chosen for the open photo on one frame",
       "metadata": "the photo's guid and the frame's name on the field, set with the photo it stands for",
@@ -1398,7 +1398,7 @@
       "test": "test/frames/gallery.test.js: gallery: a photo opened large has a switch"
     },
     {
-      "site": "web/frames/gallery.js:952",
+      "site": "web/frames/gallery.js:963",
       "id": "listener:document.addEventListener(\"click\")#1",
       "input": "a click beside the gallery's open menu",
       "metadata": "none",

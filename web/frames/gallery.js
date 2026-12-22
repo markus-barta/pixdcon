@@ -605,17 +605,18 @@ export function createGallery(el, page) {
     // (One that is closed is still told of for a moment, until its word of that comes.)
     if (!open?.dialog.open) {
       const dialog = /** @type {HTMLDialogElement} */ (
-        fromHtml(`<dialog class="gv" aria-labelledby="gv-h"><div class="gv-pic"><img alt="" decoding="async"><button class="gv-go" type="button" data-ga="go" data-by="-1" aria-label="Newer photo">${icon("left", "")}</button><button class="gv-go" type="button" data-ga="go" data-by="1" aria-label="Older photo">${icon("right", "")}</button></div>
+        fromHtml(`<dialog class="gv" aria-labelledby="gv-h"><div class="gv-pic"><button class="gv-go" type="button" data-ga="go" data-by="-1" aria-label="Newer photo">${icon("left", "")}</button><button class="gv-go" type="button" data-ga="go" data-by="1" aria-label="Older photo">${icon("right", "")}</button></div>
           <div class="gv-side"><header><h3 id="gv-h" tabindex="-1"></h3><button class="btn gv-x" type="button" data-ga="close" aria-label="Close" title="Close">${icon("x", "")}</button></header>
           <section><h4 class="gv-l">Show this photo on</h4><div class="gv-on"></div></section>
           <section class="gv-nexts"><h4 class="gv-l">Show it next on</h4><div class="gv-next"></div><p class="gv-self"></p></section>
           <div class="gv-note" role="status" aria-live="polite"></div></div></dialog>`)
       );
-      heard(/** @type {HTMLElement} */ (dialog.querySelector("img")), /** @type {HTMLElement} */ (dialog.querySelector(".gv-pic")));
       open = { dialog, guid, order: guidsOf(listing), note: null, choosing: false };
       el.append(dialog);
       dialog.addEventListener("close", () => closed(dialog));
       dialog.showModal();
+      // On the photo's name, not on a button that may not be there for this one.
+      /** @type {HTMLElement} */ (dialog.querySelector("h3")).focus();
     }
     open.guid = guid;
     active = guid;
@@ -640,16 +641,26 @@ export function createGallery(el, page) {
     const photo = all().find((one) => one.guid === guid);
     if (!photo) return void dialog.close();
     const slot = (/** @type {string} */ selector) => /** @type {HTMLElement} */ (dialog.querySelector(selector));
-    const img = /** @type {HTMLImageElement} */ (slot(".gv-pic img"));
-    if (img.getAttribute("src") !== thumbSrc(guid, true)) {
-      // The small picture is there already: it stands in until the large one is.
-      slot(".gv-pic").style.backgroundImage = `url("${thumbSrc(guid)}")`;
+    const pic = slot(".gv-pic");
+    const shown = pic.querySelector("img");
+    if (shown?.getAttribute("src") !== thumbSrc(guid, true)) {
+      // The small picture is there already: it stands in until the large one is. An element of its own for each photo:
+      // one that is given another address goes on showing the photo before until that one is here.
+      pic.style.backgroundImage = `url("${thumbSrc(guid)}")`;
+      const img = fromHtml('<img alt="" decoding="async">');
+      heard(img, pic);
       img.setAttribute("src", thumbSrc(guid, true));
       setAttr(img, "alt", photoName(photo));
+      pic.insertBefore(img, shown);
+      shown?.remove();
     }
     slot("h3").textContent = taken(photo.taken) || photo.taken || "No date";
     const i = order.indexOf(guid);
-    for (const button of dialog.querySelectorAll(".gv-go")) /** @type {HTMLElement} */ (button).hidden = !order[i + Number(button.getAttribute("data-by"))];
+    for (const button of dialog.querySelectorAll(".gv-go")) {
+      /** @type {HTMLElement} */ (button).hidden = !order[i + Number(button.getAttribute("data-by"))];
+      // At the end of the list the button that led here goes: the keyboard stays in this view.
+      if (document.activeElement === button && /** @type {HTMLElement} */ (button).hidden) slot("h3").focus();
+    }
 
     // Where it is shown: a switch for all frames at once, and one per frame.
     const every = names();
