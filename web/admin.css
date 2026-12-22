@@ -80,7 +80,8 @@
 .adm-ctl .range{margin-top:12px}
 .adm-ctl .hint{margin:8px 0 0;min-height:36px;font-size:12px;line-height:18px;color:var(--text-3);text-wrap:pretty}
 .adm-ctl .hint .i{display:inline-block;vertical-align:-2px}
-.adm-ctl .hint .bad,.adm-choice-d.bad{color:var(--bad)}
+.adm-ctl .hint .bad,.adm-choice-d .bad{color:var(--bad)}
+.adm-choice-d .bad{display:block;overflow-wrap:anywhere}
 /* what is the matter with this display, above its tabs */
 .adm-cond{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 18px;padding:10px 14px;border:1px solid var(--line);border-left:3px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--tint);font-size:13px;line-height:20px}
 .adm-cond .sub-text{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}

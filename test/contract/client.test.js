@@ -782,7 +782,7 @@ test("r2 finding 10, item 11: a device that an entry of the config overlay (blob
     const { store } = loadedStore([view("d1", { enabled: false }), view("d2", { enabled: false })], { overlays: [blob] });
     const state = store.getState();
     const off = state.devices.get("d1");
-    assert.equal(deviceCondition(state, off)?.text, "Disabled by an override. Clear the override under System → Overrides to use the display again.", `confirmed: ${confirmed}`);
+    assert.equal(deviceCondition(state, off)?.text, "Disabled by an override. It is part of the config override, which can also hold settings for other displays: change it where it is sent, or clear all of it under System → Overrides, to use the display again.", `confirmed: ${confirmed}`);
     assert.equal(showingNow(state, off).display.text, "Disabled by an override");
     assert.deepEqual(deviceStatus(off, state).meta.map((m) => m.text), ["disabled by an override"]);
     // d2 is in the blob too, but the blob does not switch it off: config.json does.
@@ -9575,7 +9575,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // displays …", "one page per display (PIXD-205): …", the router tests, and
   // test/frames/admin.test.js.
   // Old: 6267fc51f05e07c34a3dedce5f084ca79dcabf8e3ad207a0bd7392d756b38215
-  assert.equal(digest, "346284e9cddd8f449e23722865ca674762fe727a0c15ef7be6ecdae6f8146861", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "f20ca406232e14e6a485a2704173ffe464f1ccab30944284174c32f72502e97e", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -16992,12 +16992,19 @@ test("one page per display (PIXD-205): a refused field keeps what was typed and 
     assert.deepEqual([input("comment").localName, note.body], ["textarea", { comment: "Two\nlines" }], "a note keeps its lines");
     note.answer(200, Object.assign(view("d1", { epoch, rev: 5 }), { room: "Hall", comment: "Two\nlines" }), `${epoch}-22`);
     await settle();
+    // Typed and undone: a browser reports no "change", and nothing waits that could later replace someone else's room.
+    typeInto(input("room"), "Hal");
+    typeInto(input("room"), "Hall");
+    applyDefaultEvent({ type: "device", epoch, seq: 23, stream, data: Object.assign(view("d1", { epoch, rev: 6 }), { room: "Loft", comment: "Two\nlines" }) });
+    await settle();
+    assert.equal(input("room").value, "Loft");
     // Back while the cursor is in the note: a browser reports no "change" for a field that is taken away.
     typeInto(input("comment"), "By the door");
     displaysPage.update({ name: "d2", tab: "settings" });
     await settle();
     const left = pending(calls, "PATCH", "/devices/d1");
     assert.deepEqual(left.body, { comment: "By the door" });
+    assert.equal(calls.filter((c) => c.method === "PATCH" && c.body.room).length, 3, "the undone room is not sent");
     assert.equal(calls.some((c) => c.method === "PATCH" && c.url.endsWith("/devices/d2")), false, "nothing goes to the display shown next");
     assert.equal(root.querySelectorAll(".adm-body").length, 1, "one pane, whatever the leaving one published");
     assert.equal(input("comment").value, "");
@@ -17061,7 +17068,9 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
   bootPages((e) => [
     make("away", e, (made) => { made.health = { ...made.health, state: "offline" }; made.desired.scene.source = "ui"; made.desired.choice = { ...made.desired.choice, persisted: false, notSavedReason: "config_invalid" }; }),
     make("over", e, (made) => { made.desired.scene.source = "overlay"; made.desired.scene.scene = "weather"; made.desired.choice = { ...made.desired.choice, persisted: false, notSavedReason: "config_invalid", overridden: true }; }),
-    make("dark", e, (made) => { made.desired.mode = { value: "stop" }; }),
+    make("dark", e, (made) => { made.desired.mode = { value: "stop" }; made.effective.phase = "stopped"; }),
+    make("asked", e, (made) => { made.desired.mode = { value: "stop" }; made.effective.phase = "retrying"; }),
+    make("unseen", e, (made) => { made.desired.mode = { value: "stop" }; made.desired.output = "shadow"; made.effective.phase = "stopped"; }),
     make("lit", e, () => {}),
     make("mqtt", e, (made) => { made.origin = "blob"; }),
   ]);
@@ -17073,6 +17082,8 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
     assert.match(root.querySelector(".adm-nowh").textContent, /lost at the next reload or restart/);
     assert.ok([...root.querySelector(".adm-nowh").querySelectorAll("a")].some((a) => a.getAttribute("href") === "#/system/config"), "and where to repair it");
     assert.deepEqual([shown("away"), shown("dark"), shown("lit")], ["Selected", "Selected", "Showing now"]);
+    const stopped = (/** @type {string} */ name) => { displaysPage.update({ name }); return /: (.*)$/.exec(root.querySelector(".mode-hint").textContent)?.[1]; };
+    assert.deepEqual([stopped("dark"), stopped("asked"), stopped("unseen")], ["the display is dark.", "the display goes dark as soon as it answers.", "the preview is dark."]);
     displaysPage.update({ name: "over" });
     assert.doesNotMatch(root.querySelector(".scene-note").textContent, /is saved/, "an override decides now; the choice is still not saved");
     assert.match(root.querySelector(".adm-nowh").textContent, /Your choice is not saved: config\.json is not valid/);
@@ -17086,7 +17097,7 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
   }
 });
 
-test("one page per display (PIXD-205): the help follows its address: Back closes it, coming again opens it once, and the arrows walk the choices", async () => {
+test("one page per display (PIXD-205): the help follows its address: Back closes it, coming again opens it once, and the arrows walk the choices", async (t) => {
   const calls = heldFetch();
   const { epoch, stream } = bootPages((e) => [view("d1", { epoch: e })]);
   const root = pageRoot();
@@ -17110,9 +17121,19 @@ test("one page per display (PIXD-205): the help follows its address: Back closes
     applyDefaultEvent({ type: "device", epoch, seq: 31, stream, data: view("d1", { epoch, rev: 9, incarnation: 2 }) });
     await settle();
     assert.deepEqual([root.querySelector(".adm-pixel").hidden, open()], [false, 0], "it is back; the help it was closed on stays closed");
+    root.querySelectorAll(".adm-tab").find((/** @type {any} */ tab) => tab.getAttribute("aria-selected") === "true").focus();
     displaysPage.update({ add: "1" });
     assert.deepEqual([root.querySelector(".adm-add").open, fakeDocument.activeElement?.getAttribute("name")], [true, "name"], "the old address of Add opens its form");
+    let tops = 0;
+    const media = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+    t.after(() => { if (media) Object.defineProperty(globalThis, "matchMedia", media); else Reflect.deleteProperty(globalThis, "matchMedia"); });
+    Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: () => ({ matches: false }) });
+    root.querySelector(".adm-pane").scrollIntoView = () => { tops += 1; };
     displaysPage.update({ name: "d1" });
+    const opened = tops;
+    displaysPage.update({ name: "d1", tab: "settings" });
+    displaysPage.update({ name: "d1" });
+    assert.deepEqual([opened, tops], [1, 1], "on a phone a display opens at its top, and its tabs stay under the finger");
     const choices = root.querySelectorAll(".adm-choice");
     choices[0].focus();
     const key = (/** @type {string} */ name) => { fakeDocument.activeElement.dispatchEvent(new FakeEvent("keydown", { key: name })); return choices.indexOf(fakeDocument.activeElement); };
