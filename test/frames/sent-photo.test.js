@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
-import { copyFile, mkdir, readdir, readFile, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
@@ -1770,20 +1770,26 @@ test("sent photo: used again after its file was damaged it is called damaged, an
   await choose(s, guid);
   const file = join(s.dir, "sent", `${guid}.jpg`);
   const whole = await readFile(file);
+  // Swapped as pixdcon does it, never written in place: the photo's render may still have the file mapped, and Linux
+  // ends a process whose mapped file is cut (SIGBUS).
+  const put = async (/** @type {Buffer} */ bytes) => {
+    await writeFile(`${file}.new`, bytes);
+    await rename(`${file}.new`, file);
+  };
   for (const [what, bytes] of /** @type {Array<[string, Buffer]>} */ ([
     ["cut in its header", whole.subarray(0, 100)],
     ["cut in its pixels, the header whole", whole.subarray(0, whole.length / 2)],
     ["empty", Buffer.alloc(0)],
     ["something else", randomBytes(whole.length)],
   ])) {
-    await writeFile(file, bytes);
+    await put(bytes);
     const r = await s.call("POST", `${page}/photos/${guid}/copy`);
     assert.deepEqual([r.status, r.body.code], [422, "broken_photo"], what);
     assert.match(r.body.error, /damaged/);
     await keeps(s, [guid]);
   }
   // Whole again it can be used, byte for byte; a renderer without room says nothing about it.
-  await writeFile(file, whole);
+  await put(whole);
   const decode = s.render.sentPhoto;
   s.render.sentPhoto = async () => { throw Object.assign(new Error("synthetic"), { code: "POOL_UNAVAILABLE" }); };
   const busy = await s.call("POST", `${page}/photos/${guid}/copy`);
