@@ -45,6 +45,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { HttpError } from "../core/errors.js";
+import { FramePower } from "./power.js";
 import {
   CLIENT_TYPES,
   checkValue,
@@ -288,6 +289,8 @@ export class FrameClients {
   constructor(deps) {
     this.deps = deps;
     this.file = join(deps.dir, "clients.json");
+    /** What each frame's battery told, wake by wake (PIXD-218). */
+    this.power = new FramePower(deps);
     /** @type {Map<string, ClientRecord>} */
     this.clients = new Map();
     // During the final delivery write, the page sees committed stamps.
@@ -348,6 +351,11 @@ export class FrameClients {
   /** Read clients.json; a missing file is an empty store, a broken one is kept aside. */
   async load() {
     await mkdir(this.deps.dir, { recursive: true });
+    await this.#readStore();
+    await this.power.load(this.clients.keys());
+  }
+
+  async #readStore() {
     let text;
     try {
       text = await readFile(this.file, "utf8");
@@ -656,6 +664,7 @@ export class FrameClients {
       await this.save();
     }
     await this.saving;
+    await this.power.stop();
   }
 
   // --- auth and pairing ------------------------------------------------------
@@ -1198,6 +1207,7 @@ export class FrameClients {
       poll.resolve([]);
       this.polls.delete(name);
     }
+    this.power.forget(name);
     this.deps.logger.info(`[Frames] ${name} removed`);
     this.#dirty();
   }
@@ -1587,8 +1597,15 @@ export class FrameClients {
         chosen.beforeChoice = null;
       }
     }
+    this.#tellPower(name, client, now);
     this.#dirty("state");
     return client;
+  }
+
+  /** @param {string} name @param {ClientRecord} client @param {number} at */
+  #tellPower(name, client, at) {
+    const battery = /** @type {{v?: number, pct?: number, charging?: boolean, leftMin?: number}} */ (client.state?.battery ?? {});
+    this.power.told(name, { at, volts: battery.v, percent: battery.pct, charging: battery.charging, left: battery.leftMin });
   }
 
   // --- the slideshow of an e-paper frame (PIXD-193) ----------------------------
@@ -1778,6 +1795,7 @@ export class FrameClients {
       ignored: client.ignored,
       lastSet: client.lastSet,
       state: client.state,
+      power: this.power.of(name, client),
       lastSeenAt: client.lastSeenAt,
       lastSyncAt: client.lastSyncAt,
       pairedAt: client.pairedAt,
