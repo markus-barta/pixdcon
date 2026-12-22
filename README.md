@@ -499,6 +499,17 @@ same with the slideshow paused. The page says **Paused** where the time of the n
 would stand, in **Up next** (an Inkplate's pause or resume that waits for its sync is said in the
 line under the picture until then), and the button says what it does next.
 
+**Batteries** (PIXD-218). Each wake-up of a frame leaves one line in `frames/power/<name>.jsonl`:
+the voltage OpenPaper measures as it wakes (or the percentage an Inkplate or iPad says itself), USB,
+signal, and a short tag of the picture it holds, so a drawn picture shows at the next wake-up. From
+it `power` in the frame view says how full it is, what a wake-up, a picture and a day cost, and when
+it is likely empty, as a range. OpenPaper's percentage needs the kind of batteries (`POST
+/api/v2/frames/clients/:name/power`, also for "new ones put in", which starts the record anew). The
+cost begins with typical figures and moves to the frame's own over the first days. Frequent pictures
+push the voltage down further than the charge, so days are compared, not hours, and that sag is
+worked out beside the cost. A record that cannot be written never keeps a frame from its pictures. `GET …/power` has
+the record for a curve. Removing a frame removes its record.
+
 `POST /api/v2/frames/clients/<name>/commands` with `{"name": "pause"}` or `{"name": "resume"}`:
 for an Inkplate or an OpenPaper frame it answers 200 `{name, paused, pauseTaken, warning?}` once
 `clients.json` holds it (nothing is queued, and any other command stays 409 `no_commands`); for

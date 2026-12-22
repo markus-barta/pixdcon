@@ -273,6 +273,14 @@ export function openPaperOrientation(client) {
   };
 }
 
+/** A wake-up for the battery record. The picture's tag is shortened: it only has to differ from another one's. Empty: it holds none yet.
+ * @param {number} at @param {Record<string, unknown>} state @param {string} [tag] @returns {import("./power.js").Point} */
+function wakePoint(at, { volts, usb, charging, rssi, wakeup }, tag) {
+  return /** @type {import("./power.js").Point} */ ({
+    at, volts, usb, charging, rssi, wakeup, tag: tag ? createHash("sha256").update(tag).digest("hex").slice(0, 8) : "",
+  });
+}
+
 export class OpenPaperFrames {
   /** `album` also finds a photo sent to one frame by its id (sent-photos.js); its photos() are the album's alone.
    * @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').PhotoSource, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
@@ -1508,6 +1516,7 @@ export class OpenPaperFrames {
     const state = wake?.base ?? c;
     const telemetry = openPaperTelemetry(headers);
     if (!head) this.deps.clients.seenOpenPaper(name, telemetry);
+    if (!head && !probe && wake) this.deps.clients.power.woke(name, wakePoint(wake.at, telemetry, headers["if-none-match"]));
     this.deps.clients.refreshOpenPaperMode(name, head ? {} : telemetry);
     if (telemetry.display === "epd7") {
       if (!head) await this.deps.clients.save();
