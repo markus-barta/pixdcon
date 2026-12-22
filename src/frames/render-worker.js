@@ -6,7 +6,11 @@
  * JavaScript and WebAssembly. Here they run off the controller's event loop,
  * so the display render loops, MQTT and the HTTP server never wait for them.
  *
- * Messages in:  {id, op: "render"|"wedge"|"focus", args}
+ * A photo somebody sends to a frame is decoded here too (PIXD-174): the one
+ * worker is what keeps its pixels and a render's from being in memory at the
+ * same time.
+ *
+ * Messages in:  {id, op: "render"|"wedge"|"focus"|"sent-photo"|…, args}
  * Messages out: {id, ok: true, bytes: ArrayBuffer} for a PNG (transferred),
  *               {id, ok: true, value} for a face box, {id, ok: false, error}
  *
@@ -17,6 +21,7 @@ import { renderSpectra, renderSpectraCard, renderSpectraComparison, spectraPrevi
 import { parentPort } from "node:worker_threads";
 import { renderEink, renderWedge } from "./eink.js";
 import { detectFaces, focusBox } from "./faces.js";
+import { decodeSent } from "./sent-photos.js";
 
 if (!parentPort) throw new Error("render-worker.js runs as a worker thread");
 const port = parentPort;
@@ -43,6 +48,9 @@ port.on("message", async (/** @type {{id: number, op: string, args: any}} */ mes
         : op === "spectra-comparison" ? await renderSpectraComparison(args.file, args.options)
         : op === "spectra-card" ? await renderSpectraCard(args.options) : await spectraPreview(Buffer.from(args.bmp));
       const bytes = own(result);
+      port.postMessage({ id, ok: true, bytes }, [bytes]);
+    } else if (op === "sent-photo") {
+      const bytes = own(await decodeSent(args.file));
       port.postMessage({ id, ok: true, bytes }, [bytes]);
     } else if (op === "focus") {
       const faces = await detectFaces(args.file);

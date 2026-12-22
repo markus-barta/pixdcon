@@ -20,8 +20,10 @@ import {
   parseConfig,
   validateConfig,
 } from "../../src/config/schema.js";
+import sharp from "sharp";
 import { manualClock } from "../../src/core/clock.js";
 import { createLogger } from "../../src/core/logger.js";
+import { RenderPool } from "../../src/frames/render-pool.js";
 import { NotImplementedError } from "../../src/core/todo.js";
 import { createApp } from "../../src/main.js";
 import { MqttGateway } from "../../src/mqtt/mqtt-gateway.js";
@@ -1465,3 +1467,19 @@ async function until(predicate) {
     await new Promise((resolve) => setImmediate(resolve));
   }
 }
+
+test("composition: a photo sent to an OpenPaper frame is decoded in the app's render worker (PIXD-174)", async (t) => {
+  const stack = await startStack(t, { mqtt: false });
+  const { frames } = stack.app.modules;
+  // What this machine has free is no part of the test.
+  frames.sent.memory = async () => Infinity;
+  const pool = t.mock.method(RenderPool.prototype, "sentPhoto");
+  frames.clients.createOpenPaper("paper", "Room");
+  const photo = await sharp({ create: { width: 90, height: 60, channels: 3, background: "#d02020" } }).png().toBuffer();
+  const answer = await fetch(`${stack.base}/api/v2/frames/clients/paper/photos`, {
+    method: "POST", body: photo, headers: { "Content-Type": "application/octet-stream" },
+  });
+  const body = /** @type {any} */ (await answer.json());
+  assert.equal(answer.status, 201, JSON.stringify(body));
+  assert.deepEqual([body.width, body.height, pool.mock.callCount()], [90, 60, 1]);
+});

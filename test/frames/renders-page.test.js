@@ -1620,7 +1620,7 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
   for (const state of ["rendering", "queued", "failed"]) assert.match(openpaper.nextPictureItem({ state, mixing: "balance" }), /^<span class="fp-s fp-change fp-next (?:wait|bad)">.*<b>Next picture<\/b><span>/, state);
   assert.match(openpaper.nextPictureItem({ state: "failed", mixing: "balance", fallback: true }), /^<span class="fp-s fp-change fp-next bad">/);
   // B5: a caption's action stands beside its words, apart by a gap, in the open card and in the closed one.
-  assert.match(css, /\.p-frames \.dv-cap > \.cap-act\{display:flex;flex-wrap:wrap;justify-content:center;gap:0 10px\}/);
+  assert.match(css, /\.p-frames \.dv-cap > \.cap-act\{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:center;gap:0 10px\}/);
   assert.match(css, /\.p-frames \.fx-card:not\(\[data-open\]\) \.dv-cap > \.cap-act\{justify-content:flex-start\}/);
   // States the scripts set as attributes have their rules too.
   for (const selector of ['.lk-sw[data-loaded] .lk-img', '.lk-sw[data-loaded][data-dots] .lk-loupe', '.mx-pv[data-loaded] .mx-view img', '.rc[data-level="warn"] .rc-meter i', '.rc[data-level="none"] .rc-meter i', ".fs-row.off .fs-c", ".fp-change.bad", ".rk.use::before", ".lk:has(.lk-pick input:checked)", ".mx-o input:checked + .mx-r"])

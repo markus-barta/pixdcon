@@ -18,7 +18,9 @@
  *  - bodies: a JSON object of at most 1 MiB; 400 invalid_json, 400 json_object_required, 413 body_too_large
  *  - writes need Content-Type: application/json, else 415. A web page on
  *    another origin cannot send that without a preflight this server never
- *    answers, which closes v1's cross-site write hole (A-119, A-BUG-22)
+ *    answers, which closes v1's cross-site write hole (A-119, A-BUG-22). A
+ *    route that takes a picture's bytes names application/octet-stream
+ *    instead (RouteMeta takes), which needs the same preflight
  *  - a route that is not built yet: 501 {"code": "not_implemented"}
  *  - thrown HttpError: its status and code; ConfigError: 400 with line and
  *    column; anything else: 500 {"code": "internal"} without internals, logged
@@ -78,6 +80,9 @@ export const HANDLED = Symbol("handled");
  * @property {string} [ok] answer on success
  * @property {string} [errors]
  * @property {string} [rows] matrix row ids this route carries
+ * @property {string} [takes] the media type of the request's body when it is not JSON: a picture's bytes, read by the
+ *   route itself. Like JSON, a type a page of another origin cannot send without asking first (CORS preflight, which
+ *   pixdcon never grants), so never one of the three a form can send
  */
 
 /**
@@ -271,7 +276,7 @@ export class HttpServer {
         return;
       }
       if (["POST", "PUT", "PATCH", "DELETE"].includes(method))
-        requireJsonType(req);
+        requireType(req, route.meta.takes);
       const match = /** @type {RegExpExecArray} */ (route.regex.exec(path));
       /** @type {Record<string, string>} */
       const params = Object.create(null);
@@ -411,7 +416,7 @@ export function sendJson(res, status, body, position) {
  * @returns {Promise<Record<string, unknown>>}
  */
 export async function readJsonBody(req) {
-  requireJsonType(req);
+  requireType(req);
   /** @type {Buffer[]} */
   const chunks = [];
   let size = 0;
@@ -439,14 +444,14 @@ export async function readJsonBody(req) {
   return value;
 }
 
-/** @param {import("node:http").IncomingMessage} req */
-function requireJsonType(req) {
-  const type = String(req.headers["content-type"] ?? "");
-  if (!/^application\/json(?:\s*;|$)/i.test(type)) {
+/** @param {import("node:http").IncomingMessage} req @param {string} [wanted] */
+function requireType(req, wanted = "application/json") {
+  const type = String(req.headers["content-type"] ?? "").split(";")[0].trim();
+  if (type.toLowerCase() !== wanted) {
     throw new HttpError(
       415,
       "unsupported_media_type",
-      "Send the request with Content-Type: application/json",
+      `Send the request with Content-Type: ${wanted}`,
     );
   }
 }

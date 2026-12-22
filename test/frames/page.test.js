@@ -136,12 +136,24 @@ test("frames page: OpenPaper status line (test mode's time left, fetch countdown
 
 test("frames page: every call(method, path) of the page is a declared frames route with that method", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  // Send a photo (send.js) has its frame's address in `base`, and its upload is a POST of its own kind.
+  const send = (await readFile(resolve(webRoot, "frames/send.js"), "utf8")).replaceAll("${base}", "/api/v2/frames/clients/x");
   const calls = [...source.matchAll(/call\("([A-Z]+)",\s*(?:`([^`]+)`|"([^"]+)")/g)].map(([, method, template, plain]) => ({
     method,
     // ${…} parts are names: any one segment; a query never selects a route
     path: (template ?? plain).replace(/\$\{[^}]+\}/g, "x").replace(/\?.*$/, ""),
   }));
   assert.ok(calls.length >= 8, `found ${calls.length} calls`);
+  assert.match(send, /=> upload\(`\/api\/v2\/frames\/clients\/x\/photos`, file, closed\.signal\)/);
+  assert.match(send, /const url = `\/api\/v2\/frames\/clients\/x\/crops\/\$\{encodeURIComponent\(id\)\}`;/);
+  calls.push(
+    ...[...send.matchAll(/call\("([A-Z]+)",\s*`([^`]+)`/g)].map(([, method, path]) => ({ method, path: path.replace(/\$\{[^}]+\}/g, "x") })),
+    { method: "POST", path: "/api/v2/frames/clients/x/photos" },
+    ...["GET", "PUT"].map((method) => ({ method, path: "/api/v2/frames/clients/x/crops/x" })),
+  );
+  // Remove is asked for by a button alone; a dialog that closes only lets go of its draft.
+  const about = calls.filter(({ path }) => path.startsWith("/api/v2/frames/clients/x/photos/x")).map(({ method, path }) => `${method} ${path.slice("/api/v2/frames/clients/x/photos/x".length)}`);
+  assert.deepEqual(about.sort(), ["DELETE ", "DELETE /draft", "PATCH /look", "POST /copy"]);
   // The photo chooser's two requests are the page's: what the frame may show, and the choice (the route Previous and
   // Next use). Its view (picker.js) asks for nothing but thumbnails.
   assert.ok(calls.some(({ method, path }) => method === "GET" && path === "/api/v2/frames/clients/x/photos"));
@@ -1292,6 +1304,9 @@ function panelCard(frame) {
   return card;
 }
 
+/** The button of "Send a photo" on the card of the frame "paper" (PIXD-174). */
+const SEND = '<button class="btn fb" type="button" data-act="send" data-name="paper" aria-haspopup="dialog"><span>Send a photo</span></button>';
+
 test("frame panel: a status line, then Picture · Try out · Device; every former action is on the card of each type, with one primary action", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const cardHtml = runInNewContext(`${functionSource(source, "cardHtml")}\ncardHtml`, { esc, icon });
@@ -1379,8 +1394,9 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
       assert.match(row, new RegExp(`^<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="-1" aria-label="Previous photo to come" title="Previous photo to come">`));
       assert.match(row, new RegExp(`<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose a photo</span></button>`));
       assert.match(row, new RegExp(`data-act="pick" data-name="${name}" data-step="1" aria-label="Next photo to come" title="Next photo to come">`));
-      assert.equal(more, "");
-      assert.equal(card.slot(".fp-cmds2").hidden, true);
+      // Under it OpenPaper's Send a photo (PIXD-174); an Inkplate has nothing there.
+      assert.equal(more, type === "openpaper" ? SEND : "");
+      assert.equal(card.slot(".fp-cmds2").hidden, type !== "openpaper");
       assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-step")]), [["pick", "-1"], ["pick", "1"]]);
     }
     // How the last one went. With nothing to say the note is empty (and so takes no room: its own test below).
@@ -1407,14 +1423,17 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     assert.equal(note.className.endsWith(" bad"), false);
     assert.equal(note.hasAttribute("title"), false);
   }
-  // Nothing to choose from (no album, or an empty one): no picture row.
-  for (const album of [{ set: false, photos: 0 }, { set: true, photos: 0 }, { set: true }]) {
-    data.album = /** @type {any} */ (album);
-    const card = panelCard(frames.openpaper);
-    paintCommands(card);
-    assert.equal(card.slot(".fp-pic").hidden, true, JSON.stringify(album));
-    assert.ok(card.halves.every((/** @type {any} */ half) => half.hidden));
-  }
+  // Nothing to choose from (no album, or an empty one): no picture row. An OpenPaper frame can still be sent a photo.
+  for (const album of [{ set: false, photos: 0 }, { set: true, photos: 0 }, { set: true }])
+    for (const frame of [frames.openpaper, frames.inkplate]) {
+      data.album = /** @type {any} */ (album);
+      const card = panelCard(frame);
+      paintCommands(card);
+      const sends = frame.type === "openpaper";
+      assert.equal(card.slot(".fp-pic").hidden, !sends, JSON.stringify(album));
+      assert.deepEqual([card.slot(".dv-cmds").innerHTML, card.slot(".dv-cmds").hidden, card.slot(".fp-cmds2").innerHTML], ["", true, sends ? SEND : ""]);
+      assert.ok(card.halves.every((/** @type {any} */ half) => half.hidden));
+    }
   // One photo (gate r1 on PIXD-186, 1): Choose a photo stays, alone, the primary action; it is the way back from a
   // test card or a dither comparison (OpenPaper had it before for any album). Nothing to step through: no Previous or
   // Next, and the picture's halves are hidden and carry nothing a click could send. A second photo brings them, and
@@ -1449,6 +1468,8 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     /else if \(act === "crops" && card\) await inspectCrops\(card\.el, card\.frame, refresh\);/,
     /else if \(act\?\.startsWith\("op-"\)\) await openPaperAction\(act, card\);/,
     /else if \(act === "choose"\) await openPicker\(card\);/,
+    /else if \(act === "send"\) openSendFor\(card\);/,
+    /else if \(act === "sent-remove"\) await removeDrawn\(card, button\.dataset\.guid \?\? ""\);/,
     /else if \(act\?\.startsWith\("pp-"\)\) await pickerClick\(card, button, /,
     /\} else if \(act === "remove-yes"\) await removeFrame\(name\);/,
   ])
@@ -1692,7 +1713,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     const more = card.slot(".fp-cmds2").innerHTML;
     // The picture's row is as it was; the toggle is under it, in the row the iPad's other commands have.
     assert.deepEqual(acts(row), ["pick", "choose", "pick"], frame.type);
-    assert.equal(more, `<button class="btn fb" type="button" data-act="cmd" data-toggle data-name="${frame.name}"><span class="fb-i"><span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span><span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span><span class="fb-t"></span></button>`);
+    assert.equal(more, `<button class="btn fb" type="button" data-act="cmd" data-toggle data-name="${frame.name}"><span class="fb-i"><span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span><span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span><span class="fb-t"></span></button>` + (frame.type === "openpaper" ? SEND : ""));
     assert.equal(card.slot(".fp-cmds2").hidden, false);
     assert.equal((`${row}${more}`.match(/class="btn primary /g) ?? []).length, 1, `${frame.type}: Choose a photo is still the one primary action`);
     assert.match(row, /<button class="btn primary fb fb-main" type="button" data-act="choose"/);
@@ -1711,7 +1732,8 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     // One photo in the album: Choose a photo alone in its row, the toggle under it as ever.
     data.album = { set: true, photos: 1 };
     paintCommands(card);
-    assert.deepEqual([acts(card.slot(".dv-cmds").innerHTML), acts(card.slot(".fp-cmds2").innerHTML)], [["choose"], ["cmd"]]);
+    const send = frame.type === "openpaper" ? ["send"] : [];
+    assert.deepEqual([acts(card.slot(".dv-cmds").innerHTML), acts(card.slot(".fp-cmds2").innerHTML)], [["choose"], ["cmd", ...send]]);
     data.album = { set: true, photos: 40 };
     // No album: nothing to choose from, and the toggle is the group's one action (a frame can be paused before its
     // first photo).
@@ -1721,18 +1743,19 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     paintCommands(bare);
     assert.equal(bare.slot(".fp-pic").hidden, false);
     assert.match(bare.slot(".dv-cmds").innerHTML, /^<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="[\w-]+">/);
-    assert.equal(bare.slot(".fp-cmds2").innerHTML, "");
+    // The whole of it: an Inkplate has nothing there at all.
+    assert.equal(bare.slot(".fp-cmds2").innerHTML, frame.type === "openpaper" ? SEND : "");
     data.album = { set: true, photos: 40 };
   }
   // A frame whose answer has no `paused` (an older pixdcon): its row is as it was, with no toggle.
   const old = cardOf({ name: "paper", type: "openpaper", capabilities: ["images"], commands: [], state: {} });
   paintCommands(old);
-  assert.deepEqual([acts(old.slot(".dv-cmds").innerHTML), old.slot(".fp-cmds2").innerHTML, old.slot(".fp-cmds2").hidden], [["pick", "choose", "pick"], "", true]);
+  assert.deepEqual([acts(old.slot(".dv-cmds").innerHTML), old.slot(".fp-cmds2").innerHTML, old.slot(".fp-cmds2").hidden], [["pick", "choose", "pick"], SEND, false]);
   // … and so is one that lists the commands but says nothing of a pause, or the other way round.
   for (const half of [{ commands: ["pause", "resume"] }, { commands: [], paused: false }]) {
     const card = cardOf({ name: "paper", type: "openpaper", capabilities: ["images"], state: {}, ...half });
     paintCommands(card);
-    assert.equal(card.slot(".fp-cmds2").innerHTML, "", JSON.stringify(half));
+    assert.equal(card.slot(".fp-cmds2").innerHTML, SEND, JSON.stringify(half));
   }
   // The stylesheet shows the one glyph that says what the button does, wherever the toggle sits.
   const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
@@ -2362,6 +2385,7 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
     "Next photo": "Next photo",
     "Previous photo": "Previous photo",
     "Choose photo": "Chosen photo",
+    "Sent photo": "Sent photo",
     "Test card": "Test card",
     "Comparison card": "Comparison",
     "Photo again": "Photo again",
@@ -2376,8 +2400,8 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
   const written = [...server.matchAll(/openPaperAction\(name, ([^;]+)\);/g)].flatMap(([, argument]) =>
     [...argument.replace(/\$\{[^}]*\}/g, "").matchAll(/"([^"]+)"|`([^`]+)`/g)].map(([, plain, template]) => (plain ?? template).replace(/:\s*$/, "")),
   );
-  assert.equal(written.length, 7, "three steps, two cards, the smart fill, the settings");
-  assert.deepEqual([...new Set(written)].sort(), ["Choose photo", "Comparison card", "Next photo", "Previous photo", "Settings", "Smart fill", "Test card"], "a kind the server writes that this page has no name for: name it in ACTION_LABELS");
+  assert.equal(written.length, 8, "three steps, a sent photo, two cards, the smart fill, the settings");
+  assert.deepEqual([...new Set(written)].sort(), ["Choose photo", "Comparison card", "Next photo", "Previous photo", "Sent photo", "Settings", "Smart fill", "Test card"], "a kind the server writes that this page has no name for: name it in ACTION_LABELS");
   for (const kind of written) assert.equal(pictureActionLabel(kind), /** @type {Record<string, string>} */ (named)[kind] ?? "Settings changed", kind);
   // The same kind in another spelling (lower case, dashes, underscores, loose spaces), and kinds to come.
   for (const [kind, label] of [

@@ -79,12 +79,18 @@ export function frameTitle(clients, name) {
   return frame?.displayName || String(name ?? "");
 }
 
-/** @param {{kind?: unknown, taken?: unknown}} row @returns {string} what a render is of: a photo by its day, or a card */
+/** @param {{kind?: unknown, guid?: unknown, taken?: unknown}} row @returns {string} what a render is of: a photo by its day, or a card */
 export function renderTitle(row) {
   if (row.kind === "comparison") return "Comparison card";
   if (row.kind === "card") return "Test card";
+  if (sentPhoto(row.guid)) return "Sent photo";
   const day = taken(row.taken);
   return day ? `Taken ${day}` : "A photo no longer in the album";
+}
+
+/** @param {unknown} guid @returns {boolean} a photo sent to one frame (PIXD-174): it is in no album and has no date */
+function sentPhoto(guid) {
+  return typeof guid === "string" && guid.startsWith("sent-");
 }
 
 /** @param {{kind?: unknown, guid?: unknown}} row @param {string} cls @returns {string} the photo's thumbnail, or an empty box for a card */
@@ -367,28 +373,27 @@ export function paperCaptionHtml(frame, rendering, view = {}) {
   if (frame.testCard) return `<span><b>Test card</b></span><span>Stays until a photo is chosen here or at the frame</span>`;
   const next = rendering?.next;
   if (next && typeof next === "object") {
-    const day = taken(next.taken);
     const place = Number(next.index) > 0 ? ` · <span class="num">${Number(next.index)}${Number(view.total) > 0 ? `/${Number(view.total)}` : ""}</span>` : "";
     const when = render?.state === "failed" ? "not rendered" : pending ? "rendered first, then it comes" : "comes on the frame's next fetch";
     const back = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
     const look = photoLook(frame, next.guid, view.looks);
     // The way back is an item of its own beside the words, apart by a gap: a separator before it would end the line
     // above it whenever it wraps.
-    return `<span><b>Up next</b>${day ? ` · taken ${esc(day)}` : ""}${place}</span><span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}</span>`;
+    return `${captionTitle(frame, "Up next", next, place)}<span class="cap-act"><span>${[look ? esc(look.text) : name ? esc(name) : "", when].filter(Boolean).join(" · ")}</span>${back}${frameLookHtml(frame, next.guid, look)}</span>`;
   }
   const showing = rendering?.showing;
   if (showing && typeof showing === "object") {
-    const day = taken(showing.taken);
     const due = typeof showing.nextChangeAt === "number" && typeof view.now === "number" && showing.nextChangeAt > view.now;
     const look = photoLook(frame, showing.guid, view.looks);
     const second = [
       look ? esc(look.text) : name ? esc(name) : "",
-      pending ? "kept until the new picture is ready" : due ? `next change <span class="num">${esc(whenText(showing.nextChangeAt, /** @type {number} */ (view.now)))}</span>` : "",
+      // Of a photo that is to stay (SENT_POLICY) nothing else says why no change is due; of a pause the status line does.
+      pending ? "kept until the new picture is ready" : showing.stays ? "stays until you remove it" : due ? `next change <span class="num">${esc(whenText(showing.nextChangeAt, /** @type {number} */ (view.now)))}</span>` : "",
     ]
       .filter(Boolean)
       .join(" · ");
     const back = frameLookHtml(frame, showing.guid, look);
-    return `<span><b>Offered to the frame</b>${day ? ` · taken ${esc(day)}` : ""}</span>${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
+    return `${captionTitle(frame, "Offered to the frame", showing)}${back ? `<span class="cap-act"><span>${second}</span>${back}</span>` : second ? `<span>${second}</span>` : ""}`;
   }
   return "";
 }
@@ -405,17 +410,38 @@ function frameLookHtml(frame, guid, look) {
 }
 
 /**
+ * The first line under a frame's picture: how the photo stands and which it is, by its day, or as a sent one with its
+ * Remove right beside those words.
+ *
+ * @param {any} frame @param {string} how @param {any} photo @param {string} [place] HTML of its number in the album
+ * @returns {string} HTML
+ */
+function captionTitle(frame, how, photo, place = "") {
+  const day = taken(photo.taken);
+  const words = `<span><b>${how}</b>${photo.sent ? " · sent photo" : day ? ` · taken ${esc(day)}` : ""}${place}</span>`;
+  return photo.sent ? `<span class="cap-act">${words}${removeHtml(frame, photo)}</span>` : words;
+}
+
+/** A sent photo can be removed where it is named (PIXD-174). @param {any} frame @param {any} photo @returns {string} HTML */
+function removeHtml(frame, photo) {
+  return photo.sent ? `<button class="link" type="button" data-act="sent-remove" data-name="${esc(frame.name)}" data-guid="${esc(String(photo.guid))}">Remove</button>` : "";
+}
+
+/**
  * The card's alert when the picture the frame gets next was not rendered.
  * With `fallback` (three failures) the frame gets the photo with the method
  * until now instead; before that it keeps the picture it shows and pixdcon
  * tries again by itself.
+ * A sent photo that could not be read is said until it is removed or another one is sent: no sync will bring it.
  *
  * @param {any} frame @param {Record<string, any>|undefined} looks @param {boolean} [busy]
  * @returns {string} HTML, "" when there is nothing to say
  */
 export function renderAlertHtml(frame, looks, busy = false) {
   const render = frame?.render;
-  if (!render || render.state !== "failed") return "";
+  const unread = (frame?.sent ?? []).find((/** @type {any} */ photo) => photo.state === "broken");
+  if (!render || render.state !== "failed")
+    return unread ? `${icon("alert")}<span><b>The sent photo could not be read.</b> The frame goes on with the album. Send it again from your device. ${removeHtml(frame, { sent: true, guid: unread.guid })}</span>` : "";
   const name = esc(frame.name);
   const what = esc(render.guid === "test-card" ? "Test card" : frame.comparison ? "Comparison" : renderName(render.look, render.mixing, looks));
   const why = esc(render.error ?? "Render failed");
@@ -594,8 +620,8 @@ export function cacheHtml(stats, list, view) {
     .map((/** @type {any} */ photo) => {
       const card = photo.guid === "test-card";
       const day = taken(photo.taken);
-      const title = card ? "Test card" : day ? `Taken ${day}` : "A photo no longer in the album";
-      const of = card ? "the test card" : day ? `the photo taken ${day}` : "this photo";
+      const title = card ? "Test card" : renderTitle(photo);
+      const of = card ? "the test card" : sentPhoto(photo.guid) ? "the sent photo" : day ? `the photo taken ${day}` : "this photo";
       const size = bytes(Number(photo.bytes) || 0);
       const renders = Array.isArray(photo.renders) ? photo.renders : [];
       const groups = renderGroups(renders, view.looks);

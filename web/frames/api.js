@@ -11,6 +11,8 @@
 export const GET_TIMEOUT_MS = 15_000;
 export const CHANGE_TIMEOUT_MS = 20_000;
 export const SYNC_TIMEOUT_MS = 15 * 60_000;
+/** A photo to send (32 MB at most), over a slow Wi-Fi too. */
+export const UPLOAD_TIMEOUT_MS = 3 * 60_000;
 
 /**
  * @param {string} method @param {string} path @param {unknown} [body] @param {number} [timeoutMs]
@@ -18,13 +20,31 @@ export const SYNC_TIMEOUT_MS = 15 * 60_000;
  */
 export async function call(method, path, body, timeoutMs) {
   const get = method === "GET";
-  const response = await fetch(path, {
+  return ask(path, {
     method,
     headers: get ? { Accept: "application/json" } : { Accept: "application/json", "Content-Type": "application/json" },
-    cache: "no-store",
     body: get ? undefined : JSON.stringify(body ?? {}),
     signal: AbortSignal.timeout(timeoutMs ?? (get ? GET_TIMEOUT_MS : CHANGE_TIMEOUT_MS)),
   });
+}
+
+/**
+ * A file, as its bytes alone: neither its name nor its type goes with it (PIXD-174).
+ * @param {string} path @param {Blob} file @param {AbortSignal} stop ends the upload @param {number} [timeoutMs]
+ * @returns {Promise<any>}
+ */
+export function upload(path, file, stop, timeoutMs = UPLOAD_TIMEOUT_MS) {
+  return ask(path, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/octet-stream" },
+    body: file,
+    signal: AbortSignal.any([stop, AbortSignal.timeout(timeoutMs)]),
+  });
+}
+
+/** @param {string} path @param {RequestInit} request @returns {Promise<any>} */
+async function ask(path, request) {
+  const response = await fetch(path, { ...request, cache: "no-store" });
   const text = await response.text();
   /** @type {any} */
   let answer;

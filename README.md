@@ -277,7 +277,7 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   of the page's doing has yet to reach the frame), then the actions in groups: **Picture**
   (Previous, **Choose a photo**, Next; with a single photo in the album **Choose a photo** alone,
   the way back from a test card or a comparison; under them **Pause** or **Resume** of an Inkplate's
-  or an OpenPaper frame's slideshow, and for OpenPaper **Look for this photo**; the iPad's group is **Slideshow**:
+  or an OpenPaper frame's slideshow, and for OpenPaper **Send a photo** and **Look for this photo**; the iPad's group is **Slideshow**:
   previous, pause or resume, next, and under them Night now and Fetch album), **Try out** (Review
   smart crops; for OpenPaper also **Compare on the frame**, Test card and the Test mode switch) and
   **Device** (Remove frame; for OpenPaper also New password). The Device group asks before it
@@ -296,6 +296,15 @@ settings and commands). Open **Devices** in the page; the photo frames are liste
   photo**, or double-click it. Keyboard: the arrow keys move (across pages too), Home and End go
   to the ends of the page, Page Up and Page Down a page on, Enter chooses, Escape closes. The
   photo the keyboard is on is always scrolled fully into view, on opening too.
+- **Send a photo** (OpenPaper, PIXD-174) shows one photo on that frame without adding it to the
+  album; no album is needed. Pick or drop a JPEG, PNG or WebP of at most 32 MB and 52 megapixels
+  (no HEIC: the installed sharp cannot decode it), set its crop (with Fit on **Smart fill**) and its
+  look beside the preview, and **Send photo**. It comes with the frame's next fetch and stays until
+  the frame's next regular change (a pause holds it); then the album goes on where it was. **Send
+  photo** waits until crop and look are saved. The last one can be used again: that opens a copy
+  of it, so what you change there does not touch the photo on the frame. Under the picture
+  **Remove** deletes it. When pixdcon does not answer after **Send photo**, the dialog stays locked
+  until it is known whether the photo was sent. Details: [A photo sent to one frame](#a-photo-sent-to-one-frame-pixd-174).
 
 The page's entries (Markus's navigation of 2026-12-04, PIXD-147): **Displays** (the Display Admin, every
 display by room, with Add a display under the list and new frames' pairing requests on top), **Photos** (the album and
@@ -641,6 +650,82 @@ The preview uses the six RGB values from epdoptimize `spectra6`, commit `eda8588
 Mixing calibration also uses the DEPG1330RTE133F5HP patches from paperlesspaper-docs
 `1c0dc71` (2026-11-10). Actual colours depend on the panel and lighting.
 
+#### A photo sent to one frame (PIXD-174)
+
+A sent photo is one more photo with an id of its own (`sent-` and 32 hex digits) that **Choose a
+photo** delivers: the same choice, wake, retry and confirmation, and the action **Sent photo** in
+the status line. The rotation, the numbers ("15/196"), the chooser and every other frame never see
+it, and it has no number on its picture. From it **Previous** goes back to the album photo
+that was up before it, **Next** to the one after that, also once it was removed.
+
+Three things about it are the owner's to decide (PIXD-197). They are values in one object,
+`SENT_POLICY` in `src/frames/sent-photos.js`, not settings on the page; the dialog's words follow, and
+`GET /api/v2/frames` has them as `types.openpaper.sent`. The first value is the default:
+
+| `SENT_POLICY` | |
+| --- | --- |
+| `stay` | `"interval"`: until the frame's next regular change. `"until-removed"`: until it is removed, another picture is chosen or a button is pressed. The frame then treats the photo as if it were paused, and only while the photo is up |
+| `caption` | `"none"`. `"taken"`: the day the photo was taken, as **Date on the picture** writes it; without one in the photo, nothing. Of the EXIF only that day is kept (in the photo's record in `clients.json`, nowhere else), read at the upload and checked; back at `"none"` it is dropped at the next start, with the renders that show it. Never a number |
+| `keepLast` | `true`: the photo sent last is kept to be sent again. `false`: it is deleted once the frame has moved on and nothing names it any more (its wake may still ask for it, so that is one wake later). One that could not be decoded stays until it is removed or another is sent, so that the page can say so |
+
+| Route (`/api/v2/frames/clients/<name>`) | |
+| --- | --- |
+| `POST …/photos` | the file's bytes as `application/octet-stream`; 201 `{guid, width, height, bytes, look: null, cropped: false, warning?}`. Nothing changes for the frame |
+| `GET`/`PUT …/crops/<guid>`, `PATCH …/photos/<guid>/look`, `GET …/preview.png?photo=<guid>` | as for an album photo, on its own frame alone |
+| `POST …/next {photo: guid}` | sends it |
+| `POST …/photos/<guid>/copy` | "Use again": a new draft from its file, with its look and crops; 201 as an upload, with that look (`null`: the frame's) and whether it has a crop made by hand. 422 `broken_photo` when the file was damaged since it was stored |
+| `DELETE …/photos/<guid>` | removes it: file, renders, crop and look. Still to come, it is taken back; on the frame, the album's next photo follows at the next fetch. `warning` when it is no longer shown but its file could not be deleted yet (tried again) |
+| `DELETE …/photos/<guid>/draft` | the page is done with it: `{ok, discarded}`. Deleted only if it was never sent, which pixdcon decides |
+
+The frame's view lists them as `sent: [{guid, at, sentAt, width, height, state:
+"draft"|"waiting"|"showing"|"past"|"broken"}]`, the one sent last first. `broken`: three wakes
+could not decode its file. It is then taken back, the frame goes on with the album and the page says so.
+A file that just cannot be read is passed by after three wakes like an album photo's, but not
+taken back: it still waits, and comes once an album sync finds that it can be read. While no album
+photo can be read either, or without an album, it is tried at every wake. No sync downloads or
+replaces a sent photo.
+
+Without a date to draw a sent photo has no caption, so **Date on the picture**, **Photo number**, **Caption**,
+**Edge** and **Caption inset** are no part of its picture: changing them while it is on the frame does not
+redraw it. A photo that is used again is a new photo to the frame: sent while the same one is up, it is drawn
+once more.
+
+Refused, in words for the page: 400 `upload_incomplete`, 409 `wrong_type` (not an OpenPaper
+frame), 413 `photo_too_large` (bytes, megapixels, or more than 8 bits per colour at a size that
+needs too much memory), 415 `unsupported_photo` or `unsupported_media_type`, 422
+`broken_photo`, 500 `storage_failed`, 503 `upload_busy` (one upload at a time; or less than
+600 MiB free, the renderer's own rule; or no room in the renderer: try again shortly) or
+`photo_unreadable` (the file of a photo that is there cannot be read right now). What a file is, its first
+bytes, its header and a full decode say, never its name or type; the limits are checked on the header, before a pixel
+is decoded. An upload goes to a file as it comes and is decoded in the frames' one render worker, so its pixels are
+never in memory together with a render's. What a frame fetches goes first, with its probe or its real GET, a short render
+or a long one: a decode that runs stops for it and starts again after it. The decode goes before the renderer's other work.
+
+pixdcon keeps a new JPEG in `frames/sent/` (folder 0700, files 0600): upright, sRGB, at most
+3200 px, without EXIF, GPS or any other metadata. The file as it was uploaded is deleted at once; when that fails it is
+tried again every ten minutes. It keeps the photo last sent (`keepLast`), so that it can be sent again,
+and an older one only while the frame or a pending choice still names it; removing the last one brings no older one back. An upload that was never sent goes
+when its page closes, at the latest after a day; at most four of them are kept per frame. A restart keeps all of
+this. How long a photo stays is decided in one place (`#kept` in `src/frames/sent-photos.js`).
+A file is deleted only after a `clients.json` that no longer names it is on disk. When `clients.json` is missing or
+damaged at start, no file is deleted: the photos stay in `frames/sent/` (listed in `clients.json` as `unclaimed`), so
+restoring its backup brings them back. The same goes for a photo whose own record in it is damaged, and for all of them
+when a frame shows or waits for a sent photo that has no record and was not removed.
+
+**Before a rollback** to a version without this feature, remove the sent photos on the page. Then wait until the page
+shows an album photo as **delivered** for each frame that showed one: choose one, and its line under the picture goes
+from "sent …, confirmed at the next fetch" to "delivered". One more fetch is not enough: when the album photo is not
+rendered yet, or no album photo can be had, that fetch leaves the sent photo as the frame's place. Or restore the backup
+taken before the update, with the controller stopped. There is no other clean-up. Otherwise the old version:
+
+- starts the album over on a frame that shows a sent photo, or whose sent photo was removed and not yet followed by an
+  album photo: by date at the oldest photo, shuffled with a new round. It does not know the place that is kept for the
+  time after a sent photo;
+- never shows a photo that still waits. The album goes on where it was, and the page says "Sent photo" is waiting until
+  you choose another photo;
+- drops the entries when it next saves `clients.json`. The files stay in `frames/sent/`, unused, and are deleted when a
+  version with this feature starts again.
+
 #### OpenPaper looks and render cache (PIXD-190)
 
 In the page a frame's settings open with the nine looks as cards, each with a sample of the
@@ -917,8 +1002,10 @@ Admin routes: `POST /api/v2/frames/openpaper {name, room?}` → 201 `{path, user
 `POST …/<name>/next`, `GET …/<name>/preview.png`, and `DELETE …/<name>` manage the frame.
 Like the rest of the page, these admin routes use the controller's existing LAN access model.
 
-Before updating, back up `clients.json`, `faces.json` and the album together as a snapshot
-of the frames state. To roll back `pixdcon2-edge`, stop the controller and copy the current
+Before updating, back up `clients.json`, `faces.json` and the album together (with the sent photos in `sent/`) as a snapshot
+of the frames state. Without `sent/`, a restored `clients.json` loses the sent photos whose files are gone; the frames
+go on with the album. Before rolling back to a version without sent photos, see
+[A photo sent to one frame](#a-photo-sent-to-one-frame-pixd-174). To roll back `pixdcon2-edge`, stop the controller and copy the current
 `clients.json` aside first. For `1e27b08` or later, keep the current store with the previous
 image so you retain new pairings, password changes, settings, hides and playback position.
 `1e27b08` reads this store but discards the in-progress wake, `choiceId`, `cardId` and

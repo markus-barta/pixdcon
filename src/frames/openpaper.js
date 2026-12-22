@@ -100,6 +100,16 @@
  * whose time has not keeps its time. The real GET decides by the pause as
  * it stands then (a probe commits nothing): paused between a wake's probe
  * and its real GET, the picture stays; resumed there, a due timer steps.
+ *
+ * Sent photo (PIXD-174; sent-photos.js): a photo for this frame alone. It is
+ * a page choice like any other and adds no state here. It differs in what
+ * `playback` finds (eligible, but never in the selection) and in what `plan`
+ * goes on from: its pointer carries the album's `place`, and neither the
+ * rounds nor that place move while it is chosen or shown.
+ * How long it stays is the owner's (SENT_POLICY.stay): until its interval is
+ * over, or until it is removed or left. The latter is the hold of a paused
+ * frame, asked of the pointer instead of the frame (`stays`), so it is no
+ * state either: once the pointer is on the album again, so is the schedule.
  */
 import { fingerprint, smartInput } from "./smart-crop.js";
 import sharp from "sharp";
@@ -112,6 +122,7 @@ import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
+import { isSent, SENT_POLICY } from "./sent-photos.js";
 import { OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption, pruneModified } from "./clients.js";
 import {
   buildPlaylist,
@@ -263,11 +274,14 @@ export function openPaperOrientation(client) {
 }
 
 export class OpenPaperFrames {
-  /** @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').AlbumLike, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
+  /** `album` also finds a photo sent to one frame by its id (sent-photos.js); its photos() are the album's alone.
+   * @param {{dir: string, clients: import('./clients.js').FrameClients, album: import('./service.js').PhotoSource, render: import('./service.js').RenderLike, clock: import('../types.js').Clock, logger: import('../types.js').Logger, zone: string,
    * geometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput, control?:import('./render-pool.js').RenderControl) => Promise<object>,
-   * knownGeometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => object|undefined}} deps */
+   * knownGeometry: (photo: import('./service.js').AlbumPhoto, smart?: import('./smart-crop.js').SmartInput) => object|undefined,
+   * sentPolicy?: import('./sent-photos.js').SentPolicy}} deps */
   constructor(deps) {
     this.deps = deps;
+    this.sentPolicy = deps.sentPolicy ?? SENT_POLICY;
     /** @type {Map<string, Promise<unknown>>} */
     this.locks = new Map();
     this.jobs = new RenderJobs(deps, `${RENDERER_VERSION}/${CALIBRATION_HASH}`);
@@ -301,16 +315,40 @@ export class OpenPaperFrames {
   fingerprint(guid) {
     return fingerprint(this.deps.album.photo(guid));
   }
+  /** Three wakes could not decode the very file. @param {string} name @param {string} guid */
+  #broken(name, guid) {
+    const failure = this.client(name).decodeFailures?.[guid];
+    return !!failure && failure.count >= WAKES && failure.fingerprint === this.fingerprint(guid);
+  }
   /** @param {string} name */
   skipped(name) {
-    const failures = this.client(name).decodeFailures ?? {};
-    return this.deps.album
-      .photos()
-      .filter(
-        (p) =>
-          failures[p.guid]?.count >= WAKES &&
-          failures[p.guid].fingerprint === this.fingerprint(p.guid),
-      );
+    return this.deps.album.photos().filter((p) => this.#broken(name, p.guid));
+  }
+  /** This frame's own sent photos it may show (PIXD-174). Never part of
+   * the selection, so never of the order, the numbers or the chooser.
+   * @param {string} name */
+  sent(name) {
+    return (this.client(name).sent ?? []).map((p) => p.guid).filter((guid) => !this.#broken(name, guid));
+  }
+  /** Does the frame stay on this picture until somebody changes it? Paused,
+   * on any. Otherwise only on a photo sent to it, if the owner wants that
+   * (SENT_POLICY.stay): then all that a pause does holds for as long as the
+   * pointer is on it, and nothing else asks for either of the two.
+   * @param {string} name @param {string|null} [guid] what its pointer names */
+  stays(name, guid = this.client(name).current?.guid) {
+    return !!this.client(name).paused ||
+      (this.sentPolicy.stay === "until-removed" && !!guid && this.sent(name).includes(guid));
+  }
+  /** A photo of the album, or one sent to this very frame.
+   * @param {string} name @param {string} guid */
+  photoFor(name, guid) {
+    const photo = this.deps.album.photo(guid);
+    return photo && (photo.frame === undefined || photo.frame === name) ? photo : undefined;
+  }
+  /** May this frame show the photo? Of the album what it is permitted, and
+   * what was sent to it. @param {string} name @param {string} guid */
+  eligible(name, guid) {
+    return this.permitted(name).some((p) => p.guid === guid) || this.sent(name).includes(guid);
   }
   /** A wake asked for this photo and it does not decode. Each wake counts
    * once per photo, whichever of its legs saw it, however late the job ended
@@ -327,15 +365,19 @@ export class OpenPaperFrames {
     if (wakes.includes(wake)) return;
     const count = Math.min(WAKES, (known?.count ?? 0) + 1);
     c.decodeFailures[guid] = { fingerprint, count, wakes: [...wakes, wake].slice(-WAKES) };
-    if (count === WAKES && (known?.count ?? 0) < WAKES)
+    if (count === WAKES && (known?.count ?? 0) < WAKES) {
+      const sent = this.deps.clients.withdrawSent(name, guid);
       this.deps.logger.warn(
-        `[Frames] ${name}: skipping photo ${guid} after 3 failed decodes; retry after album sync changes it`,
+        `[Frames] ${name}: skipping photo ${guid} after 3 failed decodes; ${sent ? "it was sent to this frame and has to be sent again" : "retry after album sync changes it"}`,
       );
+    }
     await this.deps.clients.save();
   }
   /** A wake asked for this photo and its file could not be read. That says
    * nothing about the photo, but it must not hold the slideshow either: after
-   * three wakes rotation passes it by for now, chosen on the page or not.
+   * three wakes rotation passes it by for now, chosen on the page, sent to
+   * the frame or neither. Unlike a photo that does not decode, a sent one
+   * is not taken back: its choice waits until the file can be read.
    * @param {string} name @param {string} guid @param {string} fingerprint @param {number} wake the wake's first arrival */
   #unreadable(name, guid, fingerprint, wake) {
     const c = this.client(name);
@@ -373,6 +415,7 @@ export class OpenPaperFrames {
     for (const guid of new Set(passed.map(([guid]) => guid))) {
       const photo = this.deps.album.photo(guid);
       if (!photo) continue;
+      // Of a sent photo there is no other copy to fetch (sent-photos.js).
       if (await unreadable(photo.file)) {
         this.deps.album.recheck?.(guid);
         continue;
@@ -470,16 +513,23 @@ export class OpenPaperFrames {
   /** Orientation limits navigation. A paused photo and a comparison each
    * have their own hold, subject to removal, hiding and decode exclusions. A
    * comparison ends too when its photo is passed by. A paused photo stays.
+   * A sent photo was chosen for this frame as it hangs: the orientation does
+   * not filter it. It is passed by like the album's photos while its file
+   * cannot be read, and like them only while the album has one that can.
    * @param {string} name @param {import("./clients.js").Playback} [c] */
   playback(name, c = this.client(name)) {
     const { all, open, photos } = this.selection(name);
-    const permitted = new Set(all.map(p => p.guid));
-    const visible = new Set(photos.map(p => p.guid));
-    const current = c.current && (this.client(name).paused ? permitted : visible).has(c.current.guid)
+    const sent = this.sent(name);
+    const passed = this.passedBy(name);
+    const readable = open.some(p => !passed.has(p.guid)) ? sent.filter(guid => !passed.has(guid)) : sent;
+    const permitted = new Set([...all.map(p => p.guid), ...sent]);
+    const visible = new Set([...photos.map(p => p.guid), ...readable]);
+    const current = c.current && (this.stays(name, c.current.guid) ? permitted : visible).has(c.current.guid)
       ? c.current.guid : null;
     const choice = c.playlist.next && visible.has(c.playlist.next) ? c.playlist.next : null;
-    const card = c.testCard && (!c.comparisonPhoto || open.some(p => p.guid === c.comparisonPhoto))
-      ? c.comparisonPhoto ?? "test-card" : null;
+    const compared = c.comparisonPhoto;
+    const card = c.testCard && (!compared || (sent.includes(compared) && !passed.has(compared)) || open.some(p => p.guid === compared))
+      ? compared ?? "test-card" : null;
     return { permitted, visible, current, choice, card };
   }
   /** The preview, look samples and comparison must agree even if a pending
@@ -489,17 +539,19 @@ export class OpenPaperFrames {
     const { card, choice, current } = this.playback(name);
     return (card && this.client(name).comparisonPhoto) ?? choice ?? current ?? this.plan(name).items[0]?.guid;
   }
-  /** @param {string} name @param {number} [since] */
+  /** @param {string} name @param {number} [since] @param {string|null} [guid] the picture it is asked of */
   nextAt(
     name,
     since = this.client(name).testCard
       ? this.deps.clock.now()
       : this.client(name).current?.since,
+    guid = this.client(name).current?.guid,
   ) {
     const c = this.client(name);
     if (c.testMode && c.testMode.until > this.deps.clock.now()) return null;
-    // Paused: no change is due. (Its sleep is a full interval from the request, as for any pointer without one.)
-    if (c.paused) return null;
+    // Paused, or on a photo it stays on: no change is due. (Its sleep is a full interval from the request, as for
+    // any pointer without one.)
+    if (this.stays(name, guid)) return null;
     if (since === undefined) return null;
     since = Math.max(since, c.normalSince ?? since);
     const s = c.settings;
@@ -520,8 +572,8 @@ export class OpenPaperFrames {
     const local = localParts(at, this.deps.zone);
     return !inNight(local.hour * 60 + local.minute, /** @type {any} */ (c.settings.night));
   }
-  /** @param {string} name @param {number} [since] */
-  sleepSeconds(name, since = undefined) {
+  /** @param {string} name @param {number} [since] @param {string} [guid] the picture it is asked of */
+  sleepSeconds(name, since = undefined, guid = undefined) {
     const now = this.deps.clock.now();
     const c = this.client(name);
     if (c.testMode && c.testMode.until > now)
@@ -532,48 +584,80 @@ export class OpenPaperFrames {
     const p = localParts(now, this.deps.zone);
     const interval = Number(c.settings.interval_min);
     // Paused, the frame wakes as it would after a change now: an interval on, and never inside the night.
-    const idle = c.paused
+    const idle = this.stays(name, guid)
       ? framePosition({ shownAt: now, now, intervalMin: interval, night, tz: this.deps.zone }).nextAt
       : null;
     const at =
       inNight(p.hour * 60 + p.minute, night) && night
         ? nextLocalTime(now, night.end, this.deps.zone, 0)
-        : (this.nextAt(name, since) ?? idle ?? now + interval * 60_000);
+        : (this.nextAt(name, since, guid) ?? idle ?? now + interval * 60_000);
     return Math.max(60, Math.min(86400, Math.ceil((at - now) / 1000)));
   }
-  /** @param {string} name @param {string|null} [chosen] @param {Pick<import('./clients.js').ClientRecord, 'current'|'playlist'>} [c] @param {Set<string>} [visible] */
-  plan(name, chosen = null, c = this.client(name), visible = new Set(this.photos(name).map(p => p.guid))) {
+  /** Where a frame stands in the album: at the photo of its pointer, or,
+   * while a sent photo is up, at the album photo before it.
+   * @param {Pick<import('./clients.js').ClientRecord, 'current'>} c @returns {import('./clients.js').AlbumPlace|null} */
+  #place({ current }) {
+    return current?.place !== undefined ? current.place : (current ?? null);
+  }
+  /** Keep a removed photo's place as a left-out tombstone, so its successor
+   * is still next in both date and saved random rounds.
+   * @param {import('./clients.js').AlbumPlace|null} place */
+  #albumAround(place) {
     const all = [...this.deps.album.photos()];
-    // Keep a removed photo's place as a left-out tombstone, so its successor
-    // is still next in both date and saved random rounds.
-    if (c.current && !all.some((p) => p.guid === c.current?.guid))
+    if (place && !all.some((p) => p.guid === place.guid))
       all.push({
-        guid: c.current.guid,
-        taken: c.current.taken ?? "",
+        guid: place.guid,
+        taken: place.taken ?? "",
         width: 0,
         height: 0,
         file: "",
         bytes: 0,
       });
-    return buildPlaylist({
+    return all;
+  }
+  /** What comes next, and the rounds after it. A sent photo leaves the
+   * rounds and the place in them alone: the album goes on after it as if
+   * it had not been there. With no album photo to follow, it stays.
+   * @param {string} name @param {string|null} [chosen] @param {Pick<import('./clients.js').ClientRecord, 'current'|'playlist'>} [c] @param {Set<string>} [visible]
+   * @returns {{items: Array<{guid: string, taken: string}>, state: import('./playlist.js').PlaylistState}} */
+  plan(name, chosen = null, c = this.client(name), visible = this.playback(name).visible) {
+    const own = new Set(this.sent(name));
+    const stay = (/** @type {string} */ guid) => ({ items: [{ guid, taken: "" }], state: c.playlist });
+    if (chosen && own.has(chosen)) return stay(chosen);
+    const place = this.#place(c);
+    const all = this.#albumAround(place);
+    const next = buildPlaylist({
       photos: all,
       leftOut: new Set(
         all.filter((p) => !visible.has(p.guid)).map((p) => p.guid),
       ),
       order: this.client(name).settings.order === "random" ? "random" : "date",
       state: c.playlist,
-      lastShown: chosen === c.current?.guid ? null : (c.current?.guid ?? null),
+      lastShown: chosen === place?.guid ? null : (place?.guid ?? null),
       count: 1,
       startAt: chosen,
     });
+    return !next.items.length && c.current && own.has(c.current.guid) && visible.has(c.current.guid)
+      ? stay(c.current.guid) : next;
   }
   /** @param {string} name @param {{step?: unknown, photo?: unknown}} body */
   choose(name, body) {
     const c = this.client(name);
     const photos = this.photos(name);
+    const own = this.sent(name);
     let guid = /** @type {string|null} */ (null);
     if (body.photo === null) guid = null;
-    else if (typeof body.photo === "string") {
+    else if (typeof body.photo === "string" && own.includes(body.photo)) {
+      if (!this.playback(name).visible.has(body.photo))
+        throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
+      guid = body.photo;
+      this.deps.clients.markSent(name, guid);
+    } else if (typeof body.photo === "string" && isSent(body.photo)) {
+      // Not of the album, so not "no such photo in the album".
+      if (c.sent?.some((photo) => photo.guid === body.photo))
+        throw new HttpError(422, "broken_photo", "pixdcon cannot read this photo any more. Send it again from your device.");
+      throw new HttpError(404, "unknown_photo", "pixdcon no longer has this photo. Choose it on your device again.");
+    } else if (typeof body.photo === "string") {
       const p = this.deps.album
         .photos()
         .find((p) => keyOf(p.guid) === keyOf(String(body.photo)));
@@ -590,16 +674,22 @@ export class OpenPaperFrames {
       if (!photos.length)
         throw new HttpError(404, "no_images", "No photos for this frame");
       const { choice, current } = this.playback(name);
-      const from = choice ?? current;
-      if (body.step === 1 && from === current)
+      // From a sent photo a step goes back into the album, to the photos
+      // either side of the gap it stands in, also once it was removed.
+      const behind = c.current?.place !== undefined;
+      const sent = choice ? own.includes(choice) : behind;
+      const place = this.#place(c);
+      const from = sent ? (place?.guid ?? null) : (choice ?? current);
+      if (body.step === 1 && (sent || from === current))
         guid = this.plan(name).items[0]?.guid ?? null;
       else {
         const order = buildPlaylist({
-          photos: this.deps.album.photos(), state: c.playlist, lastShown: current,
+          photos: sent ? this.#albumAround(place) : this.deps.album.photos(), state: c.playlist,
+          lastShown: behind ? (place?.guid ?? null) : current,
           order: c.settings.order === "random" ? "random" : "date", count: 0,
         }).state.rounds[0];
-        const at = from ? order.indexOf(from) : 0;
-        for (let n = 1; n <= order.length; n++) {
+        const at = Math.max(0, from ? order.indexOf(from) : 0);
+        for (let n = sent ? 0 : 1; n <= order.length; n++) {
           const candidate =
             order[
               (((at + Number(body.step) * n) % order.length) + order.length) %
@@ -619,7 +709,8 @@ export class OpenPaperFrames {
       );
     this.deps.clients.chooseNext(name, guid);
     this.deps.clients.openPaperCard(name, false);
-    this.deps.clients.openPaperAction(name, body.step === 1 ? "Next photo" : body.step === -1 ? "Previous photo" : "Choose photo");
+    this.deps.clients.openPaperAction(name, body.step === 1 ? "Next photo" : body.step === -1 ? "Previous photo"
+      : guid && own.includes(guid) ? "Sent photo" : "Choose photo");
     this.prewarm(name);
     return guid ? this.photoView(name, guid) : null;
   }
@@ -634,6 +725,7 @@ export class OpenPaperFrames {
       previewKey: this.key(name, guid),
       index: this.numbering().findIndex((p) => p.guid === guid) + 1,
       handed: false,
+      ...(photo.frame === undefined ? {} : { sent: true }),
     };
   }
   numbering() {
@@ -662,6 +754,13 @@ export class OpenPaperFrames {
       ]),
     );
     const orientation = openPaperOrientation(c);
+    const photo = this.deps.album.photo(guid);
+    // A sent photo has no place in the album, so it never has a number, and a date only where one was kept
+    // (SENT_POLICY.caption), whatever is set for them: its key says so, and a change of what it does not show is no
+    // change of its picture.
+    const own = photo?.frame !== undefined;
+    if (own) raw.number = "off";
+    if (own && !photo.taken) raw.date = "off";
     const look = patch ? undefined : c.photoLooks?.[guid];
     const settings = {
       ...raw,
@@ -676,13 +775,15 @@ export class OpenPaperFrames {
     const letters = /** @type {Record<string, unknown>} */ (settings);
     if (!pixelCaption(raw, card, card && !!this.comparisonPhoto(name))) delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;
+    const undated = own && (card || raw.date === "off");
+    if (undated && !card) delete letters.caption_inset;
     return {
       ...settings,
       ...(c.settings.fit === "smart"
         ? {
             smart: smartInput(
               c,
-              this.deps.album.photo(guid),
+              photo,
               orientation.buffer,
             ),
           }
@@ -691,12 +792,12 @@ export class OpenPaperFrames {
       ...(card ? { orientation_label: orientation.label } : {}),
       ...(calibrated ? CALIBRATED : {}),
       number:
-        c.settings.number === "x"
+        raw.number === "x"
           ? `#${index}`
-          : c.settings.number === "x/y"
+          : raw.number === "x/y"
             ? `${index}/${all.length}`
             : "",
-      taken: this.deps.album.photo(guid)?.taken ?? "",
+      taken: undated ? "" : (photo?.taken ?? ""),
     };
   }
   /** @param {string} name @param {string} guid @param {object} [options] */
@@ -782,7 +883,7 @@ export class OpenPaperFrames {
   /** @param {string} name @param {string} guid @param {unknown} look */
   setLook(name, guid, look) {
     const client = this.client(name);
-    if (!this.deps.album.photo(guid))
+    if (!this.photoFor(name, guid))
       throw new HttpError(404, "unknown_photo", "No such photo in the album");
     if (look !== null && (typeof look !== "string" || !LOOKS.includes(look)))
       throw new HttpError(400, "invalid_setting", "Unknown look");
@@ -791,6 +892,7 @@ export class OpenPaperFrames {
       client.photoLooks = { ...client.photoLooks };
       if (look === null) delete client.photoLooks[guid];
       else client.photoLooks[guid] = look;
+      if (this.deps.clients.idleSent(name, guid)) return { guid, look };
       this.deps.clients.openPaperSettingsChanged(name, ["look"]);
       this.prewarm(name);
     }
@@ -852,7 +954,7 @@ export class OpenPaperFrames {
 
     const acknowledged = !!validator && (validator === state.current?.etag ||
       (offered?.guid === state.current?.guid && validator === offered?.etag));
-    const due = state.current ? this.nextAt(name, state.current.since) : null;
+    const due = state.current ? this.nextAt(name, state.current.since, state.current.guid) : null;
     // An orphan unconditional leg can have repeated the base photo. Only
     // the later validator can promote that hold to an acknowledged due step.
     const timerStep = timer && acknowledged && !state.resumeNormal && this.#timerDue(c, due, now);
@@ -1073,7 +1175,7 @@ export class OpenPaperFrames {
       void this.rendered(name, card, true, !interactiveCard).catch(() => {});
       return;
     }
-    if (!this.deps.album.status().set) return;
+    if (!this.deps.album.status().set && !held && !choice) return;
     const initial = this.plan(name, null, c, visible);
     const current = held ?? initial.items[0]?.guid;
     const nextPlan = c.current
@@ -1115,12 +1217,15 @@ export class OpenPaperFrames {
   /** @param {string} name @param {string|null} [guid] */
   async preview(name, guid = null) {
     await this.refreshAspects(name);
+    if (guid && this.deps.album.photo(guid) && !this.photoFor(name, guid))
+      throw new HttpError(404, "unknown_photo", "No such photo for this frame");
     const card = !guid && this.playback(name).card;
     const wanted = guid || card || this.previewPhoto(name);
     if (!wanted)
       throw new HttpError(404, "no_images", "No photos for this frame");
     if (!this.deps.render.spectraPreview)
       throw new Error("Spectra preview unavailable");
+    const sent = this.deps.album.photo(wanted)?.frame !== undefined;
     try {
       const bmp = await this.rendered(
         name,
@@ -1130,7 +1235,11 @@ export class OpenPaperFrames {
         false,
         { reason: "preview" },
       );
-      return await this.deps.render.spectraPreview(bmp);
+      const png = await this.deps.render.spectraPreview(bmp);
+      // Removed meanwhile: nobody gets to see it any more.
+      if (sent && !this.photoFor(name, wanted))
+        throw new HttpError(404, "unknown_photo", "This photo was removed");
+      return png;
     } catch (error) {
       // The page asks again: a full renderer, or a comparison taken back
       // while its preview waited, is no server error.
@@ -1302,7 +1411,7 @@ export class OpenPaperFrames {
     const now = this.deps.clock.now;
     const deadline = (real && c.wake?.real ? c.wake.real.at : now()) + RENDER_BUDGET_MS;
     const schedule = () => JSON.stringify([c.settings.night, c.settings.interval_min,
-      c.paused, !!c.testMode && c.testMode.until > now()]);
+      this.stays(name), !!c.testMode && c.testMode.until > now()]);
     for (;;) {
       const settings = schedule();
       const sleep = this.deviceSleep(name, seconds(), transfer);
@@ -1369,7 +1478,7 @@ export class OpenPaperFrames {
       } finally {
         this.deps.clients.beforeOffer.delete(c);
       }
-      if (repeat && repeat.kind !== "card" && !this.permitted(name).some(p => p.guid === repeat.guid))
+      if (repeat && repeat.kind !== "card" && !this.eligible(name, repeat.guid))
         return this.#defer(name, wake, leg);
     } else sleep = this.deviceSleep(name, seconds(), transfer);
     const known = validator && (c.modified?.[validator] !== undefined || WAITING_TAGS.includes(validator));
@@ -1453,9 +1562,9 @@ export class OpenPaperFrames {
     // repeat or the waiting picture always leaves a short retry.
     const speculative = probe && !!lastPicture && decision.held;
     const cacheOnly = probe && !!lastPicture && (key === effective.key ||
-      (decision.held && (c.paused || lastPicture.pictureRevision === (c.pictureRevision ?? 0))));
+      (decision.held && (this.stays(name) || lastPicture.pictureRevision === (c.pictureRevision ?? 0))));
     const repeatSource = prior &&
-      (prior.kind === "card" || this.permitted(name).some(p => p.guid === prior.guid)) &&
+      (prior.kind === "card" || this.eligible(name, prior.guid)) &&
       (!validator || WAITING_TAGS.includes(validator) || replay ||
         (validator === lastPicture?.etag && telemetry.wakeup === "button"))
       ? prior : null;
@@ -1470,7 +1579,7 @@ export class OpenPaperFrames {
       RESEARCH.includes(wanted.mixing) && !ready(wanted.key);
     const calibrated = fallback || upgrade;
     const variant = calibrated ? fast : wanted;
-    const permitted = () => wanted.kind === "card" || this.permitted(name).some(p => p.guid === guid);
+    const permitted = () => wanted.kind === "card" || this.eligible(name, guid);
     // After every await: is this still the answer? Then go on with the
     // decision as it stands now (its playlist, its time, its button). A page
     // request, a hide or a sync that selects something else starts over.
@@ -1551,7 +1660,7 @@ export class OpenPaperFrames {
       // so the device can still get a fast calibrated render.
       const repeat = await this.cache.get(repeatSource.key, repeatSource.geometry);
       if (!stillSelected() || !repeat || (repeatSource.kind !== "card" &&
-          !this.permitted(name).some(p => p.guid === repeatSource.guid)))
+          !this.eligible(name, repeatSource.guid)))
         return reselect();
       // Another render may now occupy the same logical key (e.g. a
       // refreshed face box). Never attach the old ETag to different bytes.
@@ -1604,16 +1713,20 @@ export class OpenPaperFrames {
       if (button) c.retryButton = false;
       c.testCard = false;
       c.comparisonPhoto = null;
+      const photo = this.deps.album.photo(guid);
+      const place = this.#place(state);
       this.deps.clients.deliveredOpenPaper(
         name,
         {
           guid,
-          since: !replay && (resuming || (!c.paused && c.lastPicture?.upgrade && !upgrade))
+          since: !replay && (resuming || (!this.stays(name, guid) && c.lastPicture?.upgrade && !upgrade))
             ? this.deps.clock.now() : decision.since,
           etag,
           renderKey: variant.key,
           settingsRev: c.rev,
-          taken: this.deps.album.photo(guid)?.taken,
+          // The day of a sent photo is in its record alone (sent-photos.js).
+          ...(photo?.frame === undefined ? { taken: photo?.taken }
+            : { place: place && { guid: place.guid, taken: place.taken } }),
         },
         decision.playlist,
       );
@@ -1670,10 +1783,10 @@ export class OpenPaperFrames {
     // motion or reset wake cannot pay a step a press is owed: ask again
     // soon, paused or not. Everything else sleeps by the schedule.
     const owed = c.retryButton && !button;
-    const interval = () => upgrade || owed ? this.retrySeconds(name, 0) : this.sleepSeconds(
-      name,
-      probe && (!decision.held || resuming) && !card ? decision.since : undefined,
-    );
+    // A probe commits nothing: what it would move to is not the pointer yet.
+    const ahead = () => probe && (!decision.held || resuming) && !card;
+    const interval = () => upgrade || owed ? this.retrySeconds(name, 0)
+      : ahead() ? this.sleepSeconds(name, decision.since, guid) : this.sleepSeconds(name);
     const transfer = etag === validator ? 0 : TRANSFER_DRAW_MS;
     let sleep;
     if (!head && !probe && wake)

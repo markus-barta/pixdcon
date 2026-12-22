@@ -10,11 +10,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { basename } from "node:path";
+import sharp from "sharp";
 import { waitFor } from "../helpers/harness.js";
 import { pixelText } from "../../src/frames/pixel-font.js";
 import { encodeBmp } from "../../src/frames/spectra.js";
 
-/** @typedef {Awaited<ReturnType<typeof import("./openpaper.test.js").stack>>} Stack */
+/** @typedef {Awaited<ReturnType<typeof import("../helpers/openpaper-stack.js").stack>>} Stack */
 /** @typedef {{guid:string, kind:string}} Target */
 /** @typedef {Target & {focus:number|null, orientation:number, method:string, brightness:number, look:string}} Pixels */
 /** @typedef {{tag:string, key?:string, pixels?:Pixels, digest:string}} Panel */
@@ -26,8 +28,8 @@ const vienna = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/Vienna", hourCycle: "h23", hour: "2-digit", minute: "2-digit",
 });
 
-/** @param {number} seed */
-function tape(seed) {
+/** @param {number} seed @param {string[]} [more] events beside the ones every tape has */
+function tape(seed, more = []) {
   let x = Math.imul(seed, 0x9e3779b1) >>> 0;
   /** @param {number} n */
   const roll = n => {
@@ -40,7 +42,7 @@ function tape(seed) {
     "timer", "button", "motion", "reset", "lost body", "restart", "evict",
     "choose", "step", "again", "pause", "resume", "test mode", "comparison",
     "card", "leave", "hide", "restore", "remove", "turn", "night", "interval",
-    "brightness", "focus", "busy", "lost picture", "delay", "timer", "timer", "button",
+    "brightness", "focus", "busy", "lost picture", "delay", "timer", "timer", "button", ...more,
   ];
   for (let i = 0; i < 6; i++) names.push(names[roll(names.length)]);
   for (let i = names.length - 1; i > 0; --i) {
@@ -60,6 +62,13 @@ function tape(seed) {
   return steps.concat(["isolate", ...shuffled, "refocus"]
     .map((name, edit) => ({ name, index: roll(4), gap: 61_000, edit, delay: 0 })));
 }
+
+/** PIXD-174: a photo sent to the frame alone, as the page uploads it. */
+const sentEvents = ["send", "send", "send", "send again", "draft", "take back", "take back", "timer", "timer", "button"];
+/** @param {string} guid */
+const isSent = guid => guid.startsWith("sent-");
+/** One file per test process; every upload gets an id of its own. */
+const upload = sharp({ create: { width: 40, height: 60, channels: 3, background: "#806040" } }).jpeg().toBuffer();
 
 /** @param {Buffer} body */
 const digest = body => createHash("sha256").update(body).digest("hex");
@@ -104,8 +113,9 @@ function due(since, minutes, window, at) {
   return at >= next || (!dark(next, window) && at >= next - Math.min(120_000, interval * 0.03));
 }
 
-/** @param {Stack} s @param {number} seed @param {()=>Promise<void>} upgrade @param {Event[]} [script] */
-async function sequence(s, seed, upgrade, script = tape(seed)) {
+/** @param {Stack} s @param {number} seed @param {()=>Promise<void>} upgrade @param {Event[]} [script]
+ * @param {boolean} [untilRemoved] a sent photo stays until it is removed or left (SENT_POLICY.stay, PIXD-197) */
+async function sequence(s, seed, upgrade, script = tape(seed), untilRemoved = false) {
   const clients = () => s.frames().clients;
   const c = () => clients().get("paper");
   const op = () => s.frames().openpaper;
@@ -133,20 +143,36 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
   /** @type {Set<string>} */
   const hidden = new Set();
   const visible = () => photos.map(p => p.guid).filter(g => s.album.photo(g) && !hidden.has(g));
+  // The photos sent to this frame. The frame may show them, but no step
+  // and no due timer goes to one: `visible` stays the album's.
+  /** @type {Set<string>} */
+  const own = new Set();
+  let latest = "";
+  /** @param {string} guid */
+  const eligible = guid => visible().includes(guid) || own.has(guid);
   const model = {
-    photo: /** @type {string|null} */ (null), since: 0, photoTag: "", upgrade: false,
+    photo: /** @type {string|null} */ (null), place: /** @type {string|null} */ (null), since: 0, photoTag: "", upgrade: false,
     choice: /** @type {Target|undefined} */ (undefined),
     card: /** @type {Target|undefined} */ (undefined),
     owed: false, paused: false, until: 0, served: false, resume: false, changed: true,
     interval_min: 30, night: /** @type {typeof night|null} */ (night), brightness: 1, look: "natural",
   };
   const testing = () => model.until > now();
-  const eligibleChoice = () => model.choice && visible().includes(model.choice.guid) ? model.choice : undefined;
-  const activeCard = () => model.card && (model.card.kind === "card" || visible().includes(model.card.guid))
+  /** No timer goes on from this photo. @param {string|null} guid */
+  const stays = guid => model.paused || (untilRemoved && !!guid && own.has(guid));
+  const eligibleChoice = () => model.choice && eligible(model.choice.guid) ? model.choice : undefined;
+  const activeCard = () => model.card && (model.card.kind === "card" || eligible(model.card.guid))
     ? model.card : undefined;
+  /** Where the album stands behind a photo: at the photo itself, or, for
+   * a sent one, at the album photo that was up before it.
+   * @param {string|null} guid */
+  const placeOf = guid => guid && isSent(guid) ? model.place : guid;
   /** @param {string|null} from */
-  const successor = from => visible().find(g => !from || g > from) ?? visible()[0];
-  const metrics = { redraws: 0, missing: 0, night: 0, extra: 0, falseDelivery: 0, unavailable: 0, due: 0 };
+  const successor = from => {
+    const at = placeOf(from);
+    return visible().find(g => !at || g > at) ?? visible()[0];
+  };
+  const metrics = { redraws: 0, missing: 0, night: 0, extra: 0, falseDelivery: 0, unavailable: 0, due: 0, own: 0 };
   const legs = { probe: 0, real: 0, completed: 0, lost: 0 };
   let shuffledDraws = 0;
   /** @type {string[]} */
@@ -166,9 +192,11 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       if (entry.target === target && !entry.delivered) entry.superseded = why;
     }
   };
-  /** @param {string} guid */
+  /** Hidden, or, a sent one, removed. @param {string} guid */
   const hide = guid => {
-    hidden.add(guid);
+    if (isSent(guid)) own.delete(guid);
+    else hidden.add(guid);
+    if (latest === guid) latest = "";
     if (model.choice?.guid === guid) {
       supersede(model.choice, "choice hidden");
       model.choice = undefined;
@@ -177,7 +205,8 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       supersede(model.card, "comparison hidden");
       model.card = undefined;
     }
-    clients().hide("paper", guid.toUpperCase(), "device");
+    if (isSent(guid)) s.frames().sent.remove("paper", guid);
+    else clients().hide("paper", guid.toUpperCase(), "device");
   };
   const exitTest = () => {
     model.until = 0;
@@ -211,6 +240,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       clients().update("paper", { settings: { interval_min: model.interval_min } });
     }
     const bytes = await render(guid, { ...options, kind });
+    if (isSent(guid) && (options.number || options.taken)) fail("I10 a sent photo with a number or a date");
     const focus = /** @type {{x:number}|null} */ (options.focus);
     pictures.set(digest(bytes), {
       guid, kind, focus: focus?.x ?? null, orientation: Number(options.orientation), method: String(options.dither),
@@ -218,9 +248,9 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
     });
     return bytes;
   };
-  s.render.renderSpectra = (file, options) => draw(file, options, "photo");
+  s.render.renderSpectra = (file, options) => draw(basename(file, ".jpg"), options, "photo");
   s.render.renderSpectraCard = options => draw("test-card", options ?? {}, "card");
-  s.render.renderSpectraComparison = (file, options) => draw(file, options, "comparison");
+  s.render.renderSpectraComparison = (file, options) => draw(basename(file, ".jpg"), options, "comparison");
   await s.patch({ fit: "fill", orientation: "auto", order: "date", interval_min: 30,
     ...(seed % 3 === 0 ? { look: "natural" } : {}) });
 
@@ -279,8 +309,16 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       const available = visible();
       const from = eligibleChoice()?.guid ?? model.photo;
       const at = from ? available.indexOf(from) : 0;
+      const back = () => {
+        // From a sent photo back to the one it covers, or, when that may
+        // not be shown any more, to the nearest before it.
+        const all = photos.map(p => p.guid);
+        for (let i = all.indexOf(model.place ?? all[0]), n = 0; n < all.length; n++)
+          if (available.includes(all[(i - n + all.length) % all.length])) return all[(i - n + all.length) % all.length];
+        return available[0];
+      };
       const guid = typeof body.photo === "string" ? body.photo
-        : body.step === 1 ? successor(from)
+        : body.step === 1 ? successor(from) : from && isSent(from) ? back()
         : available[(Math.max(0, at) + available.length - 1) % available.length];
       if (r.body.next?.guid !== guid) fail("I6 wrong navigation target " + guid);
       supersede(model.choice, "new choice");
@@ -290,7 +328,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
     } else if (path === "/test-card" || (path === "/comparison-card" && method === "POST")) {
       const comparison = activeCard();
       const guid = comparison?.kind === "comparison" ? comparison.guid : eligibleChoice()?.guid ??
-        (model.photo && visible().includes(model.photo) ? model.photo : successor(model.photo));
+        (model.photo && eligible(model.photo) ? model.photo : successor(model.photo));
       supersede(model.card, "new card");
       target = model.card = path === "/test-card" ? { kind: "card", guid: "test-card" } : { kind: "comparison", guid };
     } else if (path === "/comparison-card") {
@@ -343,11 +381,12 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
     await s.clock.advance(item.gap);
     if (model.until && !testing()) exitTest();
     const base = model.photo;
+    const place = placeOf(base);
     const startCard = model.card;
     const button = reason === "button";
     const loses = item.name === "lost body";
     const options = { wake: reason, headers: { "X-OpenPaper-Orientation": String(sensor) } };
-    const held = !!base && visible().includes(base) && !button && !model.owed && !model.choice;
+    const held = !!base && eligible(base) && !button && !model.owed && !model.choice;
     const before = JSON.stringify([c().current, c().playlist, !!c().testCard]);
     const probeStart = now();
     probeCost = 0;
@@ -397,7 +436,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       const inTest = testing();
       const owed = model.owed && timer;
       const pressed = (button || owed) && !stepped;
-      const dueTimer = timer && !owed && !model.paused && !model.resume && !model.upgrade &&
+      const dueTimer = timer && !owed && !stays(base) && !model.resume && !model.upgrade &&
         !inTest && !!validator && validator === model.photoTag &&
         due(model.since, model.interval_min, model.night, arrival);
       const r = await s.call("GET", s.credentials.path, undefined, {
@@ -435,8 +474,8 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       // A retry can only step if this wake has yet to offer its photo.
       const card = pressed && startCard === model.card ? undefined : activeCard();
       const choice = eligibleChoice();
-      const move = !base || !visible().includes(base) || pressed || dueTimer || !!choice;
-      const guid = card?.guid ?? choice?.guid ?? (stepped ? model.photo : move ? successor(base) : base);
+      const move = !base || !eligible(base) || pressed || dueTimer || !!choice;
+      const guid = card?.guid ?? choice?.guid ?? (stepped ? model.photo : move ? successor(place) : base);
       const kind = card?.kind ?? "photo";
       const expected = guid ? op().request("paper", guid, !!card) : null;
       const fast = guid && kind !== "comparison" ? op().request("paper", guid, !!card, true) : null;
@@ -453,7 +492,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       const offered = (body || r.status === 304) && !pending && !!answer?.pixels;
       if (body && old?.digest === hash && (expected?.key === old?.key || !pixels))
         fail("I4 repeated unchanged picture");
-      if (pixels && pixels.kind !== "card" && !visible().includes(pixels.guid)) fail("I7 excluded picture");
+      if (pixels && pixels.kind !== "card" && !eligible(pixels.guid)) fail("I7 excluded picture");
       if (body && tag === validator && old?.digest !== hash) fail("I4 reused validator on changed bytes");
       if (completed && redraw) {
         metrics.redraws++;
@@ -489,19 +528,21 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
         metrics.extra++;
         fail("I3 skipped first successor or stepped twice");
       }
-      if (dueTimer && !card && !choice && base && visible().includes(base) && guid !== base) {
+      if (dueTimer && !card && !choice && base && eligible(base) && guid !== base) {
         metrics.due++;
         if (!pending && (current() !== guid || panel?.pixels?.guid !== guid)) fail("I3 due timer did not step");
       }
       if (offered && guid && answer?.pixels) {
         if (!card) {
-          if (!stepped && (move || model.resume || (model.upgrade && !model.paused) ||
-              (timer && !inTest && !model.paused && validator !== model.photoTag &&
+          if (!stepped && (move || model.resume || (model.upgrade && !stays(guid)) ||
+              (timer && !inTest && !stays(base) && validator !== model.photoTag &&
                 arrival >= model.since + model.interval_min * 60_000)))
             model.since = arrival;
           // Re-anchor on the observed offer after checking it, so a
           // historical skip cannot make every later press look wrong.
           model.photo = answer.pixels.kind === "photo" ? answer.pixels.guid : guid;
+          model.place = place;
+          if (isSent(model.photo)) metrics.own++;
           model.photoTag = answer.tag;
           stepped = true;
           supersede(model.card, "returned to photos");
@@ -528,7 +569,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       if (item.edit === 1) await patch({ interval_min: 60 });
       if (item.edit === 2 || item.edit === 3) {
         const guid = model.photo;
-        if (guid && visible().includes(guid)) {
+        if (guid && eligible(guid)) {
           await action("/next", { photo: guid });
           navigation = true;
         }
@@ -540,6 +581,21 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
     delay = 0;
     hideDuringRender = scheduleDuringRender = busy = false;
     await waitFor(() => !op().jobs.pending.size);
+  };
+
+  // The upload and everything done to a draft is the page's alone.
+  const receive = async () => {
+    const before = JSON.stringify([c().current, c().playlist, c().pictureRevision, c().pictureActions, c().testMode]);
+    const r = await s.upload(await upload);
+    assert.equal(r.status, 201);
+    const guid = r.body.guid;
+    for (const look of ["vivid", null])
+      assert.equal((await s.call("PATCH", `${page}/photos/${guid}/look`, { look })).status, 200);
+    own.add(guid);
+    if (before !== JSON.stringify([c().current, c().playlist, c().pictureRevision, c().pictureActions, c().testMode]))
+      fail("I6 a draft changed the frame");
+    inspect("draft");
+    return guid;
   };
 
   let isolated = false;
@@ -593,7 +649,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
       case "turn": sensor = (sensor + 1 + 2 * (index % 2)) % 4; await wake(item, "motion"); continue;
       case "step": await action("/next", { step: index % 2 ? 1 : -1 }); continue;
       case "again": case "choose":
-        await action("/next", { photo: name === "again" && model.photo && available.includes(model.photo) ? model.photo : guid });
+        await action("/next", { photo: name === "again" && model.photo && eligible(model.photo) ? model.photo : guid });
         if (name === "again") await wake(item, "motion");
         continue;
       case "pause": case "resume":
@@ -629,6 +685,15 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
         await wake(item, "motion");
         continue;
       }
+      case "draft": await receive(); break;
+      case "send": case "send again":
+        latest = name === "send" || !latest ? await receive() : latest;
+        await action("/next", { photo: latest });
+        if (index % 2) await wake(item, "motion");
+        continue;
+      case "take back":
+        if (latest) hide(latest);
+        break;
       case "hide":
         if (available.length > 1) hide(guid);
         break;
@@ -650,7 +715,7 @@ async function sequence(s, seed, upgrade, script = tape(seed)) {
   return { metrics, legs, shuffledDraws, violations, trace };
 }
 
-/** @param {typeof import("./openpaper.test.js").stack} stack
+/** @param {typeof import("../helpers/openpaper-stack.js").stack} stack
  * @param {typeof import("./openpaper.test.js").upgradeCaptions} upgrade */
 export function propertySequences(stack, upgrade) {
   // Keep the 300 differential tapes unchanged. This short positive
@@ -664,15 +729,43 @@ export function propertySequences(stack, upgrade) {
     assert.equal(metrics.redraws, 5);
     assert.equal(metrics.due, 1);
   });
-  for (let seed = 1; seed <= 300; seed++) {
-    test("OpenPaper properties: seed " + seed, async t => {
+  // The same for a sent photo: drawn once, then the album goes on behind
+  // the photo that was up before it (a, sent, b, sent, removed, c).
+  test("OpenPaper sequences: the property model follows a sent photo and the album's place behind it", async t => {
+    const s = await stack(t, undefined, undefined, false);
+    const script = ["first", "send", "timer", "send", "take back", "timer"]
+      .map(name => ({ name, index: 1, gap: name === "timer" ? 1_800_000 : 61_000, edit: 0, delay: 0 }));
+    const { metrics, violations, trace } = await sequence(s, 1, () => upgrade(s), script);
+    assert.deepEqual(violations, [], trace.join(" / "));
+    assert.deepEqual([metrics.own, metrics.due, metrics.redraws], [2, 1, 5]);
+    assert.match(trace.at(-1) ?? "", / c$/);
+  });
+  // One that is to stay until it is removed (PIXD-197): due timers leave it
+  // up and draw nothing, and once it is gone the album is on time again.
+  test("OpenPaper sequences: the property model keeps a sent photo that stays, and follows the album once it is removed", async t => {
+    const s = await stack(t, undefined, undefined, false, { stay: "until-removed" });
+    const script = ["first", "send", "timer", "timer", "timer", "take back", "timer", "timer"]
+      .map(name => ({ name, index: 1, gap: name === "timer" ? 1_800_000 : 61_000, edit: 0, delay: 0 }));
+    const { metrics, violations, trace } = await sequence(s, 1, () => upgrade(s), script, true);
+    assert.deepEqual(violations, [], trace.join(" / "));
+    assert.deepEqual([metrics.own, metrics.due, metrics.redraws], [4, 1, 4]);
+    assert.match(trace.at(-1) ?? "", / c$/);
+  });
+  // Seeds 1 to 300 keep their tapes. The 30 after them have the events of a
+  // sent photo in between (PIXD-174), the last 15 with one that stays
+  // (PIXD-197). Each of the two has a run of its own (package.json).
+  for (let seed = 1; seed <= 345; seed++) {
+    const more = seed > 300 ? sentEvents : [];
+    const untilRemoved = seed > 330;
+    test("OpenPaper properties: " + (more.length ? "sent photo " + (untilRemoved ? "that stays " : "") : "") + "seed " + seed, async t => {
       const start = "2026-12-10T" + (17 + seed % 5) + ":29:51Z";
-      const s = await stack(t, start, undefined, false);
-      const { metrics, legs, shuffledDraws, violations, trace } = await sequence(s, seed, () => upgrade(s));
+      const s = await stack(t, start, undefined, false, untilRemoved ? { stay: "until-removed" } : {});
+      const { metrics, legs, shuffledDraws, violations, trace } = await sequence(s, seed, () => upgrade(s), tape(seed, more), untilRemoved);
       t.diagnostic("PIXD195 " + JSON.stringify({ seed, leg: "probe", requests: legs.probe }));
       t.diagnostic("PIXD195 " + JSON.stringify({ seed, leg: "real", requests: legs.real,
         completed: legs.completed, lost: legs.lost, ...metrics, shuffledDraws }));
       assert.deepEqual(violations, [], "seed " + seed + "\n" + trace.join(" / "));
+      if (more.length) assert.ok(metrics.own, "a sent photo was on the frame");
     });
   }
 }

@@ -17,6 +17,7 @@ import { HttpError } from "../core/errors.js";
 import { HANDLED } from "../api/http-server.js";
 import { NAME, bearerOf, OPENPAPER_TEST_SLEEP_SECONDS } from "./clients.js";
 import { CACHE_PAGE_MAX, CONSUMER } from "./openpaper-admin.js";
+import { isSent, MAX_SENT_BYTES, MAX_SENT_PIXELS } from "./sent-photos.js";
 
 /** @typedef {import("../api/http-server.js").HttpServer} HttpServer */
 /** @typedef {import("../api/http-server.js").RequestContext} RequestContext */
@@ -92,6 +93,14 @@ export function registerFrameRoutes(server, frames) {
     }
   };
 
+  /** The answer to a new draft. Whoever asked and is gone will never send it nor let go of it.
+   * @param {RequestContext} ctx @param {{guid: string}} photo */
+  const drafted = async (ctx, photo) => {
+    const saved = await persisted();
+    if (ctx.res.destroyed) await frames.sent.discardDraft(ctx.params.name, photo.guid);
+    return server.answer({ ...photo, ...saved }, 201);
+  };
+
   /** @param {RequestContext} ctx */
   const auth = (ctx) => {
     checkName(ctx.params.name);
@@ -120,6 +129,8 @@ export function registerFrameRoutes(server, frames) {
       "X-OpenPaper-Sleep-Seconds": result.sleep,
     });
     ctx.res.end(unchanged || ctx.req.method === "HEAD" ? undefined : result.bmp);
+    // The frame has its answer: a sent photo it moved on from may go now.
+    frames.sent.sweep(ctx.params.name);
     return HANDLED;
   }, {
     summary: "OpenPaper L fixed picture URL; Basic auth, epd13 only. Auto chooses landscape (sensor 0/2, legacy buffer 90) or portrait (1/3, buffer 0), retaining the latest valid reading; numeric overrides retain deployed buffer turns without sensor compensation. EXIF-aware fill/white-border fit or Smart fill with protected faces and per-photo overrides; optional aspect-matching selection (near-square matches both, empty match falls back). Effective orientation changes picture key/ETag, never wake identity. Persisted 10 s probe/real GET pair uses arrival before the lock and wake-fixed headers (reason, battery, USB, charging, firmware, display), ignoring changing RSSI/orientation. Same-signature real retries with the same If-None-Match or absence keep one decision for 38 s from preparation of an answer with a body, 30 s after a 304, refreshed per retry across restart. Firmware retries only transport failures/incomplete bodies; HTTP errors end the wake. Probe preserves pointer, schedule, choices and cards. Real due timer acknowledges current ETag even after settings changes; overdue retry gets a full interval; button or page choice steps once. HEAD never steps.",
@@ -370,12 +381,14 @@ export function registerFrameRoutes(server, frames) {
     "/api/v2/frames/clients/:name",
     async (ctx) => {
       checkName(ctx.params.name);
+      const sent = clients.get(ctx.params.name).sent ?? [];
       clients.remove(ctx.params.name);
       // Renders only this frame or a page of it needed stop (render-jobs.js: claims).
       frames.renders.forget(ctx.params.name);
-      return server.answer({ ok: true, ...(await persisted()) });
+      const files = await frames.sent.discard(sent); // the photos sent to it alone go with it
+      return server.answer({ ok: true, ...files, ...(await persisted()) });
     },
-    { summary: "Remove a frame; its token stops working, and renders only it or a page of it needed stop", ok: "{ok: true, warning?} (warning: see accept)" },
+    { summary: "Remove a frame; its token stops working, and renders only it or a page of it needed stop. The photos sent to it are deleted", ok: "{ok: true, warning?} (warning: see accept; or a sent photo's file could not be deleted yet)" },
   );
 
   server.route(
@@ -392,7 +405,7 @@ export function registerFrameRoutes(server, frames) {
     {
       summary: "Choose an e-paper frame's next photo: step or guid (null: its own order); Inkplate takes it at sync, OpenPaper at its next fetch",
       body: "{step: 1 | -1} | {photo: guid | null}",
-      ok: "{next: {guid, id, previewKey, taken, index, handed} | null}",
+      ok: "{next: {guid, id, previewKey, taken, index, handed, sent?} | null} (sent: true for a photo sent to this frame alone)",
       errors: "400 invalid_choice, 404 no_images, 404 unknown_photo",
     },
   );
@@ -404,7 +417,9 @@ export function registerFrameRoutes(server, frames) {
       checkName(ctx.params.name);
       const photo = ctx.query.get("photo");
       if (photo !== null && !/^[A-Za-z0-9-]{1,64}$/.test(photo)) throw new HttpError(404, "unknown_photo", "No such photo");
-      return sendBinary(ctx, await frames.preview(ctx.params.name, photo), "image/png", "no-cache");
+      // A sent photo that was removed is not to stay in the browser's cache.
+      const shown = photo ?? (clients.get(ctx.params.name).type === "openpaper" ? frames.openpaper.previewPhoto(ctx.params.name) : null);
+      return sendBinary(ctx, await frames.preview(ctx.params.name, photo), "image/png", isSent(shown ?? "") ? "private, no-store" : "no-cache");
     },
     {
       summary: "An e-paper frame's current picture (or ?photo=<guid>), rendered with its settings; OpenPaper PNG uses the panel's measured colours",
@@ -429,7 +444,7 @@ export function registerFrameRoutes(server, frames) {
       const guid = ctx.params.file.replace(/\.jpg$/, "");
       if (!/^[A-Za-z0-9-]{1,64}$/.test(guid))
         throw new HttpError(404, "unknown_photo", "No such photo");
-      return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", "private, max-age=86400");
+      return sendBinary(ctx, await frames.thumbnail(guid), "image/jpeg", isSent(guid) ? "private, no-store" : "private, max-age=86400");
     },
     { summary: "A small JPEG of an album photo (<photoGuid>.jpg), for the page", ok: "image/jpeg" },
   );
@@ -562,8 +577,9 @@ export function registerFrameRoutes(server, frames) {
     const turn = ctx.query.get("turn") ?? "0";
     if (!["0", "90", "180", "270"].includes(turn)) throw new HttpError(400, "invalid_request", "turn is 0, 90, 180 or 270");
     const bytes = await frames.renders.picture(match[1], match[2] === "png", /** @type {0|90|180|270} */ (Number(turn)));
-    return sendBinary(ctx, bytes, match[2] === "png" ? "image/png" : "image/webp", "private, max-age=31536000, immutable");
-  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots, taken where the picture has dots to show. The address says all of it: cacheable for good. Made a few at a time behind every frame's fetch: 503 while too many wait or the renderer is busy (ask again)", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render, 503 render_pending" });
+    return sendBinary(ctx, bytes, match[2] === "png" ? "image/png" : "image/webp",
+      frames.renders.keepable(match[1], Number(turn)) ? "private, max-age=31536000, immutable" : "private, no-store");
+  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots, taken where the picture has dots to show. The address says all of it: cacheable for good, unless it is of a sent photo, which can be removed (no-store). Made a few at a time behind every frame's fetch: 503 while too many wait or the renderer is busy (ask again)", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render, 503 render_pending" });
 
   server.route("POST", "/api/v2/frames/renders/:key/retry", async (ctx) => {
     if (!/^[a-f0-9]{64}$/.test(ctx.params.key)) throw new HttpError(404, "unknown_render", "No failed render with that key");
@@ -582,5 +598,45 @@ export function registerFrameRoutes(server, frames) {
     summary: "The OpenPaper render cache by photo, the largest first, a page at a time; a test card's renders are the group \"test-card\"",
     ok: "{total, offset, limit, photos: [{guid, taken, bytes, renders: [{key,look,mixing,kind,bytes,at,frames}]}]}",
     errors: "400 invalid_request",
+  });
+
+  // --- PIXD-174, a photo sent to one OpenPaper frame (sent-photos.js). Uploading it changes nothing for the frame:
+  // its crop, its look and its preview are asked for by its guid, as an album photo's, and POST …/next {photo: guid}
+  // sends it. ---
+
+  server.route("POST", "/api/v2/frames/clients/:name/photos", async (ctx) => {
+    checkName(ctx.params.name);
+    const photo = await frames.sent.take(ctx.params.name, ctx.req);
+    return drafted(ctx, photo);
+  }, {
+    summary: "Upload one photo for this OpenPaper frame alone; it never joins the album and no other frame shows it. The answer's guid works like an album photo's in …/crops/:guid, …/photos/:guid/look, …/preview.png?photo= and …/next, which sends it: the frame shows it at its next fetch and until its next regular change, then the album goes on where it was. Kept upright, in sRGB and at most 3200 px, without any metadata. pixdcon keeps the one sent last (how long it stays, whether its date is drawn and whether the last one is kept: types.openpaper.sent of GET /api/v2/frames, the values of SENT_POLICY); one that was never sent goes after a day, or when newer ones take its place (four are kept)",
+    takes: "application/octet-stream",
+    body: `the file's bytes: JPEG, PNG or WebP (no HEIC), at most ${MAX_SENT_BYTES / 1024 ** 2} MB and ${MAX_SENT_PIXELS / 1e6} megapixels; its name and type are not asked for`,
+    ok: "201 {guid, width, height, bytes, look: null, cropped: false, warning?}",
+    errors: "400 upload_incomplete, 404 unknown_client, 409 wrong_type, 413 photo_too_large, 415 unsupported_photo | unsupported_media_type, 422 broken_photo, 500 storage_failed, 503 upload_busy",
+  });
+  server.route("DELETE", "/api/v2/frames/clients/:name/photos/:guid", async (ctx) => {
+    checkName(ctx.params.name);
+    // The frame's playback is without it at once; what is awaited is its file.
+    const removed = frames.sent.remove(ctx.params.name, ctx.params.guid);
+    frames.openpaper.prewarm(ctx.params.name);
+    return server.answer({ ok: true, ...(await removed), ...(await persisted()) });
+  }, {
+    summary: "Remove a sent photo: its file, its renders, its crop and its look. If it is still to come, the frame's own order goes on; if the frame shows it, its next fetch brings the album's next photo (without an album it keeps the picture it has)",
+    ok: "{ok: true, warning?} (warning: it is no longer shown, but its file or clients.json could not be changed yet; tried again shortly)", errors: "404 unknown_client | unknown_photo",
+  });
+  server.route("DELETE", "/api/v2/frames/clients/:name/photos/:guid/draft", async (ctx) => {
+    checkName(ctx.params.name);
+    return server.answer({ ok: true, ...(await frames.sent.discardDraft(ctx.params.name, ctx.params.guid)) });
+  }, {
+    summary: "The page closes a photo it opened: deleted when it was never chosen for the frame, kept when it was, whatever the page knows of it. Idempotent",
+    ok: "{ok: true, discarded: boolean, warning?} (warning: see …/photos/:guid)", errors: "404 unknown_client",
+  });
+  server.route("POST", "/api/v2/frames/clients/:name/photos/:guid/copy", async (ctx) => {
+    checkName(ctx.params.name);
+    return drafted(ctx, await frames.sent.again(ctx.params.name, ctx.params.guid));
+  }, {
+    summary: "Use a sent photo again: a new draft from its file, with its look and its crops. What is changed on it does not touch the photo on the frame",
+    ok: "201 {guid, width, height, bytes, look: a look or null (the frame's), cropped: whether it has a crop made by hand, warning?}", errors: "404 unknown_client | unknown_photo, 422 broken_photo (its file was damaged since), 500 storage_failed, 503 photo_unreadable | upload_busy",
   });
 }

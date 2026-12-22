@@ -129,6 +129,7 @@ import {
 } from "./parts.js";
 import { lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
 import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, drawnPhoto, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, tileRenders, typicalMs } from "./renders.js";
+import { closeSend, openSend } from "./send.js";
 import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
@@ -223,6 +224,8 @@ let asking = 0;
 /** Questions asked, and the newest one whose outcome was taken: an older answer that arrives later is dropped. */
 let asked = 0;
 let answered = 0;
+/** The newest question whose answer `data` is. */
+let told = 0;
 let nextUid = 1;
 /** @type {Map<string, Card>} */
 const cards = new Map();
@@ -363,6 +366,8 @@ function albumSay(text, tone) {
   ui.albumNote = { text, tone, until: tone === "bad" ? Infinity : Date.now() + 8000 };
 }
 
+/** Ask pixdcon how everything stands, and show it.
+ * @returns {Promise<boolean>} the page has the answer to this question, or to a later one */
 async function refresh() {
   const mine = ++asked;
   asking++;
@@ -370,7 +375,7 @@ async function refresh() {
   try {
     const answer = await call("GET", "/api/v2/frames");
     if (mine > answered) {
-      answered = mine;
+      answered = told = mine;
       data = answer;
       setFrames(answer);
       loadError = "";
@@ -385,6 +390,7 @@ async function refresh() {
     asking--;
   }
   render();
+  return told >= mine;
 }
 
 function pollEvery() {
@@ -850,8 +856,9 @@ function paintNote(slot, note) {
 /**
  * The picture's row of a frame: for an e-paper frame Choose a photo, between Previous and Next (the photo to come)
  * when the album has more than one, and under it Pause or Resume of its slideshow (PIXD-193: the iPad's toggle, its
- * glyph and its words; Choose a photo stays the one primary action); for a frame that takes commands its transport,
- * and under it what else it takes (Night now, Fetch album). Never a button for `set`. A button's glyph gives way to
+ * glyph and its words; Choose a photo stays the one primary action) and, for an OpenPaper frame, Send a photo, which
+ * needs no album (PIXD-174); for a frame that takes commands its transport, and under it what else it takes (Night
+ * now, Fetch album). Never a button for `set`. A button's glyph gives way to
  * a spinner while its request runs and to a tick when it was sent.
  *
  * @param {Card} card
@@ -871,7 +878,8 @@ function paintCommands(card) {
   const photos = Number(data.album?.photos) || 0;
   const picks = frame.capabilities.includes("images") && Boolean(data.album?.set) && photos > 0;
   const steps = picks && photos > 1;
-  const sig = picks ? `pick|${steps}${toggle ? "|toggle" : ""}` : `${commands.join(",")}|${toggle}`;
+  const sends = frame.type === "openpaper";
+  const sig = `${picks ? `pick|${steps}${toggle ? "|toggle" : ""}` : `${commands.join(",")}|${toggle}`}${sends ? "|send" : ""}`;
   // The halves of the device do the same as the buttons, for the pointer (the buttons are the keyboard's).
   for (const half of card.el.querySelectorAll(".dv-half")) {
     const side = half.getAttribute("data-side") ?? "";
@@ -911,14 +919,16 @@ function paintCommands(card) {
       row = [...(commands.includes("prev") ? [button("prev")] : []), ...main, ...(commands.includes("next") ? [button("next")] : [])].join("");
       rest = commands.filter((c) => !["prev", "next", "pause", "resume"].includes(c)).map(button).join("");
     }
+    if (sends) rest += `<button class="btn fb" type="button" data-act="send" data-name="${name}" aria-haspopup="dialog"><span>Send a photo</span></button>`;
     keepFocus(/** @type {HTMLElement} */ (slot.parentElement), () => {
       slot.innerHTML = row;
       more.innerHTML = rest;
     });
+    slot.hidden = !row;
     setAttr(slot, "aria-label", picks ? "Choose the photo it shows next" : "Slideshow");
     more.hidden = !rest;
   }
-  cq(card, ".fp-pic").hidden = !picks && commands.length === 0;
+  cq(card, ".fp-pic").hidden = !picks && !sends && commands.length === 0;
   // In a dark night Next, Previous and Resume wake the frame for a while; Pause does not. Their names say so.
   const wakes = (/** @type {string} */ command) => (frame.state?.screen === "off" && ["next", "prev", "resume"].includes(command) ? " · wakes the frame" : "");
   const button = slot.querySelector("[data-toggle]") ?? more.querySelector("[data-toggle]");
@@ -1160,8 +1170,9 @@ function paintPickerLook(card, can) {
  * choice names the frame's look, its value is the photo's own look or none.
  *
  * @param {Card} card @param {HTMLSelectElement} select @param {string} guid the photo, "" for none @param {boolean} can
+ * @param {string|null} [own] the photo's own look, from whoever knows better than the overview (Send a photo)
  */
-function lookField(card, select, guid, can) {
+function lookField(card, select, guid, can, own = guid ? card.frame.photoLooks?.[guid] : null) {
   const frame = card.frame;
   const first = select.options[0];
   const text = `As the frame: ${lookOf(frame.settings?.look).name}`;
@@ -1170,7 +1181,7 @@ function lookField(card, select, guid, can) {
   // would take the keyboard away). Another photo's save says nothing here.
   const saving = guid ? card.looks.get(guid) : undefined;
   if (!saving) select.disabled = !can;
-  const value = saving ? (saving.want ?? "") : (guid && frame.photoLooks?.[guid]) || "";
+  const value = (saving ? saving.want : own) ?? "";
   if (select.value !== value) select.value = value;
 }
 
@@ -1429,6 +1440,120 @@ async function choosePhoto(card) {
   // A chooser opened anew meanwhile stays open: it takes a choice again now (updateCard paints it).
   if (data) updateCard(card, card.frame, Date.now());
   await refresh();
+}
+
+/**
+ * "Send a photo" (PIXD-174, send.js): the dialog asks for the photo, and what it does to the frame's picture goes
+ * through here: the look as the chooser saves one, Send and Remove as below.
+ *
+ * @param {Card} card
+ */
+function openSendFor(card) {
+  openSend(card.el, card.frame, {
+    policy: data?.types?.openpaper?.sent,
+    send: (guid, stop, unsure) => sendPhoto(card, guid, stop, unsure),
+    remove: (guid, stop, unsure) => removeSent(card, guid, stop, unsure),
+    saveLook: (guid, look) => savePhotoLook(card, guid, look),
+    lookField: (select, guid, can, own) => lookField(card, select, guid, can, own),
+    refresh,
+  });
+}
+
+/**
+ * How everything stands after a request. When it failed, its answer may be all that got lost: pixdcon knows whether it
+ * was carried out, and until it says so nobody else does. So this goes on asking, and ends only with what it said.
+ *
+ * @param {unknown} failed why the request failed, null when it did not
+ * @param {AbortSignal|undefined} stop nobody waits for it any more
+ * @param {() => void} unsure pixdcon does not answer: it may have been carried out or not
+ */
+async function settle(failed, stop, unsure) {
+  while (!(await refresh()) && failed && !stop?.aborted) {
+    unsure();
+    await new Promise((done) => {
+      setTimeout(done, POLL_BUSY_MS);
+      stop?.addEventListener("abort", done, { once: true });
+    });
+  }
+}
+
+/**
+ * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo.
+ *
+ * @param {Card} card @param {string} guid @param {AbortSignal} stop nobody waits for it any more
+ * @param {() => void} unsure pixdcon does not answer: it may have been sent or not
+ * @throws why it was not sent; stopped before it was known, why nobody knows
+ */
+async function sendPhoto(card, guid, stop, unsure) {
+  if (card.picking) throw new Error("another request about this frame's picture is still running");
+  const name = card.frame.name;
+  /** @type {unknown} */
+  let failed = null;
+  card.picking = true;
+  try {
+    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: guid });
+    const entry = data?.render?.frames?.[name];
+    if (entry) entry.next = answer.next ?? null;
+    card.cmdNote = answer.next ? null : { text: "The frame shows that photo now.", tone: "ok", until: Date.now() + 6000 };
+  } catch (error) {
+    failed = error;
+  } finally {
+    card.picking = false;
+  }
+  if (!failed && data && cards.get(name) === card) updateCard(card, card.frame, Date.now());
+  await settle(failed, stop, unsure);
+  if (failed && !card.frame.sent?.some((/** @type {any} */ photo) => photo.guid === guid && photo.sentAt !== null)) throw failed;
+}
+
+/**
+ * A sent photo is deleted in pixdcon. One that waits for the frame no longer comes; one the frame shows gives way to
+ * the album with its next fetch.
+ *
+ * @param {Card} card @param {string} guid @param {AbortSignal|undefined} stop nobody waits for it any more
+ * @param {() => void} unsure pixdcon does not answer: it may be removed or not
+ * @returns {Promise<string>} what is left to say ("" for nothing)
+ * @throws why it was not removed; stopped before it was known, why nobody knows
+ */
+async function removeSent(card, guid, stop, unsure) {
+  if (card.picking) throw new Error("another request about this frame's picture is still running");
+  card.picking = true;
+  /** @type {unknown} */
+  let failed = null;
+  let left = "";
+  const removed = () => {
+    card.cmdNote = left
+      ? { text: left, tone: "bad", until: Date.now() + 10_000 }
+      : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000 };
+  };
+  try {
+    const answer = await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos/${encodeURIComponent(guid)}`);
+    if (typeof answer.warning === "string") left = answer.warning;
+    removed();
+  } catch (error) {
+    failed = error;
+  } finally {
+    card.picking = false;
+  }
+  await settle(failed, stop, unsure);
+  if (!failed) return left;
+  if (card.frame.sent?.some((/** @type {any} */ photo) => photo.guid === guid)) throw failed;
+  removed();
+  if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
+  return left;
+}
+
+/** "Remove" under the picture. @param {Card} card @param {string} guid */
+async function removeDrawn(card, guid) {
+  if (card.picking || card.removing) return;
+  const say = (/** @type {string} */ text) => {
+    card.cmdNote = { text, tone: "bad", until: Date.now() + 20_000 };
+    if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
+  };
+  try {
+    await removeSent(card, guid, undefined, () => say("pixdcon does not answer. Checking whether the photo was removed…"));
+  } catch (error) {
+    say(`Not removed: ${reason(error)}`);
+  }
 }
 
 /**
@@ -2772,6 +2897,8 @@ async function onClick(event) {
   else if (!card) return;
   else if (act?.startsWith("op-")) await openPaperAction(act, card);
   else if (act === "choose") await openPicker(card);
+  else if (act === "send") openSendFor(card);
+  else if (act === "sent-remove") await removeDrawn(card, button.dataset.guid ?? "");
   else if (act?.startsWith("pp-")) await pickerClick(card, button, /** @type {MouseEvent} */ (event).detail);
   // OpenPaper's renders (PIXD-190): the comparison once it is up, a failed render tried again, the cache, Fine-tune's reset.
   else if (act === "cp-back" || act === "cp-use") await compareAction(act, card, button);
@@ -3051,8 +3178,9 @@ function mount(target) {
 function place() {
   // The page changed: what was being typed is committed now; the field may be gone without a change event (PIXD-146).
   for (const card of cards.values()) void card.saver.commitDrafts();
-  // … and an open photo chooser closes: its dialog would not survive the part's move.
+  // … and an open photo chooser closes: its dialog would not survive the part's move. So does Send a photo.
   for (const card of cards.values()) closePicker(card);
+  closeSend();
   const slot = document.querySelector("[data-wall-frames]");
   if (!root || !pairing || !slot) return;
   // Already in its slot: the Display Admin may have switched it between frames and tabs (attributes on the slot,
