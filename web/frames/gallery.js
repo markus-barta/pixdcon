@@ -713,8 +713,11 @@ export function createGallery(el, page) {
     slot(".gv-self").textContent = paper.length && others.length ? `${listed(others)} ${others.length === 1 ? "goes" : "go"} through the album by ${others.length === 1 ? "itself" : "themselves"}.` : "";
     const note = !busy && open.note?.of === guid ? open.note.said : null;
     const text = slot(".gv-note");
+    const inNote = text.contains(document.activeElement);
     setAttr(text, "data-tone", note?.tone ?? null);
     setHtml(text, note ? `${icon(note.tone === "bad" ? "alert" : "check")}<span>${esc(note.text)}</span>${note === said && note.undo ? '<button class="link" type="button" data-ga="undo">Undo</button>' : ""}` : "");
+    // Undo goes with the step it takes back: the keyboard stays in this view.
+    if (inNote && !text.contains(document.activeElement)) slot("h3").focus();
   }
 
   /** How something done in a photo's own view went: said there while that photo is open, else, when it did not go

@@ -3320,6 +3320,15 @@ test("frames: Undo (PIXD-212) of a photo that an Inkplate was handed as its next
   await page.post({ undo: "slip-0003" });
   assert.equal(await next(), null, "it is on the frame: nothing is to come");
 
+  // Also when it has gone on by hand to the one after it, each said without a sync.
+  await shows((await list()).find((/** @type {string} */ id) => !id.startsWith("11111111")));
+  await call("POST", "/api/v2/frames/clients/inkplate6/next", { body: { photo: HID_A } });
+  await page.post({ step: "slip-0005", changes: [{ hide: true, frames: "all", photos: [HID_A] }] });
+  await shows(again[0]);
+  await shows(again[1]);
+  assert.deepEqual([(await page.post({ undo: "slip-0005" })).body.hidden, await next()], [[], null]);
+  await shows(again[0]);
+
   // What it said before is no such word: it reported this photo, went on by itself, and it is chosen to come again.
   const showing = async () => (await call("GET", "/api/v2/frames")).body.render.frames.inkplate6.showing.guid;
   for (let hours = 0; (await showing()) === HID_A && hours < 48; hours += 1) await clock.advance(3600_000);

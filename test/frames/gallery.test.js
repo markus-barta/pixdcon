@@ -356,6 +356,12 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   assert.deepEqual([await g.hidden(), row("").getAttribute("aria-checked"), row("ink").getAttribute("aria-checked")], [["1 ink"], "mixed", "false"]);
   assert.match(dialog().querySelector(".gv-note").shown, /^Hidden on Kitchen\. .*Undo$/);
   assert.deepEqual([line("ink").querySelector("button").getAttribute("aria-disabled"), line("ink").querySelector("small").textContent], ["true", "Hidden on this frame"]);
+  // Undo by the keyboard: its button goes, the keyboard stays in the view.
+  const undo = dialog().querySelector('.gv-note [data-ga="undo"]');
+  undo.focus();
+  await g.click(undo);
+  assert.deepEqual([await g.hidden(), doc.activeElement === dialog().querySelector("h3")], [[], true]);
+  await g.click(row("ink"));
   await g.click(line("ink").querySelector("button"));
   assert.deepEqual(g.state.chosen, [], "it takes no click");
   await g.click(line("paper").querySelector("button"));
