@@ -3307,7 +3307,7 @@ test("frames: the page hides photos (PIXD-200): all or nothing: one entry that i
   const meta = (/** @type {string} */ method, /** @type {string} */ path) => declared.routes().find((route) => route.method === method && route.path === path)?.meta;
   for (const path of ["/api/v2/frames/hidden/hide", "/api/v2/frames/hidden/show"]) {
     assert.match(meta("POST", path)?.body ?? "", /\{entries: \[\{photo: <photoGuid>, scope.*\(1 to 1000/, path);
-    assert.match(meta("POST", path)?.ok ?? "", /\{ok: true, rev, changed: \[\{guid, scope, frame, at, taken\}\], (?:kept: \[the same\], )?warning\?\}/, path);
+    assert.match(meta("POST", path)?.ok ?? "", /\{ok: true, rev, changed: \[\{guid, scope, frame, at, taken\}\], (?:kept: \[the same\], remaining: \[the same\], )?warning\?\}/, path);
     assert.match(meta("POST", path)?.summary ?? "", /All or nothing.*The lists change once/, path);
     assert.match(meta("POST", path)?.errors ?? "", /^400 invalid_request, 404 unknown_client, 409 step_reused/, path);
   }
@@ -3545,4 +3545,28 @@ test("frames: the page hides photos (PIXD-200 r3, 2): a step id asked for again 
   const declared = new HttpServer({ port: 0, webRoot, logger: quiet });
   registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
   for (const path of [hide, show]) assert.match(declared.routes().find((route) => route.path === path)?.meta.errors ?? "", /409 step_reused/, path);
+});
+
+test("frames: the page shows photos again (PIXD-208): the answer lists every entry the named photos still have, in any place and whoever made it, and no other photo's", async (t) => {
+  const { call, clock, pair, frames } = await stack(t);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  const A = "11111111-AAAA-4000-8000-000000000001", B = "22222222-BBBB-4000-8000-000000000002", C = "33333333-CCCC-4000-8000-000000000003";
+  const hide = "/api/v2/frames/hidden/hide", show = "/api/v2/frames/hidden/show";
+  const mine = { scope: "frame", frame: "inkplate6" };
+  // One window hides A and B for one frame; another then hides A and C for all frames.
+  const step = (await call("POST", hide, { body: { entries: [{ photo: A, ...mine }, { photo: B, ...mine }] } })).body.changed;
+  const t0 = step[0].at;
+  await clock.advance(60_000);
+  await call("POST", hide, { body: { entries: [{ photo: A, scope: "all" }, { photo: C, scope: "all" }] } });
+  const undone = await call("POST", show, { body: { entries: step.map((/** @type {any} */ h) => ({ photo: h.guid, ...mine, at: h.at })) } });
+  assert.deepEqual([undone.status, undone.body.changed.map((/** @type {any} */ h) => h.guid), undone.body.kept], [200, [A, B], []]);
+  assert.deepEqual(undone.body.remaining, [{ guid: A, scope: "all", frame: null, at: t0 + 60_000, taken: "2023-07-01" }], "A still, C is not of this step");
+  // An entry that is kept is one of them; a photo shown again wherever it is hidden has none.
+  const kept = await call("POST", show, { body: { entries: [{ photo: A, scope: "all", at: t0 }] } });
+  assert.deepEqual([kept.body.changed, kept.body.kept.length, kept.body.remaining], [[], 1, kept.body.kept]);
+  const all = await call("POST", show, { body: { entries: [{ photo: A }] } });
+  assert.deepEqual([all.body.changed.length, all.body.remaining], [1, []]);
+  // Nothing was there to take away: what is left is said all the same, also for one photo in the body itself.
+  const one = await call("POST", show, { body: { photo: C, ...mine } });
+  assert.deepEqual([one.body.changed, one.body.remaining.map((/** @type {any} */ h) => `${h.guid} ${h.scope}`), frames.clients.hiddenEntries().length], [[], [`${C} all`], 1]);
 });

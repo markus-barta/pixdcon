@@ -850,7 +850,8 @@ test("photo chooser (OpenPaper): each tile says which renders the photo has, the
     /** @type {Array<{path: string, release: (fail?: string) => void}>} */
     const held = [];
     const state = { hold: false, fail: "", painted: 0, refreshed: 0 };
-    const run = runInNewContext(`${sendPhotoLook}\n${savePhotoLook}\n${setPhotoLook}\nsetPhotoLook`, {
+    const run = runInNewContext(`${sendPhotoLook}\n${savePhotoLook}\n${functionSource(source, "lookNoteOnCard")}\n${setPhotoLook}\nsetPhotoLook`, {
+      data: null, cards: new Map(),
       call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
         requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
         if (method === "PATCH" && state.hold) {

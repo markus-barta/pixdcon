@@ -399,58 +399,65 @@ export function undoEntries(changed) {
 const sameEntry = (a, b) => a.guid === b.guid && a.scope === b.scope && (a.frame ?? null) === (b.frame ?? null);
 
 /**
- * The hidden list after a change, from the list before it and what the change's answer says: what it changed, and
- * what it kept (an entry an Undo named with another time than it has: it is there, as pixdcon has it now, whatever
- * this list knew of it). The view shows this until an overview that was asked after the change is in.
+ * The hidden list after a change, from the list before it and what the change's answer says: what it changed, and,
+ * of a change that showed photos again, every entry those photos still have (`remaining`), whatever this list knew
+ * of them. The view shows this until an overview that was asked after the change is in.
  *
  * @param {HiddenRow[]} rows @param {boolean} hid the change hid photos (else it showed them again) @param {HiddenRow[]} changed
- * @param {HiddenRow[]} [kept]
+ * @param {HiddenRow[]} [remaining]
  * @returns {HiddenRow[]}
  */
-export function applyChanged(rows, hid, changed, kept = []) {
-  const after = hid ? [...rows, ...changed.filter((added) => !rows.some((row) => sameEntry(row, added)))] : rows.filter((row) => !changed.some((gone) => sameEntry(row, gone)));
-  return kept.length ? [...after.filter((row) => !kept.some((one) => sameEntry(row, one))), ...kept] : after;
+export function applyChanged(rows, hid, changed, remaining) {
+  if (hid) return [...rows, ...changed.filter((added) => !rows.some((row) => sameEntry(row, added)))];
+  if (!remaining) return rows.filter((row) => !changed.some((gone) => sameEntry(row, gone)));
+  const told = new Set([...changed, ...remaining].map((row) => row.guid));
+  return [...rows.filter((row) => !told.has(row.guid)), ...remaining];
 }
 
 /**
- * What Undo of a step that hid says, true for each photo (PIXD-200 r3): a photo is shown again only when it is
- * hidden nowhere now. One the step hid in a second place is still hidden in the first.
+ * What Undo of a step that hid says, true for each photo (PIXD-200 r3, PIXD-208). A photo is shown again only when
+ * it is hidden nowhere now. One that is hidden where it was before the step is still hidden there; one that was
+ * hidden after the step, in any place, was hidden again meanwhile from somewhere else.
  *
- * @param {HiddenRow[]} changed the entries Undo took away @param {HiddenRow[]} rows the hidden list after it
- * @returns {string} "" when it took nothing away
+ * @param {HiddenRow[]} step the entries the undone step made
+ * @param {HiddenRow[]} gone those Undo took away
+ * @param {HiddenRow[]} rows what is hidden after it, by pixdcon's own word (its answer, or an overview)
+ * @param {boolean} [lost] the answer of Undo got lost: an overview shows that it was carried out
+ * @returns {string}
  */
-export function shownAgainText(changed, rows) {
+export function undoneText(step, gone, rows, lost = false) {
   const places = hiddenPlaces(rows);
-  const guids = [...new Set(changed.map((row) => row.guid))];
+  const later = new Set(step.filter((made) => rows.some((row) => row.guid === made.guid && (row.at > made.at || sameEntry(row, made)))).map((row) => row.guid));
+  const guids = [...new Set(gone.map((row) => row.guid))].filter((guid) => !later.has(guid));
   const still = guids.filter((guid) => places.has(guid)).length;
   const back = guids.length - still;
   const count = (/** @type {number} */ n) => `${grouped(n)} ${n === 1 ? "photo" : "photos"}`;
-  return [...(back ? [`${count(back)} shown again`] : []), ...(still ? [`${count(still)} still hidden where ${still === 1 ? "it was" : "they were"} hidden before`] : [])].join(", ");
+  const did = [...(back ? [`${count(back)} shown again`] : []), ...(still ? [`${count(still)} still hidden where ${still === 1 ? "it was" : "they were"} hidden before`] : [])].join(", ");
+  const undone = lost ? "pixdcon did not answer, but it is undone now" : "Undone";
+  const text = gone.length ? `${undone}${did ? `: ${did}` : ""}.` : later.size ? "Not undone." : "Nothing was left to undo.";
+  return later.size ? `${text} ${count(later.size)} ${later.size === 1 ? "was" : "were"} hidden again from somewhere else meanwhile and ${later.size === 1 ? "stays" : "stay"} hidden.` : text;
 }
 
 /**
- * The album photo a frame says it shows (the iPad reports its photo itself; pixdcon has no estimate of it), found by
- * its id in any spelling.
+ * The album photo a frame says it shows (the iPad reports its photo itself; pixdcon has no estimate of it). pixdcon
+ * finds it by the reported id, in any spelling and also from before the album changed its source (`photoGuid`).
  *
  * @param {any} frame @param {Array<{guid: string}>} photos the album's
  * @returns {string} its guid as the album spells it, "" when the frame reports none of these photos
  */
 export function reportedPhoto(frame, photos) {
-  const id = frame?.state?.photo?.id;
-  if (typeof id !== "string" || !id) return "";
-  const key = (/** @type {string} */ guid) => guid.replace(/-/g, "").toUpperCase();
-  return photos.find((photo) => key(photo.guid) === key(id))?.guid ?? "";
+  return photos.find((photo) => photo.guid === frame?.photoGuid)?.guid ?? "";
 }
 
 /**
  * Was a request carried out although its answer did not arrive? Yes when the list now holds everything it asked to
- * hide, or nothing of what it asked to show again.
+ * hide, or nothing of what it asked to show again (an entry named with its time is gone when another has its place).
  *
- * @param {boolean} hid @param {Array<{photo: string, scope?: string, frame?: string}>} entries @param {HiddenRow[]} rows the list now
+ * @param {boolean} hid @param {Array<{photo: string, scope?: string, frame?: string, at?: number}>} entries @param {HiddenRow[]} rows the list now
  */
 export function carriedOut(hid, entries, rows) {
-  const there = (/** @type {{photo: string, scope?: string, frame?: string}} */ entry) =>
-    rows.some((row) => row.guid === entry.photo && (entry.scope === undefined || (row.scope === entry.scope && (row.frame ?? null) === (entry.frame ?? null))));
+  const there = (/** @type {{photo: string, scope?: string, frame?: string, at?: number}} */ entry) =>
+    rows.some((row) => row.guid === entry.photo && (entry.scope === undefined || (row.scope === entry.scope && (row.frame ?? null) === (entry.frame ?? null))) && (hid || entry.at === undefined || row.at === entry.at));
   return entries.length > 0 && (hid ? entries.every(there) : !entries.some(there));
 }
 

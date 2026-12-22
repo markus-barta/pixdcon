@@ -895,8 +895,11 @@ export class FramesService {
         skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
         unreadablePhotos: this.openpaper.selection(client.name).passed,
         cardKey:client.testCard ? `${this.openpaper.comparisonPhoto(client.name) ? "comparison" : "test"}-${this.openpaper.key(client.name,this.openpaper.comparisonPhoto(client.name)??"test-card")}-${client.settingsRev}` : null,
-      } : client.type === "ipad" && this.clients.get(client.name).settings.fit === "smart"
-        ? { ...client, smartPreview: this.#tabletPreview(client.name) } : client),
+      } : client.type === "ipad" ? {
+        ...client,
+        photoGuid: this.#reportedGuid(client.state),
+        ...(this.clients.get(client.name).settings.fit === "smart" ? { smartPreview: this.#tabletPreview(client.name) } : {}),
+      } : client),
       pairing: this.clients.pendingPairing(),
       // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
       hidden: this.#hiddenRows(this.clients.hiddenEntries()),
@@ -956,6 +959,24 @@ export class FramesService {
     return /^[0-9A-F]{32}$/.test(key) ? `${key.slice(0, 8)}-${key.slice(8, 12)}-${key.slice(12, 16)}-${key.slice(16, 20)}-${key.slice(20)}` : key;
   }
 
+  /** @param {string} key a photo's key as the left-out lists have it (clients.js hiddenKey) @returns {string} the album's photoGuid for it, from whichever source the album is, else as #guidOfKey */
+  #albumGuid(key) {
+    const legacy = this.clients.legacyGuids.get(key);
+    return legacy && this.deps.album.photo(legacy) ? legacy : this.#guidOfKey(key);
+  }
+
+  /**
+   * The album photo a frame reports to show, for the page (PIXD-208): also one it names by the id the photo had
+   * before the album changed its source (clients.js migrateHidden).
+   * @param {any} state the frame's own state @returns {string|null} its guid in the album now, null when the album has none of that id
+   */
+  #reportedGuid(state) {
+    const key = this.#keyOf(state?.photo?.id);
+    if (key === null) return null;
+    const guid = this.#albumGuid(this.clients.hiddenKey(key));
+    return this.deps.album.photo(guid) ? guid : null;
+  }
+
   /** @param {string} name @returns {(guid: string) => boolean} whether this frame leaves the photo out (every frame's list or its own) */
   #leftOut(name) {
     const keys = this.clients.hiddenFor(name);
@@ -1012,8 +1033,9 @@ export class FramesService {
    * before (PIXD-139). An entry that is not there changes nothing.
    *
    * @param {unknown} body {entries: [{photo, scope?, frame?}]} | {photo, scope, frame?}
-   * @returns {{ok: true, rev: number, changed: HiddenRow[]}} `changed`: the entries that went, with the time each
-   *   was left out at, so they can be put back as they were
+   * @returns {{ok: true, rev: number, changed: HiddenRow[], kept: HiddenRow[], remaining: HiddenRow[]}} `changed`:
+   *   the entries that went, with the time each was left out at, so they can be put back as they were; `kept`: those
+   *   named with another time than they have; `remaining`: every entry the named photos still have, in any place
    * @throws {HttpError} 400 invalid_request, 404 unknown_client; nothing is changed then
    */
   showAgain(body) {
@@ -1021,14 +1043,14 @@ export class FramesService {
     return this.#once("show", b, () => {
       // One photo, named in the body itself, is a list of one (the form of PIXD-139, as before).
       // (As before, that form's "all" is for all frames whatever else the body names.)
-      const { gone, kept } = this.clients.unhideAll(
-        b?.entries === undefined
-          ? this.#hiddenEntries({ entries: [b?.scope === "all" ? { photo: b.photo, scope: "all" } : { photo: b?.photo, scope: b?.scope, frame: b?.frame }] })
-          : this.#hiddenEntries(b, { anywhere: true }),
-        MAX_HIDDEN_ENTRIES,
-      );
+      const entries = b?.entries === undefined
+        ? this.#hiddenEntries({ entries: [b?.scope === "all" ? { photo: b.photo, scope: "all" } : { photo: b?.photo, scope: b?.scope, frame: b?.frame }] })
+        : this.#hiddenEntries(b, { anywhere: true });
+      const { gone, kept } = this.clients.unhideAll(entries, MAX_HIDDEN_ENTRIES);
+      const named = new Set(entries.map(({ key }) => this.clients.hiddenKey(key)));
+      const remaining = this.clients.hiddenEntries().filter(({ key }) => named.has(key));
       for (const { key, frame } of gone) this.#logHidden("the page shows again", key, frame === null ? "on every frame" : `on ${frame}`);
-      return { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: this.#hiddenRows(gone), kept: this.#hiddenRows(kept) };
+      return { ok: /** @type {const} */ (true), rev: this.clients.hidden.rev, changed: this.#hiddenRows(gone), kept: this.#hiddenRows(kept), remaining: this.#hiddenRows(remaining) };
     });
   }
 
@@ -1125,16 +1147,15 @@ export class FramesService {
 
   /**
    * Left-out entries as the page gets them: the photo in the album's spelling, where, since when, and the day it
-   * was taken (null for a photo no longer in the album). The overview's `hidden` and a change's `changed`.
+   * was taken (null for a photo no longer in the album). The overview's `hidden` and a change's `changed`, `kept`
+   * and `remaining`.
    *
    * @param {import("./clients.js").HiddenEntry[]} entries
    * @returns {HiddenRow[]}
    */
   #hiddenRows(entries) {
-    const inAlbum = new Set(this.deps.album.photos().map((photo) => photo.guid));
     return entries.map(({ key, ...row }) => {
-      const legacy = this.clients.legacyGuids.get(key);
-      const guid = legacy && inAlbum.has(legacy) ? legacy : this.#guidOfKey(key);
+      const guid = this.#albumGuid(key);
       return { guid, ...row, taken: this.deps.album.photo(guid)?.taken ?? null };
     });
   }
