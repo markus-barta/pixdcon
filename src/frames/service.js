@@ -1053,11 +1053,14 @@ export class FramesService {
    * answer. The last MAX_HIDDEN_STEPS steps are kept for that and for Undo, in memory alone: after a restart, or that
    * many steps later, a step cannot be undone any more, and a repeat is a new step.
    *
-   * @param {unknown} body {step, changes: [{hide, frames: "all"|[name], photos: [photoGuid]}]} | {step, undo: <step id>}
+   * A step that was worked out from what the lists said (a copy, a swap) names their number (`rev`): it is taken only
+   * while they are still that.
+   *
+   * @param {unknown} body {step, rev?, changes: [{hide, frames: "all"|[name], photos: [photoGuid]}]} | {step, undo: <step id>}
    * @returns {{ok: true, rev: number, changed: string[], kept: string[], hidden: HiddenRow[]}} `changed`: the photos
    *   whose places changed; `kept`: photos an Undo left alone, since they were changed after its step; `hidden`: the
    *   whole list as it is now, like the overview's
-   * @throws {HttpError} 400 invalid_request, 404 unknown_client, 409 step_reused | step_unknown; nothing is changed then
+   * @throws {HttpError} 400 invalid_request, 404 unknown_client, 409 step_reused | step_unknown | hidden_changed; nothing is changed then
    */
   setHidden(body) {
     const b = /** @type {any} */ (body);
@@ -1069,6 +1072,8 @@ export class FramesService {
     const known = this.#hiddenSteps.get(b.step);
     if (known && known.asked !== asked) throw new HttpError(409, "step_reused", "This step id was used for another request");
     if (known) return known.answer;
+    if (b.rev !== undefined && b.rev !== this.clients.hidden.rev)
+      throw new HttpError(409, "hidden_changed", "Photos were hidden or shown again meanwhile");
     /** @type {string[]} */
     let kept = [];
     let moves;

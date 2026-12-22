@@ -80,8 +80,9 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @typedef {{key: string, scope: "all"|"frame", frame: string|null, at: number}} HiddenEntry */
 /** Where one photo is left out: of every frame (since when, null when it is not), and of which frames by their own lists.
  * @typedef {{all: number|null, frames: Map<string, number>}} HiddenPlace */
-/** What a frame was to show before a photo of it was hidden, and after: its choice and its card (`playOf`).
- * @typedef {{name: string, before: string, after: string}} PlayMove */
+/** What a frame lost when a photo was hidden: the choice of it to come next, or the comparison of it; and the number of
+ * the last decision made for that frame until then (`decided`).
+ * @typedef {{name: string, kind: "choice"|"comparison", guid: string, decided: number}} PlayMove */
 /** One photo whose places a change moved: where it was left out, where it is now, the number of that move (a later one
  * has another), and the frames that lost a choice or a comparison of it.
  * @typedef {{key: string, was: HiddenPlace, now: HiddenPlace, tick: number, plays: PlayMove[]}} HiddenMove */
@@ -206,12 +207,6 @@ function reviveHidden(raw, names) {
   return { rev: Number.isInteger(raw?.rev) && raw.rev >= 0 ? raw.rev : 0, all: entries(raw?.all), frames };
 }
 
-/** What a frame is to show, as `withdraw` changes it: the choice with its place in the playlist, the card, and what
- * waits for the frame. */
-const PLAY = /** @type {const} */ (["playlist", "testCard", "comparisonPhoto", "pictureActions"]);
-/** @param {Playback} state @returns {string} */
-const playOf = (state) => JSON.stringify(PLAY.map((key) => state[key] ?? null));
-
 /** @param {HiddenPlace} place @param {string} name @returns {boolean} the frame leaves the photo out */
 const leavesOut = (place, name) => place.all !== null || place.frames.has(name);
 
@@ -333,6 +328,9 @@ export class FrameClients {
      * was made, also when the later ones left the lists as they were. @type {Map<string, number>} */
     this.moved = new Map();
     this.moves = 0;
+    /** How many decisions on what a frame shows were made since the start: a choice of the next photo or its end, a card
+     * or its end. Undo gives back what a hidden photo lost only while none was made since. @type {WeakMap<ClientRecord, number>} */
+    this.decided = new WeakMap();
     /** One canonical row per scope. Preserve the exact old GUID for independent iPad syncs.
      * @type {Map<string,string>} 2026ff key -> legacy photoGuid */
     this.legacyGuids = new Map();
@@ -735,10 +733,16 @@ export class FrameClients {
     return before ? [client, before] : [client];
   }
 
+  /** @param {ClientRecord} client @returns {number} */
+  #decisions(client) {
+    return this.decided.get(client) ?? 0;
+  }
+
   /** @param {string} name @param {boolean} enabled @param {string|null} [photo] */
   openPaperCard(name, enabled, photo = null) {
     const client = this.get(name);
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "Only OpenPaper has this test card");
+    this.decided.set(client, this.#decisions(client) + 1);
     for (const state of this.#playbacks(client)) {
       cancelPending(state, target => target.kind !== "photo" || (enabled && !target.guid));
       state.testCard = enabled;
@@ -989,17 +993,17 @@ export class FrameClients {
       // (A frame removed meanwhile took its own list with it.)
       [place.all, place.frames] = [was.all, new Map([...was.frames].filter(([name]) => this.clients.has(name)))];
     });
-    // The last one lost comes back first: each is put back on what the one before it left.
-    for (const { key, plays } of [...back.values()].reverse())
-      for (const { name, before, after } of plays) {
-        const client = this.clients.get(name);
-        if (!client || leavesOut(this.#placeOf(this.hiddenKey(key)), name)) continue;
-        for (const state of this.#playbacks(client))
-          if (playOf(state) === after) JSON.parse(before).forEach((/** @type {any} */ value, /** @type {number} */ i) => {
-            if (value === null && PLAY[i] !== "comparisonPhoto") delete state[PLAY[i]];
-            else /** @type {any} */ (state)[PLAY[i]] = value;
-          });
-      }
+    // What a frame lost with a photo is decided for it anew, unless something else was decided since. All of it is
+    // looked at first: giving one back is a decision too.
+    const lost = [...back.values()].flatMap(({ key, plays }) => plays.filter(({ name, decided }) => {
+      const client = this.clients.get(name);
+      return client && this.#decisions(client) === decided && !leavesOut(this.#placeOf(this.hiddenKey(key)), name);
+    }));
+    for (const { name, guid } of lost.filter(({ kind }) => kind === "choice")) {
+      this.chooseNext(name, guid);
+      this.openPaperAction(name, "Choose photo");
+    }
+    for (const { name, guid } of lost.filter(({ kind }) => kind === "comparison")) this.openPaperCard(name, true, guid);
     return { moves: done, kept };
   }
 
@@ -1051,10 +1055,10 @@ export class FrameClients {
       for (const [name, client] of this.clients)
         if (leavesOut(now, name) && !leavesOut(was, name))
           for (const state of this.#playbacks(client)) {
-            const before = playOf(state);
-            withdraw(state, (one) => this.hiddenKey(legacyKey(one)) === key, this.#choose);
-            const after = playOf(state);
-            if (before !== after) plays.push({ name, before, after });
+            const mine = (/** @type {string|null|undefined} */ guid) => Boolean(guid) && this.hiddenKey(legacyKey(/** @type {string} */ (guid))) === key;
+            for (const [kind, guid] of /** @type {const} */ ([["choice", state.playlist.next], ["comparison", state.comparisonPhoto]]))
+              if (guid && mine(guid) && !plays.some((play) => play.name === name && play.kind === kind)) plays.push({ name, kind, guid, decided: this.#decisions(client) });
+            withdraw(state, mine, this.#choose);
           }
       this.moves += 1;
       this.moved.set(key, this.moves);
@@ -1813,6 +1817,7 @@ export class FrameClients {
    * @param {string} name @param {string|null} guid
    */
   chooseNext(name, guid) {
+    this.decided.set(this.get(name), this.#decisions(this.get(name)) + 1);
     for (const state of this.#playbacks(this.get(name))) this.#choose(state, guid);
     this.#dirty();
   }

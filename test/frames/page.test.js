@@ -1770,7 +1770,7 @@ test("frame panel: a picture change is named in the page's words, whatever kind 
   const written = [...server.matchAll(/openPaperAction\(name, ([^;]+)\);/g)].flatMap(([, argument]) =>
     [...argument.replace(/\$\{[^}]*\}/g, "").matchAll(/"([^"]+)"|`([^`]+)`/g)].map(([, plain, template]) => (plain ?? template).replace(/:\s*$/, "")),
   );
-  assert.equal(written.length, 8, "three steps, a sent photo, two cards, the smart fill, the settings");
+  assert.equal(written.length, 9, "three steps, a choice Undo gives back, a sent photo, two cards, the smart fill, the settings");
   assert.deepEqual([...new Set(written)].sort(), ["Choose photo", "Comparison card", "Next photo", "Previous photo", "Sent photo", "Settings", "Smart fill", "Test card"], "a kind the server writes that this page has no name for: name it in ACTION_LABELS");
   for (const kind of written) assert.equal(pictureActionLabel(kind), /** @type {Record<string, string>} */ (named)[kind] ?? "Settings changed", kind);
   // The same kind in another spelling (lower case, dashes, underscores, loose spaces), and kinds to come.

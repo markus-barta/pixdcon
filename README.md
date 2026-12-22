@@ -405,7 +405,7 @@ firmware changes for it:
 | Page route under `/api/v2/frames` | |
 | --- | --- |
 | `GET /photos` | `{photos: [{guid, taken}]}`: every photo of the album, whatever a frame leaves out or does not match. It needs no frame. Which of them are hidden, and where, is `hidden` of `GET /api/v2/frames`: `[{guid, scope: "all" \| "frame", frame, at, taken}]`. |
-| `POST /hidden/set` | One step: `{step, changes: [{hide: true \| false, frames: "all" \| [<name>, …], photos: [<photoGuid>, …]}, …]}`, taken in order, at most 10000 photos in all. `frames: "all"` needs no paired frame. Or its Undo: `{step, undo: <step id>}`. |
+| `POST /hidden/set` | One step: `{step, changes: [{hide: true \| false, frames: "all" \| [<name>, …], photos: [<photoGuid>, …]}, …], rev?}`, taken in order, at most 10000 photos in all. `frames: "all"` needs no paired frame. Or its Undo: `{step, undo: <step id>}`. |
 
 A step is all or nothing: one photo, frame or value that is not valid refuses it with 400
 `invalid_request` or 404 `unknown_client`, and nothing changes. It changes the lists once, however
@@ -413,7 +413,9 @@ many photos: one `rev`, one write of `clients.json` before the answer, and a fra
 commands is woken once. The answer is `{ok, rev, changed, kept, hidden, warning?}`: `changed` lists
 the photos whose places changed, `hidden` the whole list as it is now, as in the overview (which
 has its number as `hiddenRev`). The page names every photo in question on every frame chosen, also
-where it thinks it is so already: a frame may have changed that a moment ago. A photo
+where it thinks it is so already: a frame may have changed that a moment ago. A copy and a swap are
+worked out from what is hidden: they name the number they are from (`rev`), and pixdcon refuses them
+with 409 `hidden_changed` when something was hidden or shown again since. A photo
 sent to one frame (`sent-…`, [PIXD-174](#a-photo-sent-to-one-frame-pixd-174)) is no photo of these
 lists: its id is refused, in every spelling. Like every write of the page the route takes
 `Content-Type: application/json` alone.
@@ -431,7 +433,8 @@ which it then has in its own list too.
 answered before is answered the same again and not carried out a second time, so a page whose
 answer got lost can ask again. An id that comes again with another body is refused: 409
 `step_reused`. Undo puts each photo back where it was, with the times it had, and a frame that lost
-a choice of it or a comparison has that again, unless it got something else since; a photo that was
+a choice of it or a comparison has that again, unless something else was chosen for it, or that choice
+ended, since; a photo that was
 hidden or shown again since the step stays and is listed in `kept`. pixdcon remembers the last 64 steps in memory; after
 a restart, or that many steps later, a repeat is a new step and Undo is refused: 409
 `step_unknown`.

@@ -647,9 +647,9 @@ export function registerFrameRoutes(server, frames) {
     },
     {
       summary: `Change what the frames show, in one step (PIXD-212): photos hidden (hide true) or shown again (hide false), each on every frame ("all", which needs no paired frame) or on the frames named. The last action counts: a photo hidden on every frame and shown again on one stays hidden on the others, by their own lists. All or nothing: one change that is not valid changes none. The lists change once: one rev, and a waiting frame is woken once. A hidden photo leaves a frame's playlist from its next sync or fetch on, the iPad gets the lists in its answers, and a choice of the photo to come next is taken back. A photo no longer in the album is taken too; a photo sent to one frame is refused. undo takes back a step, named by its id, exactly; photos changed since then stay and are answered in kept. A step asked for again under its id is answered the same and carried out once. pixdcon remembers the last ${MAX_HIDDEN_STEPS} steps, until it restarts`,
-      body: `{step, changes: [{hide: true|false, frames: "all" | [<frame name>, …], photos: [<photoGuid>, …]}, …]} (at most ${MAX_HIDDEN_PHOTOS} photos in all, changes taken in order) | {step, undo: <step id>}; step: an id of the page's making, 8 to 64 letters, digits and dashes`,
+      body: `{step, rev?, changes: [{hide: true|false, frames: "all" | [<frame name>, …], photos: [<photoGuid>, …]}, …]} (at most ${MAX_HIDDEN_PHOTOS} photos in all, changes taken in order) | {step, undo: <step id>}; step: an id of the page's making, 8 to 64 letters, digits and dashes; rev: the hiddenRev the changes were worked out from, refused when it is no longer that`,
       ok: "{ok: true, rev, changed: [<photoGuid>], kept: [<photoGuid>], hidden: [{guid, scope, frame, at, taken}], warning?} (changed: the photos whose places changed; hidden: the whole list now, as in the overview; warning: see accept)",
-      errors: "400 invalid_request, 404 unknown_client, 409 step_reused (the step id came before with another body) | step_unknown (the step to undo is no longer known)",
+      errors: "400 invalid_request, 404 unknown_client, 409 step_reused (the step id came before with another body) | step_unknown (the step to undo is no longer known) | hidden_changed (rev is not the lists' any more)",
     },
   );
 }

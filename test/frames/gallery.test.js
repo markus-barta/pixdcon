@@ -249,6 +249,9 @@ test("gallery: one line chooses the frames for what is seen and what every actio
   await g.chip("paper");
   await g.chip("pad");
   assert.deepEqual([g.listed().length, g.badges()[1]], [4, "Hidden"]);
+  await g.pick(C);
+  assert.equal(g.bar(), "1 selected Hall and Attic Invert Clear Hide on these 2 frames Show only these on these 2 frames", "their names stand once");
+  await g.press("clear");
   await g.click(g.part('[data-ga="filter"][data-show="mixed"]'));
   assert.deepEqual([g.listed(), g.part(".ga-none").shown], [[], "Every photo is the same on these frames."]);
 });
@@ -356,6 +359,15 @@ test("gallery: a photo opened large has a switch for all frames and one per fram
   assert.deepEqual([dialog().querySelector("h3").textContent, dialog().querySelector('.gv-go[data-by="-1"]').hidden], ["20 Jul 2026", true]);
   dialog().close();
   assert.deepEqual([g.part(".gv") ?? null, doc.activeElement], [null, g.tile(C).querySelector(".ga-o")], "the keyboard is back on the photo it was at");
+  // A photo that left the list in its own view takes the tab stop with it: another listed one has it.
+  await g.chip("ink");
+  await g.click(g.part('[data-ga="filter"][data-show="shown"]'));
+  await g.click(g.tile(C).querySelector(".ga-o"));
+  await g.click(row("ink"));
+  dialog().fire("keydown", { key: "ArrowRight" });
+  dialog().fire("keydown", { key: "ArrowLeft" });
+  dialog().close();
+  assert.deepEqual([g.tile(C) ?? null, g.el.querySelectorAll('.ga-o[tabindex="0"]').length, doc.activeElement?.isConnected], [null, 1, true]);
 });
 
 test("gallery: only what is listed is selected: a photo that leaves the list with another choice of frames is not in the next step", async (t) => {
@@ -382,19 +394,41 @@ test("gallery: the last action counts also over what this page does not know yet
   assert.deepEqual([await g.hidden(), g.badges()[1]], [["1 *"], "Hidden"]);
 });
 
-test("gallery: Copy gives each frame what the question said, whatever changed on the source while it was open", async (t) => {
-  const g = await open(t, ["ink", "pad"]);
+test("gallery: Copy does what the question said or asks again: something hidden meanwhile on either frame is in the new question, never overwritten unasked; a large album goes to several frames in one step", async (t) => {
+  const g = await open(t, ["paper", "ink", "pad"]);
   await g.call("POST", "/frames/hidden/set", { step: "before-01", changes: [{ hide: true, frames: ["ink"], photos: [A] }] });
   await g.page.refresh();
   await g.chip("ink");
   await g.press("menu");
   await g.press("copy");
-  assert.match(g.part(".gv-copy").shown, /Attic 1 photo will be hidden/);
-  await g.call("POST", "/clients/ink/hide", { photo: B, scope: "device" }, TOKENS.ink);
-  await g.page.refresh();
+  assert.match(g.part(".gv-copy").shown, /^Copy the choice of Kitchen to Hall 1 photo will be hidden Attic 1 photo will be hidden/);
+  // The iPad hides B itself while the question is open.
+  await g.call("POST", "/clients/pad/hide", { photo: B, scope: "device" }, TOKENS.pad);
   await g.press("copy-yes");
-  assert.deepEqual(await g.hidden(), ["1 ink", "1 pad", "2 ink"]);
-  assert.match(g.bar(), /^Attic now shows the same photos as Kitchen\./);
+  assert.deepEqual(await g.hidden(), ["1 ink", "2 pad"], "nothing was changed");
+  assert.match(g.part(".gv-copy").shown, /to Something was hidden or shown again meanwhile\. .* Hall 1 photo will be hidden Attic 1 photo will be hidden, 1 photo shown again/);
+  await g.press("copy-yes");
+  assert.deepEqual([await g.hidden(), g.part(".gv-copy") ?? null], [["1 ink", "1 pad", "1 paper"], null]);
+  assert.match(g.bar(), /^Hall and Attic now show the same photos as Kitchen\./);
+  assert.deepEqual(g.steps().at(-1).changes, [{ hide: false, frames: ["paper", "pad"], photos: [C, B, D] }, { hide: true, frames: ["paper", "pad"], photos: [A] }], "each photo once, however many frames");
+});
+
+test("gallery: photos of an album that was replaced are not acted on: nothing can be changed until the new album's are here, also when they cannot be had at first", async (t) => {
+  const g = await open(t, ["ink", "pad"]);
+  await g.chip("ink");
+  await g.press("menu");
+  await g.press("copy");
+  g.net.rule = async (line, go) => { if (line === "GET /api/v2/frames/photos") throw new TypeError("no route"); return go(); };
+  g.state.data = { ...g.state.data, album: { ...g.state.data.album, source: "photos-shared-album", url: "https://new.example/" } };
+  g.gallery.paint();
+  await g.settle();
+  assert.equal(g.part(".gv-copy") ?? null, null, "the open question is about photos that are gone");
+  assert.match(g.part(".ga-why").shown, /^The album was replaced\./);
+  await g.pick(A);
+  assert.equal(g.part(".ga-bar").hidden, true);
+  await g.press("menu");
+  assert.deepEqual(["swap", "reset"].map((what) => g.part(`[data-ga="${what}"]`).getAttribute("aria-disabled")), ["true", "true"]);
+  assert.equal(g.part('[data-ga="all"]').getAttribute("aria-disabled"), "true");
 });
 
 test("gallery: how a step went is said for the frames and the photo it was taken with, whatever is chosen or open when the answer comes", async (t) => {
@@ -406,6 +440,7 @@ test("gallery: how a step went is said for the frames and the photo it was taken
   await g.pick(A);
   await g.press("hide");
   assert.equal(g.bar(), "Saving…");
+  assert.equal(g.part('[data-ga="month"]').getAttribute("aria-disabled"), "true", "nothing else is started meanwhile");
   await g.chip("");
   release();
   await g.settle();
@@ -427,7 +462,9 @@ test("gallery: how a step went is said for the frames and the photo it was taken
   dialog().fire("keydown", { key: "ArrowRight" });
   fail({ why: "Not chosen: pixdcon did not answer in time" });
   await g.settle();
-  assert.match(g.bar(), /^Photo taken 2 Jul 2026: Not chosen: pixdcon did not answer in time$/);
+  assert.match(g.bar(), /^Photo taken 2 Jul 2026: Not chosen: pixdcon did not answer in time Hidden on Hall\. .*Undo$/, "beside the last step, whose Undo stays");
+  await g.press("dismiss-trouble");
+  assert.match(g.bar(), /^Hidden on Hall\. .*Undo$/);
 });
 
 test("gallery: shown again on one frame a photo can be shown next there at once; while a test card is up any photo can, also the one that would come anyway", async (t) => {
@@ -444,7 +481,9 @@ test("gallery: shown again on one frame a photo can be shown next there at once;
   await g.call("POST", "/frames/clients/paper/test-card");
   await g.page.refresh();
   await g.settle();
-  assert.equal(button().getAttribute("aria-disabled"), null, "choosing it ends the test card");
+  assert.equal(button().getAttribute("aria-disabled"), null);
+  await g.click(button());
+  assert.equal((await g.call("GET", "/frames")).clients.find((/** @type {any} */ one) => one.name === "paper").testCard, false, "choosing it ends the test card");
 });
 
 test("gallery: off the Photos page it asks for nothing and builds nothing, also when its part is shown with a frame's card", async (t) => {
@@ -529,6 +568,10 @@ test("gallery: a tile is kept by its photo and its picture asked for once, small
 
   // Not again and again: Try again asks at once, and the page by itself after a while.
   const lists = () => failing.asks.filter(({ line }) => line === "GET /api/v2/frames/photos").length;
+  // What an album says of a photo is written as text.
+  const odd = await open(t, [], "", async (line, go) => (line === "GET /api/v2/frames/photos" ? new Response(JSON.stringify({ photos: [{ guid: 'a"<b>', taken: "<i>x</i>" }] }), { headers: { "Content-Type": "application/json" } }) : go()));
+  assert.deepEqual([odd.el.querySelector(".ga-d").textContent, odd.el.querySelectorAll(".ga-d i").length, odd.listed()], ["<i>x</i>", 0, ['a"<b>']]);
+
   const failing = await open(t, [], "", async (line, go) => { if (line === "GET /api/v2/frames/photos") throw new TypeError("no route"); return go(); });
   assert.deepEqual([failing.listed(), lists()], [[], 1]);
   assert.match(failing.part(".ga-none").shown, /^The photos could not be loaded: no route.*Try again$/);

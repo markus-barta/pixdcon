@@ -57,7 +57,7 @@ async function ask(path, request) {
   if (!response.ok) {
     // The frames API says why in `error`, a sentence; the device API's envelope has it in `error.message`. Anything else: the status.
     const why = typeof answer?.error === "string" ? answer.error : typeof answer?.error?.message === "string" ? answer.error.message : "";
-    throw Object.assign(new Error(why || `pixdcon answered ${response.status}`), { refused: response.status });
+    throw Object.assign(new Error(why || `pixdcon answered ${response.status}`), { refused: response.status, code: typeof answer?.code === "string" ? answer.code : "" });
   }
   if (answer === null || typeof answer !== "object") throw new Error("pixdcon's answer was not readable");
   return answer;

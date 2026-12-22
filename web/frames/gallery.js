@@ -121,6 +121,8 @@ export function createGallery(el, page) {
   let loading = false;
   /** What the photos were asked for: asked again when the album changed. */
   let albumSig = "";
+  /** Which album the photos are of. When the page shows another one, they are not to be acted on until its photos are here. */
+  let albumOf = "";
   /** The frames chosen; null for all of them, also ones that come later. @type {string[]|null} */
   let chosen = null;
   /** The frame whose card led here: the way back to it. */
@@ -145,6 +147,9 @@ export function createGallery(el, page) {
   /** How the last step went, with the step Undo takes back and what was selected for it. `keep`: it is said beside a
    * selection too, since something did not go as asked. @type {Said|null} */
   let said = null;
+  /** What did not go through in a photo's own view that is closed or shows another photo by now: said on the page, beside
+   * how the last step went, so its Undo stays. */
+  let trouble = "";
   /** The gallery is on the page (enter, leave): the part it sits in serves the Display Admin too. */
   let awake = false;
   /** What each frame pixdcon draws for may show, and the renders its photos have. @type {Map<string, {sig: string, at: number, guids: Set<string>|null, excluded: Record<string, string>, renders: Record<string, any[]>, failed: string, asking: boolean}>} */
@@ -152,8 +157,8 @@ export function createGallery(el, page) {
   /** The photo that is open, and the list it is stepped through: as it was when it was opened. `note`: how the last thing
    * done here went, and for which photo. @type {{dialog: HTMLDialogElement, guid: string, order: string[], note: {of: string, said: Said}|null, choosing: boolean}|null} */
   let open = null;
-  /** The question which frames get one frame's choice: for each what it would change, as the question says it.
-   * @type {{dialog: HTMLDialogElement, from: string, to: Map<string, Change[]>}|null} */
+  /** The question which frames get one frame's choice, with what that choice was when it was asked, and its number.
+   * @type {{dialog: HTMLDialogElement, from: string, guids: string[], hide: (guid: string) => boolean, rev: number}|null} */
   let copying = null;
 
   // --- what is what --------------------------------------------------------------------------------------------------
@@ -187,6 +192,16 @@ export function createGallery(el, page) {
     return mine.length === 1 ? frameOf(mine[0]) : null;
   };
 
+  /** @returns {string} which album the overview is about */
+  const albumNow = () => {
+    const album = page.data()?.album ?? {};
+    return JSON.stringify([album.source, album.url, album.transitioning === true]);
+  };
+  /** The photos listed are those of an album that was replaced. */
+  const stale = () => Boolean(photos?.length) && albumOf !== albumNow();
+  /** Nothing is to be started: a step runs, or the photos are not the album's any more. */
+  const held = () => busy || stale();
+
   // --- asking -------------------------------------------------------------------------------------------------------
 
   /** Ask for the album's photos when the album is not the one they were asked for. */
@@ -196,15 +211,18 @@ export function createGallery(el, page) {
     if (loading || (failed ? Date.now() < retryAt : sig === albumSig)) return;
     if (!album.set || !(Number(album.photos) > 0)) {
       albumSig = sig;
+      albumOf = albumNow();
       photos = [];
       failed = "";
       return;
     }
     loading = true;
+    const of = albumNow();
     try {
       const answer = await call("GET", "/api/v2/frames/photos");
       photos = photosOf(answer.photos);
       albumSig = sig;
+      albumOf = of;
       failed = "";
     } catch (error) {
       failed = reason(error);
@@ -244,13 +262,15 @@ export function createGallery(el, page) {
    * One step: the changes go to pixdcon in one request, and what it says is shown. Without an answer it is asked for
    * once more under the same id; still without one, the page shows what the next overview says.
    *
-   * @param {{changes: Change[]}|{undo: string}} what
+   * @param {{changes: Change[], rev?: number}|{undo: string}} what `rev`: for changes worked out from what is hidden now:
+   *   pixdcon takes them only while that is still so
    * @param {(n: number, kept: number) => string} words how it went, for so many photos; asked for with the names the
    *   step was taken with, whatever is chosen when the answer comes
    * @param {string} [of] the photo it is about, when it was taken in the photo's own view
+   * @returns {Promise<string>} pixdcon's word for why it refused the step, "" when it did not
    */
   async function step(what, words, of = "") {
-    if (busy) return;
+    if (held()) return "";
     const before = { places: places(), clients: clients(), rendering: { ...page.data()?.render?.frames } };
     const body = { step: stepId(), ...what };
     const taking = "undo" in what ? (said?.undo ?? null) : null;
@@ -260,12 +280,14 @@ export function createGallery(el, page) {
     /** @type {any} */
     let answer = null;
     let why = "";
+    let code = "";
     try {
       answer = await call("POST", "/api/v2/frames/hidden/set", body).catch((error) => {
         if (refused(error)) throw error;
         return call("POST", "/api/v2/frames/hidden/set", body);
       });
     } catch (error) {
+      code = /** @type {any} */ (error).code ?? "";
       why = refused(error) ? `Not changed: ${reason(error)}` : `No answer from pixdcon (${reason(error)}). The photos show how it stands once it answers.`;
     }
     busy = false;
@@ -289,6 +311,7 @@ export function createGallery(el, page) {
     paint();
     part(".ga-live").textContent = said.text;
     await page.refresh();
+    return code;
   }
 
   /** @param {string[]} [where] @returns {string} where an action applies, in the words it ends with */
@@ -309,7 +332,7 @@ export function createGallery(el, page) {
     else if (what === "only" && guids.length) {
       const shown = new Set(guids);
       await step({ changes: changesTo(every, at, (guid) => !shown.has(guid)) }, () => `Only ${photoCount(guids.length)} shown${where}.`);
-    } else if (what === "swap") await step({ changes: changesTo(every, at, (guid, name) => (name ? !hiddenOn(now.get(guid), name) : !now.get(guid)?.all)) }, () => `Shown and hidden swapped${where}.`);
+    } else if (what === "swap") await step({ rev: hiddenRev(), changes: changesTo(every, at, (guid, name) => (name ? !hiddenOn(now.get(guid), name) : !now.get(guid)?.all)) }, () => `Shown and hidden swapped${where}.`);
     else if (what === "reset") await step({ changes: changesTo(every, at, () => false) }, () => `Every photo is shown again${where}.`);
   }
 
@@ -431,6 +454,7 @@ export function createGallery(el, page) {
       setAttr(tile.querySelector(".ga-c"), "aria-checked", String(picked));
     }
     setAttr(list, "data-selecting", selected.size ? "" : null);
+    for (const button of list.querySelectorAll('[data-ga="month"]')) setAttr(button, "aria-disabled", held() ? "true" : null);
   }
 
   function paintTools() {
@@ -464,7 +488,7 @@ export function createGallery(el, page) {
       const slot = button.querySelector(".ga-n");
       if (slot && slot.textContent !== n) slot.textContent = n;
     }
-    setAttr(part('[data-ga="all"]'), "aria-disabled", listing.length && !busy ? null : "true");
+    setAttr(part('[data-ga="all"]'), "aria-disabled", listing.length && !held() ? null : "true");
     // Why a frame shows fewer photos than are not hidden on it.
     const frame = single();
     const offer = frame ? offers.get(frame.name) : undefined;
@@ -478,7 +502,7 @@ export function createGallery(el, page) {
     // Hidden photos the album no longer has are in no list: they are counted where the hidden ones are listed.
     const album = new Set(guidsOf(all()));
     const gone = show === "hidden" ? [...now].filter(([guid, place]) => !album.has(guid) && stateOf(place, mine) !== "shown").length : 0;
-    const words = [why, gone ? `${grouped(gone)} hidden ${gone === 1 ? "photo is" : "photos are"} no longer in the album.` : "", failed && photos?.length ? `The list of photos could not be refreshed (${failed}): it may not be the album as it is now.` : ""].filter(Boolean).join(" ");
+    const words = [why, gone ? `${grouped(gone)} hidden ${gone === 1 ? "photo is" : "photos are"} no longer in the album.` : "", stale() ? "The album was replaced. Its photos are being loaded; until then nothing can be changed here." : failed && photos?.length ? `The list of photos could not be refreshed (${failed}): it may not be the album as it is now.` : ""].filter(Boolean).join(" ");
     const line = part(".ga-why");
     line.hidden = !words;
     if (line.textContent !== words) line.textContent = words;
@@ -493,7 +517,7 @@ export function createGallery(el, page) {
     const hidden = all().filter((photo) => stateOf(now.get(photo.guid), mine) !== "shown").length;
     const where = whereText().trim();
     const row = (/** @type {string} */ key, /** @type {string} */ word, /** @type {string} */ note, off = false) =>
-      `<button type="button" data-ga="${key}"${off ? ' aria-disabled="true"' : ""}><span>${word}</span><small>${esc(note)}</small></button>`;
+      `<button type="button" data-ga="${key}"${off || held() ? ' aria-disabled="true"' : ""}><span>${word}</span><small>${esc(note)}</small></button>`;
     setHtml(
       part(".ga-menu"),
       `${every.length > 1 ? row("copy", "Copy to other frames…", mine.length === 1 ? `Other frames get exactly what ${titleOf(mine[0])} shows` : "Choose one frame at the top first", mine.length !== 1) : ""}${row("swap", "Swap shown and hidden", where || "for every photo")}${row("reset", "Show everything again", hidden ? `${photoCount(hidden)} hidden now${where ? `, ${where}` : ""}` : "nothing is hidden", !hidden)}`,
@@ -508,20 +532,27 @@ export function createGallery(el, page) {
     const mine = scope();
     const guids = listing.filter((photo) => selected.has(photo.guid));
     const can = (/** @type {string} */ than) => guids.some((photo) => stateOf(now.get(photo.guid), mine) !== than);
-    const key = (/** @type {string} */ what, /** @type {string} */ words, cls = "") => `<button class="btn${cls}" type="button" data-ga="${what}"${busy ? ' aria-disabled="true"' : ""}>${esc(words)}</button>`;
-    const where = whereText();
+    const key = (/** @type {string} */ what, /** @type {string} */ words, cls = "") => `<button class="btn${cls}" type="button" data-ga="${what}"${held() && what !== "clear" ? ' aria-disabled="true"' : ""}>${esc(words)}</button>`;
+    // Several frames, but not all: the buttons say how many, and which these are stands once beside the count.
+    const several = mine.length > 1 && mine.length < names().length;
+    const where = several ? ` on these ${mine.length} frames` : whereText();
+    const close = (/** @type {string} */ what) => `<button class="btn ga-x" type="button" data-ga="${what}" aria-label="Close">${icon("x", "")}</button>`;
+    const missed = trouble ? `<div class="ga-out" data-tone="bad">${icon("alert")}<span class="ga-said">${esc(trouble)}</span>${close("dismiss-trouble")}</div>` : "";
     const outcome = busy
       ? `<div class="ga-out">${icon("spinner")}<span class="ga-said">Saving…</span></div>`
       : said && (said.keep || !guids.length)
-        ? `<div class="ga-out" data-tone="${said.tone}">${icon(said.tone === "bad" ? "alert" : "check")}<span class="ga-said">${esc(said.text)}</span>${said.undo ? key("undo", "Undo", guids.length ? "" : " primary") : ""}<button class="btn ga-x" type="button" data-ga="dismiss" aria-label="Close">${icon("x", "")}</button></div>`
+        ? `<div class="ga-out" data-tone="${said.tone}">${icon(said.tone === "bad" ? "alert" : "check")}<span class="ga-said">${esc(said.text)}</span>${said.undo ? key("undo", "Undo", guids.length ? "" : " primary") : ""}${close("dismiss")}</div>`
         : "";
     const choice = guids.length && !busy
-      ? `<div class="ga-pick"><b>${grouped(guids.length)} selected</b><span class="ga-sel">${key("invert", "Invert")}${key("clear", "Clear")}</span><span class="ga-do">${can("hidden") ? key("hide", `Hide${where}`, " primary") : ""}${can("shown") ? key("show", `Show${where}`, " primary") : ""}${key("only", `Show only these${where}`)}</span></div>`
+      ? `<div class="ga-pick"><b>${grouped(guids.length)} selected</b>${several ? `<span class="ga-of">${esc(listed(mine.map(titleOf)))}</span>` : ""}<span class="ga-sel">${key("invert", "Invert")}${key("clear", "Clear")}</span><span class="ga-do">${can("hidden") ? key("hide", `Hide${where}`, " primary") : ""}${can("shown") ? key("show", `Show${where}`, " primary") : ""}${key("only", `Show only these${where}`)}</span></div>`
       : "";
     const focused = bar.contains(document.activeElement);
     // The button that was pressed is gone: the keyboard goes to what can be done now, or back to the photos.
-    if (setHtml(bar, outcome + choice) && focused && !open) (bar.querySelector('[data-ga="undo"]') ?? tiles.get(active)?.querySelector("button"))?.focus({ preventScroll: true });
-    bar.hidden = !outcome && !choice;
+    if (setHtml(bar, missed + outcome + choice) && focused && !open) (bar.querySelector('[data-ga="undo"]') ?? tiles.get(active)?.querySelector("button"))?.focus({ preventScroll: true });
+    bar.hidden = !missed && !outcome && !choice;
+    // The last photos can always be scrolled out from under it, however tall it is.
+    const room = bar.hidden ? "" : `${bar.offsetHeight + 40}px`;
+    if (el.style.paddingBottom !== room) el.style.paddingBottom = room;
   }
 
   function paintNone() {
@@ -551,6 +582,8 @@ export function createGallery(el, page) {
     void load();
     const frame = single();
     if (frame) void askOffer(frame.name);
+    // A question about photos that are no longer the album's is not to be answered.
+    if (copying && stale()) copying.dialog.close();
     paintList();
     paintTiles();
     paintTools();
@@ -623,7 +656,7 @@ export function createGallery(el, page) {
       const value = name ? String(!hiddenOn(place, name)) : state === "mixed" ? "mixed" : String(state === "shown");
       setAttr(button, "role", name || every.length < 2 ? "switch" : "checkbox");
       setAttr(button, "aria-checked", value);
-      setAttr(button, "aria-disabled", busy ? "true" : null);
+      setAttr(button, "aria-disabled", held() ? "true" : null);
     }
 
     // Which photo comes next on the frames pixdcon draws for, and this photo's own look where a frame has looks.
@@ -671,8 +704,8 @@ export function createGallery(el, page) {
     if (open?.guid === of) open.note = { of, said: what };
     else if (what.tone === "bad") {
       const photo = all().find((one) => one.guid === of);
-      said = { ...what, text: `${photo ? photoName(photo) : "The photo"}: ${what.text}`, keep: true };
-      part(".ga-live").textContent = said.text;
+      trouble = `${photo ? photoName(photo) : "The photo"}: ${what.text}`;
+      part(".ga-live").textContent = trouble;
     }
     paint();
   }
@@ -702,25 +735,22 @@ export function createGallery(el, page) {
 
   // --- copying one frame's choice -----------------------------------------------------------------------------------
 
-  /** Ask which frames get this one's choice. What each would get is worked out here, with the counts the question shows:
-   * what is copied is what was asked, whatever changes while the question is open. */
-  function openCopy() {
-    const [from] = scope();
+  /** Ask which frames get one frame's choice. What is copied is what the question says: pixdcon takes it only while
+   * nothing was hidden or shown again since; else it is asked again with the new counts.
+   * @param {string} from @param {boolean} [again] */
+  function openCopy(from, again = false) {
     const guids = guidsOf(all());
     const now = places();
     const hide = (/** @type {string} */ guid) => hiddenOn(now.get(guid), from);
-    /** @type {Map<string, Change[]>} */
-    const to = new Map();
     const lines = names().filter((name) => name !== from).map((name) => {
       const counts = copyCounts(guids, now, from, name);
       const words = [counts.hide ? `${photoCount(counts.hide)} will be hidden` : "", counts.show ? `${photoCount(counts.show)} shown again` : ""].filter(Boolean).join(", ");
-      to.set(name, changesTo(guids, { scope: [name], names: names() }, hide));
       return `<label class="gv-row"><span>${esc(titleOf(name))}<small>${esc(words || "Shows the same already")}</small></span><input type="checkbox" value="${esc(name)}"${words ? " checked" : " disabled"}></label>`;
     });
     const dialog = /** @type {HTMLDialogElement} */ (
-      fromHtml(`<dialog class="gv-copy" aria-labelledby="gv-copy-h"><form method="dialog"><h3 id="gv-copy-h">Copy the choice of ${esc(titleOf(from))} to</h3>${lines.join("")}<div class="gv-acts"><button class="btn" type="button" data-ga="copy-no">Cancel</button><button class="btn primary" type="button" data-ga="copy-yes">Copy</button></div></form></dialog>`)
+      fromHtml(`<dialog class="gv-copy" aria-labelledby="gv-copy-h"><form method="dialog"><h3 id="gv-copy-h">Copy the choice of ${esc(titleOf(from))} to</h3>${again ? '<p class="gv-again" role="status">Something was hidden or shown again meanwhile. This is what it would change now.</p>' : ""}${lines.join("")}<div class="gv-acts"><button class="btn" type="button" data-ga="copy-no">Cancel</button><button class="btn primary" type="button" data-ga="copy-yes">Copy</button></div></form></dialog>`)
     );
-    copying = { dialog, from: titleOf(from), to };
+    copying = { dialog, from, guids, hide, rev: hiddenRev() };
     el.append(dialog);
     dialog.addEventListener("close", () => {
       copying = null;
@@ -732,12 +762,17 @@ export function createGallery(el, page) {
 
   async function copy() {
     if (!copying) return;
-    const { dialog, from, to } = copying;
+    const { dialog, from, guids, hide, rev } = copying;
     const chosen = /** @type {HTMLInputElement[]} */ ([...dialog.querySelectorAll("input")]).filter((box) => box.checked).map((box) => box.value);
     dialog.close();
     if (!chosen.length) return;
-    const titles = listed(chosen.map(titleOf));
-    await step({ changes: chosen.flatMap((name) => to.get(name) ?? []) }, () => `${titles} now ${chosen.length === 1 ? "shows" : "show"} the same photos as ${from}.`);
+    const [titles, source] = [listed(chosen.map(titleOf)), titleOf(from)];
+    // (Its counts change with every step, so a refused one says nothing but the question again.)
+    const code = await step({ rev, changes: changesTo(guids, { scope: chosen, names: names() }, hide) }, () => `${titles} now ${chosen.length === 1 ? "shows" : "show"} the same photos as ${source}.`);
+    if (code !== "hidden_changed" || !awake || !names().includes(from)) return;
+    said = null;
+    openCopy(from, true);
+    paint();
   }
 
   // --- the pointer and the keyboard -----------------------------------------------------------------------------------
@@ -753,7 +788,7 @@ export function createGallery(el, page) {
 
   /** Select a photo or take its selection back; with Shift, everything from the last one to it. @param {string} guid @param {boolean} [range] */
   function pick(guid, range = false) {
-    if (busy) return;
+    if (held()) return;
     const order = guidsOf(listing);
     const [from, to] = [order.indexOf(anchor), order.indexOf(guid)];
     if (range && from >= 0) for (const one of order.slice(Math.min(from, to), Math.max(from, to) + 1)) selected.add(one);
@@ -764,6 +799,7 @@ export function createGallery(el, page) {
 
   /** @param {string[]} guids select these; when they all are, none of them */
   function pickAll(guids) {
+    if (held()) return;
     const every = guids.every((guid) => selected.has(guid));
     for (const guid of guids) if (every) selected.delete(guid);
       else selected.add(guid);
@@ -813,10 +849,13 @@ export function createGallery(el, page) {
     } else if (what === "dismiss") {
       said = null;
       paint();
+    } else if (what === "dismiss-trouble") {
+      trouble = "";
+      paint();
     } else if (what === "retry") {
       retryAt = 0;
       paint();
-    } else if (what === "copy") openCopy();
+    } else if (what === "copy") openCopy(scope()[0]);
     else if (what === "copy-no") copying?.dialog.close();
     else if (what === "copy-yes") await copy();
     else if (what === "close") open?.dialog.close();
@@ -911,7 +950,7 @@ export function createGallery(el, page) {
       from = name;
       show = "all";
       selected.clear();
-      said = null;
+      [said, trouble] = [null, ""];
       awake = true;
     },
     /** The page is left: what is open closes. */

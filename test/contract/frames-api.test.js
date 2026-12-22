@@ -3263,26 +3263,35 @@ test("frames: a photo the page hides (PIXD-212) that was chosen to come next is 
   // Undo gives the choice back with the photo: exactly what the step took, which is not the one the first step took.
   await page.post({ undo: "hide-next" });
   assert.deepEqual(await next(), [null, D]);
-  // Not over something chosen since.
+  // Not over something chosen since, also when that choice was ended again: the frame's own order was asked for.
+  await page.post({ step: "hide-ended", changes: [{ hide: true, frames: "all", photos: [D] }] });
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: HID_C } });
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: null } });
+  await page.post({ undo: "hide-ended" });
+  assert.deepEqual(await next(), [null, null]);
+  await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: D } });
   await page.post({ step: "hide-again", changes: [{ hide: true, frames: "all", photos: [D] }] });
   await call("POST", "/api/v2/frames/clients/inkplate7/next", { body: { photo: HID_C } });
   await page.post({ undo: "hide-again" });
   assert.deepEqual(await next(), [null, HID_C]);
 });
 
-test("frames: Undo (PIXD-212) gives an OpenPaper frame its comparison back, with what waits for the frame", async (t) => {
+test("frames: Undo (PIXD-212) gives an OpenPaper frame its choice and its comparison back, whatever else was set meanwhile", async (t) => {
   const { call } = await stack(t, { photos: 3 });
   assert.equal((await call("POST", "/api/v2/frames/openpaper", { body: { name: "paper" } })).status, 201);
   const page = hiding(call);
   await call("POST", "/api/v2/frames/clients/paper/next", { body: { photo: HID_B } });
   assert.equal((await call("POST", "/api/v2/frames/clients/paper/comparison-card")).status, 200);
-  const state = async () => { const view = (await call("GET", "/api/v2/frames")).body.clients[0]; return [view.testCard, view.cardKey !== null, view.pictureActions.map((/** @type {any} */ action) => `${action.kind} ${action.status}`)]; };
-  const before = await state();
-  assert.deepEqual(before.slice(0, 2), [true, true]);
+  const state = async () => { const { clients, render } = (await call("GET", "/api/v2/frames")).body; return [clients[0].testCard, String(clients[0].cardKey).split("-")[0], render.frames.paper.next?.guid ?? null]; };
+  assert.deepEqual(await state(), [true, "comparison", HID_B]);
   await page.post({ step: "hide-comp", changes: [{ hide: true, frames: "all", photos: [HID_B] }] });
-  assert.equal((await state())[0], false);
+  assert.deepEqual((await state()).slice(0, 2), [false, "null"]);
+  assert.notEqual((await state())[2], HID_B);
+  // Another photo's look and a setting are no decision on what comes next.
+  await call("PATCH", `/api/v2/frames/clients/paper/photos/${HID_C}/look`, { body: { look: "vivid" } });
+  await call("PATCH", "/api/v2/frames/clients/paper", { body: { settings: { interval_min: 60 } } });
   await page.post({ undo: "hide-comp" });
-  assert.deepEqual(await state(), before);
+  assert.deepEqual(await state(), [true, "comparison", HID_B]);
 });
 
 test("frames: Undo (PIXD-212) takes back a step exactly, with the times; a photo changed since then stays as it is and is answered as kept; a step that is no longer known cannot be undone", async (t) => {
@@ -3309,6 +3318,9 @@ test("frames: Undo (PIXD-212) takes back a step exactly, with the times; a photo
   assert.deepEqual(await page.rows(), ["1 *", "1 inkplate6", "1 ipad-wz", "2 *"]);
   // Undone once; a second Undo of it finds the photos changed since.
   assert.deepEqual((await page.post({ undo: "hide-0001" })).body.changed, []);
+  // Worked out from lists that are no longer those: refused, and nothing changes.
+  const { rev } = (await page.hide("all", A)).body;
+  assert.deepEqual([(await page.post({ rev: rev - 1, changes: [{ hide: false, frames: "all", photos: [A] }] })).body.code, (await page.post({ rev, changes: [{ hide: true, frames: "all", photos: [A] }] })).status], ["hidden_changed", 200]);
   const unknown = await page.post({ undo: "never-was-one" });
   assert.deepEqual([unknown.status, unknown.body.code], [409, "step_unknown"]);
 
@@ -3363,8 +3375,13 @@ test("frames: a new frame (PIXD-212) starts without the photos that are hidden o
 });
 
 test("frames: a step on a whole large album (PIXD-212) looks the album through once, not once per photo", async (t) => {
-  const { call, album } = await stack(t, { photos: 5000 });
+  const { call, album, pair, frames } = await stack(t, { photos: 5000 });
   const page = hiding(call);
+  await pair("inkplate6", "inkplate", TOKEN_A);
+  // A frame with the whole album in its playlist, as after a sync: hiding a photo it was not to show next leaves that be.
+  const { playlist } = frames.clients.get("inkplate6");
+  let read = 0;
+  playlist.rounds = new Proxy([], { get: (list, key) => ((read += 1), Reflect.get(list, key)) });
   const every = (await call("GET", "/api/v2/frames/photos")).body.photos.map((/** @type {any} */ photo) => photo.guid);
   assert.ok(new Set(every).size >= 5000);
   const real = album.photos;
@@ -3373,6 +3390,7 @@ test("frames: a step on a whole large album (PIXD-212) looks the album through o
   const hid = await page.hide("all", ...every);
   assert.deepEqual([hid.status, hid.body.changed.length, hid.body.hidden.length], [200, every.length, every.length]);
   assert.ok(lists <= 30, `the album was listed ${lists} times`);
+  assert.ok(read < 100, `the playlist was read ${read} times`);
   lists = 0;
   assert.equal((await call("GET", "/api/v2/frames")).body.hidden.length, every.length);
   assert.ok(lists <= 10, `for the overview: ${lists} times`);
@@ -3419,7 +3437,7 @@ test("frames: a step of the page (PIXD-212) is all or nothing: one change that i
   registerFrameRoutes(declared, /** @type {any} */ ({ clients: {} }));
   const meta = declared.routes().find((route) => route.method === "POST" && route.path === path)?.meta;
   assert.match(meta?.summary ?? "", /The last action counts.*All or nothing.*The lists change once/);
-  assert.match(meta?.body ?? "", /\{step, changes: .*at most 10000 photos.*\{step, undo/);
+  assert.match(meta?.body ?? "", /\{step, rev\?, changes: .*at most 10000 photos.*\{step, undo/);
   assert.match(meta?.errors ?? "", /step_reused.*step_unknown/);
 });
 
