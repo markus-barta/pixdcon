@@ -128,7 +128,7 @@ function render(state) {
             cls: "bad",
             icon: "alert",
           }
-        : { text: `${config.path ?? "config.json"} · advanced: pixdcon checks the file before it writes it` },
+        : { text: `${config.path ?? "config.json"} · every setting of pixdcon, as text; it is checked before it is saved` },
   );
   const editor = /** @type {HTMLTextAreaElement} */ (q("textarea"));
   const text = editor.value;
@@ -140,7 +140,7 @@ function render(state) {
     setHtml(stateSlot, `${icon("spinner")}<span>Loading config.json…</span>`);
   } else if (check.ok) {
     stateSlot.className = "state ok";
-    setHtml(stateSlot, `${icon("check")}<span class="num">Valid · ${check.devices} ${check.devices === 1 ? "device" : "devices"} · ${check.scenes} ${check.scenes === 1 ? "scene" : "scenes"} · ${changed ? "unsaved changes" : "no unsaved changes"}</span>`);
+    setHtml(stateSlot, `${icon("check")}<span class="num">Valid · ${check.devices} ${check.devices === 1 ? "display" : "displays"} · ${check.scenes} ${check.scenes === 1 ? "scene" : "scenes"} · ${changed ? "unsaved changes" : "no unsaved changes"}</span>`);
   } else {
     stateSlot.className = "state bad";
     setHtml(stateSlot, `${icon("x")}<span class="num">${check.line ? `Line ${check.line}, column ${check.column}: ` : ""}${esc(check.message)}</span>`);
@@ -368,7 +368,7 @@ export const page = {
     forgetIdle((key) => SLOTS.includes(key));
     // No breadcrumb: System's strip above the page is the way back (PIXD-149).
     root.innerHTML = `
-  <div class="head"><h1 tabindex="-1">Raw config.json</h1><span class="sub" role="status"></span></div>
+  <div class="head"><h1 tabindex="-1">Configuration</h1><span class="sub" role="status"></span></div>
   <div class="edbar">
     <span class="state" role="status"></span>
     <button class="btn" type="button" data-act="reload">${icon("reload")}Reload from disk</button>

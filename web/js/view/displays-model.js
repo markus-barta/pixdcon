@@ -114,7 +114,7 @@ export function fitOf(scene, choice, view) {
   if (choice.startsWith("builtin:")) return { level: 3, text: "The display's own" };
   const size = view.size?.width && view.size?.height ? view.size : view.type === "pixoo" ? { width: 64, height: 64 } : { width: 32, height: 8 };
   const at = `${size.width}×${size.height}`;
-  if (!scene) return { level: 1, text: "Not registered" };
+  if (!scene) return { level: 1, text: "Not in config.json" };
   if (!scene.deviceType) return { level: 2, text: "Draws at any size" };
   if (scene.deviceType === view.type) return { level: 3, text: `Made for ${at}` };
   const made = scene.deviceType === "pixoo" ? "64×64" : "32×8";
@@ -156,7 +156,7 @@ export function showChoices(state, view) {
   const rank = (/** @type {any} */ meta) => (meta.deviceType === view.type ? 0 : !meta.deviceType ? 1 : 2);
   items.sort((a, b) => rank(a.meta) - rank(b.meta));
   for (const mode of state.builtins?.[view.type] ?? []) items.push({ value: mode.key, label: mode.label, kind: "builtin", meta: null });
-  if (showing && !items.some((item) => item.value === showing)) items.push({ value: showing, label: `${showing} (not registered)`, kind: "scene", meta: null });
-  items.push({ value: "", label: "None (idle)", kind: "none", meta: null });
+  if (showing && !items.some((item) => item.value === showing)) items.push({ value: showing, label: `${showing} (not in config.json)`, kind: "scene", meta: null });
+  items.push({ value: "", label: "Nothing", kind: "none", meta: null });
   return { value: showing, items };
 }

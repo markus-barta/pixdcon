@@ -3,7 +3,7 @@
  * controls of 32 px with a reserved line, the grids) comes from the approved
  * mockups (PIXD-81, -v1-approved-2026-11-16): the shared block first, then
  * each page's own rules, nested under the page class that pages put on <main>
- * (p-devices, p-device, p-overlays, p-config, p-raw, p-health) so that rules
+ * (p-overlays, p-config, p-raw, p-health) so that rules
  * of the same name on two pages (.kv; .sec and .sec-h in Overlays, whose
  * sections are not cards) keep their page's values. What the card pages
  * share (the way back, a section's card and heading line, a group's label)
@@ -196,23 +196,20 @@ input[type=range]:disabled{opacity:.5}
    The way back, a section's card with its heading line, and a group's label inside a card: one rule each (PIXD-191;
    they were written once per page and had begun to differ). A page's own block below adds only what is its own.
    Before the page blocks, so their rules of equal weight still win, and before .p-overlays, whose sections are not cards. */
-:is(.p-device,.p-config,.p-raw) .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
-:is(.p-device,.p-config,.p-raw) .crumb:hover{color:var(--text);background:var(--tint)}
-:is(.p-device,.p-config,.p-health) .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-:is(.p-device,.p-config,.p-health) .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
-:is(.p-device,.p-config,.p-health) .sec-h .t3{font-size:12px;margin-left:auto;text-align:right}
-@media (max-width:760px){:is(.p-device,.p-config,.p-health) .sec{padding:16px}}
+:is(.p-config,.p-raw) .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
+:is(.p-config,.p-raw) .crumb:hover{color:var(--text);background:var(--tint)}
+:is(.p-config,.p-health) .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
+:is(.p-config,.p-health) .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+:is(.p-config,.p-health) .sec-h .t3{font-size:12px;margin-left:auto;text-align:right}
+@media (max-width:760px){:is(.p-config,.p-health) .sec{padding:16px}}
 /* A table in a card ends with the card: its last row draws no line into the card's own edge (as the frames' rows). */
 :is(.p-config,.p-health) :is(.ct-row,.st-row,.ht-row):last-child{border-bottom:0}
 /* A group's label inside a card is the frames' (frames.css .fs-g legend, .fp-h): small, strong, grey. The scene
-   settings' groups, and the Control page's Mode, Brightness, Scenes and Built-in modes. */
-:is(.p-device,.adm-opts) :is(.grp h3,.blk h3,.og-h){font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
+   settings' groups. */
+.adm-opts .grp h3{font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
 
-/* ---- Device (pixd-device-*) ---- */
-/* The scene settings form (components/settings-form.js): on a Device page and under a pixel display's Shows
-   in the Display Admin (PIXD-141). Before .p-device, so the Device page's narrow-width rules below still win
-   (Codex on #79). */
-:is(.p-device, .adm-opts) {
+/* ---- The scene settings form (components/settings-form.js), under a pixel display's choices (PIXD-141) ---- */
+.adm-opts {
   .grp{margin-top:18px}
   .grp h3{padding:0 0 2px}
   .set-h{display:grid;grid-template-columns:minmax(0,1fr) 384px;column-gap:24px;align-items:start;padding-bottom:8px;border-bottom:1px solid var(--line)}
@@ -275,77 +272,24 @@ input[type=range]:disabled{opacity:.5}
   }
   @media (max-width:380px){.set-acts{flex-wrap:wrap}.slot-clear{flex-basis:100%;min-height:44px}}
 }
-.p-device {
-  .dev-head{display:flex;align-items:flex-start;gap:24px;margin-bottom:16px}
-  .dev-head .meta{font-size:13px;line-height:20px;color:var(--text-2);margin-top:2px}
-  .dev-head .st{margin-left:auto;margin-top:4px;font-size:14px}
-  .dev-grid{display:grid;grid-template-columns:360px minmax(0,1fr);column-gap:16px;align-items:start;margin-top:24px}
-  /* The display and its two controls are one card; so is each section beside it. */
-  .side{position:sticky;top:76px;display:flex;flex-direction:column;gap:24px;padding:20px 19px 16px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-  .cap{display:flex;align-items:center;justify-content:space-between;margin-top:8px;font-size:12px;line-height:24px;color:var(--text-3)}
-  .blk h3{margin-bottom:8px}
-  .hint{font-size:12px;line-height:18px;color:var(--text-3);margin-top:8px;min-height:36px}
-  .hint.ovr{color:var(--ovr)}
-  /* "Showing now": five fixed rows in every state and at every width, so nothing below it moves.
-     Source keeps two lines (long topics break after "/"); actions live in their own row at the bottom, empty when none. */
-  .why{display:grid;grid-template-columns:96px minmax(0,1fr);grid-template-rows:36px 40px 32px 32px 44px;column-gap:16px;align-items:center;margin:0;padding:12px 24px 12px;border:1px solid var(--line);border-radius:var(--r);background:var(--tint)}
-  .why.ovr{background:var(--ovr-tint)}
-  .why .k{font-size:12px;line-height:18px;color:var(--text-3);grid-column:1}
-  .why .v{margin:0;grid-column:2;display:flex;align-items:flex-start;gap:8px;min-width:0;font-size:13px;line-height:18px;color:var(--text-2);overflow-wrap:anywhere}
-  .why .v > .i,.why .v > .dot{margin-top:2px}
-  .why .v > .dot{margin-top:5px}
-  .why .v.now{align-items:baseline;flex-wrap:wrap;column-gap:10px}
-  .why .v.now b{font:650 20px/26px var(--display);letter-spacing:-.01em;color:var(--text)}
-  .why .v.ovr{color:var(--ovr);font-weight:500}
-  .why .v.bad{color:var(--bad);font-weight:500}
-  .why .v.warn{color:var(--warn);font-weight:500}
-  .why .v.mine{color:var(--text)}
-  .why code{font:12px/18px var(--mono)}
-  .why .acts{grid-column:2;grid-row:5;display:flex;align-items:center;gap:12px;min-height:32px}
-  @media (max-width:760px){.why{grid-template-columns:1fr;grid-template-rows:none}.why .k,.why .v,.why .acts{grid-column:1;grid-row:auto !important}.why .k{margin-top:6px}}
-  /* recovery dialog (v1 "Device offline" help) */
-  .scrim{position:fixed;inset:0;z-index:40;background:rgba(10,12,16,.45);display:flex;align-items:flex-start;justify-content:center;padding:72px 24px 24px}
-  .dlg{width:min(600px,100%);max-height:calc(100vh - 96px);display:flex;flex-direction:column;background:var(--raised);border-radius:10px;box-shadow:var(--shadow)}
-  .dlg-h{display:flex;align-items:flex-start;gap:12px;padding:18px 20px 12px;border-bottom:1px solid var(--line)}
-  .dlg-h h2{font-size:16px}
-  .dlg-h .meta{font-size:12px;color:var(--text-3);margin-top:2px}
-  .dlg-h .ibtn{margin-left:auto}
-  .dlg-b{padding:4px 20px 16px;overflow:auto}
-  .dlg-f{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--line)}
-  .lasterr{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:14px;font-size:13px;line-height:20px}
-  .lasterr .mono{color:var(--bad);font-size:12.5px}
-  .opts{display:grid;grid-template-columns:1fr 1fr;column-gap:32px;padding-top:12px}
-  .og-h{margin:0 0 4px 12px}
-  .opt{display:grid;grid-template-columns:16px minmax(0,1fr) 96px;align-items:center;column-gap:10px;width:100%;height:36px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--text);text-align:left;cursor:pointer;font-size:13px}
-  .opt:hover{background:var(--tint)}
-  .opt[aria-checked="true"]{background:var(--accent-tint);box-shadow:inset 0 0 0 1px var(--accent)}
-  .opt[aria-checked="true"].ovr{background:var(--ovr-tint);box-shadow:none}
-  .opt .on{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .opt[aria-checked="true"] .on{font-weight:600}
-  .rd{width:16px;height:16px;border-radius:50%;box-shadow:inset 0 0 0 1.5px var(--ctl-line);background:var(--surface)}
-  .opt[aria-checked="true"] .rd{box-shadow:inset 0 0 0 1.5px var(--accent),inset 0 0 0 4.5px var(--surface);background:var(--accent)}
-  .opt[aria-checked="true"].ovr .rd{box-shadow:inset 0 0 0 1.5px var(--ovr),inset 0 0 0 4.5px var(--surface);background:var(--ovr)}
-  .opt .tag{font-size:12px;color:var(--text-3);text-align:right;white-space:nowrap;display:flex;justify-content:flex-end;align-items:center;gap:4px}
-  .opt[aria-checked="true"] .tag{color:var(--text-2)}
-  .opt .tag.ovr{color:var(--ovr);font-weight:500}
-  .opt .tag.mine{color:var(--text-2)}
-  .opt-sep{height:1px;background:var(--line);margin:6px 10px}
-  .below{min-height:20px;margin-top:10px;font-size:12px;line-height:20px;color:var(--text-3);display:flex;gap:8px;align-items:center}
-  .adv{margin-top:16px;padding:0 24px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
-  .adv summary{list-style:none;display:flex;align-items:center;gap:6px;height:48px;cursor:pointer;font-weight:600;font-size:13px}
-  .adv summary::-webkit-details-marker{display:none}
-  .adv[open] summary .i{transform:rotate(90deg)}
-  .adv .t3{font-size:12px;font-weight:400;margin-left:8px}
-  .recov{margin:14px 0 0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:12px}
-  .recov li{display:grid;grid-template-columns:24px minmax(0,1fr);column-gap:8px;font-size:13px;line-height:20px;color:var(--text-2)}
-  .recov li::before{counter-increment:s;content:counter(s);width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--line-strong);font-size:11px;line-height:20px;text-align:center;color:var(--text-2);margin-top:0}
-  .recov b{color:var(--text);font-weight:600}
-  .cmd{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code-bg);font:12px var(--mono);color:var(--text);max-width:560px}
-  .cmd span{flex:1;overflow-x:auto;white-space:nowrap}
-  @media (max-width:1100px){.dev-grid{grid-template-columns:340px minmax(0,1fr);column-gap:16px}.opts{grid-template-columns:1fr}.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
-  @media (max-width:760px){.dev-grid{grid-template-columns:minmax(0,1fr);row-gap:16px}.side{position:static}.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}.side{padding:16px}.adv{padding:0 16px}.why{padding:12px 16px}}
-}
-/* The Display Admin's options: the Device page's narrow-width form rules, for the pane's width. */
+/* The help dialog of a display (components/recovery-dialog.js), over the page. */
+.scrim{position:fixed;inset:0;z-index:40;background:rgba(10,12,16,.45);display:flex;align-items:flex-start;justify-content:center;padding:72px 24px 24px}
+.dlg{width:min(600px,100%);max-height:calc(100vh - 96px);display:flex;flex-direction:column;background:var(--raised);border-radius:10px;box-shadow:var(--shadow)}
+.dlg-h{display:flex;align-items:flex-start;gap:12px;padding:18px 20px 12px;border-bottom:1px solid var(--line)}
+.dlg-h h2{font-size:16px}
+.dlg-h .meta{font-size:12px;color:var(--text-3);margin-top:2px}
+.dlg-h .ibtn{margin-left:auto}
+.dlg-b{padding:4px 20px 16px;overflow:auto}
+.dlg-f{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--line)}
+.lasterr{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;margin-top:14px;font-size:13px;line-height:20px}
+.lasterr .mono{color:var(--bad);font-size:12.5px}
+.recov{margin:14px 0 0;padding:0;list-style:none;counter-reset:s;display:flex;flex-direction:column;gap:12px}
+.recov li{display:grid;grid-template-columns:24px minmax(0,1fr);column-gap:8px;font-size:13px;line-height:20px;color:var(--text-2)}
+.recov li::before{counter-increment:s;content:counter(s);width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--line-strong);font-size:11px;line-height:20px;text-align:center;color:var(--text-2);margin-top:0}
+.recov b{color:var(--text);font-weight:600}
+.cmd{display:flex;align-items:center;gap:8px;margin-top:6px;padding:6px 6px 6px 10px;border:1px solid var(--line);border-radius:6px;background:var(--code-bg);font:12px var(--mono);color:var(--text);max-width:560px}
+.cmd span{flex:1;overflow-x:auto;white-space:nowrap}
+/* Narrow windows: a setting's name over its control. */
 .adm-opts {
   @media (max-width:1100px){.set-h{grid-template-columns:1fr}.set-h > div:last-child{margin-top:8px}.fr{grid-template-columns:minmax(0,1fr) 196px;row-gap:6px}.fr label{grid-column:1 / -1}}
   @media (max-width:760px){.fr{grid-template-columns:1fr}.mk{justify-content:flex-start}}
@@ -367,7 +311,7 @@ input[type=range]:disabled{opacity:.5}
   .kv dt{color:var(--text-3);margin:0}.kv dd{margin:0}
   @media (max-width:1100px){.ot-head,.ot-row{grid-template-columns:minmax(130px,.8fr) minmax(220px,1.5fr) minmax(150px,1fr) 120px 96px;column-gap:16px}}
   .sec{margin-top:28px}.sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:0}.sec-h .t3{font-size:12px;margin-left:auto}
-  /* As a part of a Device page or of Settings (PIXD-114): a section of that page. */
+  /* As a part of a display's page or of System (PIXD-114): a section of that page. */
   &.sec{margin-top:16px}
   &.sec[hidden]{display:none}
   &.sec > .head{margin:0;min-height:0;padding-bottom:10px;border-bottom:1px solid var(--line)}
@@ -384,32 +328,15 @@ input[type=range]:disabled{opacity:.5}
     .kv dd{margin-bottom:8px;overflow-wrap:anywhere}
   }
 }
-/* On a Device page every row is that display's: the Device column says nothing. */
-.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(260px,1.7fr) minmax(190px,1fr) 150px 112px}
-.p-device .p-overlays :is(.ot-head,.ot-row) > :first-child{display:none}
-@media (max-width:1100px){.p-device .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
-@media (max-width:760px){.p-device .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
-.p-device .dev-edit{margin-left:16px;flex:none}
+/* On a display's page every row is that display's: the Display column says nothing. */
+.adm-pixel .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(260px,1.7fr) minmax(190px,1fr) 150px 112px}
+.adm-pixel .p-overlays :is(.ot-head,.ot-row) > :first-child{display:none}
+@media (max-width:1100px){.adm-pixel .p-overlays :is(.ot-head,.ot-row){grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) 110px 96px;column-gap:14px}}
+@media (max-width:760px){.adm-pixel .p-overlays .ot-row{grid-template-columns:minmax(0,1fr) auto}}
 /* A scene without settings has nothing to save: its card is its title and that sentence, no Save. The same where
    the form stands under a pixel display's Shows in the Display Admin (it kept a disabled Save and a line under it). */
 .settings-host:not(:has(.fr)) .set-acts{display:none}
 .settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}
-/* A scene's description and its file wrap, and a long path or topic breaks, at any width. */
-.p-device .below{flex-wrap:wrap}
-.p-device .below .mono,.p-device .why code{overflow-wrap:anywhere;min-width:0}
-/* A phone: the title has the line to itself and may wrap; the state and Edit follow under it. */
-@media (max-width:760px){
-  .p-device .dev-head{flex-wrap:wrap;align-items:center;gap:10px 16px}
-  .p-device .dev-head .dh{flex:1 1 100%}
-  .p-device .dev-head .st-slot{margin:0}
-  .p-device .why .acts{margin-top:10px}
-  .p-device .dh-line h1{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
-  .p-device .dh .sub{white-space:normal}
-  .p-device .st-slot{margin:0;align-self:center}
-  .p-device .dev-edit{margin-left:auto}
-  .p-device .sec-h{flex-wrap:wrap;gap:2px 16px}
-  .p-device .sec-h .t3{margin-left:0;text-align:left}
-}
 /* The edit page of one display opens with the editor open: the row's own Edit is not offered a second time. */
 .p-config.one .ct-row .act [data-act="edit"]{display:none}
 
@@ -545,60 +472,6 @@ canvas.pv {
 .conn .restart[hidden] {
   display: none;
 }
-/* The device page's title status line, on its own line under the title
-   row (Tick L1, r3): left-aligned, the small type of the line under the
-   title, its button at the end. The title row keeps its height in every
-   state. Page-level conditions use it (Tick, item 8; section 13, item 11),
-   and so does an end of a settings preview that failed, with Retry. */
-.p-device .dh {
-  min-width: 0;
-  flex: 1;
-}
-.p-device .dh-line {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
-  min-width: 0;
-}
-.p-device .dh-line h1 {
-  flex: none;
-}
-.p-device .dh .sub {
-  color: var(--text-2);
-  font-size: 13px;
-  line-height: 20px;
-  white-space: nowrap;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-.p-device .dh .sub:empty {
-  display: none;
-}
-.p-device .dh .sub .sub-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
-.p-device .dh .sub.ovr .i {
-  color: var(--ovr);
-}
-.p-device .dh .sub.warn {
-  color: var(--warn);
-}
-.p-device .dh .sub.bad {
-  color: var(--bad);
-}
-.p-device .dh .sub .btn {
-  flex: none;
-  margin-left: 6px;
-}
-.p-device .dh .sub .fail {
-  flex: none;
-  color: var(--bad);
-}
 /* Why a settings value is not taken, beside its field (Tick, default 7 and
    Q2); and a row whose last preview failed (Tick Q1). */
 .ferr {
@@ -624,39 +497,6 @@ canvas.pv {
 .mk .warn {
   color: var(--warn);
   font-weight: 500;
-}
-.p-device .st-slot {
-  margin-left: auto;
-  margin-top: 4px;
-}
-.p-device .st-slot .st {
-  font-size: 14px;
-}
-.p-device .st-slot .st.shadow {
-  white-space: nowrap;
-  align-items: center;
-}
-.p-device .st-slot .st.shadow .dot {
-  margin-top: 0;
-}
-/* Second, smaller line inside a row of "Showing now" (the shadow reason,
-   item 7; a scene overlay that waits for the broker, item 11). */
-.p-device .why .wsub {
-  display: block;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--text-3);
-  font-weight: 400;
-}
-.p-device .why .wsub .link {
-  height: 16px;
-  font-size: 12px;
-  padding: 0;
-}
-.p-device .below .i,
-.p-device .hint .i {
-  display: inline-block;
-  vertical-align: -2px;
 }
 /* A page title receives the focus after a route change; it is not a control. */
 h1[tabindex="-1"]:focus {
@@ -708,9 +548,6 @@ h1[tabindex="-1"]:focus {
 /* ---- narrow windows: tables become blocks, nothing runs past the edge ----
    Checked from 320 px: every page's width is the window's. These rules come
    last so they win over the grids of the page blocks above. */
-.p-device .side > *,.p-device .pv-host{min-width:0;max-width:100%}
-.p-device .pv-host canvas.pv{max-width:100%;height:auto !important}
-.p-device .pv-host .pv-empty{max-width:100%}
 @media (max-width:900px){
   /* Settings: a display's entry, the scenes */
   .p-config .ct-head,.p-config .st-head{display:none}

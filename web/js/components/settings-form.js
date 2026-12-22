@@ -361,7 +361,7 @@ export function createSettingsForm(host, options) {
     <div class="set-h">
       <div><h2 id="h-settings">Settings</h2><p class="set-desc"></p></div>
       <div>
-        <div class="set-acts"><span class="slot-clear"></span><span class="slot-revert"></span><button class="btn primary" type="button" data-act="save" data-busy-label="${SAVING}" disabled title="Writes config.json and clears the MQTT overlay of each saved setting">${actionLabel(false, "save", "Save", SAVING)}</button></div>
+        <div class="set-acts"><span class="slot-clear"></span><span class="slot-revert"></span><button class="btn primary" type="button" data-act="save" data-busy-label="${SAVING}" disabled title="Saves to config.json and clears the override of each saved setting">${actionLabel(false, "save", "Save", SAVING)}</button></div>
         <div class="set-status" role="status"></div>
       </div>
     </div>
@@ -609,14 +609,14 @@ export function createSettingsForm(host, options) {
         note: (answer) => {
           const notCleared = answer.body?.overlaysNotCleared ?? [];
           return notCleared.length
-            ? `Saved · ${notCleared.length} MQTT ${notCleared.length !== 1 ? "overlays" : "overlay"} could not be cleared`
+            ? `Saved · ${notCleared.length} ${notCleared.length !== 1 ? "overrides" : "override"} could not be cleared`
             : [...mine.book.edits.values()].some((edit) => edit.removed)
               ? "Submitted settings saved · removed edits kept"
             : SAVED;
         },
         describe: (error) =>
           error instanceof ApiError && error.code === "overlay_only_device"
-            ? "Not saved: this device is not in config.json. Add it to config.json first."
+            ? "Not saved: this display is not in config.json. Add it to config.json first."
             : `Not saved: ${failureText(error)}`,
         // The display keeps showing what is typed: preview it again.
         failed: () => {
@@ -836,19 +836,19 @@ export function createSettingsForm(host, options) {
     // Heading
     if (phase === "none") {
       title.textContent = "Settings";
-      desc.textContent = "Choose a scene to see its settings.";
+      desc.textContent = "Choose something above to see its settings.";
     } else {
       title.textContent = `Settings · ${sceneLabel}`;
       desc.textContent =
         phase === "builtin"
-          ? "Built-in modes are drawn by the display itself."
+          ? "The display draws this by itself."
           : context.overlayOnly
             ? context.shadow
-              ? "Changes show in the preview at once. Add the device to config.json to save them."
-              : "Changes show on the display at once. Add the device to config.json to save them."
+              ? "Changes show in the preview at once. Add the display to config.json to save them."
+              : "Changes show on the display at once. Add the display to config.json to save them."
             : context.shadow
-              ? "Changes show in the preview at once. Saving a setting writes config.json."
-              : "Changes show on the display at once. Saving a setting writes config.json and clears its MQTT overlay.";
+              ? "Changes show in the preview at once and stay when you save them."
+              : "Changes show on the display at once and stay when you save them.";
     }
     // Body
     if (phase === "none" || phase === "builtin") {
@@ -907,7 +907,7 @@ export function createSettingsForm(host, options) {
             changed = true;
             marker = `<span class="chg">previewing · was ${esc(markValue(field, "overlay" in layer ? layer.overlay : was))}</span>`;
           } else if ("overlay" in layer)
-            marker = `<span class="ov">${icon("layers")}from MQTT overlay</span><span class="under">· ${"saved" in layer ? `saved ${esc(markValue(field, layer.saved))}` : `default ${esc(markValue(field, layer.default))}`}</span>`;
+            marker = `<span class="ov">${icon("layers")}from an override</span><span class="under">· ${"saved" in layer ? `saved ${esc(markValue(field, layer.saved))}` : `default ${esc(markValue(field, layer.default))}`}</span>`;
           else if ("saved" in layer)
             marker =
               JSON.stringify(layer.saved) !== JSON.stringify(layer.default)
@@ -939,11 +939,11 @@ export function createSettingsForm(host, options) {
     if (overlays > 0 && phase === "ready") {
       const disabled = frozen || context.mqttConnected === false || context.shadow;
       const reason = context.shadow
-        ? "This display is in shadow: pixdcon does not write its topics"
+        ? "This display is preview only: pixdcon does not write its topics"
         : context.mqttConnected === false
-          ? "Clearing an overlay needs MQTT"
-          : `Clears the MQTT overlay values of ${sceneLabel} on this device`;
-      const clearLabel = `Clear ${overlays} ${overlays === 1 ? "overlay" : "overlays"}`;
+          ? "Clearing an override needs MQTT"
+          : `Clears the overrides of ${sceneLabel} on this display`;
+      const clearLabel = `Clear ${overlays} ${overlays === 1 ? "override" : "overrides"}`;
       setHtml(
         clearSlot,
         `<button class="btn" type="button" data-act="clear" data-idle-label="${esc(clearLabel)}"${disabled || busy ? " disabled" : ""} title="${esc(reason)}">${busy === "clear" ? icon("spinner") : icon("x")}<span>${busy === "clear" ? "Clearing…" : esc(clearLabel)}</span></button>`,
@@ -967,13 +967,13 @@ export function createSettingsForm(host, options) {
     saveButton.title = blocked
       ? "config.json is not valid JSON"
       : context.overlayOnly
-        ? "This device is not in config.json: add it to config.json to save its settings"
-        : "Writes config.json and clears the MQTT overlay of each saved setting";
+        ? "This display is not in config.json: add it to config.json to save its settings"
+        : "Saves to config.json and clears the override of each saved setting";
     setHtml(saveButton, actionLabel(busy === "save", "save", "Save", SAVING));
 
     /** @type {{text: string, cls: string}} */
     let line;
-    if (phase === "none") line = { text: "No scene chosen", cls: "" };
+    if (phase === "none") line = { text: "Nothing chosen", cls: "" };
     else if (phase === "builtin") line = { text: "This scene has no settings", cls: "" };
     else if (phase === "loading") line = { text: "", cls: "" };
     else if (phase === "failed") line = { text: "", cls: "" };
@@ -997,15 +997,15 @@ export function createSettingsForm(host, options) {
     else if (changes > 0 || previewChanges > 0) {
       const n = Math.max(changes, previewChanges);
       line = {
-        text: `Previewing ${n} ${n === 1 ? "change" : "changes"} · not saved; leaving this page reverts them`,
+        text: `Previewing ${n} ${n === 1 ? "change" : "changes"} · not saved; leaving reverts them`,
         cls: "chg",
       };
     } else if (context.overlayOnly)
-      line = { text: "Changes are applied but not saved", cls: "" };
+      line = { text: "Changes take effect but are not saved", cls: "" };
     else line = { text: "No unsaved changes", cls: "" };
     setClass(status, `set-status${line.cls ? ` ${line.cls}` : ""}`);
     const waiting = context.waiting
-      ? `<br><span class="t3" style="font-weight:400">${esc(context.waiting)} · listed under MQTT overlays</span>`
+      ? `<br><span class="t3" style="font-weight:400">${esc(context.waiting)} · listed under Advanced</span>`
       : "";
     setHtml(status, `${esc(line.text)}${waiting}`);
   }

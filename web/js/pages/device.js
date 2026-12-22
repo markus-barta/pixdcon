@@ -1,50 +1,56 @@
-/* global document, HTMLButtonElement, HTMLInputElement, HTMLFormElement */
+/* global document, HTMLButtonElement, HTMLInputElement */
 /**
- * Page: Device control.
- * Approved mockups: pixd-device-{default,overridden,previewing,stale,offline,offline-ulanzi,loading,error,empty,json-error} (PIXD-81, -v1-approved-2026-11-16).
+ * The pane of one pixel display in the Display Admin (PIXD-138, PIXD-205).
+ * pages/displays.js mounts it beside its sidebar and gives it a display and
+ * a tab; everything a person can do with the display is here, once:
  *
- * Facts strip, display column (preview, mode, brightness), 'Showing now' block with its five fixed rows, scene option list, settings band and rows, 'Separate copy of this scene'. After a scene switch the settings form appears only once its values are loaded (build rule 1).
+ *   header     its picture (a click enlarges it), its state, and beside it the
+ *              two controls that act at once, on every tab: Mode and Brightness
+ *   Content    what overrides the choice, the choices, the options of the scene
+ *   Display    name, room, note; the preview
+ *   Advanced   what it shows and why, the overrides on it, how it runs, help
  *
- * States without a mockup, as Tick decided them (tick-states-0030.md):
- *  - a device in shadow (item 7): neutral filled dot "Shadow · not driving
- *    the display" with the reason; the preview keeps drawing, captioned
- *    "Would show · not on the display"; Source row "Shadow: changes here
- *    don't reach the display", no action; scene, mode and brightness stay
- *    usable
- *  - a device that exists only in the MQTT config overlay (item 8): the
- *    sentence in the title status line with the violet overlay icon, and
- *    "Add to config.json" beside it (POST …/adopt)
- * And the defaults of the interfaces entry, section 13, item 11, for an
- * overlay record that the broker has not delivered again since the last
- * reconnect (a held display, a switch-off, a waiting scene or setting
- * overlay).
+ * Until PIXD-205 the controls were a page of their own ("Control page",
+ * #/devices/<name>) beside a second set in the Display Admin; that address
+ * opens the display here now. Its approved states stay (PIXD-81; Tick,
+ * tick-states-0030.md):
+ *  - a display in shadow (item 7) is "Preview only": the preview keeps
+ *    drawing; scene, mode and brightness stay usable
+ *  - a display that exists only in the MQTT config overlay (item 8): the line
+ *    above the tabs says so, with "Add to config.json" beside it (POST …/adopt)
+ *  - an overlay record that the broker has not delivered again since the last
+ *    reconnect (interfaces entry, section 13, item 11)
+ *
+ * All three tabs are always in the page and one is shown, so what is typed in
+ * one stays while another is read. The options of the scene are the
+ * exception: leaving Content ends what they previewed on the display.
  *
  * Owner: UI worker.
  */
 
 import { request } from "../api.js";
+import { tabsHtml } from "../components/display-tabs.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
 import { openRecoveryDialog } from "../components/recovery-dialog.js";
 import { createSettingsForm, failedEnds, retryEnd } from "../components/settings-form.js";
 import { dot, icon, setAttr, setClass, setHtml } from "../dom.js";
-import { esc, failureMessage, percent, topicHtml } from "../format.js";
+import { clock, esc, failureMessage, percent, topicHtml } from "../format.js";
 import { getSession } from "../session.js";
 import { deviceSlot, forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { page as overlaysView } from "./overlays.js";
+import { framesData } from "../../frames/shared.js";
+import { NO_ROOM, fitOf, pixelEntry, showChoices, tabOf } from "../view/displays-model.js";
 import {
   deviceCondition,
   deviceStatus,
-  deviceTitle,
   facts,
+  pageCondition,
   previewCaption,
   previewState,
-  sceneChoices,
-  sceneMeta,
   sceneName,
   showingNow,
   sizeOf,
-  typeLabel,
   waitingSettingsLine,
 } from "../view/model.js";
 
@@ -52,6 +58,8 @@ import {
 let root = null;
 /** @type {string} */
 let name = "";
+/** @type {"shows"|"settings"|"advanced"} */
+let tab = "shows";
 /** @type {(() => void)|null} */
 let unsubscribe = null;
 /** @type {ReturnType<typeof createPixelPreview>|null} */
@@ -64,14 +72,23 @@ let form = null;
 let dialog = null;
 let wantRecovery = false;
 /**
- * The slots of this device's controls (ops.js), in the device's life:
- * `scene`, `mode`, `brightness`, `restore` (Return to your choice; the
- * Devices page's Restore is the same slot), `adopt` (shared with Config).
- * Copy is `copy:<scene>`. Busy labels, failures and notes are read from
- * the slots, so another device, another life of this one, or another page
- * never shows what belongs to a different operation.
+ * The slots of this display's controls (ops.js), in the display's life:
+ * `scene`, `mode`, `brightness`, `restore` (Return to your choice), `adopt`
+ * (shared with System), and one per field of its entry in config.json, so
+ * two fields saved one after the other both go. Busy labels, failures and
+ * notes are read from the slots, so another display, or another life of this
+ * one, never shows what belongs to a different operation.
  */
-const SLOTS = { scene: "scene", mode: "mode", brightness: "brightness", return: "restore", adopt: "adopt" };
+const SLOTS = {
+  scene: "scene", mode: "mode", brightness: "brightness", return: "restore", adopt: "adopt",
+  displayName: "displayName", room: "room", comment: "comment", showGrid: "showGrid", pollMs: "pollMs",
+};
+/** The text fields of the Display tab. */
+const TEXTS = /** @type {const} */ (["displayName", "room", "comment"]);
+/** Every field of the Display tab that is saved in config.json. */
+const FIELDS = /** @type {const} */ ([...TEXTS, "showGrid", "pollMs"]);
+/** The life the fields were filled for: what was typed for another one goes. */
+let filledFor = "";
 /** Brightness typed on the slider, until its own request was answered: the slot it belongs to and the level. @type {{key: string, level: number}|null} */
 let sliding = null;
 /** Why the settings form's last preview failed (B-175: said in the title status line and on the Display line); null when it worked. @type {string|null} */
@@ -102,8 +119,9 @@ const opOf = (control, view) => op(slotOf(control, view) ?? "");
  * @param {keyof typeof SLOTS} control
  * @param {(key: string) => Promise<import("../api.js").Answer>} send the request, with the slot as its control key
  * @param {string} busyText
+ * @param {any} [value] what was asked for: the choice that says "Switching…"
  */
-function act(control, send, busyText) {
+function act(control, send, busyText, value) {
   const key = slotOf(control);
   if (!key) return;
   const settled = () => {
@@ -112,6 +130,7 @@ function act(control, send, busyText) {
   start(key, async () => applyAnswer(await send(key)), {
     device: name,
     label: busyText,
+    value,
     done: settled,
     failed: settled,
   });
@@ -134,6 +153,7 @@ function chooseScene(scene) {
         body: { scene },
       }),
     `Switching to ${sceneName(state, scene, view?.type)}…`,
+    scene ?? "",
   );
 }
 
@@ -147,7 +167,7 @@ function setMode(mode) {
         key,
         body: { mode },
       }),
-    mode === "play" ? "Starting play…" : mode === "pause" ? "Pausing…" : "Stopping…",
+    mode === "play" ? "Starting…" : mode === "pause" ? "Pausing…" : "Stopping…",
   );
 }
 
@@ -173,7 +193,7 @@ function returnToChoice() {
         resource: `device:${name}`,
         key,
       }),
-    "Clearing the overlay…",
+    "Clearing the override…",
   );
 }
 
@@ -191,41 +211,31 @@ function adopt() {
 }
 
 /**
- * Create copy: an operation in the slot of the scene (`copy:<scene>`);
- * what it made, or why it failed, is said beside the button from the slot.
+ * One change of the display's entry in config.json (PATCH), in the field's
+ * own slot.
  *
- * @param {HTMLFormElement} copyForm
+ * @param {typeof FIELDS[number]} field
+ * @param {string|boolean|number} value
  */
-function copyScene(copyForm) {
-  const view = getState().devices.get(name);
-  const key = view?.desired?.scene?.scene;
-  if (!key) return;
-  const data = new FormData(copyForm);
-  const replace = data.get("replace") === "on";
-  start(
-    `copy:${key}`,
-    () =>
-      request("POST", `/api/v2/scenes/${encodeURIComponent(key)}/copy`, {
-        resource: `scene-copy:${key}`,
-        key: `copy:${key}`,
-        body: {
-          targetKey: String(data.get("targetKey") ?? "") || undefined,
-          name: String(data.get("name") ?? "") || undefined,
-          replace,
-        },
+function patch(field, value) {
+  act(
+    field,
+    (key) =>
+      request("PATCH", path(""), {
+        resource: `device:${name}`,
+        key,
+        body: field === "showGrid" || field === "pollMs" ? { preview: { [field]: value } } : { [field]: value },
       }),
-    {
-      owns: { scene: () => getState().devices.get(view.name)?.desired?.scene?.scene },
-      effects: { start: ["epoch", "scene"], done: ["epoch", "scene"], failed: ["epoch", "scene"] },
-      label: "Creating…",
-      note: (answer) =>
-        replace
-          ? `${key} now uses the copy; the original file was backed up${answer.body?.backup ? ` to ${answer.body.backup}` : ""}.`
-          : `Created ${answer.body?.scene?.key ?? ""} at ${answer.body?.path ?? ""}.`,
-    },
+    "Saving…",
   );
-  render(getState());
 }
+
+/** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */
+const savedField = (view, field) =>
+  field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
+
+/** @param {any} view @returns {string} one life of a display: another epoch of pixdcon or another incarnation is another life */
+const lifeOf = (view) => `${view.name}@${view.epoch ?? ""}/${Number(view.incarnation ?? 0)}`;
 
 /**
  * @param {import("../store.js").ClientState} state
@@ -249,6 +259,110 @@ function render(state) {
 }
 
 /**
+ * The line above the tabs: an end of a settings preview that failed comes
+ * first, with Retry (the operation rule, 3 and 4); then what is the matter
+ * with this display (deviceCondition). What is the matter with every display
+ * is said once, above the page (pages/displays.js).
+ *
+ * @param {import("../store.js").ClientState} state @param {any} view @param {HTMLElement} line @param {boolean} frozen
+ */
+function drawCondition(state, view, line, frozen) {
+  const ended = failedEnds(view)[0];
+  if (ended) {
+    const text = failureMessage(ended.failure, `Settings preview of ${sceneName(state, ended.scene, view.type)} not ended`);
+    setClass(line, "adm-cond warn");
+    setHtml(
+      line,
+      `${icon("alert")}<span class="sub-text">${esc(text)}</span> <button class="btn" type="button" data-act="end-retry" data-scene="${esc(ended.scene)}"${ended.busy ? " disabled" : ""}>${ended.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry`}</button>`,
+    );
+    return;
+  }
+  const condition = deviceCondition(state, view, { previewFailure });
+  if (!condition || condition.text === pageCondition(state)?.text) {
+    setClass(line, "adm-cond");
+    setHtml(line, "");
+    return;
+  }
+  setClass(line, `adm-cond${condition.cls ? ` ${condition.cls}` : ""}`);
+  const lead = condition.dot ? dot(condition.dot) : condition.icon ? icon(condition.icon) : "";
+  let actionHtml = "";
+  if (condition.action) {
+    const adopting = opOf("adopt", view);
+    actionHtml = ` <button class="btn" type="button" data-act="adopt"${adopting.busy || frozen ? " disabled" : ""}>${adopting.busy ? `${icon("spinner")}${esc(adopting.label)}` : esc(condition.action.label)}</button>${adopting.failure ? ` <span class="fail">${esc(failureMessage(adopting.failure, "Not added"))}</span>` : ""}`;
+  }
+  setHtml(line, `${lead}<span class="sub-text">${esc(condition.text)}</span>${actionHtml}`);
+}
+
+/**
+ * What decides instead of the person's choice, above the choices: an
+ * override, with the way back to the choice; a display that needs help; a
+ * config.json that is not valid. Nothing while the display shows what was
+ * chosen; Advanced always has the whole account.
+ *
+ * @param {any} view @param {ReturnType<typeof showingNow>} now @param {boolean} overlaid @returns {string}
+ */
+function nowHtml(view, now, overlaid) {
+  const src = /** @type {any} */ (now.source);
+  if (!now.action && !overlaid && !src.sub) return "";
+  const returning = opOf("return", view);
+  const busy = now.action?.kind === "return" && returning.busy;
+  let action = "";
+  if (now.action?.kind === "return")
+    action = `<button class="btn primary" type="button" data-act="return"${now.action.disabled || busy ? " disabled" : ""}${now.action.title ? ` title="${esc(now.action.title)}"` : ""}>${busy ? `${icon("spinner")}${esc(returning.label || "Clearing the override…")}` : `${icon("undo")}${esc(now.action.label)}`}</button>`;
+  else if (now.action?.kind === "recovery") action = `<button class="btn" type="button" data-act="recovery">${icon("info")}${esc(now.action.label)}</button>`;
+  else if (now.action?.kind === "fixconfig") action = `<a class="btn" href="#/system/config">${icon("file")}${esc(now.action.label)}</a>`;
+  return `<div class="adm-ovr" data-tint="${esc(now.tint || "")}" role="status">
+      <p class="adm-ovr-t"><b>${esc(now.label)}:</b> ${esc(now.showing.name)}</p>
+      <p class="adm-ovr-s">${esc(src.text)}${src.topic ? `<code>${topicHtml(src.topic)}</code>` : ""}</p>
+      ${src.sub ? `<p class="adm-ovr-s">${esc(src.sub)}</p>` : ""}
+      <p class="adm-ovr-s"${now.choice.noteTitle ? ` title="${esc(now.choice.noteTitle)}"` : ""}>Your choice: ${esc(now.choice.text)}${now.choice.note ? ` ${esc(now.choice.note)}` : ""}</p>
+      <div class="adm-ovr-a">${action}${now.action?.kind === "return" && returning.failure && !busy ? `<span class="adm-ovr-f">${esc(failureMessage(returning.failure, "Not cleared"))}</span>` : ""}</div>
+    </div>`;
+}
+
+/**
+ * The one thing the display shows, chosen from a list; how well each fits is
+ * marked, never blocked.
+ *
+ * @param {import("../store.js").ClientState} state @param {any} view @param {boolean} overlaid @param {boolean} frozen @returns {string}
+ */
+function choicesHtml(state, view, overlaid, frozen) {
+  const choices = showChoices(state, view);
+  const switching = opOf("scene", view);
+  const pending = !switching.busy && view.pending?.op === "scene" ? (view.pending.target ?? "") : null;
+  const own = view.desired?.choice?.scene ?? "";
+  return choices.items
+    .map((o) => {
+      const fit = fitOf(o.meta, o.value, view);
+      const now = o.value === choices.value;
+      const about = o.meta?.description || (o.kind === "builtin" ? "Drawn by the display itself, without pixdcon." : o.kind === "none" ? "pixdcon draws nothing on this display." : "");
+      const tag = (switching.busy && switching.value === o.value) || pending === o.value ? "Switching…"
+        : now && view.health?.state === "starting" && view.desired?.output !== "shadow" ? "Starting…"
+        : now ? "Showing now"
+        : overlaid && own !== "" && o.value === own ? "Your choice"
+        : "";
+      return `<li><button class="adm-choice" type="button" data-act="scene" data-scene="${esc(o.value)}" aria-pressed="${now}"${switching.busy || frozen ? " disabled" : ""}>
+        <span class="adm-choice-t"><b>${esc(o.label)}</b>${tag ? `<span class="adm-now">${tag}</span>` : ""}</span>
+        ${about ? `<span class="adm-choice-d">${esc(about)}</span>` : ""}${o.meta?.status === "broken" ? `<span class="adm-choice-d bad">${esc(o.meta.error ?? "This scene could not be loaded.")}</span>` : ""}
+        ${fit.text ? `<span class="adm-fit" data-level="${fit.level}">${esc(fit.text)}<span class="adm-bars" aria-hidden="true"><i></i><i></i><i></i></span></span>` : ""}
+      </button></li>`;
+    })
+    .join("");
+}
+
+/** @param {any} view @param {boolean} overlaid @returns {string} what a choice does, where it does not simply show and stay */
+function choiceNote(view, overlaid) {
+  const shadow = view.desired?.output === "shadow";
+  if (view.origin === "blob")
+    return shadow
+      ? "Your choice changes the preview only. It is not saved until the display is added to config.json."
+      : "Your choice shows at once. It is not saved until the display is added to config.json.";
+  if (shadow) return "Your choice is saved. Only the preview changes: this display is preview only.";
+  if (view.health?.state === "offline") return "Your choice is saved. The display shows it once it is back.";
+  return overlaid ? "Your choice is saved and replaces the override." : "";
+}
+
+/**
  * @param {import("../store.js").ClientState} state
  */
 function draw(state) {
@@ -256,136 +370,218 @@ function draw(state) {
   const view = state.devices.get(name);
   const q = (/** @type {string} */ selector) =>
     /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (root).querySelector(selector));
-  const head = q(".dev-head");
-  const grid = q(".dev-grid");
   const missing = q(".missing");
+  const body = q(".adm-body");
+  body.hidden = !view;
+  missing.hidden = Boolean(view);
   if (!view) {
-    head.hidden = true;
-    grid.hidden = true;
-    q(".facts").hidden = true;
-    missing.hidden = false;
-    setHtml(
-      missing,
-      state.loaded
-        ? `<div class="head"><h1 tabindex="-1">${esc(name)}</h1><span class="sub">pixdcon has no device of this name</span></div>`
-        : `<div class="head"><h1 tabindex="-1">${esc(name)}</h1><span class="sub">${icon("spinner")}Loading…</span></div>`,
-    );
+    setHtml(missing, state.loaded ? `There is no display “${esc(name)}”.` : `${icon("spinner")}Loading…`);
     return;
   }
-  head.hidden = false;
-  grid.hidden = false;
-  q(".facts").hidden = false;
-  missing.hidden = true;
   const frozen = state.live.state === "lost";
   const shadow = view.desired?.output === "shadow";
   const mqttOk = state.mqtt?.state === "connected" || state.mqtt?.state === "disabled";
   const controlsNeedMqtt = !shadow && state.mqtt?.state !== "disabled";
   const mqttBlocked = controlsNeedMqtt && !mqttOk;
-  const title = deviceTitle(view);
-  const size = sizeOf(view);
-
-  // Head
-  const h1 = q(".dev-head h1");
-  if (h1.textContent !== title) h1.textContent = title;
-  const metaParts = [];
-  if (view.displayName && view.displayName !== view.name) metaParts.push(`<span class="mono">${esc(view.name)}</span>`);
-  metaParts.push(esc(typeLabel(view.type)), `${size.width}×${size.height}`);
-  if (view.desired?.address?.value) metaParts.push(`<span class="mono">${esc(view.desired.address.value)}</span>`);
-  if (view.comment) metaParts.push(esc(view.comment));
-  setHtml(q(".dev-head .meta"), metaParts.join(" · "));
+  const entry = pixelEntry(view, (key, type) => sceneName(state, key, type));
   const status = deviceStatus(view, state);
-  const stCls = status.kind === "shadow" ? "st shadow" : `st ${status.dot === "idle" ? "" : status.dot}`.trim();
-  setHtml(q(".dev-head .st-slot"), `<span class="${stCls}">${dot(status.dot)}${esc(status.label)}</span>`);
+  const mode = view.desired?.mode ?? {};
 
-  // Title status line, on its own line under the title row (Tick L1): an
-  // end of a settings preview that failed comes first, with Retry (the
-  // operation rule, 3 and 4); then the page conditions (Tick, item 8;
-  // section 13, item 11).
-  const ended = failedEnds(view)[0];
-  const sub = q(".dev-head .sub");
-  if (ended) {
-    const text = failureMessage(ended.failure, `Settings preview of ${sceneName(state, ended.scene, view.type)} not ended`);
-    setClass(sub, "sub warn");
-    setHtml(
-      sub,
-      `${icon("alert")}<span class="sub-text">${esc(text)}</span> <button class="btn" type="button" data-act="end-retry" data-scene="${esc(ended.scene)}"${ended.busy ? " disabled" : ""}>${ended.busy ? `${icon("spinner")}Retrying…` : `${icon("reload")}Retry`}</button>`,
-    );
-    setAttr(sub, "title", text);
-  } else {
-    const condition = deviceCondition(state, view, { previewFailure });
-    if (!condition) {
-      setClass(sub, "sub");
-      setHtml(sub, "");
-      setAttr(sub, "title", null);
-    } else {
-      setClass(sub, `sub${condition.cls ? ` ${condition.cls}` : ""}`);
-      const lead = condition.dot ? dot(condition.dot) : condition.icon ? icon(condition.icon) : "";
-      let actionHtml = "";
-      if (condition.action) {
-        const adopting = opOf("adopt", view);
-        actionHtml = ` <button class="btn" type="button" data-act="adopt"${adopting.busy || frozen ? " disabled" : ""}>${adopting.busy ? `${icon("spinner")}${esc(adopting.label)}` : esc(condition.action.label)}</button>${adopting.failure ? ` <span class="fail">${esc(adopting.failure)}</span>` : ""}`;
-      }
-      setHtml(sub, `${lead}<span class="sub-text">${esc(condition.text)}</span>${actionHtml}`);
-      setAttr(sub, "title", condition.title ?? condition.text);
-    }
-  }
-
-  // Facts
-  setHtml(
-    q(".facts"),
-    facts(state, view)
-      .map(
-        (fact) =>
-          `<div class="fact"><dt>${esc(fact.label)}</dt><dd><span class="${fact.mono ? "mono" : fact.muted ? "t3" : "num"}"${fact.cls ? ` style="color:var(--${fact.cls})"` : ""}>${esc(fact.value)}</span></dd></div>`,
-      )
-      .join(""),
-  );
-
-  // Display column
+  // The picture
   const key = `${view.name}/${view.incarnation}/${view.type}`;
+  const grid = Boolean(view.preview?.showGrid);
   if (!preview || previewKey !== key) {
     preview?.destroy();
     previewKey = key;
-    preview = createPixelPreview(q(".pv-host"), {
-      scale: view.type === "pixoo" ? 5 : 10,
-      grid: Boolean(view.preview?.showGrid),
-      veil: 0.6,
-      size,
-      label: `Live preview of ${title}`,
-    });
+    const host = q(".adm-pv");
+    setAttr(host, "data-look", entry.look);
+    preview = createPixelPreview(host, { scale: view.type === "pixoo" ? 4 : 8, grid, veil: 0.6, box: "css", size: sizeOf(view), label: `What ${entry.title} shows` });
   }
-  preview.setGrid(Boolean(view.preview?.showGrid));
+  preview.setGrid(grid);
   const pv = previewState(state, view);
-  preview.draw(pv.frame, { veil: pv.veil, reason: pv.reason, spinner: pv.spinner });
+  preview.draw(pv.frame, { veil: pv.veil, reason: pv.reason, spinner: pv.spinner, icon: pv.builtin ? "clock" : null });
+  for (const link of root.querySelectorAll(".adm-enl, .adm-cap a")) setAttr(link, "href", `#/displays/${encodeURIComponent(view.name)}/enlarged`);
   setHtml(q(".cap-text"), esc(previewCaption(state, view)));
-  setAttr(q(".cap a"), "href", `#/devices/${encodeURIComponent(view.name)}/enlarged`);
 
-  // Mode
+  // The header
+  setHtml(q(".adm-name"), esc(entry.title));
+  setHtml(q(".adm-hw"), `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}`);
+  setHtml(
+    q(".adm-chips"),
+    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}Stopped</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}`,
+  );
+  drawCondition(state, view, q(".adm-cond"), frozen);
+  setHtml(q(".adm-tabw"), tabsHtml(tab, view.name));
+  for (const panel of root.querySelectorAll("[data-panel]")) /** @type {HTMLElement} */ (panel).hidden = panel.getAttribute("data-panel") !== tab;
+
+  drawMode(view, q, frozen, mqttBlocked);
+  drawBrightness(view, q, frozen, mqttBlocked);
+
+  // Content
+  const now = showingNow(state, view, { previewFailure });
+  const scene = view.desired?.scene ?? {};
+  const overlaid = scene.source === "overlay" || scene.source === "blob";
+  const showing = scene.scene ?? "";
+  setHtml(q(".adm-nowh"), nowHtml(view, now, overlaid));
+  setHtml(q(".scene-note"), esc(choiceNote(view, overlaid)));
+  setAttr(q(".adm-choices"), "aria-label", `What ${entry.title} shows`);
+  setHtml(q(".adm-choices"), choicesHtml(state, view, overlaid, frozen));
+  const switching = opOf("scene", view);
+  setHtml(q(".scene-below"), switching.failure && !switching.busy ? `${icon("alert")}${esc(failureMessage(switching.failure, "Not switched"))}` : "");
+  drawForm(state, view, showing, frozen, shadow);
+
+  // Display
+  drawFields(state, view);
+
+  // Advanced
+  setHtml(q(".why .k-now"), esc(now.label));
+  setHtml(q(".why .v-now"), `<b>${esc(now.showing.name)}</b>${now.showing.key ? ` <span class="mono t3">${esc(now.showing.key)}</span>` : ""}`);
+  const src = /** @type {any} */ (now.source);
+  setClass(q(".why .v-src"), `v v-src${src.cls ? ` ${src.cls}` : ""}`);
+  setHtml(
+    q(".why .v-src"),
+    `${src.icon ? icon(src.icon) : ""}<span>${esc(src.text)}${src.topic ? `<code>${topicHtml(src.topic)}</code>` : ""}${src.sub ? `<span class="wsub">${esc(src.sub)}</span>` : ""}</span>`,
+  );
+  const disp = /** @type {any} */ (now.display);
+  setClass(q(".why .v-disp"), `v v-disp${disp.cls ? ` ${disp.cls}` : ""}`);
+  setAttr(q(".why .v-disp"), "title", disp.title ?? null);
+  setHtml(
+    q(".why .v-disp"),
+    `${disp.dot ? dot(disp.dot) : disp.icon ? icon(disp.icon) : ""}<span class="num">${esc(disp.text)}${disp.sub ? `<span class="wsub">${esc(disp.sub)}</span>` : ""}</span>`,
+  );
+  setHtml(
+    q(".why .v-choice"),
+    `<span>${esc(now.choice.text)}${now.choice.note ? ` <span class="t3"${now.choice.noteTitle ? ` title="${esc(now.choice.noteTitle)}"` : ""}>${esc(now.choice.note)}</span>` : ""}</span>`,
+  );
+  setHtml(
+    q(".adm-facts"),
+    facts(state, view)
+      .map((fact) => `<div><dt>${esc(fact.label)}</dt><dd class="${fact.mono ? "mono" : fact.muted ? "t3" : "num"}"${fact.cls ? ` style="color:var(--${fact.cls})"` : ""}>${esc(fact.value)}</dd></div>`)
+      .join(""),
+  );
+
+  // The help dialog
+  if (dialog) dialog.update(view);
+  else if (wantRecovery) {
+    wantRecovery = false;
+    openRecovery();
+  }
+}
+
+/**
+ * The options of the scene, under the choices while Content is open (build
+ * rule 1: the form of the scene that is showing). The form's scope is the
+ * scene in this life of the display: another epoch or incarnation drops what
+ * it shows and loads again.
+ *
+ * @param {import("../store.js").ClientState} state @param {any} view @param {string} showing @param {boolean} frozen @param {boolean} shadow
+ */
+function drawForm(state, view, showing, frozen, shadow) {
+  if (tab !== "shows") {
+    closeForm();
+    return;
+  }
+  form ??= createSettingsForm(/** @type {HTMLElement} */ (root?.querySelector(".settings-host")), {
+    device: name,
+    session: getSession,
+    onPreviewFailure(message) {
+      previewFailure = message;
+      render(getState());
+    },
+  });
+  form.setScene(showing || null, showing ? sceneName(state, showing, view.type) : undefined, {
+    epoch: view.epoch ?? null,
+    incarnation: Number(view.incarnation ?? 0),
+  });
+  form.update(state.settings.get(`${view.name}/${showing}`), {
+    frozen,
+    mqttConnected: state.mqtt?.state === "connected",
+    shadow,
+    configInvalid: state.config?.valid === false,
+    overlayOnly: view.origin === "blob",
+    waiting: showing ? waitingSettingsLine(state, view.name, showing) : null,
+  });
+}
+
+/**
+ * Leaving the options (another tab, another display, the page) reverts what
+ * they previewed (approved spec 8): the scenes the form switched away from
+ * ended when it switched; this ends the one it shows.
+ */
+function closeForm() {
+  if (!form) return;
+  // Taken first: the end can publish to the store at once, and the render that follows may close again (Codex on #79).
+  const closing = form;
+  form = null;
+  previewFailure = null;
+  void closing.end();
+  closing.destroy();
+}
+
+/**
+ * The fields of the Display tab. What a person has in one stays until it is
+ * saved, or until the display's next life: a field takes the saved value when
+ * that changes, and not while the field has the focus. A field whose own
+ * change is on its way takes no other until pixdcon answered.
+ *
+ * @param {import("../store.js").ClientState} state @param {any} view
+ */
+function drawFields(state, view) {
+  if (!root) return;
+  const life = lifeOf(view);
+  const anew = filledFor !== life;
+  filledFor = life;
+  const rooms = [...new Set([...state.devices.values()].map((v) => v.room).concat((framesData()?.clients ?? []).map((/** @type {any} */ f) => f.room)).filter(Boolean))].sort();
+  setHtml(root.querySelector("datalist"), rooms.map((room) => `<option value="${esc(room)}"></option>`).join(""));
+  /** @type {HTMLElement} */ (root.querySelector('[data-key="pollMs"]')).hidden = view.type !== "ulanzi";
+  for (const field of FIELDS) {
+    const input = /** @type {HTMLInputElement} */ (root.querySelector(`[data-field="${field}"]`));
+    const own = opOf(field, view);
+    const saved = savedField(view, field);
+    if (anew || (input.dataset.saved !== String(saved) && document.activeElement !== input) || (field === "showGrid" && !own.busy)) {
+      input.dataset.saved = String(saved);
+      if (field === "showGrid") input.checked = saved;
+      else input.value = field === "pollMs" ? String(saved / 1000) : saved;
+    }
+    if (field === "displayName") setAttr(input, "placeholder", view.name);
+    if (input.disabled !== own.busy) input.disabled = own.busy;
+    const refused = field === "pollMs" && !pollMsOf(input.value);
+    const mark = root.querySelector(`[data-mark="${field}"]`);
+    setHtml(mark, own.busy ? esc(own.label) : refused ? "Not saved: enter 1 to 10 seconds." : own.failure ? esc(failureMessage(own.failure, "Not saved")) : "");
+    setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
+  }
+  setHtml(root.querySelector(".adm-pform .sw-l"), view.preview?.showGrid ? "On" : "Off");
+}
+
+/** @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen @param {boolean} mqttBlocked */
+function drawMode(view, q, frozen, mqttBlocked) {
+  if (!root) return;
   const mode = view.desired?.mode ?? {};
   const moding = opOf("mode", view);
-  const modeDisabled = frozen || mqttBlocked || moding.busy;
   for (const button of root.querySelectorAll('[data-act="mode"]')) {
     const value = button.getAttribute("data-mode");
     setAttr(button, "aria-pressed", String(mode.value === value));
-    /** @type {HTMLButtonElement} */ (button).disabled = modeDisabled;
-    setAttr(button, "title", mqttBlocked ? "Mode needs MQTT; it waits for the broker" : value === "play" ? "Pressing Play while playing re-initialises the display" : null);
+    /** @type {HTMLButtonElement} */ (button).disabled = frozen || mqttBlocked || moding.busy;
+    setAttr(button, "title", mqttBlocked ? "Needs MQTT, which is offline" : value === "play" && mode.value === "play" ? "Press again to connect to the display anew" : null);
   }
-  const modeHint = q(".mode-hint");
-  if (moding.busy) {
-    setClass(modeHint, "hint mode-hint");
-    setHtml(modeHint, `${icon("spinner")} ${esc(moding.label)}`);
-  } else if (moding.failure) {
-    setClass(modeHint, "hint mode-hint");
-    setHtml(modeHint, `<span style="color:var(--bad)">${esc(failureMessage(moding.failure, "Not changed"))}</span>`);
-  } else if (mode.source === "mqtt") {
-    setClass(modeHint, "hint mode-hint ovr");
-    setHtml(modeHint, `Set by an MQTT overlay since ${esc(new Date(mode.since).toTimeString().slice(0, 8))}. Pause holds the current frame; Stop blanks the display.`);
-  } else {
-    setClass(modeHint, "hint mode-hint");
-    setHtml(modeHint, "Pause holds the current frame. Stop blanks the display and switches it off.");
-  }
+  const hint = q(".mode-hint");
+  setHtml(
+    hint,
+    moding.busy
+      ? `${icon("spinner")} ${esc(moding.label)}`
+      : moding.failure
+        ? `<span class="bad">${esc(failureMessage(moding.failure, "Not changed"))}</span>`
+        : mode.value === "pause"
+          ? `Paused${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the picture stays as it is.`
+          : mode.value === "stop"
+            ? `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the display is dark.`
+            : "Pause holds the picture. Stop turns the display dark.",
+  );
+}
 
-  // Brightness
+/** @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen @param {boolean} mqttBlocked */
+function drawBrightness(view, q, frozen, mqttBlocked) {
+  if (!root) return;
   const brightness = view.desired?.brightness ?? {};
   const override = brightness.override ?? null;
   const last = view.effective?.lastBrightness ?? null;
@@ -395,7 +591,7 @@ function draw(state) {
     const value = button.getAttribute("data-value");
     setAttr(button, "aria-pressed", String(value === (override === null ? "auto" : "override")));
     /** @type {HTMLButtonElement} */ (button).disabled = briDisabled;
-    setAttr(button, "title", mqttBlocked ? "Brightness needs MQTT; it waits for the broker" : null);
+    setAttr(button, "title", mqttBlocked ? "Needs MQTT, which is offline" : null);
   }
   const range = /** @type {HTMLInputElement} */ (q('input[type="range"]'));
   range.disabled = override === null || briDisabled;
@@ -404,193 +600,31 @@ function draw(state) {
   if (document.activeElement !== range && range.value !== String(shownLevel)) range.value = String(shownLevel);
   const val = q(".range .val");
   setClass(val, `val num${override === null ? " off" : ""}`);
-  setHtml(val, esc(slid !== null ? percent(slid) : override !== null ? percent(override) : percent(last)));
-  const briHint = q(".bri-hint");
-  if (briOp.busy) {
-    setClass(briHint, "hint bri-hint");
-    setHtml(briHint, `${icon("spinner")} ${esc(briOp.label)}`);
-  } else if (briOp.failure) {
-    setClass(briHint, "hint bri-hint");
-    setHtml(briHint, `<span style="color:var(--bad)">${esc(failureMessage(briOp.failure, "Not changed"))}</span>`);
-  } else if (override !== null) {
-    setClass(briHint, "hint bri-hint ovr");
-    setHtml(
-      briHint,
-      brightness.source === "mqtt"
-        ? `Override from an MQTT overlay: the display stays at ${esc(percent(override))} whatever the scene asks for.`
-        : `Override: the display stays at ${esc(percent(override))} whatever the scene asks for.`,
-    );
-  } else {
-    setClass(briHint, "hint bri-hint");
-    const showing = view.desired?.scene?.scene;
-    setHtml(
-      briHint,
-      !showing
-        ? "Auto: the scene sets brightness once one runs."
-        : last !== null
-          ? `Auto: the scene sets brightness. Last set: ${esc(percent(last))}.`
-          : view.health?.state === "starting"
-            ? "Auto: the scene sets brightness once it runs."
-            : "Auto: this scene does not set brightness, so the display keeps its current level.",
-    );
-  }
-
-  // Showing now
-  const now = showingNow(state, view, { previewFailure });
-  setClass(q(".why"), `why${now.tint ? ` ${now.tint}` : ""}`);
-  setHtml(q(".why .k-now"), esc(now.label));
+  setHtml(val, esc(percent(slid ?? override ?? last)));
+  const hint = q(".bri-hint");
   setHtml(
-    q(".why .v-now"),
-    `<b>${esc(now.showing.name)}</b>${now.showing.key ? `<span class="mono t3">${esc(now.showing.key)}</span>` : ""}`,
+    hint,
+    briOp.busy
+      ? `${icon("spinner")} ${esc(briOp.label)}`
+      : briOp.failure
+        ? `<span class="bad">${esc(failureMessage(briOp.failure, "Not changed"))}</span>`
+        : override !== null
+          ? `Fixed: stays at ${esc(percent(override))}, whatever the scene asks for.`
+          : !view.desired?.scene?.scene
+            ? "Auto: the scene sets it, once one runs."
+            : last !== null
+              ? `Auto: the scene sets it. Last set: ${esc(percent(last))}.`
+              : view.health?.state === "starting"
+                ? "Auto: the scene sets it, once it runs."
+                : "Auto: this scene sets none, so the display keeps its level.",
   );
-  const src = /** @type {any} */ (now.source);
-  setClass(q(".why .v-src"), `v v-src${src.cls ? ` ${src.cls}` : ""}`);
-  const srcText = src.topic
-    ? `${esc(src.text)}<code>${topicHtml(src.topic)}</code>`
-    : esc(src.text);
-  const srcSub = src.sub
-    ? `<span class="wsub">${esc(src.sub)} · listed under MQTT overlays</span>`
-    : "";
-  setHtml(q(".why .v-src"), `${src.icon ? icon(src.icon) : ""}<span>${srcText}${srcSub}</span>`);
-  const disp = /** @type {any} */ (now.display);
-  setClass(q(".why .v-disp"), `v v-disp${disp.cls ? ` ${disp.cls}` : ""}`);
-  setAttr(q(".why .v-disp"), "title", disp.title ?? null);
-  setHtml(
-    q(".why .v-disp"),
-    `${disp.dot ? dot(disp.dot) : disp.icon ? icon(disp.icon) : ""}<span class="num">${esc(disp.text)}${disp.sub ? `<span class="wsub">${esc(disp.sub)}</span>` : ""}</span>`,
-  );
-  setClass(q(".why .v-choice"), `v v-choice ${now.choice.cls}`);
-  setHtml(
-    q(".why .v-choice"),
-    `<span>${esc(now.choice.text)}</span>${now.choice.note ? `<span class="t3"${now.choice.noteTitle ? ` title="${esc(now.choice.noteTitle)}"` : ""}>${esc(now.choice.note)}</span>` : ""}`,
-  );
-  let actions = "";
-  if (now.action) {
-    const actionIcon = now.action.kind === "return" ? "undo" : now.action.kind === "recovery" ? "info" : "file";
-    const cls = now.action.kind === "return" ? "btn primary" : "btn";
-    const returning = opOf("return", view);
-    const busy = now.action.kind === "return" && returning.busy;
-    if (now.action.kind === "fixconfig")
-      actions = `<a class="btn" href="#/config/raw">${icon("file")}Fix config.json</a>`;
-    else
-      actions = `<button class="${cls}" type="button" data-act="${now.action.kind}"${now.action.disabled || busy ? " disabled" : ""}${now.action.title ? ` title="${esc(now.action.title)}"` : ""}>${busy ? `${icon("spinner")}${esc(returning.label || "Clearing the overlay…")}` : `${icon(actionIcon)}${esc(now.action.label)}`}</button>`;
-    if (now.action.kind === "return" && returning.failure && !busy)
-      actions += `<span style="color:var(--bad);font-size:12px">${esc(returning.failure)}</span>`;
-  }
-  setHtml(q(".why .acts"), actions);
-
-  // Scene section
-  const scene = view.desired?.scene ?? {};
-  const choice = view.desired?.choice ?? {};
-  const overlaid = scene.source === "overlay" || scene.source === "blob";
-  const overlayOnly = view.origin === "blob";
-  setHtml(
-    q(".scene-note"),
-    overlayOnly
-      ? shadow
-        ? "Choosing a scene changes the preview; it is not saved until the device is added to config.json."
-        : "Choosing a scene switches the display now; it is not saved until the device is added to config.json."
-      : shadow
-      ? "Choosing a scene saves it as your choice; in shadow only the preview changes."
-      : view.health?.state === "offline"
-        ? "Choosing a scene saves it as your choice; the display shows it once it is back."
-        : overlaid
-          ? "Choosing a scene switches the display now, saves it as your choice and clears the overlay."
-          : "Choosing a scene switches the display now and saves it as your choice.",
-  );
-  setAttr(q(".opts"), "aria-label", `Scene for ${title}`);
-  const choices = sceneChoices(state, view);
-  const showing = scene.scene ?? "";
-  const switching = opOf("scene", view);
-  const pendingTarget = switching.busy ? null : view.pending?.op === "scene" ? view.pending.target : null;
-  const optionHtml = (/** @type {{value: string, label: string}} */ option) => {
-    const checked = option.value === showing;
-    let tag = "";
-    let tagCls = "tag";
-    if (pendingTarget !== null && option.value === (pendingTarget ?? "")) tag = `${icon("spinner")}switching`;
-    else if (checked && view.health?.state === "starting" && !shadow) tag = `${icon("spinner")}starting`;
-    else if (checked && overlaid && !shadow) {
-      tag = "overlay";
-      tagCls = "tag ovr";
-    } else if (!checked && overlaid && option.value === (choice.scene ?? "") && option.value !== "") {
-      tag = "your choice";
-      tagCls = "tag mine";
-    }
-    return `<button class="opt${checked && overlaid && !shadow ? " ovr" : ""}" type="button" role="radio" aria-checked="${checked}" data-act="scene" data-scene="${esc(option.value)}"${frozen || switching.busy ? " disabled" : ""}><span class="rd" aria-hidden="true"></span><span class="on" title="${esc(option.label)}">${esc(option.label)}</span><span class="${tagCls}">${tag}</span></button>`;
-  };
-  const [scenesGroup, builtinGroup, noneGroup] = choices.groups;
-  setHtml(
-    q(".opts"),
-    `<div><div class="og-h" aria-hidden="true">Scenes</div>${scenesGroup.options.map(optionHtml).join("")}<div class="opt-sep"></div>${noneGroup.options.map(optionHtml).join("")}</div>` +
-      `<div><div class="og-h" aria-hidden="true">Built-in modes</div>${builtinGroup.options.map(optionHtml).join("")}</div>`,
-  );
-  const meta = sceneMeta(state, showing);
-  let below = "";
-  if (switching.busy) below = `${icon("spinner")}${esc(switching.label)}`;
-  else if (switching.failure)
-    below = `<span style="color:var(--bad);display:flex;align-items:center;gap:6px">${icon("alert")}${esc(failureMessage(switching.failure, "Not switched"))}</span>`;
-  else if (scene.source === "ui" && choice.persisted === false && choice.notSavedReason === "config_invalid")
-    below = `<span style="color:var(--warn);display:flex;align-items:center;gap:6px">${icon("alert")}Not saved: ${esc(state.config?.error?.message ?? "config.json is not valid JSON")}. The display switched anyway.</span>`;
-  else if (!showing) below = "Choose a scene to start drawing on this display.";
-  else if (meta)
-    below = `${meta.description ? `${esc(meta.description)} · ` : ""}<span class="mono">${esc(meta.path)}</span>${meta.status === "broken" ? ` · <span style="color:var(--bad)">${esc(meta.error ?? "broken")}</span>` : ""}`;
-  else if (showing.startsWith("builtin:")) below = "Drawn by the display itself.";
-  setHtml(q(".below.scene-below"), below);
-
-  // Settings (build rule 1: the form of the scene that is showing)
-  if (form) {
-    // The form's scope is the scene in this life of the device: another
-    // epoch or incarnation drops what it shows and loads again.
-    form.setScene(showing || null, showing ? sceneName(state, showing, view.type) : undefined, {
-      epoch: view.epoch ?? null,
-      incarnation: Number(view.incarnation ?? 0),
-    });
-    form.update(state.settings.get(`${view.name}/${showing}`), {
-      frozen,
-      mqttConnected: state.mqtt?.state === "connected",
-      shadow,
-      configInvalid: state.config?.valid === false,
-      overlayOnly: view.origin === "blob",
-      waiting: showing ? waitingSettingsLine(state, view.name, showing) : null,
-    });
-  }
-
-  // Separate copy of this scene (B-091, B-182)
-  const adv = q(".adv");
-  const copyable = Boolean(meta) && !showing.startsWith("builtin:");
-  adv.hidden = !copyable;
-  if (copyable && meta) {
-    setHtml(
-      q(".adv .copy-of"),
-      `Creates a new scene file and key, so one device can diverge from ${esc(sceneName(state, showing, view.type))}.`,
-    );
-    setHtml(q(".adv .replace-label"), `Replace ${esc(showing)} with the copy (the original file is backed up on disk first)`);
-    const copying = op(`copy:${showing}`);
-    const copyButton = /** @type {HTMLButtonElement} */ (q(".adv [data-act='copy']"));
-    copyButton.disabled = frozen || copying.busy;
-    setHtml(copyButton, copying.busy ? `${icon("spinner")}Creating…` : `${icon("copy")}Create copy`);
-    const slot = q(".adv .slot");
-    setHtml(
-      slot,
-      copying.failure
-        ? `<span style="color:var(--bad)">${esc(failureMessage(copying.failure, "Not copied"))}</span>`
-        : esc(copying.note ?? ""),
-    );
-  }
-
-  // Recovery dialog
-  if (dialog) dialog.update(view);
-  else if (wantRecovery && status.kind === "bad") {
-    wantRecovery = false;
-    openRecovery();
-  }
 }
 
-function openRecovery() {
+/** @param {HTMLElement} [opener] the button that asked for it; none: the address did (#/displays/<name>/recovery) */
+function openRecovery(opener) {
   const view = getState().devices.get(name);
   if (!view || dialog || !root) return;
-  const opener = /** @type {HTMLElement} */ (root.querySelector('[data-act="recovery"]') ?? root);
-  dialog = openRecoveryDialog(view, opener);
+  dialog = openRecoveryDialog(view, opener ?? /** @type {HTMLElement} */ (root.querySelector('.adm-tab[aria-selected="true"]') ?? root));
   const closing = dialog;
   const close = closing.close;
   closing.close = () => {
@@ -620,7 +654,7 @@ function onClick(event) {
       returnToChoice();
       break;
     case "recovery":
-      openRecovery();
+      openRecovery(button);
       break;
     case "adopt":
       adopt();
@@ -637,129 +671,150 @@ function onClick(event) {
 /** @param {Event} event */
 function onInput(event) {
   const target = event.target;
-  if (target instanceof HTMLInputElement && target.type === "range") {
+  if (target instanceof HTMLInputElement && target.dataset.field === "brightness") {
     const key = slotOf("brightness");
     if (key) sliding = { key, level: Number(target.value) };
     render(getState());
   }
 }
 
-/** @param {Event} event */
+/** @param {Event} event a committed value: a text field left or Enter, the slider let go, a switch */
 function onChange(event) {
-  const target = event.target;
-  if (target instanceof HTMLInputElement && target.type === "range")
-    setBrightness(Number(target.value));
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement)) return;
+  const field = input.dataset.field;
+  if (field === "brightness") {
+    setBrightness(Math.round(Number(input.value)));
+    return;
+  }
+  const view = getState().devices.get(name);
+  const known = FIELDS.find((each) => each === field);
+  // A value typed for another life of the display (pixdcon restarted, the display replaced) is not sent to this one.
+  if (!view || !known || filledFor !== lifeOf(view)) return;
+  if (known === "pollMs" && !pollMsOf(input.value)) {
+    render(getState());
+    return;
+  }
+  const value = known === "showGrid" ? input.checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
+  if (value !== savedField(view, known)) patch(known, value);
 }
 
-/** @param {Event} event */
-function onSubmit(event) {
-  const target = event.target;
-  if (!(target instanceof HTMLFormElement) || !target.classList.contains("copyf")) return;
-  event.preventDefault();
-  copyScene(target);
+/** @param {string} seconds as typed @returns {number|null} milliseconds; null: not a time the preview takes (1 to 10 s) */
+function pollMsOf(seconds) {
+  const ms = Math.round(Number(seconds) * 1000);
+  return ms >= 1000 && ms <= 10000 ? ms : null;
 }
 
-/** @param {KeyboardEvent} event the scene radio group: arrows move and apply (approved spec 8) */
-function onKey(event) {
-  const target = /** @type {HTMLElement} */ (event.target);
-  if (!target.matches?.('.opt[role="radio"]')) return;
-  if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
-  const all = /** @type {HTMLButtonElement[]} */ ([...(root?.querySelectorAll('.opt[role="radio"]') ?? [])]);
-  const at = all.indexOf(/** @type {HTMLButtonElement} */ (target));
-  const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
-  const next = all[(at + step + all.length) % all.length];
-  if (!next) return;
-  event.preventDefault();
-  next.focus();
-  chooseScene(next.dataset.scene === "" ? null : String(next.dataset.scene));
+/** The slots of this pane a fresh opening clears of what they last said. */
+const PANE_SLOT = new RegExp(`^(${Object.values(SLOTS).join("|")}):`);
+
+/** @param {string} field @param {string} label @param {string} hint @param {string} control @returns {string} one row of the Display tab, the photo frames' look */
+function rowHtml(field, label, hint, control) {
+  return `<div class="fs-row" data-key="${field}">
+    <div class="fs-k"><label class="fs-label" id="adm-p-${field}-l" for="adm-p-${field}">${label}</label><span class="fs-hint">${hint}</span></div>
+    <div class="fs-c">${control}<span class="fs-mark adm-mark" role="status" data-mark="${field}"></span></div>
+  </div>`;
 }
 
-/** @type {import("../router.js").Page} */
+/** @param {typeof TEXTS[number]} field @param {number} most @param {string} [more] @returns {string} */
+const textInput = (field, most, more = "") =>
+  `<input class="input" id="adm-p-${field}" data-field="${field}" type="text" maxlength="${most}" autocomplete="off"${more}>`;
+
+/** @returns {string} the pane, empty: draw() fills it */
+const paneHtml = () => `
+  <div class="missing adm-none" role="status" hidden></div>
+  <div class="adm-body">
+    <header class="adm-head">
+      <div class="adm-pvw">
+        <a class="adm-enl" title="Enlarge" tabindex="-1" aria-hidden="true"><div class="adm-pv px"></div></a>
+        <div class="adm-cap"><span class="num cap-text"></span><a class="link">${icon("expand")}Enlarge</a></div>
+      </div>
+      <div class="adm-ht">
+        <h2 class="adm-name"></h2>
+        <p class="adm-hw"></p>
+        <div class="p-frames adm-chips" role="group" aria-label="Status"></div>
+        <div class="adm-ctl">
+          <div class="blk"><h3 id="adm-mode-h">Mode</h3>
+            <div class="seg" role="group" aria-labelledby="adm-mode-h"><button type="button" data-act="mode" data-mode="play">${icon("play")}Play</button><button type="button" data-act="mode" data-mode="pause">${icon("pause")}Pause</button><button type="button" data-act="mode" data-mode="stop">${icon("stop")}Stop</button></div>
+            <p class="hint mode-hint" role="status"></p>
+          </div>
+          <div class="blk"><h3 id="adm-bri-h">Brightness</h3>
+            <div class="seg" role="group" aria-labelledby="adm-bri-h"><button type="button" data-act="bri-mode" data-value="auto">Auto</button><button type="button" data-act="bri-mode" data-value="override">Fixed</button></div>
+            <div class="range"><input type="range" min="1" max="100" step="1" value="50" data-field="brightness" aria-label="Fixed brightness in percent"><span class="val num off"></span></div>
+            <p class="hint bri-hint" role="status"></p>
+          </div>
+        </div>
+      </div>
+    </header>
+    <p class="adm-cond" role="status"></p>
+    <div class="adm-tabw"></div>
+    <div class="adm-tabp" role="tabpanel" aria-label="Content" data-panel="shows">
+      <div class="adm-nowh"></div>
+      <p class="scene-note"></p>
+      <ul class="adm-choices"></ul>
+      <p class="adm-fail scene-below" role="alert"></p>
+      <section class="adm-opts settings-host" aria-labelledby="h-settings"></section>
+    </div>
+    <div class="adm-tabp" role="tabpanel" aria-label="Display" data-panel="settings" hidden>
+      <div class="p-frames adm-pform"><div class="fs adm-form">
+        <fieldset class="fs-g"><legend>Name and room</legend>
+          ${rowHtml("displayName", "Name", "What you call this display.", textInput("displayName", 60))}
+          ${rowHtml("room", "Room", "The list of displays is sorted by room.", `${textInput("room", 40, ` list="adm-p-rooms" placeholder="${NO_ROOM}"`)}<datalist id="adm-p-rooms"></datalist>`)}
+          ${rowHtml("comment", "Note", "For you. Shown only here.", textInput("comment", 200))}
+        </fieldset>
+        <fieldset class="fs-g"><legend>Preview on this page</legend>
+          ${rowHtml("showGrid", "Pixel grid", "Fine lines between the pixels.", `<label class="sw"><input class="vh" type="checkbox" role="switch" id="adm-p-showGrid" data-field="showGrid" aria-labelledby="adm-p-showGrid-l"><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true"></span></label>`)}
+          ${rowHtml("pollMs", "Refresh every", "How often pixdcon reads this display’s screen.", `<span class="fs-num"><input class="input num" id="adm-p-pollMs" data-field="pollMs" type="number" inputmode="decimal" min="1" max="10" step="0.1" required><span class="fs-unit">s</span></span>`)}
+        </fieldset>
+      </div></div>
+    </div>
+    <div class="adm-tabp" role="tabpanel" aria-label="Advanced" data-panel="advanced" hidden>
+      <section class="adm-sec" aria-labelledby="adm-why-h"><h3 id="adm-why-h">What it shows and why</h3>
+        <dl class="why">
+          <dt class="k k-now">Showing now</dt><dd class="v v-now"></dd>
+          <dt class="k">Set by</dt><dd class="v v-src"></dd>
+          <dt class="k">Status</dt><dd class="v v-disp"></dd>
+          <dt class="k">Your choice</dt><dd class="v v-choice"></dd>
+        </dl>
+      </section>
+      <section data-part="overlays" aria-labelledby="h-ov"></section>
+      <section class="adm-sec" aria-labelledby="adm-facts-h"><h3 id="adm-facts-h">How it runs</h3><dl class="facts adm-facts"></dl></section>
+      <section class="adm-sec" aria-labelledby="adm-help-h"><h3 id="adm-help-h">Help and changes</h3>
+        <p class="adm-lead">To change its address or type, or to remove this display, edit config.json.</p>
+        <div class="adm-links"><button class="btn" type="button" data-act="recovery">${icon("info")}Troubleshooting</button><a class="btn" href="#/system/config">${icon("file")}Edit config.json</a></div>
+      </section>
+    </div>
+  </div>`;
+
 export const page = {
+  /** @param {HTMLElement} target @param {Record<string, string>} params name, tab, recovery */
   mount(target, params) {
     root = target;
     name = params.name;
+    tab = tabOf(params.tab);
     wantRecovery = params.recovery === "1";
-    // A fresh opening: what this device's idle controls said before is gone;
+    // A fresh opening: what this display's idle controls said before is gone;
     // an operation that runs keeps its slot, and its outcome is said when it
     // comes. A failed end of a preview stays until it is retried or replaced.
-    forgetIdle((key) => /^(scene|mode|brightness|restore|adopt):/.test(key) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
+    forgetIdle((key) => PANE_SLOT.test(key) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
     sliding = null;
     previewFailure = null;
-    root.className = "p-device";
-    root.innerHTML = `
-      <a class="crumb" href="#/displays">${icon("left")}Displays</a>
-      <div class="missing" hidden></div>
-      <div class="dev-head">
-        <div class="dh"><div class="dh-line"><h1 tabindex="-1"></h1></div><div class="sub" role="status"></div><div class="meta"></div></div>
-        <span class="st-slot"></span>
-        <a class="btn dev-edit" href="#/devices/${encodeURIComponent(name)}/edit" title="Display name, comment and preview of this display">${icon("edit")}Edit</a>
-      </div>
-      <dl class="facts"></dl>
-      <div class="dev-grid">
-        <aside class="side" aria-label="Display">
-          <div>
-            <div class="pv-host"></div>
-            <div class="cap"><span class="num cap-text"></span><a class="link">${icon("expand")}Enlarge</a></div>
-          </div>
-          <div class="blk"><h3 id="h-mode">Mode</h3>
-            <div class="seg" role="group" aria-labelledby="h-mode"><button type="button" data-act="mode" data-mode="play">${icon("play")}Play</button><button type="button" data-act="mode" data-mode="pause">${icon("pause")}Pause</button><button type="button" data-act="mode" data-mode="stop">${icon("stop")}Stop</button></div>
-            <div class="hint mode-hint"></div>
-          </div>
-          <div class="blk"><h3 id="h-bri">Brightness</h3>
-            <div class="seg" role="group" aria-labelledby="h-bri"><button type="button" data-act="bri-mode" data-value="auto">Auto</button><button type="button" data-act="bri-mode" data-value="override">Override</button></div>
-            <div class="range" style="margin-top:12px"><input type="range" min="1" max="100" value="50" aria-label="Brightness override in percent"><span class="val num off"></span></div>
-            <div class="hint bri-hint"></div>
-          </div>
-        </aside>
-        <div class="content">
-          <div class="why" role="group" aria-label="What is showing and why">
-            <div class="k k-now" style="grid-row:1">Showing now</div><div class="v now v-now" style="grid-row:1"></div>
-            <div class="k" style="grid-row:2">Source</div><div class="v v-src" style="grid-row:2"></div>
-            <div class="k" style="grid-row:3">Display</div><div class="v v-disp" style="grid-row:3"></div>
-            <div class="k" style="grid-row:4">Your choice</div><div class="v v-choice" style="grid-row:4"></div>
-            <div class="acts"></div>
-          </div>
-          <section data-part="overlays" aria-labelledby="h-ov"></section>
-          <section class="sec" aria-labelledby="h-scene">
-            <div class="sec-h"><h2 id="h-scene">Scene</h2><span class="t3 scene-note"></span></div>
-            <div class="opts" role="radiogroup"></div>
-            <div class="below scene-below" role="status"></div>
-          </section>
-          <section class="sec settings-host" aria-labelledby="h-settings"></section>
-          <details class="adv" hidden>
-            <summary>${icon("right")}Separate copy of this scene<span class="t3 copy-of"></span></summary>
-            <form class="copyf" style="display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;max-width:640px;padding:4px 0 16px">
-              <label style="font-size:13px">New scene key<input class="input mono" style="margin-top:6px" name="targetKey" autocomplete="off"></label>
-              <label style="font-size:13px">Name<input class="input" style="margin-top:6px" name="name" autocomplete="off"></label>
-              <label class="check" style="grid-column:1/-1;font-size:13px"><input type="checkbox" name="replace"><span class="replace-label"></span></label>
-              <div style="display:flex;align-items:center;gap:12px;grid-column:1/-1"><button class="btn" type="submit" data-act="copy">${icon("copy")}Create copy</button><span class="slot"></span></div>
-            </form>
-          </details>
-        </div>
-      </div>`;
-    // The MQTT overlays that act on this display, where they act (PIXD-114):
-    // the view Settings uses for the rest, mounted here for this one display
-    // and gone while it has none. It follows "Showing now", which names the
-    // overlay as the source: what overrides stands beside what it overrides.
+    filledFor = "";
+    root.innerHTML = paneHtml();
+    // The overrides that act on this display, where they act (PIXD-114): the
+    // view System uses for the rest, mounted here for this one display and
+    // gone while it has none.
     overlaysView.mount(/** @type {HTMLElement} */ (root.querySelector('[data-part="overlays"]')), { device: name });
-    form = createSettingsForm(
-      /** @type {HTMLElement} */ (root.querySelector(".settings-host")),
-      {
-        device: name,
-        session: getSession,
-        onPreviewFailure(message) {
-          previewFailure = message;
-          render(getState());
-        },
-      },
-    );
     root.addEventListener("click", onClick);
     root.addEventListener("input", onInput);
     root.addEventListener("change", onChange);
-    root.addEventListener("submit", onSubmit);
-    root.addEventListener("keydown", onKey);
     unsubscribe = subscribe((state) => state, render);
+  },
+  /** Another tab of the same display, or its help (another display is another mount). @param {Record<string, string>} params */
+  update(params) {
+    tab = tabOf(params.tab);
+    if (params.recovery === "1") wantRecovery = true;
+    render(getState());
   },
   unmount() {
     unsubscribe?.();
@@ -767,15 +822,7 @@ export const page = {
     dialog?.close();
     dialog = null;
     overlaysView.unmount();
-    if (form) {
-      // Leaving the page reverts what it previewed (approved spec 8): the
-      // scenes it switched away from ended when it switched; this ends the
-      // one it shows.
-      void form.end();
-      form.destroy();
-      form = null;
-    }
-    previewFailure = null;
+    closeForm();
     preview?.destroy();
     preview = null;
     previewKey = "";
@@ -783,8 +830,7 @@ export const page = {
       root.removeEventListener("click", onClick);
       root.removeEventListener("input", onInput);
       root.removeEventListener("change", onChange);
-      root.removeEventListener("submit", onSubmit);
-      root.removeEventListener("keydown", onKey);
+      root.replaceChildren();
     }
     root = null;
   },

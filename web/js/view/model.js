@@ -63,7 +63,7 @@ export function sizeOf(view) {
  * @returns {string}
  */
 export function sceneName(state, key, type) {
-  if (key === null || key === undefined || key === "") return "None";
+  if (key === null || key === undefined || key === "") return "Nothing";
   if (key.startsWith("builtin:")) {
     const lists = type
       ? [state.builtins?.[/** @type {"ulanzi"|"pixoo"} */ (type)] ?? []]
@@ -175,7 +175,7 @@ export function switchedOffBy(view, overlays) {
 export function shadowReason(view) {
   const problem = view?.desired?.outputProblem;
   if (typeof problem === "string" && problem) return problem;
-  return "set to shadow in config.json";
+  return "set to preview only (shadow) in config.json";
 }
 
 /**
@@ -198,7 +198,7 @@ export function deviceStatus(view, state) {
     return {
       kind: "shadow",
       dot: "shadow",
-      label: "Shadow · not driving the display",
+      label: "Preview only",
       meta: [{ text: shadowReason(view) }],
     };
   if (heldBy(view, state.overlays))
@@ -212,11 +212,11 @@ export function deviceStatus(view, state) {
     return {
       kind: "off",
       dot: "idle",
-      label: "Off",
+      label: "Disabled",
       meta: [
         {
           text: switchedOffBy(view, state.overlays)
-            ? "switched off by an MQTT overlay"
+            ? "disabled by an override"
             : "disabled in config.json",
         },
       ],
@@ -230,23 +230,23 @@ export function deviceStatus(view, state) {
         label: "Online",
         meta: [
           health.lastFrameAt
-            ? { text: `frame ${ago(health.lastFrameAt, now)}` }
-            : { text: `last contact ${ago(health.lastContactAt, now)}` },
+            ? { text: `last picture ${ago(health.lastFrameAt, now)}` }
+            : { text: `last answer ${ago(health.lastContactAt, now)}` },
         ],
       };
     case "stale":
       return {
         kind: "warn",
         dot: "warn",
-        label: "Stale",
+        label: "Delayed",
         meta: [
           health.lastFrameAt
-            ? { text: `frame ${ago(health.lastFrameAt, now)}` }
-            : { text: `last contact ${ago(health.lastContactAt, now)}` },
+            ? { text: `last picture ${ago(health.lastFrameAt, now)}` }
+            : { text: `last answer ${ago(health.lastContactAt, now)}` },
           ...(errors > 0
             ? [
                 {
-                  text: `${errors} render ${errors === 1 ? "error" : "errors"} in a row`,
+                  text: `${errors} ${errors === 1 ? "error" : "errors"} in a row`,
                   cls: "warn",
                 },
               ]
@@ -261,20 +261,20 @@ export function deviceStatus(view, state) {
         meta: [
           {
             text: health.lastContactAt
-              ? `last contact ${ago(health.lastContactAt, now)}`
-              : "no contact yet",
+              ? `last answer ${ago(health.lastContactAt, now)}`
+              : "no answer yet",
           },
         ],
       };
     case "idle":
-      return { kind: "idle", dot: "idle", label: "Idle · no scene", meta: [] };
+      return { kind: "idle", dot: "idle", label: "Idle", meta: [] };
     case "starting":
     default:
       return {
         kind: "idle",
         dot: "idle",
         label: "Starting",
-        meta: [{ text: "waiting for the first frame" }],
+        meta: [{ text: "waiting for the first picture" }],
       };
   }
 }
@@ -345,10 +345,10 @@ export function pageCondition(state) {
     };
   if (state.loaded && state.mqtt?.state === "offline")
     return {
-      text: `MQTT offline since ${clock(state.mqtt.since)} · scenes still switch; mode, brightness and overlays wait for MQTT`,
+      text: `MQTT offline since ${clock(state.mqtt.since)} · scenes still change; pausing, brightness and overrides wait for MQTT`,
       cls: "warn",
       icon: "alert",
-      title: `MQTT broker unreachable since ${clock(state.mqtt.since)}. Scenes still switch and render. Mode, brightness and overlays need MQTT and wait for it.`,
+      title: `MQTT broker unreachable since ${clock(state.mqtt.since)}. Scenes still change and play. Pausing, turning off, brightness and overrides need MQTT and wait for it.`,
     };
   return null;
 }
@@ -446,7 +446,7 @@ export function deviceCondition(state, view, local = {}) {
     return { text: previewFailureText(local.previewFailure), cls: "warn", icon: "alert" };
   if (view.origin === "blob")
     return {
-      text: "This device comes from the MQTT config overlay and is not in config.json. Changes are applied but not saved.",
+      text: "This display comes from an MQTT override and is not in config.json. Changes take effect but are not saved.",
       cls: "ovr",
       icon: "layers",
       action: { label: "Add to config.json", kind: "adopt" },
@@ -458,14 +458,14 @@ export function deviceCondition(state, view, local = {}) {
         ? String(held.value ?? held.raw ?? "")
         : String(blobEntry(held, view.name)?.ip ?? view.desired?.address?.value ?? "");
     return {
-      text: `On hold: its address comes from an MQTT overlay (${address}) that the broker has not confirmed since the reconnect at ${reconnectAt(state)}. Clear the overlay to use the address in config.json.`,
+      text: `On hold: its address comes from an override (${address}) that the MQTT broker has not confirmed since the reconnect at ${reconnectAt(state)}. Clear the override under Advanced to use the address in config.json.`,
       cls: "",
       icon: null,
       dot: "idle",
     };
   }
   if (switchedOffBy(view, state.overlays))
-    return { text: "Switched off by an MQTT overlay", cls: "", icon: null, dot: "idle" };
+    return { text: "Disabled by an override. Clear the override under Advanced to use the display again.", cls: "", icon: null, dot: "idle" };
   return page;
 }
 
@@ -520,20 +520,20 @@ export function showingNow(state, view, local = {}) {
   if (shadow)
     source = {
       icon: "info",
-      text: "Shadow: changes here don't reach the display",
+      text: "Preview only: nothing you change here reaches the display",
     };
   else if (scene.source === "overlay")
     source = {
       cls: "ovr",
       icon: "layers",
-      text: `MQTT overlay since ${clock(scene.since)} · retained on `,
+      text: `An override since ${clock(scene.since)} · MQTT topic `,
       topic: overlayRecord?.topic ?? `${state.controller?.mqttNamespace?.baseTopic ?? "…"}/overlay/device/${view.name}/scene`,
     };
   else if (scene.source === "blob")
     source = {
       cls: "ovr",
       icon: "layers",
-      text: `Config overlay since ${clock(scene.since)} · retained on `,
+      text: `A config override since ${clock(scene.since)} · MQTT topic `,
       topic: overlayRecord?.topic ?? `${state.controller?.mqttNamespace?.baseTopic ?? "…"}/overlay/blob`,
     };
   else if (scene.source === "ui" && choice.persisted === false) {
@@ -544,7 +544,7 @@ export function showingNow(state, view, local = {}) {
     source = {
       cls: choice.notSavedReason === "config_invalid" ? "warn" : "",
       icon: choice.notSavedReason === "config_invalid" ? "alert" : "user",
-      text: `Switched here at ${clock(choice.chosenAt)}, but not saved${reason}`,
+      text: `Chosen here at ${clock(choice.chosenAt)}, but not saved${reason}`,
     };
   } else if (scene.source === "ui")
     source = {
@@ -554,7 +554,7 @@ export function showingNow(state, view, local = {}) {
         : "Your choice, saved in config.json",
     };
   else if (scene.source === "fallback")
-    source = { icon: "user", text: "No scene chosen yet" };
+    source = { icon: "user", text: "Nothing chosen yet" };
   else source = { icon: "user", text: "Your choice, saved in config.json" };
 
   // A scene overlay that waits for the broker (item 11): the source shows
@@ -577,7 +577,7 @@ export function showingNow(state, view, local = {}) {
   else if (shadow)
     display = {
       dot: "shadow",
-      text: "Shadow · not driving the display",
+      text: "Preview only · nothing is sent to the display",
       sub: shadowReason(view),
     };
   else if (status.kind === "held")
@@ -586,8 +586,8 @@ export function showingNow(state, view, local = {}) {
     display = {
       dot: "idle",
       text: switchedOffBy(view, state.overlays)
-        ? "Off · switched off by an MQTT overlay"
-        : "Off · disabled in config.json",
+        ? "Disabled by an override"
+        : "Disabled in config.json",
     };
   else if (scene.problem)
     display = { cls: "bad", icon: "alert", text: `Cannot run: ${scene.problem}` };
@@ -607,17 +607,17 @@ export function showingNow(state, view, local = {}) {
       icon: "alert",
       text:
         errors > 0
-          ? `Stale · last ${errors} ${errors === 1 ? "render" : "renders"} failed${retry}`
-          : `Stale · no good frame for ${duration(now - Date.parse(health.lastFrameAt ?? health.since))}`,
-      title: "Stale after 30 s, offline after 2 min without a good frame",
+          ? `Delayed · ${errors} ${errors === 1 ? "error" : "errors"} in a row${retry}`
+          : `Delayed · no new picture for ${duration(now - Date.parse(health.lastFrameAt ?? health.since))}`,
+      title: HEALTH_RULE,
     };
   } else if (health.state === "starting" || (showingKey && !health.lastFrameAt && health.state !== "online" && health.state !== "idle"))
-    display = { icon: "spinner", text: "Starting · waiting for the first frame" };
+    display = { icon: "spinner", text: "Starting · waiting for the first picture" };
   else if (health.state === "idle" || !showingKey)
-    display = { dot: "idle", text: "Idle · nothing is drawn until you choose a scene" };
+    display = { dot: "idle", text: "Idle · nothing is shown until you choose something" };
   else {
     const parts = ["Online"];
-    if (health.lastFrameAt) parts.push(`frame ${ago(health.lastFrameAt, now)}`);
+    if (health.lastFrameAt) parts.push(`last picture ${ago(health.lastFrameAt, now)}`);
     const previewing = previewCount(state, view);
     if (previewing > 0)
       parts.push(`previewing ${previewing} ${previewing === 1 ? "change" : "changes"}`);
@@ -631,7 +631,7 @@ export function showingNow(state, view, local = {}) {
   let choiceRow;
   const choiceName = sceneName(state, choice.scene ?? null, type);
   if (scene.source === "fallback" || (choice.scene ?? null) === null)
-    choiceRow = { text: "None", note: "", cls: "mine" };
+    choiceRow = { text: "Nothing", note: "", cls: "mine" };
   else if (scene.source === "ui" && choice.persisted === false)
     choiceRow = {
       text: choiceName,
@@ -646,7 +646,7 @@ export function showingNow(state, view, local = {}) {
       text: choiceName,
       note: "· overridden",
       cls: "mine",
-      noteTitle: "A retained overlay survives restarts until it is cleared",
+      noteTitle: "An override stays, also across restarts, until it is cleared",
     };
   else if (offline || health.state === "starting" || scene.source === "ui")
     choiceRow = { text: choiceName, note: "", cls: "mine" };
@@ -667,9 +667,9 @@ export function showingNow(state, view, local = {}) {
       kind: "return",
       label: `Return to ${choiceName}`,
       disabled: mqttOff,
-      title: mqttOff ? "Clearing an overlay needs MQTT" : "",
+      title: mqttOff ? "Clearing an override needs MQTT" : "",
     };
-  } else if (offline) action = { kind: "recovery", label: "Recovery steps" };
+  } else if (offline) action = { kind: "recovery", label: "Troubleshooting" };
   else if (scene.source === "ui" && choice.notSavedReason === "config_invalid")
     action = { kind: "fixconfig", label: "Fix config.json" };
 
@@ -726,7 +726,7 @@ export function waitingSceneOverlay(state, view) {
   );
   if (!record) return undefined;
   const value = String(record.value ?? record.raw ?? "");
-  return `MQTT overlay '${value}' is not confirmed since the reconnect at ${reconnectAt(state)}`;
+  return `An override (${value}) waits: the MQTT broker has not confirmed it since the reconnect at ${reconnectAt(state)}`;
 }
 
 /**
@@ -748,12 +748,12 @@ export function waitingSettingsLine(state, device, scene) {
   ).length;
   if (waiting === 0) return null;
   return waiting === 1
-    ? "1 setting overlay is waiting for the broker"
-    : `${waiting} setting overlays are waiting for the broker`;
+    ? "1 setting override is waiting for the MQTT broker"
+    : `${waiting} setting overrides are waiting for the MQTT broker`;
 }
 
 /**
- * The facts strip of the device page.
+ * How a display runs: the facts of its Advanced tab.
  *
  * @param {ClientState} state
  * @param {any} view
@@ -763,56 +763,35 @@ export function facts(state, view) {
   const now = state.now;
   const health = view.health ?? {};
   const shadow = view.desired?.output === "shadow";
-  /** @type {Array<{label: string, value: string, cls?: string, mono?: boolean, muted?: boolean}>} */
-  const list = [];
-  const at = (/** @type {string|null} */ time) =>
-    `${clock(time)} · ${ago(time, now)}`;
-  if (shadow) {
-    list.push({ label: "Last frame", value: "not measured in shadow", muted: true });
-    list.push({ label: "Last contact", value: "not measured in shadow", muted: true });
-  } else {
-    list.push(
-      health.lastFrameAt
-        ? { label: "Last frame", value: at(health.lastFrameAt) }
-        : { label: "Last frame", value: "none yet", muted: true },
-    );
-    list.push(
-      health.lastContactAt
-        ? { label: "Last contact", value: at(health.lastContactAt) }
-        : { label: "Last contact", value: "none yet", muted: true },
-    );
-  }
+  const at = (/** @type {string|null} */ time) => `${clock(time)} · ${ago(time, now)}`;
+  const seen = (/** @type {string|null} */ time) =>
+    shadow ? { value: "not measured in preview only", muted: true } : time ? { value: at(time) } : { value: "none yet", muted: true };
   const errors = Number(health.consecutiveErrors ?? 0);
-  list.push({
-    label: "Render errors",
-    value: `${errors} in a row`,
-    cls:
-      errors > 0 && health.state === "offline"
-        ? "bad"
-        : errors > 0
-          ? "warn"
-          : undefined,
-  });
-  if (health.lastError?.message)
-    list.push({ label: "Last error", value: health.lastError.message, mono: true });
-  if (Number(health.powerCycles?.count ?? 0) > 0)
-    list.push({
-      label: "Power cycles",
-      value: `${health.powerCycles.count} of ${health.powerCycles.max}`,
-    });
-  list.push({ label: "Frame floor", value: `${view.facts?.minFrameMs ?? 500} ms` });
+  const scene = sceneMeta(state, view.desired?.scene?.scene);
+  const plug = view.facts?.powerCyclePlugTopic;
+  /** @type {Array<{label: string, value: string, cls?: string, mono?: boolean, muted?: boolean}>} */
+  const list = [
+    { label: "Name in config.json", value: view.name, mono: true },
+    view.desired?.address?.value ? { label: "Address", value: view.desired.address.value, mono: true } : { label: "Address", value: "unknown", muted: true },
+    { label: "Saved in", value: view.origin === "blob" ? "nowhere: from an MQTT override only" : "config.json" },
+    { label: "Last picture", ...seen(health.lastFrameAt) },
+    { label: "Last answer", ...seen(health.lastContactAt) },
+    { label: "Errors in a row", value: String(errors), cls: errors > 0 ? (health.state === "offline" ? "bad" : "warn") : undefined },
+  ];
+  if (health.lastError?.message) list.push({ label: "Last error", value: `${health.lastError.message}${health.lastError.at ? ` · ${at(health.lastError.at)}` : ""}`, mono: true });
+  if (scene?.path) list.push({ label: "Scene file", value: scene.path, mono: true });
+  list.push({ label: "New picture at most every", value: `${view.facts?.minFrameMs ?? 500} ms` });
   if (view.type === "pixoo")
-    list.push(
-      view.facts?.powerCyclePlugTopic
-        ? { label: "Power-cycle plug", value: view.facts.powerCyclePlugTopic, mono: true }
-        : { label: "Power-cycle plug", value: "not configured", muted: true },
-    );
-  else list.push({ label: "Preview poll", value: `${view.preview?.pollMs ?? 2000} ms` });
+    list.push(plug ? { label: "Smart plug for restarts", value: plug, mono: true } : { label: "Smart plug for restarts", value: "not configured", muted: true });
+  if (Number(health.powerCycles?.count ?? 0) > 0)
+    list.push({ label: "Restarts by the plug", value: `${health.powerCycles.count} of ${health.powerCycles.max}` });
   return list;
 }
 
 /**
- * The caption under the device page's preview.
+ * The line under a display's picture: its size and when the picture came; or
+ * that it is not on the display, or that it is the last one before the
+ * display went quiet.
  *
  * @param {ClientState} state
  * @param {any} view
@@ -820,17 +799,12 @@ export function facts(state, view) {
  */
 export function previewCaption(state, view) {
   const size = sizeOf(view);
-  const frame = state.previews.get(view.name);
-  const received = frame?.receivedAt ?? null;
   const dims = `${size.width} × ${size.height}`;
-  if (view.desired?.output === "shadow")
-    return `${dims} · Would show · not on the display`;
-  if (!received) return `${dims} · no frame yet`;
-  if (view.health?.state === "offline")
-    return `Last frame ${clock(received)} · ${ago(received, state.now)}`;
-  if (view.health?.state === "stale")
-    return `${dims} · frame ${clock(received)}, ${ago(received, state.now)}`;
-  return `${dims} · frame ${clock(received)}`;
+  if (view.desired?.output === "shadow") return `${dims} · not on the display`;
+  if (showsBuiltin(view)) return `${dims} · drawn by the display itself`;
+  const received = state.previews.get(view.name)?.receivedAt ?? null;
+  if (!received) return `${dims} · no picture yet`;
+  return ["offline", "stale"].includes(view.health?.state) ? `Last picture ${clock(received)} · ${ago(received, state.now)}` : `${dims} · picture ${clock(received)}`;
 }
 
 /**
@@ -838,7 +812,7 @@ export function previewCaption(state, view) {
  *
  * A built-in mode is drawn by the display itself (PIXD-114 B2): no frame
  * comes for it, so it gets its own tile instead of "Waiting for the first
- * frame" forever; a frame pixdcon still holds is of the scene before it.
+ * picture" forever; a frame pixdcon still holds is of the scene before it.
  *
  * @param {ClientState} state
  * @param {any} view
@@ -851,16 +825,16 @@ export function previewState(state, view) {
   if (showsBuiltin(view))
     return { frame: null, veil: false, reason: "Drawn by the display itself", spinner: false, builtin: true };
   if (frame && frame.rgb === null)
-    return { frame: null, veil: false, reason: "bad frame", spinner: false, builtin: false };
+    return { frame: null, veil: false, reason: "Unreadable picture", spinner: false, builtin: false };
   if (frame) return { frame, veil: offline, reason: null, spinner: false, builtin: false };
   if (!view.desired?.scene?.scene)
-    return { frame: null, veil: false, reason: "No scene chosen", spinner: false, builtin: false };
+    return { frame: null, veil: false, reason: "Nothing chosen", spinner: false, builtin: false };
   if (offline)
-    return { frame: null, veil: false, reason: "No frame received", spinner: false, builtin: false };
+    return { frame: null, veil: false, reason: "No picture received", spinner: false, builtin: false };
   return {
     frame: null,
     veil: false,
-    reason: "Waiting for the first frame",
+    reason: "Waiting for the first picture",
     spinner: true,
     builtin: false,
   };
@@ -927,23 +901,23 @@ export function overlayRow(state, record) {
   let received = { time: receivedTime, sub: receivedSub };
 
   if (record.restricts === "off") {
-    value = { text: "Switched off", cls: "" };
-    status = `Switched off by an MQTT overlay since ${clockShort(record.receivedAt)}`;
+    value = { text: "Disabled", cls: "" };
+    status = `Display disabled since ${clockShort(record.receivedAt)}`;
     if (waiting)
       received = {
         time: clock(record.receivedAt),
-        sub: `not confirmed since the reconnect at ${reconnect} · still off`,
+        sub: `not confirmed since the reconnect at ${reconnect} · still disabled`,
       };
   } else if (record.restricts === "held") {
     value = { ...value, cls: "" };
-    status = "Waiting for the broker · display on hold";
+    status = "Waiting for the MQTT broker · display on hold";
     received = {
       time: clock(record.receivedAt),
       sub: `received ${clockShort(record.receivedAt)} · not confirmed since the reconnect at ${reconnect}`,
     };
   } else if (waiting) {
     value = { ...value, cls: "" };
-    status = "Waiting for the broker · not in effect";
+    status = "Waiting for the MQTT broker · not in effect";
     received = {
       time: clock(record.receivedAt),
       sub: `received ${clockShort(record.receivedAt)} · not confirmed since the reconnect at ${reconnect}`,
@@ -969,12 +943,12 @@ export function overlayRow(state, record) {
       reason:
         reason === "v1_writes"
           ? "written by pixdcon v1 during the switch-over"
-          : "this instance never writes the config overlay",
+          : "this pixdcon never writes the config override",
     };
   } else if (state.mqtt?.state !== "connected")
-    clear = { disabled: true, reason: "Clearing an overlay needs MQTT" };
+    clear = { disabled: true, reason: "Clearing an override needs MQTT" };
   else if (view?.desired?.output === "shadow" && record.kind !== "setting" && section !== "config")
-    clear = { disabled: true, reason: "This display is in shadow: pixdcon does not write its topics" };
+    clear = { disabled: true, reason: "This display is preview only: pixdcon does not write its topics" };
   return {
     id: record.id,
     section,
@@ -1010,9 +984,9 @@ function overlayWhat(state, record, type) {
       return `${sceneName(state, record.scene, type)} · ${field?.label ?? record.key}`;
     }
     case "mode":
-      return "Mode";
+      return "Playback";
     case "brightness":
-      return "Brightness override";
+      return "Brightness";
     case "scene-path":
       return `Scene file path · ${record.scene ?? ""}`;
     case "blob":
@@ -1037,11 +1011,11 @@ function overlayValueText(state, record, type) {
     return typeof level === "number" ? percent(level) : String(record.raw ?? "");
   }
   if (record.kind === "mode" && typeof value === "string")
-    return value === "pause" ? "Pause" : value === "stop" ? "Stop" : "Play";
+    return value === "pause" ? "Paused" : value === "stop" ? "Turned off" : "Playing";
   if (record.kind === "blob") {
     const devices = /** @type {any} */ (value)?.devices?.length ?? 0;
     const scenes = Object.keys(/** @type {any} */ (value)?.scenes ?? {}).length;
-    return `${devices} ${devices === 1 ? "device" : "devices"} · ${scenes} ${scenes === 1 ? "scene" : "scenes"}`;
+    return `${devices} ${devices === 1 ? "display" : "displays"} · ${scenes} ${scenes === 1 ? "scene" : "scenes"}`;
   }
   if (value === null || value === undefined) return String(record.raw ?? "");
   return typeof value === "object" ? JSON.stringify(value) : String(value);
@@ -1061,7 +1035,7 @@ function overlayReplaces(state, record, view) {
     case "device-scene":
       return view
         ? `instead of your choice ${sceneName(state, view.desired?.choice?.scene ?? null, type)}`
-        : "for a device pixdcon does not know";
+        : "for a display pixdcon does not know";
     case "setting": {
       const settings = state.settings.get(`${record.device}/${record.scene}`);
       const layer = settings?.values?.[record.key];
@@ -1072,13 +1046,13 @@ function overlayReplaces(state, record, view) {
     case "device-ip":
       return "instead of the address in config.json";
     case "mode":
-      return "instead of Play";
+      return "instead of playing";
     case "brightness":
       return "instead of the scene's own brightness";
     case "scene-path":
       return "instead of the path in config.json";
     case "blob":
-      return "patches devices and scenes of config.json";
+      return "changes displays and scenes of config.json";
     default:
       return "";
   }
@@ -1125,7 +1099,7 @@ export function overlayRows(state, page) {
 // ---------------------------------------------------------------------------
 
 /** Tick, item 10: exactly this, above the Displays table. */
-export const HEALTH_RULE = "Stale after 30 s, offline after 2 min without a good frame";
+export const HEALTH_RULE = "Delayed after 30 s, offline after 2 min without a new picture";
 
 /** Tick, item 9: the Health title line while a restart is required. */
 export const RESTART_SENTENCE =
@@ -1142,7 +1116,7 @@ export function healthTitle(state) {
     return { text: RESTART_SENTENCE, cls: "warn", icon: "alert" };
   if (state.mqtt?.state === "offline")
     return {
-      text: `MQTT offline since ${clock(state.mqtt.since)} · displays keep rendering; mode, brightness and overlays wait for MQTT`,
+      text: `MQTT offline since ${clock(state.mqtt.since)} · displays keep playing; pausing, brightness and overrides wait for MQTT`,
       cls: "warn",
       icon: "alert",
     };
@@ -1154,7 +1128,7 @@ export function healthTitle(state) {
   else if (state.mqtt?.state === "disabled") parts.push("MQTT not configured");
   if (driven.length > 0) parts.push(`${online} of ${driven.length} displays online`);
   const shadow = views.length - driven.length;
-  if (shadow > 0) parts.push(`${shadow} shadow`);
+  if (shadow > 0) parts.push(`${shadow} preview only`);
   return { text: parts.join(" · "), cls: "", icon: null };
 }
 
@@ -1168,7 +1142,7 @@ export function healthTitle(state) {
 export function blobWriterLine(state) {
   const writer = state.controller?.blobWriter;
   if (writer?.writer === false && writer.reason === "v1_writes")
-    return "Config overlay: written by pixdcon v1 during the switch-over";
+    return "Config override: written by pixdcon v1 during the switch-over";
   return null;
 }
 

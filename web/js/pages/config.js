@@ -17,7 +17,7 @@
  *    the rows, the editor and the operations are the same in every view
  *
  * Tick, item 8: a device that exists only in the MQTT config overlay shows
- * "from the MQTT config overlay · not saved" in its row, with the action
+ * "from an MQTT override · not saved" in its row, with the action
  * "Add to config.json" (POST …/adopt) where Edit would be: its settings
  * have no entry in config.json to be saved into until it is added.
  *
@@ -85,7 +85,7 @@ function title(state) {
     return { text: `config.json not applied at ${clock(reload.at)}: ${reload.message ?? "the loader failed"}`, cls: "bad", icon: "alert" };
   const count = reload?.devicesRunning ?? state.devices.size;
   return {
-    text: `config.json reloaded at ${clock(reload?.at ?? config.loadedAt)} · ${count} ${count === 1 ? "device" : "devices"} running`,
+    text: `config.json reloaded at ${clock(reload?.at ?? config.loadedAt)} · ${count} ${count === 1 ? "display" : "displays"} running`,
     icon: "check",
   };
 }
@@ -102,9 +102,9 @@ function rowHtml(state, view) {
   const choiceName = choice.scene ? sceneName(state, choice.scene, view.type) : "None";
   let choiceCell = esc(choiceName);
   if (view.origin === "blob")
-    choiceCell += `<span class="ovm">${icon("layers")} from the MQTT config overlay · not saved</span>`;
+    choiceCell += `<span class="ovm">${icon("layers")} from an MQTT override · not saved</span>`;
   else if ((scene.source === "overlay" || scene.source === "blob") && scene.scene !== choice.scene)
-    choiceCell += `<span class="ovm">showing ${esc(sceneName(state, scene.scene, view.type))} from an MQTT overlay</span>`;
+    choiceCell += `<span class="ovm">showing ${esc(sceneName(state, scene.scene, view.type))} set by an override</span>`;
   let action;
   // Add to config.json and Save of a row are operations in the slots of
   // the device's life (ops.js): adopt is the Device page's slot too.
@@ -229,7 +229,7 @@ function renderRest(state, q) {
     scenes
       .map(
         (/** @type {any} */ scene) =>
-          `<div class="st-row" role="row"><span role="cell" class="mono" style="font-size:12.5px">${esc(scene.key)}</span><span role="cell">${esc(scene.pretty_name || scene.name || scene.key)}${scene.status === "broken" ? ` <span style="color:var(--bad);font-size:12px">· broken: ${esc(scene.error ?? "")}</span>` : ""}</span><span role="cell">${esc(scene.deviceType === "pixoo" ? "Pixoo64" : scene.deviceType === "ulanzi" ? "Ulanzi" : "any")}</span><span role="cell" class="mono t2" style="font-size:12px">${esc(scene.path)}${scene.pathSource && scene.pathSource !== "config" ? ` <span style="color:var(--ovr)">· from an MQTT overlay</span>` : ""}</span></div>`,
+          `<div class="st-row" role="row"><span role="cell" class="mono" style="font-size:12.5px">${esc(scene.key)}</span><span role="cell">${esc(scene.pretty_name || scene.name || scene.key)}${scene.status === "broken" ? ` <span style="color:var(--bad);font-size:12px">· broken: ${esc(scene.error ?? "")}</span>` : ""}</span><span role="cell">${esc(scene.deviceType === "pixoo" ? "Pixoo64" : scene.deviceType === "ulanzi" ? "Ulanzi" : "any")}</span><span role="cell" class="mono t2" style="font-size:12px">${esc(scene.path)}${scene.pathSource && scene.pathSource !== "config" ? ` <span style="color:var(--ovr)">· set by an override</span>` : ""}</span></div>`,
       )
       .join(""),
   );
@@ -453,8 +453,8 @@ export const page = {
     if (mounted === "scenes" || mounted === "overlays" || mounted === "theme")
       root.innerHTML =
         mounted === "scenes" ? section("Scenes", scenesHtml)
-        : mounted === "theme" ? section("Theme", themeHtml)
-        : section("MQTT overlays", `<section data-part="overlays" aria-labelledby="h-ov"></section>`);
+        : mounted === "theme" ? section("Appearance", themeHtml)
+        : section("Overrides", `<section data-part="overlays" aria-labelledby="h-ov"></section>`);
     else
     root.innerHTML = only !== null
       ? `

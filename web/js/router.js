@@ -2,28 +2,27 @@
 /**
  * Router: hash routes, one page module per route.
  *
- *   #/devices                       Displays (the Devices overview retired, PIXD-145; pages/devices.js is no route)
- *   #/devices/<name>                pages/device.js       Device control
- *   #/devices/<name>/recovery       pages/device.js       with the recovery dialog open
- *   #/devices/<name>/edit           pages/config.js       that display's entry in config.json, its editor open
- *   #/devices/<name>/enlarged       components/enlarged-preview.js over the page it was opened from
- *   #/config                        pages/config.js       Settings (#/config/add = Add device; the old #/config/<name> opens #/devices/<name>/edit)
- *   #/config/raw                    pages/config-raw.js
- *   #/health                        pages/health.js
+ *   #/displays[/<name>[/<tab>]]     pages/displays.js     the Display Admin (PIXD-138): sidebar by room; Content / Display (settings) / Advanced (advanced);
+ *                                                         another display or tab updates the page in place
+ *   #/displays/<name>/recovery                            that display with its Troubleshooting open
+ *   #/displays/<name>/enlarged      components/enlarged-preview.js over the page it was opened from
+ *   #/photos                        pages/photos.js       Photos (PIXD-148): the album, its sync, the newest and the left-out photos
  *   #/system[/<section>]            System (PIXD-149): health (pages/health.js), scenes, overlays and theme (pages/config.js
- *                                   views), config (pages/config-raw.js); a strip under the bar names the sections.
- *                                   The old #/health, #/config, #/config/raw and #/overlays lead to their sections.
- *   #/photos                        pages/photos.js       Photos (PIXD-148): the album, its sync, the newest and the left-out photos (#/displays/_house, the old House row, leads here)
- *   #/displays[/<name>[/<tab>]]     pages/displays.js     Display Admin (PIXD-138): sidebar by room, Shows / Settings / Advanced; another display or tab updates the page in place
+ *                                   views), config (pages/config-raw.js); a strip under the bar names the sections
  *
- * There is no page for MQTT overlays and none for the photo frames: an
- * overlay shows on its display's page (pages/overlays.js is mounted there
- * and in Settings), the frames are a part of Devices (web/frames). The old
- * address #/overlays opens Settings, where the overlays of the whole config
- * are.
+ * Old addresses open the place that took over (a bookmark keeps working):
+ *   #/devices, #/config/add         Displays
+ *   #/devices/<name>                the display; the control page is its tabs now (PIXD-205)
+ *   #/devices/<name>/recovery, …/enlarged    the same of #/displays/<name>
+ *   #/devices/<name>/edit, #/config/<name>   its Display tab
+ *   #/health, #/config, #/config/raw, #/overlays    their sections of System
+ *   #/displays/_house               Photos
  *
- * Leaving a device page ends its settings preview ("leaving this page reverts
- * them"). Focus goes to the page title after a route change.
+ * An override (an MQTT overlay) shows on its display's page (pages/overlays.js
+ * is mounted there and in System); the frames are a part of Displays (web/frames).
+ *
+ * Leaving a display ends its settings preview. Focus goes to the page title
+ * after a route change.
  *
  * Owner: UI worker.
  */
@@ -31,7 +30,6 @@
 import { openEnlargedPreview } from "./components/enlarged-preview.js";
 import { page as configPage } from "./pages/config.js";
 import { page as configRawPage } from "./pages/config-raw.js";
-import { page as devicePage } from "./pages/device.js";
 import { page as displaysPage } from "./pages/displays.js";
 import { page as healthPage } from "./pages/health.js";
 import { page as photosPage } from "./pages/photos.js";
@@ -60,14 +58,12 @@ export function parseHash(hash) {
       }
     });
   const [first, second, third] = parts;
-  if (first === "devices" && second && third === "enlarged")
-    return { route: "enlarged", params: { name: second }, nav: "displays" };
-  if (first === "devices" && second && third === "edit")
-    return { route: "config", params: { view: "device", device: second }, nav: "displays" };
-  if (first === "devices" && second && third === "recovery")
-    return { route: "device", params: { name: second, recovery: "1" }, nav: "displays" };
-  if (first === "devices" && second)
-    return { route: "device", params: { name: second }, nav: "displays" };
+  // A display's own addresses, under #/displays and, as they were first, under #/devices. A frame's name ("~…") has none of them.
+  if ((first === "devices" || first === "displays") && second && !second.startsWith("~")) {
+    if (third === "enlarged") return { route: "enlarged", params: { name: second }, nav: "displays" };
+    if (third === "recovery") return { route: "displays", params: { name: second, recovery: "1" }, nav: "displays" };
+    if (first === "devices") return { route: "displays", params: { name: second, ...(third === "edit" ? { tab: "settings" } : {}) }, nav: "displays" };
+  }
   // System (PIXD-149): its sections, and the old addresses that lead to them.
   if (first === "system" || first === "health" || first === "overlays" || (first === "config" && (second === "raw" || second === undefined))) {
     const section =
@@ -80,15 +76,11 @@ export function parseHash(hash) {
     if (section === "config") return { route: "config-raw", params: {}, nav: "system", sub: "config" };
     return { route: "config", params: { view: section }, nav: "system", sub: section };
   }
-  if (first === "config" && second === "add")
-    return { route: "config", params: { view: "settings", open: "add" }, nav: "system" };
-  // A display's entry in config.json is edited under that display's address.
-  if (first === "config" && second)
-    return { route: "config", params: { view: "device", device: second }, nav: "displays" };
+  // What a display's entry in config.json holds is changed in its Display tab; a display is added under the list.
+  if (first === "config" && second && second !== "add") return { route: "displays", params: { name: second, tab: "settings" }, nav: "displays" };
   if (first === "photos" || (first === "displays" && second === "_house")) return { route: "photos", params: {}, nav: "photos" };
   if (first === "displays") return { route: "displays", params: { ...(second ? { name: second } : {}), ...(third ? { tab: third } : {}) }, nav: "displays" };
-  // The Devices overview retired (PIXD-145): #/devices, an empty or unknown address open Displays. A display's own
-  // control page (#/devices/<name>) stays, under Displays.
+  // #/devices, an empty or unknown address open Displays.
   return { route: "displays", params: {}, nav: "displays" };
 }
 
@@ -99,7 +91,6 @@ const SYSTEM_SECTIONS = ["health", "scenes", "overlays", "config", "theme"];
 
 /** @type {Record<string, Page>} */
 const PAGES = {
-  device: devicePage,
   config: configPage,
   "config-raw": configRawPage,
   health: healthPage,
@@ -167,7 +158,10 @@ export function startRouter(root) {
     const { route, params, nav, sub } = parseHash(location.hash);
     markNav(nav, sub);
     if (route === "enlarged") {
-      if (!mounted) mount("device", { name: params.name });
+      if (!mounted) {
+        mount("displays", { name: params.name });
+        under = `#/displays/${encodeURIComponent(params.name)}`;
+      }
       // An open view steps by itself (Previous, Next, the arrow keys); the
       // address only follows it.
       if (enlarged) return;
@@ -180,7 +174,7 @@ export function startRouter(root) {
           if (parseHash(location.hash).route === "enlarged") location.hash = under;
         },
         onStep: (/** @type {string} */ name) => {
-          location.replace(`#/devices/${encodeURIComponent(name)}/enlarged`);
+          location.replace(`#/displays/${encodeURIComponent(name)}/enlarged`);
         },
       });
       return;

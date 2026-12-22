@@ -2,13 +2,13 @@
  * The Display Admin (PIXD-138; web/js/pages/displays.js): every display in
  * one page. A sidebar of the displays grouped by room, and a pane with the
  * selected display: its header (what it shows, how it is, its buttons), then
- * three tabs, Shows, Settings and Advanced. The design Markus approved on
+ * three tabs, Content, Display and Advanced. The design Markus approved on
  * 2026-12-03 (Fable round 3). Tokens, type, buttons, fields and dots are
  * app.css's; a frame's pane is the frames part's own card (frames.css), laid
  * out here by tab.
  */
 
-.adm{display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);gap:24px;align-items:start;padding-block:24px 48px}
+.adm{display:grid;grid-template-columns:minmax(260px,320px) minmax(0,1fr);gap:24px;align-items:start;padding-block:0 48px}
 .adm [hidden]{display:none !important}
 
 /* ---- the sidebar ---- */
@@ -60,9 +60,13 @@
 .adm-none{padding:48px 0;text-align:center;color:var(--text-2)}
 /* The name stands beside the preview while it has 240 px there; with less (a pane of about 520 px at a 980 px
    window) it goes under it, whole, as on a phone. */
-.adm-head{display:flex;flex-wrap:wrap;align-items:center;gap:20px 28px;padding-bottom:22px}
+.adm-head{display:flex;flex-wrap:wrap;align-items:flex-start;gap:20px 28px;padding-bottom:22px}
 /* the display in its case: devices.css .px */
-.adm-pv{flex:none}
+.adm-pvw{flex:none;display:grid;gap:10px}
+/* The picture is the way to its large view, as the link under it. */
+.adm-enl{display:block;color:inherit;text-decoration:none;cursor:zoom-in}
+.adm-cap{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;line-height:24px;color:var(--text-3)}
+.scene-note:empty,.adm-cond:empty{display:none}
 .adm-pv[data-look="pixoo"] .pv{width:256px;height:256px}
 .adm-pv[data-look="ulanzi"] .pv{width:320px;height:80px}
 .adm-pv .pv-empty{width:256px;height:256px}
@@ -70,8 +74,22 @@
 .adm-ht{flex:1 1 240px;display:grid;gap:6px;min-width:0}
 .adm-name{font:600 24px/30px var(--display);letter-spacing:-.02em;overflow-wrap:anywhere}
 .adm-hw{margin:0;font-size:13px;line-height:19px;color:var(--text-2)}
-.adm-acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
-.adm-acts .ib{width:32px;padding:0}
+/* What acts at once, beside the picture and on every tab: Mode and Brightness, side by side where there is room. */
+.adm-ctl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:18px 28px;margin-top:14px;max-width:680px}
+.adm-ctl h3{margin:0 0 8px;font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
+.adm-ctl .range{margin-top:12px}
+.adm-ctl .hint{margin:8px 0 0;min-height:36px;font-size:12px;line-height:18px;color:var(--text-3);text-wrap:pretty}
+.adm-ctl .hint .i{display:inline-block;vertical-align:-2px}
+.adm-ctl .hint .bad,.adm-choice-d.bad{color:var(--bad)}
+/* what is the matter with this display, above its tabs */
+.adm-cond{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 18px;padding:10px 14px;border:1px solid var(--line);border-left:3px solid var(--line-strong);border-radius:var(--r-ctl);background:var(--tint);font-size:13px;line-height:20px}
+.adm-cond .sub-text{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.adm-cond.warn{border-left-color:var(--warn)}
+.adm-cond.bad{border-left-color:var(--bad)}
+.adm-cond.ovr{border-left-color:var(--ovr);background:var(--ovr-tint)}
+.adm-cond.warn > .i{color:var(--warn)}
+.adm-cond.bad > .i,.adm-cond .fail{color:var(--bad)}
+.adm-cond.ovr > .i{color:var(--ovr)}
 .adm-chips{margin:2px 0 0 !important;display:flex !important;flex-wrap:wrap;gap:6px}
 
 /* the tabs: a quiet segmented bar under the header (the track and pill of app.css .seg) */
@@ -82,7 +100,7 @@
 .adm-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .adm-tabp{padding-top:12px;border-top:1px solid var(--line);margin-top:14px}
 
-/* Shows: one thing at a time, chosen from the list; how well each fits is marked, never blocked */
+/* Content: one thing at a time, chosen from the list; how well each fits is marked, never blocked */
 .adm-choices{list-style:none;margin:0;padding:0;display:grid}
 .adm-choice{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t fit" "d fit";gap:2px 24px;width:100%;padding:14px 12px 14px 16px;border:0;border-bottom:1px solid var(--line);background:none;color:var(--text);text-align:left;font:inherit;cursor:pointer;position:relative;border-radius:0}
 .adm-choice:hover:not(:disabled){background:var(--tint)}
@@ -102,7 +120,7 @@
 .adm-fit[data-level="2"] .adm-bars i:nth-child(-n+2){background:var(--warn)}
 .adm-fit[data-level="3"] .adm-bars i{background:var(--ok)}
 .adm-fail{display:flex;align-items:center;gap:6px;margin:12px 0 0;color:var(--bad);font-size:13px}
-.adm-mode-fail{margin:4px 0 0}
+.scene-note{margin:0 0 6px;font-size:12.5px;line-height:18px;color:var(--text-2);text-wrap:pretty}
 .adm-fail:empty{display:none}
 /* PIXD-141: what overrides the choice (an automation's overlay), and the options of what it shows */
 .adm-ovr{display:grid;gap:4px;margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:var(--r-ctl);background:var(--tint)}
@@ -116,17 +134,35 @@
 .adm-ovr-f{color:var(--bad);font-size:12.5px}
 .adm-opts{margin-top:22px;padding-top:16px;border-top:1px solid var(--line)}
 
-/* Settings of a pixel display: the frames' rows (frames.css under .p-frames) */
+/* Display: the frames' rows (frames.css under .p-frames) */
 .adm-pform{margin-top:0 !important}
-.adm-pform .input{width:100%;max-width:420px}
-.adm-pform .adm-range{display:grid;grid-template-columns:minmax(0,1fr) 56px;gap:12px;align-items:center;margin-top:10px;max-width:420px}
-.adm-mark[data-tone="ok"]{color:var(--ok)}
+.adm-pform .input:not(.num){width:100%;max-width:420px}
+.adm-pform .fs-g:first-child{margin-top:4px}
+.adm-pform .fs-k .fs-label{display:block}
+.adm-pform .fs-unit{font-size:13px;color:var(--text-2)}
+.adm-mark{flex:1 1 100%;color:var(--text-2)}
+.adm-mark:empty{display:none}
 .adm-mark[data-tone="bad"]{color:var(--bad)}
 
-/* Advanced */
-.adm-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 32px;border-top:0;padding-top:4px}
+/* Advanced: what it shows and why, the overrides on it, how it runs, help */
+.adm-sec{margin-top:26px}
+.adm-tabp > .adm-sec:first-child{margin-top:4px}
+.adm-sec h3,.adm-pixel .p-overlays .head h2{font:650 16px/22px var(--display);letter-spacing:-.01em;margin:0}
+.adm-lead{margin:6px 0 0;font-size:13px;line-height:20px;color:var(--text-2)}
+.adm-pixel .why{display:grid;grid-template-columns:112px minmax(0,1fr);gap:8px 16px;margin:10px 0 0;font-size:13px;line-height:20px}
+.adm-pixel .why .k{color:var(--text-3)}
+.adm-pixel .why .v{margin:0;min-width:0;display:flex;align-items:flex-start;gap:8px;overflow-wrap:anywhere}
+.adm-pixel .why .v-now{display:block}
+.adm-pixel .why .v > .i{flex:none;margin-top:3px}
+.adm-pixel .why .v > .dot{flex:none;margin-top:6px}
+.adm-pixel .why .v.ovr{color:var(--ovr)}
+.adm-pixel .why .v.warn{color:var(--warn)}
+.adm-pixel .why .v.bad{color:var(--bad)}
+.adm-pixel .why code{font:12px/18px var(--mono)}
+.adm-pixel .why .wsub{display:block;font-size:12px;line-height:17px;color:var(--text-3)}
+.adm-facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 32px;margin-top:10px;border-top:0;padding:0}
 .adm-facts dd{white-space:normal;overflow-wrap:anywhere}
-.adm-links{list-style:none;margin:22px 0 0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.adm-links{margin:12px 0 0;display:flex;flex-wrap:wrap;gap:8px}
 
 /* ---- a frame's pane: the frames part's card, by tab ---- */
 .adm-fslot .p-frames{margin-top:0}
@@ -155,6 +191,7 @@
 
 /* ---- narrow: the sidebar is the first screen; a display opens full width with a way back ---- */
 @media (max-width: 899px){
+  .adm-ctl .hint{min-height:18px}
   .adm{grid-template-columns:minmax(0,1fr);gap:0;padding-block:16px 40px}
   .adm-side{position:static;max-height:none;overflow:visible;padding:0}
   .adm[data-view="pane"] .adm-side,.adm[data-view="list"] .adm-pane{display:none}
@@ -165,6 +202,8 @@
   .adm-pv[data-look="pixoo"] .pv,.adm-pv .pv-empty{width:min(256px,calc(100vw - 84px));height:auto;aspect-ratio:1}
   .adm-pv[data-look="ulanzi"] .pv,.adm-pv[data-look="ulanzi"] .pv-empty{width:min(320px,calc(100vw - 104px));height:auto;aspect-ratio:4}
   .adm-tabs{display:flex}
+  .adm-pixel .why{grid-template-columns:minmax(0,1fr);gap:0}
+  .adm-pixel .why .v{margin-bottom:10px}
   .adm-tab{flex:1;text-align:center;padding:6px 8px}
   .adm-choice{grid-template-columns:minmax(0,1fr);grid-template-areas:"t" "d" "fit";gap:4px}
   .adm-fit{justify-content:flex-start;text-align:left}
