@@ -7994,13 +7994,23 @@ test("r4 harness: guard probe r6: recovery focus, copy, device type, current lif
       dialog.close(); dialog = null;
     }
     // PIXD-205: a display pixdcon does not use, or draws only a preview for, gets no steps and no promise.
-    for (const [change, text, off] of /** @type {Array<[any, RegExp, boolean]>} */ ([[{ enabled: false }, /does not use this display now: disabled in config\.json/, true], [{ output: "shadow" }, /sends nothing to the display/, false]])) {
+    for (const [change, text, off] of /** @type {Array<[any, RegExp, boolean]>} */ ([[{ enabled: false }, /does not use this display now: it is disabled in config\.json/, true], [{ enabled: false, output: "shadow" }, /it is disabled in config\.json/, true], [{ output: "shadow" }, /sends nothing to the display/, false]])) {
       const quiet = view("d1", { epoch: world.epoch, health: "online" }); Object.assign(quiet.desired, change);
       dialog = module.openRecoveryDialog(quiet, opener);
       const scrim = root.querySelector(".scrim");
       assert.match(r4Text(scrim.querySelector(".dlg-b")), text);
       assert.deepEqual([scrim.querySelector(".recov"), scrim.querySelector('[data-act="retry"]').disabled], [null, off]);
       assert.doesNotMatch(r4Text(scrim), /Nothing is wrong|Connects to the display/);
+      dialog.close(); dialog = null;
+    }
+    // Nor a retry where the loop would draw nothing: it says what to press instead.
+    for (const [phase, instead] of /** @type {Array<[string, RegExp]>} */ ([["paused", /paused: Play/], ["stopped", /stopped: Play/], ["idle", /under Content/]])) {
+      const still = view("d1", { epoch: world.epoch }); still.effective.phase = phase;
+      dialog = module.openRecoveryDialog(still, opener);
+      assert.equal(root.querySelector('.scrim [data-act="retry"]').disabled, true);
+      assert.match(r4Text(root.querySelector(".retry-note")), instead);
+      still.effective.phase = "running"; dialog.update(still);
+      assert.equal(root.querySelector('.scrim [data-act="retry"]').disabled, false);
       dialog.close(); dialog = null;
     }
     const device = view("d1", { epoch: world.epoch, health: "offline" });
@@ -17152,6 +17162,12 @@ test("one page per display (PIXD-205): the help follows its address: Back closes
     t.after(() => { if (media) Object.defineProperty(globalThis, "matchMedia", media); else Reflect.deleteProperty(globalThis, "matchMedia"); });
     Object.defineProperty(globalThis, "matchMedia", { configurable: true, writable: true, value: () => ({ matches: false }) });
     root.querySelector(".adm-pane").scrollIntoView = () => { tops += 1; };
+    displaysPage.update({ add: "1" });
+    let followed = 0;
+    fakeDocument.activeElement.scrollIntoView = () => { followed += 1; };
+    applyDefaultEvent({ type: "device", epoch, seq: 32, stream, data: Object.assign(view("d1", { epoch, rev: 10, incarnation: 2 }), { room: "Hall" }) });
+    await settle();
+    assert.equal(followed, 1, "a list that grows above the Add form takes its field along");
     displaysPage.update({ name: "d1" });
     const opened = tops;
     displaysPage.update({ name: "d1", tab: "settings" });
