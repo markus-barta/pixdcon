@@ -179,7 +179,8 @@ export function paintThumb(img, src, now, moved = false) {
  * a smart crop places it (tabletStyle).
  *
  * That geometry, a turn or a crop, belongs to one picture, so a change of it is said to paintThumb, which then does
- * not keep the picture on screen for its successor.
+ * not keep the picture on screen for its successor. A crop's geometry has the size of its photo in it: a whole photo
+ * upright and a whole one across are placed by the same style, and either would be stretched in the other's place.
  *
  * @param {HTMLElement} device @param {HTMLElement} img @param {any} frame @param {string} look
  * @returns {boolean} the geometry changed
@@ -187,7 +188,9 @@ export function paintThumb(img, src, now, moved = false) {
 function hangThumb(device, img, frame, look) {
   const turn = String(turnOf(frame));
   const crop = look === "pad" ? tabletStyle(frame.smartPreview, Number(turn)) : null;
-  const moved = img.getAttribute("style") !== crop || (look !== "pad" && device.getAttribute("data-rot") !== turn);
+  const geometry = JSON.stringify([look === "pad" ? "" : turn, crop, crop && frame.smartPreview.image]);
+  const moved = img.dataset.geometry !== geometry;
+  img.dataset.geometry = geometry;
   setAttr(device, "data-rot", turn);
   setAttr(img, "style", crop);
   const fit = frame.settings?.fit;
@@ -195,11 +198,18 @@ function hangThumb(device, img, frame, look) {
   return moved;
 }
 
-/** @param {Event} event a sidebar picture arrived or could not be had: the row is painted for it at once */
+/**
+ * A sidebar picture arrived or could not be had: the row is painted for it at once. A picture asked for before the
+ * one wanted now can still arrive (it was half loaded): that is not the one, and nothing is said of it (as in
+ * frames.js onPicture).
+ *
+ * @param {Event} event
+ */
 function onThumb(event) {
   const img = event.target;
   if (!(img instanceof HTMLImageElement) || !img.hasAttribute("src")) return;
   const failed = event.type === "error";
+  if (!img.complete || (!failed && img.currentSrc !== img.src)) return;
   const state = img.dataset;
   state.pic = failed ? "failed" : "ready";
   state.shown = failed ? "0" : "1";

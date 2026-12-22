@@ -184,7 +184,7 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   const slot = attrs(new Map());
   const own = new Map();
   /** @type {any} */
-  const img = { isImg: true, dataset: {}, hidden: true, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
+  const img = { isImg: true, dataset: {}, hidden: true, complete: true, late: "", get currentSrc() { return this.late || this.src; }, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
   const setAttr = (/** @type {any} */ element, /** @type {string} */ name, /** @type {string|null} */ value) => (value === null ? element.removeAttribute(name) : element.setAttribute(name, value));
   const { paintThumb, onThumb, hangThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb, hangThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr, turnOf: model.turnOf, tabletStyle });
   const shown = () => [img.hidden, slot.getAttribute("data-pic"), own.get("src") ?? null];
@@ -240,13 +240,26 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
     hung({ type: look === "pad" ? "ipad" : "openpaper", capabilities: look === "pad" ? [] : ["images"], settings: { orientation: buffer }, effectiveOrientation: look === "pad" ? null : { buffer } }, look, address);
     return [device.getAttribute("data-rot"), img.hidden];
   };
+  hang(0, "openpaper", third);
+  onThumb({ target: img, type: "load" });
   assert.deepEqual(hang(0, "openpaper", `${third}a`), ["0", false], "another photo, hung the same: the old one stays until it loaded");
   onThumb({ target: img, type: "load" });
   assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true]);
   assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true], "and stays away until the new one is there");
+  // The picture for the old way was still loading at the turn and arrives now: it is not the one asked for.
+  img.late = `${third}a`;
+  onThumb({ target: img, type: "load" });
+  assert.equal(img.hidden, true, "a late picture for the old way does not show");
+  img.late = "";
+  img.complete = false;
+  onThumb({ target: img, type: "error" });
+  assert.deepEqual([img.dataset.pic, img.dataset.fails], ["loading", "0"], "nor is its failure the new one's");
+  img.complete = true;
   onThumb({ target: img, type: "load" });
   assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", false]);
-  assert.deepEqual(hang(0, "pad", `${third}c`), ["0", false]);
+  hang(0, "pad", `${third}c`);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(90, "pad", `${third}c2`), ["90", false], "an iPad turned: its photo is upright either way");
   // The iPad's smart crops: the next photo's crop is not laid on the photo before it.
   const crop = (/** @type {number} */ left, /** @type {string} */ address) => {
     const smartPreview = { mode: "crop", image: { width: 1600, height: 1200 }, crop: { left, top: 0, width: 800, height: 600 } };
@@ -264,6 +277,15 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   assert.equal(crop(700, `${third}f`), false, "the same photo, its crop moved: shown at once");
   assert.equal(crop(700, `${third}g`), false, "and it still stays for the next photo in that place (no load event came for the move)");
   assert.equal(crop(100, `${third}g`), true, "a crop that moves while its photo is on its way: the photo before it goes");
+  // A whole photo upright, then a whole one across: one style, but not one shape.
+  const whole = (/** @type {number} */ width, /** @type {number} */ height, /** @type {string} */ address) => {
+    const smartPreview = { mode: "crop", image: { width, height }, crop: { left: 0, top: 0, width, height } };
+    hung({ type: "ipad", capabilities: [], settings: { orientation: width > height ? 90 : 0, fit: "smart" }, smartPreview }, "pad", address);
+    return [own.get("style"), img.hidden];
+  };
+  const [style] = whole(1200, 1600, `${third}h`);
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(whole(1600, 1200, `${third}i`), [style, true]);
   onThumb({ target: img, type: "load" });
   assert.ok(page.indexOf("hangThumb(device, img, frame, e.look)") < page.indexOf("if (img) paintThumb(img, frame ?"), "hung first, then painted");
   // The frame went (or has no picture any more): no address, no image.
