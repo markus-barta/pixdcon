@@ -173,7 +173,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
 
 test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames; so does its pane, and both take their listeners with them", () => {
   // PIXD-151: the router mounts the next page into the same root, and the page the next display into the same host.
-  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "keydown"]]])) {
+  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "keydown", "keyup"]]])) {
     const added = [...source.matchAll(/\broot\.addEventListener\("([a-z]+)", (on[A-Z][a-z]+)\)/g)].map(([, kind, handler]) => `${kind} ${handler}`);
     assert.deepEqual(added.map((each) => each.split(" ")[0]), kinds, what);
     const unmount = source.slice(source.indexOf("\n  unmount() {"));

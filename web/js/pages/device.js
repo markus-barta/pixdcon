@@ -796,6 +796,23 @@ function onKeydown(event) {
   if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) typedIs("open", input);
 }
 
+/** Emptied key by key, a browser says nothing after the first part is gone: empty is today. @param {KeyboardEvent} event */
+function onKeyup(event) {
+  const input = event.target;
+  if (input instanceof HTMLInputElement && input.dataset.field === "day" && input.value === "" && /^(Backspace|Delete)$/.test(event.key)) takeDay(input);
+}
+
+/** @param {HTMLInputElement} input the date field, with a day chosen, typed or taken out */
+function takeDay(input) {
+  const view = getState().devices.get(name);
+  const history = view?.history;
+  const day = input.value || null;
+  // A day that is still being typed, or outside, is no day yet. Emptied: today.
+  if (!history || input.validity?.badInput || (day !== null && (day < history.first || day > history.last))) return;
+  typedIs("taken", input);
+  pickDay(view, day);
+}
+
 /** What is typed in the date field: "open" (being typed), or "taken": a day of it is on its way. @param {"open"|"taken"} state @param {HTMLInputElement} input */
 function typedIs(state, input) {
   const box = input.closest(".adm-dayp");
@@ -935,13 +952,7 @@ function onChange(event) {
     return;
   }
   if (field === "day") {
-    const shown = getState().devices.get(name);
-    const history = shown?.history;
-    const day = input.value || null;
-    // A day that is still being typed, or outside, is no day yet. Emptied in the calendar: today.
-    if (!history || input.validity?.badInput || (day !== null && (day < history.first || day > history.last))) return;
-    typedIs("taken", input);
-    pickDay(shown, day);
+    takeDay(/** @type {HTMLInputElement} */ (input));
     return;
   }
   const known = FIELDS.find((each) => each === field);
@@ -1098,6 +1109,7 @@ export const page = {
     root.addEventListener("input", onInput);
     root.addEventListener("change", onChange);
     root.addEventListener("keydown", onKeydown);
+    root.addEventListener("keyup", onKeyup);
     unsubscribe = subscribe((state) => state, render);
   },
   /** Another tab of the same display, or its help (another display is another mount). @param {Record<string, string>} params */
@@ -1125,6 +1137,7 @@ export const page = {
       root.removeEventListener("input", onInput);
       root.removeEventListener("change", onChange);
       root.removeEventListener("keydown", onKeydown);
+      root.removeEventListener("keyup", onKeyup);
       root.replaceChildren();
     }
     root = null;

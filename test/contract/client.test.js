@@ -2285,12 +2285,32 @@ test("History (PIXD-206): a typed day that was taken leaves the field with its r
     applyDefaultEvent({ type: "device", epoch, seq: 14, stream, data: view("d1", { epoch, rev: 6, history: HISTORY }) });
     await settle();
     assert.equal(input.value, "", "back to today, with the focus still in the field");
+    // Emptied key by key: a browser reports the first part only, while the rest still stands.
+    applyDefaultEvent({ type: "device", epoch, seq: 141, stream, data: view("d1", { epoch, rev: 61, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }) });
+    await settle();
+    const before = calls.length;
+    const clear = (/** @type {boolean} */ badInput) => {
+      input.dispatchEvent(new FakeEvent("keydown", { key: "Delete" }));
+      input.value = "";
+      input.validity = { badInput };
+      input.dispatchEvent(new FakeEvent("keyup", { key: "Delete" }));
+    };
+    clear(true);
+    await settle();
+    assert.equal(calls.length, before, "a date with a part missing is no day");
+    clear(false);
+    await settle();
+    const back = pending(calls, "PUT", "/devices/d1/history");
+    assert.deepEqual(back.body, { day: null }, "an empty one is today");
+    back.answer(200, view("d1", { epoch, rev: 62, history: HISTORY }), `${epoch}-142`);
+    await settle();
+    assert.deepEqual([typing(), input.value], [false, ""]);
     // Walked through with the arrow keys, nothing typed: the field has no day of its own to keep.
-    applyDefaultEvent({ type: "device", epoch, seq: 15, stream, data: view("d1", { epoch, rev: 7, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }) });
+    applyDefaultEvent({ type: "device", epoch, seq: 150, stream, data: view("d1", { epoch, rev: 70, history: { ...HISTORY, day: "2026-11-12", state: "ready" } }) });
     await settle();
     input.dispatchEvent(new FakeEvent("keydown", { key: "ArrowRight" }));
     assert.deepEqual([typing(), input.value], [true, "2026-11-12"]);
-    applyDefaultEvent({ type: "device", epoch, seq: 16, stream, data: view("d1", { epoch, rev: 8, history: HISTORY }) });
+    applyDefaultEvent({ type: "device", epoch, seq: 160, stream, data: view("d1", { epoch, rev: 80, history: HISTORY }) });
     await settle();
     assert.deepEqual([typing(), input.value], [false, ""]);
   } finally {
