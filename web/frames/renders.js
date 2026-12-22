@@ -420,13 +420,16 @@ function removeHtml(frame, photo) {
  * With `fallback` (three failures) the frame gets the photo with the method
  * until now instead; before that it keeps the picture it shows and pixdcon
  * tries again by itself.
+ * A sent photo that could not be read is said until it is removed or another one is sent: no sync will bring it.
  *
  * @param {any} frame @param {Record<string, any>|undefined} looks @param {boolean} [busy]
  * @returns {string} HTML, "" when there is nothing to say
  */
 export function renderAlertHtml(frame, looks, busy = false) {
   const render = frame?.render;
-  if (!render || render.state !== "failed") return "";
+  const unread = (frame?.sent ?? []).find((/** @type {any} */ photo) => photo.state === "broken");
+  if (!render || render.state !== "failed")
+    return unread ? `${icon("alert")}<span><b>The sent photo could not be read.</b> The frame goes on with the album. Send it again from your device. ${removeHtml(frame, { sent: true, guid: unread.guid })}</span>` : "";
   const name = esc(frame.name);
   const what = esc(render.guid === "test-card" ? "Test card" : frame.comparison ? "Comparison" : renderName(render.look, render.mixing, looks));
   const why = esc(render.error ?? "Render failed");

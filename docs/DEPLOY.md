@@ -173,6 +173,9 @@ hsb1 runs a pinned image. Pulling or restarting does not change what runs.
 6. After the switch: verify, then copy the scene files the change needs (path A).
 
 **Rollback:** OPS pins the previous `sha-<short>@sha256:…` again. Old images stay in GHCR.
+To a build from before "Send a photo" (PIXD-174): first remove the sent photos on the page and let those frames fetch
+once more, or restore the backup of the frames state taken before the update. Else a frame that shows one starts its
+album over (README, "A photo sent to one frame").
 
 A change to code in the image needs the cross-family review gate before merge
 (`paimos model resolve review-gate --author-family <yours>`). A pure scene change does not

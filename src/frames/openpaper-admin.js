@@ -35,6 +35,7 @@ import { HttpError } from "../core/errors.js";
 import { LOOKS, METHODS, RESEARCH, comparisonMethods, picturePatch, preset } from "./looks.js";
 import { openPaperOrientation } from "./openpaper.js";
 import { POOL_UNAVAILABLE } from "./render-pool.js";
+import { isSent } from "./sent-photos.js";
 
 /** The long side of a sample's picture: two device pixels per pixel of a look card. */
 export const SAMPLE_LONG_SIDE = 640;
@@ -70,9 +71,9 @@ export class OpenPaperAdmin {
   /** @param {import('./openpaper.js').OpenPaperFrames} openpaper */
   constructor(openpaper) {
     this.op = openpaper;
-    /** Small pictures by "<render key>/<turn>", least recently asked for first. @type {Map<string, {view: Buffer, dots: Buffer}>} */
+    /** Small pictures by "<render key>/<turn>", least recently asked for first. @type {Map<string, {view: Buffer, dots: Buffer, guid: string}>} */
     this.derived = new Map();
-    /** @type {Map<string, Promise<{view: Buffer, dots: Buffer}>>} */
+    /** @type {Map<string, Promise<{view: Buffer, dots: Buffer, guid: string}>>} */
     this.deriving = new Map();
     /** Decodes in the worker now, and the ones waiting for a turn. */
     this.decoding = 0;
@@ -410,6 +411,9 @@ export class OpenPaperAdmin {
    * so the picture never changes under it.
    *
    * @param {string} key @param {boolean} dots @param {0|90|180|270} turn
+   * A sent photo that was removed is seen no more, neither from here nor by
+   * whoever waited for it (`forgetPhoto`).
+   *
    * @returns {Promise<Buffer>} WebP (the view) or PNG (the dots)
    */
   async picture(key, dots, turn) {
@@ -429,11 +433,29 @@ export class OpenPaperAdmin {
         } finally {
           this.deriving.delete(id);
         }
-        this.derived.set(id, made);
+        if (!this.#removed(made.guid)) this.derived.set(id, made);
         while (this.derived.size > DERIVED_KEPT) this.derived.delete(/** @type {string} */ (this.derived.keys().next().value));
       }
     }
+    if (this.#removed(made.guid)) throw new HttpError(404, "unknown_render", "This photo was removed");
     return dots ? made.dots : made.view;
+  }
+
+  /** @param {string} guid */
+  #removed(guid) {
+    return isSent(guid) && !this.op.deps.album.photo(guid);
+  }
+
+  /** A removed photo's small pictures go with it. Those being made now are thrown away when they are done (`picture`).
+   * @param {string} guid */
+  forgetPhoto(guid) {
+    for (const [id, made] of this.derived) if (made.guid === guid) this.derived.delete(id);
+  }
+
+  /** Whether a browser may keep a render's small picture: not one of a sent photo, which can be removed.
+   * @param {string} key @param {number} turn one `picture` answered with */
+  keepable(key, turn) {
+    return !isSent(this.derived.get(`${key}/${turn}`)?.guid ?? this.op.cache.entries.get(key)?.guid ?? "");
   }
 
   /**
@@ -464,7 +486,7 @@ export class OpenPaperAdmin {
     const op = this.op;
     const row = op.cache.entries.get(key);
     const bmp = row ? await op.cache.get(key, row.geometry) : null;
-    if (!bmp) throw new HttpError(404, "unknown_render", "No such render in the cache");
+    if (!row || !bmp) throw new HttpError(404, "unknown_render", "No such render in the cache");
     if (!op.deps.render.spectraPreview) throw new Error("Spectra preview unavailable");
     // The panel's colours, in the worker, behind whatever a frame or the page waits for; turning and scaling are
     // sharp's own threads, never this event loop.
@@ -487,7 +509,7 @@ export class OpenPaperAdmin {
         .toBuffer(),
       dotsAt(data, info, size).then((at) => sharp(data, raw).extract({ ...at, width: size, height: size }).png().toBuffer()),
     ]);
-    return { view, dots: crop };
+    return { view, dots: crop, guid: row.guid };
   }
 }
 

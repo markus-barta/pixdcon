@@ -2,7 +2,7 @@
  * requests, run from its source) against the real in-process server, in a document just large enough for it. Not
  * tested here: what it looks like. Every picture is synthetic. */
 import assert from "node:assert/strict";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -166,12 +166,16 @@ async function page(t, settings = {}) {
   const requests = [];
   /** What a request waits for before it goes out. @type {(line: string) => Promise<void>|void} */
   let hold = () => {};
+  /** What happens to its answer. @type {(line: string) => Promise<void>|void} */
+  let answered = () => {};
   globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (!String(url).startsWith("/")) return real(url, init);
     const line = `${init.method} ${url}`;
     requests.push({ line, type: init.headers["Content-Type"] ?? null, bytes: init.body?.size ?? 0 });
     await hold(line);
-    return real(s.base() + url, init);
+    const response = await real(s.base() + url, init);
+    await answered(line);
+    return response;
   });
   t.after(() => {
     closeSend();
@@ -195,6 +199,7 @@ async function page(t, settings = {}) {
   return {
     s, card, context, requests, run, open, file,
     hold: (/** @type {typeof hold} */ next) => (hold = next),
+    answered: (/** @type {typeof answered} */ next) => (answered = next),
     lines: () => requests.map(({ line }) => line.replace("/api/v2/frames/clients/paper", "").replace(/sent-[0-9a-f]{32}/g, "ID")),
     guid: () => s.frames().clients.get("paper").sent?.at(-1)?.guid ?? "",
   };
@@ -267,7 +272,7 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
 
   await press(dialog, "go");
   assert.deepEqual([dialog.open, dialog.isConnected, p.card.picking], [false, false, false]);
-  assert.equal(p.lines().includes("DELETE /photos/ID"), false, "what was sent is no draft to delete");
+  assert.equal(p.lines().some((line) => line.startsWith("DELETE")), false, "what was sent is no draft to delete");
   assert.equal(p.context.data.render.frames.paper.next.guid, guid);
   assert.ok(p.context.updates > 0);
   const looks = p.context.data.types.openpaper.looks;
@@ -306,7 +311,7 @@ test("send a photo: dropped anywhere on the dialog; not two at once, nothing too
   assert.equal(status(dialog), "Not uploaded: Send a JPEG, PNG or WebP photo.");
   assert.equal(dialog.querySelector(".pp-pick").classList.contains("bad"), true);
   assert.equal(dialog.querySelector(".sp-pick").hidden, false, "another can be picked");
-  // A good one, then another in its place: pixdcon keeps the newest.
+  // A good one, then another in its place: the dialog lets go of the one before.
   await drag(dialog, "drop", [await p.file()]);
   const first = p.guid();
   assert.equal(dialog.querySelector(".sp-edit").hidden, false);
@@ -315,6 +320,8 @@ test("send a photo: dropped anywhere on the dialog; not two at once, nothing too
   await pick(dialog, await p.file("#20d040"));
   assert.notEqual(p.guid(), first);
   assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(p.guid()));
+  await waitFor(() => p.s.frames().clients.get("paper").sent?.length === 1);
+  assert.notEqual(p.guid(), first);
   assert.deepEqual(await files(p.s), [`${p.guid()}.jpg`]);
 });
 
@@ -366,19 +373,31 @@ test("send a photo: the last one can be used again or removed; Remove under the 
   await pick(dialog, await p.file());
   await press(dialog, "go");
   const guid = p.guid();
+  await p.s.call("PATCH", `/api/v2/frames/clients/paper/photos/${guid}/look`, { look: "vivid" });
+  await p.context.refresh();
   dialog = p.open();
   assert.match(dialog.querySelector(".sp-last").textContent, /^Last sent photo · .+ ago/);
   await press(dialog, "again");
-  assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(guid));
+  // A draft of its own, with the look it was sent with: what is changed here is not changed on the frame's photo.
+  const copy = p.guid();
+  assert.notEqual(copy, guid);
+  assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(copy));
+  assert.equal(dialog.querySelector(".sp-look-s").value, "vivid");
+  const actions = (await view(p.s)).clients[0].pictureActions;
+  dialog.querySelector(".sp-look-s").value = "natural";
+  await dialog.querySelector(".sp-look-s").fire("change");
+  assert.deepEqual((await view(p.s)).clients[0].photoLooks, { [guid]: "vivid", [copy]: "natural" });
+  assert.deepEqual((await view(p.s)).clients[0].pictureActions, actions);
   // Another choice about this frame's picture runs: this one is not sent, says so, and can be sent after it.
   p.card.picking = true;
   await press(dialog, "go");
   assert.equal(status(dialog), "Not sent: another request about this frame's picture is still running");
   await p.run.removeDrawn(p.card, guid);
-  assert.equal(p.s.frames().clients.get("paper").sent?.length, 1);
+  assert.equal(p.s.frames().clients.get("paper").sent?.length, 2);
   p.card.picking = false;
   dialog.close();
-  assert.equal(p.lines().some((line) => line.startsWith("DELETE")), false, "it was no draft");
+  await waitFor(() => p.s.frames().clients.get("paper").sent?.length === 1, "the draft is gone");
+  assert.equal(p.guid(), guid, "and the one that was sent is there");
 
   dialog = p.open();
   await press(dialog, "remove");
@@ -391,6 +410,169 @@ test("send a photo: the last one can be used again or removed; Remove under the 
   // Gone already (removed on another page): said under the picture.
   await p.run.removeDrawn(p.card, guid);
   assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone], ["Not removed: This frame has no such sent photo", "bad"]);
+});
+
+test("send a photo: Send waits until the look and the crop are saved; one that was not is said until it is", async (t) => {
+  const p = await page(t);
+  const dialog = p.open();
+  await pick(dialog, await p.file());
+  const guid = p.guid();
+  const go = () => button(dialog, "go").getAttribute("aria-disabled");
+  const look = dialog.querySelector(".sp-look-s");
+  const stored = () => p.s.frames().clients.get("paper").photoLooks?.[guid];
+  const choose = (/** @type {string} */ value) => {
+    look.value = value;
+    return look.fire("change");
+  };
+  /** @type {() => void} */ let release = () => {};
+  const until = (/** @type {string} */ method, fail = false) => p.hold(async (line) => {
+    if (!line.startsWith(method)) return;
+    await new Promise((done) => (release = () => done(undefined)));
+    if (fail) throw new Error("synthetic failure");
+  });
+  assert.equal(go(), null);
+
+  // The look: while it is saved, when it was not, and after that.
+  until("PATCH", true);
+  let saving = choose("vivid");
+  assert.equal(go(), "true", "being saved");
+  await press(dialog, "go");
+  assert.equal(p.lines().some((line) => line.endsWith("/next")), false);
+  release();
+  await saving;
+  assert.equal(go(), "true", "not saved");
+  assert.match(status(dialog), /^The look was not saved: synthetic failure/);
+  assert.deepEqual([look.value, stored()], ["vivid", undefined], "the field shows what was asked for");
+  await drag(dialog, "drop", [await p.file(), await p.file()]);
+  assert.match(status(dialog), /One photo at a time.*The look was not saved/, "whatever else there is to say");
+  await press(dialog, "go");
+  assert.equal(p.lines().some((line) => line.endsWith("/next")), false);
+  p.hold(() => {});
+  await press(dialog, "look");
+  assert.deepEqual([go(), status(dialog), look.value, stored()], [null, "", "vivid", "vivid"]);
+  // A choice made while one is saved: the newest counts, and Send waits for it.
+  until("PATCH");
+  saving = choose("natural");
+  await waitFor(() => p.lines().filter((line) => line.startsWith("PATCH")).length === 3);
+  const second = choose("vivid");
+  release();
+  await waitFor(() => p.lines().filter((line) => line.startsWith("PATCH")).length === 4);
+  assert.equal(go(), "true");
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  await Promise.all([saving, second]);
+  assert.deepEqual([go(), look.value, stored()], [null, "vivid", "vivid"]);
+  // One that failed can be given up: the frame's own look is another choice.
+  until("PATCH", true);
+  saving = choose("natural");
+  release();
+  await saving;
+  p.hold(() => {});
+  await choose("vivid");
+  assert.deepEqual([go(), status(dialog)], [null, ""]);
+
+  // The crop, with the row's own buttons.
+  const crop = dialog.querySelector(".sp-crop");
+  const act = (/** @type {string} */ name) => crop.querySelector(`[data-crop="${name}"]`).fire("click");
+  const crops = () => Object.keys(p.s.frames().clients.get("paper").crops ?? {}).length;
+  await act("edit");
+  until("PUT", true);
+  saving = act("save");
+  assert.equal(go(), "true", "being saved");
+  release();
+  await saving;
+  assert.deepEqual([go(), status(dialog), crops()], ["true", "The crop was not saved: synthetic failure", 0]);
+  await act("cancel");
+  assert.deepEqual([go(), status(dialog)], [null, ""], "given up");
+  await act("edit");
+  p.hold(() => {});
+  await act("save");
+  assert.deepEqual([go(), status(dialog), crops()], [null, "", 1]);
+  until("PUT", true);
+  saving = act("reset");
+  release();
+  await saving;
+  assert.deepEqual([go(), crops()], ["true", 1]);
+  // Another photo has nothing of it.
+  p.hold(() => {});
+  await pick(dialog, await p.file("#20d040"));
+  assert.deepEqual([go(), status(dialog)], [null, ""]);
+  await press(dialog, "go");
+  assert.equal(dialog.open, false);
+});
+
+test("send a photo: an answer that got lost, a second page and a dialog closed too early never delete a photo that was sent", async (t) => {
+  const p = await page(t);
+  const sent = () => (p.s.frames().clients.get("paper").sent ?? []).map((/** @type {any} */ photo) => [photo.guid, photo.sentAt !== null]);
+  // The request came through, its answer did not: pixdcon says that the photo was chosen.
+  let dialog = p.open();
+  await pick(dialog, await p.file());
+  const first = p.guid();
+  p.answered((line) => { if (line.endsWith("/next")) throw new Error("synthetic loss"); });
+  await press(dialog, "go");
+  assert.deepEqual([dialog.open, sent()], [false, [[first, true]]]);
+  assert.equal(p.context.data.render.frames.paper.next.guid, first);
+  p.answered(() => {});
+
+  // Chosen on another page while this dialog is open: it closes without it.
+  dialog = p.open();
+  await pick(dialog, await p.file());
+  const second = p.guid();
+  assert.equal((await p.s.call("POST", "/api/v2/frames/clients/paper/next", { photo: second })).status, 200);
+  let answers = 0;
+  p.answered((line) => { if (line.startsWith("DELETE")) answers++; });
+  dialog.close();
+  await waitFor(() => answers === 1);
+  assert.deepEqual(sent(), [[second, true]]);
+  assert.equal(p.s.frames().clients.get("paper").playlist.next, second);
+
+  // Closed while Send runs, and Send fails: only then is it let go of.
+  dialog = p.open();
+  await pick(dialog, await p.file());
+  /** @type {() => void} */ let go = () => {};
+  p.hold((line) => (line.endsWith("/next") ? new Promise((_, fail) => (go = () => fail(new Error("synthetic failure")))) : undefined));
+  const sending = press(dialog, "go");
+  dialog.close();
+  assert.equal(sent().length, 2);
+  go();
+  await sending;
+  await waitFor(() => answers === 2);
+  assert.deepEqual(sent(), [[second, true]]);
+
+  // A draft that is gone (a day old): said as what it is.
+  p.hold(() => {});
+  dialog = p.open();
+  await pick(dialog, await p.file());
+  await p.s.frames().sent.discardDraft("paper", p.guid());
+  await press(dialog, "go");
+  assert.equal(status(dialog), "Not sent: pixdcon no longer has this photo. Choose it on your device again.");
+});
+
+test("send a photo: a file that could not be deleted is said where Remove was pressed; a photo that cannot be read is said on the card and not offered again", async (t) => {
+  const p = await page(t);
+  let dialog = p.open();
+  await pick(dialog, await p.file());
+  await press(dialog, "go");
+  const file = join(p.s.dir, "sent", `${p.guid()}.jpg`);
+  await unlink(file);
+  await mkdir(file);
+  dialog = p.open();
+  await press(dialog, "remove");
+  assert.match(status(dialog), /no longer shown, but pixdcon could not delete its file yet/);
+  assert.equal(dialog.querySelector(".pp-pick").classList.contains("bad"), true);
+  assert.equal(dialog.querySelector(".sp-last"), null);
+  assert.equal(p.card.cmdNote.tone, "bad");
+
+  const guid = `sent-${"0".repeat(32)}`;
+  const frame = { ...p.card.frame, render: null, sent: [{ guid, at: 1, sentAt: 2, width: 9, height: 9, state: "broken" }] };
+  const alert = renders.renderAlertHtml(frame, {});
+  assert.match(alert, /The sent photo could not be read\..*Send it again from your device/);
+  assert.match(alert, new RegExp(`data-act="sent-remove" data-name="paper" data-guid="${guid}">Remove</button>`));
+  assert.equal(renders.renderAlertHtml({ ...frame, sent: [{ ...frame.sent[0], state: "past" }] }, {}), "");
+  const html = sendHtml(frame);
+  assert.match(html, /Last sent photo<\/b> · could not be read\./);
+  assert.match(html, /data-send="remove"/);
+  assert.doesNotMatch(html, /data-send="again"/);
 });
 
 test("send a photo: without Smart fill there is no crop to choose and the page says where it is; a preview that fails can be asked for again", async (t) => {

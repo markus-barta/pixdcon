@@ -77,6 +77,7 @@ const ID = /^([0-9A-Fa-f]{32}|[A-Za-z0-9_]{1,33})-([0-9a-f]{6})$/;
  * @typedef {object} RenderLike what render-pool.js offers (faces.js and eink.js in a worker thread)
  * @property {(input: string, options: Record<string, unknown>, control?: Control) => Promise<Buffer>} renderEink
  * @property {(options: Record<string, unknown>) => Promise<Buffer>} renderWedge
+ * @property {(input: string, control?: Control) => Promise<Buffer>} [sentPhoto] an uploaded photo as it is kept (sent-photos.js decodeSent)
  * @property {(input: string, width: number, height: number, control?: Control) => Promise<FaceEntry>} focus
  * @property {(input: string, options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectra]
  * @property {(options: Record<string, unknown>, control?:import("./render-pool.js").RenderControl) => Promise<Buffer>} [renderSpectraCard]
@@ -645,6 +646,7 @@ export class FramesService {
       this.#saveFaces();
     }
     for (const [source, failure] of this.faceFailures) if (failure.guid === guid) this.faceFailures.delete(source);
+    this.renders.forgetPhoto(guid);
     await this.openpaper.jobs.clear(guid);
   }
 
@@ -1068,7 +1070,9 @@ export class FramesService {
     const photo = this.photos.photo(guid) ??
       this.deps.album.photos().find((p) => compact(p.guid) === compact(guid));
     if (!photo) throw new HttpError(404, "unknown_photo", "No such photo in the album");
-    return this.deps.render.thumbnail(photo.file, 320);
+    const bytes = await this.deps.render.thumbnail(photo.file, 320);
+    if (photo.frame !== undefined && !this.photos.photo(photo.guid)) throw new HttpError(404, "unknown_photo", "This photo was removed");
+    return bytes;
   }
 
   /**

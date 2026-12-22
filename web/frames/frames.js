@@ -1453,44 +1453,54 @@ function openSendFor(card) {
 }
 
 /**
- * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo.
+ * An uploaded photo is the one the frame shows next: the request and the guard of Choose a photo. When the request
+ * fails, its answer may be all that got lost: pixdcon says whether the photo was chosen.
  *
  * @param {Card} card @param {string} guid @throws why it was not sent
  */
 async function sendPhoto(card, guid) {
   if (card.picking) throw new Error("another request about this frame's picture is still running");
   const name = card.frame.name;
+  /** @type {unknown} */
+  let failed = null;
   card.picking = true;
   try {
     const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: guid });
     const entry = data?.render?.frames?.[name];
     if (entry) entry.next = answer.next ?? null;
     card.cmdNote = answer.next ? null : { text: "The frame shows that photo now.", tone: "ok", until: Date.now() + 6000 };
+  } catch (error) {
+    failed = error;
   } finally {
     card.picking = false;
   }
-  if (data && cards.get(name) === card) updateCard(card, card.frame, Date.now());
+  if (!failed && data && cards.get(name) === card) updateCard(card, card.frame, Date.now());
   await refresh();
+  if (failed && !card.frame.sent?.some((/** @type {any} */ photo) => photo.guid === guid && photo.sentAt !== null)) throw failed;
 }
 
 /**
  * A sent photo is deleted in pixdcon. One that waits for the frame no longer comes; one the frame shows gives way to
  * the album with its next fetch.
  *
- * @param {Card} card @param {string} guid @throws why it was not removed
+ * @param {Card} card @param {string} guid @returns {Promise<string>} what is left to say ("" for nothing)
+ * @throws why it was not removed
  */
 async function removeSent(card, guid) {
   if (card.picking) throw new Error("another request about this frame's picture is still running");
   card.picking = true;
+  let left = "";
   try {
     const answer = await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos/${encodeURIComponent(guid)}`);
-    card.cmdNote = typeof answer.warning === "string"
-      ? { text: answer.warning, tone: "bad", until: Date.now() + 10_000 }
+    if (typeof answer.warning === "string") left = answer.warning;
+    card.cmdNote = left
+      ? { text: left, tone: "bad", until: Date.now() + 10_000 }
       : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000 };
   } finally {
     card.picking = false;
   }
   await refresh();
+  return left;
 }
 
 /** "Remove" under the picture. @param {Card} card @param {string} guid */

@@ -3,12 +3,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { connect } from "node:net";
-import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import sharp from "sharp";
 import { MIN_RESEARCH_MEMORY } from "../../src/frames/render-guard.js";
-import { DRAFT_MS, MAX_SENT_BYTES, MAX_SENT_PIXELS, SENT_SIDE } from "../../src/frames/sent-photos.js";
+import { DELETE_RETRY_MS, DRAFT_MS, MAX_DRAFTS, MAX_SENT_BYTES, MAX_SENT_PIXELS, SENT_SIDE } from "../../src/frames/sent-photos.js";
 import { renderSpectra } from "../../src/frames/spectra.js";
 import { waitFor } from "../helpers/harness.js";
 import { stack } from "../helpers/openpaper-stack.js";
@@ -52,6 +52,11 @@ const keeps = async (s, guids) => {
   assert.deepEqual(await files(s), wanted);
   assert.deepEqual((s.frames().clients.get("paper").sent ?? []).map((p) => p.guid).sort(), [...guids].sort());
 };
+/** @param {() => Promise<boolean>} check */
+async function until(check) {
+  for (const end = Date.now() + 2000; !(await check()); await new Promise((resolve) => setImmediate(resolve)))
+    assert.ok(Date.now() < end, "in two seconds");
+}
 /** The frame wakes by its timer when it is due. @param {Stack} s @param {object} [options] */
 async function timer(s, options = {}) {
   await s.clock.advance(Math.max(0, Number(s.frames().clients.get("paper").nextFetchAt) - s.clock.now()));
@@ -173,7 +178,10 @@ test("sent photo: the size limits hold before a pixel is decoded, whatever the l
   }
   const deep = await sharp({ create: { width: 7_000, height: 5_000, channels: 4, background: "#ffff" } }).toColourspace("rgb16").png().toBuffer();
   assert.equal((await sharp(deep).metadata()).depth, "ushort");
-  assert.equal((await s.upload(deep)).body.code, "photo_too_large");
+  const refused = await s.upload(deep);
+  assert.deepEqual([refused.status, refused.body.code], [413, "photo_too_large"]);
+  assert.match(refused.body.error, /memory.*16 bits per colour/);
+  assert.doesNotMatch(refused.body.error, /megapixels/, "35 megapixels are not more than 52");
 
   const chunk = Buffer.alloc(1024 * 1024);
   let given = 0;
@@ -214,21 +222,51 @@ test("sent photo: the route takes octets alone (what a form or a plain cross-sit
 test("sent photo: one upload at a time; too little memory and an upload that stops say so, and free the place", async (t) => {
   const s = await stack(t);
   const { sent } = s.frames();
+  const decode = s.render.sentPhoto;
+  let asked = 0;
+  s.render.sentPhoto = async (...args) => (asked++, decode(...args));
   sent.memory = async () => MIN_RESEARCH_MEMORY - 1;
-  const low = await s.upload(await jpeg());
-  assert.deepEqual([low.status, low.body.code], [503, "upload_busy"]);
-  assert.match(low.body.error, /memory/);
+  // Asked before the body is taken: what it would be is not even looked at.
+  for (const bytes of [await jpeg(), Buffer.from("no photo at all")]) {
+    const low = await s.upload(bytes);
+    assert.deepEqual([low.status, low.body.code], [503, "upload_busy"]);
+    assert.match(low.body.error, /memory.*Try again shortly/);
+  }
+  assert.equal(asked, 0);
+  // And again when the renderer gets to it.
+  const left = [MIN_RESEARCH_MEMORY, MIN_RESEARCH_MEMORY - 1];
+  sent.memory = async () => left.shift() ?? 0;
+  const late = await s.upload(await jpeg());
+  assert.deepEqual([late.status, late.body.code, asked], [503, "upload_busy", 1]);
   sent.memory = async () => MIN_RESEARCH_MEMORY;
+  // A renderer without room, or one that died, says nothing about the photo.
+  for (const code of ["POOL_UNAVAILABLE", "RENDER_WORKER_FAILED", "RENDER_TIMEOUT"]) {
+    s.render.sentPhoto = async () => { throw Object.assign(new Error("synthetic"), { code }); };
+    const full = await s.upload(await jpeg());
+    assert.deepEqual([full.status, full.body.code], [503, "upload_busy"], code);
+    assert.match(full.body.error, /Try again shortly/);
+  }
+  s.render.sentPhoto = decode;
+  assert.deepEqual(await files(s), []);
+  s.logs.length = 0;
 
   const url = new URL(s.base());
   const socket = connect(Number(url.port), url.hostname);
   socket.on("error", () => {});
   socket.write(`POST ${page}/photos HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: 1000\r\n\r\nabc`);
   await waitFor(() => sent.receiving);
+  // What comes goes to a file of its owner alone, not into memory.
+  await until(async () => {
+    const [name] = await files(s);
+    return !!name && (await stat(join(s.dir, "sent", name))).size === 3;
+  });
+  const [part] = await files(s);
+  assert.match(part, /^sent-[0-9a-f]{32}\.upload$/);
+  assert.equal((await stat(join(s.dir, "sent", part))).mode & 0o777, 0o600);
   const busy = await s.upload(await jpeg());
   assert.deepEqual([busy.status, busy.body.code], [503, "upload_busy"]);
   socket.destroy();
-  await waitFor(() => !sent.receiving);
+  await until(async () => !sent.receiving && !(await files(s)).length);
   await draft(s);
   assert.ok(!s.logs.some((line) => /failed/.test(line)), "an upload that stops is no server error");
 });
@@ -416,10 +454,22 @@ test("sent photo: paused it stays, also across a restart; after Resume the album
 });
 
 test("sent photo: a restart keeps a draft, a waiting one and a shown one, with crop, look and place in the album", async (t) => {
-  const s = await shown(t);
+  const s = await shown(t, { fit: "smart" });
   const guid = await draft(s);
   await s.call("PATCH", `${page}/photos/${guid}/look`, { look: "vivid" });
+  const opened = (await s.call("GET", `${page}/crops/${guid}`)).body;
+  const rect = { left: 7, top: 4, width: 27, height: 36 };
+  assert.notDeepEqual(opened.crop, rect);
+  const put = await s.call("PUT", `${page}/crops/${guid}`, { source: opened.source, aspect: opened.aspect, crop: rect });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const crop = async () => {
+    const { crop, rule } = (await s.call("GET", `${page}/crops/${guid}`)).body;
+    return { crop, rule };
+  };
+  const saved = await crop();
+  assert.deepEqual(saved.crop, rect);
   await s.restart();
+  assert.deepEqual(await crop(), saved);
   assert.equal((await view(s)).sent[0].state, "draft");
   await choose(s, guid);
   await s.restart();
@@ -429,6 +479,7 @@ test("sent photo: a restart keeps a draft, a waiting one and a shown one, with c
   assert.equal(s.current()?.guid, guid);
   assert.deepEqual(s.current()?.place, { guid: "a", taken: "2026-01-01" });
   assert.equal(s.frames().clients.get("paper").photoLooks?.[guid], "vivid");
+  assert.deepEqual(await crop(), saved);
   assert.equal((await s.device.wake({ wake: "motion" })).status, 304);
   await timer(s);
   assert.equal(s.current()?.guid, "b");
@@ -585,9 +636,343 @@ test("sent photo: match orientation and a full decode-failure list do not hold b
   await choose(s, second);
   for (let i = 0; i < 6 && s.current()?.guid === guid; i++) await timer(s);
   assert.equal(s.current()?.guid, "b", "the frame goes on");
+  // It says so, nothing waits for it any more, and it cannot be chosen again.
+  const after = await view(s);
+  assert.equal(after.sent.find((/** @type {any} */ p) => p.guid === second).state, "broken");
+  const { kind, status } = after.pictureActions.at(-1);
+  assert.deepEqual([kind, status], ["Sent photo", "cancelled"]);
+  assert.equal(s.frames().clients.get("paper").playlist.next, null);
+  const again = await s.call("POST", `${page}/next`, { photo: second });
+  assert.deepEqual([again.status, again.body.code], [422, "broken_photo"]);
+  assert.match(again.body.error, /cannot read this photo.*Send it again/);
+  const line = s.logs.find((one) => one.includes("3 failed decodes")) ?? "";
+  assert.match(line, /sent again/);
+  assert.doesNotMatch(line, /album sync/);
+  // A photo that is gone is no photo "of the album" either.
+  const gone = await s.call("POST", `${page}/next`, { photo: `sent-${"0".repeat(32)}` });
+  assert.deepEqual([gone.status, gone.body.code], [404, "unknown_photo"]);
+  assert.doesNotMatch(gone.body.error, /album/);
+});
+
+test("sent photo: it has no caption, so a caption setting is no part of its picture and no change of it", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  await s.device.wake({ wake: "motion" });
+  await s.call("POST", `${page}/commands`, { name: "pause" });
+  await s.call("POST", `${page}/test-mode`, { enabled: true });
+  assert.equal((await s.device.wake()).status, 304);
+  const op = s.frames().openpaper;
+  const client = s.frames().clients.get("paper");
+  const before = { key: op.key("paper", guid), actions: structuredClone(client.pictureActions), until: client.testMode?.until, draws: s.device.draws };
+  await s.clock.advance(60_000);
+  for (const settings of [
+    { caption_font: "classic" }, { caption_font: "small" }, { caption_edge: "none" }, { caption_inset: 80 },
+    { date: "off" }, { date: "day" }, { number: "x/y" }, { number: "off", date: "month", caption_edge: "ring" },
+  ]) {
+    const album = op.key("paper", "a");
+    const r = await s.patch(settings);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const what = JSON.stringify(settings);
+    assert.notEqual(op.key("paper", "a"), album, `${what}: an album photo has a caption`);
+    assert.equal(op.key("paper", guid), before.key, what);
+    assert.deepEqual(client.pictureActions, before.actions, what);
+    assert.equal(client.testMode?.until, before.until, `${what}: test mode is not extended`);
+  }
+  assert.equal((await s.device.wake()).status, 304);
+  assert.equal(s.device.draws, before.draws, "no flash for a caption nobody sees");
+  // A setting that does change it still counts.
+  await s.patch({ saturation: 1.3, date: "off" });
+  assert.notEqual(op.key("paper", guid), before.key);
+  assert.equal(client.pictureActions?.at(-1)?.kind, "Settings: saturation, date");
+  // A comparison of it has labels, in the caption's letters.
+  assert.equal((await s.call("POST", `${page}/comparison-card`)).status, 200);
+  assert.equal(client.comparisonPhoto, guid);
+  const labels = op.request("paper", guid, true).key;
+  await s.patch({ caption_edge: "none" });
+  assert.notEqual(op.request("paper", guid, true).key, labels);
+  assert.equal(client.pictureActions?.at(-1)?.kind, "Settings: caption_edge");
+});
+
+test("sent photo: a caption setting stays a change while an album photo is what comes next", async (t) => {
+  const s = await shown(t);
+  await send(s);
+  await timer(s);
+  await choose(s, "c");
+  await s.patch({ caption_edge: "none" });
+  assert.equal(s.frames().clients.get("paper").pictureActions?.at(-1)?.kind, "Settings: caption_edge");
+});
+
+test("sent photo: Use again is a new draft with the look and the crop; what is changed on it leaves the frame's photo alone", async (t) => {
+  const s = await shown(t, { fit: "smart" });
+  const guid = await draft(s);
+  const { source, aspect } = (await s.call("GET", `${page}/crops/${guid}`)).body;
+  const rect = { left: 7, top: 4, width: 27, height: 36 };
+  await s.call("PUT", `${page}/crops/${guid}`, { source, aspect, crop: rect });
+  await s.call("PATCH", `${page}/photos/${guid}/look`, { look: "vivid" });
+  await choose(s, guid);
+  await timer(s);
+  await s.device.wake({ wake: "motion" });
+  const { draws } = s.device;
+  const op = s.frames().openpaper;
+  const before = { key: op.key("paper", guid), actions: (await view(s)).pictureActions };
+
+  const copy = await s.call("POST", `${page}/photos/${guid}/copy`);
+  assert.equal(copy.status, 201, JSON.stringify(copy.body));
+  assert.match(copy.body.guid, /^sent-[0-9a-f]{32}$/);
+  assert.notEqual(copy.body.guid, guid);
+  assert.deepEqual([copy.body.width, copy.body.height], [60, 40]);
+  await keeps(s, [guid, copy.body.guid]);
+  assert.deepEqual(await readFile(join(s.dir, "sent", `${copy.body.guid}.jpg`)), await readFile(join(s.dir, "sent", `${guid}.jpg`)));
+  assert.equal((await stat(join(s.dir, "sent", `${copy.body.guid}.jpg`))).mode & 0o777, 0o600);
+  const opened = (await s.call("GET", `${page}/crops/${copy.body.guid}`)).body;
+  assert.deepEqual(opened.crop, rect);
+  assert.equal((await view(s)).photoLooks[copy.body.guid], "vivid");
+
+  // Edited, closed again: the frame's photo has its own look and crop, and nothing was changed for the frame.
+  await s.call("PATCH", `${page}/photos/${copy.body.guid}/look`, { look: "natural" });
+  await s.call("PUT", `${page}/crops/${copy.body.guid}`, { source: opened.source, aspect: opened.aspect, crop: null });
+  assert.equal((await view(s)).photoLooks[guid], "vivid");
+  assert.deepEqual((await s.call("GET", `${page}/crops/${guid}`)).body.crop, rect);
+  assert.equal(op.key("paper", guid), before.key);
+  assert.deepEqual((await view(s)).pictureActions, before.actions);
+  assert.deepEqual((await s.call("DELETE", `${page}/photos/${copy.body.guid}/draft`)).body, { ok: true, discarded: true });
+  await keeps(s, [guid]);
+  assert.equal((await s.device.wake({ wake: "motion" })).status, 304);
+  assert.equal(s.device.draws, draws);
+
+  // Removed while it is copied: there is no copy of it either.
+  assert.equal((await s.call("POST", `${page}/photos/sent-${"0".repeat(32)}/copy`)).status, 404);
+  const { clients, sent } = s.frames();
+  const copying = sent.again("paper", guid);
+  const removed = sent.remove("paper", guid);
+  await assert.rejects(copying, { code: "unknown_photo" });
+  await removed;
+  await keeps(s, []);
+  assert.deepEqual(clients.get("paper").crops, {});
+});
+
+test("sent photo: what was chosen last is the newest, whenever it was uploaded", async (t) => {
+  const s = await shown(t);
+  const older = await draft(s);
+  await s.clock.advance(1000);
+  const newer = await draft(s);
+  await choose(s, newer);
+  await timer(s);
+  await choose(s, older);
+  assert.deepEqual((await view(s)).sent.map((/** @type {any} */ p) => [p.guid, p.state]), [[older, "waiting"], [newer, "showing"]]);
+  await timer(s);
+  for (let i = 0; i < 3; i++) await timer(s);
+  await keeps(s, [older]);
+});
+
+// --- what a page lets go of ----------------------------------------------------------------------------------
+
+test("sent photo: closing the page discards a photo that was never chosen, and only that, whatever the page believes", async (t) => {
+  const s = await shown(t);
+  const discard = async (/** @type {string} */ guid) => (await s.call("DELETE", `${page}/photos/${guid}/draft`)).body;
+  const guid = await draft(s);
+  assert.deepEqual(await discard(guid), { ok: true, discarded: true });
+  await keeps(s, []);
+  assert.deepEqual(await discard(guid), { ok: true, discarded: false }, "gone already is no error");
+
+  // Chosen by another page, or by this one when the answer got lost: it waits, is shown and is past, and stays.
+  const kept = await send(s);
+  const { pictureActions } = await view(s);
+  assert.deepEqual(await discard(kept), { ok: true, discarded: false });
+  assert.deepEqual((await view(s)).pictureActions, pictureActions);
+  await timer(s);
+  assert.equal(s.current()?.guid, kept);
+  assert.deepEqual(await discard(kept), { ok: true, discarded: false });
+  await timer(s);
+  assert.deepEqual(await discard(kept), { ok: true, discarded: false });
+  await keeps(s, [kept]);
+  // Another frame's is not this one's to discard.
+  await s.call("POST", "/api/v2/frames/openpaper", { name: "other", room: "" });
+  const theirs = (await s.upload(await jpeg(), {}, "other")).body.guid;
+  assert.deepEqual(await discard(theirs), { ok: true, discarded: false });
+  assert.equal(s.frames().clients.get("other").sent?.length, 1);
+});
+
+test("sent photo: an upload whose page is gone when it is ready is let go of", async (t) => {
+  const s = await shown(t);
+  const decode = s.render.sentPhoto;
+  /** @type {() => void} */
+  let go = () => {};
+  const held = new Promise((resolve) => { go = () => resolve(undefined); });
+  let decoding = false;
+  s.render.sentPhoto = async (...args) => {
+    decoding = true;
+    await held;
+    return decode(...args);
+  };
+  const body = await jpeg();
+  const url = new URL(s.base());
+  const socket = connect(Number(url.port), url.hostname);
+  socket.on("error", () => {});
+  socket.write(`POST ${page}/photos HTTP/1.1\r\nHost: x\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.length}\r\n\r\n`);
+  socket.write(body);
+  await waitFor(() => decoding);
+  const { sent, clients } = s.frames();
+  let added = 0;
+  const add = clients.addSent.bind(clients);
+  clients.addSent = (...args) => (added++, add(...args));
+  socket.destroy();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  go();
+  await waitFor(() => added === 1 && !sent.receiving && !clients.get("paper").sent?.length);
+  await keeps(s, []);
+});
+
+test("sent photo: a few pages may each have a draft open; the oldest gives way", async (t) => {
+  const s = await shown(t);
+  const kept = await send(s);
+  const drafts = [];
+  for (let i = 0; i <= MAX_DRAFTS; i++) {
+    drafts.push(await draft(s));
+    await s.clock.advance(1000);
+  }
+  await keeps(s, [kept, ...drafts.slice(1)]);
+});
+
+test("sent photo: a draft goes after a day although no frame ever fetches, also when pixdcon started in between", async (t) => {
+  const s = await stack(t);
+  await draft(s);
+  await s.clock.advance(DRAFT_MS / 2);
+  const second = await draft(s);
+  await s.restart();
+  await s.clock.advance(DRAFT_MS / 2);
+  await keeps(s, [second]);
+  await s.clock.advance(DRAFT_MS / 2);
+  await keeps(s, []);
+  assert.deepEqual((await s.disk()).clients.paper.sent, []);
+});
+
+test("sent photo: once removed it is seen no more, from no cache and by nobody who still waits for its preview", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  const { openpaper, renders } = s.frames();
+  const small = (/** @type {string} */ key) => `/api/v2/frames/renders/${key}.webp`;
+  const mine = openpaper.key("paper", guid);
+  const first = await s.call("GET", small(mine));
+  assert.deepEqual([first.status, first.headers.get("cache-control")], [200, "private, no-store"]);
+  assert.equal((await s.call("GET", small(mine))).headers.get("cache-control"), "private, no-store", "from memory too");
+  assert.match(String((await s.call("GET", small(openpaper.key("paper", "a")))).headers.get("cache-control")), /immutable/);
+  for (const path of [`${page}/preview.png`, `${page}/preview.png?photo=${guid}`])
+    assert.equal((await s.call("GET", path)).headers.get("cache-control"), "private, no-store", path);
+  assert.equal((await s.call("GET", `${page}/preview.png?photo=a`)).headers.get("cache-control"), "no-cache");
+
+  // Two previews and a thumbnail on their way while it is removed.
+  const { spectraPreview, thumbnail } = s.render;
+  let held = 0;
+  /** @type {() => void} */
+  let go = () => {};
+  const gate = new Promise((resolve) => { go = () => resolve(undefined); });
+  s.render.spectraPreview = async (...args) => (held++, await gate, spectraPreview(...args));
+  s.render.thumbnail = async () => (held++, await gate, thumbnail());
+  const waiting = [
+    s.call("GET", `${small(mine)}?turn=90`),
+    s.call("GET", `${page}/preview.png?photo=${guid}`),
+    s.call("GET", `/api/v2/frames/photos/${guid}.jpg`),
+  ];
+  await waitFor(() => held === 3);
+  assert.equal((await s.call("DELETE", `${page}/photos/${guid}`)).status, 200);
+  go();
+  assert.deepEqual((await Promise.all(waiting)).map((r) => r.status), [404, 404, 404]);
+  assert.equal((await s.call("GET", small(mine))).status, 404);
+  assert.deepEqual([...renders.derived.keys()], [`${openpaper.key("paper", "a")}/0`]);
 });
 
 // --- the files -----------------------------------------------------------------------------------------------
+
+test("sent photo: a file goes only after a clients.json that does not name it is on disk; until then Remove says so and tries again", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  const file = `${guid}.jpg`;
+  const store = s.frames().clients;
+  const save = store.save.bind(store);
+  store.save = async () => { throw new Error("synthetic full disk"); };
+  const r = await s.call("DELETE", `${page}/photos/${guid}`);
+  assert.equal(r.status, 200);
+  assert.match(r.body.warning, /could not write it to disk yet/);
+  assert.equal(s.frames().clients.get("paper").sent?.length, 0, "to the frame it is gone at once");
+  assert.equal((await s.disk()).clients.paper.sent[0].guid, guid);
+  assert.deepEqual(await files(s), [file], "a restart now finds the photo its record names");
+  /** @type {string[][]} */
+  const during = [];
+  store.save = async () => {
+    during.push(await files(s));
+    await save();
+    during.push(await files(s));
+  };
+  await s.clock.advance(DELETE_RETRY_MS);
+  await keeps(s, []);
+  assert.deepEqual(during.slice(0, 2), [[file], [file]], "still there when the record is written");
+  assert.deepEqual((await s.disk()).clients.paper.sent, []);
+});
+
+test("sent photo: a file that cannot be deleted is said and tried again", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  const file = join(s.dir, "sent", `${guid}.jpg`);
+  // unlink refuses a folder.
+  await unlink(file);
+  await mkdir(file);
+  const r = await s.call("DELETE", `${page}/photos/${guid}`);
+  assert.equal(r.status, 200);
+  assert.match(r.body.warning, /no longer shown.*could not delete its file yet/);
+  assert.equal(s.frames().clients.get("paper").playlist.next, null);
+  assert.deepEqual(await files(s), [`${guid}.jpg`]);
+  await rmdir(file);
+  await writeFile(file, "x");
+  await s.clock.advance(DELETE_RETRY_MS);
+  await keeps(s, []);
+  // The frame removed as a whole says it too, and it is tried again with no frame left.
+  const last = join(s.dir, "sent", `${await send(s)}.jpg`);
+  await unlink(last);
+  await mkdir(last);
+  assert.match((await s.call("DELETE", page)).body.warning, /could not delete its file yet/);
+  assert.equal(s.frames().clients.clients.size, 0);
+  await rmdir(last);
+  await writeFile(last, "x");
+  await s.clock.advance(DELETE_RETRY_MS);
+  await Promise.all(s.frames().sent.deleting);
+  assert.deepEqual(await files(s), []);
+});
+
+for (const [what, damage] of /** @type {const} */ ([
+  ["damaged", (/** @type {string} */ file) => writeFile(file, '{"clients": {')],
+  ["missing", (/** @type {string} */ file) => unlink(file)],
+  ["empty of frames", (/** @type {string} */ file) => writeFile(file, "null")],
+]))
+  test(`sent photo: a clients.json that is ${what} deletes no photo, however often pixdcon starts, and its backup brings them back`, async (t) => {
+    const s = await shown(t);
+    const guid = await send(s);
+    await timer(s);
+    await s.frames().stop();
+    const file = join(s.dir, "clients.json");
+    const backup = join(s.dir, "backup.json");
+    await copyFile(file, backup);
+    await damage(file);
+    await writeFile(join(s.dir, "sent", `sent-${"1".repeat(32)}.upload`), "x");
+    for (let i = 0; i < 3; i++) {
+      await s.restart();
+      assert.deepEqual(await files(s), [`${guid}.jpg`], `start ${i + 1}`);
+      assert.equal(s.frames().clients.clients.size, 0);
+      assert.ok(s.logs.some((line) => line.includes("belong to no frame")));
+      await s.frames().clients.save();
+      assert.deepEqual((await s.disk()).unclaimed, [guid]);
+    }
+    await s.frames().stop();
+    await copyFile(backup, file);
+    await s.restart();
+    await keeps(s, [guid]);
+    assert.equal(s.current()?.guid, guid);
+    await s.frames().clients.save();
+    assert.ok(!("unclaimed" in (await s.disk())));
+  });
 
 test("sent photo: a draft nobody sent goes after a day; the last one sent stays to be sent again", async (t) => {
   const s = await shown(t);

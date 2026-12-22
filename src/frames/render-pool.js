@@ -360,6 +360,11 @@ export class RenderPool {
     return this.#call("spectra-preview", { bmp }, control);
   }
 
+  /** An uploaded photo as it is kept (sent-photos.js decodeSent). @param {string} file @param {RenderControl} [control] @returns {Promise<Buffer>} */
+  sentPhoto(file, control) {
+    return this.#call("sent-photo", { file }, control);
+  }
+
   /**
    * Face box of a photo (faces.js focusBox over detectFaces).
    *

@@ -261,3 +261,50 @@ test("render pool: a small picture's decode waits behind what a frame or the pag
   await shed;
   await Promise.all([busy, served]);
 });
+
+test("render pool: a photo that is sent is decoded in the same worker, never beside a render; a frame's fetch goes first and the photo still comes (PIXD-174)", async (t) => {
+  const { dir } = await photo(t);
+  const large = join(dir, "large.jpg");
+  await writeFile(large, await sharp({ create: { width: 6000, height: 4500, channels: 3, background: { r: 140, g: 100, b: 70 } } }).jpeg({ progressive: true }).toBuffer());
+  const pool = new RenderPool({ clock: systemClock(), logger: quiet });
+  t.after(() => pool.stop());
+  /** @type {string[]} */
+  const order = [];
+  let asked = 0;
+  let enough = true;
+  const upload = () => ({
+    background: false,
+    progress(/** @type {number|null} */ value) { if (value === 0) order.push("photo"); },
+    research: {
+      start: async () => {
+        asked++;
+        if (!enough) throw Object.assign(new Error("synthetic"), { code: "NO_MEMORY" });
+      },
+      pause() { order.push("interrupted"); },
+    },
+  });
+  const mark = (/** @type {string} */ name, /** @type {boolean} */ delivery) => ({ background: false, delivery, progress(/** @type {number|null} */ value) {
+    if (value === 0) order.push(name);
+  } });
+  // The page waits for a render: the photo comes after it.
+  await Promise.all([pool.renderSpectraCard({}, mark("page", false)), pool.sentPhoto(large, upload())]);
+  assert.deepEqual([order, asked], [["page", "photo"], 1]);
+  // A frame fetches while the photo is decoded: its render first, then the photo again, memory asked anew.
+  order.length = 0;
+  const decoding = pool.sentPhoto(large, upload());
+  while (!order.length) await new Promise((resolve) => setImmediate(resolve));
+  const [kept] = await Promise.all([decoding, pool.renderSpectraCard({}, mark("fetch", true))]);
+  assert.deepEqual([order, asked], [["photo", "interrupted", "fetch", "photo"], 3]);
+  const meta = await sharp(kept).metadata();
+  assert.deepEqual([meta.format, meta.width, meta.height], ["jpeg", 3200, 2400]);
+  // Not enough memory at its turn: it is not even started.
+  order.length = 0;
+  enough = false;
+  await assert.rejects(pool.sentPhoto(large, upload()), { code: "NO_MEMORY" });
+  assert.deepEqual(order, []);
+  // What is no photo says so with a code of its own.
+  enough = true;
+  const broken = join(dir, "broken.jpg");
+  await writeFile(broken, "not a picture");
+  await assert.rejects(pool.sentPhoto(broken, upload()), { code: "PHOTO_DECODE_FAILED" });
+});

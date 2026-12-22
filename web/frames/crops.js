@@ -11,8 +11,9 @@ import {
   position,
 } from "./crop-preview.js";
 
-/** A photo with its crop, to look at and to change. `title` goes before its shape. */
-export function makeRow(title, decision, url, refresh) {
+/** A photo with its crop, to look at and to change. `title` goes before its shape. `tell(saving, failed)`: how its last
+ * change stands, for who must not go on without it; a cancelled one is none ("Send a photo"). */
+export function makeRow(title, decision, url, refresh, tell = () => {}) {
   const row = document.createElement("article");
   let draft,
     drag,
@@ -80,11 +81,14 @@ export function makeRow(title, decision, url, refresh) {
     if (!action || saving) return;
     if (action === "edit" || action === "cancel") {
       draft = action === "edit" ? initialCrop(decision) : null;
+      if (!draft) tell(false, "");
       paint();
       row.querySelector(draft ? ".sc-stage" : "button").focus();
       return;
     }
     saving = true;
+    let saved = false;
+    tell(true, "");
     for (const button of row.querySelectorAll("button")) button.disabled = true;
     try {
       decision = await call("PUT", url, {
@@ -92,11 +96,14 @@ export function makeRow(title, decision, url, refresh) {
         aspect: decision.aspect,
         crop: action === "reset" ? null : draft,
       });
+      saved = true;
+      tell(false, "");
       draft = null;
       if (row.isConnected) paint();
       await refresh();
     } catch (error) {
       row.querySelector('[role="status"]').textContent = reason(error);
+      if (!saved) tell(false, reason(error));
     } finally {
       saving = false;
       for (const button of row.querySelectorAll("button"))

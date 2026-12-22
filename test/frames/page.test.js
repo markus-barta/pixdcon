@@ -144,14 +144,16 @@ test("frames page: every call(method, path) of the page is a declared frames rou
     path: (template ?? plain).replace(/\$\{[^}]+\}/g, "x").replace(/\?.*$/, ""),
   }));
   assert.ok(calls.length >= 8, `found ${calls.length} calls`);
-  assert.match(send, /await upload\(`\/api\/v2\/frames\/clients\/x\/photos`, file, closed\.signal\)/);
+  assert.match(send, /=> upload\(`\/api\/v2\/frames\/clients\/x\/photos`, file, closed\.signal\)/);
   assert.match(send, /const url = `\/api\/v2\/frames\/clients\/x\/crops\/\$\{encodeURIComponent\(id\)\}`;/);
   calls.push(
     ...[...send.matchAll(/call\("([A-Z]+)",\s*`([^`]+)`/g)].map(([, method, path]) => ({ method, path: path.replace(/\$\{[^}]+\}/g, "x") })),
     { method: "POST", path: "/api/v2/frames/clients/x/photos" },
     ...["GET", "PUT"].map((method) => ({ method, path: "/api/v2/frames/clients/x/crops/x" })),
   );
-  assert.equal(calls.filter(({ method, path }) => method === "DELETE" && path === "/api/v2/frames/clients/x/photos/x").length, 2, "a draft, and a sent photo");
+  // Remove is asked for by a button alone; a dialog that closes only lets go of its draft.
+  const about = calls.filter(({ path }) => path.startsWith("/api/v2/frames/clients/x/photos/x")).map(({ method, path }) => `${method} ${path.slice("/api/v2/frames/clients/x/photos/x".length)}`);
+  assert.deepEqual(about.sort(), ["DELETE ", "DELETE /draft", "PATCH /look", "POST /copy"]);
   // The photo chooser's two requests are the page's: what the frame may show, and the choice (the route Previous and
   // Next use). Its view (picker.js) asks for nothing but thumbnails.
   assert.ok(calls.some(({ method, path }) => method === "GET" && path === "/api/v2/frames/clients/x/photos"));
@@ -1731,7 +1733,8 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     paintCommands(bare);
     assert.equal(bare.slot(".fp-pic").hidden, false);
     assert.match(bare.slot(".dv-cmds").innerHTML, /^<button class="btn primary fb fb-main" type="button" data-act="cmd" data-toggle data-name="[\w-]+">/);
-    assert.deepEqual(acts(bare.slot(".fp-cmds2").innerHTML), send);
+    // The whole of it: an Inkplate has nothing there at all.
+    assert.equal(bare.slot(".fp-cmds2").innerHTML, frame.type === "openpaper" ? SEND : "");
     data.album = { set: true, photos: 40 };
   }
   // A frame whose answer has no `paused` (an older pixdcon): its row is as it was, with no toggle.

@@ -108,6 +108,7 @@ import { POOL_UNAVAILABLE } from "./render-pool.js";
 import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
+import { isSent } from "./sent-photos.js";
 import { OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption, pruneModified } from "./clients.js";
 import {
   buildPlaylist,
@@ -320,10 +321,12 @@ export class OpenPaperFrames {
     if (
       count === 3 &&
       (previous?.fingerprint !== fingerprint || previous.count < 3)
-    )
+    ) {
+      const sent = this.deps.clients.withdrawSent(name, guid);
       this.deps.logger.warn(
-        `[Frames] ${name}: skipping photo ${guid} after 3 failed decodes; retry after album sync changes it`,
+        `[Frames] ${name}: skipping photo ${guid} after 3 failed decodes; ${sent ? "it was sent to this frame and has to be sent again" : "retry after album sync changes it"}`,
       );
+    }
     await this.deps.clients.save();
   }
   /** Read upright dimensions once per source identity, only for matching frames.
@@ -519,6 +522,11 @@ export class OpenPaperFrames {
     else if (typeof body.photo === "string" && own.includes(body.photo)) {
       guid = body.photo;
       this.deps.clients.markSent(name, guid);
+    } else if (typeof body.photo === "string" && isSent(body.photo)) {
+      // Not of the album, so not "no such photo in the album".
+      if (c.sent?.some((photo) => photo.guid === body.photo))
+        throw new HttpError(422, "broken_photo", "pixdcon cannot read this photo any more. Send it again from your device.");
+      throw new HttpError(404, "unknown_photo", "pixdcon no longer has this photo. Choose it on your device again.");
     } else if (typeof body.photo === "string") {
       const p = this.deps.album
         .photos()
@@ -616,6 +624,9 @@ export class OpenPaperFrames {
     );
     const orientation = openPaperOrientation(c);
     const photo = this.deps.album.photo(guid);
+    // A sent photo has no date and no place in the album, so it never has a caption, whatever is set for one:
+    // its key says so, and a change of the caption is no change of its picture.
+    if (photo?.frame !== undefined) raw.date = raw.number = "off";
     const look = patch ? undefined : c.photoLooks?.[guid];
     const settings = {
       ...raw,
@@ -630,6 +641,7 @@ export class OpenPaperFrames {
     const letters = /** @type {Record<string, unknown>} */ (settings);
     if (!pixelCaption(raw, card, card && !!this.comparisonPhoto(name))) delete letters.caption_font;
     if (letters.caption_font === undefined) delete letters.caption_edge;
+    if (photo?.frame !== undefined && !card) delete letters.caption_inset;
     return {
       ...settings,
       ...(c.settings.fit === "smart"
@@ -644,11 +656,10 @@ export class OpenPaperFrames {
       orientation: orientation.buffer,
       ...(card ? { orientation_label: orientation.label } : {}),
       ...(calibrated ? CALIBRATED : {}),
-      // A sent photo has no place in the album, so no number.
-      number: photo?.frame !== undefined ? ""
-        : c.settings.number === "x"
+      number:
+        raw.number === "x"
           ? `#${index}`
-          : c.settings.number === "x/y"
+          : raw.number === "x/y"
             ? `${index}/${all.length}`
             : "",
       taken: photo?.taken ?? "",
@@ -1057,6 +1068,7 @@ export class OpenPaperFrames {
       throw new HttpError(404, "no_images", "No photos for this frame");
     if (!this.deps.render.spectraPreview)
       throw new Error("Spectra preview unavailable");
+    const sent = this.deps.album.photo(wanted)?.frame !== undefined;
     try {
       const bmp = await this.rendered(
         name,
@@ -1066,7 +1078,11 @@ export class OpenPaperFrames {
         false,
         { reason: "preview" },
       );
-      return await this.deps.render.spectraPreview(bmp);
+      const png = await this.deps.render.spectraPreview(bmp);
+      // Removed meanwhile: nobody gets to see it any more.
+      if (sent && !this.photoFor(name, wanted))
+        throw new HttpError(404, "unknown_photo", "This photo was removed");
+      return png;
     } catch (error) {
       // The page asks again: a full renderer, or a comparison taken back
       // while its preview waited, is no server error.

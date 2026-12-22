@@ -9,6 +9,7 @@ import { HttpServer } from "../../src/api/http-server.js";
 import { manualClock } from "../../src/core/clock.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FramesService } from "../../src/frames/service.js";
+import { decodeSent } from "../../src/frames/sent-photos.js";
 import { encodeBmp, spectraPreview } from "../../src/frames/spectra.js";
 import { FakeOpenPaper } from "./openpaper-frame.js";
 import { requireNetGuard } from "./harness.js";
@@ -78,6 +79,12 @@ export async function stack(t, start = "2026-12-10T09:00:00Z", wallClock, lookAh
     bad: new Set(),
     renderEink: async () => Buffer.from("inkplate"),
     renderWedge: async () => Buffer.from("wedge"),
+    /** The real decoder without the worker around it, asked as the pool asks (render-pool.js).
+     * @param {string} file @param {import("../../src/frames/render-pool.js").RenderControl} [control] */
+    sentPhoto: async (file, control) => {
+      await control?.research?.start();
+      return decodeSent(file);
+    },
     focus: async () => ({ box: null, faces: 0 }),
     thumbnail: async () => Buffer.from("thumb"),
     /** @returns {Promise<Buffer>} */

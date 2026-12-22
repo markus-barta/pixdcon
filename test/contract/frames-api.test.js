@@ -21,6 +21,7 @@ import { RenderPool } from "../../src/frames/render-pool.js";
 import { registerFrameRoutes } from "../../src/frames/routes.js";
 import { FrameClients } from "../../src/frames/clients.js";
 import { FramesService } from "../../src/frames/service.js";
+import { decodeSent } from "../../src/frames/sent-photos.js";
 import { PRESETS_REV, preset } from "../../src/frames/looks.js";
 import { looksView } from "../../src/frames/openpaper-admin.js";
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
@@ -79,6 +80,7 @@ function fakeRender() {
       return Buffer.from(`PNG ${JSON.stringify({ file, ...options })}`);
     },
     renderWedge: async (/** @type {Record<string, unknown>} */ options) => Buffer.from(`WEDGE ${options.gamma}`),
+    sentPhoto: decodeSent,
     focus: async () => ({ box: { x: 0.4, y: 0.3, w: 0.2, h: 0.2 }, faces: 1 }),
     thumbnail: async (/** @type {unknown} */ file) => Buffer.from(`JPEG ${file}`),
   };
@@ -3075,6 +3077,17 @@ test("PIXD-174: a photo sent to one OpenPaper frame: POST …/photos takes its b
   assert.deepEqual((await sent()).map((/** @type {any} */ photo) => photo.state), ["showing"]);
   const showing = (await s.call("GET", s.base)).body.render.frames.paper.showing;
   assert.deepEqual([showing.guid, showing.sent], [guid, true]);
+
+  // Used again: a draft of its own. A page that closes lets go of a draft, never of what was sent.
+  const copy = await s.call("POST", `${at}/photos/${guid}/copy`);
+  assert.deepEqual([copy.status, Object.keys(copy.body)], [201, ["guid", "width", "height", "bytes"]]);
+  assert.deepEqual((await sent()).map((/** @type {any} */ photo) => [photo.guid, photo.state]), [[copy.body.guid, "draft"], [guid, "showing"]]);
+  for (const [photo, discarded] of [[guid, false], [copy.body.guid, true], [copy.body.guid, false]]) {
+    const answer = await s.call("DELETE", `${at}/photos/${photo}/draft`);
+    assert.deepEqual([answer.status, answer.body], [200, { ok: true, discarded }]);
+  }
+  assert.equal((await s.call("POST", `${at}/photos/${copy.body.guid}/copy`)).status, 404);
+  assert.equal((await s.call("DELETE", `${s.base}/clients/nobody/photos/${guid}/draft`)).status, 404);
 
   const removed = await s.call("DELETE", `${at}/photos/${guid}`);
   assert.deepEqual([removed.status, removed.body], [200, { ok: true }]);

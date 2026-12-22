@@ -8,49 +8,66 @@
  * numbers, the chooser and every other frame never see it.
  *
  * THE FILES. <data>/frames/sent/<id>.jpg (folder 0700, file 0600), written beside its name and renamed. The frame's
- * record in clients.json names them (`sent`, newest last). A file is there before the record names it, and what no
- * record names is deleted at start.
+ * record in clients.json names them (`sent`). A file is on disk before a record names it, and it is deleted only
+ * after a clients.json that does not name it is on disk (`clean`): whatever stops pixdcon in between, no record is
+ * left without its file. What no record names is deleted at start, but only beside a clients.json that could be
+ * read: files found beside a missing or damaged one stay for good (`unclaimed` in clients.json), so its backup can
+ * still be restored.
  *
  * HOW LONG IT STAYS. On the frame: as a chosen photo does, until the next regular change (openpaper.js; a pause
- * holds it). On disk, all of it in `#kept` below: the newest sent one, so it can be sent again, and any other the
- * frame, a pending choice, a comparison or the current wake still names. A draft (uploaded, never sent) goes when a
- * newer one comes, and after a day. "Remove" deletes at once.
+ * holds it). On disk, all of it in `#kept` below: the one chosen last, so it can be sent again, and any other the
+ * frame, a pending choice, a comparison or the current wake still names. A draft (uploaded, never sent) goes when
+ * its page lets go of it (`discardDraft`), when newer drafts take its place, or after a day, by a timer of its own.
+ * "Remove" deletes at once. "Use again" is a new draft made from the file (`again`): what is changed on it never
+ * touches the photo on the frame, and what is chosen last is always the newest record.
  *
  * WHAT IS TAKEN. A JPEG, PNG or WebP by its first bytes, its header and a full decode, never by its name or type.
  * No HEIC: the installed sharp reads its header but has no HEVC decoder (tested with a file from macOS, sharp
  * 0.35.5). What is kept is a new JPEG: upright, sRGB, on white, no larger than a frame can use, and without any
  * metadata, so no place and no date either.
  *
+ * MEMORY. An upload is never held in memory: it goes to a file as it comes. Its pixels are decoded in the frames'
+ * one render worker (render-pool.js), where one job runs at a time: so an upload and a render can never need their
+ * memory together, and a frame's fetch goes first as it does for every other job of the page. What the container
+ * has left is asked before the upload is taken and again when the worker gets to it.
+ *
  * Owner: frames worker.
  */
 
 import { randomBytes } from "node:crypto";
-import { mkdir, open, readdir, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import sharp from "sharp";
 import { HttpError } from "../core/errors.js";
 import { availableMemory, MIN_RESEARCH_MEMORY } from "./render-guard.js";
+import { POOL_UNAVAILABLE } from "./render-pool.js";
+import { fingerprint } from "./smart-crop.js";
 
 /** @typedef {import("./service.js").AlbumPhoto} AlbumPhoto */
 /** @typedef {import("./clients.js").SentPhoto} SentPhoto */
 
 /** The largest upload. A phone's JPEG of 48 megapixels is 10 to 20 MB. */
 export const MAX_SENT_BYTES = 32 * 1024 ** 2;
-/** The largest picture: a phone's 50 megapixels (8160 × 6144). Decoding one took at most 535 MiB beside the upload
- * (a progressive JPEG and an interlaced PNG, measured; a plain JPEG 250), less than the headroom asked for below. */
+/** The largest picture: a phone's 50 megapixels (8160 × 6144). Decoding one took at most 535 MiB (a progressive JPEG
+ * and an interlaced PNG, measured; a plain JPEG 250), less than the headroom asked for below. */
 export const MAX_SENT_PIXELS = 52_000_000;
 /** Its pixels as the file has them (16 bits a channel are twice as many). */
 export const MAX_SENT_DECODED = 4 * MAX_SENT_PIXELS;
 /** The long side of what is kept: twice the panel's, for a crop. */
 export const SENT_SIDE = 3200;
-/** How long an upload nobody sent is kept. */
+/** How long an upload nobody sent is kept, and how many of them per frame: a few pages may each have one open. */
 export const DRAFT_MS = 24 * 60 * 60_000;
+export const MAX_DRAFTS = 4;
+/** When a file that could not be deleted is tried again. */
+export const DELETE_RETRY_MS = 10 * 60_000;
 
 const ID = /^sent-[0-9a-f]{32}$/;
-const FILE = /^(sent-[0-9a-f]{32})\.jpg(\.tmp)?$/;
+/** `.upload`: as it came, until it is decoded; `.jpg.tmp`: until it is written whole. */
+const FILE = /^(sent-[0-9a-f]{32})\.(jpg|jpg\.tmp|upload)$/;
 
 /** @param {string} guid */
 export const isSent = (guid) => ID.test(guid);
+const newId = () => `sent-${randomBytes(16).toString("hex")}`;
 
 /** What a file is by its first bytes. Nothing else ever reaches the decoders (no SVG, TIFF or PDF).
  * @param {Buffer} bytes @returns {"jpeg"|"png"|"webp"|"heif"|null} */
@@ -63,80 +80,75 @@ function kindOf(bytes) {
   return null;
 }
 
-/** The bytes of a request, counted as they come. @param {import("node:http").IncomingMessage} req */
-async function receive(req) {
-  const refuse = () => {
-    req.resume(); // drain without retaining, so the 413 can reach the page
-    return new HttpError(413, "photo_too_large", `The photo is larger than ${MAX_SENT_BYTES / 1024 ** 2} MB`);
-  };
-  if (Number(req.headers["content-length"]) > MAX_SENT_BYTES) throw refuse();
-  /** @type {Buffer[]} */
-  const chunks = [];
-  let size = 0;
+const busy = (/** @type {string} */ why) => new HttpError(503, "upload_busy", `${why} Try again shortly.`);
+const broken = () => new HttpError(422, "broken_photo", "This photo is damaged or incomplete.");
+const NO_MEMORY = "pixdcon is short of memory right now.";
+
+/** The photo as it is kept. Runs in the render worker (render-worker.js), after `checked` below.
+ * @param {string} file @returns {Promise<Buffer>} */
+export async function decodeSent(file) {
   try {
-    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-      size += chunk.length;
-      if (size > MAX_SENT_BYTES) throw refuse();
-      chunks.push(chunk);
-    }
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    throw new HttpError(400, "upload_incomplete", "The upload stopped before the photo was complete. Send it again.");
+    return await sharp(file, { failOn: "error", limitInputPixels: MAX_SENT_PIXELS })
+      .autoOrient()
+      .resize({ width: SENT_SIDE, height: SENT_SIDE, fit: "inside", withoutEnlargement: true })
+      .flatten({ background: "#ffffff" })
+      .toColourspace("srgb")
+      .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
+      .toBuffer();
+  } catch {
+    throw Object.assign(new Error("Photo could not be decoded"), { code: "PHOTO_DECODE_FAILED" });
   }
-  return Buffer.concat(chunks);
 }
 
-/** The photo as it is kept, or the reason it is refused. Every limit is checked on the header, before a pixel is
- * decoded. @param {Buffer} bytes @param {() => Promise<number>} memory */
-async function readPhoto(bytes, memory) {
-  const kind = kindOf(bytes);
+/** May it be decoded? Every limit is checked on the header, before a pixel is. @param {string} file */
+async function checked(file) {
+  const handle = await open(file, "r");
+  let kind;
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(16), 0, 16, 0);
+    kind = kindOf(buffer.subarray(0, bytesRead));
+  } finally {
+    await handle.close();
+  }
   if (kind === "heif")
     throw new HttpError(415, "unsupported_photo", "pixdcon cannot read HEIC photos. Send it as a JPEG.");
   if (!kind) throw new HttpError(415, "unsupported_photo", "Send a JPEG, PNG or WebP photo.");
-  const broken = () => new HttpError(422, "broken_photo", "This photo is damaged or incomplete.");
   let meta;
   try {
     // The header alone. sharp's own pixel limit would only say that it failed; ours, below, says why.
-    meta = await sharp(bytes, { failOn: "error", limitInputPixels: false }).metadata();
+    meta = await sharp(file, { failOn: "error", limitInputPixels: false }).metadata();
   } catch {
     throw broken();
   }
   if (meta.format !== kind || !meta.width || !meta.height) throw broken();
   const pixels = meta.width * meta.height;
   const depth = meta.depth === "uchar" ? 1 : meta.depth === "ushort" || meta.depth === "short" ? 2 : 4;
-  if (pixels > MAX_SENT_PIXELS || pixels * (meta.channels ?? 4) * depth > MAX_SENT_DECODED)
+  if (pixels > MAX_SENT_PIXELS)
     throw new HttpError(413, "photo_too_large", `The photo has more than ${MAX_SENT_PIXELS / 1e6} megapixels`);
-  // The renderer's own rule (render-guard.js): what the container has left, asked when it is needed.
-  if ((await memory()) < MIN_RESEARCH_MEMORY)
-    throw new HttpError(503, "upload_busy", "pixdcon is short of memory right now. Try again shortly.");
-  try {
-    const { data, info } = await sharp(bytes, { failOn: "error", limitInputPixels: MAX_SENT_PIXELS })
-      .autoOrient()
-      .resize({ width: SENT_SIDE, height: SENT_SIDE, fit: "inside", withoutEnlargement: true })
-      .flatten({ background: "#ffffff" })
-      .toColourspace("srgb")
-      .jpeg({ quality: 95, chromaSubsampling: "4:4:4" })
-      .toBuffer({ resolveWithObject: true });
-    return { data, width: info.width, height: info.height };
-  } catch {
-    throw broken();
-  }
+  if (pixels * (meta.channels ?? 4) * depth > MAX_SENT_DECODED)
+    throw new HttpError(413, "photo_too_large",
+      `The photo needs too much memory: ${8 * depth} bits per colour. Save it with 8 bits per colour, or smaller.`);
 }
 
 export class SentPhotos {
   /**
    * @param {{dir: string, clients: import("./clients.js").FrameClients, clock: import("../types.js").Clock,
-   *   logger: import("../types.js").Logger, memory?: () => Promise<number>, forget: (guid: string) => void|Promise<void>}} deps
-   *   `forget`: lets go of what else is kept of a photo (its renders, its face boxes)
+   *   logger: import("../types.js").Logger, render: import("./service.js").RenderLike, memory?: () => Promise<number>,
+   *   forget: (guid: string) => void|Promise<void>}} deps
+   *   `forget`: lets go of what else is kept of a photo (its renders, its small pictures, its face boxes)
    */
   constructor(deps) {
     this.deps = deps;
     this.dir = join(deps.dir, "sent");
     this.memory = deps.memory ?? availableMemory;
-    /** One upload at a time: its bytes and its pixels are the most memory a page can ask for. */
+    /** One upload at a time. */
     this.receiving = false;
     this.stopped = false;
-    /** @type {Set<Promise<void>>} */
+    /** Photos no record names any more, whose file is still to be deleted (`clean`). @type {Set<string>} */
+    this.unwanted = new Set();
+    /** The sleep until a draft is a day old or a file is tried again. @type {AbortController|null} */
+    this.timer = null;
+    /** What was started here and nobody awaits. @type {Set<Promise<void>>} */
     this.deleting = new Set();
   }
 
@@ -147,31 +159,43 @@ export class SentPhotos {
 
   /** The files and the records agree again after a stop at any point. */
   async start() {
+    const { clients, logger } = this.deps;
     /** @type {string[]} */
     let names = [];
     try {
       names = await readdir(this.dir);
     } catch (error) {
       if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") {
-        this.deps.logger.warn(`[Frames] the sent photos could not be listed: ${String(error)}`);
+        logger.warn(`[Frames] the sent photos could not be listed: ${String(error)}`);
         return;
       }
     }
-    const { clients } = this.deps.clients;
     const there = new Set(names);
-    for (const [name, client] of clients)
+    for (const [name, client] of clients.clients)
       for (const { guid } of client.sent ?? []) if (!there.has(`${guid}.jpg`)) this.#drop(name, guid);
-    const named = new Set([...clients.values()].flatMap((client) => (client.sent ?? []).map((photo) => photo.guid)));
+    const kept = [];
     for (const file of names) {
       const match = FILE.exec(file);
-      if (match && (match[2] || !named.has(match[1]))) this.#delete(join(this.dir, file));
+      if (!match) continue;
+      const [, guid, kind] = match;
+      if (kind !== "jpg") await this.#unlink(join(this.dir, file));
+      else if (this.photo(guid)) continue;
+      // A clients.json that is missing or damaged says nothing about whose photo this is.
+      else if (!clients.loaded || clients.unclaimed.has(guid)) kept.push(guid);
+      else this.unwanted.add(guid);
     }
-    for (const name of clients.keys()) this.sweep(name);
-    await Promise.all(this.deleting);
+    if (kept.length)
+      logger.warn(`[Frames] ${kept.length} sent photo(s) in ${this.dir} belong to no frame since clients.json was missing or damaged; they are kept`);
+    clients.keepUnclaimed(kept);
+    for (const name of clients.clients.keys()) this.#expire(name);
+    await this.clean();
+    this.#later();
   }
 
   async stop() {
     this.stopped = true;
+    this.timer?.abort();
+    this.timer = null;
     await Promise.all(this.deleting);
   }
 
@@ -196,40 +220,119 @@ export class SentPhotos {
     };
   }
 
-  /** An upload becomes this frame's draft. Nothing changes for the frame until the page chooses it.
+  /** An upload becomes a draft of this frame. Nothing changes for the frame until the page chooses it.
    * @param {string} name @param {import("node:http").IncomingMessage} req */
   async take(name, req) {
-    const { clients, logger, clock } = this.deps;
-    const owner = clients.get(name);
-    if (owner.type !== "openpaper")
-      throw new HttpError(409, "wrong_type", "Only an OpenPaper frame takes a sent photo");
-    if (this.receiving) {
+    // What is refused before it is taken is drained without retaining, so the answer can reach the page.
+    const refuse = (/** @type {HttpError} */ error) => {
       req.resume();
-      throw new HttpError(503, "upload_busy", "pixdcon is taking another photo right now. Try again shortly.");
-    }
+      return error;
+    };
+    if (this.deps.clients.get(name).type !== "openpaper")
+      throw new HttpError(409, "wrong_type", "Only an OpenPaper frame takes a sent photo");
+    if (Number(req.headers["content-length"]) > MAX_SENT_BYTES) throw refuse(this.#tooLarge());
+    if (this.receiving) throw refuse(busy("pixdcon is taking another photo right now."));
     this.receiving = true;
+    const upload = join(this.dir, `${newId()}.upload`);
     try {
-      const { data, width, height } = await readPhoto(await receive(req), this.memory);
-      const guid = `sent-${randomBytes(16).toString("hex")}`;
-      const present = () => !this.stopped && clients.clients.get(name) === owner;
-      const gone = () => new HttpError(404, "unknown_client", `No frame named ${name}`);
-      if (!present()) throw gone();
-      try {
-        await this.#write(guid, data);
-      } catch (error) {
-        logger.error(`[Frames] storing a sent photo failed: ${error instanceof Error ? error.message : String(error)}`);
-        throw new HttpError(500, "storage_failed", "pixdcon could not store the photo.");
-      }
-      if (!present()) {
-        this.#delete(this.#file(guid));
-        throw gone();
-      }
-      clients.addSent(name, { guid, at: clock.now(), sentAt: null, width, height, bytes: data.length });
-      this.sweep(name);
-      return { guid, width, height, bytes: data.length };
+      if ((await this.memory()) < MIN_RESEARCH_MEMORY) throw refuse(busy(NO_MEMORY));
+      await this.#receive(req, upload);
+      await checked(upload);
+      return await this.#add(name, await this.#decode(upload));
     } finally {
       this.receiving = false;
+      await this.#unlink(upload);
     }
+  }
+
+  #tooLarge() {
+    return new HttpError(413, "photo_too_large", `The photo is larger than ${MAX_SENT_BYTES / 1024 ** 2} MB`);
+  }
+
+  /** The bytes of a request into a file, counted as they come. @param {import("node:http").IncomingMessage} req @param {string} file */
+  async #receive(req, file) {
+    let size = 0;
+    let storing = false;
+    try {
+      storing = true;
+      await mkdir(this.dir, { recursive: true, mode: 0o700 });
+      const handle = await open(file, "wx", 0o600);
+      storing = false;
+      try {
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+          size += chunk.length;
+          if (size > MAX_SENT_BYTES) throw this.#tooLarge();
+          storing = true;
+          await handle.appendFile(chunk);
+          storing = false;
+        }
+      } finally {
+        await handle.close();
+      }
+    } catch (error) {
+      req.resume();
+      if (error instanceof HttpError) throw error;
+      if (storing) throw this.#notStored(error);
+      throw new HttpError(400, "upload_incomplete", "The upload stopped before the photo was complete. Send it again.");
+    }
+  }
+
+  /** @param {unknown} error */
+  #notStored(error) {
+    this.deps.logger.error(`[Frames] storing a sent photo failed: ${error instanceof Error ? error.message : String(error)}`);
+    return new HttpError(500, "storage_failed", "pixdcon could not store the photo.");
+  }
+
+  /** Its turn in the render worker: behind a frame's fetch, which may also interrupt it (it then starts again).
+   * @param {string} file @returns {Promise<Buffer>} */
+  async #decode(file) {
+    const { render, logger } = this.deps;
+    if (!render.sentPhoto) throw new Error("Photo decoder unavailable");
+    try {
+      return await render.sentPhoto(file, {
+        background: false,
+        progress() {},
+        research: {
+          start: async () => {
+            if ((await this.memory()) < MIN_RESEARCH_MEMORY) throw busy(NO_MEMORY);
+          },
+          pause() {},
+        },
+      });
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      const code = /** @type {{code?: string}} */ (error)?.code;
+      if (code === "PHOTO_DECODE_FAILED") throw broken();
+      // The worker had no room, ran out of time or of memory: that says nothing about the photo.
+      if (code !== POOL_UNAVAILABLE)
+        logger.warn(`[Frames] decoding a sent photo failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw busy("pixdcon could not get to the photo.");
+    }
+  }
+
+  /** A new draft of this frame. @param {string} name @param {Buffer} data the JPEG as it is kept
+   * @param {string} [like] the sent photo it is made from: gone meanwhile, there is no draft of it */
+  async #add(name, data, like) {
+    const { clients, clock } = this.deps;
+    const owner = clients.get(name);
+    const present = () => !this.stopped && clients.clients.get(name) === owner && (!like || this.photo(like)?.frame === name);
+    const { width, height } = await sharp(data).metadata();
+    const guid = newId();
+    try {
+      await this.#write(guid, data);
+    } catch (error) {
+      throw this.#notStored(error);
+    }
+    if (!present()) {
+      await this.#unlink(this.#file(guid));
+      throw new HttpError(404, like ? "unknown_photo" : "unknown_client", like ? "This photo was removed" : `No frame named ${name}`);
+    }
+    clients.addSent(name, { guid, at: clock.now(), sentAt: null, width, height, bytes: data.length });
+    if (like)
+      clients.likeSent(name, { guid: like, source: fingerprint(this.photo(like)) }, { guid, source: fingerprint(this.photo(guid)) });
+    this.sweep(name);
+    this.#later();
+    return { guid, width, height, bytes: data.length };
   }
 
   /** On disk as a whole or not at all. @param {string} guid @param {Buffer} data */
@@ -247,29 +350,65 @@ export class SentPhotos {
       }
       await rename(temp, file);
     } catch (error) {
-      this.#delete(temp);
+      await this.#unlink(temp);
       throw error;
     }
   }
 
-  /** "Remove": the file goes now. To the frame it is then a photo it may not show any more, like a hidden one: a
-   * choice of it is taken back, and if it is on the frame the album goes on at the next fetch.
+  /** "Use again": a new draft from a photo that is there, with its look and its crops.
    * @param {string} name @param {string} guid */
-  remove(name, guid) {
-    const client = this.deps.clients.get(name);
-    if (!client.sent?.some((photo) => photo.guid === guid))
+  async again(name, guid) {
+    this.#own(name, guid);
+    let data;
+    try {
+      data = await readFile(this.#file(guid));
+    } catch (error) {
+      this.deps.logger.warn(`[Frames] reading a sent photo failed: ${String(error)}`);
+      throw broken();
+    }
+    return this.#add(name, data, guid);
+  }
+
+  /** @param {string} name @param {string} guid */
+  #own(name, guid) {
+    if (!this.deps.clients.get(name).sent?.some((photo) => photo.guid === guid))
       throw new HttpError(404, "unknown_photo", "This frame has no such sent photo");
+  }
+
+  /** "Remove". To the frame it is then a photo it may not show any more, like a hidden one: a choice of it is taken
+   * back, and if it is on the frame the album goes on at the next fetch. That holds at once; the promise is of its
+   * file. @param {string} name @param {string} guid @returns {Promise<{warning?: string}>} */
+  async remove(name, guid) {
+    this.#own(name, guid);
     this.#drop(name, guid);
+    return this.#deleted([guid]);
   }
 
-  /** The frame is gone, and its photos with it. @param {SentPhoto[]} photos */
-  discard(photos) {
+  /** The page lets go of a photo it opened. Whether it was ever chosen is known here alone (another page, or an
+   * answer that got lost), and asked in the same step: a photo that was is kept.
+   * @param {string} name @param {string} guid @returns {Promise<{discarded: boolean, warning?: string}>} */
+  async discardDraft(name, guid) {
+    const draft = this.deps.clients.get(name).sent?.find((photo) => photo.guid === guid);
+    if (draft?.sentAt !== null) return { discarded: false };
+    this.#drop(name, guid);
+    return { discarded: true, ...(await this.#deleted([guid])) };
+  }
+
+  /** The frame is gone, and its photos with it. @param {SentPhoto[]} photos @returns {Promise<{warning?: string}>} */
+  async discard(photos) {
     for (const { guid } of photos) this.#forget(guid);
+    return this.#deleted(photos.map((photo) => photo.guid));
   }
 
-  /** Let go of what is kept no longer. Asked after a fetch, an upload and a choice, and at start.
+  /** Let go of what is kept no longer: after a fetch, an upload and a choice; the timer and the start do it for all.
    * @param {string} name */
   sweep(name) {
+    this.#expire(name);
+    if (this.unwanted.size) void this.clean();
+  }
+
+  /** @param {string} name */
+  #expire(name) {
     const client = this.deps.clients.clients.get(name);
     if (!client?.sent?.length) return;
     const kept = this.#kept(client, client.sent);
@@ -282,9 +421,31 @@ export class SentPhotos {
     const kept = this.deps.clients.photosInUse(client);
     const latest = sent.findLast((photo) => photo.sentAt !== null);
     if (latest) kept.add(latest.guid);
-    const draft = sent.findLast((photo) => photo.sentAt === null);
-    if (draft && this.deps.clock.now() - draft.at < DRAFT_MS) kept.add(draft.guid);
+    const drafts = sent.filter((photo) => photo.sentAt === null && this.deps.clock.now() - photo.at < DRAFT_MS);
+    for (const { guid } of drafts.slice(-MAX_DRAFTS)) kept.add(guid);
     return kept;
+  }
+
+  /** One sleep until the next draft is a day old, or a file is tried again. */
+  #later() {
+    this.timer?.abort();
+    this.timer = null;
+    if (this.stopped) return;
+    const { clients, clock } = this.deps;
+    const now = clock.now();
+    const ends = [...clients.clients.values()].flatMap((client) =>
+      (client.sent ?? []).filter((photo) => photo.sentAt === null).map((photo) => photo.at + DRAFT_MS - now));
+    if (this.unwanted.size) ends.push(DELETE_RETRY_MS);
+    if (!ends.length) return;
+    const timer = (this.timer = new AbortController());
+    void clock.sleep(Math.max(1000, Math.min(DRAFT_MS, ...ends)), timer.signal).then((elapsed) => {
+      if (!elapsed || this.timer !== timer) return;
+      this.timer = null;
+      for (const name of clients.clients.keys()) this.#expire(name);
+      // Also the files of a frame that is gone.
+      void this.clean();
+      this.#later();
+    });
   }
 
   /** @param {string} name @param {string} guid */
@@ -293,23 +454,56 @@ export class SentPhotos {
     this.#forget(guid);
   }
 
-  /** @param {string} guid */
+  /** No record names it any more. @param {string} guid */
   #forget(guid) {
     this.#track(Promise.resolve(this.deps.forget(guid)));
-    this.#delete(this.#file(guid));
+    this.unwanted.add(guid);
   }
 
-  /** @param {string} file */
-  #delete(file) {
-    this.#track(unlink(file));
+  /** Delete the files no record names, once clients.json on disk names them no more: a crash in between leaves a file
+   * too many (deleted at the next start), never a record whose photo is gone. What fails stays in `unwanted`. */
+  clean() {
+    const work = this.#clean();
+    this.#track(work);
+    return work;
+  }
+
+  async #clean() {
+    const guids = [...this.unwanted];
+    if (!guids.length) return;
+    try {
+      await this.deps.clients.save();
+      for (const guid of guids) if (await this.#unlink(this.#file(guid))) this.unwanted.delete(guid);
+    } catch (error) {
+      this.deps.logger.error(`[Frames] writing clients.json failed, the removed photos are deleted later: ${String(error)}`);
+    }
+    if (this.unwanted.size) this.#later();
+  }
+
+  /** @param {string[]} guids @returns {Promise<{warning?: string}>} */
+  async #deleted(guids) {
+    await this.clean();
+    return guids.some((guid) => this.unwanted.has(guid))
+      ? { warning: "The photo is no longer shown, but pixdcon could not delete its file yet; it tries again shortly." } : {};
+  }
+
+  /** @param {string} file @returns {Promise<boolean>} it is gone */
+  async #unlink(file) {
+    try {
+      await unlink(file);
+    } catch (error) {
+      if (/** @type {NodeJS.ErrnoException} */ (error).code !== "ENOENT") {
+        this.deps.logger.warn(`[Frames] deleting a sent photo failed: ${String(error)}`);
+        return false;
+      }
+    }
+    return true;
   }
 
   /** @param {Promise<void>} work */
   #track(work) {
     const done = work
-      .catch((error) => {
-        if (error?.code !== "ENOENT") this.deps.logger.warn(`[Frames] deleting a sent photo failed: ${String(error)}`);
-      })
+      .catch((error) => this.deps.logger.warn(`[Frames] forgetting a sent photo failed: ${String(error)}`))
       .finally(() => this.deleting.delete(done));
     this.deleting.add(done);
   }

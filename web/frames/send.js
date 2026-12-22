@@ -7,8 +7,14 @@
  * and the frame's next fetch go on as for any other choice.
  *
  * The preview needs the photo in pixdcon, so it is uploaded as soon as it is
- * picked: a draft no frame shows. Closed without Send, the dialog deletes it
- * again; should that request get lost, pixdcon does after a day.
+ * picked: a draft no frame shows. "Use again" makes a new draft of the last
+ * one, so nothing that is changed here touches the photo on the frame. When
+ * the dialog closes it lets go of its draft; whether that was sent after all
+ * is pixdcon's to know, so it decides. Should that request get lost, it
+ * deletes the draft after a day.
+ *
+ * Send waits for the look and the crop: what is on the screen is what goes to
+ * the frame. One that was not saved is said until it is.
  *
  * The requests about the frame's picture and the look of a photo are
  * frames.js's (`page`), one at a time per frame like all of them. The crop
@@ -55,7 +61,9 @@ export function sendHtml(frame) {
     <div class="pp-body">
       <div class="sp-pick">
         <label class="sp-drop"><input class="vh" type="file" accept="image/jpeg,image/png,image/webp">${icon("photo", "")}<b>Choose a file or drop it here</b><span>JPEG, PNG or WebP, up to ${MAX_SENT_MB} MB</span></label>
-        ${last ? `<div class="sp-last"><img alt="" src="${esc(thumbSrc(last.guid))}"><span><b>Last sent photo</b> · ${esc(ago(last.sentAt, Date.now()))}</span><button class="btn" type="button" data-send="again">Use again</button><button class="btn" type="button" data-send="remove">${icon("trash")}Remove</button></div>` : ""}
+        ${last ? `<div class="sp-last">${last.state === "broken"
+          ? "<span><b>Last sent photo</b> · could not be read. Choose it on your device again.</span>"
+          : `<img alt="" src="${esc(thumbSrc(last.guid))}"><span><b>Last sent photo</b> · ${esc(ago(last.sentAt, Date.now()))}</span><button class="btn" type="button" data-send="again">Use again</button>`}<button class="btn" type="button" data-send="remove">${icon("trash")}Remove</button></div>` : ""}
       </div>
       <div class="sp-edit" hidden>
         <section><h4 class="fp-h">Crop</h4>${smart ? '<div class="sp-crop"></div>' : '<p class="sp-off">Select Smart fill in Fit to choose a crop.</p>'}</section>
@@ -77,10 +85,11 @@ export function sendHtml(frame) {
 /**
  * @param {HTMLElement} host the frame's card
  * @param {any} frame
- * @param {{send: (guid: string) => Promise<void>, remove: (guid: string) => Promise<void>, refresh: () => Promise<void>,
+ * @param {{send: (guid: string) => Promise<void>, remove: (guid: string) => Promise<string>, refresh: () => Promise<void>,
  *   saveLook: (guid: string, look: string|null) => Promise<string|null>,
  *   lookField: (select: HTMLSelectElement, guid: string, can: boolean) => void}} page what frames.js does for it:
- *   Send and Remove throw why they did not go through; saveLook and lookField are the chooser's
+ *   Send and Remove throw why they did not go through, Remove answers with what is left to say; saveLook and
+ *   lookField are the chooser's
  */
 export function openSend(host, frame, page) {
   closeSend();
@@ -88,35 +97,49 @@ export function openSend(host, frame, page) {
   const dialog = /** @type {HTMLDialogElement} */ (fromHtml(sendHtml(frame)));
   const part = (/** @type {string} */ selector) => /** @type {any} */ (dialog.querySelector(selector));
   const closed = new AbortController();
-  /** The photo it is about, "" before there is one. */
+  /** The photo it is about, a draft of this dialog; "" before there is one. */
   let guid = "";
-  /** That photo was uploaded here and not sent. */
-  let draft = false;
   /** What runs: one thing at a time, and no other is taken meanwhile. @type {""|"upload"|"send"|"remove"} */
   let busy = "";
+  /** How the last change of that photo's look and of its crop stand: being saved, or why it was not. `want`: the look. */
+  let edits = unchanged();
   /** Previews asked for: each has an address of its own. */
   let views = 0;
 
-  /** The dialog from its state, and what there is to say. @param {string} [text] @param {boolean} [bad] */
+  function unchanged() {
+    return { look: { saving: false, failed: "", want: /** @type {string|null} */ (null) }, crop: { saving: false, failed: "" } };
+  }
+
+  /** The dialog from its state, and what there is to say: a change that was not saved until it is.
+   * @param {string} [text] @param {boolean} [bad] */
   function paint(text = "", bad = false) {
+    const { look: ofLook, crop: ofCrop } = edits;
+    const said = text ? [`<span>${esc(text)}</span>`] : [];
+    if (!busy && ofLook.failed)
+      said.push(`<span>The look was not saved: ${esc(ofLook.failed)} <button class="link" type="button" data-send="look">Try again</button></span>`);
+    if (!busy && ofCrop.failed) said.push(`<span>The crop was not saved: ${esc(ofCrop.failed)}</span>`);
+    const saved = !ofLook.saving && !ofLook.failed && !ofCrop.saving && !ofCrop.failed;
+    bad ||= !busy && !!(ofLook.failed || ofCrop.failed);
     part(".sp-pick").hidden = guid !== "";
     part(".sp-edit").hidden = guid === "";
     part('[data-send="other"]').hidden = guid === "";
     for (const button of dialog.querySelectorAll('[data-send]:not([data-send="close"])')) setAttr(button, "aria-disabled", busy ? "true" : null);
-    setAttr(part('[data-send="go"]'), "aria-disabled", guid && !busy ? null : "true");
+    setAttr(part('[data-send="go"]'), "aria-disabled", guid && !busy && saved ? null : "true");
     part("input").disabled = busy !== "";
     const look = part(".sp-look-s");
     if (look) page.lookField(look, guid, guid !== "" && !busy);
+    // It shows what was asked for: Send waits for that one, or for another choice.
+    if (look && ofLook.failed) look.value = ofLook.want ?? "";
     part(".pp-pick").classList.toggle("bad", bad);
-    setHtml(part(".pp-pick"), text ? `${busy ? icon("spinner") : bad ? icon("alert") : ""}<span>${esc(text)}</span>` : "");
+    setHtml(part(".pp-pick"), said.length ? `${busy ? icon("spinner") : bad ? icon("alert") : ""}${said.join(" ")}` : "");
   }
 
-  /** @param {string} id a draft nobody will send */
+  /** The dialog is done with a photo. pixdcon keeps it if it was sent. @param {string} id */
   async function discard(id) {
     try {
-      await call("DELETE", `${base}/photos/${encodeURIComponent(id)}`);
+      await call("DELETE", `${base}/photos/${encodeURIComponent(id)}/draft`);
     } catch {
-      // pixdcon deletes it by itself (with the next upload, or after a day).
+      // pixdcon deletes it by itself after a day.
     }
   }
 
@@ -124,23 +147,31 @@ export function openSend(host, frame, page) {
   async function take(file) {
     if (busy) return;
     if (file.size > MAX_SENT_MB * 1024 ** 2) return paint(`The photo is larger than ${MAX_SENT_MB} MB`, true);
+    await open("Uploading…", "Not uploaded", () => upload(`${base}/photos`, file, closed.signal));
+  }
+
+  /** A new draft is what the dialog is about, in place of the one before. @param {string} doing @param {string} not
+   * @param {() => Promise<any>} ask */
+  async function open(doing, not, ask) {
     busy = "upload";
-    paint("Uploading…");
-    let failed = "";
+    paint(doing);
+    let photo;
     try {
-      // An earlier draft of this dialog goes with it: pixdcon keeps the newest.
-      const photo = await upload(`${base}/photos`, file, closed.signal);
-      if (closed.signal.aborted) return void discard(photo.guid);
-      guid = photo.guid;
-      draft = true;
-      failed = photo.warning ?? "";
+      photo = await ask();
     } catch (error) {
       if (closed.signal.aborted) return;
       busy = "";
-      return paint(`Not uploaded: ${reason(error)}`, true);
+      return paint(`${not}: ${reason(error)}`, true);
     }
+    if (closed.signal.aborted) return void discard(photo.guid);
+    if (guid) void discard(guid);
+    guid = photo.guid;
+    edits = unchanged();
+    // The frame as pixdcon has it now: a draft of the last photo comes with its look.
+    await page.refresh();
     busy = "";
-    paint(failed, failed !== "");
+    if (closed.signal.aborted) return;
+    paint(photo.warning ?? "", !!photo.warning);
     await show();
   }
 
@@ -161,6 +192,10 @@ export function openSend(host, frame, page) {
           makeRow("Crop", decision, url, async () => {
             if (id === guid) draw();
             await page.refresh();
+          }, (saving, failed) => {
+            if (closed.signal.aborted || id !== guid) return;
+            edits.crop = { saving, failed };
+            paint();
           }),
         );
       } catch (error) {
@@ -187,19 +222,36 @@ export function openSend(host, frame, page) {
     busy = what;
     paint(what === "send" ? "Sending…" : "Removing…");
     let failed = "";
+    /** @type {string|void} */
+    let left = "";
     try {
-      await (what === "send" ? page.send(id) : page.remove(id));
+      left = await (what === "send" ? page.send(id) : page.remove(id));
     } catch (error) {
       failed = `Not ${what === "send" ? "sent" : "removed"}: ${reason(error)}`;
     }
     busy = "";
-    if (closed.signal.aborted) return;
+    // Closed meanwhile: only now is the photo no longer on its way.
+    if (closed.signal.aborted) return void (what === "send" && failed && discard(id));
     if (!failed && what === "send") {
-      draft = false;
+      guid = "";
       return dialog.close();
     }
     if (!failed) part(".sp-last").remove();
-    paint(failed, failed !== "");
+    paint(failed || (left ?? ""), !!(failed || left));
+  }
+
+  /** The photo's own look, or the frame's again. @param {string|null} want */
+  async function setLook(want) {
+    const id = guid;
+    edits.look = { saving: true, failed: "", want };
+    const saving = page.saveLook(id, want);
+    paint();
+    const failed = await saving;
+    // Joined to the request that runs: that one says how the newest choice went.
+    if (failed === null || closed.signal.aborted || id !== guid) return;
+    edits.look = { ...edits.look, saving: false, failed };
+    paint();
+    if (!failed) draw();
   }
 
   /** @param {MouseEvent} event */
@@ -211,10 +263,9 @@ export function openSend(host, frame, page) {
     if (act === "other") part("input").click();
     else if (act === "retry") draw();
     else if (act === "remove") await run("remove", lastSent(frame).guid);
+    else if (act === "look") await setLook(edits.look.want);
     else if (act === "again") {
-      guid = lastSent(frame).guid;
-      paint();
-      await show();
+      await open("Opening…", "Not opened", () => call("POST", `${base}/photos/${encodeURIComponent(lastSent(frame).guid)}/copy`));
     } else if (act === "go") {
       // A crop that was dragged and not saved would not be on the picture.
       if (part(".sc-row.editing")) paint("Save the crop or cancel it first", true);
@@ -231,11 +282,7 @@ export function openSend(host, frame, page) {
       // The same file can be picked again.
       field.value = "";
     } else if (field instanceof HTMLSelectElement && field.classList.contains("sp-look-s")) {
-      const id = guid;
-      const failed = await page.saveLook(id, field.value || null);
-      if (failed === null || closed.signal.aborted || id !== guid) return;
-      paint(failed && `The look was not saved: ${failed}`, failed !== "");
-      if (!failed) draw();
+      await setLook(field.value || null);
     }
   }
 
@@ -266,8 +313,8 @@ export function openSend(host, frame, page) {
     shut = null;
     closed.abort();
     dialog.remove();
-    // A draft on its way to the frame is no longer one to delete.
-    if (draft && busy !== "send") void discard(guid);
+    // One on its way to the frame is asked about when that request is through (`run`).
+    if (guid && busy !== "send") void discard(guid);
   });
   shut = () => dialog.close();
   host.append(dialog);

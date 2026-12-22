@@ -106,7 +106,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
  * @property {{id: string, args: Record<string, unknown>, at: number, status: "pending"|"done"|"expired"}|null} lastSet the last `set` sent to a frame that owns its settings
  * @property {number} nextCommand
  * @property {{guid: string, since: number, etag: string, renderKey?: string, settingsRev?: number, taken?: string, place?: AlbumPlace|null}|null} [current] OpenPaper delivery pointer. `place`: only on a sent photo (PIXD-174), the album photo that was up before it (null: none yet); the album goes on from there
- * @property {SentPhoto[]} [sent] OpenPaper: the photos sent to this frame alone, newest last (sent-photos.js)
+ * @property {SentPhoto[]} [sent] OpenPaper: the photos sent to this frame alone, in the order of their latest choice (a draft: of its upload), newest last (sent-photos.js)
  * @property {string|null} [comparisonPhoto] Fixed comparison source
  * @property {Record<string, {fingerprint: string, count: number}>} [decodeFailures] Failed source revisions
  * @property {Record<string,string>} [photoLooks] OpenPaper photo-specific presets
@@ -146,6 +146,8 @@ export function pixelCaption(settings, card, comparison) {
 
 /** @param {string} key */
 const letterSetting = (key) => key === "caption_font" || key === "caption_edge";
+/** What a photo without a date and a number never shows (PIXD-174). @param {string} key */
+const captionSetting = (key) => letterSetting(key) || key === "caption_inset" || key === "date" || key === "number";
 
 /** @param {string} token */
 export function tokenHash(token) {
@@ -279,6 +281,11 @@ export class FrameClients {
     this.listeners = new Set();
     /** load() conformed a frame's settings to the schema (a setting was added). */
     this.revived = false;
+    /** load() read a whole clients.json: only then does a sent photo it does not name belong to nobody. */
+    this.loaded = false;
+    /** Sent photos found beside a clients.json that was missing or damaged: they stay, so that restoring its backup
+     * brings them back, however often pixdcon starts before that (sent-photos.js). @type {Set<string>} */
+    this.unclaimed = new Set();
     /**
      * Photos left out (PIXD-139, "hide photo"): for every frame (all) and per
      * frame, by the photo's key (its photoGuid without dashes, in capitals:
@@ -322,6 +329,8 @@ export class FrameClients {
               p && NAME.test(p.name) && isClientType(p.type) && CODE.test(p.code),
           )
         : [];
+      this.unclaimed = new Set(Array.isArray(data.unclaimed) ? data.unclaimed.filter((/** @type {unknown} */ guid) => typeof guid === "string") : []);
+      this.loaded = !!data.clients && typeof data.clients === "object" && !Array.isArray(data.clients);
     } catch (error) {
       const aside = `${this.file}.broken-${this.deps.clock.now()}`;
       await rename(this.file, aside);
@@ -532,7 +541,8 @@ export class FrameClients {
         all: Object.fromEntries(this.hidden.all),
         frames: Object.fromEntries([...this.hidden.frames].map(([name, list]) => [name, Object.fromEntries(list)])),
       };
-      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden }, null, 1)}\n`;
+      const unclaimed = this.unclaimed.size ? { unclaimed: [...this.unclaimed] } : {};
+      const text = `${JSON.stringify({ version: 1, clients, pairing: this.pairing, hidden, ...unclaimed }, null, 1)}\n`;
       const temp = `${this.file}.tmp-${process.pid}`;
       await writeFile(temp, text, { mode: 0o600 });
       await rename(temp, this.file);
@@ -998,6 +1008,13 @@ export class FrameClients {
 
   // --- photos sent to one frame (PIXD-174; sent-photos.js has the files and decides how long one stays) ---------
 
+  /** Sent photos no record names and no start may delete. @param {string[]} guids */
+  keepUnclaimed(guids) {
+    if (guids.length === this.unclaimed.size && guids.every((guid) => this.unclaimed.has(guid))) return;
+    this.unclaimed = new Set(guids);
+    this.#dirty();
+  }
+
   /** @param {string} name @param {SentPhoto} photo */
   addSent(name, photo) {
     const client = this.get(name);
@@ -1005,11 +1022,39 @@ export class FrameClients {
     this.#dirty();
   }
 
-  /** The page chose a sent photo for the frame. @param {string} name @param {string} guid */
+  /** A draft made from a photo that is there already starts with that one's look and crops.
+   * @param {string} name @param {{guid: string, source: string}} from @param {{guid: string, source: string}} to `source`: the file's fingerprint (smart-crop.js) */
+  likeSent(name, from, to) {
+    const client = this.get(name);
+    const look = client.photoLooks?.[from.guid];
+    if (look) client.photoLooks = { ...client.photoLooks, [to.guid]: look };
+    for (const [slot, saved] of Object.entries(client.crops ?? {})) {
+      const [guid, aspect] = slot.split("/");
+      if (guid === from.guid && saved.source === from.source && client.crops)
+        client.crops[`${to.guid}/${aspect}`] = { source: to.source, crop: { ...saved.crop } };
+    }
+    this.#dirty();
+  }
+
+  /** The page chose a sent photo for the frame: now it is the newest one, whenever it was uploaded.
+   * @param {string} name @param {string} guid */
   markSent(name, guid) {
     const client = this.get(name);
-    client.sent = client.sent?.map((photo) => (photo.guid === guid ? { ...photo, sentAt: this.deps.clock.now() } : photo));
+    const photo = client.sent?.find((one) => one.guid === guid);
+    if (!photo) return;
+    client.sent = [...(client.sent ?? []).filter((one) => one !== photo), { ...photo, sentAt: this.deps.clock.now() }];
     this.#dirty();
+  }
+
+  /** A sent photo whose file cannot be read (three failed decodes). No sync will bring another file, so a choice of it
+   * is taken back, as when a photo is hidden. Its record stays, so the page can say what happened.
+   * @param {string} name @param {string} guid @returns {boolean} it is a sent photo */
+  withdrawSent(name, guid) {
+    const client = this.get(name);
+    if (!client.sent?.some((photo) => photo.guid === guid)) return false;
+    for (const state of this.#playbacks(client)) withdraw(state, (one) => one === guid, this.#choose);
+    this.#dirty();
+    return true;
   }
 
   /** A sent photo is gone, with what was set for it alone. What still names it is taken back, as when a photo is
@@ -1133,7 +1178,10 @@ export class FrameClients {
           // Keep the deployed tag salt. The variant key and BMP already
           // include the effective picture, independently of schedule edits.
           client.etagRev ??= client.rev;
-          inactive = changed.every(letterSetting) &&
+          // A sent photo has no caption, whatever is set for one.
+          const bare = this.#playbacks(client).every((state) => !state.testCard &&
+            client.sent?.some((photo) => photo.guid === (state.playlist.next ?? state.current?.guid)));
+          inactive = bare ? changed.every(captionSetting) : changed.every(letterSetting) &&
             !pixelCaption(client.settings, !!client.testCard, !!client.comparisonPhoto) &&
             !pixelCaption({ ...client.settings, ...taken }, !!client.testCard, !!client.comparisonPhoto);
         }
@@ -1502,10 +1550,11 @@ export class FrameClients {
       } : {}),
       ...(client.type === "openpaper" ? {
         photoLooks: client.photoLooks ?? {},
-        // Newest first: a draft of the page, on its way, on the frame, or past (kept to be sent again).
+        // Newest first: a draft of the page, on its way, on the frame, or past (kept to be sent again); broken: its
+        // file cannot be read.
         sent: (client.sent ?? []).map(({ guid, at, sentAt, width, height }) => ({
           guid, at, sentAt, width, height,
-          state: sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
+          state: (client.decodeFailures?.[guid]?.count ?? 0) >= 3 ? "broken" : sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
             : committed.current?.guid === guid ? "showing" : "past",
         })).reverse(),
         testCard: committed.testCard === true,
