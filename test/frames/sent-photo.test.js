@@ -1856,7 +1856,10 @@ test("sent photo: without an album a comparison of one that is passed by stays e
   await s.patch({ saturation: 1.3 });
   for (let i = 0; i < 6 && !op.passedBy("paper").has(guid); i++) await timer(s);
   assert.equal(op.passedBy("paper").has(guid), true);
-  await s.call("POST", `${page}/comparison-card`);
+  assert.equal((await s.call("POST", `${page}/comparison-card`)).status, 200);
+  const client = s.frames().clients.get("paper");
+  assert.equal(client.testCard, true);
+  assert.equal(op.playback("paper", { ...client, comparisonPhoto: guid }).card, null);
   assert.equal(card(), null);
   assert.equal(s.current()?.guid, guid, "the photo itself stays");
 });

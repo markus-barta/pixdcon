@@ -5372,7 +5372,8 @@ for (const change of ["Inkplate hide", "filtered choice", "both", "new variant",
       await op.jobs.clear();
       const rendered = op.rendered.bind(op);
       let attempts = 0;
-      op.rendered = async () => { attempts++; throw busy(); };
+      // The fetch's own calls alone: looking ahead, begun before this and still reading the photos' sizes, may ask too.
+      op.rendered = async (/** @type {any[]} */ ...args) => { if (args[5]?.reason === "fetch") attempts++; throw busy(); };
       if (change === "new variant") await s.patch({ brightness: 1.1 });
       const before = playback(s);
       const probe = await s.device.probe();
