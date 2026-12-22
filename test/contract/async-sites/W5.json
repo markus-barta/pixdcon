@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1758",
+      "site": "src/frames/clients.js:1760",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1759",
+      "site": "src/frames/clients.js:1761",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1759",
+      "site": "src/frames/clients.js:1761",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -1009,7 +1009,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:541",
+      "site": "src/frames/routes.js:545",
       "id": "route:server.route#31",
       "input": "read cached variants for a photo",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1017,7 +1017,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:546",
+      "site": "src/frames/routes.js:550",
       "id": "route:server.route#32",
       "input": "delete one photo’s variants",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1025,7 +1025,7 @@
       "test": "test/contract/frames-api.test.js: frames: OpenPaper looks"
     },
     {
-      "site": "src/frames/routes.js:550",
+      "site": "src/frames/routes.js:554",
       "id": "route:server.route#33",
       "input": "set or clear one frame’s photo look",
       "metadata": "Album guid, render key, frame name where applicable",
@@ -1049,7 +1049,7 @@
       "test": "test/frames/openpaper.test.js: OpenPaper v3: a cold due render"
     },
     {
-      "site": "src/frames/routes.js:555",
+      "site": "src/frames/routes.js:559",
       "id": "route:server.route#34",
       "input": "an explicit page action: Back to the photos ends an OpenPaper comparison (DELETE …/comparison-card)",
       "metadata": "frame name; whether a comparison is up (testCard with comparisonPhoto)",
@@ -1057,7 +1057,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: a comparison on the frame says how it stands"
     },
     {
-      "site": "src/frames/routes.js:559",
+      "site": "src/frames/routes.js:563",
       "id": "route:server.route#35",
       "input": "the page asks which renders the samples of a frame's photo are, in every look and with ?methods=1 in every mixing method (GET …/samples)",
       "metadata": "frame name; its settings, photo and orientation of that moment; the render keys those settings would have",
@@ -1065,7 +1065,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: samples of the frame's photo in every look and method"
     },
     {
-      "site": "src/frames/routes.js:571",
+      "site": "src/frames/routes.js:575",
       "id": "route:server.route#36",
       "input": "the page asks for a small picture of a cached render by its key (GET /renders/<key>.webp or .png)",
       "metadata": "render key, turn, and by the extension the panel's view or its dots",
@@ -1074,7 +1074,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: samples of the frame's photo in every look and method"
     },
     {
-      "site": "src/frames/routes.js:582",
+      "site": "src/frames/routes.js:586",
       "id": "route:server.route#37",
       "input": "an explicit page action: try a failed render again (POST /renders/<key>/retry)",
       "metadata": "render key",
@@ -1082,7 +1082,7 @@
       "test": "test/contract/frames-api.test.js: PIXD-190 UI: the queue says what a render is for"
     },
     {
-      "site": "src/frames/routes.js:592",
+      "site": "src/frames/routes.js:596",
       "id": "route:server.route#38",
       "input": "the page asks for the render cache by photo, a page at a time (GET /render-cache/photos)",
       "metadata": "offset and limit",
@@ -1164,7 +1164,7 @@
       "test": "test/frames/render-cache.test.js: PIXD-192 (6) Spectra guard: a cleanup that stalls does not fail the attempt"
     },
     {
-      "site": "src/frames/routes.js:602",
+      "site": "src/frames/routes.js:606",
       "id": "route:server.route#39",
       "input": "the page uploads a photo for one OpenPaper frame (POST /clients/<name>/photos)",
       "metadata": "the frame's record; the one place for an upload",
@@ -1172,7 +1172,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: one upload at a time"
     },
     {
-      "site": "src/frames/routes.js:606",
+      "site": "src/frames/routes.js:610",
       "id": "route:server.route#40",
       "input": "the page removes a photo sent to one frame (DELETE /clients/<name>/photos/<guid>)",
       "metadata": "the frame's record",
@@ -1180,7 +1180,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: Remove while its delivery is being saved"
     },
     {
-      "site": "src/frames/routes.js:625",
+      "site": "src/frames/routes.js:629",
       "id": "route:server.route#41",
       "input": "the page closes a photo it opened (DELETE /clients/<name>/photos/<guid>/draft)",
       "metadata": "the frame's record: whether the photo was ever chosen (`sentAt`)",
@@ -1188,7 +1188,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: closing the page discards a photo that was never chosen"
     },
     {
-      "site": "src/frames/routes.js:636",
+      "site": "src/frames/routes.js:640",
       "id": "route:server.route#42",
       "input": "the page uses a sent photo again (POST /clients/<name>/photos/<guid>/copy)",
       "metadata": "the frame's record and the photo it is made from",
@@ -1196,7 +1196,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: Use again is a new draft with the look and the crop"
     },
     {
-      "site": "src/frames/routes.js:646",
+      "site": "src/frames/routes.js:650",
       "id": "route:server.route#43",
       "input": "the page asks for every photo of the album, for the gallery (GET /api/v2/frames/photos, PIXD-200, PIXD-212)",
       "metadata": "none: a question of the page; it names no frame",
@@ -1205,7 +1205,7 @@
       "test": "test/contract/frames-api.test.js: frames: the page hides photos (PIXD-212): every album photo is listed without a frame"
     },
     {
-      "site": "src/frames/routes.js:653",
+      "site": "src/frames/routes.js:657",
       "id": "route:server.route#44",
       "input": "the page changes what the frames show: photos hidden and shown again, each on every frame or on the frames named, or the Undo of such a step (POST /api/v2/frames/hidden/set, PIXD-212)",
       "metadata": "the step's id, of the page's making; the photos and frames of its changes, or the id of the step it takes back",
@@ -1433,7 +1433,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:339",
+      "site": "src/frames/power.js:403",
       "id": "then:this.writing.then#1",
       "input": "the previous write of a battery record ends",
       "metadata": "one chain for all frames",
@@ -1441,7 +1441,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:339",
+      "site": "src/frames/power.js:403",
       "id": "then:this.writing.then().catch#1",
       "input": "a write of a battery record fails",
       "metadata": "none",
@@ -1449,7 +1449,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/power.js:391",
+      "site": "src/frames/power.js:459",
       "id": "then:unlink().catch#1",
       "input": "the record of a removed frame is deleted, or was never there",
       "metadata": "frame name",
@@ -1457,7 +1457,7 @@
       "test": "test/frames/power.test.js: frame battery: the record survives a restart and a line torn by a power cut"
     },
     {
-      "site": "src/frames/routes.js:662",
+      "site": "src/frames/routes.js:666",
       "id": "route:server.route#45",
       "input": "an HTTP request: GET a frame's battery record",
       "metadata": "frame name",
@@ -1465,12 +1465,28 @@
       "test": "test/frames/power.test.js: frame battery: a real frame's wake-ups through the API"
     },
     {
-      "site": "src/frames/routes.js:667",
+      "site": "src/frames/routes.js:671",
       "id": "route:server.route#46",
       "input": "an HTTP request: POST which batteries are in, or that they are new",
       "metadata": "kind, fresh",
       "fence": "answered once it is written; the last one wins",
       "test": "test/frames/power.test.js: frame battery: a real frame's wake-ups through the API"
+    },
+    {
+      "site": "src/frames/power.js:449",
+      "id": "then:this.writing.then#2",
+      "input": "the writes before what the page said about the batteries end",
+      "metadata": "frame name, kind, fresh",
+      "fence": "in the one chain of writes; memory takes it only once it is written",
+      "test": "test/frames/power.test.js: frame battery: a place that cannot be written never keeps the frames from starting"
+    },
+    {
+      "site": "src/frames/power.js:450",
+      "id": "then:written.catch#1",
+      "input": "writing what the page said about the batteries fails",
+      "metadata": "none",
+      "fence": "the request fails with 503; the chain goes on",
+      "test": "test/frames/power.test.js: frame battery: a place that cannot be written never keeps the frames from starting"
     }
   ],
   "none": [],

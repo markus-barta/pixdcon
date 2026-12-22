@@ -6,13 +6,14 @@ import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stack } from "../helpers/openpaper-stack.js";
+import { framePosition } from "../../src/frames/playlist.js";
 import { costOf, FramePower, percentOf, planOf, powerOf, stretches } from "../../src/frames/power.js";
 
 const DAY = 86_400_000;
 const START = Date.parse("2026-12-22T08:00:00Z");
 /** @param {number} percent @returns {number} the voltage of an alkaline set with that much left */
 function voltsFor(percent) {
-  let [low, high] = [3.9, 6.5];
+  let [low, high] = [3.9, 6.7];
   for (let i = 0; i < 40; i++) {
     const middle = (low + high) / 2;
     if (percentOf(middle, "alkaline") < percent) low = middle;
@@ -20,19 +21,21 @@ function voltsFor(percent) {
   }
   return low;
 }
-/** A frame that wakes every 15 minutes and draws on two days of three. Its voltage sags while it draws and recovers after.
- * @param {number} days @param {[number, number, number]} cost percent per wake-up, picture and day */
-function life(days, [wake, picture, day]) {
+/** A frame's life in phases of so many days at an interval, drawing or not. Its voltage sags while it is busy and recovers after.
+ * @param {Array<[number, number, boolean]>} phases @param {[number, number, number]} cost percent per wake-up, picture and day
+ * @param {{sag?: number, start?: number}} [o] volts at 96 pictures a day */
+function life(phases, [wake, picture, day], { sag = 0.12, start = 95 } = {}) {
   /** @type {import("../../src/frames/power.js").Point[]} */
   const points = [];
-  let left = 100, sag = 0, tag = 0;
-  for (let i = 0; i < days * 96 && left > 0; i++) {
-    const draws = Math.floor(i / 96) % 3 !== 1;
-    sag = sag * 0.97 + (draws ? 0.03 : 0);
-    points.push({ at: START + i * 900_000, volts: voltsFor(left) - 0.12 * sag, usb: false, charging: false, tag: String(tag) });
-    left -= wake + day / 96 + (draws ? picture : 0);
-    if (draws) tag++;
-  }
+  let [left, tag, busy, at] = [start, 0, 0, START];
+  for (const [days, interval, draws] of phases)
+    for (let k = 0; k < (days * 1440) / interval && left > 0; k++) {
+      points.push({ at, volts: voltsFor(left) - (sag * busy) / 96, usb: false, charging: false, tag: String(tag) });
+      left -= wake + (day * interval) / 1440 + (draws ? picture : 0);
+      if (draws) tag++;
+      busy = (busy + (draws ? 3 : 0)) * Math.exp(-interval / 480);
+      at += interval * 60_000;
+    }
   return { points, left };
 }
 const frame = { type: "openpaper", settings: { interval_min: 15, night: null }, paused: false };
@@ -53,57 +56,99 @@ test("frame battery (PIXD-218): percent falls with the voltage, for each kind, f
   }
 });
 
-test("frame battery: how often it wakes and draws follows interval, night and pause", () => {
-  assert.deepEqual(planOf({ interval_min: 15, night: null }, false), { wakesPerDay: 96, picturesPerDay: 96, paused: false });
+test("frame battery: how often it wakes and draws is what the schedule does, with night hours, pause and long intervals", () => {
+  for (const interval_min of [5, 15, 60, 180, 500, 720, 1000, 1440])
+    for (const night of [null, { start: "23:00", end: "07:00" }, { start: "13:00", end: "14:30" }]) {
+      let at = START;
+      let count = 0;
+      while ((at = framePosition({ shownAt: at, now: at, intervalMin: interval_min, night, tz: "Europe/Vienna" }).nextAt ?? Infinity) < START + 20 * DAY) count++;
+      const { picturesPerDay } = planOf({ interval_min, night }, false);
+      assert.ok(Math.abs(count / 20 - picturesPerDay) <= Math.max(0.2, picturesPerDay * 0.03), `${interval_min} ${night?.start}: ${count / 20} ${picturesPerDay}`);
+    }
   assert.deepEqual(planOf({ interval_min: 30, night: { start: "23:00", end: "07:00" } }, true), { wakesPerDay: 32, picturesPerDay: 0, paused: true });
-  assert.equal(planOf({ interval_min: 1440, night: { start: "23:00", end: "07:00" } }, false).wakesPerDay, 1);
-  assert.equal(planOf({ interval_min: 2880, night: null }, false).wakesPerDay, 0.5);
+  assert.deepEqual(planOf({ interval_min: 2880, night: null }, false), { wakesPerDay: 1, picturesPerDay: 0.5, paused: false }, "a sleep is never longer than a day");
 });
 
-test("frame battery: the cost is found from days, not from the sag of a busy hour, and the true date lies in the range told", () => {
-  for (const cost of /** @type {Array<[number, number, number]>} */ ([[0.02, 0.05, 0.2], [0.04, 0.1, 0.4], [0.01, 0.03, 0.05]]))
-    for (const days of [3, 7, 10]) {
-      const { points, left } = life(days, cost);
-      if (left < 5) continue;
+test("frame battery: the true date lies in the range told, also after a change of pace and with a deep sag", () => {
+  /** @type {Array<[Array<[number, number, boolean]>, {sag?: number, start?: number}]>} */
+  const lives = [
+    [[[7, 15, true]], {}], [[[1, 15, true], [1, 15, false], [4, 15, true]], {}], [[[30, 1440, true]], {}],
+    [[[15, 60, true], [15, 1440, true]], {}], [[[15, 60, true], [15, 1440, true]], { sag: 0.4 }], [[[3, 15, true], [20, 180, true]], {}],
+  ];
+  for (const cost of /** @type {Array<[number, number, number]>} */ ([[0.02, 0.055, 0.45], [0.01, 0.03, 0.2]]))
+    for (const [phases, o] of lives) {
+      const { points, left } = life(phases, cost, o);
       const now = points[points.length - 1].at;
-      const power = powerOf({ kind: "alkaline", since: START, points }, { ...frame, now });
-      const truly = now + (left / (96 * (cost[0] + cost[1]) + cost[2])) * DAY;
-      assert.ok(power?.empty);
+      const [, interval_min] = phases[phases.length - 1];
+      const power = powerOf({ kind: "alkaline", since: START, points }, { ...frame, settings: { interval_min, night: null }, now });
+      const truly = now + (left / ((1440 / interval_min) * (cost[0] + cost[1]) + cost[2])) * DAY;
+      const said = `${cost} ${JSON.stringify(phases)} ${JSON.stringify(o)}`;
+      assert.ok(power?.empty, said);
       const { from, to, likely } = power.empty;
-      assert.ok(from <= truly && truly <= to, `${cost} after ${days} days: ${[from, truly, to].map((at) => ((at - now) / DAY).toFixed(1))}`);
+      assert.ok(from <= truly && truly <= to, `${said}: ${[from, truly, to].map((at) => ((at - now) / DAY).toFixed(1))}`);
       assert.ok(from <= likely && likely <= to);
-      const found = costOf(points, "alkaline").cost;
-      if (days >= 7) assert.ok(Math.abs(found[0] + found[1] - cost[0] - cost[1]) < 0.3 * (cost[0] + cost[1]), `${cost}: ${found}`);
-      assert.deepEqual(power?.learning, days < 5 ? { reason: "few-days", have: 3, need: 5 } : null);
+      assert.ok(Math.abs(Number(power.percent) - left) < 6, `${said}: ${power.percent} for ${left.toFixed(0)}`);
     }
 });
 
+test("frame battery: the first days say that they are rough; a full set teaches nothing before its voltage falls", () => {
+  const learning = (/** @type {ReturnType<typeof life>} */ { points }) => powerOf({ kind: "alkaline", since: null, points }, { ...frame, now: points[points.length - 1].at })?.learning;
+  assert.deepEqual(learning(life([[3, 15, true]], [0.02, 0.05, 0.4])), { reason: "few-days", have: 2, need: 5 });
+  assert.equal(learning(life([[7, 15, true]], [0.02, 0.05, 0.4])), null);
+  const full = Array.from({ length: 30 }, (_, i) => ({ at: START + i * DAY, volts: 6.8 - i * 0.003, usb: false, tag: String(i) }));
+  const power = powerOf({ kind: "alkaline", since: null, points: full }, { ...frame, settings: { interval_min: 1440, night: null }, now: START + 29 * DAY });
+  assert.deepEqual([power?.percent, power?.learning?.reason, power?.learning?.have], [100, "few-days", 0]);
+  const typical = costOf([], "alkaline").cost;
+  assert.deepEqual(costOf(full, "alkaline").cost, typical);
+  // Eight hours a day on USB: no day can be compared with another.
+  const plugged = Array.from({ length: 8 * 24 }, (_, i) => ({ at: START + i * 3_600_000, volts: i % 24 < 16 ? 6.2 : 6.7, usb: i % 24 >= 16, tag: String(i) }));
+  assert.equal(costOf(plugged, "alkaline").days, 0);
+});
+
+test("frame battery: below the voltage at which the frame stops it is empty, whatever the last days said and the kind is", () => {
+  const points = [4.72, 4.68, 4.64, 4.3, 3.99].map((volts, i) => ({ at: START + i * DAY, volts, usb: false, tag: String(i) }));
+  for (const kind of /** @type {const} */ (["alkaline", null])) {
+    const power = powerOf({ kind, since: null, points }, { ...frame, now: START + 4 * DAY });
+    assert.deepEqual([power?.percent, power?.level, power?.empty?.to], [0, "critical", START + 4 * DAY]);
+  }
+  const falling = powerOf({ kind: "alkaline", since: null, points: points.slice(0, 4) }, { ...frame, now: START + 3 * DAY });
+  assert.ok(Number(falling?.percent) <= 5, `${falling?.percent}`);
+});
+
+test("frame battery: many stretches cost no time", () => {
+  let at = START;
+  const points = Array.from({ length: 20_000 }, (_, i) => ({ at: (at += 3_600_000), volts: i % 24 < 20 ? 6.3 : 6.7, usb: i % 24 >= 20, tag: String(i) }));
+  const before = performance.now();
+  costOf(points, "alkaline");
+  assert.ok(performance.now() - before < 500);
+});
+
 test("frame battery: a shorter interval empties it sooner, a pause later", () => {
-  const { points } = life(6, [0.02, 0.05, 0.2]);
+  const { points } = life([[7, 15, true]], [0.02, 0.05, 0.4]);
   const at = (/** @type {number} */ interval_min, paused = false) => powerOf({ kind: "alkaline", since: null, points }, { ...frame, settings: { interval_min, night: null }, paused, now: points[points.length - 1].at })?.empty?.likely ?? 0;
   assert.ok(at(15) < at(15, true) && at(15) < at(60) && at(60) < at(1440));
 });
 
 test("frame battery: what cannot be known is not told: the kind of batteries, USB, a silent frame", () => {
-  const { points } = life(6, [0.02, 0.05, 0.2]);
+  const { points } = life([[7, 15, true]], [0.02, 0.05, 0.4]);
   const now = points[points.length - 1].at;
   const unknown = powerOf({ kind: null, since: null, points }, { ...frame, now });
   assert.deepEqual([unknown?.percent, unknown?.empty, unknown?.cost, unknown?.level, unknown?.learning], [null, null, null, "unknown", { reason: "kind" }]);
   const plugged = powerOf({ kind: "alkaline", since: null, points: [...points, { at: now + 1, volts: 6.7, usb: true, charging: false }] }, { ...frame, now });
   assert.deepEqual([plugged?.percent, plugged?.empty, plugged?.learning], [null, null, { reason: "usb" }]);
   const silent = powerOf({ kind: "alkaline", since: null, points }, { ...frame, now: now + 3 * DAY });
-  assert.deepEqual([silent?.empty, silent?.learning], [null, { reason: "silent" }]);
+  assert.deepEqual([silent?.empty, silent?.cost, silent?.learning], [null, null, { reason: "silent" }]);
   assert.ok(Number(silent?.percent) > 0);
   assert.equal(powerOf({ kind: null, since: null, points: [] }, { ...frame, now }), null);
 });
 
 test("frame battery: a charge or another set in between is no saving", () => {
-  const { points } = life(4, [0.02, 0.05, 0.2]);
+  const { points } = life([[4, 15, true]], [0.02, 0.05, 0.4]);
   const later = points.map((p) => ({ ...p, at: p.at + 4 * DAY + 900_000 }));
   assert.equal(stretches([...points, ...later]).length, 2);
   assert.equal(stretches([...points.slice(0, 5), { at: points[5].at, volts: 6.7, usb: true }, ...points.slice(6)]).length, 2);
   const [wake, picture] = costOf([...points, ...later], "alkaline").cost;
-  assert.ok(wake + picture > 0.045 && wake + picture < 0.1, `${wake} ${picture}`);
+  assert.ok(wake + picture > 0.05 && wake + picture < 0.1, `${wake} ${picture}`);
 });
 
 test("frame battery: an Inkplate's own percentage and estimate are taken as they are", () => {
@@ -112,6 +157,8 @@ test("frame battery: an Inkplate's own percentage and estimate are taken as they
   assert.deepEqual([power?.percent, power?.estimated, power?.level, power?.batteries, power?.cost, power?.plan, power?.learning], [88, false, "ok", null, null, null, null]);
   assert.equal(power?.empty?.from, START + 2 * DAY + 162_918 * 60_000);
   assert.equal(power?.empty?.to, START + 285_114 * 60_000);
+  const charged = [...[0, 1, 2].map((i) => ({ at: START + i * DAY, percent: 5 - i, left: 1440 })), { at: START + 2.5 * DAY, percent: 99, left: 300_000 }];
+  assert.equal(powerOf({ kind: null, since: null, points: charged }, { type: "inkplate", settings: {}, paused: false, now: START + 3 * DAY })?.empty?.from, START + 2.5 * DAY + 300_000 * 60_000, "nothing from before the charge");
 });
 
 test("frame battery: the record survives a restart and a line torn by a power cut; new batteries start it anew, and keep their kind", async () => {
@@ -124,7 +171,7 @@ test("frame battery: the record survives a restart and a line torn by a power cu
   assert.equal(power.of("op", client), null);
   await power.batteries("op", { kind: "alkaline" });
   assert.equal(power.of("op", client)?.learning?.reason, "few-days", "told before it woke");
-  const { points } = life(1, [0.02, 0.05, 0.2]);
+  const { points } = life([[1, 15, true]], [0.02, 0.05, 0.4]);
   for (const point of points) { power.woke("op", point); power.woke("op", point); }
   power.woke("op", { at: START + 2 * DAY });
   await power.stop();
@@ -152,11 +199,11 @@ test("frame battery: the record survives a restart and a line torn by a power cu
   assert.equal((await open()).of("ink", { type: "inkplate", settings: {} }), null);
 });
 
-test("frame battery: a frame that reports often is recorded when something changed, or every six hours", async () => {
+test("frame battery: a frame that reports often is recorded when something changed, or every hour", async () => {
   const power = new FramePower({ dir: await mkdtemp(join(tmpdir(), "power-")), clock: clock(START), logger: quiet().logger });
   await power.load([]);
-  for (let i = 0; i < 24 * 60; i++) power.told("ipad", { at: START + i * 60_000, percent: i < 600 ? 98 : 97, charging: false });
-  assert.deepEqual(power.curve("ipad").map(({ at, percent }) => [(at - START) / 3_600_000, percent]), [[0, 98], [6, 98], [10, 97], [16, 97], [22, 97]]);
+  for (let i = 0; i < 4 * 60; i++) power.told("ipad", { at: START + i * 60_000, percent: i < 90 ? 98 : 97, charging: false });
+  assert.deepEqual(power.curve("ipad").map(({ at, percent }) => [(at - START) / 3_600_000, percent]), [[0, 98], [1, 98], [1.5, 97], [2.5, 97], [3.5, 97]]);
   await power.stop();
 });
 
@@ -186,4 +233,38 @@ test("frame battery: a real frame's wake-ups through the API: one point each, a 
   const fresh = (await s.call("POST", "/api/v2/frames/clients/paper/power", { batteries: { fresh: true } })).body.power;
   assert.deepEqual([fresh.percent, fresh.record.wakes, fresh.batteries.kind], [null, 0, "alkaline"]);
   assert.equal((await s.call("GET", "/api/v2/frames/clients/nobody/power")).status, 404);
+});
+
+test("frame battery: a place that cannot be written never keeps the frames from starting; what the page says is refused then, not lost", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "power-"));
+  await writeFile(join(dir, "power"), "in the way");
+  const { said, logger } = quiet();
+  const power = new FramePower({ dir, clock: clock(START), logger });
+  await power.load(["op"]);
+  power.woke("op", { at: START, volts: 6.2, usb: false });
+  await power.stop();
+  const client = { type: "openpaper", settings: { interval_min: 15 } };
+  assert.equal(power.of("op", client)?.volts, 6.2);
+  assert.ok(said.length >= 2);
+  await assert.rejects(power.batteries("op", { fresh: true }));
+  assert.equal(power.of("op", client)?.record.wakes, 1, "the record is not started anew");
+});
+
+test("frame battery: an Inkplate's report without a battery repeats no old reading; a failed fetch is no picture; a name used again starts anew", async (t) => {
+  const s = await stack(t);
+  const { clients } = s.frames();
+  clients.clients.set("ink", /** @type {any} */ ({ ...structuredClone(clients.get("paper")), type: "inkplate", commands: [], tokenSha256: "" }));
+  clients.report("ink", { battery: { v: 4.1, pct: 70, left_min: 9000 } });
+  s.clock.advance(7 * 3_600_000);
+  clients.report("ink", { done: [] });
+  assert.equal(clients.power.curve("ink").length, 1);
+  const { power } = clients;
+  ["a", "", "b"].forEach((tag, i) => power.woke("paper", { at: START + i * 1000, volts: 6.2, usb: false, tag }));
+  assert.equal(power.of("paper", clients.get("paper"))?.record.pictures, 1);
+  await s.call("DELETE", "/api/v2/frames/clients/paper");
+  await power.stop();
+  await writeFile(join(s.dir, "power", "paper.jsonl"), '{"at":1,"volts":5}\n{"at":2}\n');
+  await s.call("POST", "/api/v2/frames/openpaper", { name: "paper", room: "Room" });
+  await s.restart();
+  assert.equal(s.frames().clients.power.of("paper", s.frames().clients.get("paper")), null);
 });

@@ -1036,6 +1036,8 @@ export class FrameClients {
   /** A new frame starts without the photos that are hidden on every frame there is, also when that was said frame by
    * frame; the others' own lists stay as they are. @param {string} name */
   #startWithout(name) {
+    // An earlier frame of that name has left no battery record behind, also when its file could not be removed then.
+    this.power.forget(name);
     const lists = [...this.clients.keys()].filter((other) => other !== name).map((other) => this.hidden.frames.get(other) ?? new Map());
     if (!lists.length) return;
     const own = new Map([...lists[0]].filter(([key]) => lists.every((list) => list.has(key))).map(([key]) => [key, Math.max(...lists.map((list) => list.get(key) ?? 0))]));
@@ -1597,14 +1599,14 @@ export class FrameClients {
         chosen.beforeChoice = null;
       }
     }
-    this.#tellPower(name, client, now);
+    this.#tellPower(name, body, now);
     this.#dirty("state");
     return client;
   }
 
-  /** @param {string} name @param {ClientRecord} client @param {number} at */
-  #tellPower(name, client, at) {
-    const battery = /** @type {{v?: number, pct?: number, charging?: boolean, leftMin?: number}} */ (client.state?.battery ?? {});
+  /** Only what this report itself says: the state keeps older values. @param {string} name @param {Record<string, unknown>} body @param {number} at */
+  #tellPower(name, body, at) {
+    const battery = /** @type {{v?: number, pct?: number, charging?: boolean, leftMin?: number}} */ (normaliseState(body, null).battery);
     this.power.told(name, { at, volts: battery.v, percent: battery.pct, charging: battery.charging, left: battery.leftMin });
   }
 

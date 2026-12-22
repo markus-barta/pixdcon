@@ -487,8 +487,9 @@ signal, and a short tag of the picture it holds, so a drawn picture shows at the
 it `power` in the frame view says how full it is, what a wake-up, a picture and a day cost, and when
 it is likely empty, as a range. OpenPaper's percentage needs the kind of batteries (`POST
 /api/v2/frames/clients/:name/power`, also for "new ones put in", which starts the record anew). The
-cost begins with typical figures and moves to the frame's own over the first days: frequent pictures
-push the voltage down further than the charge, so days are compared, not hours. `GET …/power` has
+cost begins with typical figures and moves to the frame's own over the first days. Frequent pictures
+push the voltage down further than the charge, so days are compared, not hours, and that sag is
+worked out beside the cost. A record that cannot be written never keeps a frame from its pictures. `GET …/power` has
 the record for a curve. Removing a frame removes its record.
 
 `POST /api/v2/frames/clients/<name>/commands` with `{"name": "pause"}` or `{"name": "resume"}`:

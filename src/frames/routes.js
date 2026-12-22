@@ -525,17 +525,21 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("POST", "/api/v2/frames/clients/:name/power", async (ctx) => {
     checkName(ctx.params.name);
+    const { kind, fresh } = /** @type {any} */ ((await ctx.body()).batteries ?? {});
     const client = clients.get(ctx.params.name);
     if (client.type !== "openpaper") throw new HttpError(409, "wrong_type", "This frame tells its own battery");
-    const { kind, fresh } = /** @type {any} */ ((await ctx.body()).batteries ?? {});
     if ((kind === undefined && fresh === undefined) || (kind !== undefined && !isKind(kind)) || (fresh !== undefined && fresh !== true))
       throw new HttpError(400, "invalid_request", "batteries must name a kind (alkaline, lithium or nimh), or fresh: true, or both");
-    await clients.power.batteries(ctx.params.name, { ...(kind ? { kind } : {}), ...(fresh ? { fresh: true } : {}) });
+    try {
+      await clients.power.batteries(ctx.params.name, { ...(kind ? { kind } : {}), ...(fresh ? { fresh: true } : {}) });
+    } catch {
+      throw new HttpError(503, "not_saved", "That could not be saved; try again");
+    }
     return server.answer({ power: clients.power.of(ctx.params.name, client) });
   }, {
     summary: "Say which batteries are in an OpenPaper, or that new ones were put in: its record starts anew then",
     body: '{batteries: {kind?: "alkaline"|"lithium"|"nimh", fresh?: true}}',
-    ok: "{power}: its figures come with the frame's next wake-up", errors: "400 invalid_request, 404 unknown_client, 409 wrong_type (OpenPaper only)",
+    ok: "{power}: its figures come with the frame's next wake-up", errors: "400 invalid_request, 404 unknown_client, 409 wrong_type (OpenPaper only), 503 not_saved",
   });
 
   server.route("GET", "/api/v2/frames/render-cache", () =>
