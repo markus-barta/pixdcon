@@ -328,7 +328,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/clients.js:1550",
+      "site": "src/frames/clients.js:1555",
       "id": "listener:signal.addEventListener(\"abort\")#1",
       "input": "the frame's command poll request went away",
       "metadata": "the poll entry in polls",
@@ -336,7 +336,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1551",
+      "site": "src/frames/clients.js:1556",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -344,7 +344,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/clients.js:1551",
+      "site": "src/frames/clients.js:1556",
       "id": "then:this.deps.clock.sleep().then#2",
       "input": "the long poll's wait (up to 30 s) ends or is woken",
       "metadata": "the poll entry identity in polls",
@@ -1223,7 +1223,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: a disk that refuses the file is said"
     },
     {
-      "site": "src/frames/sent-photos.js:532",
+      "site": "src/frames/sent-photos.js:533",
       "id": "timer:clock.sleep#1",
       "input": "the next draft is a day old, or a file that could not be deleted is due again",
       "metadata": "its AbortController, the store's one timer",
@@ -1231,7 +1231,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: a draft goes after a day although no frame ever fetches"
     },
     {
-      "site": "src/frames/sent-photos.js:532",
+      "site": "src/frames/sent-photos.js:533",
       "id": "then:clock.sleep().then#1",
       "input": "that sleep is over",
       "metadata": "whether it elapsed; its AbortController",
@@ -1239,7 +1239,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: a file that cannot be deleted is said and tried again"
     },
     {
-      "site": "src/frames/sent-photos.js:609",
+      "site": "src/frames/sent-photos.js:610",
       "id": "then:work.catch#1",
       "input": "deleting the files of sent photos, or letting go of a photo's renders and faces, failed",
       "metadata": "the photo's id, never used again",
@@ -1248,7 +1248,7 @@
       "test": "test/frames/sent-photo.test.js: sent photo: at start the files and the records agree again"
     },
     {
-      "site": "src/frames/sent-photos.js:610",
+      "site": "src/frames/sent-photos.js:611",
       "id": "then:work.catch().finally#1",
       "input": "such a deletion is through",
       "metadata": "the set of deletions that run",

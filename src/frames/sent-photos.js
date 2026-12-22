@@ -506,11 +506,12 @@ export class SentPhotos {
   }
 
   /** How long a sent photo is kept, the one place that says so. One that could not be read stays until it is removed
-   * or another is sent, whatever the policy: the page says so for as long.
+   * or another is sent, whatever the policy: the page says so for as long. Removing the last one makes none before it
+   * the last one again (`replaced`).
    * @param {import("./clients.js").ClientRecord} client @param {SentPhoto[]} sent */
   #kept(client, sent) {
     const kept = this.deps.clients.photosInUse(client);
-    const latest = sent.findLast((photo) => photo.sentAt !== null);
+    const latest = sent.findLast((photo) => photo.sentAt !== null && !photo.replaced);
     if (latest && (this.policy.keepLast || undecodable(client, latest.guid))) kept.add(latest.guid);
     const drafts = sent.filter((photo) => photo.sentAt === null && this.deps.clock.now() - photo.at < DRAFT_MS);
     for (const { guid } of drafts.slice(-MAX_DRAFTS)) kept.add(guid);

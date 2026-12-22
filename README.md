@@ -704,7 +704,7 @@ or a long one: a decode that runs stops for it and starts again after it. The de
 pixdcon keeps a new JPEG in `frames/sent/` (folder 0700, files 0600): upright, sRGB, at most
 3200 px, without EXIF, GPS or any other metadata. The file as it was uploaded is deleted at once; when that fails it is
 tried again every ten minutes. It keeps the photo last sent (`keepLast`), so that it can be sent again,
-and an older one only while the frame or a pending choice still names it. An upload that was never sent goes
+and an older one only while the frame or a pending choice still names it; removing the last one brings no older one back. An upload that was never sent goes
 when its page closes, at the latest after a day; at most four of them are kept per frame. A restart keeps all of
 this. How long a photo stays is decided in one place (`#kept` in `src/frames/sent-photos.js`).
 A file is deleted only after a `clients.json` that no longer names it is on disk. When `clients.json` is missing or

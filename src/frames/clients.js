@@ -78,7 +78,7 @@ export const OPENPAPER_TEST_MIN_MILLIVOLTS = 9000;
 /** @typedef {{etag:string, pictureRevision:number, hiddenRev:number, key?:string, geometry?:string, upgrade?:boolean, validatedAt?:number}} PictureOffer */
 /** @typedef {{id:number, kind:string, at:number, etag:string|null, sentAt?:number|null, deliveredAt:number|null, target?:PictureTarget, cancelled?:boolean}} PictureAction */
 /** @typedef {{guid: string, taken?: string}} AlbumPlace */
-/** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number, taken?: string}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft. `taken`: the day it was taken, only while it is drawn (sent-photos.js SENT_POLICY). It stands here and nowhere else: not in the source's fingerprint, not in a pointer */
+/** @typedef {{guid: string, at: number, sentAt: number|null, width: number, height: number, bytes: number, taken?: string, replaced?: true}} SentPhoto `sentAt`: when it was last chosen for the frame; null for a draft. `replaced`: another was sent after it, so it is never again the last one, also when that other one is removed. `taken`: the day it was taken, only while it is drawn (sent-photos.js SENT_POLICY). It stands here and nowhere else: not in the source's fingerprint, not in a pointer */
 /** @typedef {Pick<ClientRecord,"current"|"playlist"|"testCard"|"comparisonPhoto"|"retryButton"|"pictureActions"|"lastPicture"|"validatedPicture"|"nextFetchAt">} Playback */
 
 /**
@@ -1080,7 +1080,12 @@ export class FrameClients {
     const client = this.get(name);
     const photo = client.sent?.find((one) => one.guid === guid);
     if (!photo) return;
-    client.sent = [...(client.sent ?? []).filter((one) => one !== photo), { ...photo, sentAt: this.deps.clock.now() }];
+    const own = { ...photo, sentAt: this.deps.clock.now() };
+    delete own.replaced;
+    client.sent = [
+      ...(client.sent ?? []).filter((one) => one !== photo).map((one) => (one.sentAt === null ? one : { ...one, replaced: /** @type {const} */ (true) })),
+      own,
+    ];
     this.#dirty();
   }
 
@@ -1600,12 +1605,14 @@ export class FrameClients {
       ...(client.type === "openpaper" ? {
         photoLooks: client.photoLooks ?? {},
         // Newest first: a draft of the page, on its way, on the frame, or past (kept to be sent again); broken: its
-        // file cannot be read.
-        sent: (client.sent ?? []).map(({ guid, at, sentAt, width, height }) => ({
-          guid, at, sentAt, width, height,
-          state: undecodable(client, guid) ? "broken" : sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
-            : committed.current?.guid === guid ? "showing" : "past",
-        })).reverse(),
+        // file cannot be read. One that was replaced is told of only while the frame has it or waits for it: what a
+        // wake alone still names is about to be deleted and is no offer to send it again.
+        sent: (client.sent ?? []).filter(({ guid, replaced }) => !replaced || committed.playlist.next === guid || committed.current?.guid === guid)
+          .map(({ guid, at, sentAt, width, height }) => ({
+            guid, at, sentAt, width, height,
+            state: undecodable(client, guid) ? "broken" : sentAt === null ? "draft" : committed.playlist.next === guid ? "waiting"
+              : committed.current?.guid === guid ? "showing" : "past",
+          })).reverse(),
         testCard: committed.testCard === true,
         testMode: client.testMode && client.testMode.until > this.deps.clock.now() ? { startedAt: client.testMode.startedAt, until: client.testMode.until } : null,
         nextFetchAt: committed.nextFetchAt ?? null,
@@ -1692,9 +1699,10 @@ const sentPhoto = (v) =>
   v && typeof v.guid === "string" && /^sent-[0-9a-f]{32}$/.test(v.guid) && Number.isFinite(v.at) &&
   (v.sentAt === null || Number.isFinite(v.sentAt)) && [v.width, v.height, v.bytes].every((n) => Number.isSafeInteger(n) && n > 0);
 
-/** Its date, if it has one, is a day (sent-photos.js takenDay). @param {SentPhoto} photo @returns {SentPhoto} */
-function datedSent({ taken, ...photo }) {
-  return typeof taken === "string" && /^\d{4}-\d\d-\d\d$/.test(taken) ? { ...photo, taken } : photo;
+/** Its date, if it has one, is a day (sent-photos.js takenDay), and it was replaced or not. @param {SentPhoto} photo @returns {SentPhoto} */
+function datedSent({ taken, replaced, ...photo }) {
+  const day = typeof taken === "string" && /^\d{4}-\d\d-\d\d$/.test(taken) ? { taken } : {};
+  return { ...photo, ...day, ...(replaced === true ? { replaced } : {}) };
 }
 
 /**

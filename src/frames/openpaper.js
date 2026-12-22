@@ -528,7 +528,7 @@ export class OpenPaperFrames {
       ? c.current.guid : null;
     const choice = c.playlist.next && visible.has(c.playlist.next) ? c.playlist.next : null;
     const compared = c.comparisonPhoto;
-    const card = c.testCard && (!compared || readable.includes(compared) || open.some(p => p.guid === compared))
+    const card = c.testCard && (!compared || (sent.includes(compared) && !passed.has(compared)) || open.some(p => p.guid === compared))
       ? compared ?? "test-card" : null;
     return { permitted, visible, current, choice, card };
   }

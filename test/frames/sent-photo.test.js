@@ -1799,3 +1799,64 @@ test("sent photo: used again after its file was damaged it is called damaged, an
   assert.deepEqual([copy.status, copy.body.look, copy.body.cropped], [201, null, false]);
   assert.deepEqual(await readFile(join(s.dir, "sent", `${copy.body.guid}.jpg`)), whole);
 });
+
+// --- PIXD-197, round 3 -----------------------------------------------------------------------------------------------
+
+for (const moment of /** @type {const} */ (["while the one before is on the frame", "before the wake after it", "after the wake after it", "after a restart"]))
+  test(`sent photo: removing the last one makes the one before it neither the last one nor kept: ${moment} (PIXD-197)`, async (t) => {
+    const s = await shown(t);
+    const before = await send(s);
+    await timer(s);
+    assert.equal(s.current()?.guid, before);
+    const last = await send(s);
+    if (moment !== "while the one before is on the frame") {
+      await timer(s);
+      assert.equal(s.current()?.guid, last);
+      await keeps(s, [before, last]); // this wake may still ask again from where it started
+    }
+    if (moment === "after the wake after it") {
+      await timer(s);
+      await keeps(s, [last]);
+    }
+    if (moment === "after a restart") await s.restart();
+    assert.equal((await s.call("DELETE", `${page}/photos/${last}`)).status, 200);
+    assert.deepEqual((await view(s)).sent.map((/** @type {any} */ photo) => [photo.guid, photo.state]),
+      moment === "while the one before is on the frame" ? [[before, "showing"]] : [], "no older one is offered");
+    for (let i = 0; i < 3; i++) await timer(s);
+    await keeps(s, []);
+  });
+
+test("sent photo: one that was replaced and is sent again is the last one again (PIXD-197)", async (t) => {
+  const s = await shown(t);
+  const first = await send(s);
+  await timer(s);
+  const second = await send(s);
+  await choose(s, first);
+  assert.deepEqual((await view(s)).sent.map((/** @type {any} */ photo) => [photo.guid, photo.state]), [[first, "waiting"]]);
+  await keeps(s, [first]);
+  assert.notEqual(first, second);
+  for (let i = 0; i < 4; i++) await timer(s);
+  await keeps(s, [first]);
+  assert.deepEqual((await view(s)).sent.map((/** @type {any} */ photo) => photo.state), ["past"]);
+});
+
+test("sent photo: without an album a comparison of one that is passed by stays ended, also when it is asked for again (PIXD-197)", async (t) => {
+  const s = await stack(t);
+  s.album.setSource(null);
+  await s.patch({ interval_min: 30, night: null });
+  const guid = await send(s);
+  await s.device.wake();
+  assert.equal(s.current()?.guid, guid);
+  const op = s.frames().openpaper;
+  const card = () => op.playback("paper").card;
+  await s.call("POST", `${page}/comparison-card`);
+  assert.equal(card(), guid);
+  await unreadable(s, guid);
+  await op.jobs.clear();
+  await s.patch({ saturation: 1.3 });
+  for (let i = 0; i < 6 && !op.passedBy("paper").has(guid); i++) await timer(s);
+  assert.equal(op.passedBy("paper").has(guid), true);
+  await s.call("POST", `${page}/comparison-card`);
+  assert.equal(card(), null);
+  assert.equal(s.current()?.guid, guid, "the photo itself stays");
+});
