@@ -576,17 +576,7 @@ export function orientGlyph(angle) {
   return `<svg class="og" viewBox="0 0 20 20" aria-hidden="true"><g transform="rotate(${Number(angle) || 0} 10 10)"><rect x="2.5" y="4.5" width="15" height="11" rx="1.5"/><path d="M7.5 12.8h5"/></g></svg>`;
 }
 
-/**
- * How many photos are hidden, and the way to them (PIXD-200): one line of the album's card. The list that stood
- * here (PIXD-139: a line per photo and place, each with Show again) is the chooser's hiding view now, opened by this
- * line on the hidden photos. A photo hidden in two places is one photo; one the album no longer has is not counted
- * (it is in no grid; the hiding view says how many those are).
- *
- * @param {Array<{guid: string, scope: "all"|"frame", frame: string|null, at: number, taken: string|null}>} hidden GET /api/v2/frames `hidden`
- * @returns {string} HTML, "" when no photo of the album is hidden
- */
-export function hiddenSummaryHtml(hidden) {
-  const n = new Set(hidden.filter((row) => row.taken !== null).map((row) => row.guid)).size;
-  if (!n) return "";
-  return `<span><b class="num">${grouped(n)}</b> ${n === 1 ? "photo" : "photos"} hidden</span><button class="link" type="button" data-act="show-again" aria-haspopup="dialog">Show again…</button>`;
+/** @param {string} guid @param {boolean} [large] @returns {string} the address of a photo's picture: small, as a tile has it, or large */
+export function thumbSrc(guid, large = false) {
+  return `/api/v2/frames/photos/${encodeURIComponent(guid)}.jpg${large ? "?size=large" : ""}`;
 }

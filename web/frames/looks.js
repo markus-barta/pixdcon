@@ -222,7 +222,7 @@ function looksHtml(uid, frame) {
     })
     .join("");
   return `<div class="lk-row fs-row" data-key="look" data-kind="enum" data-radio="${id}">
-    <div class="lk-top"><span class="lk-h"><span class="fs-label" id="${id}-l">Look for all photos</span><span class="fs-mark" role="status"></span></span><span class="fs-hint">The frame's look: every photo gets it, unless it has its own (Look for this photo, under the picture or in Choose a photo).</span><span class="fs-hint">A look sets the inks, the mixing and the tone in one step. Each sample is the photo on the frame as the panel shows it from a distance; the circle shows its ink dots.</span><span class="fs-hint lk-of"></span></div>
+    <div class="lk-top"><span class="lk-h"><span class="fs-label" id="${id}-l">Look for all photos</span><span class="fs-mark" role="status"></span></span><span class="fs-hint">The frame's look: every photo gets it, unless it has its own (Look for this photo, under the picture or on the Photos page).</span><span class="fs-hint">A look sets the inks, the mixing and the tone in one step. Each sample is the photo on the frame as the panel shows it from a distance; the circle shows its ink dots.</span><span class="fs-hint lk-of"></span></div>
     <div class="lk-grid" role="radiogroup" aria-labelledby="${id}-l">${cards}</div>
   </div>`;
 }
@@ -320,4 +320,21 @@ export function methodRules(dither, prepare) {
       ? { off: true, hint: `${methodOf(dither).name} always uses the ink mixtures.` }
       : { off: false, hint: prepare === "mixtures" ? "Colours are chosen from the ink mixtures measured on this panel." : "Each ink by its measured colour." },
   };
+}
+
+/**
+ * "Look for this photo": the field that gives one photo its own look, or the frame's again (its first choice;
+ * frames.js names the frame's look on it and sets what is chosen). One control and one request
+ * (`PATCH …/photos/<guid>/look`) wherever a single photo's look is set: in the gallery's view of one photo (gallery.js),
+ * and under an OpenPaper frame's picture for the photo drawn there (PIXD-193). It takes a choice once frames.js
+ * says for which photo.
+ *
+ * @param {any} frame @param {string} cls the select's class, which says whose photo it is for
+ * @returns {string} HTML, "" for a frame without looks
+ */
+export function lookFieldHtml(frame, cls) {
+  if (frame.type !== "openpaper" || !Array.isArray(frame.schema?.look?.values)) return "";
+  return `<label class="lk-photo"><span>Look for this photo</span><span class="select"><select class="${cls}" data-name="${esc(frame.name)}" disabled><option value="">As the frame</option>${frame.schema.look.values
+    .map((/** @type {string} */ look) => `<option value="${esc(look)}">${esc(lookOf(look).name)}</option>`)
+    .join("")}</select>${icon("down", "")}</span></label>`;
 }

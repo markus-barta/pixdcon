@@ -2,7 +2,7 @@
  * Photos sent to one OpenPaper frame (PIXD-174): a single photo, uploaded on the page, that the frame shows at a
  * next fetch without its ever joining the album.
  *
- * A sent photo is one more photo with an id of its own ("sent-" and 32 random hex digits), and "Choose a photo"
+ * A sent photo is one more photo with an id of its own ("sent-" and 32 random hex digits), and "Show next"
  * delivers it. `behind(album)` gives OpenPaper an album whose `photo(id)` knows it too, while `photos()` stays the
  * album alone: so key, crop, look, render, cache and preview work on it as on any photo, and the rotation, the
  * numbers, the chooser and every other frame never see it.

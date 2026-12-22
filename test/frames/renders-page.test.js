@@ -1,7 +1,7 @@
 /**
  * The OpenPaper frame's looks, mixing methods, comparison and renders in the
  * page (PIXD-190; web/frames/looks.js, renders.js, and their wiring in
- * frames.js, settings.js, picker.js, openpaper.js and parts.js): every new
+ * frames.js, settings.js, gallery.js, openpaper.js and parts.js): every new
  * section in every state it can be in, from the answers the frames API
  * gives (test/contract/frames-api.test.js pins those).
  *
@@ -45,7 +45,6 @@ const openpaper = await import(new URL("../../web/frames/openpaper.js", import.m
 /** @type {any} */
 const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
-const picker = await import(new URL("../../web/frames/picker.js", import.meta.url).href);
 
 const webRoot = resolve(fileURLToPath(new URL("../../web", import.meta.url)));
 const quiet = { debug() {}, info() {}, warn() {}, error() {} };
@@ -791,7 +790,7 @@ test("Render cache section: how full, the photos with their renders as chips, th
   assert.match(cacheHtml(stats, { total: 1, photos: [{ guid: 'x"<y', taken: "2026-01-01", bytes: 1, renders: [{ key: "k", look: "<i>", mixing: "none", kind: "photo", frames: [] }] }] }, view), /data-guid="x&quot;&lt;y"[\s\S]*|&lt;i&gt;/);
 });
 
-test("photo chooser (OpenPaper): each tile says which renders the photo has, the picked photo what choosing it does, and it takes a look of its own", async () => {
+test("gallery (OpenPaper): a photo's renders in words, what choosing it does, and a look of its own: one queue per photo", async () => {
   const { tileRenders, pickedText } = renders;
   // A photo's line: the render that fits this frame's look first and marked, the rest counted; or that it has none.
   const fits = [{ look: "natural", mixing: "feedback", kind: "photo", fits: false }, { look: "natural", mixing: "jarvis-judice-ninke", kind: "photo", fits: true }, { look: "vivid", mixing: "jarvis-judice-ninke", kind: "photo", fits: false }];
@@ -802,162 +801,85 @@ test("photo chooser (OpenPaper): each tile says which renders the photo has, the
   assert.equal(pickedText(fits, 14_000), "rendered: it comes on the frame's next fetch");
   assert.equal(pickedText([fits[0]], 14_000), "rendered first, about 14 s, then it comes on a fetch");
   assert.equal(pickedText([], undefined), "rendered first, then it comes on a fetch", "no figure without a render to go by");
-  // The list: an OpenPaper answer's renders go with their photos (none: an empty list); another frame's photos carry none.
-  const photos = [{ guid: "AAAA-1", taken: "2026-08-14" }, { guid: "AAAA-2", taken: "2026-08-03" }];
-  assert.deepEqual(picker.pickerPhotos(photos, { "AAAA-2": [fits[1]] }), [{ guid: "AAAA-1", taken: "2026-08-14", renders: [] }, { guid: "AAAA-2", taken: "2026-08-03", renders: [fits[1]] }]);
-  assert.deepEqual(picker.pickerPhotos(photos, {}), photos.map((photo) => ({ ...photo, renders: [] })));
-  assert.deepEqual(picker.pickerPhotos(photos), photos);
-  assert.deepEqual(picker.pickerPhotos(photos, ["x"]), photos, "only a map of renders counts");
-  // A tile of a photo that carries its renders has the two slots; the others are as they were.
-  const plain = picker.tilesHtml(photos, 0, "living-room");
-  const withRenders = picker.tilesHtml(picker.pickerPhotos(photos, {}), 0, "living-room");
-  assert.doesNotMatch(plain, /pp-rk|pp-own/);
-  assert.equal(withRenders, plain.replaceAll('<span class="pp-badge"></span></span></button>', '<span class="pp-own"></span><span class="pp-badge"></span></span><span class="pp-rk"></span></button>'));
-  // The dialog: an OpenPaper frame's has "Look for this photo" with the frame's looks; another frame's has not.
-  const dialog = picker.pickerHtml(paper(), "fx1");
-  assert.match(dialog, /<label class="pp-look"><span>Look for this photo<\/span><span class="select"><select class="pp-look-s" data-name="living-room" disabled><option value="">As the frame<\/option><option value="natural">Natural<\/option><option value="vivid">Vivid<\/option>.*<option value="grain">Grain<\/option><\/select>/);
-  assert.equal((dialog.match(/<option /g) ?? []).length, 10);
-  assert.doesNotMatch(picker.pickerHtml({ name: "inkplate6", type: "inkplate" }, "fx2"), /pp-look/);
-  // The page fills the tile's slots and names it for a screen reader; its own look stands beside its date.
+  // "Look for this photo": with the frame's looks for an OpenPaper frame, not there for another.
+  const field = looks.lookFieldHtml(paper(), "gv-look");
+  assert.match(field, /^<label class="lk-photo"><span>Look for this photo<\/span><span class="select"><select class="gv-look" data-name="living-room" disabled><option value="">As the frame<\/option>/);
+  assert.equal((field.match(/<option /g) ?? []).length, 10);
+  assert.equal(looks.lookFieldHtml({ name: "inkplate6", type: "inkplate" }, "gv-look"), "");
+  // One PATCH of the photo's route, sent from one place; the answer is the frame's at once.
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  const slots = { ".pp-rk": fakeEl(), ".pp-own": fakeEl() };
-  const tile = { querySelector: (/** @type {".pp-rk"|".pp-own"} */ selector) => slots[selector] };
-  const data = { types: { openpaper: { looks: PRESETS } } };
-  const paintPickerTile = runInNewContext(`${functionSource(source, "paintPickerTile")}\npaintPickerTile`, { data, setHtml, tileRenders, lookOf: looks.lookOf });
-  const card = { frame: paper({ photoLooks: { "AAAA-2": "vivid" } }) };
-  assert.equal(paintPickerTile(card, tile, { guid: "AAAA-1", renders: fits }, "Photo taken 14 Aug 2026, on the frame now"), "Photo taken 14 Aug 2026, on the frame now, rendered for this frame's look");
-  assert.equal(slots[".pp-rk"].innerHTML, tileRenders(fits, PRESETS).html);
-  assert.equal(slots[".pp-own"].textContent, "");
-  assert.equal(paintPickerTile(card, tile, { guid: "AAAA-2", renders: [] }, "Photo taken 3 Aug 2026"), "Photo taken 3 Aug 2026, not rendered yet, its own look: Vivid");
-  assert.equal(slots[".pp-own"].textContent, " · Vivid");
-  assert.equal(paintPickerTile(card, tile, { guid: "AAAA-3" }, "Photo"), "Photo", "a photo without the list of its renders is left as it is");
-  // The picked photo's own look: one PATCH of the photo's route (sent from one place), the answer shown at once, the
-  // list's renders asked for quietly; the field is the frame's look until a photo is picked.
-  // (PIXD-193: the save itself, savePhotoLook, is shared with "Look for this photo" under the picture; the chooser's
-  // setPhotoLook is what is said and asked for around it.)
-  const setPhotoLook = functionSource(source, "setPhotoLook");
-  const savePhotoLook = functionSource(source, "savePhotoLook");
-  const sendPhotoLook = functionSource(source, "sendPhotoLook");
-  assert.match(sendPhotoLook, /return call\("PATCH", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/photos\/\$\{encodeURIComponent\(guid\)\}\/look`, \{ look \}\);/);
-  assert.match(savePhotoLook, /const answer = await sendPhotoLook\(name, guid, mine\.want\);/);
-  assert.match(setPhotoLook, /const failed = await savePhotoLook\(card, guid, select\.value \|\| null\);/);
+  const [savePhotoLook, sendPhotoLook] = [functionSource(source, "savePhotoLook"), functionSource(source, "sendPhotoLook")];
   assert.equal((source.match(/sendPhotoLook\(/g) ?? []).length, 3, "its definition, the save, and the comparison's winner: no other place sends a photo's look");
-  assert.match(setPhotoLook, /const list = await call\("GET", `\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/photos`\);\s*if \(card\.picker\) for \(const photo of card\.picker\.photos\) if \(Array\.isArray\(photo\.renders\)\) photo\.renders = list\.renders\?\.\[photo\.guid\] \?\? \[\];/);
-  /** The chooser's look, run from the page's source: requests are recorded, and a PATCH may be held or failed. */
+  /** The save, run from the page's source: requests are recorded, and a PATCH may be held or failed. */
   const lookRig = () => {
     /** @type {Array<[string, string, unknown]>} */
     const requests = [];
-    /** @type {Array<{path: string, release: (fail?: string) => void}>} */
+    /** @type {Array<(fail?: string) => void>} */
     const held = [];
-    const state = { hold: false, fail: "", painted: 0, refreshed: 0 };
-    const run = runInNewContext(`${sendPhotoLook}\n${savePhotoLook}\n${functionSource(source, "lookNoteOnCard")}\n${setPhotoLook}\nsetPhotoLook`, {
-      data: null, cards: new Map(),
+    const state = { hold: false, fail: "" };
+    const run = runInNewContext(`${sendPhotoLook}\n${savePhotoLook}\nsavePhotoLook`, {
       call: async (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ body) => {
-        requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
-        if (method === "PATCH" && state.hold) {
-          const failed = await new Promise((release) => held.push({ path, release: (fail = "") => release(fail) }));
-          if (failed) throw new Error(String(failed));
-        }
-        if (state.fail) throw new Error(state.fail);
-        return method === "PATCH" ? { guid: path.split("/").at(-2), look: body.look } : { photos: [], renders: { "AAAA-1": [fits[1]] } };
+        requests.push([method, path, JSON.parse(JSON.stringify(body))]);
+        const failed = state.hold ? await new Promise((release) => held.push((fail = "") => release(fail))) : state.fail;
+        if (failed) throw new Error(String(failed));
+        return { guid: path.split("/").at(-2), look: body.look };
       },
-      paintPicker: () => void (state.painted += 1), refresh: async () => void (state.refreshed += 1), say() {}, reason: (/** @type {Error} */ error) => error.message, taken: parts.taken,
+      say() {}, reason: (/** @type {Error} */ error) => error.message,
     });
     /** @type {any} */
-    const chooser = { selected: "AAAA-1", error: "", photos: [{ guid: "AAAA-1", taken: "2026-08-14", renders: [] }, { guid: "AAAA-2", taken: "2026-08-03", renders: [] }] };
-    /** @type {any} */
-    const own = { frame: paper(), picker: chooser, looks: new Map() };
-    const turn = () => new Promise((done) => setImmediate(done));
-    return { run, requests, held, state, chooser, own, turn };
+    const own = { frame: paper(), lookNote: null, looks: new Map() };
+    return { run: (/** @type {string} */ guid, /** @type {string|null} */ look) => run(own, guid, look), requests, held, state, own, turn: () => new Promise((done) => setImmediate(done)) };
   };
   const one = lookRig();
-  const select = { value: "vivid" };
-  await one.run(one.own, select);
-  assert.deepEqual(one.requests, [["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: "vivid" }], ["GET", "/api/v2/frames/clients/living-room/photos", undefined]]);
-  assert.deepEqual([here(one.own.frame.photoLooks), one.own.looks.size, one.chooser.photos[0].renders.length, one.state.painted, one.state.refreshed], [{ "AAAA-1": "vivid" }, 0, 1, 2, 1]);
-  // Back to the frame's look: null; a failure is said in the chooser, and nothing of it is kept as the photo's.
-  select.value = "";
-  await one.run(one.own, select);
-  assert.deepEqual([one.requests[2], here(one.own.frame.photoLooks)], [["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: null }], {}]);
+  assert.equal(await one.run("AAAA-1", "vivid"), "");
+  assert.deepEqual(one.requests, [["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: "vivid" }]]);
+  assert.deepEqual([here(one.own.frame.photoLooks), one.own.looks.size], [{ "AAAA-1": "vivid" }, 0]);
+  // Back to the frame's look: null. A failure is answered, and nothing of it is kept as the photo's.
+  assert.equal(await one.run("AAAA-1", null), "");
+  assert.deepEqual([one.requests.at(-1)?.[2], here(one.own.frame.photoLooks)], [{ look: null }, {}]);
   one.state.fail = "Unknown look";
-  select.value = "grain";
-  const asked = one.requests.length;
-  await one.run(one.own, select);
-  assert.deepEqual([one.chooser.error, here(one.own.frame.photoLooks), one.own.looks.size, one.requests.length - asked], ["The look was not saved: Unknown look", {}, 0, 1], "no list is asked for after a failure");
-  // Nothing picked: nothing is sent.
-  const before = one.requests.length;
-  await one.run({ ...one.own, picker: { ...one.chooser, selected: "" } }, select);
-  assert.equal(one.requests.length, before);
+  assert.equal(await one.run("AAAA-1", "grain"), "Unknown look");
+  assert.deepEqual([here(one.own.frame.photoLooks), one.own.looks.size], [{}, 0]);
 
-  // A6: what is wanted is kept per photo. While A's save runs, B is picked and given a look: B's own request goes at
-  // once (A's does not hold it up, and A's loop does not swallow it), and both photos end with what was chosen.
+  // What is wanted is kept per photo: while A's save runs, B's own request goes at once; a second choice for A waits
+  // for the first, and goes when that is through.
   const two = lookRig();
   two.state.hold = true;
-  const field = { value: "vivid" };
-  const savingA = two.run(two.own, field);
+  const savingA = two.run("AAAA-1", "vivid");
+  const savingB = two.run("AAAA-2", "grain");
   await two.turn();
-  assert.deepEqual([two.requests.length, [...two.own.looks.keys()]], [1, ["AAAA-1"]]);
-  two.chooser.selected = "AAAA-2";
-  field.value = "grain";
-  const savingB = two.run(two.own, field);
+  assert.deepEqual(two.requests.map(([, path, body]) => `${path.split("/").at(-2)} ${JSON.stringify(body)}`), ['AAAA-1 {"look":"vivid"}', 'AAAA-2 {"look":"grain"}']);
+  assert.equal(await two.run("AAAA-1", "bw"), null, "it joined the request that runs: that one's outcome is said");
+  assert.equal(two.requests.length, 2, "one request at a time per photo");
+  two.held[0]();
   await two.turn();
-  assert.deepEqual(two.requests.map(([method, path, body]) => `${method} ${path.split("/").at(-2)} ${JSON.stringify(body)}`), ['PATCH AAAA-1 {"look":"vivid"}', 'PATCH AAAA-2 {"look":"grain"}'], "B's choice is sent while A's request still runs");
-  assert.deepEqual([...two.own.looks].map(([guid, each]) => `${guid}:${each.want}`), ["AAAA-1:vivid", "AAAA-2:grain"]);
-  // … and a second choice for A, made while B is the picked photo and A's first request still runs, goes when that is through.
-  two.chooser.selected = "AAAA-1";
-  field.value = "bw";
-  await two.run(two.own, field);
-  assert.equal(two.requests.length, 2, "one request at a time per photo: it waits");
-  two.chooser.selected = "AAAA-2";
-  two.held[0].release();
-  await two.turn();
-  assert.deepEqual(two.requests.at(-1), ["PATCH", "/api/v2/frames/clients/living-room/photos/AAAA-1/look", { look: "bw" }], "A's newer choice follows its first, whichever photo is picked now");
-  two.held[1].release();
-  two.held[2].release();
-  await Promise.all([savingA, savingB]);
-  assert.deepEqual([here(two.own.frame.photoLooks), two.own.looks.size, two.chooser.error], [{ "AAAA-1": "bw", "AAAA-2": "grain" }, 0, ""]);
-  assert.equal(two.requests.filter(([method]) => method === "PATCH").length, 3, "each choice once, none dropped");
-  // A choice that fails while a newer one for the same photo waits is not an error: the newer one counts. One that
-  // fails for a photo that is no longer the picked one is said with which photo it was.
+  assert.deepEqual(two.requests.at(-1)?.[2], { look: "bw" });
+  two.held[1]();
+  two.held[2]();
+  assert.deepEqual([await savingA, await savingB, here(two.own.frame.photoLooks), two.own.looks.size], ["", "", { "AAAA-1": "bw", "AAAA-2": "grain" }, 0]);
+  // A choice that fails while a newer one for the same photo waits is no error: the newer one counts.
   const three = lookRig();
   three.state.hold = true;
-  const other = { value: "vivid" };
-  const first = three.run(three.own, other);
+  const first = three.run("AAAA-1", "vivid");
   await three.turn();
-  other.value = "grain";
-  await three.run(three.own, other);
-  three.held[0].release("pixdcon answered 500");
+  await three.run("AAAA-1", "grain");
+  three.held[0]("pixdcon answered 500");
   await three.turn();
-  three.held[1].release();
-  await first;
-  assert.deepEqual([here(three.own.frame.photoLooks), three.chooser.error], [{ "AAAA-1": "grain" }, ""]);
-  other.value = "ink";
-  const late = three.run(three.own, other);
-  await three.turn();
-  three.chooser.selected = "AAAA-2";
-  three.held[2].release("pixdcon answered 500");
-  await late;
-  assert.deepEqual([three.chooser.error, here(three.own.frame.photoLooks)], ["The look of the photo taken 14 Aug 2026 was not saved: pixdcon answered 500", { "AAAA-1": "grain" }]);
-  // The field shows the picked photo's own state: what was chosen for it while its save runs, else what pixdcon has;
+  three.held[1]();
+  assert.deepEqual([await first, here(three.own.frame.photoLooks)], ["", { "AAAA-1": "grain" }]);
+  // The field shows the photo's own state: what was chosen for it while its save runs, else what pixdcon has;
   // another photo's save neither freezes it nor shows in it.
-  class Select {
-    /** @param {any} value */
-    static [Symbol.hasInstance](value) {
-      return value?.isSelect === true;
-    }
-  }
-  const shownField = { isSelect: true, value: "vivid", disabled: true, options: [{ textContent: "" }] };
-  const paintPickerLook = runInNewContext(`${functionSource(source, "lookField")}\n${functionSource(source, "paintPickerLook")}\npaintPickerLook`, { HTMLSelectElement: Select, lookOf: looks.lookOf });
+  const shownField = { value: "vivid", disabled: true, options: [{ textContent: "" }] };
+  const lookField = runInNewContext(`${functionSource(source, "lookField")}\nlookField`, { lookOf: looks.lookOf });
   /** @type {any} */
-  const shownCard = { frame: paper({ photoLooks: { "AAAA-2": "grain" } }), looks: new Map([["AAAA-1", { want: "vivid", dirty: false }]]), picker: { selected: "AAAA-2", dialog: { querySelector: () => shownField } } };
-  paintPickerLook(shownCard, true);
+  const shownCard = { frame: paper({ photoLooks: { "AAAA-2": "grain" } }), looks: new Map([["AAAA-1", { want: "vivid", dirty: false }]]) };
+  lookField(shownCard, shownField, "AAAA-2", true);
   assert.deepEqual([shownField.value, shownField.disabled, shownField.options[0].textContent], ["grain", false, "As the frame: Natural"], "B is picked: B's look, and the field takes a choice although A's save runs");
-  shownCard.picker.selected = "AAAA-1";
   shownField.disabled = false;
-  paintPickerLook(shownCard, false);
+  lookField(shownCard, shownField, "AAAA-1", false);
   assert.deepEqual([shownField.value, shownField.disabled], ["vivid", false], "A again: what was chosen for it; the field stays as it is while its own save runs");
   shownCard.looks.clear();
-  paintPickerLook(shownCard, false);
+  lookField(shownCard, shownField, "AAAA-1", false);
   assert.deepEqual([shownField.value, shownField.disabled], ["", true]);
 });
 
@@ -1442,7 +1364,7 @@ test("page wiring (OpenPaper): the comparison's steps, a render tried again and 
     /else if \(act === "ft-reset"\) await resetLook\(card\);/,
   ])
     assert.match(onClick, wiring);
-  assert.match(functionSource(source, "onKeydown"), /key === "Escape" && \(closeCacheAsk\(\) \|\| closeOpen\(\)\)/);
+  assert.match(functionSource(source, "onKeydown"), /key === "Escape" && \(closeCacheAsk\(\) \|\| closeAlbumMenu\(\) \|\| closeOpen\(\)\)/);
   // The renders of all frames are asked for only while a card shows them, with the overview's rhythm; one question at a time.
   const due = functionSource(source, "rendersDue");
   assert.match(due, /if \(renders\.asking \|\| !data\) return false;/);
@@ -1582,15 +1504,14 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
     cache: renders.cacheHtml({ ...stats, bytes: 951 * 1_048_576 }, list, { ...view, note: { text: "x", tone: "bad" } }),
     cacheAsk: renders.cacheHtml(stats, list, { ...view, ask: "AAAA-1" }) + renders.cacheHtml(stats, list, { ...view, ask: "all" }),
     cacheEmpty: renders.cacheHtml({ ...stats, bytes: 0, entries: 0, photos: 0 }, { total: 0, photos: [] }, view),
-    tiles: picker.tilesHtml(picker.pickerPhotos([{ guid: "AAAA-1", taken: "2026-08-14" }], {}), 0, "living-room") + renders.tileRenders([{ look: "natural", mixing: "feedback", kind: "photo", fits: true }, { look: "vivid", mixing: "none", kind: "photo" }], PRESETS).html + renders.tileRenders([], PRESETS).html,
-    chooser: picker.pickerHtml(paper(), "fx1"),
+    tiles: renders.tileRenders([{ look: "natural", mixing: "feedback", kind: "photo", fits: true }, { look: "vivid", mixing: "none", kind: "photo" }], PRESETS).html + renders.tileRenders([], PRESETS).html,
     // PIXD-193: a paused slideshow's chip and status items (taken, and on its way to an Inkplate), "Look for this
     // photo" under the picture, and the caption of a photo with its own look.
     paused:
       parts.chipsHtml(paper({ paused: true, pauseTaken: true }), {}, NOW) +
       parts.chipsHtml({ ...inkplate, paused: true, pauseTaken: false }, {}, NOW) +
       `<div>${openpaper.openPaperStatusHtml(paper({ paused: true, pauseTaken: true }), NOW)}${parts.statusHtml({ ...inkplate, paused: false, pauseTaken: false }, {})}</div>`,
-    lookField: picker.lookFieldHtml(paper(), "fp-look-s"),
+    lookField: looks.lookFieldHtml(paper(), "fp-look-s"),
     ownLook: `<p>${renders.paperCaptionHtml(paper({ photoLooks: { a: "vivid" } }), { showing: { guid: "a", taken: "2026-08-14" } }, { looks: PRESETS, total: 9, now: NOW })}</p>`,
   };
   const all = Object.values(pieces).join("\n");
@@ -1598,20 +1519,17 @@ test("stylesheet and sprite: every class the new parts write has a rule, every i
   // tests use and no rule needs (said here, one by one).
   // (dv-wait is the drawing's own waiting line, there since PIXD-136: its look is the drawing's, .dv-empty.)
   // (fp-look-s: the same field under the picture, PIXD-193; the page's input handler tells the two apart by it.)
-  const hooks = new Set(["pp-look-s", "fp-look-s", "pp-go", "pp-date", "rg-live", "rq-recent-n", "dv-wait"]);
+  const hooks = new Set(["fp-look-s", "rg-live", "rq-recent-n", "dv-wait"]);
   const classes = new Set([...all.matchAll(/class="([^"]+)"/g)].flatMap(([, names]) => names.split(/\s+/).filter(Boolean)));
   const missing = [...classes].filter((name) => !new RegExp(`\\.${name.replace(/[-]/g, "\\-")}(?![\\w-])`).test(css) && !hooks.has(name));
   assert.deepEqual(missing, [], "a class without a rule");
-  for (const name of ["lk-grid", "lk-sw", "lk-loupe", "lk-wait", "lk-tick", "lk-ink", "ft", "mx-o", "mx-pv", "mx-q", "mx-st", "tag-new", "cp", "cp-c", "cp-s", "cap-act", "fp-next", "rg", "rq-now", "rq-row", "rq-fail", "rq-idle", "rq-recent", "rq-more", "rc", "rc-meter", "rc-row", "rc-foot", "rc-empty", "rc-warn", "rk", "pp-rk", "pp-look", "fc-ralert"])
+  for (const name of ["lk-grid", "lk-sw", "lk-loupe", "lk-wait", "lk-tick", "lk-ink", "ft", "mx-o", "mx-pv", "mx-q", "mx-st", "tag-new", "cp", "cp-c", "cp-s", "cap-act", "fp-next", "rg", "rq-now", "rq-row", "rq-fail", "rq-idle", "rq-recent", "rq-more", "rc", "rc-meter", "rc-row", "rc-foot", "rc-empty", "rc-warn", "rk", "rk", "lk-photo", "fc-ralert"])
     assert.ok(classes.has(name) || ["cp", "fc-ralert"].includes(name), `${name} is written`);
   // (The comparison's block and the render alert are slots of the card's skeleton, frames.js cardHtml.)
   const page = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   assert.match(page, /<p class="fc-alert fc-ralert" role="alert" hidden><\/p>/);
   assert.match(page, /<div class="cp" role="group" aria-label="Compare on the frame"><\/div><p class="vh cp-live" aria-live="polite"><\/p>/);
   assert.match(css, /\.p-frames \.cp\{display:grid;/);
-  // (… and the chooser's legend for the marked render is written by its painter.)
-  assert.match(page, /<span class="pp-why pp-key">rendered for this frame's look: it comes without waiting<\/span>/);
-  assert.match(css, /\.pp-key::before\{/);
   assert.match(css, /\.p-frames \.fc-ralert\{grid-column:1 \/ -1;margin:0\}/);
   // B2: the status line's row for the next picture keeps its name on one line; what it says goes under the name where
   // the panel (320 px) has no room beside it. Without these the name is a flex item that shrinks and breaks in two.

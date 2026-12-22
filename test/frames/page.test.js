@@ -30,7 +30,6 @@ import { esc } from "../../web/js/format.js";
 /** @type {any} */
 const { icon, setAttr, setClass, setHtml } = await import(new URL("../../web/js/dom.js", import.meta.url).href);
 /** @type {any} */
-const picker = await import(new URL("../../web/frames/picker.js", import.meta.url).href);
 /** @type {any} */
 const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
@@ -154,11 +153,13 @@ test("frames page: every call(method, path) of the page is a declared frames rou
   // Remove is asked for by a button alone; a dialog that closes only lets go of its draft.
   const about = calls.filter(({ path }) => path.startsWith("/api/v2/frames/clients/x/photos/x")).map(({ method, path }) => `${method} ${path.slice("/api/v2/frames/clients/x/photos/x".length)}`);
   assert.deepEqual(about.sort(), ["DELETE ", "DELETE /draft", "PATCH /look", "POST /copy"]);
-  // The photo chooser's two requests are the page's: what the frame may show, and the choice (the route Previous and
-  // Next use). Its view (picker.js) asks for nothing but thumbnails.
-  assert.ok(calls.some(({ method, path }) => method === "GET" && path === "/api/v2/frames/clients/x/photos"));
+  // The gallery (gallery.js, PIXD-212) asks for the album's photos, for what a frame may show, and for its steps; what
+  // it does to one frame goes through the page. Its model asks for nothing.
+  const gallery = [...(await readFile(resolve(webRoot, "frames/gallery.js"), "utf8")).matchAll(/call\("([A-Z]+)",\s*(?:`([^`]+)`|"([^"]+)")/g)].map(([, method, template, plain]) => ({ method, path: (template ?? plain).replace(/\$\{[^}]+\}/g, "x") }));
+  assert.deepEqual([...new Set(gallery.map(({ method, path }) => `${method} ${path}`))].sort(), ["GET /api/v2/frames/clients/x/photos", "GET /api/v2/frames/photos", "POST /api/v2/frames/hidden/set"]);
+  calls.push(...gallery);
   assert.ok(calls.some(({ method, path }) => method === "POST" && path === "/api/v2/frames/clients/x/next"));
-  assert.doesNotMatch(await readFile(resolve(webRoot, "frames/picker.js"), "utf8"), /\bcall\(|\bfetch\(|addEventListener/);
+  assert.doesNotMatch(await readFile(resolve(webRoot, "frames/gallery-model.js"), "utf8"), /\bcall\(|\bfetch\(|addEventListener|document/);
   const routes = declared();
   for (const { method, path } of calls)
     assert.ok(
@@ -482,15 +483,7 @@ test("album link form selects the matching source on input and sends the chosen 
   }
 });
 
-// --- PIXD-186: the photo chooser (a grid of thumbnails) and the panel under a frame's picture ----------------
-
-/** Synthetic album photos as the server lists them: by the date taken, oldest first. @param {number} n */
-function syntheticPhotos(n) {
-  return Array.from({ length: n }, (_, i) => ({
-    guid: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
-    taken: new Date(Date.UTC(2020, 0, 1) + i * 7 * 86_400_000).toISOString().slice(0, 10),
-  }));
-}
+// --- PIXD-186: the panel under a frame's picture ----------------
 
 /** The least of an element the page's painters use. @param {Record<string, any>} [extra] @returns {any} */
 function fakeEl(extra = {}) {
@@ -556,78 +549,9 @@ function rendered(html, act) {
 }
 
 /**
- * The chooser's dialog for the VM: its slots by selector, and the tiles its grid's HTML holds (each with the row the
- * browser would lay it out in, six to a row), built anew when the grid is written anew. Its buttons (the tiles, the
- * pages, Choose photo) carry their action and frame and find the dialog round them, as the page's click and key
- * handlers look for them.
- * @param {string} [name] the frame's
- * @returns {any}
- */
-function fakeChooser(name = "paper") {
-  const slots = new Map();
-  /** @type {{html: string, tiles: any[]}} */
-  const laid = { html: "", tiles: [] };
-  /** @type {any} */
-  let dialog = null;
-  /** What `closest` finds from an element of the dialog: the element as the control (and as `own`), the dialog. @param {any} el @param {string} own */
-  const within = (el, own) => (/** @type {string} */ selector) => (selector === own || selector === "[data-act]" ? el : selector === "dialog.pp" ? dialog : null);
-  const grid = fakeEl({ querySelectorAll: () => tiles() });
-  function tiles() {
-    if (laid.html !== grid.innerHTML) {
-      laid.html = grid.innerHTML;
-      laid.tiles = [...grid.innerHTML.matchAll(/<button class="pp-tile"[^>]* data-guid="([^"]+)" data-i="(\d+)">/g)].map(([, guid, i], k) => {
-        const badge = fakeEl();
-        /** @type {any} */
-        const tile = fakeEl({ dataset: { act: "pp-pick", name, guid, i }, offsetTop: Math.floor(k / 6) * 180, querySelector: () => badge, badge });
-        tile.closest = within(tile, ".pp-tile");
-        tile.setAttribute("data-i", i);
-        return tile;
-      });
-    }
-    return laid.tiles;
-  }
-  const pages = [-1, 1].map((step) => {
-    const button = fakeEl({ dataset: { act: "pp-page", name, step: String(step) } });
-    button.setAttribute("data-step", step);
-    button.closest = within(button, ".pp-page");
-    return button;
-  });
-  const go = fakeEl({ dataset: { act: "pp-choose", name } });
-  go.closest = within(go, ".pp-go");
-  slots.set(".pp-go", go);
-  dialog = fakeEl({
-    open: false,
-    closed: 0,
-    removed: false,
-    tiles,
-    pages,
-    slot: (/** @type {string} */ selector) => slots.get(selector),
-    showModal() {
-      this.open = true;
-    },
-    close() {
-      this.open = false;
-      this.closed += 1;
-    },
-    remove() {
-      this.removed = true;
-    },
-    querySelector(/** @type {string} */ selector) {
-      if (selector === '.pp-tile[tabindex="0"]') return tiles().find((tile) => tile.getAttribute("tabindex") === "0") ?? null;
-      if (!slots.has(selector)) slots.set(selector, selector === ".pp-grid" ? grid : fakeEl());
-      return slots.get(selector);
-    },
-    querySelectorAll: (/** @type {string} */ selector) => (selector === "button.pp-tile" ? tiles() : selector === ".pp-page" ? pages : []),
-  });
-  dialog.setAttribute("data-name", name);
-  dialog.closest = (/** @type {string} */ selector) => (selector === "dialog.pp" ? dialog : null);
-  return dialog;
-}
-
-/**
- * The page's own chooser functions (frames.js), run in a VM over a fake card: the real state, painter, requests and
- * key handling; only the DOM and the network are stand-ins. The page's click and key handlers (onClick, onKeydown)
- * run with them, with the real Previous / Next, the panel's actions, the card's questions (New password, Remove
+ * What a card's buttons do (frames.js), run in a VM over a fake card: the real state and requests; only the DOM and
+ * the network are stand-ins. The page's click and key handlers (onClick, onKeydown) run with the real Previous and
+ * Next, the choice the gallery makes, the panel's actions, the card's questions (New password, Remove
  * frame), the removal and the album's question: a test clicks what the page wrote and presses keys where the page
  * hears them.
  *
@@ -640,23 +564,17 @@ async function chooserRig(options = {}) {
   const frame = options.frame ?? { name: "paper", type: "openpaper", displayName: "Paper", capabilities: ["images"], settings: {} };
   /** A card as newCard makes it; its slots by selector (cq), its element knows what is in it (closeOpen). @param {any} of @returns {any} */
   const makeCard = (of) => {
-    const choose = fakeEl({ dataset: { act: "choose", name: of.name } });
-    choose.closest = (/** @type {string} */ selector) => (selector === "[data-act]" ? choose : null);
     return {
       uid: "fx1",
       frame: of,
       slots: {},
-      chooseButton: choose,
       el: fakeEl({
         appended: /** @type {any[]} */ ([]),
         append(/** @type {any} */ node) { this.appended.push(node); },
-        querySelector: (/** @type {string} */ selector) => (selector === '[data-act="choose"]' ? choose : null),
         contains: (/** @type {any} */ node) => node?.within === of.name,
       }),
-      picker: null,
       cmdNote: null,
       picking: false,
-      choosing: "",
       ask: "",
       removing: false,
       tryNote: null,
@@ -664,16 +582,15 @@ async function chooserRig(options = {}) {
     };
   };
   const card = makeCard(frame);
-  const chooseButton = card.chooseButton;
   const cards = new Map([[frame.name, card]]);
   const data = options.data ?? { album: { set: true, photos: 0 }, hidden: [], render: { frames: { [card.frame.name]: { showing: null, next: null } } } };
-  const ui = { albumConfirm: false, linkOpen: false, albumBusy: "", albumNote: null };
+  const ui = { albumMenu: false, albumConfirm: false, linkOpen: false, albumBusy: "", albumNote: null };
   /** Where the keyboard is: `{within: name}` is in that frame's card. @type {{activeElement: any}} */
   const doc = { activeElement: null };
   /** The page's own slots (q), by selector. @type {Record<string, any>} */
   const page = {};
   const hooks = { refresh: async () => {} };
-  const seen = { updated: 0, refreshed: 0, rendered: 0, dialogs: /** @type {any[]} */ ([]), wall: /** @type {string[]} */ ([]) };
+  const seen = { updated: 0, refreshed: 0, rendered: 0, wall: /** @type {string[]} */ ([]) };
   const call = async (/** @type {string} */ method, /** @type {string} */ path, /** @type {unknown} */ body) => {
     // The body as it goes over the wire (and an object of this realm, not the VM's).
     requests.push([method, path, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
@@ -682,19 +599,14 @@ async function chooserRig(options = {}) {
     return answer ?? {};
   };
   const names = [
-    "pickerMarks", "pickerWhy", "paintPicker", "paintPickerTile", "paintPickerLook", "setPhotoLook", "focusPicked", "closePicker", "loadPicker", "openPicker", "choosePhoto", "noteOnCard", "lookNoteOnCard", "pickerClick", "pickerKey",
-    "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeCacheAsk", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
+    "chooseFor",
+    "onClick", "onKeydown", "pickNext", "openPaperAction", "paintNote", "paintAdmin", "paintRemove", "askOn", "removeFrame", "closeOpen", "closeCacheAsk", "closeAlbumMenu", "closeAlbumAsk", "closeLink", "setAlbum", "albumSay",
   ];
   /** @type {any} */
   const api = runInNewContext(`${names.map((name) => functionSource(source, name)).join("\n")}\n({${names.join(",")}})`, {
-    ...picker,
-    PICKER_PAGE: picker.PAGE,
     data, ui, cards,
-    // The album's own hiding view (PIXD-200): none is open in these tests.
-    shelf: { uid: "fxa", el: null, frame: null, picker: null, picking: false, choosing: "" },
     // How the OpenPaper renders stand (PIXD-190): nothing asked, nothing answered.
     renders: { stats: null, list: null, ask: "", askOn: "", busy: "", note: null },
-    tileRenders: rendersPart.tileRenders, pickedText: rendersPart.pickedText, typicalMs: rendersPart.typicalMs, lookOf: looksPart.lookOf,
     paintAllRenders() {},
     document: doc,
     Element: Duck,
@@ -706,19 +618,9 @@ async function chooserRig(options = {}) {
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
     cq: (/** @type {any} */ of, /** @type {string} */ selector) => (of.slots[selector] ??= fakeEl()),
     q: (/** @type {string} */ selector) => (page[selector] ??= fakeEl()),
-    fromHtml: (/** @type {string} */ html) => {
-      const dialog = fakeChooser(/data-name="([^"]*)"/.exec(html)?.[1]);
-      dialog.html = html;
-      seen.dialogs.push(dialog);
-      return dialog;
-    },
     call,
-    // The real one ends with the panel's painter, which ends with the chooser's.
-    updateCard: (/** @type {any} */ of) => {
-      seen.updated += 1;
-      api.paintPicker(of);
-    },
-    paintPanel: (/** @type {any} */ of) => api.paintPicker(of),
+    updateCard: () => void (seen.updated += 1),
+    paintPanel() {},
     refresh: async () => {
       seen.refreshed += 1;
       await hooks.refresh();
@@ -749,542 +651,8 @@ async function chooserRig(options = {}) {
     cards.set(of.name, more);
     return more;
   };
-  return { api, card, cards, data, ui, doc, page, hooks, requests, seen, chooseButton, click, press, addCard };
+  return { api, card, cards, data, ui, doc, page, hooks, requests, seen, click, press, addCard };
 }
-
-test("photo chooser: a page of the album's thumbnails, newest first; never a rendered preview or a full photo; lazy, in boxes of a fixed shape", async () => {
-  const { PAGE, pickerPhotos, tilesHtml, thumbSrc, pageCount, pageText, waitingHtml } = picker;
-  /** @type {Array<{guid: string, taken: string}>} */
-  const photos = pickerPhotos(syntheticPhotos(250));
-  assert.equal(photos.length, 250);
-  assert.ok(photos.every((photo, i) => i === 0 || photos[i - 1].taken >= photo.taken), "newest first");
-  assert.equal(pageCount(250), 5);
-  assert.equal(pageCount(0), 1);
-  // One page is in the document at a time: an album of 250 is 60 pictures to ask for, never 250.
-  const routes = declared();
-  for (const page of [0, 1, 4]) {
-    const html = tilesHtml(photos, page, "paper");
-    const imgs = [...html.matchAll(/<img ([^>]*)>/g)].map(([, attrs]) => attrs);
-    assert.equal(imgs.length, page === 4 ? 10 : PAGE, `page ${page}`);
-    assert.ok(imgs.length <= PAGE);
-    for (const attrs of imgs) {
-      assert.match(attrs, /^alt="" loading="lazy" decoding="async" src="\/api\/v2\/frames\/photos\/[A-Za-z0-9-]+\.jpg"$/);
-      const src = /src="([^"]+)"/.exec(attrs)?.[1] ?? "";
-      // The thumbnail route (a 320 px JPEG), not a frame's rendered preview and not the photo itself.
-      assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(src)), src);
-    }
-    assert.doesNotMatch(html, /preview\.png|\/images\/|\.heic|\/album\//);
-    // Every tile is a button of the frame's chooser with its photo and its place in the whole list.
-    const tiles = [...html.matchAll(/<button class="pp-tile" type="button" role="radio" aria-checked="false" tabindex="-1" data-act="pp-pick" data-name="paper" data-guid="([^"]+)" data-i="(\d+)">/g)];
-    assert.equal(tiles.length, imgs.length);
-    assert.deepEqual(tiles.map(([, guid]) => guid), photos.slice(page * PAGE, (page + 1) * PAGE).map((photo) => photo.guid));
-    assert.deepEqual(tiles.map(([, , i]) => Number(i)), photos.slice(page * PAGE, (page + 1) * PAGE).map((_, k) => page * PAGE + k));
-  }
-  assert.equal(thumbSrc("a b"), "/api/v2/frames/photos/a%20b.jpg");
-  // The date taken is the caption; what cannot be read as a date is shown as it came, escaped.
-  assert.match(tilesHtml(pickerPhotos([{ guid: "a", taken: "2023-08-05" }]), 0, "paper"), /<span class="pp-date">5 Aug 2023<\/span>/);
-  const odd = tilesHtml(pickerPhotos([{ guid: 'a"b', taken: "<synthetic>" }, { guid: "c", taken: "" }]), 0, "<frame>");
-  assert.match(odd, /<span class="pp-date">&lt;synthetic&gt;<\/span>/);
-  assert.match(odd, /data-name="&lt;frame&gt;" data-guid="a&quot;b"/);
-  assert.match(odd, /<span class="pp-date">No date<\/span>/);
-  assert.doesNotMatch(odd, /<synthetic>|<frame>/);
-  // What is not a photo, and a photo named twice, are not tiles.
-  assert.deepEqual(pickerPhotos([{ guid: "a", taken: "2024-01-01" }, null, { taken: "2024-01-02" }, { guid: "a", taken: "2024-01-03" }, { guid: "b" }, "x"]).map((/** @type {any} */ photo) => photo.guid), ["a", "b"]);
-  assert.deepEqual(pickerPhotos(undefined), []);
-  // The pager says which photos the page holds and from when they are.
-  assert.equal(pageText(photos, 0), `1–60 of 250 · ${taken(photos[0].taken)} – ${taken(photos[59].taken)}`);
-  assert.equal(pageText(photos, 4), `241–250 of 250 · ${taken(photos[240].taken)} – ${taken(photos[249].taken)}`);
-  assert.equal(pageText(pickerPhotos(syntheticPhotos(1)), 0), "1 photo · 1 Jan 2020");
-  assert.equal(pageText([], 0), "");
-  // While the list is on its way the same boxes wait; nothing in them asks for a picture.
-  assert.doesNotMatch(waitingHtml(), /<img|<button/);
-  assert.equal((waitingHtml(12).match(/class="pp-tile ph"/g) ?? []).length, 12);
-  // The boxes keep their shape before a picture arrives (a square and a caption line), and every column count
-  // divides the page, so a page ends on a full row.
-  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
-  assert.match(css, /\.pp-img\{display:block;aspect-ratio:1;/);
-  assert.match(css, /\.pp-cap\{display:block;min-height:18px;/);
-  assert.match(css, /\.pp\{[^}]*height:min\(880px,90dvh\)/, "the dialog's size does not follow its content");
-  const columns = [...css.matchAll(/\.pp-grid\{[^}]*grid-template-columns:repeat\((\d+),minmax\(0,1fr\)\)/g)].map(([, n]) => Number(n));
-  assert.deepEqual(columns, [6, 5, 4, 3]);
-  for (const n of columns) assert.equal(PAGE % n, 0, `${n} columns`);
-});
-
-test("photo chooser: the photo on the frame and the one chosen to come are marked; one photo is the tab stop; the picked one is checked", () => {
-  const { pickerPhotos, tileState } = picker;
-  /** @type {Array<{guid: string, taken: string}>} */
-  const photos = pickerPhotos(syntheticPhotos(5));
-  const view = { now: photos[1].guid, next: photos[3].guid, selected: photos[2].guid, active: 2 };
-  /** @type {Array<{mark: string, badge: string, label: string, checked: boolean, tabindex: string}>} */
-  const states = photos.map((photo, i) => tileState(photo, i, view));
-  assert.deepEqual(states.map((state) => state.mark), ["", "now", "", "next", ""]);
-  assert.deepEqual(states.map((state) => state.badge), ["", "Now", "", "Up next", ""]);
-  assert.deepEqual(states.map((state) => state.checked), [false, false, true, false, false]);
-  assert.deepEqual(states.map((state) => state.tabindex), ["-1", "-1", "0", "-1", "-1"]);
-  assert.equal(states[1].label, `Photo taken ${taken(photos[1].taken)}, on the frame now`);
-  assert.equal(states[3].label, `Photo taken ${taken(photos[3].taken)}, up next`);
-  assert.equal(states[0].label, `Photo taken ${taken(photos[0].taken)}`);
-  // A photo that is both is the one to come; nothing picked yet checks nothing; no date, no date in the name.
-  assert.equal(tileState(photos[0], 0, { now: photos[0].guid, next: photos[0].guid }).mark, "next");
-  assert.equal(tileState(photos[0], 0, { now: "", next: "", selected: "", active: 0 }).checked, false);
-  assert.equal(tileState({ guid: "x", taken: "" }, 0, {}).label, "Photo");
-});
-
-test("photo chooser keyboard: the arrow keys move through the photos and across pages; Home, End and the page keys; other keys move nothing", () => {
-  const { PAGE, stepIndex, columnsOf } = picker;
-  const grid = { columns: 6, total: 130 };
-  assert.equal(stepIndex(0, "ArrowRight", grid), 1);
-  assert.equal(stepIndex(1, "ArrowLeft", grid), 0);
-  assert.equal(stepIndex(0, "ArrowLeft", grid), 0, "the first photo: nowhere to go, and the key is still the grid's");
-  assert.equal(stepIndex(129, "ArrowRight", grid), 129);
-  assert.equal(stepIndex(7, "ArrowDown", grid), 13);
-  assert.equal(stepIndex(7, "ArrowUp", grid), 1);
-  assert.equal(stepIndex(1, "ArrowUp", grid), 1, "the first row of the first page");
-  // Across pages: right from a page's last photo, down from its last row, up from its first row.
-  assert.equal(stepIndex(PAGE - 1, "ArrowRight", grid), PAGE);
-  assert.equal(stepIndex(PAGE, "ArrowLeft", grid), PAGE - 1);
-  assert.equal(stepIndex(PAGE - 4, "ArrowDown", grid), PAGE + 2, "the same column of the next page's first row");
-  assert.equal(stepIndex(PAGE + 2, "ArrowUp", grid), PAGE - 4, "and back");
-  // The last page is short (130 = 2 × 60 + 10: a row of six, then four): down lands on what is there.
-  assert.equal(stepIndex(120, "ArrowDown", grid), 126);
-  assert.equal(stepIndex(125, "ArrowDown", grid), 129, "no photo below: the last one");
-  assert.equal(stepIndex(127, "ArrowDown", grid), 127, "the last row of the last page");
-  assert.equal(stepIndex(118, "ArrowDown", grid), 124);
-  assert.equal(stepIndex(119, "ArrowDown", grid), 125);
-  assert.equal(stepIndex(65, "Home", grid), 60);
-  assert.equal(stepIndex(65, "End", grid), 119);
-  assert.equal(stepIndex(125, "End", grid), 129);
-  assert.equal(stepIndex(65, "Home", { ...grid, ctrl: true }), 0);
-  assert.equal(stepIndex(65, "End", { ...grid, ctrl: true }), 129);
-  assert.equal(stepIndex(5, "PageDown", grid), 65);
-  assert.equal(stepIndex(125, "PageDown", grid), 129);
-  assert.equal(stepIndex(65, "PageUp", grid), 5);
-  assert.equal(stepIndex(5, "PageUp", grid), 0);
-  for (const key of ["a", "Tab", "Enter", " ", "Escape", "Shift"]) assert.equal(stepIndex(5, key, grid), null, key);
-  assert.equal(stepIndex(0, "ArrowRight", { columns: 6, total: 0 }), null);
-  // Whatever the column count (a count that does not divide the page too), every move stays inside the list.
-  for (const columns of [1, 3, 4, 5, 6, 7])
-    for (const total of [1, 7, 60, 61, 130])
-      for (let i = 0; i < total; i += 1)
-        for (const key of ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]) {
-          const to = stepIndex(i, key, { columns, total });
-          assert.ok(Number.isInteger(to) && to >= 0 && to < total, `${key} from ${i} of ${total} in ${columns} columns: ${to}`);
-        }
-  // The columns come from where the browser laid the tiles out.
-  assert.equal(columnsOf([0, 0, 0, 0, 180, 180].map((offsetTop) => ({ offsetTop }))), 4);
-  assert.equal(columnsOf([{ offsetTop: 0 }]), 1);
-  assert.equal(columnsOf([]), 1);
-});
-
-test("photo chooser: opens from the card as a dialog, lists what the frame's own route answers (left-out and other-format photos are not in it), and says how many are not offered", async () => {
-  const album = syntheticPhotos(200);
-  // What the server answers for this frame: without the photos it leaves out and the ones in another format.
-  const hidden = [album[10], album[11], album[12]];
-  const otherFormat = album.filter((_, i) => i % 10 === 5);
-  const unreadable = [album[20]];
-  const gone = new Set([...hidden, ...otherFormat, ...unreadable].map((photo) => photo.guid));
-  const offered = album.filter((photo) => !gone.has(photo.guid));
-  const showing = offered[100];
-  const frame = { name: "paper", type: "openpaper", displayName: "Paper <L>", capabilities: ["images"], settings: { match_orientation: true }, skippedPhotos: unreadable };
-  const data = {
-    album: { set: true, photos: album.length },
-    hidden: [
-      { guid: hidden[0].guid, scope: "all", frame: null, taken: hidden[0].taken },
-      { guid: hidden[1].guid, scope: "frame", frame: "paper", taken: hidden[1].taken },
-      { guid: hidden[2].guid, scope: "frame", frame: "paper", taken: hidden[2].taken },
-      // Another frame's own list, and a photo no longer in the album: neither is missing from this grid.
-      { guid: album[30].guid, scope: "frame", frame: "inkplate6", taken: album[30].taken },
-      { guid: "99999999-0000-4000-8000-000000000000", scope: "all", frame: null, taken: null },
-    ],
-    render: { frames: { paper: { showing: { guid: showing.guid }, next: null } } },
-  };
-  const rig = await chooserRig({ frame, data, answer: () => ({ photos: offered }) });
-  await rig.api.openPicker(rig.card);
-  const dialog = rig.seen.dialogs[0];
-  // A modal dialog inside the card, so its clicks, keys and pictures come through the part's own listeners.
-  assert.equal(rig.seen.dialogs.length, 1);
-  assert.equal(dialog.open, true);
-  assert.deepEqual(rig.card.el.appended, [dialog]);
-  assert.match(dialog.html, /^<dialog class="pp" aria-labelledby="fx1-pp-h" data-name="paper" data-state="loading">/);
-  assert.match(dialog.html, /<div class="pp-grid" role="radiogroup" aria-label="Photos, newest first"><\/div>/);
-  // One request: the frame's own list, the route that leaves out what the frame would not show.
-  assert.deepEqual(rig.requests, [["GET", "/api/v2/frames/clients/paper/photos", undefined]]);
-  assert.equal(dialog.getAttribute("data-state"), "ready");
-  const picked = rig.card.picker;
-  assert.equal(picked.photos.length, offered.length);
-  const grid = dialog.slot(".pp-grid").innerHTML;
-  for (const photo of [...hidden, ...otherFormat, ...unreadable]) assert.ok(!grid.includes(photo.guid), `${photo.guid} is not offered`);
-  assert.ok(!rig.card.picker.photos.some((/** @type {any} */ photo) => gone.has(photo.guid)));
-  // It opens on the page of the photo the frame shows, that photo marked and in focus.
-  const at = picked.photos.findIndex((/** @type {any} */ photo) => photo.guid === showing.guid);
-  assert.equal(picked.active, at);
-  assert.equal(picked.page, Math.floor(at / picker.PAGE));
-  assert.equal(picked.selected, "", "nothing is picked by opening");
-  const tiles = dialog.tiles();
-  assert.equal(tiles.length, picker.PAGE);
-  const now = tiles.filter((/** @type {any} */ tile) => tile.getAttribute("data-mark") === "now");
-  assert.equal(now.length, 1);
-  assert.equal(now[0].dataset.guid, showing.guid);
-  assert.equal(now[0].badge.textContent, "Now");
-  assert.match(now[0].getAttribute("aria-label"), /, on the frame now$/);
-  assert.equal(now[0].getAttribute("tabindex"), "0");
-  assert.equal(now[0].focused, 1, "the keyboard starts on it");
-  assert.equal(tiles.filter((/** @type {any} */ tile) => tile.getAttribute("tabindex") === "0").length, 1, "one tab stop");
-  assert.ok(tiles.every((/** @type {any} */ tile) => tile.getAttribute("aria-checked") === "false"));
-  // The head says whose photos, how many, and why the album has more.
-  const sub = dialog.slot(".pp-sub").innerHTML;
-  assert.match(sub, new RegExp(`^<span>Paper &lt;L&gt; · ${offered.length} photos, newest first</span>`));
-  assert.match(sub, /<span class="pp-why">Not offered: 3 hidden for this frame · 1 not readable · 20 in another format\.<\/span><span class="pp-why pp-key">rendered for this frame's look: it comes without waiting<\/span>$/);
-  assert.equal(album.length - offered.length, 24);
-  // More than one page: the pager shows, with the newer end marked as the end on the first page only.
-  assert.equal(dialog.slot(".pp-pager").hidden, false);
-  assert.equal(dialog.slot(".pp-range").textContent, picker.pageText(picked.photos, picked.page));
-  assert.deepEqual(dialog.pages.map((/** @type {any} */ button) => button.getAttribute("aria-disabled")), [null, null]);
-  // Nothing picked: the button that chooses takes no click yet.
-  assert.equal(dialog.slot(".pp-go").getAttribute("aria-disabled"), "true");
-  assert.equal(dialog.slot(".pp-go").innerHTML, "Choose photo");
-  assert.equal(dialog.slot(".pp-pick").innerHTML, "");
-
-  // The counting itself.
-  const { notOfferedText } = picker;
-  assert.equal(notOfferedText({ album: 200, offered: 200 }), "");
-  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 10 }), "Not offered: 10 hidden for this frame.");
-  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4, matching: true }), "Not offered: 4 hidden for this frame · 6 in another format.");
-  assert.equal(notOfferedText({ album: 200, offered: 190, leftOut: 4 }), "Not offered: 4 hidden for this frame · 6 not available.");
-  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2 }), "Not offered: 1 hidden for this frame.", "never more than are missing");
-  assert.equal(notOfferedText({ album: 200, offered: 210 }), "", "an album that grew since the overview");
-  const fallback = "No photo matches the frame's format, so all otherwise eligible photos are offered.";
-  assert.equal(notOfferedText({ album: 200, offered: 200, fallback: true, matching: true }), fallback);
-  assert.equal(notOfferedText({ album: 200, offered: 197, fallback: true, matching: true }), `${fallback} Not offered: 3 not available.`);
-  assert.equal(notOfferedText({ album: 200, offered: 197, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 hidden for this frame · 1 not readable.`);
-  assert.equal(notOfferedText({ album: 200, offered: 196, leftOut: 2, unreadable: 1, fallback: true, matching: true }), `${fallback} Not offered: 2 hidden for this frame · 1 not readable · 1 not available.`);
-  assert.equal(notOfferedText({ album: 200, offered: 199, leftOut: 5, unreadable: 2, fallback: true, matching: true }), `${fallback} Not offered: 1 hidden for this frame.`, "fallback still caps exclusions at the missing count");
-
-  // With no matching format, the actual dialog keeps the hidden/unreadable counts.
-  const excluded = new Set([...hidden, ...unreadable].map((photo) => photo.guid));
-  const eligible = album.filter((photo) => !excluded.has(photo.guid));
-  const fallbackRig = await chooserRig({ frame: { ...frame, orientationFallback: true }, data, answer: () => ({ photos: eligible }) });
-  await fallbackRig.api.openPicker(fallbackRig.card);
-  assert.equal(fallbackRig.card.picker.photos.length, 196);
-  assert.match(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /all otherwise eligible photos are offered\. Not offered: 3 hidden for this frame · 1 not readable\./);
-  assert.doesNotMatch(fallbackRig.seen.dialogs[0].slot(".pp-sub").innerHTML, /every photo is offered|in another format/);
-
-  // A frame with no photo to offer, and a list that could not be had: said in the dialog, with a way to try again.
-  const empty = await chooserRig({ answer: () => ({ photos: [] }) });
-  await empty.api.openPicker(empty.card);
-  assert.equal(empty.card.picker.state, "empty");
-  assert.equal(empty.seen.dialogs[0].slot(".pp-grid").hidden, true);
-  assert.match(empty.seen.dialogs[0].slot(".pp-none").innerHTML, /This frame has no photo to choose from\./);
-  let fail = true;
-  const failing = await chooserRig({ answer: () => (fail ? new Error("pixdcon answered 502") : { photos: syntheticPhotos(3) }) });
-  await failing.api.openPicker(failing.card);
-  assert.equal(failing.card.picker.state, "failed");
-  assert.match(failing.seen.dialogs[0].slot(".pp-none").innerHTML, /The photos could not be loaded: pixdcon answered 502<\/span><button class="btn" type="button" data-act="pp-retry" data-name="paper">/);
-  fail = false;
-  await failing.api.pickerClick(failing.card, fakeEl({ dataset: { act: "pp-retry" } }), 1);
-  assert.equal(failing.card.picker.state, "ready");
-  assert.equal(failing.seen.dialogs[0].tiles().length, 3);
-  // A list that arrives for a chooser closed meanwhile is dropped.
-  /** @type {(value: unknown) => void} */
-  let release = () => {};
-  const slow = await chooserRig({ answer: () => new Promise((done) => (release = done)) });
-  const opening = slow.api.openPicker(slow.card);
-  slow.api.closePicker(slow.card);
-  release({ photos: syntheticPhotos(3) });
-  await opening;
-  assert.equal(slow.card.picker, null);
-  assert.equal(slow.seen.dialogs[0].removed, true);
-});
-
-test("photo chooser: a photo passed by while its file cannot be read is not readable, not in another format (PIXD-198)", async () => {
-  const album = syntheticPhotos(30);
-  // One skipped for good, two passed by for now, four in another format.
-  const frame = { name: "paper", type: "openpaper", capabilities: ["images"], settings: { match_orientation: true }, skippedPhotos: [album[0]], unreadablePhotos: 2 };
-  const data = { album: { set: true, photos: album.length }, hidden: [], render: { frames: { paper: { showing: null, next: null } } } };
-  const rig = await chooserRig({ frame, data, answer: () => ({ photos: album.slice(7) }) });
-  await rig.api.openPicker(rig.card);
-  assert.match(rig.seen.dialogs[0].slot(".pp-sub").innerHTML, /Not offered: 3 not readable · 4 in another format\./);
-});
-
-test("photo chooser: picking, the pages, and Choose: the existing request (POST …/next with the photo), then the card says what comes; a failure stays in the dialog", async () => {
-  const album = syntheticPhotos(130);
-  /** @type {any} */
-  let answer = (/** @type {string} */ method, /** @type {string} */ _path, /** @type {any} */ body) => (method === "GET" ? { photos: album } : { next: { guid: body.photo, previewKey: "k", taken: "2022-01-01", index: 3, handed: false } });
-  const rig = await chooserRig({ answer: (method, path, body) => answer(method, path, body) });
-  const { api, card } = rig;
-  await api.openPicker(card);
-  const dialog = rig.seen.dialogs[0];
-  const chosen = () => card.picker;
-  const guids = chosen().photos.map((/** @type {any} */ photo) => photo.guid);
-  // A click picks: the tile is checked, the foot says what choosing it does, and the button takes a click.
-  await api.pickerClick(card, dialog.tiles()[4], 1);
-  assert.equal(chosen().selected, guids[4]);
-  assert.equal(chosen().active, 4);
-  assert.equal(dialog.tiles().filter((/** @type {any} */ tile) => tile.getAttribute("aria-checked") === "true").length, 1);
-  assert.equal(dialog.tiles()[4].getAttribute("aria-checked"), "true");
-  assert.equal(dialog.tiles()[4].getAttribute("tabindex"), "0");
-  assert.equal(dialog.slot(".pp-pick").innerHTML, `<span><b>${taken(chosen().photos[4].taken)}</b> comes with the frame's next fetch</span>`);
-  assert.equal(dialog.slot(".pp-go").getAttribute("aria-disabled"), null);
-  assert.equal(rig.requests.length, 1, "picking sends nothing");
-  // Picking writes no tile anew: the pictures stay as they are.
-  const written = dialog.slot(".pp-grid").innerHTML;
-  await api.pickerClick(card, dialog.tiles()[7], 1);
-  assert.equal(dialog.slot(".pp-grid").innerHTML, written);
-  assert.equal(dialog.tiles()[4].getAttribute("aria-checked"), "false");
-  assert.equal(dialog.tiles()[7].getAttribute("aria-checked"), "true");
-  // The pages: older photos, and back; at an end the button is marked and does nothing.
-  const [newer, older] = dialog.pages;
-  assert.equal(newer.getAttribute("aria-disabled"), "true");
-  await api.pickerClick(card, older, 1);
-  assert.equal(chosen().page, 1);
-  assert.equal(chosen().active, picker.PAGE, "the tab stop moves to the page");
-  assert.equal(dialog.tiles()[0].dataset.guid, guids[picker.PAGE]);
-  assert.equal(dialog.slot(".pp-range").textContent, picker.pageText(chosen().photos, 1));
-  assert.equal(chosen().selected, guids[7], "what was picked stays picked on another page");
-  await api.pickerClick(card, older, 1);
-  assert.equal(chosen().page, 2);
-  assert.equal(dialog.tiles().length, 10);
-  assert.equal(older.getAttribute("aria-disabled"), "true");
-  await api.pickerClick(card, older, 1);
-  assert.equal(chosen().page, 2);
-  await api.pickerClick(card, newer, 1);
-  assert.equal(chosen().page, 1);
-
-  // Choose: a failure is said in the dialog, which stays open with the pick.
-  answer = () => new Error("This photo is left out of this frame; show it again first");
-  await api.pickerClick(card, fakeEl({ dataset: { act: "pp-choose" } }), 1);
-  assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[7] }]);
-  assert.equal(dialog.open, true);
-  assert.equal(card.picking, false);
-  assert.match(dialog.slot(".pp-pick").innerHTML, /Not chosen: This photo is left out of this frame; show it again first/);
-  assert.equal(dialog.slot(".pp-pick").className, "pp-pick slot bad");
-  assert.equal(rig.seen.refreshed, 0);
-  // Choose, and it goes through: the one request the dropdown made, the answer's `next` on the card, the dialog gone.
-  answer = (/** @type {string} */ _method, /** @type {string} */ _path, /** @type {any} */ body) => ({ next: { guid: body.photo, previewKey: "k" } });
-  const before = rig.requests.length;
-  await api.pickerClick(card, fakeEl({ dataset: { act: "pp-choose" } }), 1);
-  assert.equal(rig.requests.length, before + 1);
-  assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[7] }]);
-  assert.equal(rig.data.render.frames.paper.next.guid, guids[7]);
-  assert.equal(card.picker, null);
-  assert.equal(dialog.open, false);
-  assert.equal(dialog.removed, true);
-  assert.equal(rig.chooseButton.focused, 1, "the keyboard is back on Choose a photo");
-  assert.equal(card.cmdNote, null);
-  assert.equal(rig.seen.updated, 1);
-  assert.equal(rig.seen.refreshed, 1);
-
-  // A double click picks and chooses. An Inkplate takes the same request; choosing the photo it shows answers no
-  // `next`, and the card says so instead of leaving nothing changed without a word.
-  const ink = await chooserRig({
-    frame: { name: "inkplate6", type: "inkplate", capabilities: ["images"], settings: { sync_at: "03:30" } },
-    answer: (method) => (method === "GET" ? { photos: album } : { next: null }),
-  });
-  await ink.api.openPicker(ink.card);
-  const inkDialog = ink.seen.dialogs[0];
-  await ink.api.pickerClick(ink.card, inkDialog.tiles()[2], 1);
-  assert.match(inkDialog.slot(".pp-pick").innerHTML, /comes with the frame's next sync \(03:30\)<\/span>$/);
-  await ink.api.pickerClick(ink.card, inkDialog.tiles()[2], 2);
-  assert.deepEqual(ink.requests.at(-1), ["POST", "/api/v2/frames/clients/inkplate6/next", { photo: guids[2] }]);
-  assert.equal(ink.card.picker, null);
-  assert.equal(ink.card.cmdNote.text, "The frame shows that photo now.");
-  // While a choice is on its way a second one is not sent.
-  /** @type {(value: unknown) => void} */
-  let release = () => {};
-  const slow = await chooserRig({ answer: (method) => (method === "GET" ? { photos: album } : new Promise((done) => (release = done))) });
-  await slow.api.openPicker(slow.card);
-  await slow.api.pickerClick(slow.card, slow.seen.dialogs[0].tiles()[1], 1);
-  const first = slow.api.choosePhoto(slow.card);
-  assert.equal(slow.card.picking, true);
-  assert.match(slow.seen.dialogs[0].slot(".pp-go").innerHTML, /Choosing…$/);
-  assert.equal(slow.seen.dialogs[0].slot(".pp-go").getAttribute("aria-disabled"), "true");
-  await slow.api.choosePhoto(slow.card);
-  await slow.api.pickerClick(slow.card, slow.seen.dialogs[0].tiles()[3], 2);
-  release({ next: { guid: "x" } });
-  await first;
-  assert.equal(slow.requests.filter(([method]) => method === "POST").length, 1);
-});
-
-test("photo chooser keyboard in the page: arrows move and pick (turning the page), Enter chooses, Escape closes and sends nothing", async () => {
-  const album = syntheticPhotos(130);
-  const rig = await chooserRig({ answer: (method, _path, /** @type {any} */ body) => (method === "GET" ? { photos: album } : { next: { guid: body.photo } }) });
-  const { api, card } = rig;
-  await api.openPicker(card);
-  const dialog = rig.seen.dialogs[0];
-  const guids = card.picker.photos.map((/** @type {any} */ photo) => photo.guid);
-  /** @param {string} key @param {any} target @param {Record<string, unknown>} [more] */
-  const press = (key, target, more = {}) => {
-    const event = { key, target, prevented: 0, preventDefault() { this.prevented += 1; }, ...more };
-    api.pickerKey(card, event);
-    return event;
-  };
-  const focused = () => dialog.tiles().find((/** @type {any} */ tile) => tile.getAttribute("tabindex") === "0");
-  // Right, then down a row (six to a row, as laid out): the photo in focus is the picked one, as in a radio group.
-  assert.equal(press("ArrowRight", focused()).prevented, 1);
-  assert.equal(card.picker.active, 1);
-  assert.equal(card.picker.selected, guids[1]);
-  press("ArrowDown", focused());
-  assert.equal(card.picker.active, 7);
-  assert.equal(focused().dataset.guid, guids[7]);
-  assert.equal(focused().getAttribute("aria-checked"), "true");
-  assert.ok(focused().focused >= 1, "the keyboard follows");
-  // At the list's start a key moves nothing but is still taken (the page behind does not scroll).
-  press("Home", focused());
-  assert.equal(press("ArrowLeft", focused()).prevented, 1);
-  assert.equal(card.picker.active, 0);
-  // Past the page's last photo: the next page is written and the focus is on its first.
-  press("End", focused());
-  assert.equal(card.picker.active, picker.PAGE - 1);
-  press("ArrowRight", focused());
-  assert.equal(card.picker.page, 1);
-  assert.equal(card.picker.active, picker.PAGE);
-  assert.equal(dialog.tiles()[0].dataset.guid, guids[picker.PAGE]);
-  assert.equal(focused().dataset.guid, guids[picker.PAGE]);
-  press("PageDown", focused());
-  assert.equal(card.picker.page, 2);
-  press("End", focused(), { ctrlKey: true });
-  assert.equal(card.picker.active, 129);
-  press("Home", focused(), { metaKey: true });
-  assert.equal(card.picker.page, 0);
-  // A key that is not the grid's is left alone (Tab leaves the grid; a letter does nothing).
-  for (const key of ["Tab", "a", " "]) assert.equal(press(key, focused()).prevented, 0, key);
-  // Outside the photos the arrow keys are the control's own (the pager, the buttons).
-  const before = card.picker.active;
-  assert.equal(press("ArrowRight", fakeEl()).prevented, 0);
-  assert.equal(card.picker.active, before);
-  assert.equal(rig.requests.length, 1, "no key so far sent anything");
-  // Enter on a photo chooses it: the same request.
-  press("ArrowRight", focused());
-  press("ArrowRight", focused());
-  const enter = press("Enter", focused());
-  assert.equal(enter.prevented, 1);
-  await Promise.resolve();
-  await new Promise((done) => setImmediate(done));
-  assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guids[2] }]);
-  assert.equal(card.picker, null);
-  assert.equal(dialog.removed, true);
-
-  // Escape: closed, nothing sent, the keyboard back on the button that opened it; also while the list loads.
-  const other = await chooserRig({ answer: () => ({ photos: album }) });
-  await other.api.openPicker(other.card);
-  await other.api.pickerClick(other.card, other.seen.dialogs[0].tiles()[3], 1);
-  const escape = { key: "Escape", target: other.seen.dialogs[0].tiles()[3], prevented: 0, preventDefault() { this.prevented += 1; } };
-  other.api.pickerKey(other.card, escape);
-  assert.equal(escape.prevented, 1);
-  assert.equal(other.card.picker, null);
-  assert.equal(other.seen.dialogs[0].open, false);
-  assert.equal(other.seen.dialogs[0].closed, 1);
-  assert.equal(other.seen.dialogs[0].removed, true);
-  assert.equal(other.chooseButton.focused, 1);
-  assert.deepEqual(other.requests.map(([method]) => method), ["GET"]);
-  // With nothing in focus (a click beside the photos) the moving keys move from the tab stop; Enter chooses nothing.
-  const loose = await chooserRig({ answer: () => ({ photos: album }) });
-  await loose.api.openPicker(loose.card);
-  const looseDialog = loose.seen.dialogs[0];
-  const moved = { key: "ArrowRight", target: looseDialog, prevented: 0, preventDefault() { this.prevented += 1; } };
-  loose.api.pickerKey(loose.card, moved);
-  assert.equal(moved.prevented, 1);
-  assert.equal(loose.card.picker.active, 1);
-  loose.api.pickerKey(loose.card, { key: "Enter", target: looseDialog, preventDefault() {} });
-  assert.deepEqual(loose.requests.map(([method]) => method), ["GET"]);
-  // A click puts the keyboard on the photo it picked (a browser that does not focus a clicked button would leave it).
-  await loose.api.pickerClick(loose.card, looseDialog.tiles()[5], 1);
-  assert.equal(looseDialog.tiles()[5].focused, 1);
-  // Closed by the browser itself (its own Escape, a back gesture): the next paint drops the chooser's state.
-  looseDialog.open = false;
-  loose.api.paintPicker(loose.card);
-  assert.equal(loose.card.picker, null);
-  assert.equal(looseDialog.removed, true);
-  // The page hands every key in the chooser to it, and to nothing behind it; a page change closes it.
-  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  const onKeydown = functionSource(source, "onKeydown");
-  assert.match(onKeydown, /const chooser = event\.target instanceof Element \? event\.target\.closest\("dialog\.pp"\) : null;\s*if \(chooser\) \{\s*const card = cards\.get\(chooser\.getAttribute\("data-name"\) \?\? ""\);\s*if \(card\) pickerKey\(card, keyboard\);\s*\} else if \(key === "Escape" && \(closeCacheAsk\(\) \|\| closeOpen\(\)\)\) event\.preventDefault\(\);/);
-  assert.match(functionSource(source, "place"), /for \(const card of cards\.values\(\)\) closePicker\(card\);/);
-  // Its pictures fade in, or give way to a drawn box, through the part's one picture listener.
-  assert.match(functionSource(source, "onPicture"), /img\.parentElement\?\.classList\.contains\("pp-img"\)\)\s*img\.parentElement\.setAttribute\(failed \? "data-failed" : "data-loaded", ""\);/);
-});
-
-test("photo chooser keyboard: every move brings the photo in focus fully into view, and so does opening", async () => {
-  // As it was found (round 2): the chooser opens on the page of the photo on the frame, some rows down; two steps to
-  // the right named the new photo in the foot while its tile lay under the dialog's edge.
-  const album = syntheticPhotos(130);
-  const showing = [...album].reverse()[20]; // newest first: the third photo of the fourth row of six
-  const data = { album: { set: true, photos: album.length }, hidden: [], render: { frames: { paper: { showing: { guid: showing.guid }, next: null } } } };
-  const rig = await chooserRig({ data, answer: () => ({ photos: album }) });
-  const { api, card } = rig;
-  await api.openPicker(card);
-  const dialog = rig.seen.dialogs[0];
-  const nearest = { block: "nearest", inline: "nearest" };
-  const focused = () => dialog.tiles().find((/** @type {any} */ tile) => tile.getAttribute("tabindex") === "0");
-  // Opening: the keyboard is on the photo the frame shows and its tile is scrolled into view, by the least that
-  // shows all of it. One scroll, the page's own: the focus brings none of the browser's with it.
-  assert.equal(card.picker.active, 20);
-  assert.equal(focused().dataset.guid, showing.guid);
-  assert.equal(focused().focused, 1);
-  assert.deepEqual(focused().focusOptions, { preventScroll: true });
-  assert.deepEqual(focused().scrolled, [nearest]);
-  /** How often each tile was scrolled to so far: a move scrolls to its tile once more, and to no other. */
-  const counted = new Map([[focused(), 1]]);
-  /** @param {string} key @param {number} to @param {Record<string, unknown>} [more] */
-  const move = (key, to, more = {}) => {
-    api.pickerKey(card, { key, target: focused(), preventDefault() {}, ...more });
-    const tile = focused();
-    assert.equal(card.picker.active, to, key);
-    assert.equal(tile.dataset.i, String(to), `${key}: the tab stop`);
-    assert.equal(tile.scrolled.length, (counted.get(tile) ?? 0) + 1, `${key}: scrolled to`);
-    assert.deepEqual(tile.scrolled.at(-1), nearest, key);
-    assert.deepEqual(tile.focusOptions, { preventScroll: true }, key);
-    assert.equal(tile.focused, tile.scrolled.length, `${key}: the keyboard is on it`);
-    counted.set(tile, tile.scrolled.length);
-    const others = dialog.tiles().filter((/** @type {any} */ other) => other !== tile);
-    assert.ok(others.every((/** @type {any} */ other) => other.scrolled.length === (counted.get(other) ?? 0)), `${key}: no other tile`);
-  };
-  move("ArrowRight", 21);
-  move("ArrowRight", 22);
-  // Every key that moves: the arrows, the ends of the page and of the list, a page on and back (a page turned by
-  // the keyboard is written anew; its tile is scrolled to all the same).
-  move("ArrowDown", 28);
-  move("ArrowLeft", 27);
-  move("ArrowUp", 21);
-  move("End", 59);
-  move("Home", 0);
-  move("ArrowLeft", 0); // at the list's start: nothing to move to, and the tile stays in view
-  move("PageDown", 60);
-  assert.equal(card.picker.page, 1);
-  move("PageUp", 0);
-  move("End", 129, { ctrlKey: true });
-  assert.equal(card.picker.page, 2);
-  move("Home", 0, { metaKey: true });
-  // A key that moves nothing scrolls nothing; neither does turning the page with its buttons (that starts at the top).
-  const still = focused();
-  for (const key of ["Tab", "a", " "]) api.pickerKey(card, { key, target: still, preventDefault() {} });
-  assert.equal(still.scrolled.length, counted.get(still));
-  await api.pickerClick(card, dialog.pages[1], 1);
-  assert.equal(card.picker.page, 1);
-  assert.equal(dialog.slot(".pp-body").scrollTop, 0);
-  assert.ok(dialog.tiles().every((/** @type {any} */ tile) => tile.scrolled.length === 0 && tile.focused === 0));
-  // A pick with the pointer puts the keyboard on its tile the same way.
-  await api.pickerClick(card, dialog.tiles()[4], 1);
-  assert.deepEqual(dialog.tiles()[4].scrolled, [nearest]);
-  assert.equal(rig.requests.length, 1, "none of it sent anything");
-
-  // The one place that does it, and who calls it: the list when it arrives (opening, Try again), every moving key,
-  // every pick.
-  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  const reveal = functionSource(source, "focusPicked");
-  assert.match(reveal, /tile\.focus\(\{ preventScroll: true \}\);\s*tile\.scrollIntoView\(\{ block: "nearest", inline: "nearest" \}\);/);
-  assert.match(functionSource(source, "loadPicker"), /paintPicker\(card\);\s*focusPicked\(card\);\s*\}$/);
-  assert.match(functionSource(source, "pickerKey"), /picker\.page = Math\.floor\(to \/ PICKER_PAGE\);\s*paintPicker\(card\);\s*focusPicked\(card\);\s*\}$/);
-  assert.equal((source.match(/tile\.scrollIntoView\(/g) ?? []).length, 1);
-  // (The page's only other one brings the Rendering section into view, from the alert's "See Rendering"; PIXD-190.)
-  assert.equal((source.match(/\.scrollIntoView\(/g) ?? []).length, 2);
-  assert.doesNotMatch(source, /\.pp-tile[^\n]*\)\)\?\.focus\(\)/, "no bare focus on a tile is left");
-  // The scroller is the dialog's body; a tile brought into view keeps the body's own edge round it (and with it the
-  // room for its focus ring), so the first row scrolls to the very top and the last to the very end.
-  const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
-  assert.match(css, /\.pp-body\{overflow-y:auto;padding:16px 20px 20px;/);
-  assert.match(css, /\.pp-tile\{scroll-margin:16px 0 20px\}/);
-});
 
 /** A card for the picture row's painter: its slots by selector, the halves of its picture, a toggle to write on. @param {any} frame @returns {any} */
 function panelCard(frame) {
@@ -1310,7 +678,9 @@ function panelCard(frame) {
 /** The button of "Send a photo" on the card of the frame "paper" (PIXD-174). */
 const SEND = '<button class="btn fb" type="button" data-act="send" data-name="paper" aria-haspopup="dialog"><span>Send a photo</span></button>';
 /** The button of "Hide photos" on a frame's card (PIXD-200): on every card while there is an album. @param {string} name */
-const HIDE = (name) => `<button class="btn fb" type="button" data-act="hide" data-name="${name}" aria-haspopup="dialog"><span>Hide photos</span></button>`;
+const HIDE = (name) => `<a class="btn fb" href="#/photos/${name}"><span>Hide photos</span></a>`;
+/** The way to an e-paper frame's photos: the gallery with it chosen (PIXD-212), the picture row's primary action. @param {string} name */
+const PHOTOS = (name) => `<a class="btn primary fb fb-main" href="#/photos/${name}"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose or hide photos</span></a>`;
 
 test("frame panel: a status line, then Picture · Try out · Device; every former action is on the card of each type, with one primary action", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
@@ -1318,7 +688,7 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
   const data = { album: { set: true, photos: 40 } };
   const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
   assert.ok(commandsSource);
-  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "photosHref")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
     data, esc, icon, setAttr, setClass, setHtml,
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
@@ -1395,15 +765,15 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
       assert.equal(card.toggle.word.textContent, "Resume");
       assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-command")]), [["cmd", "prev"], ["cmd", "next"]]);
     } else {
-      // An e-paper frame: Previous, Choose a photo (the primary action), Next. The chooser is on the Inkplate's card
-      // too: it takes the same request (frames-api contract: POST …/next with a photo).
-      assert.deepEqual(acts(row), ["pick", "choose", "pick"]);
+      // An e-paper frame: Previous, the way to its photos (the primary action), Next. On the Inkplate's card too: it
+      // takes the same request (frames-api contract: POST …/next with a photo).
+      assert.deepEqual(acts(row), ["pick", "pick"]);
       assert.match(row, new RegExp(`^<button class="btn fb fb-sq" type="button" data-act="pick" data-name="${name}" data-step="-1" aria-label="Previous photo to come" title="Previous photo to come">`));
-      assert.match(row, new RegExp(`<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose a photo</span></button>`));
+      assert.ok(row.includes(PHOTOS(name)));
       assert.match(row, new RegExp(`data-act="pick" data-name="${name}" data-step="1" aria-label="Next photo to come" title="Next photo to come">`));
-      // Under it OpenPaper's Send a photo (PIXD-174), and on every card Hide photos (PIXD-200).
-      assert.equal(more, `${type === "openpaper" ? SEND : ""}${HIDE(name)}`);
-      assert.equal(card.slot(".fp-cmds2").hidden, false);
+      // Under it OpenPaper's Send a photo (PIXD-174).
+      assert.equal(more, type === "openpaper" ? SEND : "", "one way to its photos, not two");
+      assert.equal(card.slot(".fp-cmds2").hidden, type !== "openpaper");
       assert.deepEqual(card.halves.map((/** @type {any} */ half) => [half.getAttribute("data-act"), half.getAttribute("data-step")]), [["pick", "-1"], ["pick", "1"]]);
     }
     // How the last one went. With nothing to say the note is empty (and so takes no room: its own test below).
@@ -1452,13 +822,12 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     const name = frame.name;
     const alone = card.slot(".dv-cmds").innerHTML;
     assert.equal(card.slot(".fp-pic").hidden, false, frame.type);
-    assert.deepEqual(acts(alone), ["choose"], frame.type);
-    assert.equal(alone, `<button class="btn primary fb fb-main" type="button" data-act="choose" data-name="${name}" aria-haspopup="dialog"><svg class="i " aria-hidden="true"><use href="#i-photo"/></svg><span>Choose a photo</span></button>`);
+    assert.equal(alone, PHOTOS(name), frame.type);
     const bare = () => card.halves.map((/** @type {any} */ half) => [half.hidden, ...["data-act", "data-step", "data-command", "title"].map((attr) => half.getAttribute(attr))]);
     assert.deepEqual(bare(), [[true, null, null, null, null], [true, null, null, null, null]]);
     data.album = { set: true, photos: 2 };
     paintCommands(card);
-    assert.deepEqual(acts(card.slot(".dv-cmds").innerHTML), ["pick", "choose", "pick"]);
+    assert.deepEqual(acts(card.slot(".dv-cmds").innerHTML), ["pick", "pick"]);
     assert.deepEqual(bare(), [[false, "pick", "-1", null, "Previous photo to come"], [false, "pick", "1", null, "Next photo to come"]]);
     data.album = { set: true, photos: 1 };
     paintCommands(card);
@@ -1474,17 +843,15 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     /else if \(act === "pick"\) await pickNext\(button, name\);/,
     /else if \(act === "crops" && card\) await inspectCrops\(card\.el, card\.frame, refresh\);/,
     /else if \(act\?\.startsWith\("op-"\)\) await openPaperAction\(act, card\);/,
-    /else if \(act === "choose"\) await openPicker\(card\);/,
     /else if \(act === "send"\) openSendFor\(card\);/,
     /else if \(act === "sent-remove"\) await removeDrawn\(card, button\.dataset\.guid \?\? ""\);/,
-    /else if \(act\?\.startsWith\("pp-"\)\) await pickerClick\(card, button, /,
     /\} else if \(act === "remove-yes"\) await removeFrame\(name\);/,
   ])
     assert.match(onClick, wiring);
   for (const request of [
     'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/commands`, { name: command })',
     'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, step === "clear" ? { photo: null } : { step: Number(step) })',
-    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: picker.selected })',
+    'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/next`, { photo: guid })',
     'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-card`)',
     'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/comparison-card`)',
     'call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/test-mode`, {',
@@ -1493,7 +860,7 @@ test("frame panel: a status line, then Picture · Try out · Device; every forme
     assert.ok(source.includes(request), request);
   assert.match(await readFile(resolve(webRoot, "frames/openpaper.js"), "utf8"), /"POST",\s*`\/api\/v2\/frames\/clients\/\$\{encodeURIComponent\(name\)\}\/password`,/);
   // The dropdown and its form are gone from the page.
-  assert.doesNotMatch(source, /op-picker|photoPickerHtml|new FormData/);
+  assert.doesNotMatch(source, /op-picker|photoPickerHtml|new FormData|picker\.js|openPicker/);
 });
 
 test("frames page: OpenPaper picture changes say what waits for the frame, what was sent with its last fetch and when, both on a line each, or what was delivered (PIXD-191)", async () => {
@@ -1622,7 +989,6 @@ test("frame panel: the panel's painter writes the status line (its own per type)
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => (card.slots[selector] ??= fakeEl()),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
     paintAdmin: () => void painted.push("admin"),
-    paintPicker: () => void painted.push("picker"),
   });
   /** @type {any} */
   const paper = { frame: { name: "paper", type: "openpaper", capabilities: ["images"], lastSeenAt: now - 1000, nextFetchAt: now + 60_000, testMode: null, state: {}, pictureActions: [] }, slots: {}, tryNote: null, changesOpen: false, said: null };
@@ -1632,7 +998,7 @@ test("frame panel: the panel's painter writes the status line (its own per type)
   assert.equal(paper.slots['[data-act="op-mode"]'].getAttribute("aria-checked"), "false");
   assert.equal(paper.slots[".fp-mode-hint"].innerHTML, "", "normal operation, nothing measured: nothing under the switch");
   assert.ok(!(".fp-live" in paper.slots), "nothing is announced for the state the card appears with");
-  assert.deepEqual(painted, ["admin", "picker"]);
+  assert.deepEqual(painted, ["admin"]);
   // Test mode switched on: the switch says so, the line leads with it, and now the screen reader hears it.
   paper.frame = { ...paper.frame, testMode: { startedAt: now, until: now + 900_000 }, pictureActions: [{ kind: "Test card", status: "pending" }] };
   paintPanel(paper, now);
@@ -1697,7 +1063,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
   const data = { album: { set: true, photos: 40 } };
   const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
   assert.ok(commandsSource);
-  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
+  const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "photosHref")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
     data, esc, icon, setAttr, setClass, setHtml,
     cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
     keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
@@ -1719,11 +1085,11 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     const row = card.slot(".dv-cmds").innerHTML;
     const more = card.slot(".fp-cmds2").innerHTML;
     // The picture's row is as it was; the toggle is under it, in the row the iPad's other commands have.
-    assert.deepEqual(acts(row), ["pick", "choose", "pick"], frame.type);
-    assert.equal(more, `<button class="btn fb" type="button" data-act="cmd" data-toggle data-name="${frame.name}"><span class="fb-i"><span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span><span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span><span class="fb-t"></span></button>` + (frame.type === "openpaper" ? SEND : "") + HIDE(frame.name));
+    assert.deepEqual(acts(row), ["pick", "pick"], frame.type);
+    assert.equal(more, `<button class="btn fb" type="button" data-act="cmd" data-toggle data-name="${frame.name}"><span class="fb-i"><span class="i-pause">${icon("pause", "")}</span><span class="i-play">${icon("play", "")}</span><span class="fb-busy">${icon("spinner", "")}</span><span class="fb-ok">${icon("check", "")}</span></span><span class="fb-t"></span></button>` + (frame.type === "openpaper" ? SEND : ""));
     assert.equal(card.slot(".fp-cmds2").hidden, false);
-    assert.equal((`${row}${more}`.match(/class="btn primary /g) ?? []).length, 1, `${frame.type}: Choose a photo is still the one primary action`);
-    assert.match(row, /<button class="btn primary fb fb-main" type="button" data-act="choose"/);
+    assert.equal((`${row}${more}`.match(/class="btn primary /g) ?? []).length, 1, `${frame.type}: the way to its photos is still the one primary action`);
+    assert.ok(row.includes(PHOTOS(frame.name)));
     // It is the iPad's toggle: what it sends, its name and its word are set in place, by what the page set.
     assert.deepEqual([card.toggle.getAttribute("data-command"), card.toggle.getAttribute("aria-label"), card.toggle.getAttribute("title"), card.toggle.word.textContent], ["pause", "Pause the slideshow", "Pause the slideshow", "Pause"]);
     card.frame = { ...frame, paused: true };
@@ -1740,7 +1106,7 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
     data.album = { set: true, photos: 1 };
     paintCommands(card);
     const send = frame.type === "openpaper" ? ["send"] : [];
-    assert.deepEqual([acts(card.slot(".dv-cmds").innerHTML), acts(card.slot(".fp-cmds2").innerHTML)], [["choose"], ["cmd", ...send, "hide"]]);
+    assert.deepEqual([acts(card.slot(".dv-cmds").innerHTML), acts(card.slot(".fp-cmds2").innerHTML)], [[], ["cmd", ...send]]);
     data.album = { set: true, photos: 40 };
     // No album: nothing to choose from, and the toggle is the group's one action (a frame can be paused before its
     // first photo).
@@ -1757,12 +1123,12 @@ test("slideshow (PIXD-193): an OpenPaper and an Inkplate card get the iPad's Pau
   // A frame whose answer has no `paused` (an older pixdcon): its row is as it was, with no toggle.
   const old = cardOf({ name: "paper", type: "openpaper", capabilities: ["images"], commands: [], state: {} });
   paintCommands(old);
-  assert.deepEqual([acts(old.slot(".dv-cmds").innerHTML), old.slot(".fp-cmds2").innerHTML, old.slot(".fp-cmds2").hidden], [["pick", "choose", "pick"], SEND + HIDE("paper"), false]);
+  assert.deepEqual([acts(old.slot(".dv-cmds").innerHTML), old.slot(".fp-cmds2").innerHTML, old.slot(".fp-cmds2").hidden], [["pick", "pick"], SEND, false]);
   // … and so is one that lists the commands but says nothing of a pause, or the other way round.
   for (const half of [{ commands: ["pause", "resume"] }, { commands: [], paused: false }]) {
     const card = cardOf({ name: "paper", type: "openpaper", capabilities: ["images"], state: {}, ...half });
     paintCommands(card);
-    assert.equal(card.slot(".fp-cmds2").innerHTML, SEND + HIDE("paper"), JSON.stringify(half));
+    assert.equal(card.slot(".fp-cmds2").innerHTML, SEND, JSON.stringify(half));
   }
   // The stylesheet shows the one glyph that says what the button does, wherever the toggle sits.
   const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
@@ -1913,7 +1279,7 @@ test("look: rapidly reverting a pending own look reports the final saved choice"
   assert.equal(card.cmdNote.text, "The frame's look again");
 });
 
-test("look (PIXD-193): the settings say the look is for all photos and where one photo gets its own; under the picture \"Look for this photo\" is the chooser's field, set in place for the drawn photo, and saves with the chooser's request", async () => {
+test("look (PIXD-193): the settings say the look is for all photos and where one photo gets its own; under the picture \"Look for this photo\" is the gallery's field, set in place for the drawn photo, and saves with its request", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   const looksModule = await import(new URL("../../web/frames/looks.js", import.meta.url).href);
   const { CLIENT_TYPES, defaultsOf } = await import("../../src/frames/schema.js");
@@ -1922,7 +1288,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   // Settings: the heading and its first line.
   const picture = looksModule.pictureHtml("fx1", frame, { rows: {} });
   assert.match(picture, /<span class="fs-label" id="fx1-look-l">Look for all photos<\/span>/);
-  assert.match(picture, /<span class="fs-hint">The frame's look: every photo gets it, unless it has its own \(Look for this photo, under the picture or in Choose a photo\)\.<\/span>/);
+  assert.match(picture, /<span class="fs-hint">The frame's look: every photo gets it, unless it has its own \(Look for this photo, under the picture or on the Photos page\)\.<\/span>/);
   assert.match(picture, /<div class="lk-grid" role="radiogroup" aria-labelledby="fx1-look-l">/, "the group of looks is named by that heading");
   assert.equal(looksModule.LOOKS[0].desc, "Calibrated colours, Feedback");
   assert.ok(looksModule.LOOKS.every((/** @type {any} */ look) => look.desc.length <= 28), "a card's line stays a line");
@@ -1934,11 +1300,9 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   assert.match(skeleton, /<div class="fp-row fp-cmds2" role="group" aria-label="More for the frame" hidden><\/div>\s*<div class="fp-look" hidden><\/div>\s*<p class="dv-note slot"/);
   assert.doesNotMatch(cardHtml({ name: "inkplate6", type: "inkplate", capabilities: ["images"] }, "fx2"), /fp-look/);
   assert.doesNotMatch(cardHtml({ name: "ipad-wz", type: "ipad", capabilities: ["commands"] }, "fx3"), /fp-look/);
-  // The field is the chooser's: the same markup but for the class that says whose photo it is for.
-  assert.equal(picker.lookFieldHtml(frame, "fp-look-s"), picker.lookFieldHtml(frame, "pp-look-s").replace("pp-look-s", "fp-look-s"));
-  assert.ok(picker.pickerHtml(frame, "fx1").includes(picker.lookFieldHtml(frame, "pp-look-s")), "the chooser's foot has that very field");
-  assert.match(picker.lookFieldHtml(frame, "fp-look-s"), /^<label class="pp-look"><span>Look for this photo<\/span><span class="select"><select class="fp-look-s" data-name="paper" disabled><option value="">As the frame<\/option><option value="natural">Natural<\/option>/);
-  assert.equal(picker.lookFieldHtml({ name: "inkplate6", type: "inkplate" }, "fp-look-s"), "");
+  // The field is the gallery's: the same markup but for the class that says whose photo it is for.
+  assert.match(looksPart.lookFieldHtml(frame, "fp-look-s"), /^<label class="lk-photo"><span>Look for this photo<\/span><span class="select"><select class="fp-look-s" data-name="paper" disabled><option value="">As the frame<\/option><option value="natural">Natural<\/option>/);
+  assert.equal(looksPart.lookFieldHtml({ name: "inkplate6", type: "inkplate" }, "fp-look-s"), "");
 
   // The painter: the field of the drawn photo.
   class Select {
@@ -1959,11 +1323,11 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   } });
   const data = { render: { frames: { paper: /** @type {any} */ ({ showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null }) } } };
   /** @type {any} */
-  const card = { frame, looks: new Map(), removing: false, cmdNote: null, picker: null, imgShown: true };
+  const card = { frame, looks: new Map(), removing: false, cmdNote: null, imgShown: true };
   const cards = new Map([["paper", card]]);
   /** @type {Array<[string, string, unknown]>} */
   const requests = [];
-  const state = { fail: "", updated: 0, refreshed: 0, pickerPaints: 0 };
+  const state = { fail: "", updated: 0, refreshed: 0 };
   /** @type {string[]} */
   const said = [];
   const image = Object.assign(fakeEl(), {
@@ -1976,7 +1340,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
     data, cards, HTMLElement: Select, HTMLInputElement: class {}, HTMLSelectElement: Select,
     HTMLImageElement: class { static [Symbol.hasInstance](/** @type {unknown} */ target) { return target === image; } },
     root: { isConnected: true }, deviceEmptyHtml: () => "", pictureOf: () => ({ key: "B", src: "/B" }),
-    lookOf: looksModule.lookOf, lookFieldHtml: picker.lookFieldHtml, drawnPhoto: rendersPart.drawnPhoto,
+    lookOf: looksModule.lookOf, lookFieldHtml: looksPart.lookFieldHtml, drawnPhoto: rendersPart.drawnPhoto,
     setHtml, setAttr, reason,
     cq: (/** @type {any} */ _card, /** @type {string} */ selector) =>
       selector === ".fp-look" ? slot : selector === ".dv-img" ? image : fakeEl(),
@@ -1987,7 +1351,6 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
       return { guid: path.split("/").at(-2), look: body.look };
     },
     say: (/** @type {string} */ text, /** @type {string} */ tone) => void said.push(`${tone}: ${text}`),
-    paintPicker: () => void (state.pickerPaints += 1),
     updateCard: (/** @type {any} */ of) => {
       state.updated += 1;
       api.paintLook(of);
@@ -1996,7 +1359,7 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   });
   api.paintLook(card);
   assert.equal(slot.hidden, false);
-  assert.equal(slot.html, picker.lookFieldHtml(frame, "fp-look-s"));
+  assert.equal(slot.html, looksPart.lookFieldHtml(frame, "fp-look-s"));
   assert.deepEqual([select.getAttribute("data-guid"), select.value, select.disabled, select.options[0].textContent], ["AAAA-1", "", false, "As the frame: Natural"]);
   // Painted again: the field is the same element (it may be open, or hold the keyboard); only what it shows is set.
   api.paintLook(card);
@@ -2063,7 +1426,6 @@ test("look (PIXD-193): the settings say the look is for all photos and where one
   await api.setDrawnLook(card, "", "vivid");
   await api.setDrawnLook({ ...card, removing: true }, "AAAA-1", "vivid");
   assert.equal(requests.length, sent);
-  assert.equal(state.pickerPaints > 0, true, "an open chooser's field follows the same save");
 
   // The page's handlers send it there: the field's input, and the caption's button, each with the photo it carries.
   assert.match(functionSource(source, "onInput"), /setDrawnLook\(shown, target\.dataset\.guid \?\? "", target\.value \|\| null\)/);
@@ -2299,7 +1661,7 @@ test("frame panel: a glyph that stands alone in a button is measured: its box an
   const [prev, next] = [measure("prev"), measure("next")];
   assert.ok(Math.abs(prev.box[0] - 12) <= 0.25 && Math.abs(next.box[0] - 12) <= 0.25);
   assert.ok(prev.ink[0] - 12 > 0.8 && 12 - next.ink[0] > 0.8, `${prev.ink[0]}, ${next.ink[0]}`);
-  // So no button without a word carries them any more, in the panel, on the picture's halves or in the chooser.
+  // So no button without a word carries them any more, in the panel, on the picture's halves or in the gallery.
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
   assert.doesNotMatch(source, /icon\("(?:prev|next)"/);
   assert.doesNotMatch(source, /icon: "(?:prev|next)"/);
@@ -2308,14 +1670,15 @@ test("frame panel: a glyph that stands alone in a button is measured: its box an
   assert.deepEqual(wordless, ["left", "right"], "Previous and Next: a chevron each; every other command has its word");
   assert.deepEqual([...functionSource(source, "paintCommands").matchAll(/step\("-?1", "(\w+)", /g)].map(([, glyph]) => glyph), ["left", "right"]);
   assert.deepEqual([...functionSource(source, "cardHtml").matchAll(/data-side="\w+"[^>]*>\$\{icon\("(\w+)", ""\)\}/g)].map(([, glyph]) => glyph), ["left", "right"]);
-  const chooser = picker.pickerHtml({ name: "paper" }, "fx1");
-  assert.deepEqual([...chooser.matchAll(/<button class="btn pp-(?:x|page)"[^>]*><svg class="i " aria-hidden="true"><use href="#i-(\w+)"\/><\/svg><\/button>/g)].map(([, glyph]) => glyph), ["x", "left", "right"]);
+  const gallery = await readFile(resolve(webRoot, "frames/gallery.js"), "utf8");
+  assert.deepEqual([...gallery.matchAll(/<button class="(?:btn gv-x|btn ga-x|gv-go)"[^>]*>\$\{icon\("(\w+)", ""\)\}<\/button>/g)].map(([, glyph]) => glyph).sort(), ["left", "right", "x", "x"]);
   // The geometry: the app's 32 px button as a square, the glyph's 16 px box centred in it; no circles left.
   const css = await readFile(resolve(webRoot, "frames/frames.css"), "utf8");
   assert.match(await readFile(resolve(webRoot, "app.css"), "utf8"), /\.btn\{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;/);
   assert.match(css, /\.fb-sq\{flex:none;width:32px;padding:0\}/);
   assert.match(css, /\.fb-i\{flex:none;display:grid;place-items:center;width:16px;height:16px\}/);
-  assert.match(css, /\.pp-x,\.pp-page\{flex:none;width:32px;padding:0\}/);
+  assert.match(css, /\.pp-x\{flex:none;width:32px;padding:0\}/);
+  assert.match(await readFile(resolve(webRoot, "frames/gallery.css"), "utf8"), /\.gv-x\{width:32px;padding:0\}/);
   assert.doesNotMatch(css, /\.cmd\b/, "the round transport buttons are gone");
   assert.doesNotMatch(`${source}${functionSource(source, "paintCommands")}`, /class="cmd\b/);
 });
@@ -2527,132 +1890,6 @@ test("frame panel: a note with nothing to say takes no room, and what went throu
 });
 
 // --- PIXD-186, gate r1 (Codex): one photo, the chooser's guard, the card's questions, one removal -------------------
-
-test("photo chooser (gate r1, 1): with one photo in the album Choose a photo is on the card; its click opens the chooser, which chooses that photo, the way back from a test card", async () => {
-  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  const commandsSource = source.match(/const COMMANDS = [\s\S]*?\n\}\);\n/)?.[0];
-  assert.ok(commandsSource);
-  const album = syntheticPhotos(1);
-  const guid = album[0].guid;
-  for (const type of ["openpaper", "inkplate"]) {
-    // A test card is up (OpenPaper) or the frame shows its photo (Inkplate): one photo, and the row has its button.
-    const frame = { name: "paper", type, displayName: "Paper", capabilities: ["images"], settings: {}, state: {}, testCard: type === "openpaper" };
-    const data = { album: { set: true, photos: 1 }, hidden: [], render: { frames: { paper: { showing: { guid }, next: null } } } };
-    const paintCommands = runInNewContext(`${commandsSource}\n${functionSource(source, "paintNote")}\n${functionSource(source, "cardNote")}\n${functionSource(source, "paintCommands")}\npaintCommands`, {
-      data, esc, icon, setAttr, setClass, setHtml,
-      cq: (/** @type {any} */ card, /** @type {string} */ selector) => card.slot(selector),
-      keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
-    });
-    const panel = panelCard(frame);
-    paintCommands(panel);
-    const row = panel.slot(".dv-cmds").innerHTML;
-    assert.equal(rendered(row, "pick"), null, `${type}: nothing to step through`);
-    const choose = rendered(row, "choose");
-    assert.ok(choose, `${type}: Choose a photo`);
-    // The button as written, clicked through the page's handler: the chooser opens on the frame's own list.
-    const rig = await chooserRig({ frame, data, answer: (method, _path, /** @type {any} */ body) => (method === "GET" ? { photos: album } : { next: { guid: body.photo, previewKey: "k" } }) });
-    await rig.click(choose);
-    const dialog = rig.seen.dialogs[0];
-    assert.equal(dialog.open, true, type);
-    assert.deepEqual(rig.requests, [["GET", "/api/v2/frames/clients/paper/photos", undefined]]);
-    assert.equal(rig.card.picker.state, "ready");
-    assert.equal(dialog.tiles().length, 1);
-    // While a test card is up no photo is "Now": the one photo can be chosen to come back to it (a double click).
-    assert.equal(dialog.tiles()[0].getAttribute("data-mark"), type === "openpaper" ? null : "now");
-    await rig.click(dialog.tiles()[0], 2);
-    assert.deepEqual(rig.requests.at(-1), ["POST", "/api/v2/frames/clients/paper/next", { photo: guid }]);
-    assert.equal(rig.card.picker, null);
-    assert.equal(rig.data.render.frames.paper.next.guid, guid);
-  }
-});
-
-test("photo chooser (gate r1, 2): the guard of a choice is the frame's: closed and opened anew while it runs, the chooser waits for it and sends none of its own; Previous and Next wait too; a late answer never overwrites a newer choice", async () => {
-  const album = syntheticPhotos(20);
-  /** @type {Array<{done: (value: unknown) => void, fail: (error: Error) => void}>} */
-  const pending = [];
-  const rig = await chooserRig({ answer: (method) => (method === "GET" ? { photos: album } : new Promise((done, fail) => pending.push({ done, fail }))) });
-  const { card, click, press } = rig;
-  const posts = () => rig.requests.filter(([method]) => method === "POST");
-  await click(rig.chooseButton);
-  const first = rig.seen.dialogs[0];
-  const guids = card.picker.photos.map((/** @type {any} */ photo) => photo.guid);
-  // Choose A; its answer is slow. Escape closes the chooser while it runs.
-  await click(first.tiles()[2]);
-  const a = click(first.slot(".pp-go"));
-  assert.equal(posts().length, 1);
-  assert.equal(card.picking, true);
-  assert.equal(card.choosing, guids[2]);
-  assert.equal(press("Escape", first.tiles()[2]).prevented, 1);
-  assert.equal(card.picker, null);
-  assert.equal(first.removed, true);
-  // Opened anew: A is its pick, its Choose is marked and says what runs; no click, double click or key sends B.
-  await click(rig.chooseButton);
-  const second = rig.seen.dialogs[1];
-  assert.equal(card.picker.selected, guids[2]);
-  assert.equal(card.picker.active, 2);
-  assert.equal(second.tiles()[2].getAttribute("aria-checked"), "true");
-  assert.equal(second.slot(".pp-go").getAttribute("aria-disabled"), "true");
-  assert.match(second.slot(".pp-go").innerHTML, /<use href="#i-spinner"\/><\/svg>Choosing…$/);
-  await click(second.tiles()[5]);
-  await click(second.tiles()[5], 2);
-  assert.equal(card.picker.selected, guids[2], "no pick while the choice runs");
-  press("Enter", second.tiles()[5]);
-  await click(second.slot(".pp-go"));
-  await rig.api.choosePhoto(card);
-  // Previous and Next on the card (the same request) wait as well.
-  for (const step of ["-1", "1"]) {
-    const button = fakeEl({ dataset: { act: "pick", name: "paper", step } });
-    button.closest = () => button;
-    await click(button);
-  }
-  assert.equal(posts().length, 1, "one request about the picture at a time");
-  // A answers: the frame's next is A; the chooser opened anew stays open, marks A as up next and takes a choice again.
-  pending[0].done({ next: { guid: guids[2], previewKey: "k" } });
-  await a;
-  assert.equal(rig.data.render.frames.paper.next.guid, guids[2]);
-  assert.equal(card.picker?.dialog, second);
-  assert.equal(second.open, true);
-  assert.equal(card.picking, false);
-  assert.equal(card.choosing, "");
-  assert.equal(second.tiles()[2].getAttribute("data-mark"), "next");
-  assert.equal(second.slot(".pp-go").getAttribute("aria-disabled"), null);
-  assert.equal(second.slot(".pp-go").innerHTML, "Choose photo");
-  // B now: its own request, after A's; its answer is the last word, and the chooser closes.
-  await click(second.tiles()[5]);
-  const b = click(second.slot(".pp-go"));
-  assert.deepEqual(posts().map(([, , body]) => body), [{ photo: guids[2] }, { photo: guids[5] }]);
-  pending[1].done({ next: { guid: guids[5], previewKey: "k" } });
-  await b;
-  assert.equal(rig.data.render.frames.paper.next.guid, guids[5]);
-  assert.equal(card.picker, null);
-
-  // A choice that fails while its chooser is closed: said on the card, as Previous and Next say theirs.
-  await click(rig.chooseButton);
-  await click(rig.seen.dialogs[2].tiles()[1]);
-  const c = click(rig.seen.dialogs[2].slot(".pp-go"));
-  press("Escape", rig.seen.dialogs[2].tiles()[1]);
-  card.cmdNote = null;
-  pending[2].fail(new Error("Not now"));
-  await c;
-  assert.equal(card.cmdNote?.text, "Not chosen: Not now");
-  assert.equal(card.cmdNote?.tone, "bad");
-  assert.equal(card.picking, false);
-  // … and while a chooser opened anew is open: said in it (it shows the same pick), which takes a choice again.
-  await click(rig.chooseButton);
-  await click(rig.seen.dialogs[3].tiles()[4]);
-  const d = click(rig.seen.dialogs[3].slot(".pp-go"));
-  press("Escape", rig.seen.dialogs[3].tiles()[4]);
-  await click(rig.chooseButton);
-  const fifth = rig.seen.dialogs[4];
-  card.cmdNote = null;
-  pending[3].fail(new Error("Not now"));
-  await d;
-  assert.equal(card.cmdNote, null);
-  assert.equal(card.picker?.dialog, fifth);
-  assert.equal(fifth.slot(".pp-pick").innerHTML, `<svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span>Not chosen: Not now</span>`);
-  assert.equal(fifth.slot(".pp-go").getAttribute("aria-disabled"), null);
-  assert.equal(posts().length, 4);
-});
 
 test("frame panel (gate r1, 3): a card asks one question at a time; each Cancel, and Escape, takes back the question in sight and no other", async () => {
   const rig = await chooserRig();

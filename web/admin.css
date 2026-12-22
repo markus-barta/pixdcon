@@ -208,7 +208,7 @@
 .adm-fslot .p-frames{margin-top:0}
 /* The part's heading and album are the Devices page's; what it says of a failure stays: its message line (a frame
    not removed, an album not saved) and its status line when pixdcon does not answer. */
-.adm-fslot .p-frames :is(.fx-load,.fx-empty,.fx-album){display:none}
+.adm-fslot .p-frames :is(.fx-load,.fx-empty,.fx-album,.ga){display:none}
 .adm-fslot .p-frames .fx-h h2,.adm-fslot .p-frames .fx-h .sub:not(.bad){display:none}
 .adm-fslot .p-frames .fx-h:not(:has(.sub.bad)){display:none}
 .adm-fslot .p-frames .fx-msg{margin:12px 0 0}
@@ -251,18 +251,19 @@
 /* The four tabs of a pixel display fit the smallest phone (320 px) without a sideways scroll. */
 @media (max-width:400px){.adm-tab{padding:6px 2px;font-size:13px}}
 
-/* Photos (PIXD-148): the frames part's album card, opened, with the hidden photos; no frame cards */
-.ph-slot[data-album-page] .p-frames .fx-album{display:grid}
-.ph-slot[data-album-page] .p-frames .fx-card{display:none}
-.ph-slot[data-album-page] .p-frames .fa-toggle{display:none}
-.ph-slot[data-album-page] .p-frames{margin-top:0}
-.ph-slot[data-album-page] .p-frames :is(.fx-load,.fx-empty){display:none}
-.ph-slot[data-album-page] .p-frames .fx-h:not(:has(.sub.bad)){display:none}
-.ph-slot[data-album-page] .p-frames .fx-h h2,.ph-slot[data-album-page] .p-frames .fx-h .sub:not(.bad){display:none}
-.ph-slot[data-album-page] .fx-pairing{display:none}
-/* The opened card keeps room for its Details button in the corner; this page shows none, so the two lines it
-   was kept in run to the card's edge (the photos' note ended 116 px before the mosaic's). */
-.ph-slot[data-album-page] .p-frames .fx-album[data-open] :is(.fa-top,.fa-side-h){padding-right:0}
+/* Photos (PIXD-148, PIXD-212): the frames part's album line beside the page's title, and the gallery under both; none
+   of the frames' cards. The page is as wide as the window lets it be: it is made of photos. */
+main:has(.p-photos),body:has(.p-photos) .top-in{max-width:1760px}
+.p-photos{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 24px;align-items:start}
+.p-photos :is(.ph-slot,.p-frames,.fx-live){display:contents}
+.p-photos .head{margin:0 0 12px}
+.p-photos :is(.fx-list,.fx-empty,.fx-load,.fx-pairing){display:none}
+.p-photos .fx-h{grid-column:1/-1}
+.p-photos .fx-h:not(:has(.sub.bad)){display:none}
+.p-photos .fx-h h2{display:none}
+.p-photos :is(.fx-msg,.ga){grid-column:1/-1}
+.p-photos .p-frames:not([data-phase="live"]) .fx-live{display:none}
+@media (max-width:760px){.p-photos{grid-template-columns:minmax(0,1fr)}.p-photos .head{margin:0}}
 
 /* Add a display (PIXD-145): under the sidebar's list; a photo frame adds itself by pairing */
 .adm-add{margin-top:14px}
