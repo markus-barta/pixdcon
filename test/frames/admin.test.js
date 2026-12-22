@@ -183,7 +183,7 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   /** @type {any} */
   const img = { isImg: true, dataset: {}, hidden: true, parentElement: slot, ...attrs(own), get src() { return own.get("src") ?? ""; }, set src(value) { own.set("src", value); } };
   const setAttr = (/** @type {any} */ element, /** @type {string} */ name, /** @type {string|null} */ value) => (value === null ? element.removeAttribute(name) : element.setAttribute(name, value));
-  const { paintThumb, onThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr });
+  const { paintThumb, onThumb, hangThumb } = runInNewContext(`${page.slice(start, end).replace("export function", "function")}\n({ paintThumb, onThumb, hangThumb })`, { HTMLImageElement: Img, Date: FakeDate, setAttr, turnOf: model.turnOf, tabletStyle: () => null });
   const shown = () => [img.hidden, slot.getAttribute("data-pic"), own.get("src") ?? null];
   const src = "/api/v2/frames/clients/paper/preview.png?r=k1";
   // No address yet (nothing rendered, no album): the drawn frame alone.
@@ -228,6 +228,23 @@ test("admin sidebar (PIXD-190 B4): a frame's picture shows once it loaded and ne
   const third = "/api/v2/frames/clients/paper/preview.png?r=k3";
   paintThumb(img, third, world.now);
   assert.deepEqual([own.get("src"), img.dataset.fails, slot.getAttribute("data-pic")], [third, "0", "none"]);
+  // PIXD-201: an e-paper frame hung another way: the picture made for the old way is gone at once, not turned on its
+  // side while the new one is on its way; an iPad's photo is upright either way and stays.
+  onThumb({ target: img, type: "load" });
+  const device = attrs(new Map([["data-rot", "0"]]));
+  const hang = (/** @type {number} */ buffer, /** @type {string} */ look, /** @type {string} */ address) => {
+    hangThumb(device, img, { type: look === "pad" ? "ipad" : "openpaper", capabilities: look === "pad" ? [] : ["images"], settings: { orientation: buffer }, effectiveOrientation: look === "pad" ? null : { buffer } }, look);
+    paintThumb(img, address, world.now);
+    return [device.getAttribute("data-rot"), img.hidden];
+  };
+  assert.deepEqual(hang(0, "openpaper", `${third}a`), ["0", false], "another photo, hung the same: the old one stays until it loaded");
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true]);
+  assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", true], "and stays away until the new one is there");
+  onThumb({ target: img, type: "load" });
+  assert.deepEqual(hang(90, "openpaper", `${third}b`), ["90", false]);
+  assert.deepEqual(hang(0, "pad", `${third}c`), ["0", false]);
+  assert.ok(page.indexOf("hangThumb(device, img, frame, e.look);") < page.indexOf("if (img) paintThumb(img, frame ?"), "hung first, then painted");
   // The frame went (or has no picture any more): no address, no image.
   paintThumb(img, "", world.now);
   assert.deepEqual(shown(), [true, "none", null]);

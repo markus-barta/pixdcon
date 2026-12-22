@@ -163,13 +163,20 @@ export function paintThumb(img, src, now) {
 /**
  * A frame's drawing in the sidebar hangs as the frame does (devices.css), its picture cut as the frame cuts it. An
  * e-paper frame's picture is its panel's buffer and turns with the panel; the iPad keeps its photo upright itself.
+ * Called before paintThumb: once an e-paper frame hangs another way, the picture on screen was made for the old way
+ * and would lie on its side, so it does not stay while its successor loads.
  *
  * @param {HTMLElement} device @param {HTMLElement|null} img @param {any} frame @param {string} look
  */
 function hangThumb(device, img, frame, look) {
   const turn = turnOf(frame);
+  const turned = device.getAttribute("data-rot") !== String(turn);
   setAttr(device, "data-rot", String(turn));
-  if (look !== "pad" || !img) return;
+  if (!img) return;
+  if (look !== "pad") {
+    if (turned) img.dataset.shown = "0";
+    return;
+  }
   const fit = frame.settings?.fit;
   setAttr(device, "data-fit", fit === "smart" || fit === "fit" ? "fit" : "fill");
   setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
@@ -255,9 +262,9 @@ function paintList(list) {
     } else {
       const frame = (framesData()?.clients ?? []).find((/** @type {any} */ f) => f.name === e.name);
       const img = /** @type {HTMLImageElement|null} */ (row.querySelector(".adm-thumb img"));
-      if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now());
       const device = /** @type {HTMLElement|null} */ (row.querySelector(".dv"));
       if (device && frame) hangThumb(device, img, frame, e.look);
+      if (img) paintThumb(img, frame ? frameThumb(frame) : "", Date.now());
     }
   }
 }
