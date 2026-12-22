@@ -44,6 +44,12 @@
   "home3--noon-car-home-charging": [
     100
   ],
+  "power_price--calendar-page-and-no-sun": [
+    7
+  ],
+  "power_price--date-next-to-clock": [
+    7
+  ],
   "power_price--no-data-after-start": [
     100
   ],
