@@ -302,6 +302,7 @@ async init(context) {
 - The same day comes again when the user asks for it after `no_data` or `failed`. A scene never retries on its own.
 - A report for a day that is no longer chosen is ignored. Each change of day or state brings one new frame, also on a paused display.
 - Leave out what has no past values instead of drawing today's, and let the picture say that it is a past day.
+- From noon on, `power_price` also draws the following day's prices, as they were known by then; before noon its chart ends at midnight.
 - The choice passes: 30 minutes, another scene, a stop, a replaced scene instance or display runtime, a restart
   (`src/state/scene-history.js`; route `PUT /api/v2/devices/:name/history`).
 - Scenario files (`tools/scenario/render.js`) take `"history": "YYYY-MM-DD"`.
