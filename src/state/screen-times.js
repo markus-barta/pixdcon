@@ -23,7 +23,17 @@
 
 /** @typedef {import("../types.js").ScreenTimes} Times */
 /** @typedef {import("../types.js").ScreenTimesView} ScreenTimesView */
-/** @typedef {{times: Times, now: ScreenTimesView["now"], until: number|null, wake: AbortController|null}} Entry until: turned on by hand up to then */
+/**
+ * @typedef {object} Entry
+ * @property {Times} times
+ * @property {ScreenTimesView["now"]} now
+ * @property {number|null} until turned on by hand up to then
+ * @property {number} ended rises whenever what was asked for by hand is over: a stop, a new start, another output
+ * @property {boolean|null} halted the display is stopped anyway, whatever its times say; null: not known yet
+ * @property {AbortController|null} wake
+ */
+
+/** The dark hours a command was given in. @typedef {{entry: Entry, ended: number}} Dark */
 
 const MINUTE_MS = 60_000;
 
@@ -36,13 +46,18 @@ export function isOn({ from, to }, at) {
   return from < to ? from <= time && time < to : from <= time || time < to;
 }
 
-/** @param {Times} times @param {number} now @returns {number} the next moment that is `from` */
-function nextFrom({ from }, now) {
-  const [hours, minutes] = from.split(":").map(Number);
-  const date = new Date(now);
-  const start = (/** @type {number} */ day) =>
-    new Date(date.getFullYear(), date.getMonth(), date.getDate() + day, hours, minutes).getTime();
-  return start(0) > now ? start(0) : start(1);
+/**
+ * The next minute the times say on. Looked for minute by minute: with the
+ * clock changes some are left out and some come twice.
+ *
+ * @param {Times} times
+ * @param {number} now in the dark hours
+ * @returns {number}
+ */
+function nextStart(times, now) {
+  let at = now - (now % MINUTE_MS) + MINUTE_MS;
+  while (!isOn(times, at)) at += MINUTE_MS;
+  return at;
 }
 
 export class ScreenTimes {
@@ -67,7 +82,7 @@ export class ScreenTimes {
     }
     if (entry?.times.from !== times.from || entry.times.to !== times.to) {
       this.drop(device);
-      entry = { times: { from: times.from, to: times.to }, now: "off", until: null, wake: null };
+      entry = { times: { from: times.from, to: times.to }, now: "off", until: null, ended: 0, halted: null, wake: null };
       this.entries.set(device, entry);
     }
     entry.now = this.read(entry);
@@ -79,33 +94,61 @@ export class ScreenTimes {
   read(entry) {
     const now = this.deps.clock.now();
     const on = isOn(entry.times, now);
-    if (on || now >= (entry.until ?? 0)) entry.until = null;
+    if (on ? entry.now !== "on" : entry.until !== null && now >= entry.until)
+      this.end(entry);
     return on ? "on" : entry.until === null ? "off" : "by_hand";
   }
 
+  /** @param {Entry} entry */
+  end(entry) {
+    entry.until = null;
+    entry.ended += 1;
+  }
+
   /**
-   * The device's dark hours, when it is in them now. A command takes them
-   * before it waits for anything and hands them to turnOn(): other times
-   * saved meanwhile are not the ones the user meant.
+   * The device's dark hours, when it is in them now. A command takes them the
+   * moment it is given, before it waits for anything, and hands them to
+   * turnOn(): what was asked for in them is over once they are, or once
+   * something stopped the display since.
    *
    * @param {string} device
-   * @returns {Entry|null}
+   * @returns {Dark|null}
    */
   dark(device) {
     const entry = this.entries.get(device);
-    return entry && this.read(entry) !== "on" ? entry : null;
+    return entry && this.read(entry) !== "on"
+      ? { entry, ended: entry.ended }
+      : null;
   }
 
-  /** Turned on by hand in these dark hours. The caller computes the device again. @param {string} device @param {Entry} entry from dark() */
-  turnOn(device, entry) {
-    if (this.entries.get(device) === entry && this.read(entry) !== "on")
-      entry.until = nextFrom(entry.times, this.deps.clock.now());
+  /** Do these dark hours still stand in the config? @param {string} device @param {Dark} dark @returns {boolean} */
+  stands(device, { entry }) {
+    return this.entries.get(device) === entry;
   }
 
-  /** No longer on by hand. The caller computes the device again. @param {string} device */
+  /** Turned on by hand in these dark hours. The caller computes the device again. @param {string} device @param {Dark} dark */
+  turnOn(device, dark) {
+    const { entry } = dark;
+    if (
+      this.stands(device, dark) &&
+      this.read(entry) !== "on" &&
+      entry.ended === dark.ended
+    )
+      entry.until = nextStart(entry.times, this.deps.clock.now());
+  }
+
+  /** No longer on by hand, nor by a command still on its way. The caller computes the device again. @param {string} device */
   release(device) {
     const entry = this.entries.get(device);
-    if (entry) entry.until = null;
+    if (entry) this.end(entry);
+  }
+
+  /** The display is stopped anyway, or not: becoming so ends what was asked for by hand. @param {string} device @param {boolean} halted */
+  halt(device, halted) {
+    const entry = this.entries.get(device);
+    if (!entry || entry.halted === halted) return;
+    if (halted && entry.halted === false) this.end(entry);
+    entry.halted = halted;
   }
 
   /** Look again at the next full minute, and tell only of a change. @param {string} device @param {Entry} entry */

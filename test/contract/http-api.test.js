@@ -1239,6 +1239,7 @@ async function recordedApi(t, options = {}) {
     onSession: (id, connected) => sessions.push([id, connected]),
   });
   const state = Object.assign(new EventEmitter(), {
+    darkHours: () => null,
     views: () => [device],
     view: (/** @type {string} */ name) => {
       if (name !== device.name)

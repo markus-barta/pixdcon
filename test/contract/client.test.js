@@ -9938,7 +9938,14 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // mount, dropped at unmount) and writes nothing in a continuation. Witness:
   // "Photos (PIXD-148, PIXD-212): the album and its gallery are a page …".
   // Old: 0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254
-  assert.equal(digest, "7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-221 screen times: 443 -> 447 writers; extractor and owner tags
+  // unchanged. device.js inputOf (value and disabled of the two times, read
+  // and written as one field of the Display tab, by drawFields alone) and
+  // drawFields typed.delete (what was typed in them goes with the hours when
+  // they are turned off); onKeydown entered (a refused pair given with Enter,
+  // said while exactly that pair stands there). Witness: "screen times (PIXD-221): the switch …".
+  // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
+  assert.equal(digest, "8d5db744a5b1d6bc8a89768258f40e4cea1edcf85ebfb66a431290595d20989a", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17376,7 +17383,7 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
     go(to);
     const pair = await sent();
     assert.deepEqual(pair.body, { screenTimes: { from: "22:00", to: "06:00" } }, "both, as they stand there");
-    assert.deepEqual([from.disabled, to.disabled], [true, true]);
+    assert.deepEqual([from.disabled, to.disabled, toggle.disabled], [true, true, false], "the switch still takes the click that left them");
     await answer(pair, { from: "22:00", to: "06:00", now: "on" });
 
     typeInto(to, "06:30");
@@ -17401,6 +17408,14 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
       assert.match(mark(), /** @type {RegExp} */ (why));
     }
     assert.equal(patches(), 4, "what cannot be saved is not sent");
+    // With Enter it is said at once, though the field keeps the focus, until something else is typed.
+    typeInto(to, "06:30");
+    go(to);
+    to.focus();
+    assert.equal(mark(), "", "back to what is saved");
+    typeInto(to, "22:00");
+    to.dispatchEvent(Object.assign(new FakeEvent("keydown"), { key: "Enter" }));
+    assert.match(mark(), /the two times are the same/);
     typeInto(to, "06:30");
     go(to);
     assert.equal(mark(), "", "back to what is saved");
@@ -17429,7 +17444,20 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
     flip(false);
     const off = await sent();
     assert.deepEqual(off.body, { screenTimes: null });
-    await answer(off, null);
+    assert.deepEqual([toggle.disabled, from.disabled, to.disabled], [true, true, true], "no other hours while they are being turned off");
+    const before = patches();
+    to.value = "05:00";
+    go(to);
+    await settle();
+    assert.equal(patches(), before, "nor by leaving a field that had the focus when it was locked");
+    to.value = "06:30";
+    off.answer(500, {});
+    await settle();
+    assert.deepEqual([toggle.checked, toggle.disabled, to.disabled, mark()], [true, false, false, "Not saved: the two times are the same."], "still on; the hours say what is the matter with them, not what became of the switch");
+    assert.match(root.querySelector('[data-mark="screenTimes"]').textContent, /^Not saved: /);
+    flip(false);
+    const again = await sent();
+    await answer(again, null);
     assert.deepEqual(shown(), [false, true, "", ""]);
     flip(true);
     await answer(await sent(), { from: "07:00", to: "22:00", now: "on" });

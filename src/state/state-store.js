@@ -653,6 +653,18 @@ export class StateStore extends EventEmitter {
   }
 
   /**
+   * The dark hours of a display (PIXD-221), when it is in them now: a mode
+   * command counts for the moment it was given, however long it then waits
+   * for its turn.
+   *
+   * @param {string} name
+   * @returns {import("./screen-times.js").Dark|null}
+   */
+  darkHours(name) {
+    return this.screenTimes.dark(name);
+  }
+
+  /**
    * Play, pause, stop. Applied in-process at once and, for a driven device,
    * published as the retained control (A-152). Sending play while playing
    * asks for a re-init, as in v1 (B-040). Outside the display's screen times
@@ -661,10 +673,11 @@ export class StateStore extends EventEmitter {
    *
    * @param {string} name
    * @param {PlaybackMode} mode
+   * @param {import("./screen-times.js").Dark|null} [dark] darkHours() when the command was given, when that was earlier than this call
    * @returns {Promise<DeviceView>}
    * @throws {import("../core/errors.js").HttpError} 400 invalid_mode, 404 unknown_device, 503 mqtt_offline while a configured broker is not connected
    */
-  async setMode(name, mode) {
+  async setMode(name, mode, dark = this.darkHours(name)) {
     return this.command(name, async () => {
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
@@ -672,15 +685,12 @@ export class StateStore extends EventEmitter {
           "invalid_mode",
           "Expected play, pause or stop",
         );
-      // By the clock as it is now: the timer of the screen times may be late.
-      this.compute(name);
       const state = this.require(name);
       const repeatedPlay =
         mode === "play" && state.desired.mode.value === "play";
       // Outside its screen times (PIXD-221) a stop only makes the display dark
       // again: kept as a stop, it would hold it dark in the morning as well.
-      const dark = this.screenTimes.dark(name);
-      if (dark && mode === "stop") {
+      if (dark && mode === "stop" && this.screenTimes.stands(name, dark)) {
         this.screenTimes.release(name);
         this.compute(name);
         return this.view(name);
@@ -1036,10 +1046,9 @@ export class StateStore extends EventEmitter {
     };
     // Whoever stopped a display that was on by hand: a later play from
     // elsewhere does not bring it back in the dark hours.
-    if (screenTimes?.now === "by_hand" && desired.mode.value === "stop") {
-      this.screenTimes.release(name);
+    this.screenTimes.halt(name, desired.mode.value === "stop");
+    if (screenTimes?.now === "by_hand" && desired.mode.value === "stop")
       screenTimes.now = "off";
-    }
     if (screenTimes?.now === "off" && desired.mode.value !== "stop")
       desired.mode = {
         value: "stop",

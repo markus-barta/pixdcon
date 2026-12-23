@@ -378,8 +378,10 @@ export function registerV2Routes(server, deps) {
       deviceCommand(deps, ctx.params.name, () =>
         deps.state.clearSceneOverlay(ctx.params.name),
       ),
-    "PUT /api/v2/devices/:name/mode": (ctx) =>
-      deviceCommand(deps, ctx.params.name, async () => {
+    "PUT /api/v2/devices/:name/mode": (ctx) => {
+      // Before the device's turn: a command counts for the moment it was given.
+      const dark = deps.state.darkHours(ctx.params.name);
+      return deviceCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();
         keys(body, ["mode"]);
         if (
@@ -394,8 +396,10 @@ export function registerV2Routes(server, deps) {
         return deps.state.setMode(
           ctx.params.name,
           /** @type {import("../types.js").PlaybackMode} */ (body.mode),
+          dark,
         );
-      }),
+      });
+    },
     "PUT /api/v2/devices/:name/brightness": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();

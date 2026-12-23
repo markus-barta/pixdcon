@@ -149,6 +149,8 @@ export class RenderLoop {
     this.sleeper = /** @type {AbortController|null} */ (null);
     this.task = /** @type {Promise<void>|null} */ (null);
     this.quietKey = "";
+    /** The screen was turned off by a stop and nothing turned it on since. */
+    this.dark = false;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
@@ -427,13 +429,15 @@ export class RenderLoop {
           const key = `${target.mode}:${target.scene ?? ""}`;
           if (target.mode === "stop") {
             if (this.quietKey !== key) {
+              // Before the answers: whatever comes instead of this stop has to turn the screen on again.
+              this.reinit = this.dark = true;
               try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
-              this.quietKey = key; this.reinit = true;
+              this.quietKey = key;
               this.putBlack();
             }
             this.report({ phase: "stopped", nextRetryAt: null });
@@ -442,6 +446,13 @@ export class RenderLoop {
               this.quietKey = "";
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
               if (!this.running || version !== this.version) continue;
+              if (this.dark) {
+                // As after reclaim(): a display may have lost its level while it was off.
+                this.appliedNative = null;
+                await this.applyBrightness();
+                if (!this.running || version !== this.version) continue;
+                this.dark = false;
+              }
               this.deps.health.contactOk(this.deps.device.name);
               // The firmware's picture replaced the past day; the stored preview would still have it.
               if (this.showsPast) this.putBlack();
@@ -460,7 +471,7 @@ export class RenderLoop {
               this.quietKey = "";
               await this.driver.reclaim();
               if (!this.running || version !== this.version) continue;
-              this.reinit = false; this.appliedNative = null;
+              this.reinit = this.dark = false; this.appliedNative = null;
               this.deps.health.contactOk(this.deps.device.name);
               await this.applyBrightness();
             }

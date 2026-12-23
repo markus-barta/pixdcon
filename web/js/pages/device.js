@@ -95,6 +95,8 @@ const TEXTS = /** @type {const} */ (["displayName", "room", "comment"]);
 const FIELDS = /** @type {const} */ ([...TEXTS, "screenTimes", "screenHours", "showGrid", "pollMs"]);
 /** Those that are switches: they hold nothing typed. @param {string} field @returns {field is "screenTimes"|"showGrid"} */
 const isSwitch = (field) => field === "screenTimes" || field === "showGrid";
+/** Two times entered with Enter that cannot be saved: said at once, though one of them has the focus. @type {string|null} */
+let entered = null;
 /** The hours a display starts with when its screen times are turned on. */
 const FIRST_TIMES = { from: "07:00", to: "22:00" };
 /** The life the fields were filled for: what was typed for another one goes. */
@@ -680,9 +682,13 @@ function drawFields(state, view) {
     typed.delete(slot);
     forgetIdle((key) => key === slot);
   }
+  // No other hours while they are being turned off: they would turn them on again.
+  let switching = false;
   for (const field of FIELDS) {
     const input = inputOf(field);
     const own = opOf(field, view);
+    if (field === "screenTimes") switching = own.busy;
+    const locked = own.busy || !listed || (field === "screenHours" && switching);
     const slot = slotOf(field, view) ?? "";
     // Saved: by this field, or by someone else to the same words.
     if (!own.busy && !own.failure && typed.get(slot)?.sent) typed.delete(slot);
@@ -694,8 +700,8 @@ function drawFields(state, view) {
       if (input.value !== shown) input.value = shown;
     }
     if (field === "displayName") setAttr(input, "placeholder", view.name);
-    if (input.disabled !== (own.busy || !listed)) input.disabled = own.busy || !listed;
-    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && view.screenTimes && !inHours(document.activeElement) ? hoursRefusal(input.value) : "";
+    if (input.disabled !== locked) input.disabled = locked;
+    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && view.screenTimes && (!inHours(document.activeElement) || input.value === entered) ? hoursRefusal(input.value) : "";
     const mark = root.querySelector(`[data-mark="${field}"]`);
     setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
@@ -860,7 +866,10 @@ function openCalendar(input) {
 /** Enter saves the screen times. The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
 function onKeydown(event) {
   const input = event.target;
-  if (inHours(input) && event.key === "Enter") commitHours();
+  if (inHours(input) && event.key === "Enter") {
+    entered = inputOf("screenHours").value;
+    commitHours();
+  }
   if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) typedIs("open", input);
 }
 
@@ -1054,6 +1063,8 @@ function commit(known, input) {
     unedited(known, view);
     return;
   }
+  // Being saved, or turned off, just now: not sent, and not taken for sent.
+  if (known === "screenHours" && input.disabled) return;
   if ((known === "pollMs" && !pollMsOf(input.value)) || (known === "screenHours" && hoursRefusal(input.value))) {
     render(getState());
     return;

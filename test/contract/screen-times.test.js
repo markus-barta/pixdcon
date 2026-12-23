@@ -128,6 +128,38 @@ test("screen times: on by hand ends at the next start also when the process slep
   }
 });
 
+test("screen times: on by hand ends with the start there really is, when the clocks change", () => {
+  // In March 02:30 is left out: on from 03:00. In October it comes twice: the second one is a start as well.
+  for (const [times, start, seen] of /** @type {const} */ ([
+    [{ from: "02:30", to: "03:10" }, "2027-03-28T01:55:00+01:00", "2027-03-28T03:15:00+02:00"],
+    [{ from: "02:30", to: "02:40" }, "2026-10-25T02:45:00+02:00", "2026-10-25T02:45:00+01:00"],
+  ])) {
+    let now = at(start);
+    const screen = new ScreenTimes({ clock: /** @type {any} */ ({ now: () => now, sleep: () => new Promise(() => {}) }), changed: () => {} });
+    const read = () => screen.resolve("d", times)?.now;
+    read();
+    screen.turnOn("d", /** @type {any} */ (screen.dark("d")));
+    assert.equal(read(), "by_hand", start);
+    now = at(seen);
+    assert.equal(read(), "off", seen);
+  }
+});
+
+test("screen times: a play still on its way is over once something stopped the display, or once its night is; a stop that was there before does not count", () => {
+  const w = world(at("2026-12-23T20:00:00+01:00"));
+  const pressed = () => /** @type {any} */ (w.screen.dark("d"));
+  const arrives = (/** @type {any} */ dark) => { w.screen.turnOn("d", dark); w.set(DAY); return w.now(); };
+  w.screen.halt("d", true);
+  let dark = pressed();
+  w.screen.halt("d", true);
+  w.screen.halt("d", false);
+  assert.equal(arrives(dark), "by_hand", "it was stopped when play was pressed: that is what play ends");
+  dark = pressed();
+  w.screen.halt("d", true);
+  w.screen.halt("d", false);
+  assert.equal(arrives(dark), "off", "stopped after it was pressed");
+});
+
 test("screen times: what was turned on in dark hours that were replaced meanwhile does not light the new ones", () => {
   const w = world(at("2026-12-23T20:00:00+01:00"));
   const before = /** @type {any} */ (w.screen.dark("d"));
@@ -336,25 +368,70 @@ test("screen times: a stop counts for the minute it is pressed in, also before t
   assert.equal(d.view().desired.mode.value, "stop");
 });
 
+/** The broker takes the next control at once; its acknowledgement comes with answer(). @param {any} app */
+function holdControls(app) {
+  const { overlays } = app.modules;
+  const publish = overlays.publishControl;
+  let answer = () => {};
+  const gate = new Promise((open) => (answer = () => open(undefined)));
+  const asked = new Promise((resolve) => {
+    overlays.publishControl = async (/** @type {string} */ device, /** @type {any} */ control) => {
+      overlays.publishControl = publish;
+      const result = await publish.call(overlays, device, control);
+      resolve(undefined);
+      await gate;
+      return result;
+    };
+  });
+  return { asked, answer };
+}
+
+test("screen times: the late answer to a play does not light a display that was stopped from outside since", async (t) => {
+  const d = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY, mqtt: true });
+  await d.dark("dark");
+  await d.mode("play");
+  await d.shows("on by hand");
+  const held = holdControls(d.stack.app);
+  const again = d.mode("play");
+  await held.asked;
+  const outside = (/** @type {string} */ mode) => d.stack.broker.inject("home/hsb1/pixdcon/pixoo-t/mode", mode, { retain: true });
+  await outside("stop");
+  await d.dark("stopped from outside");
+  await outside("play");
+  await waitFor(() => d.view().desired.mode.source === "times", "the play from outside");
+  held.answer();
+  assert.deepEqual((await again).body.screenTimes.now, "off");
+  assert.equal(d.view().desired.mode.value, "stop");
+});
+
+test("screen times: a stop pressed at night that gets its turn by day is still the one of the night", async (t) => {
+  const d = await lit(t, "2026-12-24T05:00:00+01:00", { screenTimes: DAY, mqtt: true });
+  await d.dark("dark");
+  await d.mode("play");
+  await d.shows("on by hand");
+  const held = holdControls(d.stack.app);
+  const level = d.stack.api("/api/v2/devices/pixoo-t/brightness", { method: "PUT", body: { override: 50 } });
+  await held.asked;
+  d.setClock("2026-12-24T06:29:59+01:00");
+  const stops = [d.mode("stop"), d.stack.api("/api/mode", { method: "POST", body: { deviceName: "pixoo-t", mode: "stop" } })];
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  d.setClock("2026-12-24T06:30:01+01:00");
+  held.answer();
+  await level;
+  for (const stop of stops) assert.equal((await stop).status, 200);
+  assert.deepEqual([d.view().desired.mode.value, d.view().screenTimes?.now], ["play", "on"]);
+  assert.equal(d.stack.app.modules.overlays.controls("pixoo-t").mode?.value, "play", "nothing keeps it dark by day");
+});
+
 test("screen times: play waits for the broker while other hours are saved: the new ones begin dark", async (t) => {
   const d = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY, mqtt: true });
   await d.dark("dark");
-  const { overlays } = d.stack.app.modules;
-  const publish = overlays.publishControl.bind(overlays);
-  let answer = () => {};
-  const asked = new Promise((resolve) => {
-    overlays.publishControl = async (/** @type {string} */ device, /** @type {any} */ control) => {
-      const gate = new Promise((open) => (answer = () => open(undefined)));
-      resolve(undefined);
-      await gate;
-      return publish(device, control);
-    };
-  });
+  const held = holdControls(d.stack.app);
   const playing = d.mode("play");
-  await asked;
+  await held.asked;
   await d.stack.app.modules.config.updateDevice("pixoo-t", (/** @type {any} */ device) => { device.screenTimes = { from: "07:00", to: "19:00" }; });
   await waitFor(() => d.view().screenTimes?.from === "07:00", "the new hours");
-  answer();
+  held.answer();
   assert.deepEqual((await playing).body.screenTimes, { from: "07:00", to: "19:00", now: "off" });
 });
 

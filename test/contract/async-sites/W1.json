@@ -742,7 +742,7 @@
       "test": "test/contract/scene-history.test.js: scene history: yesterday moves on"
     },
     {
-      "site": "src/state/screen-times.js:116",
+      "site": "src/state/screen-times.js:159",
       "id": "timer:clock.sleep#1",
       "input": "the next full minute",
       "metadata": "the device's entry and the exact AbortController of this wait",
@@ -750,7 +750,7 @@
       "test": "test/contract/screen-times.test.js: screen times: a change is told once"
     },
     {
-      "site": "src/state/screen-times.js:116",
+      "site": "src/state/screen-times.js:159",
       "id": "then:clock.sleep().then#1",
       "input": "the wait passed or was cancelled",
       "metadata": "the device's entry and the exact AbortController of this wait",

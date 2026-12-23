@@ -727,6 +727,24 @@ test("PIXD-221: stop, play, and stop again before the first frame is out: the sc
   }
 });
 
+test("PIXD-221: pause instead of a stop whose power-off is still on its way takes the display back; a built-in mode gets its level again after a stop", async (t) => {
+  const held = deferred();
+  const r = loopRig(t, { target: { brightnessOverride: 40 } }); await flush();
+  const setPower = r.loop.driver.setPower;
+  r.loop.driver.setPower = async (on) => { await setPower(on); await held.promise; };
+  r.loop.apply({ mode: "stop" }); await flush();
+  r.loop.apply({ mode: "pause" }); held.resolve(null); await flush();
+  assert.equal(r.loop.status().phase, "paused");
+  const ops = () => r.calls.map((call) => call.op);
+  assert.ok(ops().lastIndexOf("reclaim") > ops().lastIndexOf("power"), "turned on again");
+
+  const b = loopRig(t, { target: { scene: "builtin:clock", brightnessOverride: 40 } }); await flush();
+  assert.deepEqual(b.calls.map((call) => call.op), ["brightness", "builtin"]);
+  b.loop.apply({ mode: "stop" }); await flush();
+  b.loop.apply({ mode: "play" }); await flush();
+  assert.deepEqual(b.calls.slice(2).map((call) => [call.op, call.value]), [["blank", null], ["power", false], ["builtin", "builtin:clock"], ["brightness", 40]]);
+});
+
 test("a paused runtime applies brightness without another frame and adopts a ready replacement at the next probe boundary", async (t) => {
   const r = loopRig(t, { target: { mode: "pause" } });
   await flush();
