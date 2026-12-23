@@ -104,7 +104,8 @@ let filledFor = "";
 /**
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
- * @type {Map<string, {value: string, sent: boolean}>}
+ * `was`: what was saved when it was typed.
+ * @type {Map<string, {value: string, sent: boolean, was: string}>}
  */
 const typed = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
@@ -259,7 +260,9 @@ function adopt() {
  * @param {string|boolean|number} value
  */
 function patch(field, value) {
+  const view = getState().devices.get(name);
   const held = typed.get(slotOf(field) ?? "");
+  const was = held && !held.sent ? held.was : view ? String(savedField(view, field)) : "";
   if (held) held.sent = true;
   act(
     field,
@@ -267,14 +270,14 @@ function patch(field, value) {
       request("PATCH", path(""), {
         resource: `device:${name}`,
         key,
-        body: patchBody(field, value),
+        body: patchBody(field, value, was),
       }),
     "Saving…",
   );
 }
 
-/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @returns {Record<string, unknown>} */
-function patchBody(field, value) {
+/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @param {string} was what was saved when the value was typed @returns {Record<string, unknown>} */
+function patchBody(field, value, was) {
   switch (field) {
     case "showGrid":
     case "pollMs":
@@ -282,8 +285,9 @@ function patchBody(field, value) {
     case "screenTimes":
       return { screenTimes: value ? FIRST_TIMES : null };
     case "screenHours": {
-      const [from, to] = String(value).split(" ");
-      return { screenTimes: { from, to } };
+      // A pair is a change of the one it was made from: someone else's change since, or the switch, is not undone by it.
+      const pair = (/** @type {string} */ text) => ({ from: text.split(" ")[0], to: text.split(" ")[1] });
+      return { screenTimes: pair(String(value)), replaces: pair(was) };
     }
     default:
       return { [field]: value };
@@ -984,6 +988,10 @@ function onInput(event) {
   const target = event.target;
   if (inHours(target)) {
     hold("screenHours");
+    if (entered !== null) {
+      entered = null;
+      render(getState());
+    }
     return;
   }
   if (target instanceof HTMLTextAreaElement) {
@@ -1007,7 +1015,11 @@ function hold(which) {
   const input = inputOf(field);
   // Undone by hand: a browser then reports no change, so nothing of it may wait to be saved later.
   if (input.value === savedText(view, field)) unedited(field, view);
-  else typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
+  else {
+    const slot = String(slotOf(field, view));
+    const held = typed.get(slot);
+    typed.set(slot, { value: input.value, sent: false, was: held && !held.sent ? held.was : savedText(view, field) });
+  }
 }
 
 /** A field is back to what is saved: nothing is left to save or to say about it. @param {typeof FIELDS[number]} field @param {any} view */
@@ -1200,6 +1212,7 @@ const paneHtml = () => `
 export const page = {
   /** @param {HTMLElement} target @param {Record<string, string>} params name, tab, recovery */
   mount(target, params) {
+    entered = null;
     root = target;
     name = params.name;
     tab = tabOf(params.tab);

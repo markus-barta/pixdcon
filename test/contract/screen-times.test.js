@@ -47,9 +47,8 @@ function world(now, times = DAY) {
     now: () => view?.now ?? null,
     /** @param {boolean} on */
     byHand(on) {
-      const dark = screen.dark("d");
-      if (!on) screen.release("d");
-      else if (dark) screen.turnOn("d", dark);
+      const hand = screen.press("d", on)?.hand;
+      if (hand) hand.sure = true;
       compute();
     },
     /** @param {{from: string, to: string}|null} next */
@@ -109,7 +108,7 @@ test("screen times: turned on by hand it stays on until the times say on, and is
   w.set(null);
   assert.deepEqual([w.now(), w.clock.pending()], [null, 0]);
   w.set({ from: "19:00", to: "21:00" });
-  assert.equal(w.screen.dark("d"), null);
+  assert.equal(w.screen.press("d", true), null);
   w.byHand(false);
   assert.equal(w.now(), "on", "inside its hours the hand has no say here");
 });
@@ -120,7 +119,7 @@ test("screen times: on by hand ends at the next start also when the process slep
     const screen = new ScreenTimes({ clock: /** @type {any} */ ({ now: () => now, sleep: () => new Promise(() => {}) }), changed: () => {} });
     const read = () => screen.resolve("d", DAY)?.now;
     read();
-    screen.turnOn("d", /** @type {any} */ (screen.dark("d")));
+    /** @type {any} */ (screen.press("d", true)).hand.sure = true;
     now = at("2026-12-24T06:29:59+01:00");
     assert.equal(read(), "by_hand", start);
     now = at("2026-12-24T19:00:00+01:00");
@@ -138,35 +137,38 @@ test("screen times: on by hand ends with the start there really is, when the clo
     const screen = new ScreenTimes({ clock: /** @type {any} */ ({ now: () => now, sleep: () => new Promise(() => {}) }), changed: () => {} });
     const read = () => screen.resolve("d", times)?.now;
     read();
-    screen.turnOn("d", /** @type {any} */ (screen.dark("d")));
+    /** @type {any} */ (screen.press("d", true)).hand.sure = true;
     assert.equal(read(), "by_hand", start);
     now = at(seen);
     assert.equal(read(), "off", seen);
   }
 });
 
-test("screen times: a play still on its way is over once something stopped the display, or once its night is; a stop that was there before does not count", () => {
-  const w = world(at("2026-12-23T20:00:00+01:00"));
-  const pressed = () => /** @type {any} */ (w.screen.dark("d"));
-  const arrives = (/** @type {any} */ dark) => { w.screen.turnOn("d", dark); w.set(DAY); return w.now(); };
-  w.screen.halt("d", true);
-  let dark = pressed();
-  w.screen.halt("d", true);
-  w.screen.halt("d", false);
-  assert.equal(arrives(dark), "by_hand", "it was stopped when play was pressed: that is what play ends");
-  dark = pressed();
-  w.screen.halt("d", true);
-  w.screen.halt("d", false);
-  assert.equal(arrives(dark), "off", "stopped after it was pressed");
+test("screen times: the last command given counts, whenever each of them goes through; without going through a play has no effect", () => {
+  /** @param {(w: ReturnType<typeof world>, play: () => any) => any} story @param {any} [times] @param {string} [start] */
+  const after = (story, times = DAY, start = "2026-12-23T20:00:00+01:00") => {
+    const w = world(at(start), times);
+    const wanted = story(w, () => /** @type {any} */ (w.screen.press("d", true)).hand) ?? times;
+    w.set(wanted);
+    return w.now();
+  };
+  assert.equal(after((_, play) => { play(); }), "off", "not through yet, or refused");
+  assert.equal(after((_, play) => { const hand = play(); play(); hand.sure = true; }), "by_hand", "twice: one of them is enough");
+  assert.equal(after((w, play) => { const hand = play(); w.screen.press("d", false); hand.sure = true; }), "off", "a stop given later");
+  assert.equal(after((w, play) => { w.screen.press("d", false); play().sure = true; }), "by_hand", "a stop given earlier");
+  assert.equal(after((w, play) => { const hand = play(); w.screen.release("d"); hand.sure = true; }), "off", "stopped from outside since");
+  assert.equal(after((w, play) => { const hand = play(); const next = { from: "07:00", to: "19:00" }; w.set(next); hand.sure = true; return next; }), "off", "other hours since");
 });
 
-test("screen times: what was turned on in dark hours that were replaced meanwhile does not light the new ones", () => {
-  const w = world(at("2026-12-23T20:00:00+01:00"));
-  const before = /** @type {any} */ (w.screen.dark("d"));
-  w.set({ from: "07:00", to: "19:00" });
-  w.screen.turnOn("d", before);
-  w.set({ from: "07:00", to: "19:00" });
-  assert.equal(w.now(), "off");
+test("screen times: a play that goes through after a whole time on is over", () => {
+  let now = at("2026-12-23T23:00:59+01:00");
+  const screen = new ScreenTimes({ clock: /** @type {any} */ ({ now: () => now, sleep: () => new Promise(() => {}) }), changed: () => {} });
+  const read = () => screen.resolve("d", { from: "23:01", to: "23:02" })?.now;
+  read();
+  const { hand } = /** @type {any} */ (screen.press("d", true));
+  now = at("2026-12-23T23:02:01+01:00");
+  hand.sure = true;
+  assert.equal(read(), "off");
 });
 
 test("screen times in config.json: none by default; what is no pair of two times is refused with its place", () => {
@@ -421,6 +423,63 @@ test("screen times: a stop pressed at night that gets its turn by day is still t
   for (const stop of stops) assert.equal((await stop).status, 200);
   assert.deepEqual([d.view().desired.mode.value, d.view().screenTimes?.now], ["play", "on"]);
   assert.equal(d.stack.app.modules.overlays.controls("pixoo-t").mode?.value, "play", "nothing keeps it dark by day");
+});
+
+test("screen times: a display that is stopped on the broker stays dark when a play by hand is overtaken by a stop and a play from outside", async (t) => {
+  const d = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY, mqtt: true });
+  const outside = (/** @type {string} */ mode) => d.stack.broker.inject("home/hsb1/pixdcon/pixoo-t/mode", mode, { retain: true });
+  await outside("stop");
+  await waitFor(() => d.view().desired.mode.source === "mqtt", "stopped on the broker");
+  const held = holdControls(d.stack.app);
+  const playing = d.mode("play");
+  await held.asked;
+  // Within the 300 ms in which "changed" has not told of the play yet.
+  await outside("stop");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await outside("play");
+  await waitFor(() => d.view().desired.mode.source === "times", "the play from outside");
+  held.answer();
+  assert.equal((await playing).body.screenTimes.now, "off");
+  assert.equal(d.view().desired.mode.value, "stop");
+});
+
+test("screen times: stop and then play, both waiting for their turn: the display is on; a stop whose hours were replaced while it waited is not kept as one", async (t) => {
+  for (const last of ["play", "stop"]) {
+    const d = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY, mqtt: true });
+    await d.dark("dark");
+    await d.mode("play");
+    await d.shows("on by hand");
+    const held = holdControls(d.stack.app);
+    const level = d.stack.api("/api/v2/devices/pixoo-t/brightness", { method: "PUT", body: { override: 50 } });
+    await held.asked;
+    const stop = d.mode("stop");
+    await waitFor(() => d.view().screenTimes?.now === "off", "a stop is done when it is given");
+    let play = null;
+    if (last === "play") {
+      play = d.mode("play");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } else {
+      await d.stack.app.modules.config.updateDevice("pixoo-t", (/** @type {any} */ device) => { device.screenTimes = { from: "06:30", to: "17:59" }; });
+      await waitFor(() => d.view().screenTimes?.to === "17:59", "the new hours");
+    }
+    held.answer();
+    await Promise.all([level, stop, play]);
+    if (last === "play") assert.deepEqual([d.view().desired.mode.value, d.view().screenTimes?.now], ["play", "by_hand"]);
+    else assert.equal(d.stack.app.modules.overlays.controls("pixoo-t").mode?.value, "play", "nothing keeps it dark in the morning");
+  }
+});
+
+test("screen times: a change made to hours that are no longer the saved ones is refused", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
+  const later = { from: "08:00", to: "18:00" };
+  assert.equal((await d.patch({ screenTimes: later, replaces: { from: "06:30", to: "17:00" } })).status, 409);
+  assert.deepEqual(d.view().screenTimes, { ...DAY, now: "on" });
+  assert.equal((await d.patch({ screenTimes: later, replaces: DAY })).status, 200);
+  assert.equal((await d.patch({ screenTimes: null })).status, 200);
+  const late = await d.patch({ screenTimes: DAY, replaces: later });
+  assert.deepEqual([late.status, late.body.code], [409, "changed_meanwhile"]);
+  assert.equal(d.view().screenTimes, null, "turned off stays off");
+  assert.equal((await d.patch({ screenTimes: DAY, replaces: "x" })).status, 400);
 });
 
 test("screen times: play waits for the broker while other hours are saved: the new ones begin dark", async (t) => {

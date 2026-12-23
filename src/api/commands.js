@@ -101,6 +101,18 @@ export function newDevice(body) {
   return { name, type: body.type, ip: text(body.ip, "ip") };
 }
 
+/** Two different times of a day. @param {unknown} value @param {string} field @returns {{from: string, to: string}} */
+export function timesOf(value, field) {
+  const times = object(value, field);
+  keys(times, ["from", "to"]);
+  for (const key of ["from", "to"])
+    if (!isTime(times[key]))
+      invalid(`${field}.${key}`, `${key} must be a time, HH:MM`);
+  if (times.from === times.to)
+    invalid(`${field}.to`, "from and to must be two different times");
+  return /** @type {{from: string, to: string}} */ (/** @type {unknown} */ (times));
+}
+
 /** @param {Record<string, unknown>} patch @param {boolean} [legacy] */
 export function devicePatch(patch, legacy = false) {
   keys(
@@ -126,15 +138,8 @@ export function devicePatch(patch, legacy = false) {
   )
     invalid("scene", "scene must be a string or null");
   // The hours the display is on (PIXD-221): both of them, or null for always.
-  if ("screenTimes" in patch && patch.screenTimes !== null) {
-    const times = object(patch.screenTimes, "screenTimes");
-    keys(times, ["from", "to"]);
-    for (const key of ["from", "to"])
-      if (!isTime(times[key]))
-        invalid(`screenTimes.${key}`, `${key} must be a time, HH:MM`);
-    if (times.from === times.to)
-      invalid("screenTimes.to", "from and to must be two different times");
-  }
+  if ("screenTimes" in patch && patch.screenTimes !== null)
+    timesOf(patch.screenTimes, "screenTimes");
   if ("preview" in patch) {
     const preview = object(patch.preview, "preview");
     keys(preview, ["pollMs", "showGrid"]);

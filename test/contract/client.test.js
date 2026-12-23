@@ -9938,14 +9938,14 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // mount, dropped at unmount) and writes nothing in a continuation. Witness:
   // "Photos (PIXD-148, PIXD-212): the album and its gallery are a page …".
   // Old: 0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254
-  // PIXD-221 screen times: 443 -> 447 writers; extractor and owner tags
+  // PIXD-221 screen times: 443 -> 449 writers; extractor and owner tags
   // unchanged. device.js inputOf (value and disabled of the two times, read
   // and written as one field of the Display tab, by drawFields alone) and
   // drawFields typed.delete (what was typed in them goes with the hours when
-  // they are turned off); onKeydown entered (a refused pair given with Enter,
-  // said while exactly that pair stands there). Witness: "screen times (PIXD-221): the switch …".
+  // they are turned off); entered (a refused pair given with Enter: onKeydown;
+  // gone with the next thing typed and with the page: onInput, mount). Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  assert.equal(digest, "8d5db744a5b1d6bc8a89768258f40e4cea1edcf85ebfb66a431290595d20989a", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "bfca1bedf9fa0d99c78f40a3bd1d806c99133eb61d262c74395d9ce5d24973ed", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17382,14 +17382,14 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
     assert.deepEqual([patches(), from.value, to.value, mark()], [1, "22:00", "06:00", ""], "nothing is sent, or said, while one of them has the focus");
     go(to);
     const pair = await sent();
-    assert.deepEqual(pair.body, { screenTimes: { from: "22:00", to: "06:00" } }, "both, as they stand there");
+    assert.deepEqual(pair.body, { screenTimes: { from: "22:00", to: "06:00" }, replaces: { from: "07:00", to: "22:00" } }, "both, as they stand there");
     assert.deepEqual([from.disabled, to.disabled, toggle.disabled], [true, true, false], "the switch still takes the click that left them");
     await answer(pair, { from: "22:00", to: "06:00", now: "on" });
 
     typeInto(to, "06:30");
     to.dispatchEvent(Object.assign(new FakeEvent("keydown"), { key: "Enter" }));
     const entered = await sent();
-    assert.deepEqual(entered.body, { screenTimes: { from: "22:00", to: "06:30" } });
+    assert.deepEqual(entered.body, { screenTimes: { from: "22:00", to: "06:30" }, replaces: { from: "22:00", to: "06:00" } });
     go(to);
     await settle();
     assert.equal(patches(), 3, "leaving them does not send it twice");
@@ -17416,6 +17416,22 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
     typeInto(to, "22:00");
     to.dispatchEvent(Object.assign(new FakeEvent("keydown"), { key: "Enter" }));
     assert.match(mark(), /the two times are the same/);
+    typeInto(to, "05:00");
+    assert.equal(mark(), "", "something else is typed: nothing is said until it is given");
+
+    // Someone else changes the hours while one of them is typed: it is sent as a change of the pair it was typed in.
+    event(made(epoch, { from: "21:00", to: "06:30", now: "on" }));
+    assert.equal(to.value, "05:00");
+    go(to);
+    const crossed = await sent();
+    assert.deepEqual(crossed.body, { screenTimes: { from: "22:00", to: "05:00" }, replaces: { from: "22:00", to: "06:30" } });
+    crossed.answer(409, { code: "changed_meanwhile", error: "The screen times were changed meanwhile" });
+    await settle();
+    assert.match(mark(), /^Not saved: .*changed meanwhile/);
+    click(root.querySelector('[data-act="field-retry"][data-for="screenHours"]'));
+    const over = await sent();
+    assert.deepEqual(over.body, { screenTimes: { from: "22:00", to: "05:00" }, replaces: { from: "21:00", to: "06:30" } }, "sent again it replaces what is saved now");
+    await answer(over, { from: "22:00", to: "06:30", now: "on" });
     typeInto(to, "06:30");
     go(to);
     assert.equal(mark(), "", "back to what is saved");

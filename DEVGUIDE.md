@@ -57,7 +57,8 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
   (`src/state/screen-times.js`), read from the clock, so a restart at night stays dark. Play or Pause by hand turns the
   display on until `from`; Stop then makes it dark again and is not kept. A Stop by day stays until Play. A mode that
   another MQTT client publishes does not turn it on, and the MQTT config overlay cannot set the hours. Set with
-  `PATCH /api/v2/devices/:name {"screenTimes": {"from", "to"} | null}`
+  `PATCH /api/v2/devices/:name {"screenTimes": {"from", "to"} | null}`; with `"replaces": {"from", "to"}` it is refused
+  (409) when other hours are saved by then. A Play or Stop counts for the moment it is given, not for when it gets its turn
 - Scenes can declare `settingsSchema`; per-device per-scene values persist in `device.sceneSettings`
 - Config file write + override (MQTT overlay) support
 

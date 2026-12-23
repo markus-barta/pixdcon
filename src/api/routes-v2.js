@@ -25,6 +25,7 @@ import { HANDLED } from "./http-server.js";
 import {
   deviceCommand,
   devicePatch,
+  timesOf,
   draft,
   invalid,
   keys,
@@ -85,9 +86,9 @@ export const V2_ROUTES = Object.freeze([
     path: "/api/v2/devices/:name",
     summary:
       "Device settings the UI may edit. Name, type, address and removal stay in the raw config (decision Markus)",
-    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}, screenTimes?: {from, to}|null}",
+    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}, screenTimes?: {from, to}|null, replaces?: {from, to} (the screen times this change was made to)}",
     ok: "DeviceView with the applied values",
-    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid",
+    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid, 409 changed_meanwhile (other screen times are saved than `replaces` says)",
     rows: "B-079, S-1",
   },
   {
@@ -340,8 +341,13 @@ export function registerV2Routes(server, deps) {
             "overlay_only_device",
             "Add this device to config.json first",
           );
-        const patch = devicePatch(await ctx.body());
+        const { replaces, ...body } = await ctx.body();
+        const patch = devicePatch(body);
+        const replaced = replaces === undefined ? null : timesOf(replaces, "replaces");
         await deps.config.updateDevice(ctx.params.name, (device) => {
+          const saved = /** @type {any} */ (device.screenTimes);
+          if (replaced && (saved?.from !== replaced.from || saved?.to !== replaced.to))
+            throw new HttpError(409, "changed_meanwhile", "The screen times were changed meanwhile");
           for (const [key, value] of Object.entries(patch))
             device[key] =
               key === "preview"
@@ -378,27 +384,20 @@ export function registerV2Routes(server, deps) {
       deviceCommand(deps, ctx.params.name, () =>
         deps.state.clearSceneOverlay(ctx.params.name),
       ),
-    "PUT /api/v2/devices/:name/mode": (ctx) => {
+    "PUT /api/v2/devices/:name/mode": async (ctx) => {
+      const body = await ctx.body();
+      keys(body, ["mode"]);
+      if (
+        typeof body.mode !== "string" ||
+        !["play", "pause", "stop"].includes(body.mode)
+      )
+        throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
+      const mode = /** @type {import("../types.js").PlaybackMode} */ (body.mode);
       // Before the device's turn: a command counts for the moment it was given.
-      const dark = deps.state.darkHours(ctx.params.name);
-      return deviceCommand(deps, ctx.params.name, async () => {
-        const body = await ctx.body();
-        keys(body, ["mode"]);
-        if (
-          typeof body.mode !== "string" ||
-          !["play", "pause", "stop"].includes(body.mode)
-        )
-          throw new HttpError(
-            400,
-            "invalid_mode",
-            "Choose play, pause or stop",
-          );
-        return deps.state.setMode(
-          ctx.params.name,
-          /** @type {import("../types.js").PlaybackMode} */ (body.mode),
-          dark,
-        );
-      });
+      const press = deps.state.pressMode(ctx.params.name, mode);
+      return deviceCommand(deps, ctx.params.name, () =>
+        deps.state.setMode(ctx.params.name, mode, press),
+      );
     },
     "PUT /api/v2/devices/:name/brightness": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {

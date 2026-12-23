@@ -207,6 +207,10 @@ export class StateStore extends EventEmitter {
       if (!this.active) return;
       for (const name of devices) this.compute(name);
     };
+    // Whoever stops a display that was turned on by hand: a later play from
+    // elsewhere does not bring it back in the dark hours (PIXD-221).
+    /** @param {{device: string}} event */
+    const stoppedOutside = ({ device }) => this.screenTimes.release(device);
     const registryChanged = () => {
       if (!this.active) return;
       for (const name of this.states.keys()) this.compute(name);
@@ -217,11 +221,13 @@ export class StateStore extends EventEmitter {
     };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
+    this.deps.overlays.on("stop", stoppedOutside);
     this.deps.scenes.on("changed", registryChanged);
     this.deps.config.on("file", fileChanged);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtimeChanged),
       () => this.deps.overlays.off("changed", overlayChanged),
+      () => this.deps.overlays.off("stop", stoppedOutside),
       () => this.deps.scenes.off("changed", registryChanged),
       () => this.deps.config.off("file", fileChanged),
     );
@@ -653,15 +659,18 @@ export class StateStore extends EventEmitter {
   }
 
   /**
-   * The dark hours of a display (PIXD-221), when it is in them now: a mode
-   * command counts for the moment it was given, however long it then waits
-   * for its turn.
+   * A mode command at the moment it is given: what it means for a display
+   * outside its screen times (PIXD-221) is settled here, before it waits for
+   * its turn. The answer goes to setMode().
    *
    * @param {string} name
-   * @returns {import("./screen-times.js").Dark|null}
+   * @param {PlaybackMode} mode
+   * @returns {import("./screen-times.js").Press|null}
    */
-  darkHours(name) {
-    return this.screenTimes.dark(name);
+  pressMode(name, mode) {
+    const press = this.screenTimes.press(name, mode !== "stop");
+    if (press && !press.hand) this.compute(name);
+    return press;
   }
 
   /**
@@ -673,11 +682,11 @@ export class StateStore extends EventEmitter {
    *
    * @param {string} name
    * @param {PlaybackMode} mode
-   * @param {import("./screen-times.js").Dark|null} [dark] darkHours() when the command was given, when that was earlier than this call
+   * @param {import("./screen-times.js").Press|null} [press] pressMode() when the command was given, when that was earlier than this call
    * @returns {Promise<DeviceView>}
    * @throws {import("../core/errors.js").HttpError} 400 invalid_mode, 404 unknown_device, 503 mqtt_offline while a configured broker is not connected
    */
-  async setMode(name, mode, dark = this.darkHours(name)) {
+  async setMode(name, mode, press = this.pressMode(name, mode)) {
     return this.command(name, async () => {
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
@@ -690,11 +699,7 @@ export class StateStore extends EventEmitter {
         mode === "play" && state.desired.mode.value === "play";
       // Outside its screen times (PIXD-221) a stop only makes the display dark
       // again: kept as a stop, it would hold it dark in the morning as well.
-      if (dark && mode === "stop" && this.screenTimes.stands(name, dark)) {
-        this.screenTimes.release(name);
-        this.compute(name);
-        return this.view(name);
-      }
+      if (press && !press.hand) return this.view(name);
       await this.deps.overlays.publishControl(name, { mode });
       this.stillCurrent(name, state.incarnation);
       if (
@@ -706,7 +711,7 @@ export class StateStore extends EventEmitter {
           mode,
           at: new Date(this.deps.clock.now()).toISOString(),
         });
-      if (dark) this.screenTimes.turnOn(name, dark);
+      if (press?.hand) press.hand.sure = true;
       this.compute(name);
       if (repeatedPlay)
         this.emit("desired", {
@@ -1044,9 +1049,6 @@ export class StateStore extends EventEmitter {
               ? "this instance never drives a display"
               : null,
     };
-    // Whoever stopped a display that was on by hand: a later play from
-    // elsewhere does not bring it back in the dark hours.
-    this.screenTimes.halt(name, desired.mode.value === "stop");
     if (screenTimes?.now === "by_hand" && desired.mode.value === "stop")
       screenTimes.now = "off";
     if (screenTimes?.now === "off" && desired.mode.value !== "stop")

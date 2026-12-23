@@ -515,13 +515,10 @@ export function registerV1Routes(server, deps) {
         !["play", "pause", "stop"].includes(body.mode)
       )
         throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
-      const dark = deps.state.darkHours(name);
+      const mode = /** @type {import("../types.js").PlaybackMode} */ (body.mode);
+      const press = deps.state.pressMode(name, mode);
       await deviceCommand(deps, name, () =>
-        deps.state.setMode(
-          name,
-          /** @type {import("../types.js").PlaybackMode} */ (body.mode),
-          dark,
-        ),
+        deps.state.setMode(name, mode, press),
       );
       return { ok: true };
     },

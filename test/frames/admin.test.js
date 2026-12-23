@@ -133,6 +133,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     getState: () => state,
     render() {},
     sceneName: () => "Home",
+    savedField: () => "06:30 18:00",
     op() {},
     deviceSlot: (/** @type {string} */ control, /** @type {any} */ v) => `${control}:${v.name}@${v.epoch}/${v.incarnation}`,
     start: (/** @type {string} */ key, /** @type {() => Promise<any>} */ run) => {
@@ -159,6 +160,8 @@ test("admin page: a pixel display's controls act through the operation slots of 
     ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],
     ["pixel grid", () => controls.patch("showGrid", true), "showGrid", "PATCH", at, { preview: { showGrid: true } }],
     ["refresh", () => controls.patch("pollMs", 3000), "pollMs", "PATCH", at, { preview: { pollMs: 3000 } }],
+    ["screen times off (PIXD-221)", () => controls.patch("screenTimes", false), "screenTimes", "PATCH", at, { screenTimes: null }],
+    ["screen times, as a change of the saved ones", () => controls.patch("screenHours", "07:00 19:00"), "screenHours", "PATCH", at, { screenTimes: { from: "07:00", to: "19:00" }, replaces: { from: "06:30", to: "18:00" } }],
   ])) {
     sent.length = 0;
     act();
