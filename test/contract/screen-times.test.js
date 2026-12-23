@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
+import { request } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { validateConfig } from "../../src/config/schema.js";
@@ -469,6 +470,47 @@ test("screen times: stop and then play, both waiting for their turn: the display
   }
 });
 
+test("screen times: what is given to a display counts in the order it came in: a play whose body is slow does not overtake the stop after it", async (t) => {
+  const d = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY });
+  await d.dark("dark");
+  const base = new URL(d.stack.base);
+  const slow = request({ host: base.hostname, port: base.port, path: "/api/v2/devices/pixoo-t/mode", method: "PUT", headers: { "content-type": "application/json", "content-length": 15 } });
+  const played = new Promise((resolve, reject) => slow.on("response", (answer) => resolve(answer.resume().statusCode)).on("error", reject));
+  slow.write('{"mode":');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const stop = d.mode("stop");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  slow.end('"play"}');
+  assert.equal(await played, 200);
+  assert.equal((await stop).body.screenTimes.now, "off");
+});
+
+test("screen times: a stop or a play right after a change of the hours is one in the new hours", async (t) => {
+  for (const [start, hours, mode, source, now] of /** @type {const} */ ([
+    ["2026-12-23T17:00:00+01:00", { from: "06:30", to: "16:00" }, "stop", "times", "off"],
+    ["2026-12-23T23:00:00+01:00", { from: "07:00", to: "18:00" }, "play", "default", "by_hand"],
+  ])) {
+    const d = await lit(t, start, { screenTimes: DAY });
+    const { config } = d.stack.app.modules;
+    const update = config.updateDevice.bind(config);
+    let write = () => {};
+    const gate = new Promise((open) => (write = () => open(undefined)));
+    config.updateDevice = async (/** @type {any[]} */ ...args) => { await gate; return update(.../** @type {[any, any]} */ (args)); };
+    const saving = d.patch({ screenTimes: hours, replaces: DAY });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const given = d.mode(mode);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    write();
+    assert.equal((await saving).status, 200);
+    await given;
+    assert.deepEqual([d.view().screenTimes, d.view().desired.mode.source === "times" ? "times" : "other"], [{ ...hours, now }, source === "times" ? "times" : "other"], mode);
+    if (mode === "stop") {
+      await d.leapTo("2026-12-24T07:00:00+01:00");
+      await d.shows("on in the morning");
+    }
+  }
+});
+
 test("screen times: a change made to hours that are no longer the saved ones is refused", async (t) => {
   const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
   const later = { from: "08:00", to: "18:00" };
@@ -480,6 +522,11 @@ test("screen times: a change made to hours that are no longer the saved ones is 
   assert.deepEqual([late.status, late.body.code], [409, "changed_meanwhile"]);
   assert.equal(d.view().screenTimes, null, "turned off stays off");
   assert.equal((await d.patch({ screenTimes: DAY, replaces: "x" })).status, 400);
+  // The switch: on only where there are none; what is saved already is no conflict.
+  assert.equal((await d.patch({ screenTimes: DAY, replaces: null })).status, 200);
+  const on = await d.patch({ screenTimes: later, replaces: null });
+  assert.deepEqual([on.status, on.body.screenTimes, d.view().screenTimes?.from], [409, DAY, "06:30"]);
+  assert.equal((await d.patch({ screenTimes: DAY, replaces: null })).status, 200);
 });
 
 test("screen times: play waits for the broker while other hours are saved: the new ones begin dark", async (t) => {

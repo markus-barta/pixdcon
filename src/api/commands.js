@@ -37,6 +37,43 @@ export async function deviceCommand(deps, device, command) {
   return /** @type {T} */ (result.value.value);
 }
 
+/**
+ * What is given to a display, in the order it is given: a mode command means
+ * something else after a change of the screen times than before it
+ * (PIXD-221). Apart from the device's turn, which waits for the broker.
+ *
+ * @template T
+ * @param {object} deps @param {string} device @param {() => T|Promise<T>} command
+ * @returns {Promise<T>}
+ */
+export const inOrder = (deps, device, command) =>
+  deviceCommand(deps, `given:${device}`, command);
+
+/**
+ * Play, pause, stop: read and settled in the order they are given, then
+ * carried out when it is the device's turn.
+ *
+ * @param {{state: import("../state/state-store.js").StateStore}} deps
+ * @param {string} device
+ * @param {() => Promise<unknown>} read the mode asked for
+ * @returns {Promise<import("../types.js").DeviceView>}
+ */
+export async function modeCommand(deps, device, read) {
+  const { done } = await inOrder(deps, device, async () => {
+    const asked = await read();
+    if (typeof asked !== "string" || !["play", "pause", "stop"].includes(asked))
+      throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
+    const mode = /** @type {import("../types.js").PlaybackMode} */ (asked);
+    const press = deps.state.pressMode(device, mode);
+    return {
+      done: deviceCommand(deps, device, () =>
+        deps.state.setMode(device, mode, press),
+      ),
+    };
+  });
+  return done;
+}
+
 /** @param {unknown} value @param {string} field @returns {string} */
 export function text(value, field) {
   if (typeof value !== "string" || !value.trim())
@@ -100,6 +137,9 @@ export function newDevice(body) {
     invalid("type", "type must be pixoo or ulanzi");
   return { name, type: body.type, ip: text(body.ip, "ip") };
 }
+
+/** @param {any} a @param {any} b screen times, or null for none @returns {boolean} */
+export const sameTimes = (a, b) => a === b || (Boolean(a && b) && a.from === b.from && a.to === b.to);
 
 /** Two different times of a day. @param {unknown} value @param {string} field @returns {{from: string, to: string}} */
 export function timesOf(value, field) {

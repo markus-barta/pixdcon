@@ -104,8 +104,8 @@ let filledFor = "";
 /**
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
- * `was`: what was saved when it was typed.
- * @type {Map<string, {value: string, sent: boolean, was: string}>}
+ * `going`: that request is not answered yet. `was`: what was saved when it was typed, or as the refusal told it.
+ * @type {Map<string, {value: string, sent: boolean, going?: boolean, was: string}>}
  */
 const typed = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
@@ -262,8 +262,10 @@ function adopt() {
 function patch(field, value) {
   const view = getState().devices.get(name);
   const held = typed.get(slotOf(field) ?? "");
-  const was = held && !held.sent ? held.was : view ? String(savedField(view, field)) : "";
-  if (held) held.sent = true;
+  // Of the screen times: the pair this change is made to. Turned off right after a change, that is the one on its way.
+  const hours = typed.get(slotOf("screenHours") ?? "");
+  const was = field === "screenHours" && held ? held.was : hours?.going ? hours.value : view ? String(savedField(view, "screenHours")) : "";
+  if (held) held.sent = held.going = true;
   act(
     field,
     (key) =>
@@ -271,28 +273,38 @@ function patch(field, value) {
         resource: `device:${name}`,
         key,
         body: patchBody(field, value, was),
+      }).catch((error) => {
+        // Told what is saved by now: sending it again replaces that.
+        if (held && error.extra?.screenTimes) held.was = pairText(error.extra.screenTimes);
+        throw error;
+      }).finally(() => {
+        if (held) held.going = false;
       }),
     "Saving…",
   );
 }
 
-/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @param {string} was what was saved when the value was typed @returns {Record<string, unknown>} */
+/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @param {string} was the screen times it is made to @returns {Record<string, unknown>} */
 function patchBody(field, value, was) {
   switch (field) {
     case "showGrid":
     case "pollMs":
       return { preview: { [field]: value } };
+    // What someone else, or the switch, saved since is not undone unseen: pixdcon refuses it.
     case "screenTimes":
-      return { screenTimes: value ? FIRST_TIMES : null };
-    case "screenHours": {
-      // A pair is a change of the one it was made from: someone else's change since, or the switch, is not undone by it.
-      const pair = (/** @type {string} */ text) => ({ from: text.split(" ")[0], to: text.split(" ")[1] });
-      return { screenTimes: pair(String(value)), replaces: pair(was) };
-    }
+      return value ? { screenTimes: FIRST_TIMES, replaces: null } : { screenTimes: null, replaces: pairOf(was) };
+    case "screenHours":
+      return { screenTimes: pairOf(String(value)), replaces: pairOf(was) };
     default:
       return { [field]: value };
   }
 }
+
+/** @param {string} text "HH:MM HH:MM" @returns {{from: string, to: string}} */
+const pairOf = (text) => ({ from: text.split(" ")[0], to: text.split(" ")[1] });
+
+/** @param {{from: string, to: string}|null|undefined} times @returns {string} */
+const pairText = (times) => `${times?.from ?? ""} ${times?.to ?? ""}`;
 
 /** What the code of the Display tab asks of a field. @typedef {{value: string, disabled: boolean, checked?: boolean, focus: () => void}} Field */
 
@@ -330,7 +342,7 @@ function hoursRefusal(pair) {
 
 /** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */
 const savedField = (view, field) =>
-  field === "screenTimes" ? Boolean(view.screenTimes) : field === "screenHours" ? `${view.screenTimes?.from ?? ""} ${view.screenTimes?.to ?? ""}` : field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
+  field === "screenTimes" ? Boolean(view.screenTimes) : field === "screenHours" ? pairText(view.screenTimes) : field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
 
 /** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid"|"screenTimes">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
 const savedText = (view, field) => (field === "pollMs" ? String(savedField(view, field) / 1000) : savedField(view, field).replace(/\r\n?/g, "\n"));
@@ -1018,7 +1030,7 @@ function hold(which) {
   else {
     const slot = String(slotOf(field, view));
     const held = typed.get(slot);
-    typed.set(slot, { value: input.value, sent: false, was: held && !held.sent ? held.was : savedText(view, field) });
+    typed.set(slot, { value: input.value, sent: false, was: held?.was ?? savedText(view, field) });
   }
 }
 

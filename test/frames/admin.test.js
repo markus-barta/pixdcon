@@ -142,7 +142,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     },
     request: (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ options) => {
       sent.at(-1).push(method, path, options.resource, options.key, options.body && JSON.parse(JSON.stringify(options.body)));
-      return "answer";
+      return Promise.resolve("answer");
     },
     applyAnswer: (/** @type {any} */ answer) => void answers.push(answer),
   });
@@ -160,7 +160,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],
     ["pixel grid", () => controls.patch("showGrid", true), "showGrid", "PATCH", at, { preview: { showGrid: true } }],
     ["refresh", () => controls.patch("pollMs", 3000), "pollMs", "PATCH", at, { preview: { pollMs: 3000 } }],
-    ["screen times off (PIXD-221)", () => controls.patch("screenTimes", false), "screenTimes", "PATCH", at, { screenTimes: null }],
+    ["screen times off (PIXD-221)", () => controls.patch("screenTimes", false), "screenTimes", "PATCH", at, { screenTimes: null, replaces: { from: "06:30", to: "18:00" } }],
     ["screen times, as a change of the saved ones", () => controls.patch("screenHours", "07:00 19:00"), "screenHours", "PATCH", at, { screenTimes: { from: "07:00", to: "19:00" }, replaces: { from: "06:30", to: "18:00" } }],
   ])) {
     sent.length = 0;
