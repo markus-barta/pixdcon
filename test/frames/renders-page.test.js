@@ -959,7 +959,7 @@ test("a card on the frame (PIXD-219): what the frame holds is what it was handed
   // first fetch is answered "no photos". No first picture is promised; the page says where one can be shown again.
   for (const state of ["empty", "loading", "failed"]) {
     const none = text(deviceEmptyHtml(paper({ handed: null, render: null, upcoming: NOTHING_COMING }), album, state, { showing: null, next: null }));
-    assert.equal(none, "No photo to show All photos are hidden on this frame. Show one again on the Photos page.", state);
+    assert.equal(none, "No photo to show Every photo is hidden on this frame or cannot be read. The Photos page shows which.", state);
     assert.doesNotMatch(none, /first picture|first fetch/, state);
   }
   // (Without an album, or with one that has no photos yet, the words are the album's, as they were.)
@@ -1405,6 +1405,7 @@ function sampleRig(source) {
   const form = { querySelector: (/** @type {string} */ selector) => (selector === "details.ft" ? fine : selector === ".lk-grid" ? grid : selector === ".lk-of" ? line : null), querySelectorAll: () => boxes };
   /** @type {any} */
   const card = { frame: paper(), form, samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "", again: false, pics: new Map() } };
+  /** @type {any} */
   const data = { render: { frames: { "living-room": { showing: { guid: "AAAA-1" }, next: null } } } };
   /** A sample's slot. @param {string} name "look:vivid", "dither:feedback" */
   const slot = (name) => {
@@ -1440,12 +1441,12 @@ function sampleRig(source) {
     },
   });
   const sample = (/** @type {string} */ id, /** @type {string} */ state, /** @type {Record<string, unknown>} */ more = {}) => ({ id: KEY(id), state, progress: state === "ready" ? 1 : null, etaMs: null, error: null, ...more });
-  return { api, card, world, requests, said, fine, grid, line, slot, sample, boxes };
+  return { api, card, world, data, requests, said, fine, grid, line, slot, sample, boxes };
 }
 
 test("page wiring (OpenPaper): samples are asked for while the looks are in sight, shown when their render is ready, and never shown for another setting", async () => {
   const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
-  const { api, card, world, requests, fine, grid, line, slot, sample } = sampleRig(source);
+  const { api, card, world, data, requests, fine, grid, line, slot, sample } = sampleRig(source);
   const boxes = [slot("look:natural"), slot("look:vivid"), slot("dither:feedback")];
   // Not in sight (another tab, a closed card): nothing is asked.
   grid.offsetParent = null;
@@ -1495,6 +1496,13 @@ test("page wiring (OpenPaper): samples are asked for while the looks are in sigh
   // (Back to the frame as these tests go on with it.)
   world.answer = { ...world.answer, looks: { natural: sample("a", "ready"), vivid: sample("b", "ready") } };
   card.frame = { ...card.frame, handed: handed(), upcoming: coming() };
+  await api.askSamples(card);
+  card.samples.askedAt = NOW;
+  assert.equal(api.samplesDue(card, NOW + 30_000), false);
+  // The crop of the photo the frame shows was edited on the page: what the frame was handed and what comes are as
+  // they were, today's render of that photo is another.
+  data.render.frames["living-room"].showing = { guid: "AAAA-1", previewKey: "edited" };
+  assert.equal(api.samplesDue(card, NOW + 30_000), true, "an edited crop: asked again");
   await api.askSamples(card);
   card.samples.askedAt = NOW;
   assert.equal(api.samplesDue(card, NOW + 30_000), false);

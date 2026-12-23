@@ -336,7 +336,7 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
     is not on it: it is **Up next**'s. The page reckons none of that: `upcoming` in the frame
     view is what the frame's next timer wake brings, said by pixdcon from the decision that wake
     itself makes (`{kind, guid, key, job, standIn, geometry, chosen, change, why}`; `change:
-    false`: that wake is answered with 304; `job`: the render made for it, which is the render job
+    false`: that wake is answered with 304, or 404 when it holds no picture yet; `job`: the render made for it, which is the render job
     `render` when that carries the same id; `standIn`: the render a frame that names no picture
     gets first while `key`'s is not made, at its first fetch; `geometry`: the crop of what comes,
     which with the key names one picture). Another photo: "The next photo by date", the **Chosen photo** (`chosen`: the

@@ -1952,6 +1952,9 @@ function sampleSig(card) {
     frame.comparison?.guid ?? "",
     rendering?.next?.guid ?? "",
     rendering?.showing?.guid ?? "",
+    // (The key of today's render says a crop that was edited too.)
+    rendering?.next?.previewKey ?? "",
+    rendering?.showing?.previewKey ?? "",
     frame.effectiveOrientation?.buffer ?? "",
     // The crop of the frame's picture and of what comes: a render made anew under its key (a refreshed focus) is
     // another picture, and the samples are that render too.

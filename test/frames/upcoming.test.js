@@ -357,7 +357,7 @@ test("upcoming (PIXD-219 r4, 5): a frame that has had no picture and whose photo
   assert.equal(before.frame.lastSeenAt ?? null, null, "it never fetched");
   assert.deepEqual([before.handed, before.upcoming.kind, before.upcoming.change, before.upcoming.why], [null, null, false, "none"]);
   // The album has photos (the count the page went by), but none this frame may show.
-  assert.equal(before.drawing, "No photo to show All photos are hidden on this frame. Show one again on the Photos page.");
+  assert.equal(before.drawing, "No photo to show Every photo is hidden on this frame or cannot be read. The Photos page shows which.");
   assert.doesNotMatch(before.drawing, /first picture|first fetch/);
   assert.deepEqual(before.next, ["", "", null], "nothing is up next");
   // Its first fetch: "no photos", and nothing is drawn. (Not the 304 a frame that keeps a picture gets.)

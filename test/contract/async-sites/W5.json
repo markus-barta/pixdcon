@@ -800,7 +800,7 @@
       "test": "test/frames/send-page.test.js: send a photo: with every answer lost after Send"
     },
     {
-      "site": "web/frames/frames.js:3358",
+      "site": "web/frames/frames.js:3361",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "a click, submit or input in the frames page, what the gallery on the Photos page does not take itself included",
       "metadata": "none",
@@ -816,7 +816,7 @@
       "test": "test/frames/pairing.test.js: pairing: one click on Accept is one POST"
     },
     {
-      "site": "web/frames/frames.js:3359",
+      "site": "web/frames/frames.js:3362",
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -824,7 +824,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3360",
+      "site": "web/frames/frames.js:3363",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "a click, submit or input in the frames page",
       "metadata": "none",
@@ -832,7 +832,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3361",
+      "site": "web/frames/frames.js:3364",
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "a typed settings field left (PIXD-146: a time field commits here); the keyboard leaving a battery's curve (PIXD-219)",
       "metadata": "none",
@@ -840,7 +840,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3362",
+      "site": "web/frames/frames.js:3365",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "a key in the frames page: Escape (closes an open question, the album's menu or the link editor), Enter in a typed settings field, the arrows, Home and End on a battery's curve (PIXD-219)",
       "metadata": "none",
@@ -848,7 +848,7 @@
       "test": "test/frames/page.test.js: frame panel (gate r1, 3): a card asks one question at a time"
     },
     {
-      "site": "web/frames/frames.js:3363",
+      "site": "web/frames/frames.js:3366",
       "id": "listener:root.addEventListener(\"load\")#1",
       "input": "a picture of the frames page arrived (captured)",
       "metadata": "none",
@@ -857,7 +857,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3364",
+      "site": "web/frames/frames.js:3367",
       "id": "listener:root.addEventListener(\"error\")#1",
       "input": "a picture of the frames page failed (captured)",
       "metadata": "none",
@@ -866,7 +866,7 @@
       "test": "test/frames/page.test.js: frames page: every call(method, path)"
     },
     {
-      "site": "web/frames/frames.js:3365",
+      "site": "web/frames/frames.js:3368",
       "id": "listener:root.addEventListener(\"pointermove\")#1",
       "input": "the pointer moved over the frames page (PIXD-219): over a battery's curve its crosshair follows",
       "metadata": "none",
@@ -875,7 +875,7 @@
       "test": "test/frames/battery-page.test.js: battery page, the curve's crosshair"
     },
     {
-      "site": "web/frames/frames.js:3366",
+      "site": "web/frames/frames.js:3369",
       "id": "listener:root.addEventListener(\"pointerleave\")#1",
       "input": "the pointer left an element of the frames page (captured: it does not bubble; PIXD-219)",
       "metadata": "none",
@@ -884,7 +884,7 @@
       "test": "test/frames/battery-page.test.js: battery page, the curve's crosshair"
     },
     {
-      "site": "web/frames/frames.js:3377",
+      "site": "web/frames/frames.js:3380",
       "id": "timer:setInterval#1",
       "input": "the frames page's 5 s poll",
       "metadata": "the cards being edited",
@@ -900,7 +900,7 @@
       "test": "test/frames/saver.test.js: saver: typing and sliding settle 600 ms"
     },
     {
-      "site": "web/frames/frames.js:3415",
+      "site": "web/frames/frames.js:3418",
       "id": "listener:window.addEventListener(\"hashchange\")#1",
       "input": "the page changed (the router mounted another page, or Devices again)",
       "metadata": "none",
