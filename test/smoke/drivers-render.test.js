@@ -745,6 +745,20 @@ test("PIXD-221: pause instead of a stop whose power-off is still on its way take
   assert.deepEqual(b.calls.slice(2).map((call) => [call.op, call.value]), [["blank", null], ["power", false], ["builtin", "builtin:clock"], ["brightness", 40]]);
 });
 
+test("PIXD-221: a display with nothing to show that was turned off by a stop is turned on again, with its level, once; one that never was is left alone", async (t) => {
+  const r = loopRig(t, { target: { scene: null, brightnessOverride: 40 } }); await flush();
+  const ops = () => r.calls.map((call) => [call.op, call.value]);
+  assert.deepEqual(ops(), [["brightness", 40]]);
+  for (const mode of /** @type {const} */ (["play", "pause"])) {
+    r.calls.length = 0;
+    r.loop.apply({ mode: "stop" }); await flush();
+    r.loop.apply({ mode }); await flush();
+    r.loop.apply({ mode: "play" }); await flush();
+    assert.deepEqual(ops(), [["blank", null], ["power", false], ["power", true], ["brightness", 40]], mode);
+    assert.equal(r.loop.status().phase, "idle");
+  }
+});
+
 test("a paused runtime applies brightness without another frame and adopts a ready replacement at the next probe boundary", async (t) => {
   const r = loopRig(t, { target: { mode: "pause" } });
   await flush();

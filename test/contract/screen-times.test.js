@@ -514,6 +514,17 @@ test("screen times: a play at night ends the stop of the day, and a stop after i
   }
 });
 
+test("screen times: a display that shows nothing is on again in the morning as well", async (t) => {
+  const d = await lit(t, "2026-12-23T17:59:00+01:00", { screenTimes: DAY });
+  await d.shows("on by day");
+  await d.stack.api("/api/v2/devices/pixoo-t/scene", { method: "PUT", body: { scene: null } });
+  await waitFor(() => d.view().effective.phase === "idle", "nothing to show");
+  await d.leapTo("2026-12-23T18:00:00+01:00");
+  await d.dark("dark in the evening");
+  await d.leapTo("2026-12-24T06:30:00+01:00");
+  await waitFor(() => d.screen().screenOn && d.view().effective.phase === "idle", "on in the morning");
+});
+
 test("screen times: a stop or a play right after a change of the hours is one in the new hours", async (t) => {
   for (const [start, hours, mode, source, now] of /** @type {const} */ ([
     ["2026-12-23T17:00:00+01:00", { from: "06:30", to: "16:00" }, "stop", "times", "off"],

@@ -461,6 +461,17 @@ export class RenderLoop {
             }
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
+            if (!custom && this.dark) {
+              // Nothing to show, but a stop turned the screen off: it is on again, and nothing else is touched.
+              this.quietKey = "";
+              await this.driver.setPower(true);
+              if (!this.running || version !== this.version) continue;
+              this.appliedNative = null;
+              await this.applyBrightness();
+              if (!this.running || version !== this.version) continue;
+              this.dark = false;
+              this.deps.health.contactOk(this.deps.device.name);
+            }
             this.report({ phase: custom ? "paused" : "idle", scene: target.scene, nextRetryAt: null });
             if (!custom) await this.clearPast();
             if (!this.running || version !== this.version) continue;
