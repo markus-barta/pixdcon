@@ -634,7 +634,7 @@
       "why": "failure logging only; subscriber invocation was fenced by current context and incarnation in its command lane"
     },
     {
-      "site": "src/state/runtime-config.js:488",
+      "site": "src/state/runtime-config.js:494",
       "id": "listener:source.on(\"changed\")#1",
       "input": "saved config, overlay, or ownership changed notice",
       "metadata": "current source values read at handling time, effective revision",
@@ -742,7 +742,7 @@
       "test": "test/contract/scene-history.test.js: scene history: yesterday moves on"
     },
     {
-      "site": "src/state/screen-times.js:84",
+      "site": "src/state/screen-times.js:116",
       "id": "timer:clock.sleep#1",
       "input": "the next full minute",
       "metadata": "the device's entry and the exact AbortController of this wait",
@@ -750,7 +750,7 @@
       "test": "test/contract/screen-times.test.js: screen times: a change is told once"
     },
     {
-      "site": "src/state/screen-times.js:84",
+      "site": "src/state/screen-times.js:116",
       "id": "then:clock.sleep().then#1",
       "input": "the wait passed or was cancelled",
       "metadata": "the device's entry and the exact AbortController of this wait",

@@ -3519,8 +3519,8 @@ const R4_PAGES = {
         // person typed. A field whose own save runs takes none until pixdcon answered: a state of its slot (rule 5).
         ["entry name and room", ["opening", "epoch", "life"], `${r4Value(root.querySelector('[data-field="displayName"]'))} | ${r4Value(root.querySelector('[data-field="room"]'))}`],
         ["entry note", ["opening", "epoch", "life", "revision"], r4Value(root.querySelector('[data-field="comment"]'))],
-        ["entry fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment", "screenTimes", "screenFrom", "screenTo", "showGrid", "pollMs"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
-        ["entry save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment", "screenTimes", "screenFrom", "screenTo", "showGrid", "pollMs"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
+        ["entry fields taking changes", ["epoch", "life", "token"], ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((key) => (root.querySelector(`[data-field="${key}"]`)?.disabled ? "x" : "o")).join("")],
+        ["entry save outcome", ["epoch", "life", "token"], ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((key) => r4Text(root.querySelector(`[data-mark="${key}"]`))).join(" | ")],
         ["focus", ["opening", "revision", "draft", "scene"], r4Focus(root)],
         ["recovery dialog", ["opening", "epoch", "life"], r4Dialog()],
         ["recovery Retry and outcome", ["epoch", "life", "token"], r4DialogRetry()],
@@ -8798,7 +8798,7 @@ test("r4 harness: guard probe r6: page openings retire only their idle outcomes 
   for (const page of ["config", "device", "displays", "raw", "health", "overlays"]) {
     const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
     const scope = `d1@${world.epoch}/1`;
-    const entry = ["displayName", "room", "comment", "screenTimes", "screenFrom", "screenTo", "showGrid", "pollMs"].map((field) => `${field}:${scope}`);
+    const entry = ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((field) => `${field}:${scope}`);
     const owned = page === "config" ? [`patch:${scope}`, `adopt:${scope}`, "add-device"] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry, "add-device"] : [];
     const busy = owned.map((key) => `${key}/busy`);
     const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
@@ -17325,9 +17325,10 @@ test("PIXD-170: the recovery dialog names the render loop's breaker for the Pixo
   assert.doesNotMatch(source, /after \$\{esc\(cycles\.max\)\} failed renders/);
 });
 
-test("screen times (PIXD-221): the switch starts with a pair of times; a time is saved when it is left or with Enter, never while it is being set; the Mode line says why the display is dark", async () => {
+test("screen times (PIXD-221): the switch starts with a pair of times; the two are saved together, when both are left or with Enter, never while one is being set; the Mode line says why the display is dark", async () => {
   const calls = heldFetch();
   let rev = 2;
+  let seq = 20;
   const made = (/** @type {string} */ epoch, /** @type {any} */ screenTimes, /** @type {any} */ mode = { value: "play", source: "default" }) => {
     const next = Object.assign(view("d1", { epoch, rev: rev++ }), { screenTimes });
     next.desired.mode = { since: next.desired.mode.since, ...mode };
@@ -17337,83 +17338,106 @@ test("screen times (PIXD-221): the switch starts with a pair of times; a time is
   const { epoch, stream } = bootPages((e) => [made(e, null)]);
   const root = pageRoot();
   displaysPage.mount(root, { name: "d1", tab: "settings" });
-  const input = (/** @type {string} */ field) => root.querySelector(`[data-field="${field}"]`);
-  const mark = (/** @type {string} */ field) => root.querySelector(`[data-mark="${field}"]`).textContent;
-  const row = (/** @type {string} */ field) => root.querySelector(`[data-key="${field}"]`);
+  const toggle = root.querySelector('[data-field="screenTimes"]');
+  const from = root.querySelector('[data-hours="from"]');
+  const to = root.querySelector('[data-hours="to"]');
+  const row = root.querySelector('[data-key="screenHours"]');
+  const mark = () => root.querySelector('[data-mark="screenHours"]').textContent;
+  const shown = () => [toggle.checked, row.hidden, from.value, to.value];
+  const patches = () => calls.filter((/** @type {any} */ call) => call.method === "PATCH").length;
   const sent = async () => {
     await settle();
     return pending(calls, "PATCH", "/devices/d1");
   };
-  let seq = 20;
+  const answer = async (/** @type {any} */ request, /** @type {any} */ times) => {
+    request.answer(200, made(epoch, times), `${epoch}-${seq++}`);
+    await settle();
+  };
   const event = (/** @type {any} */ data) => applyDefaultEvent({ type: "device", epoch, seq: seq++, stream, data });
-  const leave = (/** @type {string} */ field) => { fakeDocument.activeElement = null; input(field).dispatchEvent(new FakeEvent("focusout")); };
+  const go = (/** @type {any} */ left, /** @type {any} */ next = null) => { fakeDocument.activeElement = next; left.dispatchEvent(Object.assign(new FakeEvent("focusout"), { relatedTarget: next })); };
+  const flip = (/** @type {boolean} */ on) => { toggle.checked = on; toggle.dispatchEvent(new FakeEvent("change")); };
   try {
-    assert.deepEqual([input("screenTimes").checked, row("screenFrom").hidden, row("screenTo").hidden], [false, true, true]);
-    input("screenTimes").checked = true;
-    input("screenTimes").dispatchEvent(new FakeEvent("change"));
-    const on = await sent();
-    assert.deepEqual(on.body, { screenTimes: { from: "07:00", to: "22:00" } });
-    on.answer(200, made(epoch, { from: "07:00", to: "22:00", now: "on" }), `${epoch}-${seq++}`);
-    await settle();
-    assert.deepEqual([input("screenTimes").checked, row("screenFrom").hidden, input("screenFrom").value, input("screenTo").value], [true, false, "07:00", "22:00"]);
+    assert.deepEqual(shown(), [false, true, "", ""]);
+    flip(true);
+    const first = await sent();
+    assert.deepEqual(first.body, { screenTimes: { from: "07:00", to: "22:00" } });
+    await answer(first, { from: "07:00", to: "22:00", now: "on" });
+    assert.deepEqual(shown(), [true, false, "07:00", "22:00"]);
 
-    const before = calls.length;
-    input("screenFrom").focus();
-    for (const value of ["06:00", "06:30"]) {
-      typeInto(input("screenFrom"), value);
-      typeInto(input("screenFrom"), value, "change");
-    }
+    // From the first to the second time, by way of a pair that cannot be saved: only what stands there in the end is.
+    from.focus();
+    for (const value of ["", "22:00"]) { typeInto(from, value); typeInto(from, value, "change"); }
+    go(from, to);
+    typeInto(to, "06:00");
+    typeInto(to, "06:00", "change");
+    event(made(epoch, { from: "07:00", to: "22:00", now: "on" }));
     await settle();
-    assert.equal(calls.length, before, "a browser says change with every part of a time");
-    leave("screenFrom");
-    const from = await sent();
-    assert.deepEqual(from.body, { screenTimes: { from: "06:30" } }, "that one alone");
-    from.answer(200, made(epoch, { from: "06:30", to: "22:00", now: "on" }), `${epoch}-${seq++}`);
-    await settle();
+    assert.deepEqual([patches(), from.value, to.value, mark()], [1, "22:00", "06:00", ""], "nothing is sent, or said, while one of them has the focus");
+    go(to);
+    const pair = await sent();
+    assert.deepEqual(pair.body, { screenTimes: { from: "22:00", to: "06:00" } }, "both, as they stand there");
+    assert.deepEqual([from.disabled, to.disabled], [true, true]);
+    await answer(pair, { from: "22:00", to: "06:00", now: "on" });
 
-    typeInto(input("screenTo"), "18:00");
-    input("screenTo").dispatchEvent(Object.assign(new FakeEvent("keydown"), { key: "Enter" }));
-    const to = await sent();
-    assert.deepEqual(to.body, { screenTimes: { to: "18:00" } });
-    leave("screenTo");
+    typeInto(to, "06:30");
+    to.dispatchEvent(Object.assign(new FakeEvent("keydown"), { key: "Enter" }));
+    const entered = await sent();
+    assert.deepEqual(entered.body, { screenTimes: { from: "22:00", to: "06:30" } });
+    go(to);
     await settle();
-    assert.equal(calls.filter((/** @type {any} */ call) => call.method === "PATCH").length, 3, "leaving it does not send it twice");
-    to.answer(500, {});
+    assert.equal(patches(), 3, "leaving them does not send it twice");
+    entered.answer(500, {});
     await settle();
-    assert.match(mark("screenTo"), /^Not saved: /);
-    click(root.querySelector('[data-act="field-retry"][data-for="screenTo"]'));
-    (await sent()).answer(200, made(epoch, { from: "06:30", to: "18:00", now: "on" }), `${epoch}-${seq++}`);
-    await settle();
-    assert.equal(mark("screenTo"), "");
+    assert.match(mark(), /^Not saved: /);
+    assert.equal(to.value, "06:30", "what was refused is still there");
+    click(root.querySelector('[data-act="field-retry"][data-for="screenHours"]'));
+    await answer(await sent(), { from: "22:00", to: "06:30", now: "on" });
+    assert.equal(mark(), "");
 
-    const refused = calls.length;
-    for (const [value, why] of [["", /enter a time/], ["06:30", /the two times are the same/]]) {
-      typeInto(input("screenTo"), String(value));
-      leave("screenTo");
+    for (const [value, why] of [["", /enter both times/], ["22:00", /the two times are the same/]]) {
+      typeInto(to, String(value));
+      go(to);
       await settle();
-      assert.match(mark("screenTo"), /** @type {RegExp} */ (why));
+      assert.match(mark(), /** @type {RegExp} */ (why));
     }
-    assert.equal(calls.length, refused, "what cannot be saved is not sent");
-    typeInto(input("screenTo"), "18:00");
-    leave("screenTo");
-    assert.equal(mark("screenTo"), "", "back to what is saved");
+    assert.equal(patches(), 4, "what cannot be saved is not sent");
+    typeInto(to, "06:30");
+    go(to);
+    assert.equal(mark(), "", "back to what is saved");
 
     const hint = () => root.querySelector(".mode-hint").textContent;
+    const stop = root.querySelector('[data-mode="stop"]');
+    const play = root.querySelector('[data-mode="play"]');
     event(made(epoch, { from: "06:30", to: "18:00", now: "off" }, { value: "stop", source: "times" }));
     assert.equal(hint(), "Outside its screen times: the display is dark. On again at 06:30; Play turns it on now.");
     assert.match(root.querySelector(".adm-chips").textContent, /Dark until 06:30/);
     event(made(epoch, { from: "06:30", to: "18:00", now: "by_hand" }));
     assert.equal(hint(), "Turned on outside its screen times. Stop turns the display dark until 06:30.");
+    applyDefaultEvent({ type: "mqtt", epoch, seq: seq++, stream, data: { state: "offline", url: "mqtt://broker:1883", since: at("18:42:06"), connection: 1, lastError: null, settled: false } });
+    assert.deepEqual([play.disabled, stop.disabled], [true, false], "pixdcon makes it dark again without the broker");
     event(made(epoch, { from: "06:30", to: "18:00", now: "on" }, { value: "stop", source: "ui" }));
     assert.match(hint(), /^Stopped since /);
+    assert.equal(stop.disabled, true);
 
-    input("screenTimes").checked = false;
-    input("screenTimes").dispatchEvent(new FakeEvent("change"));
+    // A refused save and a refused pair go with the hours when they are turned off.
+    typeInto(to, "19:00");
+    go(to);
+    (await sent()).answer(500, {});
+    await settle();
+    typeInto(to, "06:30");
+    go(to);
+    flip(false);
     const off = await sent();
     assert.deepEqual(off.body, { screenTimes: null });
-    off.answer(200, made(epoch, null), `${epoch}-${seq++}`);
+    await answer(off, null);
+    assert.deepEqual(shown(), [false, true, "", ""]);
+    flip(true);
+    await answer(await sent(), { from: "07:00", to: "22:00", now: "on" });
+    assert.deepEqual([...shown(), mark()], [true, false, "07:00", "22:00", ""]);
+    const all = patches();
+    displaysPage.unmount();
     await settle();
-    assert.deepEqual([input("screenTimes").checked, row("screenFrom").hidden], [false, true]);
+    assert.equal(patches(), all, "and leaving the page sends none of it");
   } finally {
     displaysPage.unmount();
     await drain(calls);
@@ -17569,10 +17593,10 @@ test("one page per display (PIXD-205): the page says when a choice is not saved,
     displaysPage.update({ name: "over" });
     assert.doesNotMatch(root.querySelector(".scene-note").textContent, /is saved/, "an override decides now; the choice is still not saved");
     assert.match(root.querySelector(".adm-nowh").textContent, /Your choice is not saved: config\.json is not valid/);
-    const off = () => ["displayName", "room", "comment", "screenTimes", "screenFrom", "screenTo", "showGrid", "pollMs"].map((field) => root.querySelector(`[data-field="${field}"]`).disabled);
-    assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(8).fill(false), true]);
+    const off = () => ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((field) => root.querySelector(`[data-field="${field}"]`).disabled);
+    assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(6).fill(false), true]);
     displaysPage.update({ name: "mqtt", tab: "settings" });
-    assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(8).fill(true), false]);
+    assert.deepEqual([off(), root.querySelector(".adm-unlisted").hidden], [Array(6).fill(true), false]);
   } finally {
     displaysPage.unmount();
     await drain(calls);

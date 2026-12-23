@@ -710,6 +710,23 @@ test("mode changes during a stop request and scene failures cannot strand the ne
   assert.equal(r.loop.status().phase, "stopped"); assert.equal(r.health.get("p")?.lastError, null);
 });
 
+test("PIXD-221: stop, play, and stop again before the first frame is out: the screen that play turned on goes off again", async (t) => {
+  for (const scene of ["red", "builtin:clock"]) {
+    const held = deferred();
+    /** @type {boolean[]} */
+    const power = [];
+    const r = loopRig(t, { target: { mode: "stop", scene }, render: () => held.promise });
+    r.loop.driver.setPower = async (on) => { power.push(on); };
+    await flush();
+    assert.deepEqual(power, [false], scene);
+    if (scene !== "red") r.loop.driver.activateBuiltin = async () => { await held.promise; };
+    r.loop.apply({ mode: "play" }); await flush();
+    r.loop.apply({ mode: "stop" }); held.resolve(null); await flush();
+    assert.equal(r.loop.status().phase, "stopped", scene);
+    assert.deepEqual(power, [false, false], `${scene}: turned off again`);
+  }
+});
+
 test("a paused runtime applies brightness without another frame and adopts a ready replacement at the next probe boundary", async (t) => {
   const r = loopRig(t, { target: { mode: "pause" } });
   await flush();

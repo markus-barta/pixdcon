@@ -10,8 +10,10 @@
  * so a process that starts in the dark hours starts dark, and a clock that
  * is set right after the start is followed within a minute. The one thing in
  * memory is a display turned on by hand in its dark hours: it stays on until
- * its times say "on" anyway, and is dark again after that at `to`. A restart
- * forgets it, and so does another pair of times.
+ * the next `from`, where its times say "on" anyway, and is dark again after
+ * that at `to`. It ends there also when the process slept through those
+ * hours, and before that with anything that stops the display, another pair
+ * of times, a change from preview only to a driven display, and a restart.
  *
  * The state store owns the one instance, asks it with every view
  * (resolve()), and turns "off" into the mode "stop" (source "times").
@@ -21,7 +23,7 @@
 
 /** @typedef {import("../types.js").ScreenTimes} Times */
 /** @typedef {import("../types.js").ScreenTimesView} ScreenTimesView */
-/** @typedef {{times: Times, now: ScreenTimesView["now"], wake: AbortController|null}} Entry */
+/** @typedef {{times: Times, now: ScreenTimesView["now"], until: number|null, wake: AbortController|null}} Entry until: turned on by hand up to then */
 
 const MINUTE_MS = 60_000;
 
@@ -32,6 +34,15 @@ export function isOn({ from, to }, at) {
     .map((part) => String(part).padStart(2, "0"))
     .join(":");
   return from < to ? from <= time && time < to : from <= time || time < to;
+}
+
+/** @param {Times} times @param {number} now @returns {number} the next moment that is `from` */
+function nextFrom({ from }, now) {
+  const [hours, minutes] = from.split(":").map(Number);
+  const date = new Date(now);
+  const start = (/** @type {number} */ day) =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate() + day, hours, minutes).getTime();
+  return start(0) > now ? start(0) : start(1);
 }
 
 export class ScreenTimes {
@@ -56,7 +67,7 @@ export class ScreenTimes {
     }
     if (entry?.times.from !== times.from || entry.times.to !== times.to) {
       this.drop(device);
-      entry = { times: { from: times.from, to: times.to }, now: "off", wake: null };
+      entry = { times: { from: times.from, to: times.to }, now: "off", until: null, wake: null };
       this.entries.set(device, entry);
     }
     entry.now = this.read(entry);
@@ -66,14 +77,35 @@ export class ScreenTimes {
 
   /** @param {Entry} entry @returns {ScreenTimesView["now"]} */
   read(entry) {
-    if (isOn(entry.times, this.deps.clock.now())) return "on";
-    return entry.now === "by_hand" ? "by_hand" : "off";
+    const now = this.deps.clock.now();
+    const on = isOn(entry.times, now);
+    if (on || now >= (entry.until ?? 0)) entry.until = null;
+    return on ? "on" : entry.until === null ? "off" : "by_hand";
   }
 
-  /** Turned on by hand in its dark hours, or dark again. The caller computes the device again. @param {string} device @param {boolean} on */
-  byHand(device, on) {
+  /**
+   * The device's dark hours, when it is in them now. A command takes them
+   * before it waits for anything and hands them to turnOn(): other times
+   * saved meanwhile are not the ones the user meant.
+   *
+   * @param {string} device
+   * @returns {Entry|null}
+   */
+  dark(device) {
     const entry = this.entries.get(device);
-    if (entry && entry.now !== "on") entry.now = on ? "by_hand" : "off";
+    return entry && this.read(entry) !== "on" ? entry : null;
+  }
+
+  /** Turned on by hand in these dark hours. The caller computes the device again. @param {string} device @param {Entry} entry from dark() */
+  turnOn(device, entry) {
+    if (this.entries.get(device) === entry && this.read(entry) !== "on")
+      entry.until = nextFrom(entry.times, this.deps.clock.now());
+  }
+
+  /** No longer on by hand. The caller computes the device again. @param {string} device */
+  release(device) {
+    const entry = this.entries.get(device);
+    if (entry) entry.until = null;
   }
 
   /** Look again at the next full minute, and tell only of a change. @param {string} device @param {Entry} entry */

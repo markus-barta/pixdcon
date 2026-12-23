@@ -672,14 +672,16 @@ export class StateStore extends EventEmitter {
           "invalid_mode",
           "Expected play, pause or stop",
         );
+      // By the clock as it is now: the timer of the screen times may be late.
+      this.compute(name);
       const state = this.require(name);
       const repeatedPlay =
         mode === "play" && state.desired.mode.value === "play";
       // Outside its screen times (PIXD-221) a stop only makes the display dark
       // again: kept as a stop, it would hold it dark in the morning as well.
-      const outside = (state.screenTimes?.now ?? "on") !== "on";
-      if (outside && mode === "stop") {
-        this.screenTimes.byHand(name, false);
+      const dark = this.screenTimes.dark(name);
+      if (dark && mode === "stop") {
+        this.screenTimes.release(name);
         this.compute(name);
         return this.view(name);
       }
@@ -694,7 +696,7 @@ export class StateStore extends EventEmitter {
           mode,
           at: new Date(this.deps.clock.now()).toISOString(),
         });
-      if (outside) this.screenTimes.byHand(name, true);
+      if (dark) this.screenTimes.turnOn(name, dark);
       this.compute(name);
       if (repeatedPlay)
         this.emit("desired", {
@@ -897,8 +899,10 @@ export class StateStore extends EventEmitter {
       if (
         old?.runtime.output.mode === "shadow" &&
         device.output.mode === "drive"
-      )
+      ) {
         this.localControls.delete(device.name);
+        this.screenTimes.release(device.name);
+      }
       this.compute(device.name);
     }
   }
@@ -1030,6 +1034,12 @@ export class StateStore extends EventEmitter {
               ? "this instance never drives a display"
               : null,
     };
+    // Whoever stopped a display that was on by hand: a later play from
+    // elsewhere does not bring it back in the dark hours.
+    if (screenTimes?.now === "by_hand" && desired.mode.value === "stop") {
+      this.screenTimes.release(name);
+      screenTimes.now = "off";
+    }
     if (screenTimes?.now === "off" && desired.mode.value !== "stop")
       desired.mode = {
         value: "stop",

@@ -439,6 +439,7 @@ export class RenderLoop {
             this.report({ phase: "stopped", nextRetryAt: null });
           } else if (builtin) {
             if (this.quietKey !== key || this.reinit) {
+              this.quietKey = "";
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
@@ -455,6 +456,8 @@ export class RenderLoop {
           } else {
             this.report({ phase: this.instance ? "running" : "starting", nextRetryAt: null });
             if (this.reinit || !this.driver.ready) {
+              // The screen goes on here: a stop that comes before the first frame is out has to turn it off again.
+              this.quietKey = "";
               await this.driver.reclaim();
               if (!this.running || version !== this.version) continue;
               this.reinit = false; this.appliedNative = null;

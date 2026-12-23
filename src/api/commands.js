@@ -125,13 +125,15 @@ export function devicePatch(patch, legacy = false) {
     typeof patch.scene !== "string"
   )
     invalid("scene", "scene must be a string or null");
-  // The hours the display is on (PIXD-221); one of the two alone changes that one.
+  // The hours the display is on (PIXD-221): both of them, or null for always.
   if ("screenTimes" in patch && patch.screenTimes !== null) {
     const times = object(patch.screenTimes, "screenTimes");
     keys(times, ["from", "to"]);
-    for (const [key, value] of Object.entries(times))
-      if (!isTime(value))
+    for (const key of ["from", "to"])
+      if (!isTime(times[key]))
         invalid(`screenTimes.${key}`, `${key} must be a time, HH:MM`);
+    if (times.from === times.to)
+      invalid("screenTimes.to", "from and to must be two different times");
   }
   if ("preview" in patch) {
     const preview = object(patch.preview, "preview");

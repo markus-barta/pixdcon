@@ -87,16 +87,14 @@ let wantRecovery = false;
 const SLOTS = {
   scene: "scene", mode: "mode", brightness: "brightness", history: "history", return: "restore", adopt: "adopt",
   displayName: "displayName", room: "room", comment: "comment", showGrid: "showGrid", pollMs: "pollMs",
-  screenTimes: "screenTimes", screenFrom: "screenFrom", screenTo: "screenTo",
+  screenTimes: "screenTimes", screenHours: "screenHours",
 };
 /** The text fields of the Display tab. */
 const TEXTS = /** @type {const} */ (["displayName", "room", "comment"]);
 /** Every field of the Display tab that is saved in config.json. */
-const FIELDS = /** @type {const} */ ([...TEXTS, "screenTimes", "screenFrom", "screenTo", "showGrid", "pollMs"]);
+const FIELDS = /** @type {const} */ ([...TEXTS, "screenTimes", "screenHours", "showGrid", "pollMs"]);
 /** Those that are switches: they hold nothing typed. @param {string} field @returns {field is "screenTimes"|"showGrid"} */
 const isSwitch = (field) => field === "screenTimes" || field === "showGrid";
-/** Its two times of day (PIXD-221): a browser says "change" with every part of a time that is set, so they are saved when they are left, or with Enter. @param {string|undefined} field @returns {field is "screenFrom"|"screenTo"} */
-const isTimeField = (field) => field === "screenFrom" || field === "screenTo";
 /** The hours a display starts with when its screen times are turned on. */
 const FIRST_TIMES = { from: "07:00", to: "22:00" };
 /** The life the fields were filled for: what was typed for another one goes. */
@@ -281,18 +279,52 @@ function patchBody(field, value) {
       return { preview: { [field]: value } };
     case "screenTimes":
       return { screenTimes: value ? FIRST_TIMES : null };
-    case "screenFrom":
-      return { screenTimes: { from: value } };
-    case "screenTo":
-      return { screenTimes: { to: value } };
+    case "screenHours": {
+      const [from, to] = String(value).split(" ");
+      return { screenTimes: { from, to } };
+    }
     default:
       return { [field]: value };
   }
 }
 
+/** What the code of the Display tab asks of a field. @typedef {{value: string, disabled: boolean, checked?: boolean, focus: () => void}} Field */
+
+/**
+ * The screen times (PIXD-221) are one field with two inputs, its value
+ * "HH:MM HH:MM": they are saved together, so what stands there is what is
+ * saved, or refused, as a pair. A browser says "change" with every part of a
+ * time that is set, so they are saved when both are left, or with Enter.
+ *
+ * @param {typeof FIELDS[number]} field
+ * @returns {any} a Field: the element itself, or the two times as one
+ */
+function inputOf(field) {
+  const page = /** @type {HTMLElement} */ (root);
+  if (field !== "screenHours") return page.querySelector(`[data-field="${field}"]`);
+  const times = /** @type {HTMLInputElement[]} */ (["from", "to"].map((part) => page.querySelector(`[data-hours="${part}"]`)));
+  return {
+    get value() { return times.map((each) => each.value).join(" "); },
+    set value(pair) { pair.split(" ").forEach((/** @type {string} */ time, /** @type {number} */ i) => { if (times[i].value !== time) times[i].value = time; }); },
+    get disabled() { return times[0].disabled; },
+    set disabled(off) { for (const each of times) each.disabled = off; },
+    focus: () => times[0].focus(),
+  };
+}
+
+/** @param {unknown} element @returns {boolean} one of the two screen times */
+const inHours = (element) => element instanceof HTMLInputElement && element.dataset.hours !== undefined;
+
+/** @param {string} pair @returns {string} why these screen times cannot be saved, "" when they can */
+function hoursRefusal(pair) {
+  if (!/^\d\d:\d\d \d\d:\d\d$/.test(pair)) return "Not saved: enter both times.";
+  const [from, to] = pair.split(" ");
+  return from === to ? "Not saved: the two times are the same." : "";
+}
+
 /** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */
 const savedField = (view, field) =>
-  field === "screenTimes" ? Boolean(view.screenTimes) : field === "screenFrom" ? String(view.screenTimes?.from ?? "") : field === "screenTo" ? String(view.screenTimes?.to ?? "") : field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
+  field === "screenTimes" ? Boolean(view.screenTimes) : field === "screenHours" ? `${view.screenTimes?.from ?? ""} ${view.screenTimes?.to ?? ""}` : field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
 
 /** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid"|"screenTimes">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
 const savedText = (view, field) => (field === "pollMs" ? String(savedField(view, field) / 1000) : savedField(view, field).replace(/\r\n?/g, "\n"));
@@ -641,9 +673,15 @@ function drawFields(state, view) {
   /** @type {HTMLElement} */ (root.querySelector(".adm-unlisted")).hidden = listed;
   setHtml(root.querySelector("datalist"), rooms.map((room) => `<option value="${esc(room)}"></option>`).join(""));
   /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="pollMs"]')).hidden = view.type !== "ulanzi";
-  for (const field of ["screenFrom", "screenTo"]) /** @type {HTMLElement} */ (root.querySelector(`.adm-pform [data-key="${field}"]`)).hidden = !view.screenTimes;
+  /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !view.screenTimes;
+  // Turned off: what was typed in them, and what became of it, goes with the hours.
+  if (!view.screenTimes) {
+    const slot = String(slotOf("screenHours", view));
+    typed.delete(slot);
+    forgetIdle((key) => key === slot);
+  }
   for (const field of FIELDS) {
-    const input = /** @type {HTMLInputElement} */ (root.querySelector(`[data-field="${field}"]`));
+    const input = inputOf(field);
     const own = opOf(field, view);
     const slot = slotOf(field, view) ?? "";
     // Saved: by this field, or by someone else to the same words.
@@ -657,7 +695,7 @@ function drawFields(state, view) {
     }
     if (field === "displayName") setAttr(input, "placeholder", view.name);
     if (input.disabled !== (own.busy || !listed)) input.disabled = own.busy || !listed;
-    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : isTimeField(field) && document.activeElement !== input ? timeRefusal(view, field, input) : "";
+    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && view.screenTimes && !inHours(document.activeElement) ? hoursRefusal(input.value) : "";
     const mark = root.querySelector(`[data-mark="${field}"]`);
     setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
@@ -672,8 +710,10 @@ function drawMode(view, q, frozen, mqttBlocked) {
   for (const button of root.querySelectorAll('[data-act="mode"]')) {
     const value = button.getAttribute("data-mode");
     setAttr(button, "aria-pressed", String(mode.value === value));
-    /** @type {HTMLButtonElement} */ (button).disabled = frozen || mqttBlocked || moding.busy;
-    setAttr(button, "title", mqttBlocked ? "Needs MQTT, which is offline" : value === "play" && mode.value === "play" ? "Press again to connect to the display anew" : null);
+    // Dark again after it was turned on by hand (PIXD-221): pixdcon does that without the broker.
+    const blocked = mqttBlocked && !(value === "stop" && view.screenTimes?.now === "by_hand");
+    /** @type {HTMLButtonElement} */ (button).disabled = frozen || blocked || moding.busy;
+    setAttr(button, "title", blocked ? "Needs MQTT, which is offline" : value === "play" && mode.value === "play" ? "Press again to connect to the display anew" : null);
   }
   const hint = q(".mode-hint");
   const shadow = view.desired?.output === "shadow";
@@ -817,10 +857,10 @@ function openCalendar(input) {
   }
 }
 
-/** Enter saves a time of day. The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
+/** Enter saves the screen times. The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
 function onKeydown(event) {
   const input = event.target;
-  if (input instanceof HTMLInputElement && isTimeField(input.dataset.field) && event.key === "Enter") commitTime(input);
+  if (inHours(input) && event.key === "Enter") commitHours();
   if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) typedIs("open", input);
 }
 
@@ -915,9 +955,10 @@ function onClick(event) {
       break;
     case "field-retry": {
       const field = FIELDS.find((each) => each === button.dataset.for);
-      const input = /** @type {HTMLInputElement|null} */ (root?.querySelector(`[data-field="${field}"]`) ?? null);
-      if (field && input) commit(field, input);
-      input?.focus();
+      if (!field) break;
+      const input = inputOf(field);
+      commit(field, input);
+      input.focus();
       break;
     }
     case "end-retry": {
@@ -932,8 +973,12 @@ function onClick(event) {
 /** @param {Event} event */
 function onInput(event) {
   const target = event.target;
+  if (inHours(target)) {
+    hold("screenHours");
+    return;
+  }
   if (target instanceof HTMLTextAreaElement) {
-    hold(target);
+    hold(target.dataset.field);
     return;
   }
   if (target instanceof HTMLInputElement && target.dataset.field === "brightness") {
@@ -942,14 +987,15 @@ function onInput(event) {
     render(getState());
     return;
   }
-  if (target instanceof HTMLInputElement && target.type !== "checkbox") hold(target);
+  if (target instanceof HTMLInputElement && target.type !== "checkbox") hold(target.dataset.field);
 }
 
-/** Keep what a field of the Display tab holds now. @param {HTMLInputElement|HTMLTextAreaElement} input */
-function hold(input) {
+/** Keep what a field of the Display tab holds now. @param {string|undefined} which */
+function hold(which) {
   const view = getState().devices.get(name);
-  const field = FIELDS.find((each) => each === input.dataset.field);
+  const field = FIELDS.find((each) => each === which);
   if (!view || !field || isSwitch(field) || filledFor !== lifeOf(view)) return;
+  const input = inputOf(field);
   // Undone by hand: a browser then reports no change, so nothing of it may wait to be saved later.
   if (input.value === savedText(view, field)) unedited(field, view);
   else typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
@@ -984,40 +1030,31 @@ function onChange(event) {
     return;
   }
   const known = FIELDS.find((each) => each === field);
-  if (known && !isTimeField(known)) commit(known, input);
+  if (known) commit(known, input);
 }
 
-/** A time of day is saved when it is left. @param {Event} event */
+/** The screen times are saved when both are left. @param {FocusEvent} event */
 function onFocusout(event) {
-  if (event.target instanceof HTMLInputElement && isTimeField(event.target.dataset.field)) commitTime(event.target);
+  if (inHours(event.target) && !inHours(event.relatedTarget)) commitHours();
 }
 
-/** @param {HTMLInputElement} input one of the two screen times */
-function commitTime(input) {
+function commitHours() {
   const view = getState().devices.get(name);
-  const field = FIELDS.find((each) => each === input.dataset.field);
-  const held = view && field ? typed.get(String(slotOf(field, view))) : null;
-  if (field && held && !held.sent) commit(field, input);
+  const held = view ? typed.get(String(slotOf("screenHours", view))) : null;
+  if (held && !held.sent) commit("screenHours", inputOf("screenHours"));
 }
 
-/** @param {any} view @param {"screenFrom"|"screenTo"} field @param {HTMLInputElement|HTMLTextAreaElement} input @returns {string} why this time cannot be saved, "" when it can */
-function timeRefusal(view, field, input) {
-  if (!view.screenTimes) return "";
-  if (!/^\d\d:\d\d$/.test(input.value)) return "Not saved: enter a time.";
-  return input.value === savedField(view, field === "screenFrom" ? "screenTo" : "screenFrom") ? "Not saved: the two times are the same." : "";
-}
-
-/** Save one field, when it holds something new that can be saved. @param {typeof FIELDS[number]} known @param {HTMLInputElement|HTMLTextAreaElement} input */
+/** Save one field, when it holds something new that can be saved. @param {typeof FIELDS[number]} known @param {Field} input */
 function commit(known, input) {
   const view = getState().devices.get(name);
   // A value typed for another life of the display (pixdcon restarted, the display replaced) is not sent to this one.
   if (!view || filledFor !== lifeOf(view)) return;
   // The screen times were turned off meanwhile: there is nothing left to change.
-  if (isTimeField(known) && !view.screenTimes) {
+  if (known === "screenHours" && !view.screenTimes) {
     unedited(known, view);
     return;
   }
-  if ((known === "pollMs" && !pollMsOf(input.value)) || (isTimeField(known) && timeRefusal(view, known, input))) {
+  if ((known === "pollMs" && !pollMsOf(input.value)) || (known === "screenHours" && hoursRefusal(input.value))) {
     render(getState());
     return;
   }
@@ -1037,7 +1074,7 @@ function commitTyped() {
   if (!root || !view) return;
   for (const field of FIELDS) {
     const held = typed.get(String(slotOf(field, view)));
-    if (held && !held.sent) commit(field, /** @type {HTMLInputElement} */ (root.querySelector(`[data-field="${field}"]`)));
+    if (held && !held.sent) commit(field, inputOf(field));
   }
 }
 
@@ -1066,8 +1103,8 @@ const textInput = (field, most, more = "") =>
 const switchInput = (field) =>
   `<label class="sw"><input class="vh" type="checkbox" role="switch" id="adm-p-${field}" data-field="${field}" aria-labelledby="adm-p-${field}-l"><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true"></span></label>`;
 
-/** @param {"screenFrom"|"screenTo"} field @returns {string} */
-const timeInput = (field) => `<input class="input num fs-time" id="adm-p-${field}" data-field="${field}" type="time" required>`;
+/** @param {"from"|"to"} part @param {string} more @returns {string} */
+const timeInput = (part, more) => `<input class="input num fs-time"${more} data-hours="${part}" type="time" required>`;
 
 /** @returns {string} the pane, empty: draw() fills it */
 const paneHtml = () => `
@@ -1123,8 +1160,7 @@ const paneHtml = () => `
         </fieldset>
         <fieldset class="fs-g"><legend>Screen times</legend>
           ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on.", switchInput("screenTimes"))}
-          ${rowHtml("screenFrom", "On at", "", timeInput("screenFrom"))}
-          ${rowHtml("screenTo", "Off at", "", timeInput("screenTo"))}
+          ${rowHtml("screenHours", "On from", "Saved when you leave the two times.", `<span class="fs-times">${timeInput("from", ' id="adm-p-screenHours"')}<span class="t3">to</span>${timeInput("to", ' aria-label="On until"')}</span>`)}
         </fieldset>
         <fieldset class="fs-g"><legend>Preview on this page</legend>
           ${rowHtml("showGrid", "Pixel grid", "Fine lines between the pixels.", switchInput("showGrid"))}
