@@ -69,17 +69,40 @@ test("OpenPaper test mode: acknowledged timers do not redraw for sensor or album
   await s.call("POST", "/api/v2/frames/clients/paper/test-mode", { enabled: true });
   const tag = s.device.etag;
   const draws = s.device.draws;
+  /**
+   * What the page says the frame's next fetch brings (PIXD-219 round 3), from the overview as the page gets it: by
+   * pixdcon's word of that wake (`upcoming`), not by the render job, which here is another render than the frame has.
+   */
+  const { paperNext } = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
+  const upNext = async () => {
+    const { clients, render, types, album } = (await s.call("GET", "/api/v2/frames")).body;
+    const next = paperNext(clients[0], render.frames.paper, { looks: types.openpaper.looks, total: album.photos, now: s.clock.now() });
+    const said = next.html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().replace(/ ?Next (fetch|picture) .*$/, "");
+    return { change: clients[0].upcoming?.change, said: [next.at || next.word, said], job: clients[0].render.id, has: clients[0].handed.key, small: next.photo };
+  };
   await s.clock.advance(60_000);
   assert.equal((await s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } })).status, 304);
   assert.equal(s.frames().clients.get("paper").state?.orientation, 1, "fresh telemetry is still recorded");
+  // The frame was turned: as it hangs now its photo has another render, and that is the job pixdcon reports. No
+  // wake hands it out while test mode holds the panel: the page promises no redraw.
+  const turned = await upNext();
+  assert.notEqual(turned.job, turned.has, "another render is due as the frame hangs now");
+  assert.deepEqual([turned.said, turned.small, turned.change], [["Stays", "No change while test mode is on"], null, false]);
   s.photos[0].bytes++;
   await s.clock.advance(60_000);
+  assert.deepEqual((await upNext()).said, ["Stays", "No change while test mode is on"], "nor for a photo that changed in the album");
   assert.equal((await s.device.wake()).status, 304);
   assert.equal(s.device.etag, tag);
   assert.equal(s.device.draws, draws);
   await s.patch({ dither: "sierra-2" });
+  // Asked for in the page: that comes, and the page says so.
+  const asked = await upNext();
+  assert.equal(asked.change, true);
+  assert.equal(asked.said[0], "fetch");
+  assert.match(asked.said[1], /^The same photo, rendered anew /);
   assert.equal((await s.device.wake()).status, 200);
   assert.notEqual(s.device.etag, tag);
+  assert.deepEqual((await upNext()).said, ["Stays", "No change while test mode is on"], "and then the panel is left again");
 });
 
 test("OpenPaper test mode: page next, previous, choose and render settings deliver once; only a real validator confirms actions", async (t) => {
@@ -3957,11 +3980,21 @@ async function lateFailure(t, fault) {
     }
     await s.clock.advance(seconds * 1000);
   }
+  // (PIXD-219 round 3) What pixdcon says the next wake brings names both renders: the stand-in the frame gets
+  // (`key`), and the one that was to be made for it (`job`), which is the render job the page is told of: so the
+  // page says of the next picture that it comes with the method until now, and why.
+  const said = op.upcoming("paper");
+  assert.deepEqual([said.kind, said.guid, said.change, said.key, said.job], ["photo", "b", true, op.request("paper", "b", false, true).key, wanted]);
+  const told = (await s.call("GET", "/api/v2/frames")).body;
+  assert.deepEqual([told.clients[0].render.id, told.clients[0].render.fallback, told.clients[0].upcoming.job], [wanted, true, wanted]);
+  const { paperNext } = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
+  assert.match(paperNext(told.clients[0], told.render.frames.paper, { looks: told.types.openpaper.looks, total: 4, now: s.clock.now() }).html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), /The next photo by date\s+Next picture comes with Jarvis–Judice–Ninke · Balance failed three times/);
   assert.equal((await s.device.wake()).status, 200);
   assert.equal(s.current()?.guid, "b");
   assert.equal(s.device.sleep, 1800);
   const fallback = op.request("paper", "b", false, true);
   assert.equal(s.current()?.renderKey, fallback.key);
+  assert.equal(op.handed("paper")?.key, said.key, "the frame got the render that was said");
   assert.equal(op.cache.entries.has(wanted), false);
   assert.deepEqual(s.device.bmp, await op.rendered("paper", "b"));
   const view = (await s.call("GET", "/api/v2/frames")).body.clients[0].render;
@@ -4467,17 +4500,28 @@ test("OpenPaper preset: Natural mixes with Feedback on the ink mixtures, for a n
     if (options.dither === "feedback") await gate.promise;
     return original(file, options);
   };
+  // (PIXD-219 round 4, 4) What pixdcon says of that first fetch names both: the render the frame is to have, and
+  // the one it gets first while that is not made.
+  const cold = op.upcoming("paper");
+  assert.deepEqual([cold.guid, cold.change, cold.why, cold.key, cold.job, cold.standIn], ["a", true, "first", op.key("paper", "a"), op.key("paper", "a"), op.request("paper", "a", false, true).key]);
+  assert.notEqual(cold.standIn, cold.key);
   try {
     assert.equal((await s.device.wake()).status, 200);
     assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key, "Jarvis–Judice–Ninke on the calibrated inks first");
     assert.equal(s.device.sleep, 60);
+    assert.equal(op.handed("paper")?.key, cold.standIn, "the stand-in that was said");
   } finally {
     gate.resolve(undefined);
   }
   await waitFor(() => !op.jobs.pending.size);
   await s.clock.advance(60_000);
+  // Once it names a picture no stand-in goes out any more: the render it is to have comes, and that is said.
+  const full = op.upcoming("paper");
+  assert.deepEqual([full.guid, full.change, full.why, full.key, full.standIn], ["a", true, "anew", cold.key, null]);
   assert.equal((await s.device.wake()).status, 200);
   assert.deepEqual([s.current()?.guid, s.current()?.renderKey], ["a", op.key("paper", "a")]);
+  assert.equal(op.handed("paper")?.key, full.key);
+  assert.equal(op.upcoming("paper").standIn, null);
   assert.equal(op.request("paper", "a").mixing, "feedback");
   assert.equal((await s.device.wake()).status, 304);
 
@@ -5723,19 +5767,27 @@ wakeMatrix.push({
 wakeMatrix.push({
   name: "pinned previews and a reverted look stay on the selected photo",
   async run(s) {
-    const { openPaperPreview } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+    const { openPaperPreview, openPaperNextPreview } = await import(new URL("../../web/frames/openpaper.js", import.meta.url).href);
+    /** The address of what is on the frame, and of what comes next (PIXD-219: a chosen photo is drawn beside the frame). */
     const preview = async () => {
       const { clients, render } = (await s.call("GET", "/api/v2/frames")).body;
-      return openPaperPreview(clients[0], render.frames.paper).src;
+      assert.ok(render.frames.paper);
+      return [openPaperPreview(clients[0]).src, openPaperNextPreview(clients[0])?.src ?? "", clients[0].handed];
     };
     s.frames().clients.pause("paper", true);
     await s.device.wake();
-    const old = await preview();
+    const [old, none, handed] = await preview();
     await s.call("POST", paperPath + "/next", { photo: "b" });
-    const current = await preview();
-    assert.match(old, /photo=a&/);
+    const [still, current] = await preview();
+    // What is on the frame is the render it was handed (PIXD-219 round 2: by its key, whatever is set since; round
+    // 3: in the crop it was handed in, so a render made anew under that key is not taken for it).
+    assert.equal(old, `/api/v2/frames/renders/${handed.key}.webp?turn=0&g=${handed.geometry}`);
+    assert.equal(handed.geometry, s.frames().openpaper.cache.entries.get(handed.key)?.geometry);
+    assert.equal(handed.guid, "a");
+    assert.equal(none, "", "paused, and nothing chosen: no other picture is to come");
+    assert.equal(still, old, "the frame still has a");
     assert.match(current, /photo=b&/);
-    assert.equal((await s.call("GET", old)).status, 200);
+    assert.deepEqual([(await s.call("GET", old)).status, (await s.call("GET", current)).status], [200, 200]);
     const look = paperPath + "/photos/b/look";
     for (const value of ["vivid", null]) {
       const reply = await s.call("PATCH", look, { look: value });
@@ -6942,17 +6994,46 @@ wakeMatrix.push({
     await s.device.wake();
     const previous = s.device.etag;
     const key = s.current()?.renderKey;
+    // (PIXD-219 round 3, 5) What the frame was handed is that render in the crop it got: the page draws it by both.
+    const got = op.handed("paper");
+    assert.deepEqual([got?.guid, got?.key, got?.geometry], ["a", key, op.cache.entries.get(String(key))?.geometry]);
+    const small = (/** @type {unknown} */ crop) => s.call("GET", `/api/v2/frames/renders/${key}.webp?turn=0${crop ? `&g=${crop}` : ""}`);
+    const first = await small(got?.geometry);
+    assert.equal(first.status, 200);
     frames.faces.a = { box: { x: 0.9, y: 0, w: 0.1, h: 0.2 }, faces: 1, source: op.fingerprint("a") };
     const fresh = await op.rendered("paper", "a");
     assert.equal(op.key("paper", "a"), key);
     assert.ok(!s.device.bmp?.equals(fresh));
+    // The cache holds another render under that key now, which the frame does not have. pixdcon points to no picture
+    // for what the frame holds (the new crop is not it, and not confirmed by the frame's word for the old one); the
+    // old crop's small picture is not handed out as the new one's, and the new one's is made from the new render.
+    const stale = op.handed("paper");
+    assert.deepEqual([stale?.kind, stale?.guid, stale?.key, stale?.geometry], ["photo", "a", null, null]);
+    // (Round 4, 6) What comes is that photo anew, under the key it had: its crop is what tells the two apart, for
+    // the small picture beside "Up next" and for the samples of its looks, which are that render too.
+    const anew = op.upcoming("paper");
+    assert.deepEqual([anew.guid, anew.change, anew.why, anew.key, anew.geometry], ["a", true, "anew", key, op.cache.entries.get(String(key))?.geometry]);
+    assert.notEqual(anew.geometry, got?.geometry);
+    const samples = (await s.call("GET", "/api/v2/frames/clients/paper/samples")).body;
+    assert.deepEqual([samples.looks.natural.id, samples.looks.natural.geometry], [key, anew.geometry]);
+    assert.notEqual(op.cache.entries.get(String(key))?.geometry, got?.geometry);
+    assert.equal((await small(got?.geometry)).status, 404, "the picture in the crop the frame has is no more");
+    const remade = await small(null);
+    assert.equal(remade.status, 200);
+    assert.ok(!remade.body.equals(first.body), "not the small picture of the crop before");
+    assert.ok((await small(op.cache.entries.get(String(key))?.geometry)).body.equals(remade.body));
     await s.clock.advance(60_000);
     const result = await s.device.wake();
     assert.equal(result.status, 200);
     assert.ok(result.body.equals(fresh));
     assert.notEqual(s.device.etag, previous);
     assert.equal(s.device.draws, 2);
-    return { guid: "a", status: 304 };
+    // It fetched: what it has is the new render, in the new crop, not yet confirmed.
+    const now = op.handed("paper");
+    assert.deepEqual([now?.key, now?.geometry, now?.confirmedAt], [key, op.cache.entries.get(String(key))?.geometry, null]);
+    return { guid: "a", status: 304, check() {
+      assert.equal(op.handed("paper")?.confirmedAt, s.clock.now(), "confirmed once the frame names the new one");
+    } };
   },
 });
 
@@ -7029,10 +7110,17 @@ wakeMatrix.push({
     await s.device.wake();
     assert.ok(renders.comparison("paper")?.deliveredAt);
     const first = s.device.etag;
+    // (PIXD-219 round 3, 5) The frame holds the comparison, confirmed, in the crop it was made in.
+    const held = op.handed("paper");
+    assert.deepEqual([held?.kind, typeof held?.key, held?.geometry, typeof held?.confirmedAt], ["comparison", "string", op.cache.entries.get(String(held?.key))?.geometry, "number"]);
     faces.a = { box: { x: 0.8, y: 0, w: 0.1, h: 0.2 }, faces: 1, source: op.fingerprint("a") };
     await op.rendered("paper", "a", true);
     assert.equal(renders.comparison("paper")?.offered, false);
     assert.equal(renders.comparison("paper")?.deliveredAt, null);
+    // The comparison was made anew in another crop, under the same key: that one is not the confirmed picture.
+    const since = op.handed("paper");
+    assert.deepEqual([since?.kind, since?.key, since?.geometry, since?.confirmedAt], ["comparison", null, null, held?.confirmedAt]);
+    assert.equal((await s.call("GET", `/api/v2/frames/renders/${held?.key}.webp?turn=0&g=${held?.geometry}`)).status, 404);
     await s.clock.advance(60_000);
     assert.equal((await s.device.wake()).status, 200);
     assert.notEqual(s.device.etag, first);
@@ -7518,6 +7606,51 @@ for (let seed = 1; seed <= SEQUENCE_SEEDS; seed++)
 
 propertySequences(stack, upgradeCaptions);
 
+/**
+ * What pixdcon says of a frame's next timer wake (`upcoming`, PIXD-219 round 3: what the page shows as "Up next"),
+ * taken before that wake, to be held against what the wake then does. It is said for a frame that holds what it was
+ * handed last and brings nothing new along. Outside it, and so not compared (null): a following wake with headers
+ * of its own (`next.headers`: a sensor turn, a low battery), and a frame that lost its picture or never took the
+ * last answer (its validator is not that answer's).
+ *
+ * @param {WakeStack} s @param {FollowingTimer} next
+ */
+function foretold(s, next) {
+  const op = s.frames().openpaper;
+  const c = s.frames().clients.get("paper");
+  if (next.headers || s.device.etag !== (c.lastPicture?.etag ?? null)) return null;
+  const record = structuredClone(c);
+  const said = op.upcoming("paper");
+  assert.deepStrictEqual(s.frames().clients.get("paper"), record, "saying it leaves the frame's record as it is");
+  const snapshot = JSON.stringify(playback(s));
+  return {
+    said,
+    /** @param {{status: number}} reply the following timer wake's answer */
+    holds(reply) {
+      const label = `said before the wake: ${JSON.stringify(said)}`;
+      if (!said.change) {
+        assert.equal(reply.status, 304, `no change was said, ${label}`);
+        return;
+      }
+      // A change was said: the frame got a picture. A 304 is taken for no prediction (PIXD-219 round 4: a render
+      // that is not there in time would be the one way to it, and no row of the matrix has that; one that gets it
+      // has to say so itself).
+      assert.equal(reply.status, 200, `a change was said, ${label}`);
+      // The picture that was said, in the render that was said: or, where pixdcon named one, the stand-in that goes
+      // out first while that render is not made (a frame that names no picture).
+      const got = op.handed("paper");
+      const last = s.frames().clients.get("paper").lastPicture;
+      assert.deepEqual([got?.kind, got?.guid], [said.kind, said.guid], label);
+      assert.equal(last?.key, last?.upgrade ? said.standIn : said.key, label);
+    },
+    /** Asking changed nothing. */
+    untouched: () => assert.equal(JSON.stringify(playback(s)), snapshot, "what is said of the next wake commits nothing"),
+  };
+}
+
+/** How many rows of the matrix ran, and in how many of them what was said of the next wake was held against it. */
+const matrixRuns = { ran: 0, compared: 0 };
+
 for (const row of wakeMatrix)
   test(`OpenPaper wake matrix: ${row.name}`, async (t) => {
     const s = await stack(t, row.start);
@@ -7526,6 +7659,8 @@ for (const row of wakeMatrix)
     assert.ok(at > s.clock.now(), "real leg persisted its next alarm");
     await s.clock.advance(at - s.clock.now());
     const before = playback(s);
+    const said = foretold(s, next);
+    said?.untouched();
     const draws = s.device.draws;
     const validator = s.device.etag;
     const reply = await s.device.wake({ headers: next.headers, between: async () => {
@@ -7539,4 +7674,16 @@ for (const row of wakeMatrix)
     assert.equal(saved.lastPicture.etag, s.device.etag);
     assert.equal(saved.retryButton, false);
     await next.check?.();
+    // What pixdcon said this wake would bring is what it brought (PIXD-219: the page says it as "Up next").
+    said?.holds(reply);
+    matrixRuns.ran += 1;
+    matrixRuns.compared += Number(said !== null);
   });
+
+test("OpenPaper wake matrix: what pixdcon says of the next timer wake was held against the real wake in nearly every row", (t) => {
+  t.diagnostic(`${matrixRuns.compared} of ${matrixRuns.ran} rows that ran were compared`);
+  // (Only when the whole matrix ran: a single row asked for by name proves nothing of the others.)
+  if (matrixRuns.ran < wakeMatrix.length) return;
+  // (The others: a following wake that brings a sensor turn or headers of its own, and a frame that lost its picture.)
+  assert.ok(matrixRuns.compared >= wakeMatrix.length * 0.75, `${matrixRuns.compared} of ${wakeMatrix.length} rows compared`);
+});

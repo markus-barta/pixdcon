@@ -138,6 +138,8 @@ export class FramesService {
   /** The last steps of the page, by their id: what was asked, word for word, the answer, and what it moved, for Undo.
    * @type {Map<string, {asked: string, answer: any, moves: import("./clients.js").HiddenMove[]}>} */
   #hiddenSteps = new Map();
+  /** The album's list for what an overview computes right now: its one reading (#once). @type {AlbumPhoto[]|null} */
+  #held = null;
 
   /**
    * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>, sentPolicy?: import("./sent-photos.js").SentPolicy}} deps
@@ -148,7 +150,7 @@ export class FramesService {
     this.clients = new FrameClients({ dir: deps.dir, clock: deps.clock, logger: deps.logger });
     this.sent = new SentPhotos({ ...deps, clients: this.clients, forget: (guid) => this.#forgetPhoto(guid) });
     /** Any photo by its id. Everything that lists photos, and every frame but an OpenPaper, asks the album itself. */
-    this.photos = this.sent.behind(deps.album);
+    this.photos = this.sent.behind(deps.album, () => this.#photos());
     this.openpaper = new OpenPaperFrames({
       ...deps, album: this.photos, clients: this.clients, zone: this.zone,
       geometry: (photo, smart, control) => this.#geometry(photo, smart, control),
@@ -405,9 +407,32 @@ export class FramesService {
     return images;
   }
 
+  /** The album's list: read from the album, but for what an overview computes, which gets that overview's one reading.
+   * @returns {AlbumPhoto[]} */
+  #photos() {
+    return this.#held ?? this.deps.album.photos();
+  }
+
+  /**
+   * Everything `read` asks of the album's list gets `photos`, a reading that was taken already. An overview asks
+   * for the list dozens of times for each frame, and every reading copies every entry (album.js photos()). `read`
+   * waits for nothing: no fetch of a frame and no other request can come in between and get a held list.
+   *
+   * @template T @param {AlbumPhoto[]} photos @param {() => T} read @returns {T}
+   */
+  #once(photos, read) {
+    const before = this.#held;
+    this.#held = photos;
+    try {
+      return read();
+    } finally {
+      this.#held = before;
+    }
+  }
+
   /** Each album photo's number, by date, then guid (oldest 1). @returns {Map<string, number>} */
   #numbering() {
-    const sorted = [...this.deps.album.photos()].sort(
+    const sorted = [...this.#photos()].sort(
       (a, b) => a.taken.localeCompare(b.taken) || (a.guid < b.guid ? -1 : a.guid > b.guid ? 1 : 0),
     );
     return new Map(sorted.map((photo, index) => [photo.guid, index + 1]));
@@ -816,6 +841,8 @@ export class FramesService {
    * of face finding and of each inkplate's pictures.
    */
   async overview() {
+    // The album's list is read once for all of it (#once: whatever is computed below, between its waits, gets this
+    // reading).
     const photos = this.deps.album.photos();
     const recent = [...photos]
       .sort((a, b) => b.taken.localeCompare(a.taken) || b.guid.localeCompare(a.guid))
@@ -831,7 +858,7 @@ export class FramesService {
     }
     /** @type {Record<string, {total: number, ready: number, queued: number, showing: Record<string, unknown>|null, next: Record<string, unknown>|null}>} */
     const frames = {};
-    const numbering = this.#numbering();
+    const numbering = this.#once(photos, () => this.#numbering());
     for (const [name, client] of this.clients.clients) {
       if (!CLIENT_TYPES[client.type].capabilities.includes("images")) continue;
       if (client.type === "openpaper") {
@@ -846,7 +873,7 @@ export class FramesService {
       } catch {
         // nothing rendered yet
       }
-      const now = this.showing(name);
+      const now = this.#once(photos, () => this.showing(name));
       frames[name] = {
         total: ids.length,
         ready: ids.filter((id) => files.has(`${id}.png`)).length,
@@ -867,48 +894,57 @@ export class FramesService {
     }
     // Read the committed pointers and the client list together, after
     // all asynchronous work. A final delivery write can still roll back.
-    for (const [name, client] of this.clients.clients) {
-      if (client.type !== "openpaper") continue;
-      const state = this.clients.beforeOffer.get(client) ?? client;
-      const { choice, current, visible, permitted } = this.openpaper.playback(name, state);
-      const photo = state.current && permitted.has(state.current.guid)
-        ? this.openpaper.photoView(name, state.current.guid) : null;
-      const pending = choice ?? (current ? null : this.openpaper.plan(name, null, state, visible).items[0]?.guid);
-      const nextChangeAt = this.openpaper.nextAt(name, state.testCard ? this.deps.clock.now() : state.current?.since, state.current?.guid);
-      // Not by the pause, which the frame's own view says: the photo itself is to stay (SENT_POLICY.stay).
-      const stays = !client.paused && this.openpaper.stays(name, state.current?.guid);
-      frames[name] = { total: 0, ready: 0, queued: 0,
-        showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt, offered: true, ...(stays ? { stays } : {}) } : null,
-        next: pending ? this.openpaper.photoView(name, pending) : null };
-    }
-    return {
-      album: { ...this.deps.album.status(), recent },
-      render: { faces: { checked, withFaces, total: photos.length }, frames },
-      zone: this.zone,
-      types: Object.fromEntries(
-        // What each OpenPaper look sets (PIXD-190): the page says what was changed from it, and resets to it. And what
-        // becomes of a photo that is sent to one (PIXD-197, SENT_POLICY).
-        Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities, ...(type === "openpaper" ? { looks: looksView(), sent: this.sent.policy } : {}) }]),
-      ),
-      clients: this.clients.list().map(client=>client.type==="openpaper" ? {
-        ...client,
-        render: this.openpaper.renderStatus(client.name),
-        comparison: this.renders.comparison(client.name),
-        effectiveOrientation: openPaperOrientation(this.clients.get(client.name)),
-        orientationFallback: this.openpaper.selection(client.name).fallback,
-        skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
-        unreadablePhotos: this.openpaper.selection(client.name).passed,
-        cardKey:client.testCard ? `${this.openpaper.comparisonPhoto(client.name) ? "comparison" : "test"}-${this.openpaper.key(client.name,this.openpaper.comparisonPhoto(client.name)??"test-card")}-${client.settingsRev}` : null,
-      } : client.type === "ipad" ? {
-        ...client,
-        photoGuid: this.#reportedGuid(client.state),
-        ...(this.clients.get(client.name).settings.fit === "smart" ? { smartPreview: this.#tabletPreview(client.name) } : {}),
-      } : client),
-      pairing: this.clients.pendingPairing(),
-      // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
-      hidden: this.#hiddenRows(this.clients.hiddenEntries()),
-      hiddenRev: this.clients.hidden.rev,
-    };
+    // Nothing waits from here on: all of it with the one reading of the album's list.
+    return this.#once(photos, () => {
+      for (const [name, client] of this.clients.clients) {
+        if (client.type !== "openpaper") continue;
+        const state = this.clients.beforeOffer.get(client) ?? client;
+        const { choice, current, visible, permitted } = this.openpaper.playback(name, state);
+        const photo = state.current && permitted.has(state.current.guid)
+          ? this.openpaper.photoView(name, state.current.guid) : null;
+        const pending = choice ?? (current ? null : this.openpaper.plan(name, null, state, visible).items[0]?.guid);
+        const nextChangeAt = this.openpaper.nextAt(name, state.testCard ? this.deps.clock.now() : state.current?.since, state.current?.guid);
+        // Not by the pause, which the frame's own view says: the photo itself is to stay (SENT_POLICY.stay).
+        const stays = !client.paused && this.openpaper.stays(name, state.current?.guid);
+        frames[name] = { total: 0, ready: 0, queued: 0,
+          showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt, offered: true, ...(stays ? { stays } : {}) } : null,
+          // `chosen`: it is the playlist's own choice (made in the page), not the photo that follows by itself.
+          next: pending ? { ...this.openpaper.photoView(name, pending), ...(choice ? { chosen: true } : {}) } : null };
+      }
+      return {
+        album: { ...this.deps.album.status(), recent },
+        render: { faces: { checked, withFaces, total: photos.length }, frames },
+        zone: this.zone,
+        types: Object.fromEntries(
+          // What each OpenPaper look sets (PIXD-190): the page says what was changed from it, and resets to it. And what
+          // becomes of a photo that is sent to one (PIXD-197, SENT_POLICY).
+          Object.entries(CLIENT_TYPES).map(([type, spec]) => [type, { label: spec.label, capabilities: spec.capabilities, ...(type === "openpaper" ? { looks: looksView(), sent: this.sent.policy } : {}) }]),
+        ),
+        clients: this.clients.list().map(client=>client.type==="openpaper" ? {
+          ...client,
+          render: this.openpaper.renderStatus(client.name),
+          comparison: this.renders.comparison(client.name),
+          effectiveOrientation: openPaperOrientation(this.clients.get(client.name)),
+          orientationFallback: this.openpaper.selection(client.name).fallback,
+          skippedPhotos:this.openpaper.skipped(client.name).map(({guid,taken})=>({guid,taken})),
+          unreadablePhotos: this.openpaper.selection(client.name).passed,
+          cardKey:client.testCard ? `${this.openpaper.comparisonPhoto(client.name) ? "comparison" : "test"}-${this.openpaper.key(client.name,this.openpaper.comparisonPhoto(client.name)??"test-card")}-${client.settingsRev}` : null,
+          // What it was handed last and whether it confirmed it (PIXD-219): `showing` is today's render of its photo.
+          handed: this.openpaper.handed(client.name),
+          // … and what its next timer wake brings, by the decision that wake makes: `render` is the render job, which
+          // can be another picture's.
+          upcoming: this.openpaper.upcoming(client.name),
+        } : client.type === "ipad" ? {
+          ...client,
+          photoGuid: this.#reportedGuid(client.state),
+          ...(this.clients.get(client.name).settings.fit === "smart" ? { smartPreview: this.#tabletPreview(client.name) } : {}),
+        } : client),
+        pairing: this.clients.pendingPairing(),
+        // The left-out photos, newest first: scope "all" or the frame whose own list it is (PIXD-139).
+        hidden: this.#hiddenRows(this.clients.hiddenEntries()),
+        hiddenRev: this.clients.hidden.rev,
+      };
+    });
   }
 
   /**
@@ -962,7 +998,7 @@ export class FramesService {
     const byName = new Map();
     /** @type {Map<string, AlbumPhoto>} */
     const byKey = new Map();
-    for (const photo of this.deps.album.photos()) {
+    for (const photo of this.#photos()) {
       const [name, key] = [photo.guid.toUpperCase(), keyOfGuid(photo.guid)];
       if (!byName.has(name)) byName.set(name, photo);
       if (!byKey.has(key)) byKey.set(key, photo);
@@ -1272,7 +1308,7 @@ export class FramesService {
    */
   showing(name) {
     const client = this.clients.get(name);
-    const photos = this.deps.album.photos();
+    const photos = this.#photos();
     const byCompact = new Map(photos.map((p) => [compact(p.guid), p]));
     const byGuid = new Map(photos.map((p) => [p.guid, p]));
     const state = /** @type {any} */ (client.state);

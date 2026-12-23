@@ -30,8 +30,9 @@
  *  - a settings form with a change that is not through yet is never
  *    rebuilt; the rest of its card (status, picture) stays live.
  *  - listeners are delegated from the part's root: click, submit, input,
- *    keydown, and load and error of its pictures (captured: they do not
- *    bubble). A picture that cannot be loaded gives way to a drawn state.
+ *    focusout, keydown, pointermove, and (captured: they do not bubble) load
+ *    and error of its pictures and pointerleave. A picture that cannot be
+ *    loaded gives way to a drawn state.
  *
  * Settings save on change: there is no Save, Revert or "Send to the frame".
  * A choice (button, select, switch) goes at once; sliding settles for 600 ms
@@ -58,15 +59,21 @@
  * the render settings too), and the caption says whether the frame
  * confirmed that picture or pixdcon reckons it.
  *
- * Under a frame's picture sits its panel (PIXD-186): one status line (seen,
- * next fetch or sync, battery, what of the page's doing has yet to reach the
- * frame, test mode's time left), then what can be done, grouped by what it
- * is for: the picture (previous, choose a photo, next; Pause or Resume of the
- * slideshow, the iPad's own or, PIXD-193, an e-paper frame's, which pixdcon
- * runs; for OpenPaper the drawn photo's own look),
- * trying things out (OpenPaper's comparison, test card, smart crops, its
- * test mode), and the device's own matters (a new password, which asks
- * first, in place). A card's photos are the Photos page's gallery with that
+ * A frame's page (PIXD-219; first PIXD-186): each thing is said in one place, in the order a person asks.
+ *  - Its drawing is the frame as it hangs, with what is on it now; under it what it is and in whose look
+ *    (for OpenPaper the look of that photo alone), and a line for what of the page's doing has yet to reach the
+ *    frame, with test mode's time left. Under that, folded away, what is only for trying out: OpenPaper's
+ *    comparison, test card and test mode, and the smart crops.
+ *  - Beside it "Up next": the picture that comes next, small, and when (an OpenPaper frame's next fetch, counted
+ *    down; an Inkplate's next change; the iPad's next photo), or in a word why none is due. Then what is done
+ *    every day: the way to its photos as the one main action between Previous and Next, Pause or Resume of the
+ *    slideshow (the iPad's own or, PIXD-193, an e-paper frame's, which pixdcon runs), Send a photo.
+ *  - Then its slideshow's settings and its battery (battery.js): how full, until when it lasts and the range of
+ *    that day, the record as a curve, what a picture and a wake-up cost, which batteries are in it, and under
+ *    the choices of the interval until when the batteries last with each. Its record is asked for while that
+ *    section is in sight (`GET …/clients/<name>/power`), again when the frame woke or its batteries changed.
+ *  - Last and apart the device's own matters (a new password, removing the frame: each asks first, in place).
+ * A card's photos are the Photos page's gallery with that
  * frame chosen (gallery.js, PIXD-212): every photo of the album, to choose
  * the one it shows next, to hide photos and to show them again. How an action
  * went is said in its group and keeps no line free for it: what went through
@@ -101,7 +108,8 @@
 import { tabletStyle } from "./crop-preview.js";
 import { inspectCrops } from "./crops.js";
 import { createGallery } from "./gallery.js";
-import { openPaperCountdown, openPaperLiveText, openPaperModeHintHtml, openPaperPreview, openPaperStatusHtml, openPaperTesting, renewOpenPaperPassword } from "./openpaper.js";
+import { asksKind, curveAt, curveHtml, curveOf, powerBatteriesHtml, powerCostsHtml, powerLiveText, powerNoteHtml, powerOf, powerSig, powerTopHtml, recordSig, rough, whatIfHtml } from "./battery.js";
+import { openPaperCountdown, openPaperFetchHtml, openPaperLiveText, openPaperWhenHtml, openPaperModeHintHtml, openPaperPreview, openPaperStatusHtml, openPaperTesting, renewOpenPaperPassword } from "./openpaper.js";
 import { dot, fromHtml, icon, setAttr, setClass, setHtml, setStatusLine } from "../js/dom.js";
 import { ago, clock, duration, esc, grouped } from "../js/format.js";
 import {
@@ -110,11 +118,13 @@ import {
   agoHtml,
   bytes,
   captionHtml,
-  nextCaptionHtml,
   chipsHtml,
+  comingRender,
   deviceEmptyHtml,
   factsHtml,
+  frameNext,
   pairingHtml,
+  picturesItem,
   plural,
   remainingMs,
   remainingText,
@@ -126,7 +136,7 @@ import {
   taken,
 } from "./parts.js";
 import { lookFieldHtml, lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
-import { CACHE_FEW, CACHE_MANY, cacheHtml, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, drawnPhoto, paperCaptionHtml, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, typicalMs } from "./renders.js";
+import { CACHE_FEW, CACHE_MANY, cacheHtml, chosenPhoto, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, compareTarget, drawnPhoto, paperCaptionHtml, paperNext, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, typicalMs } from "./renders.js";
 import { closeSend, openSend } from "./send.js";
 import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
@@ -137,6 +147,8 @@ import { SYNC_TIMEOUT_MS, call, reason, syncNote } from "./api.js";
 const TICK_MS = 1000;
 const POLL_MS = 5000;
 const POLL_BUSY_MS = 2000;
+/** How long a number typed into the interval's Custom field stands before pixdcon is asked until when the batteries last with it. */
+const TYPED_MS = 400;
 /** A sample's small picture that could not be loaded is tried again after this long, doubled with each failure, a minute at most. */
 const SAMPLE_PIC_RETRY_MS = 2000;
 const SAMPLE_PIC_RETRY_MAX_MS = 60_000;
@@ -157,18 +169,22 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {string} sig what the form was built from
  * @property {ReturnType<typeof createSaver>} saver the save queue of the form: what waits, what runs, how each row's last change went
  * @property {boolean} hold keep the sent values on screen until the frame answered the set
+ * @property {string|null} setSaid what the screen reader was last told of the form's changes (null: nothing yet)
  * @property {boolean} open the card shows its settings and facts
- * @property {Note|null} cmdNote outcome of the last command
- * @property {(Note & {guid: string})|null} lookNote why a photo's look was not saved, and which photo's: a note of its
+ * @property {(Note & {at?: "picture"})|null} cmdNote outcome of the last command; `at`: it was asked for at the frame's own picture
+ *   (its halves, the caption's Remove), and is said there, where every tab shows it
+ * @property {(Note & {guid: string, where: "now"|"next"})|null} lookNote how a change of a photo's look went, which photo's, and beside which field it is said (under the picture, or beside "Up next"): a note of its
  *   own, so the outcome of another request does not take it away (PIXD-208)
  * @property {boolean} picking a request about the frame's picture is on its way: Previous or Next, a choice in the
  *   gallery, a try of the panel, a new password. One at a time per frame, wherever it was asked for
  * @property {string} cmdSig what the command buttons were built from
- * @property {""|"password"|"remove"} ask the question the card asks before a destructive action: "New password"
- *   or "Remove frame". One at a time (askOn): opening one takes the other back
+ * @property {""|"password"|"remove"|"kind"|"fresh"} ask the question the card asks: before a destructive action ("New
+ *   password", "Remove frame"), and about its batteries ("Another kind", "New batteries put in"). One at a time
+ *   (askOn): opening one takes the other back
  * @property {boolean} removing the frame's DELETE is on its way, or went through and the overview without the frame
  *   is still to come: the card takes no second removal
- * @property {Note|null} tryNote why a test card, a comparison or the mode switch did not go through
+ * @property {(Note & {at?: "fine-tune"})|null} tryNote why a test card, a comparison or the mode switch did not go through; `at`: it was
+ *   asked for from Fine-tune's pointer, and is said beside that too
  * @property {Note|null} adminNote why the new password did not go through
  * @property {boolean} changesOpen the status line's list of recent picture changes is unfolded
  * @property {string|null} said what the screen reader was last told of the frame's mode and of what waits for it; null before the first paint
@@ -187,7 +203,21 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {Map<string, {want: string|null, dirty: boolean}>} looks the photos whose own look is being saved (in the
  *   gallery, or under the picture), by guid: the look last chosen for it, and whether that choice has yet to be sent.
  *   One request at a time per photo; each photo's queue runs by itself, whichever photo is picked meanwhile
- * @property {string} imgRender how the drawn picture's render stood at the last paint (OpenPaper)
+ * @property {string} imgRender how the render of the picture that comes next stood at the last paint (OpenPaper)
+ * @property {{key: string, state: "empty"|"loading"|"ready"|"failed", fails: number, retryAt: number, want: string, guid: string|null}} nx
+ *   the small picture of what comes next: the picture asked for, how its loading stands, and the photo whose picture
+ *   is on screen (`guid`; "" for a card's, null for none). `want`: the photo of the picture asked for
+ * @property {boolean} tryOpen "Try out" is unfolded
+ * @property {boolean} tried something of "Try out" was up at the last paint (a comparison, a test card, test mode): it
+ *   unfolds when that begins, and stays as the person leaves it
+ * @property {{sig: string, record: string, points: any[]|null, days: Map<number, any>, daysOf: string, asked: string, typedAt: number, curve: import("./battery.js").Curve|null, asking: boolean, askedAt: number, error: string, busy: boolean, kind: string|null, note: Note|null, said: string|null, hover: number|null, keys: boolean}} power
+ *   the battery's section: what its record was asked for (askSig), which batteries the points are of (battery.js
+ *   recordSig), the record's points and the curve drawn from them, until when the batteries last with each interval
+ *   as pixdcon said (`days`, by minutes; `daysOf`: for the frame set how, daysSig; `asked`: about which intervals;
+ *   `typedAt`: when a number was last typed into Custom), whether a question for them is on its way, whether a word about the batteries is being sent
+ *   (`busy`: one at a time), the kind chosen in "New batteries put in", how the last word went, what the screen
+ *   reader was last told, and where the curve's crosshair stands (0…1 across the plot, null for nowhere; `keys`: the
+ *   keyboard put it there)
  */
 
 /** @type {HTMLElement|null} */
@@ -297,8 +327,9 @@ function keepFocus(scope, paint) {
   let key = "";
   if (inside?.id) key = `#${CSS.escape(inside.id)}`;
   else if (inside?.dataset.act) {
-    // … and on the same photo, render or method, where a slot has several buttons of one action (PIXD-190).
-    const more = ["guid", "id", "method"].map((part) => (inside.dataset[part] ? `[data-${part}="${CSS.escape(inside.dataset[part] ?? "")}"]` : "")).join("");
+    // … and on the same photo, render, method or kind, where a slot has several buttons of one action (PIXD-190; the
+    // kinds of batteries in "New batteries put in": without it the keyboard went to the first kind after each pick).
+    const more = ["guid", "id", "method", "kind"].map((part) => (inside.dataset[part] ? `[data-${part}="${CSS.escape(inside.dataset[part] ?? "")}"]` : "")).join("");
     key = `[data-act="${CSS.escape(inside.dataset.act)}"]${inside.dataset.name ? `[data-name="${CSS.escape(inside.dataset.name)}"]` : ""}${more}`;
   }
   paint();
@@ -562,9 +593,11 @@ function paintWall() {
 // --- frames --------------------------------------------------------------------
 
 /**
- * The card's skeleton; its slots are filled by updateCard. Under the picture: the panel (`.fp`), a status line and
- * what can be done in groups by what it is for (PIXD-186). The device's own matters (a new password, removing the
- * frame: what cannot be taken back) come last, after the facts, apart from the rest.
+ * The card's skeleton; its slots are filled by updateCard. In the document's order, which is the keyboard's and a
+ * narrow window's: the frame as it hangs with what is on it now, what waits for it, the look of that photo, and
+ * folded away what is for trying out (`.fc-device`, the frame's own column); then beside it (`.fc-main`) what comes
+ * next and when, what is done every day (PIXD-219), the settings, the battery, and last, after the facts and apart
+ * from the rest, the device's own matters (a new password, removing the frame: what cannot be taken back).
  *
  * @param {any} frame @param {string} uid @returns {string}
  */
@@ -572,6 +605,9 @@ function cardHtml(frame, uid) {
   const images = frame.capabilities.includes("images");
   const paper = frame.type === "openpaper";
   const name = esc(frame.name);
+  // The halves of the frame's picture step like Previous and Next, for the pointer (the buttons are the keyboard's):
+  // an iPad's show steps at once, an e-paper frame's steps the photo that comes next.
+  const halves = `<button class="dv-half" type="button" data-side="prev" tabindex="-1" aria-hidden="true" hidden>${icon("left", "")}</button><button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("right", "")}</button>`;
   return `<article class="fx-card" data-frame="${name}" aria-labelledby="${uid}-h">
     <header class="fc-head">
       <div class="fc-title"><div><h3 id="${uid}-h"></h3><p class="fc-sub"></p></div></div>
@@ -585,37 +621,60 @@ function cardHtml(frame, uid) {
         <div class="dv" data-kind="${paper ? "openpaper" : images ? "paper" : "pad"}" data-rot="0" data-state="empty">
           <div class="dv-body"><div class="dv-screen"><img class="dv-img" alt="" decoding="async" hidden></div></div>
           <div class="dv-empty"></div>
-          <button class="dv-half" type="button" data-side="prev" tabindex="-1" aria-hidden="true" hidden>${icon("left", "")}</button>
-          <button class="dv-half" type="button" data-side="next" tabindex="-1" aria-hidden="true" hidden>${icon("right", "")}</button>
+          ${halves}
         </div>
         <p class="dv-cap"></p>
-        <div class="fp">
-          <div class="fp-status" role="group" aria-label="How the frame stands" hidden></div>
-          <p class="vh fp-live" aria-live="polite"></p>
-          <section class="fp-g fp-pic" aria-labelledby="${uid}-g-pic" hidden>
-            <h4 class="fp-h" id="${uid}-g-pic">${images ? "Picture" : "Slideshow"}</h4>
-            <div class="dv-cmds" role="group" aria-label="Slideshow"></div>
-            <div class="fp-row fp-cmds2" role="group" aria-label="More for the frame" hidden></div>
-            ${paper ? `<div class="fp-look" hidden></div>` : ""}
-            <p class="dv-note slot" role="status" aria-live="polite"></p>
-          </section>
-          <section class="fp-g fp-try" aria-labelledby="${uid}-g-try">
-            <h4 class="fp-h" id="${uid}-g-try">Try out</h4>
+        <p class="fp-note fp-stage-note slot" role="status" aria-live="polite"></p>
+        <div class="fp-status" role="group" aria-label="How the frame stands" hidden></div>
+        <p class="vh fp-live" aria-live="polite"></p>
+        ${paper ? `<div class="fp-look" hidden></div><p class="fp-note fp-look-note slot" role="status" aria-live="polite"></p>` : ""}
+        <details class="fp-try">
+          <summary data-act="fp-try" data-name="${name}"><h4 class="fp-h" id="${uid}-g-try">Try out</h4>${icon("down")}</summary>
+          <div class="fp-g fp-try-b" role="group" aria-labelledby="${uid}-g-try">
             ${paper ? `<div class="cp" role="group" aria-label="Compare on the frame"></div><p class="vh cp-live" aria-live="polite"></p>` : ""}
             ${paper ? `<div class="fp-row"><button class="btn" type="button" data-act="op-card" data-name="${name}">Test card</button>` : ""}<button class="btn sc-open" type="button" data-act="crops" data-name="${name}">Review smart crops</button>${paper ? "</div>" : ""}
             ${paper ? `<div class="fp-mode"><button class="fp-sw" type="button" role="switch" aria-checked="false" data-act="op-mode" data-name="${name}"><span class="sw-t" aria-hidden="true"></span><span>Test mode</span></button><div class="fp-mode-hint"></div></div>` : ""}
             <p class="fp-note fp-try-note slot" role="status" aria-live="polite"></p>
-          </section>
-        </div>
-        <dl class="fc-facts"></dl>
-        <section class="fp-g fp-admin" aria-labelledby="${uid}-g-dev">
-          <h4 class="fp-h" id="${uid}-g-dev">Device</h4>
-          <div class="fp-admin-row">${paper ? `<div class="fp-pass"></div>` : ""}<div class="fc-remove"></div></div>
-          <p class="fp-note fp-admin-note slot" role="status" aria-live="polite"></p>
-          ${paper ? `<div class="op-credentials"></div>` : ""}
+          </div>
+        </details>
+      </div>
+      <div class="fc-main">
+      <div class="fp">
+        <section class="fp-g fn" aria-labelledby="${uid}-g-next" hidden>
+          <div class="fn-h"><h4 class="fp-h" id="${uid}-g-next">Up next</h4><span class="fn-when"></span></div>
+          <div class="fn-b">
+            <span class="fn-th" data-kind="${paper ? "openpaper" : images ? "paper" : "pad"}" data-rot="0" data-state="empty" hidden><img class="fn-img" alt="" decoding="async" hidden></span>
+            <div class="fn-t"></div>
+          </div>
+          ${paper ? `<div class="fn-look" hidden></div><p class="fp-note fn-look-note slot" role="status" aria-live="polite"></p>` : ""}
+        </section>
+        <section class="fp-g fp-pic" aria-labelledby="${uid}-g-pic" hidden>
+          <h4 class="fp-h" id="${uid}-g-pic">Picture</h4>
+          <div class="dv-cmds" role="group" aria-label="Slideshow"></div>
+          <div class="fp-row fp-cmds2" role="group" aria-label="More for the frame" hidden></div>
+          <p class="dv-note slot" role="status" aria-live="polite"></p>
         </section>
       </div>
       <div class="fc-settings" id="${uid}-more"></div>
+      <p class="vh fs-live" aria-live="polite"></p>
+      <section class="pw" aria-labelledby="${uid}-g-pw" hidden>
+        <h4 class="fp-h" id="${uid}-g-pw" tabindex="-1">Battery</h4>
+        <div class="pw-top"></div>
+        <p class="pw-note" hidden></p>
+        <div class="pw-rec" hidden></div>
+        <dl class="pw-costs" hidden></dl>
+        <div class="pw-bat"></div>
+        <p class="fp-note pw-msg slot" role="status" aria-live="polite"></p>
+        <p class="vh pw-live" aria-live="polite"></p>
+      </section>
+      <dl class="fc-facts"></dl>
+      <section class="fp-g fp-admin" aria-labelledby="${uid}-g-dev">
+        <h4 class="fp-h" id="${uid}-g-dev">Device</h4>
+        <div class="fp-admin-row">${paper ? `<div class="fp-pass"></div>` : ""}<div class="fc-remove"></div></div>
+        <p class="fp-note fp-admin-note slot" role="status" aria-live="polite"></p>
+        ${paper ? `<div class="op-credentials"></div>` : ""}
+      </section>
+      </div>
     </div>
   </article>`;
 }
@@ -656,6 +715,7 @@ function newCard(frame) {
     hold: false,
     open: false,
     cmdNote: null,
+    setSaid: null,
     lookNote: null,
     cmdSig: "",
     picking: false,
@@ -675,6 +735,10 @@ function newCard(frame) {
     samples: { sig: "", answer: null, asking: false, askedAt: 0, error: "", again: false, pics: new Map() },
     looks: new Map(),
     imgRender: "",
+    nx: { key: "", state: "empty", fails: 0, retryAt: 0, want: "", guid: null },
+    tryOpen: false,
+    tried: false,
+    power: { sig: "", record: "", points: null, days: new Map(), daysOf: "", asked: "", typedAt: 0, curve: null, asking: false, askedAt: 0, error: "", busy: false, kind: null, note: null, said: null, hover: null, keys: false },
   };
   return card;
 }
@@ -714,18 +778,12 @@ function buildForm(card) {
   card.sig = sigOf(card.frame);
 }
 
-/** @param {any} frame @returns {{key: string, src: string}|null} the picture the device shows, when there is one to ask for */
+/** @param {any} frame @returns {{key: string, src: string}|null} the picture on the frame (PIXD-219: an OpenPaper's is
+ *   the render it was handed last; what comes next is drawn small beside it), when there is one to ask for */
 function pictureOf(frame) {
-  if (frame.type === "openpaper") return openPaperPreview(frame,data.render?.frames?.[frame.name]);
+  if (frame.type === "openpaper") return openPaperPreview(frame);
   if (frame.capabilities.includes("images")) {
     if (!data.album?.set || !(Number(data.album.photos) > 0)) return null;
-    // A photo chosen to come next is what the device shows while it is chosen.
-    const next = data.render?.frames?.[frame.name]?.next;
-    if (next && typeof next.guid === "string" && typeof next.previewKey === "string")
-      return {
-        key: `next-${next.previewKey}`,
-        src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?photo=${encodeURIComponent(next.guid)}&r=${encodeURIComponent(next.previewKey)}`,
-      };
     // What the server says the frame is at; an answer without it has only what the frame last reported.
     const showing = data.render?.frames?.[frame.name]?.showing;
     const key =
@@ -762,10 +820,6 @@ function paintDevice(card, now) {
     setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
   }
   const want = pictureOf(frame);
-  // OpenPaper: a preview that could not be had is asked for again as soon as its render is there, not only after the pause.
-  const renderNow = frame.type === "openpaper" ? String(frame.render?.state ?? "") : "";
-  if (renderNow === "ready" && card.imgRender !== "ready" && card.imgState === "failed") card.retryAt = 0;
-  card.imgRender = renderNow;
   if (!want) {
     if (card.imgKey) img.removeAttribute("src");
     img.hidden = true;
@@ -788,6 +842,56 @@ function paintDevice(card, now) {
   setHtml(cq(card, ".dv-empty"), deviceEmptyHtml(frame, data.album, card.imgState, data.render?.frames?.[frame.name]));
 }
 
+/**
+ * "Up next" (PIXD-219): what comes next on the frame and when, beside its picture. The words are parts.js's and, for
+ * an OpenPaper frame, renders.js's; here the when is written (an OpenPaper frame's next fetch is counted down by the
+ * page's ticker) and the small picture of what comes is asked for. That picture hangs as the frame does. It shows
+ * once it loaded; one that could not be had (its render is not ready) is asked for again after a pause, as the
+ * frame's own picture is. With nothing to say the block is out of sight.
+ *
+ * @param {Card} card @param {number} now
+ */
+function paintNext(card, now) {
+  const frame = card.frame;
+  const rendering = data.render?.frames?.[frame.name];
+  const total = data.album?.set ? Number(data.album.photos) || 0 : 0;
+  const paper = frame.type === "openpaper";
+  const next = paper ? paperNext(frame, rendering, { looks: looksOf(), total, now }) : frameNext(frame, rendering, now, total);
+  const when =
+    !paper ? next.when
+    : next.at === "fetch" ? openPaperWhenHtml(frame, now)
+    : next.word ? `<b>${esc(next.word)}</b>` : "";
+  cq(card, ".fn").hidden = !next.html && !when;
+  setHtml(cq(card, ".fn-when"), when);
+  const lines = cq(card, ".fn-t");
+  keepFocus(lines, () => setHtml(lines, next.html));
+  /** @type {{key: string, src: string, guid: string}|null} */
+  const want = !next.photo ? null : paper ? next.photo : { key: next.photo.key, guid: next.photo.guid, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?photo=${encodeURIComponent(next.photo.guid)}&r=${encodeURIComponent(next.photo.key)}` };
+  const thumb = cq(card, ".fn-th");
+  const small = /** @type {HTMLImageElement} */ (cq(card, ".fn-img"));
+  const state = card.nx;
+  setAttr(thumb, "data-rot", cq(card, ".dv").getAttribute("data-rot"));
+  // OpenPaper: a small picture that could not be had is asked for again as soon as its render is there, not only
+  // after the pause.
+  const renderNow = paper ? String(comingRender(frame)?.state ?? "") : "";
+  if (renderNow === "ready" && card.imgRender !== "ready" && state.state === "failed") state.retryAt = 0;
+  card.imgRender = renderNow;
+  if (!want) {
+    if (state.key) small.removeAttribute("src");
+    small.hidden = true;
+    card.nx = { key: "", state: "empty", fails: 0, retryAt: 0, want: "", guid: null };
+  } else if (want.key !== state.key || (state.state === "failed" && now >= state.retryAt)) {
+    const again = want.key === state.key;
+    // Another picture: the one on screen is not it, and "Look for this photo" beside it is for no photo until it is.
+    small.hidden = true;
+    card.nx = { key: want.key, state: "loading", fails: again ? state.fails : 0, retryAt: 0, want: want.guid, guid: null };
+    small.src = again ? `${want.src}&t=${state.fails}` : want.src;
+  }
+  thumb.hidden = !want;
+  setAttr(thumb, "data-state", card.nx.state);
+  setAttr(small, "alt", want ? `What ${frame.displayName || frame.name} shows next` : "");
+}
+
 /** @param {HTMLElement} slot @param {Note|null} note how something went: a line with its mark, or nothing */
 function paintNote(slot, note) {
   setClass(slot, `${slot.className.replace(/ bad$/, "")}${note?.tone === "bad" ? " bad" : ""}`);
@@ -795,7 +899,7 @@ function paintNote(slot, note) {
 }
 
 /**
- * The picture's row of a frame: for an e-paper frame the way to its photos, between Previous and Next (the photo to come)
+ * What is done every day, under "Up next": for an e-paper frame the way to its photos, between Previous and Next (the photo to come)
  * when the album has more than one, and under it Pause or Resume of its slideshow (PIXD-193: the iPad's toggle, its
  * glyph and its words; the way to its photos stays the one primary action) and, for an OpenPaper frame, Send a photo, which
  * needs no album (PIXD-174); for a frame that takes commands its transport, and under it what else it takes (Night
@@ -823,7 +927,8 @@ function paintCommands(card) {
   // The Photos page's gallery with this frame chosen (PIXD-212): the one way to its photos, on every frame's card.
   const hides = Boolean(data.album?.set) && photos > 0;
   const sig = `${picks ? `pick|${steps}${toggle ? "|toggle" : ""}` : `${commands.join(",")}|${toggle}`}${sends ? "|send" : ""}${hides ? "|hide" : ""}`;
-  // The halves of the device do the same as the buttons, for the pointer (the buttons are the keyboard's).
+  // The halves of the frame's picture do the same as the buttons, for the pointer (the buttons are the keyboard's):
+  // an iPad steps its show at once, an e-paper frame the photo that comes next (their titles say so).
   for (const half of card.el.querySelectorAll(".dv-half")) {
     const side = half.getAttribute("data-side") ?? "";
     const can = picks ? steps : commands.includes(side);
@@ -892,29 +997,24 @@ function paintCommands(card) {
   }
   // How the last one went: beside the group's name (frames.css), so no line waits for it and nothing moves when it
   // comes; a failure in a line of its own under the buttons. With nothing to say the slot is empty and takes no
-  // room. That commands are still on their way is the status line's.
+  // room. That commands are still on their way is the status line's. (How a change of a photo's look went is said
+  // beside its own field: paintLook.)
+  // What was asked for at the frame's own picture (its halves, the caption's Remove) is said under that picture
+  // (PIXD-219 round 3): it is on every tab, the Picture group on Content alone, and a refusal said only there was
+  // said to nobody on Display and Advanced.
+  const atPicture = card.cmdNote?.at === "picture";
+  paintNote(cq(card, ".fp-stage-note"), atPicture ? card.cmdNote : null);
   const slotNote = cq(card, ".dv-note");
-  const note = cardNote(card);
+  const note = atPicture ? null : card.cmdNote;
   paintNote(slotNote, note);
   // Beside the name there is one line: should a note ever be longer, the pointer still gets all of it.
   setAttr(slotNote, "title", note && note.tone !== "bad" ? note.text : null);
 }
 
 /**
- * What the picture's row says of how things went: the last command, or why a photo's look was not saved. That failure
- * goes before a success; two failures are both said.
- *
- * @param {Card} card @returns {{text: string, tone: "ok"|"bad"}|null}
- */
-function cardNote(card) {
-  const { cmdNote, lookNote } = card;
-  if (!lookNote) return cmdNote;
-  return cmdNote?.tone === "bad" ? { text: `${lookNote.text} · ${cmdNote.text}`, tone: "bad" } : lookNote;
-}
-
-/**
- * The panel under a frame's picture, apart from its picture row (paintCommands): the status line, how a try went,
- * OpenPaper's test mode switch with what it has to say, and the device's own matters.
+ * Under a frame's picture: the line of what has yet to reach the frame (with test mode's time left), and, folded
+ * away under it, what is for trying out: how a try went, OpenPaper's test mode switch with what it has to say. Then
+ * the device's own matters.
  *
  * @param {Card} card @param {number} now
  */
@@ -922,7 +1022,8 @@ function paintPanel(card, now) {
   const frame = card.frame;
   const paper = frame.type === "openpaper";
   const status = cq(card, ".fp-status");
-  const html = paper ? openPaperStatusHtml(frame, now, { changesOpen: card.changesOpen }) : statusHtml(frame, data.render?.frames?.[frame.name]);
+  const rendering = data.render?.frames?.[frame.name];
+  const html = paper ? `${openPaperStatusHtml(frame, now, { changesOpen: card.changesOpen })}${picturesItem(rendering)}` : statusHtml(frame, rendering);
   // The line's times tick in place (tickText); it is written anew only when something else changed.
   keepFocus(status, () => setHtml(status, html));
   status.hidden = !html;
@@ -937,6 +1038,35 @@ function paintPanel(card, now) {
     setHtml(cq(card, ".fp-mode-hint"), openPaperModeHintHtml(frame, now));
   }
   paintAdmin(card);
+}
+
+/**
+ * "Try out" is folded away (PIXD-219): what is in it is for trying, not for every day. It unfolds by itself when
+ * something of it begins (a comparison, a test card, test mode, a try that went wrong), so what is up is in sight,
+ * also when it was asked for from another place (Fine-tune's "Compare on the frame"); after that it stays as the
+ * person leaves it.
+ *
+ * @param {Card} card @param {number} now
+ */
+function paintTry(card, now) {
+  const frame = card.frame;
+  const up = Boolean(frame.testCard || frame.comparison || openPaperTesting(frame, now) || card.tryNote);
+  if (up && !card.tried) card.tryOpen = true;
+  card.tried = up;
+  setAttr(cq(card, ".fp-try"), "open", card.tryOpen ? "" : null);
+}
+
+/**
+ * Fine-tune's pointer to the comparison ("Compare on the frame", or how the comparison stands), with why it could
+ * not be asked for when that was tried from here.
+ *
+ * @param {Card} card
+ */
+function paintPointer(card) {
+  const pointer = /** @type {HTMLElement|null|undefined} */ (card.form?.querySelector(".ft-cp"));
+  if (!pointer) return;
+  const note = card.tryNote?.at === "fine-tune" ? card.tryNote : null;
+  keepFocus(pointer, () => setHtml(pointer, comparePointerHtml(card.frame, false, note)));
 }
 
 /**
@@ -985,31 +1115,41 @@ function lookField(card, select, guid, can, own = guid ? card.frame.photoLooks?.
 }
 
 /**
- * "Look for this photo" under an OpenPaper frame's picture (PIXD-193): the look of the photo drawn there (the one
- * chosen to come, else the one offered to the frame), its own or the frame's. The gallery's field and request; the
- * caption above says which it is, with the way back. Not while a test card or a comparison is up: no photo's look is
- * in question then.
+ * "Look for this photo" on an OpenPaper frame's page (PIXD-193), the gallery's field and request: under the
+ * picture for the photo on the frame, and beside "Up next" for a photo chosen to come (PIXD-219: each field stands
+ * with the photo it is for; the lines beside it say whose look that photo has, with the way back). Not while a test
+ * card or a comparison is up: no photo's look is in question then.
  *
- * Keep an open field only while its photo remains on screen. Destroy it on
- * a change of target so an outstanding selection can never address a new photo.
+ * A field is there only once its photo's picture is on screen. Keep an open field only while its photo remains
+ * there. Destroy it on a change of target so an outstanding selection can never address a new photo.
  *
  * @param {Card} card
  */
 function paintLook(card) {
   const frame = card.frame;
-  const slot = cq(card, ".fp-look");
-  const guid = drawnPhoto(frame, data?.render?.frames?.[frame.name]);
-  const field = guid && card.imgShown ? lookFieldHtml(frame, "fp-look-s") : "";
-  slot.hidden = !field;
-  const previous = slot.querySelector("select");
-  if (previous && (!field || previous.getAttribute("data-guid") !== guid)) setHtml(slot, "");
-  if (!field) return;
-  // (The same markup is not written again: setHtml.)
-  keepFocus(slot, () => setHtml(slot, field));
-  const select = slot.querySelector("select");
-  if (!(select instanceof HTMLSelectElement)) return;
-  setAttr(select, "data-guid", guid);
-  lookField(card, select, guid, !card.removing);
+  const next = chosenPhoto(frame);
+  // How the last change of a look went stands beside the field it was made in (PIXD-219): under the picture, which
+  // every tab shows, or beside "Up next"; under the picture too once "Up next" has nothing to say any more.
+  const note = card.lookNote;
+  const beside = note?.where === "next" && !cq(card, ".fn").hidden ? "next" : "now";
+  paintNote(cq(card, ".fp-look-note"), note && beside === "now" ? note : null);
+  paintNote(cq(card, ".fn-look-note"), note && beside === "next" ? note : null);
+  for (const [slot, guid] of /** @type {Array<[HTMLElement, string]>} */ ([
+    [cq(card, ".fp-look"), card.imgShown ? drawnPhoto(frame) : ""],
+    [cq(card, ".fn-look"), next && card.nx.guid === next ? next : ""],
+  ])) {
+    const field = guid ? lookFieldHtml(frame, "fp-look-s") : "";
+    slot.hidden = !field;
+    const previous = slot.querySelector("select");
+    if (previous && (!field || previous.getAttribute("data-guid") !== guid)) setHtml(slot, "");
+    if (!field) continue;
+    // (The same markup is not written again: setHtml.)
+    keepFocus(slot, () => setHtml(slot, field));
+    const select = slot.querySelector("select");
+    if (!(select instanceof HTMLSelectElement)) continue;
+    setAttr(select, "data-guid", guid);
+    lookField(card, select, guid, !card.removing);
+  }
 }
 
 /**
@@ -1063,33 +1203,30 @@ async function savePhotoLook(card, guid, want) {
   }
   card.looks.delete(guid);
   // This photo's look is saved now: why it was not, before, is no longer so.
-  if (!failed && card.lookNote?.guid === guid) card.lookNote = null;
+  if (!failed && card.lookNote?.guid === guid && card.lookNote.tone === "bad") card.lookNote = null;
   return failed;
 }
 
 /**
- * The drawn photo gets a look of its own, or the frame's again (PIXD-193): from "Look for this photo" under the
- * picture, and from the caption's "Use the frame's look". How it went is the Picture group's note; that the change
- * waits for the frame is the status line's, and which look the photo has now the caption's.
+ * A photo of the frame's page gets a look of its own, or the frame's again (PIXD-193): from "Look for this photo"
+ * under the picture and beside "Up next", and from "Use the frame's look" in their lines. How it went, saved or
+ * not, is said beside the field it was asked in (`where`), which is in sight whatever tab is open (PIXD-219: a
+ * failure said only in the Picture group was said nowhere on Display and Advanced). That the change waits for the
+ * frame is the status line's, and which look the photo gets "Up next"'s.
  *
  * @param {Card} card @param {string} guid the photo the control stood for @param {string|null} want
+ * @param {"now"|"next"} [where] under the picture, or beside "Up next"
  */
-async function setDrawnLook(card, guid, want) {
+async function setDrawnLook(card, guid, want, where = "now") {
   if (!guid || card.removing) return;
   const failed = await savePhotoLook(card, guid, want);
   if (failed === null) return;
-  if (failed) lookNoteOnCard(card, guid, failed);
-  else card.cmdNote = { text: card.frame.photoLooks?.[guid] ? "Own look saved" : "The frame's look again", tone: "ok", until: Date.now() + 4000 };
+  card.lookNote = failed
+    ? { guid, where, text: `The look was not saved: ${failed}`, tone: "bad", until: Date.now() + 10_000 }
+    : { guid, where, text: card.frame.photoLooks?.[guid] ? "Own look saved" : "The frame's look again", tone: "ok", until: Date.now() + 4000 };
   // The answer is shown at once (card.frame has it); the overview follows.
   if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
   await refresh();
-}
-
-/** Why a photo's look was not saved, on the card for ten seconds, in a note of its own (cardNote).
- * @param {Card} card @param {string} guid the photo @param {string} failed */
-function lookNoteOnCard(card, guid, failed) {
-  card.lookNote = { guid, text: `The look was not saved: ${failed}`, tone: "bad", until: Date.now() + 10_000 };
-  if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
 }
 
 /**
@@ -1196,10 +1333,11 @@ async function sendPhoto(card, guid, stop, unsure) {
  *
  * @param {Card} card @param {string} guid @param {AbortSignal|undefined} stop nobody waits for it any more
  * @param {() => void} unsure pixdcon does not answer: it may be removed or not
+ * @param {{at?: "picture"}} [at] where how it went is said (atPictureOf): asked for under the frame's picture, there
  * @returns {Promise<string>} what is left to say ("" for nothing)
  * @throws why it was not removed; stopped before it was known, why nobody knows
  */
-async function removeSent(card, guid, stop, unsure) {
+async function removeSent(card, guid, stop, unsure, at = {}) {
   if (card.picking) throw new Error("another request about this frame's picture is still running");
   card.picking = true;
   /** @type {unknown} */
@@ -1207,8 +1345,8 @@ async function removeSent(card, guid, stop, unsure) {
   let left = "";
   const removed = () => {
     card.cmdNote = left
-      ? { text: left, tone: "bad", until: Date.now() + 10_000 }
-      : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000 };
+      ? { text: left, tone: "bad", until: Date.now() + 10_000, ...at }
+      : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000, ...at };
   };
   try {
     const answer = await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos/${encodeURIComponent(guid)}`);
@@ -1227,18 +1365,400 @@ async function removeSent(card, guid, stop, unsure) {
   return left;
 }
 
-/** "Remove" under the picture. @param {Card} card @param {string} guid */
-async function removeDrawn(card, guid) {
+/**
+ * Where how an action went is to be said: at the frame's own picture when it was asked for there (a half of the
+ * picture, the caption's Remove: the frame's own column, which every tab shows), else where it always was (the
+ * Picture group, beside the buttons that are on Content).
+ *
+ * @param {Element|null|undefined} from the control that asked @returns {{at?: "picture"}}
+ */
+function atPictureOf(from) {
+  return from?.closest?.(".fc-device") ? { at: "picture" } : {};
+}
+
+/** "Remove" under the picture, or beside "Up next". @param {Card} card @param {string} guid @param {Element} [from] the button that asked */
+async function removeDrawn(card, guid, from) {
   if (card.picking || card.removing) return;
+  const at = atPictureOf(from);
   const say = (/** @type {string} */ text) => {
-    card.cmdNote = { text, tone: "bad", until: Date.now() + 20_000 };
+    card.cmdNote = { text, tone: "bad", until: Date.now() + 20_000, ...at };
     if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
   };
   try {
-    await removeSent(card, guid, undefined, () => say("pixdcon does not answer. Checking whether the photo was removed…"));
+    await removeSent(card, guid, undefined, () => say("pixdcon does not answer. Checking whether the photo was removed…"), at);
   } catch (error) {
     say(`Not removed: ${reason(error)}`);
   }
+}
+
+// --- the battery (PIXD-219; battery.js has the words): the section, its record, what a person tells of the batteries ---
+
+/** @param {Element|null} element @returns {boolean} it is on the page and in sight: not on another tab, not in a closed card */
+function seen(element) {
+  return element instanceof HTMLElement && element.isConnected && element.offsetParent !== null;
+}
+
+/**
+ * A frame's battery section, from the frame as last answered and from its record as far as the page has it: how
+ * full and until when, that the figures are still rough, the record's curve, what a picture costs, the batteries
+ * and what is told of them; and under the choices of the interval until when the batteries last with each. Every
+ * slot is written only when what it shows changed, so the keyboard, an open question and the curve's crosshair
+ * stay. A frame pixdcon knows no battery of has no section.
+ *
+ * @param {Card} card @param {number} now
+ */
+function paintPower(card, now) {
+  const frame = card.frame;
+  const power = powerOf(frame);
+  const state = card.power;
+  // What the page has of the record belongs to the batteries that are in (recordSig): told of other ones (new ones
+  // put in, another kind), it is not theirs. It goes at once and is asked for anew, whether that asking fails or
+  // an older answer comes late (askPower takes only an answer about these batteries).
+  const of = recordSig(frame.power);
+  if (state.record !== of) [state.record, state.points, state.sig] = [of, null, ""];
+  // The days of the other intervals were reckoned for the frame as it was set (daysSig): not known for another.
+  const set = daysSig(frame);
+  if (state.daysOf !== set) [state.daysOf, state.days] = [set, new Map()];
+  paintWhatIf(card, now);
+  cq(card, ".pw").hidden = !power;
+  if (!power) return;
+  setHtml(cq(card, ".pw-top"), powerTopHtml(power, now));
+  const note = cq(card, ".pw-note");
+  setHtml(note, powerNoteHtml(power));
+  note.hidden = !rough(power);
+  const costs = cq(card, ".pw-costs");
+  const rows = powerCostsHtml(power);
+  setHtml(costs, rows);
+  costs.hidden = !rows;
+  paintBatteries(card);
+  // The curve: the same record gives the same markup, which is then not written again (setHtml). Drawn anew (the
+  // frame woke: one more measurement), the keyboard stays on it and its crosshair stands where it stood.
+  state.curve = curveOf(state.points, power, now);
+  const record = cq(card, ".pw-rec");
+  const [hover, keys] = [state.hover, state.keys];
+  let drawn = false;
+  keepFocus(record, () => (drawn = setHtml(record, curveHtml(state.curve, now))));
+  record.hidden = !state.curve;
+  if (drawn) {
+    if (!keys || record.contains(document.activeElement)) [state.hover, state.keys] = [hover, keys];
+    paintHover(card);
+  }
+  paintNote(cq(card, ".pw-msg"), state.note);
+  // For the screen reader: how the battery stands, said when that changes (not the state the card appears with).
+  const said = powerLiveText(power);
+  if (state.said !== null && state.said !== said) cq(card, ".pw-live").textContent = said;
+  state.said = said;
+}
+
+/**
+ * Which batteries are in the frame, and the two things told of them, or the question that is open (askOn: "kind",
+ * "fresh"). While a word about them is on its way its buttons are marked: they take no click, and the keyboard
+ * stays where it is.
+ *
+ * @param {Card} card
+ */
+function paintBatteries(card) {
+  const power = powerOf(card.frame);
+  const slot = cq(card, ".pw-bat");
+  const ask = card.ask === "kind" || card.ask === "fresh" ? card.ask : "";
+  keepFocus(slot, () => setHtml(slot, power ? powerBatteriesHtml(power, card.frame.name, Date.now(), { ask, busy: card.power.busy, kind: card.power.kind }) : ""));
+}
+
+/**
+ * The choices of an e-paper frame's interval as its form stands, with the slot under them: each in minutes, Custom
+ * only while it is chosen and holds a number.
+ *
+ * @param {Card} card
+ * @returns {{slot: HTMLElement, minutes: number[], chosen: number}|null} `chosen`: the index of the one picked; null without the slot
+ */
+function intervalChoices(card) {
+  const slot = card.form?.querySelector(".wi");
+  if (!(slot instanceof HTMLElement)) return null;
+  const row = slot.closest(".fs-row");
+  const choices = /** @type {HTMLInputElement[]} */ ([...(row?.querySelectorAll(".ch.line input[type=radio]") ?? [])]);
+  const custom = row?.querySelector("input[type=number]");
+  const minutes = choices.map((choice) => {
+    if (choice.value !== "custom") return Number(JSON.parse(choice.value));
+    return choice.checked && custom instanceof HTMLInputElement && custom.value !== "" ? Number(custom.value) : NaN;
+  });
+  return { slot, minutes, chosen: choices.findIndex((choice) => choice.checked) };
+}
+
+/**
+ * The intervals pixdcon is asked about along with a frame's record (`GET …/power?intervals=`): the form's choices
+ * and the number in Custom, as pixdcon takes them (whole minutes from 5 to 1440, at most 12), each once.
+ *
+ * @param {Card} card @returns {string} "15,30,60", "" for none
+ */
+function intervalsAsked(card) {
+  const minutes = intervalChoices(card)?.minutes ?? [];
+  return [...new Set(minutes.filter((n) => Number.isInteger(n) && n >= 5 && n <= 1440))].sort((a, b) => a - b).slice(0, 12).join(",");
+}
+
+/**
+ * What the days of the other intervals hang on: the batteries that are in, the frame's night, whether it is paused
+ * and whether its pictures change at all (one photo to show, a test card: no picture a day at any interval;
+ * pixdcon reckons each interval with them: src/frames/power.js planOf), and the measurement they start from (when
+ * it was taken, the percentage, USB). With another one of any of these the days the page has are of a
+ * state that is over: they go at once, and are asked for anew (PIXD-219 round 3: plugged into USB, pixdcon reckons
+ * no day at all, and the days from before stood on).
+ * @param {any} frame @returns {string}
+ */
+function daysSig(frame) {
+  return JSON.stringify([recordSig(frame.power), frame.settings?.night ?? null, frame.paused === true, frame.power?.at ?? null, frame.power?.percent ?? null, frame.power?.usb ?? null, Number(frame.power?.plan?.picturesPerDay) > 0]);
+}
+
+/**
+ * Under the choices of an e-paper frame's interval: until when its batteries last with each. The days are pixdcon's
+ * (PIXD-219: the page reckons none): the one of the interval the frame is set to comes with the frame itself
+ * (`power.empty`), the others with its record (askPower, `?intervals=`). A choice pixdcon has not said a day for
+ * has none: a number just typed into Custom, until it was asked about.
+ *
+ * @param {Card} card @param {number} now
+ */
+function paintWhatIf(card, now) {
+  const row = intervalChoices(card);
+  if (!row) return;
+  const frame = card.frame;
+  const power = powerOf(frame);
+  const days = card.power.days;
+  const saved = Number(frame.settings?.interval_min);
+  // Only a battery pixdcon reckons a plan for has days (an OpenPaper's). The day of the interval the frame is set
+  // to is there with the frame, so the row stands from the first paint; the others' come in as pixdcon says them.
+  // Nothing is left to stretch once the batteries are empty. And where pixdcon says no day for the frame as it is
+  // set (on USB, a frame not heard of), it says none for any other interval: the row has nothing to say.
+  const known = Boolean(frame.power) && power && !asksKind(power) && Boolean(power.plan) && power.percent !== 0 && Boolean(power.empty);
+  const html = known ? whatIfHtml(row.minutes.map((n) => (n === saved ? (power.empty ?? null) : (days.get(n) ?? null))), row.chosen, now, { paused: power.plan?.paused === true, rough: rough(power) }) : "";
+  setHtml(row.slot, html);
+  row.slot.hidden = !html;
+}
+
+/**
+ * Whether a frame's record is to be asked for now: only pixdcon's own `power` has one, and only while the battery
+ * section is in sight (the interval's choices are on the same tab). When what it was asked for changed (the frame
+ * woke, other batteries, another night), with the overview's busy rhythm; after a while when it could not be had;
+ * and, quietly, for a number typed into the interval's Custom field that pixdcon was not asked about, once that
+ * has stood for a moment (TYPED_MS: not with every key).
+ *
+ * @param {Card} card @param {number} now
+ */
+function powerDue(card, now) {
+  const state = card.power;
+  if (!card.frame.power || state.asking || !seen(card.el.querySelector(".pw"))) return false;
+  if (askSig(card.frame) !== state.sig) return now - state.askedAt >= POLL_BUSY_MS;
+  if (state.error) return now - state.askedAt >= 60_000;
+  return intervalsAsked(card) !== state.asked && now - state.typedAt >= TYPED_MS && now - state.askedAt >= TYPED_MS;
+}
+
+/** @param {any} frame @returns {string} what a frame's record and the days of its intervals were asked for */
+function askSig(frame) {
+  return `${powerSig(frame.power)}${daysSig(frame)}`;
+}
+
+/**
+ * Ask pixdcon for a frame's record (`GET …/power`): the points the curve is drawn from, and until when the batteries
+ * last with each interval the form offers (`?intervals=`). One question per card at a time. A record that could
+ * not be had leaves the one the page has; it is asked for again after a while.
+ *
+ * Only an answer about the batteries the frame has now is taken (recordSig): one that was asked before they were
+ * changed tells of the ones before, and is dropped; the record is then asked for again.
+ *
+ * @param {Card} card
+ */
+async function askPower(card) {
+  const state = card.power;
+  const name = card.frame.name;
+  const sig = askSig(card.frame);
+  const set = daysSig(card.frame);
+  const intervals = intervalsAsked(card);
+  state.asking = true;
+  state.askedAt = Date.now();
+  try {
+    const answer = await call("GET", `/api/v2/frames/clients/${encodeURIComponent(name)}/power?intervals=${intervals}`);
+    if (recordSig(answer.power) !== recordSig(card.frame.power)) state.error = "the answer is about other batteries";
+    else {
+      state.points = Array.isArray(answer.points) ? answer.points : [];
+      // (Set another way while this was asked: its days are not for the frame as it is now, and it is asked again.)
+      if (daysSig(card.frame) === set) state.days = new Map((Array.isArray(answer.intervals) ? answer.intervals : []).map((/** @type {any} */ one) => [Number(one?.interval_min), one?.empty ?? null]));
+      state.error = "";
+    }
+  } catch (error) {
+    state.error = reason(error);
+  }
+  // Asked for the frame as it stood then: when it stands another way by now (askSig), it is asked again shortly.
+  [state.sig, state.asked, state.asking] = [sig, intervals, false];
+  if (data && root?.isConnected && cards.get(name) === card) paintPower(card, Date.now());
+}
+
+/**
+ * What a person tells of a frame's batteries (`POST …/power`): their kind, and that new ones were put in.
+ *
+ * "Another kind" and "New batteries put in" open their question in place ("pw-kind", "pw-fresh"; askOn: one
+ * question per card), "pw-no" takes back the one in sight, and "pw-pick" chooses the kind of the new batteries
+ * inside its question. Only two actions send: a kind ("pw-kind-set", which is also the answer to the question a
+ * frame asks while its batteries' kind was never told), and "pw-fresh-yes", only from its open question. One
+ * request at a time per card: a double click sends once. pixdcon's answer is the battery as it stands now and is
+ * shown at once; the overview follows. A request that failed leaves the question open, to be asked again.
+ *
+ * @param {string} act @param {Card} card @param {HTMLElement} button
+ */
+async function powerAction(act, card, button) {
+  const state = card.power;
+  const name = card.frame.name;
+  if (card.removing || state.busy) return;
+  if (act === "pw-kind" || act === "pw-fresh") {
+    state.note = null;
+    state.kind = null;
+    askOn(card, act === "pw-kind" ? "kind" : "fresh");
+    cq(card, '.pw-bat [data-act="pw-no"]')?.focus();
+    return;
+  }
+  if (act === "pw-no") {
+    const was = card.ask;
+    if (was !== "kind" && was !== "fresh") return;
+    askOn(card, "");
+    cq(card, `[data-act="${ASKS[was]}"]`)?.focus();
+    return;
+  }
+  if (act === "pw-pick") {
+    if (card.ask !== "fresh") return;
+    state.kind = button.dataset.kind ?? null;
+    paintBatteries(card);
+    return;
+  }
+  const fresh = act === "pw-fresh-yes";
+  if ((!fresh && act !== "pw-kind-set") || (fresh && card.ask !== "fresh")) return;
+  const kind = fresh ? (state.kind ?? powerOf(card.frame)?.batteries?.kind ?? null) : (button.dataset.kind ?? null);
+  if (!fresh && !kind) return;
+  state.busy = true;
+  state.note = null;
+  paintBatteries(card);
+  try {
+    const answer = await call("POST", `/api/v2/frames/clients/${encodeURIComponent(name)}/power`, fresh ? { batteries: kind ? { kind, fresh: true } : { fresh: true } } : { batteries: { kind } });
+    if (answer.power && typeof answer.power === "object") tellPower(card, answer.power);
+    if (card.ask === "kind" || card.ask === "fresh") card.ask = "";
+    state.kind = null;
+    state.note = { text: fresh ? "New batteries: the record starts anew" : "Kind of batteries saved", tone: "ok", until: Date.now() + 6000 };
+    if (typeof answer.warning === "string") say(answer.warning, "bad"); // in effect, not on disk yet (PIXD-158)
+  } catch (error) {
+    state.note = { text: `Not saved: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+  }
+  state.busy = false;
+  // The answer is shown at once (card.frame has it); the overview follows.
+  if (data && cards.get(name) === card) {
+    updateCard(card, card.frame, Date.now());
+    // The question is gone with its buttons: the keyboard goes to what stands in its place.
+    if (!card.el.contains(document.activeElement)) /** @type {HTMLElement|null} */ (card.el.querySelector('.pw-bat [data-act="pw-fresh"], .pw-bat [data-act="pw-no"], .pw-bat button'))?.focus();
+  }
+  await refresh();
+}
+
+/**
+ * pixdcon's answer to a word about the batteries is how the battery stands now. It goes into the overview the page
+ * holds, not only into the card: every paint is made from that overview (render), also the one after an overview
+ * that could not be had, and the Display Admin's list reads the same answer (shared.js). And an overview that was
+ * asked before this answer is older than it: it is dropped when it comes, as one that a newer one overtook
+ * (`answered`). Without both a saved change went back on screen to the batteries before (PIXD-219).
+ *
+ * @param {Card} card @param {any} power
+ */
+function tellPower(card, power) {
+  card.frame = { ...card.frame, power };
+  const at = (data?.clients ?? []).findIndex((/** @type {any} */ frame) => frame.name === card.frame.name);
+  if (at >= 0) data.clients[at] = card.frame;
+  answered = asked;
+}
+
+/**
+ * The curve's crosshair: a hairline at the place the pointer or the keyboard is at, a dot on the curve there, and
+ * what the record says at it (battery.js curveAt): the measurement nearest to it, or right of the newest one what
+ * the reckoned line says of that day. The words are written as text.
+ *
+ * @param {Card} card
+ */
+function paintHover(card) {
+  const state = card.power;
+  const plot = card.el.querySelector(".pw-plot");
+  if (!(plot instanceof HTMLElement)) return;
+  const [cross, dotAt, tip] = /** @type {HTMLElement[]} */ ([".pw-cross", ".pw-at", ".pw-tip"].map((selector) => plot.querySelector(selector)));
+  const on = Boolean(state.curve) && state.hover !== null;
+  for (const element of [cross, dotAt, tip]) element.hidden = !on;
+  setAttr(plot, "data-on", on ? "" : null);
+  if (!on || !state.curve || state.hover === null) return;
+  const here = curveAt(state.curve, state.hover, Date.now());
+  cross.style.left = dotAt.style.left = tip.style.left = `${here.x.toFixed(2)}%`;
+  dotAt.style.top = `${here.y.toFixed(2)}%`;
+  setAttr(dotAt, "data-reckoned", here.reckoned ? "" : null);
+  // Beside the hairline, on the side that has room.
+  setAttr(tip, "data-side", here.x > 55 ? "l" : "r");
+  const value = document.createElement("b");
+  value.textContent = here.value;
+  tip.replaceChildren(value, ` ${here.when}`);
+  // What the keyboard reads out; the pointer's readout is not announced.
+  if (state.keys) cq(card, ".pw-live").textContent = `${here.value}, ${here.when}`;
+}
+
+/** @param {Event} event the pointer moved over the page's part: over a curve its crosshair follows, off it the crosshair goes */
+function onPointerMove(event) {
+  const plot = event.target instanceof Element ? event.target.closest(".pw-plot") : null;
+  for (const card of cards.values()) {
+    const state = card.power;
+    const mine = plot instanceof HTMLElement && card.el.contains(plot);
+    if (!mine && (state.hover === null || state.keys)) continue;
+    if (mine) {
+      const box = plot.getBoundingClientRect();
+      [state.hover, state.keys] = [box.width > 0 ? (/** @type {PointerEvent} */ (event).clientX - box.left) / box.width : null, false];
+    } else state.hover = null;
+    paintHover(card);
+  }
+}
+
+/** @param {Event} event the pointer left an element (captured: it does not bubble): leaving a curve takes its crosshair away */
+function onPointerLeave(event) {
+  const plot = event.target;
+  if (!(plot instanceof HTMLElement) || plot.closest(".pw-plot") !== plot) return;
+  const card = cards.get(plot.closest("[data-frame]")?.getAttribute("data-frame") ?? "");
+  if (!card || card.power.keys || card.power.hover === null) return;
+  card.power.hover = null;
+  paintHover(card);
+}
+
+/**
+ * The curve by keyboard: the arrows move its crosshair a step (Home and End to its ends), from the newest
+ * measurement, and what stands there is read out.
+ *
+ * @param {Card} card @param {string} key @returns {boolean} the key was the curve's
+ */
+function stepCurve(card, key) {
+  const state = card.power;
+  if (!state.curve || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return false;
+  const from = state.hover ?? (state.curve.last ? state.curve.last.x / 100 : 1);
+  state.hover = key === "Home" ? 0 : key === "End" ? 1 : Math.max(0, Math.min(1, from + (key === "ArrowLeft" ? -1 : 1) / 48));
+  state.keys = true;
+  paintHover(card);
+  return true;
+}
+
+/**
+ * The head's battery chip leads to "…/battery" (parts.js headChipsHtml): the frame's Battery section is brought
+ * into view and gets the keyboard. The address did its work then and gives way to the frame's own, so the chip
+ * leads here again. Not before the section is on the page: it is tried again with the next paint and by the
+ * page's ticker, so a page that is opened with this address gets there within a second of being ready.
+ */
+function goPower() {
+  const match = /^#\/displays\/(~[^/]+)\/battery$/.exec(window.location.hash);
+  if (!match || !data) return;
+  const card = cards.get(decodeURIComponent(match[1]).slice(1));
+  const section = card?.el.querySelector(".pw");
+  if (!card || !(section instanceof HTMLElement)) return;
+  if (!seen(section)) {
+    // No battery is known of this frame, or its card is not the one on show: the address has nothing to lead to.
+    if (card.el.hasAttribute("data-admin-on")) window.history.replaceState(null, "", `#/displays/${match[1]}`);
+    return;
+  }
+  window.history.replaceState(null, "", `#/displays/${match[1]}`);
+  section.scrollIntoView({ block: "start", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  /** @type {HTMLElement|null} */ (section.querySelector("h4"))?.focus({ preventScroll: true });
 }
 
 // --- an OpenPaper frame's renders (PIXD-190): samples, the comparison, Rendering and Render cache -------------
@@ -1261,8 +1781,8 @@ function inSight(card, selector) {
 
 /**
  * What an OpenPaper frame's card says of its renders, from the frame as last answered and from what the page knows
- * of the renders: the caption under its picture, the alert when its next picture was not rendered, the comparison
- * block, and in its form the comparison's pointer and quarter marks, how long each method takes, the samples, and
+ * of the renders: the caption under its picture (what is on the frame now, and in whose look), the alert when its
+ * next picture was not rendered, the comparison block, and in its form the comparison's pointer and quarter marks, how long each method takes, the samples, and
  * the Rendering and Render cache sections. Every slot is written only when what it shows changed.
  *
  * @param {Card} card @param {number} now
@@ -1272,7 +1792,7 @@ function paintPaper(card, now) {
   const looks = looksOf();
   const caption = cq(card, ".dv-cap");
   keepFocus(caption, () => setHtml(caption, paperCaptionHtml(frame, data.render?.frames?.[frame.name], { looks, total: Number(data.album?.photos) || 0, now })));
-  // Under it, in the Picture group: the look of the photo the caption is about.
+  // Under it the look of the photo the caption is about, and beside "Up next" that of a photo chosen to come.
   paintLook(card);
   const alert = cq(card, ".fc-ralert");
   const why = renderAlertHtml(frame, looks);
@@ -1282,19 +1802,19 @@ function paintPaper(card, now) {
   // new comparison is up.
   const note = card.cpNote && (card.cpNote.tone === "bad" || !frame.comparison) ? card.cpNote : null;
   const block = cq(card, ".cp");
-  // The photo a comparison would be of (the one chosen to come, else the one offered to the frame) may have a look of
-  // its own, which sets its method: that is the one marked "Current" before a comparison is sent.
-  const drawn = data.render?.frames?.[frame.name];
-  const ownLook = frame.photoLooks?.[drawn?.next?.guid ?? drawn?.showing?.guid];
-  keepFocus(block, () => setHtml(block, compareHtml(frame, now, { note, current: ownLook ? looks?.[ownLook]?.dither : undefined })));
+  // The photo a comparison would be of (compareTarget: the one that is to come, else the frame's own) is named in
+  // the block before it is sent. It may have a look of its own, which sets its method: that is the one marked
+  // "Current".
+  const target = compareTarget(frame, data.render?.frames?.[frame.name]);
+  const ownLook = target ? frame.photoLooks?.[target.guid] : undefined;
+  keepFocus(block, () => setHtml(block, compareHtml(frame, now, { note, target, current: ownLook ? looks?.[ownLook]?.dither : undefined })));
   // For the screen reader: the comparison's state, said when it changes (not the state the card appears with).
   const heard = compareLiveText(frame, note);
   if (card.cpSaid !== null && card.cpSaid !== heard) cq(card, ".cp-live").textContent = heard;
   card.cpSaid = heard;
   const form = card.form;
   if (!form) return;
-  const pointer = form.querySelector(".ft-cp");
-  if (pointer) keepFocus(pointer, () => setHtml(pointer, comparePointerHtml(frame)));
+  paintPointer(card);
   // While a comparison is on its way or on the frame, each compared method says which quarter is its own.
   for (const mark of form.querySelectorAll(".mx-q")) {
     const quarter = quarterOf(frame, mark.getAttribute("data-m") ?? "");
@@ -1374,8 +1894,8 @@ function paintSamples(card) {
     const [view, dots] = box.querySelectorAll("img");
     let nopic = false;
     for (const [img, mark, own] of /** @type {Array<[Element|undefined, string, string|null]>} */ ([
-      [view, "data-loaded", ready ? sampleSrc(sample.id, turn) : null],
-      [dots, "data-dots", ready ? sampleSrc(sample.id, turn, true) : null],
+      [view, "data-loaded", ready ? sampleSrc(sample.id, turn, false, sample.geometry) : null],
+      [dots, "data-dots", ready ? sampleSrc(sample.id, turn, true, sample.geometry) : null],
     ])) {
       if (!img) continue;
       let src = own;
@@ -1432,7 +1952,15 @@ function sampleSig(card) {
     frame.comparison?.guid ?? "",
     rendering?.next?.guid ?? "",
     rendering?.showing?.guid ?? "",
+    // (The key of today's render says a crop that was edited too.)
+    rendering?.next?.previewKey ?? "",
+    rendering?.showing?.previewKey ?? "",
     frame.effectiveOrientation?.buffer ?? "",
+    // The crop of the frame's picture and of what comes: a render made anew under its key (a refreshed focus) is
+    // another picture, and the samples are that render too.
+    frame.handed?.geometry ?? "",
+    frame.upcoming?.geometry ?? "",
+    // (Last: askSamples reads it off the end.)
     fine instanceof HTMLDetailsElement && fine.open,
   ]);
 }
@@ -1902,37 +2430,46 @@ function paintRemove(card) {
 }
 
 /**
- * Open or take back the question a card asks before a destructive action: "password" (New password), "remove"
- * (Remove frame), "" for none. A card asks one at a time, so opening one takes the other back, and a Cancel or an
- * Escape can only mean the question in sight.
+ * Open or take back the question a card asks: before a destructive action, "password" (New password) and "remove"
+ * (Remove frame); about its batteries, "kind" (Another kind) and "fresh" (New batteries put in); "" for none. A card
+ * asks one at a time, so opening one takes the other back, and a Cancel or an Escape can only mean the question in
+ * sight.
  *
- * @param {Card} card @param {""|"password"|"remove"} what
+ * @param {Card} card @param {""|"password"|"remove"|"kind"|"fresh"} what
  */
 function askOn(card, what) {
   card.ask = what;
   paintAdmin(card);
   paintRemove(card);
+  paintBatteries(card);
 }
 
+/** The button that opens each of a card's questions: where the keyboard goes back to when the question is taken back. */
+const ASKS = /** @type {Record<string, string>} */ ({ password: "op-password", remove: "remove", kind: "pw-kind", fresh: "pw-fresh" });
+
 /**
- * How the last `set` went, for a frame that owns its settings.
+ * What the settings line says for a frame that owns its settings (the iPad): how the last set went.
  *
- * @param {any} frame @returns {[string, string]} HTML and tone
+ * @param {any} frame
+ * @returns {[string, string, string]} its HTML, its tone, and the words for the screen reader: how the set went,
+ *   without the line's running time, "" where the line only says how changes are made
  */
 function setStatus(frame) {
   const last = frame.lastSet;
-  if (!last) return ["<span>Changes are sent to the frame as you make them.</span>", ""];
-  const keys = esc(Object.keys(last.args ?? {}).map(labelOf).join(", "));
-  if (last.status === "pending") return [`${icon("spinner")}<span>Sent · waiting for the frame to take it (${keys})</span>`, ""];
+  if (!last) return ["<span>Changes are sent to the frame as you make them.</span>", "", ""];
+  const names = Object.keys(last.args ?? {}).map(labelOf).join(", ");
+  const keys = esc(names);
+  if (last.status === "pending") return [`${icon("spinner")}<span>Sent · waiting for the frame to take it (${keys})</span>`, "", `Sent, waiting for the frame to take it (${names})`];
   if (last.status === "done") {
-    const ignored = /** @type {string[]} */ (frame.ignored ?? []);
-    return ignored.length
-      ? [`${icon("alert")}<span>Sent · the frame did not take: ${esc(ignored.map(labelOf).join(", "))}</span>`, "warn"]
-      : [`${icon("check")}<span>Sent · the frame took it ${agoHtml(last.at, "")} (${keys})</span>`, "ok"];
+    const ignored = /** @type {string[]} */ (frame.ignored ?? []).map(labelOf).join(", ");
+    return ignored
+      ? [`${icon("alert")}<span>Sent · the frame did not take: ${esc(ignored)}</span>`, "warn", `Sent, the frame did not take: ${ignored}`]
+      : [`${icon("check")}<span>Sent · the frame took it ${agoHtml(last.at, "")} (${keys})</span>`, "ok", `Sent, the frame took it (${names})`];
   }
   return [
     `${icon("alert")}<span>Not taken (${keys}): the frame was not reachable within 30 s and keeps its values. <button class="link" type="button" data-act="resend" data-name="${esc(frame.name)}">Send again</button></span>`,
     "warn",
+    `Not taken (${names}): the frame was not reachable within 30 s and keeps its values.`,
   ];
 }
 
@@ -1977,24 +2514,37 @@ function paintStatus(card) {
   paintMarks(card);
   let html = "";
   let tone = "";
-  if (saver.busy) html = `${icon("spinner")}<span>${byFrame ? "Sending…" : "Saving…"}</span>`;
-  else if (saver.note) [html, tone] = [`${icon("alert")}<span>${esc(saver.note)}</span>`, "bad"];
-  else if (failed.length)
-    [html, tone] = [`${icon("alert")}<span>Not ${byFrame ? "sent" : "saved"}: ${esc(failed.map(labelOf).join(", "))}</span>`, "bad"];
-  else if (byFrame) [html, tone] = setStatus(frame);
+  // For the screen reader (`said`): how a change went. Not the sentence that stands there while nothing happens,
+  // and never the line's running clock.
+  let said = "";
+  if (saver.busy) [html, said] = [`${icon("spinner")}<span>${byFrame ? "Sending…" : "Saving…"}</span>`, byFrame ? "Sending…" : "Saving…"];
+  else if (saver.note) [html, tone, said] = [`${icon("alert")}<span>${esc(saver.note)}</span>`, "bad", saver.note];
+  else if (failed.length) {
+    said = `Not ${byFrame ? "sent" : "saved"}: ${failed.map(labelOf).join(", ")}`;
+    [html, tone] = [`${icon("alert")}<span>${esc(said)}</span>`, "bad"];
+  } else if (byFrame) [html, tone, said] = setStatus(frame);
   else {
     if (frame.type === "openpaper") {
-      html = `${saver.fresh ? "Saved · " : ""}Changes apply on the frame's next fetch.`;
+      // … and when that is: who changes a setting here is told when the frame takes it (the time is counted down
+      // by the page's ticker; without one, a frame that has not fetched yet, the sentence stands alone).
+      const at = openPaperFetchHtml(frame, Date.now());
+      html = `<span>${saver.fresh ? "Saved · " : ""}Changes apply on the frame's next fetch${at ? `<span class="fs-at">, ${at}</span>` : ""}.</span>`;
       tone = saver.fresh ? "ok" : "";
+      said = saver.fresh ? "Saved. Changes apply on the frame's next fetch." : "";
     }
-    const at = typeof frame.settings?.sync_at === "string" ? ` (${esc(frame.settings.sync_at)})` : "";
-    if (frame.type !== "openpaper") [html, tone] = saver.fresh
-      ? [`${icon("check")}<span>Saved · the frame takes it at its next sync${at}</span>`, "ok"]
-      : [`<span>Changes save as you make them. The frame takes them at its next sync${at}.</span>`, ""];
+    const at = typeof frame.settings?.sync_at === "string" ? ` (${frame.settings.sync_at})` : "";
+    if (frame.type !== "openpaper") [html, tone, said] = saver.fresh
+      ? [`${icon("check")}<span>Saved · the frame takes it at its next sync${esc(at)}</span>`, "ok", `Saved. The frame takes it at its next sync${at}.`]
+      : [`<span>Changes apply at the frame's next sync${esc(at)}.</span>`, "", ""];
   }
   const slot = /** @type {HTMLElement} */ (form.querySelector(".fs-status"));
   slot.className = `fs-status${tone ? ` ${tone}` : ""}`;
   keepFocus(slot, () => setHtml(slot, html));
+  // The line itself is no live region (PIXD-219): its countdown to the frame's next fetch, and the time since an
+  // iPad took a set, change every second, and were read out each time. What is news is said here, once, when it
+  // changes (not what the form shows as it appears); the element stays while the form is built anew.
+  if (card.setSaid !== null && card.setSaid !== said) cq(card, ".fs-live").textContent = said;
+  card.setSaid = said;
 }
 
 /** @param {Card} card @param {any} frame @param {number} now */
@@ -2013,18 +2563,14 @@ function updateCard(card, frame, now) {
   alert.hidden = !frame.state?.error && !wrongDisplay && skipped.length===0;
   setHtml(alert, wrongDisplay ? "This frame reports epd7. OpenPaper L needs epd13." : frame.state?.error ? `${icon("alert")}<span><b>The frame reports an error.</b> ${esc(frame.state.error)}</span>` : skipped.length ? `Skipped after 3 failed decodes: ${skipped.map(p=>esc(p.taken||p.guid)).join(", ")}. Retried when album sync changes them.` : "");
   paintDevice(card, now);
-  const chosen = data.render?.frames?.[frame.name]?.next;
-  // OpenPaper's caption says its render too, and a comparison or a test card when one is up: paintPaper writes it.
-  if (frame.type !== "openpaper")
-    setHtml(
-      cq(card, ".dv-cap"),
-      chosen && typeof chosen === "object"
-        ? nextCaptionHtml(frame, chosen, Number(data.album?.photos) || 0)
-        : captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now),
-    );
+  // What is on the frame now. OpenPaper's caption says its look too, and a comparison or a test card when the frame
+  // has one: paintPaper writes it. What comes next, and when, is beside the picture.
+  if (frame.type !== "openpaper") setHtml(cq(card, ".dv-cap"), captionHtml(frame, data.render?.frames?.[frame.name]?.showing, now));
+  paintNext(card, now);
   paintCommands(card);
   setHtml(cq(card, ".fc-facts"), factsHtml(frame, data.render?.frames?.[frame.name]));
   paintPanel(card, now);
+  paintTry(card, now);
   paintRemove(card);
   const toggle = cq(card, ".fc-toggle");
   // In the Display Admin's pane (PIXD-138) a frame is always open: its settings are the pane's tabs.
@@ -2040,6 +2586,8 @@ function updateCard(card, frame, now) {
     card.hold = false;
     buildForm(card);
   }
+  // The battery, and under the interval's choices the day each lasts until: written into the form as it stands now.
+  paintPower(card, now);
   paintStatus(card);
   // Last: what it writes into the form is written into the form as it stands now.
   if (frame.type === "openpaper") paintPaper(card, now);
@@ -2107,6 +2655,11 @@ function render() {
   const chosen = root.closest("[data-admin-frame]")?.getAttribute("data-admin-frame") ?? null;
   if (chosen !== null)
     for (const el of root.querySelectorAll(".fx-card")) setAttr(/** @type {HTMLElement} */ (el), "data-admin-on", el.getAttribute("data-frame") === chosen ? "" : null);
+  // A battery section that is in sight with this paint has its record asked for now, not a tick later: the curve
+  // and the days under the interval's choices come from it (powerDue has the guards: one question at a time, and
+  // not again within the busy rhythm).
+  if (!document.hidden) for (const card of cards.values()) if (powerDue(card, now)) void askPower(card);
+  goPower();
 }
 
 /** @param {number} now the texts that move with the clock */
@@ -2152,7 +2705,11 @@ function tick() {
     if (card.tryNote && now >= card.tryNote.until) [card.tryNote, stale] = [null, true];
     if (card.adminNote && now >= card.adminNote.until) [card.adminNote, stale] = [null, true];
     if (card.cpNote && now >= card.cpNote.until) [card.cpNote, stale] = [null, true];
+    if (card.power.note && now >= card.power.note.until) [card.power.note, stale] = [null, true];
     if (card.imgState === "failed" && now >= card.retryAt) stale = true;
+    if (card.nx.state === "failed" && now >= card.nx.retryAt) stale = true;
+    // Its battery's record (PIXD-219): asked for while that section is in sight.
+    if (data && !document.hidden && powerDue(card, now)) void askPower(card);
     // OpenPaper's samples (PIXD-190): asked for while its looks are in sight.
     if (data && !document.hidden && samplesDue(card, now)) void askSamples(card);
   }
@@ -2165,6 +2722,8 @@ function tick() {
       button.removeAttribute("data-state");
     }
   if (stale && data) render();
+  // The battery chip's address, when the page was not ready for it at the paint it came with (render ends with it too).
+  goPower();
   if (!document.hidden && asking === 0 && now - lastAskedAt >= pollEvery()) void refresh();
 }
 
@@ -2197,10 +2756,10 @@ async function sendCommand(button, name) {
     const sent = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].sent : command;
     if (own && typeof answer?.warning === "string") say(answer.warning, "bad"); // in effect, not on disk yet (PIXD-158)
     // Short: it is said beside the group's name. That the frame has yet to take it is the status line's.
-    card.cmdNote = { text: own ? slideshowNote(command, answer) : `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000 };
+    card.cmdNote = { text: own ? slideshowNote(command, answer) : `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000, ...atPictureOf(button) };
   } catch (error) {
     button.removeAttribute("data-state");
-    card.cmdNote = { text: `Not sent: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+    card.cmdNote = { text: `Not sent: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000, ...atPictureOf(button) };
   }
   if (button.dataset.state) button.dataset.until = String(Date.now() + 1500);
   await refresh();
@@ -2225,7 +2784,7 @@ async function pickNext(button, name) {
     if (entry) entry.next = answer.next ?? null;
     card.cmdNote = null;
   } catch (error) {
-    card.cmdNote = { text: `Not chosen: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+    card.cmdNote = { text: `Not chosen: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000, ...atPictureOf(button) };
   }
   button.removeAttribute("data-state");
   card.picking = false;
@@ -2337,7 +2896,7 @@ function closeOpen() {
   if (card) {
     const was = card.ask;
     askOn(card, "");
-    cq(card, was === "password" ? '[data-act="op-password"]' : '[data-act="remove"]').focus();
+    cq(card, `[data-act="${ASKS[was]}"]`)?.focus();
     return true;
   }
   return closeLink();
@@ -2382,9 +2941,9 @@ function closeLink() {
  * (`picking`): a double click sends once. When it failed the question stays
  * open, so it can be asked again.
  *
- * @param {string} act @param {Card} card
+ * @param {string} act @param {Card} card @param {Element} [from] the button that asked
  */
-async function openPaperAction(act, card) {
+async function openPaperAction(act, card, from) {
   const name = card.frame.name;
   // Not while the frame is being removed. Opening the question takes back Remove frame's; its Cancel takes back this
   // question and no other.
@@ -2419,11 +2978,22 @@ async function openPaperAction(act, card) {
   } catch (error) {
     const note = /** @type {Note} */ ({ text: reason(error), tone: "bad", until: Date.now() + 10_000 });
     if (admin) card.adminNote = note;
-    else card.tryNote = note;
+    else {
+      // Why a try did not go through is said where it was asked for (PIXD-219). "Try out" unfolds for it at once: its
+      // note is in there, and ten seconds are over before the next overview would unfold it. Asked from Fine-tune
+      // ("Compare on the frame"), it is said beside that button as well: on a phone "Try out" is far above it.
+      card.tryNote = from?.closest(".ft-cp") ? { ...note, at: "fine-tune" } : note;
+      card.tryOpen = true;
+    }
   } finally {
     card.picking = false;
     for (const button of card.el.querySelectorAll(".fp-try button, .fp-admin button")) button.removeAttribute("aria-disabled");
-    if (data) paintPanel(card, Date.now());
+    if (data) {
+      const now = Date.now();
+      paintPanel(card, now);
+      paintTry(card, now);
+      paintPointer(card);
+    }
   }
 }
 
@@ -2496,9 +3066,11 @@ async function onClick(event) {
   else if (act === "album-cancel") closeLink();
   else if (act === "album-clear-no") closeAlbumAsk();
   else if (!card) return;
-  else if (act?.startsWith("op-")) await openPaperAction(act, card);
+  else if (act?.startsWith("op-")) await openPaperAction(act, card, button);
+  // Its batteries (PIXD-219): their kind, and that new ones were put in.
+  else if (act?.startsWith("pw-") && card) await powerAction(act, card, button);
   else if (act === "send") openSendFor(card);
-  else if (act === "sent-remove") await removeDrawn(card, button.dataset.guid ?? "");
+  else if (act === "sent-remove") await removeDrawn(card, button.dataset.guid ?? "", button);
   // OpenPaper's renders (PIXD-190): the comparison once it is up, a failed render tried again, the cache, Fine-tune's reset.
   else if (act === "cp-back" || act === "cp-use") await compareAction(act, card, button);
   else if (act === "rq-retry") await retryRender(card, button.dataset.id ?? "");
@@ -2506,9 +3078,11 @@ async function onClick(event) {
   else if (act?.startsWith("rc-")) await cacheAction(act, card, button);
   else if (act === "ft-reset") await resetLook(card);
   // The caption's way back from a photo's own look (PIXD-193).
-  else if (act === "look-frame") await setDrawnLook(card, button.dataset.guid ?? "", null);
+  else if (act === "look-frame") await setDrawnLook(card, button.dataset.guid ?? "", null, button.closest(".fn") ? "next" : "now");
   // The list of recent picture changes unfolds by itself (a <details>); the card keeps how it stands for the next paint.
   else if (act === "fp-changes") card.changesOpen = !(/** @type {HTMLDetailsElement|null} */ (button.closest("details"))?.open);
+  // … and so does "Try out".
+  else if (act === "fp-try") card.tryOpen = !(/** @type {HTMLDetailsElement|null} */ (button.closest("details"))?.open);
   // Remove frame asks first (its question takes back the password's), and not again while the removal runs.
   else if (act === "remove") {
     if (!card.removing) {
@@ -2572,8 +3146,9 @@ function onInput(event) {
   // "Look for this photo" under an OpenPaper frame's picture (PIXD-193): the drawn photo's own look.
   if (target instanceof HTMLSelectElement && target.classList.contains("fp-look-s")) {
     const shown = cards.get(target.dataset.name ?? "");
-    if (shown && cq(shown, ".fp-look").querySelector("select") === target)
-      void setDrawnLook(shown, target.dataset.guid ?? "", target.value || null);
+    // Only a field that is on the page: one that gave way to another photo's sends nothing.
+    const where = shown ? /** @type {const} */ (["now", "next"]).find((at) => cq(shown, at === "now" ? ".fp-look" : ".fn-look")?.querySelector("select") === target) : undefined;
+    if (shown && where) void setDrawnLook(shown, target.dataset.guid ?? "", target.value || null, where);
     return;
   }
   const form = target.closest("form.fs");
@@ -2583,6 +3158,12 @@ function onInput(event) {
   if (row instanceof HTMLElement) syncRow(row);
   // OpenPaper's picture rows follow each other (a colour picks its look, a method brings its preparation): before the change is read and sent.
   if (card.frame.type === "openpaper" && card.form) syncPicture(card.form, looksOf(), row instanceof HTMLElement ? (row.dataset.key ?? "") : "");
+  // The interval's choices say until when the batteries last with each: the mark follows the choice at once. A number
+  // typed into Custom has its day from pixdcon, asked once the typing rests (powerDue).
+  if (row instanceof HTMLElement && row.dataset.key === "interval_min") {
+    card.power.typedAt = Date.now();
+    paintWhatIf(card, Date.now());
+  }
   // What is typed is a draft: it goes when the field is left or Enter is pressed (onFocusOut, onKeydown) or the page
   // changes (place), never while typing, not even with another row's save (PIXD-146).
   if (typedField(target)) {
@@ -2611,6 +3192,15 @@ const TYPED = new Set(["text", "number", "time", "search", "url", "email", "tel"
  */
 function onFocusOut(event) {
   const target = event.target;
+  // The keyboard leaves a battery's curve: its crosshair goes with it.
+  if (target instanceof HTMLElement && target.closest(".pw-plot") === target) {
+    const card = cards.get(target.closest("[data-frame]")?.getAttribute("data-frame") ?? "");
+    if (card?.power.keys) {
+      [card.power.hover, card.power.keys] = [null, false];
+      paintHover(card);
+    }
+    return;
+  }
   if (!typedField(target) || !(target instanceof HTMLElement)) return;
   commitField(target);
 }
@@ -2630,7 +3220,11 @@ function onKeydown(event) {
   const key = keyboard.key;
   // Enter that confirms an input method's composition (Japanese, Chinese…) is part of typing (Codex round 5 on #83).
   const composing = keyboard.isComposing || keyboard.keyCode === 229;
-  if (key === "Escape" && (closeCacheAsk() || closeAlbumMenu() || closeOpen())) event.preventDefault();
+  // A battery's curve: the arrows move its crosshair.
+  const plot = event.target instanceof HTMLElement && event.target.closest(".pw-plot") === event.target ? event.target : null;
+  const curved = plot ? cards.get(plot.closest("[data-frame]")?.getAttribute("data-frame") ?? "") : undefined;
+  if (curved && stepCurve(curved, key)) event.preventDefault();
+  else if (key === "Escape" && (closeCacheAsk() || closeAlbumMenu() || closeOpen())) event.preventDefault();
   // Enter in a typed field of a settings form: what was typed goes now.
   else if (key === "Enter" && !composing && typedField(event.target) && event.target instanceof HTMLElement && event.target.closest("form.fs")) {
     event.preventDefault();
@@ -2655,6 +3249,18 @@ function onPicture(event) {
       card.retryAt = Date.now() + Math.min(60_000, 4000 * 2 ** (card.imgFails - 1));
     }
     if (data && root?.isConnected) paintDevice(card, Date.now());
+    if (data && root?.isConnected && card.frame.type === "openpaper") paintLook(card);
+  }
+  // The small picture of what comes next: it shows once it is there; one that could not be had is tried again
+  // after a pause that doubles. A picture asked for before the one wanted now can still arrive: that is not the one.
+  else if (img.classList.contains("fn-img")) {
+    const card = cards.get(img.closest("[data-frame]")?.getAttribute("data-frame") ?? "");
+    if (!card || !img.hasAttribute("src") || card.nx.state !== "loading") return;
+    if (!img.complete || (!failed && img.currentSrc !== img.src)) return;
+    const fails = failed ? card.nx.fails + 1 : 0;
+    card.nx = { ...card.nx, state: failed ? "failed" : "ready", fails, retryAt: failed ? Date.now() + Math.min(60_000, 4000 * 2 ** (fails - 1)) : 0, guid: failed ? null : card.nx.want };
+    img.hidden = failed;
+    setAttr(img.parentElement, "data-state", card.nx.state);
     if (data && root?.isConnected && card.frame.type === "openpaper") paintLook(card);
   }
   // The gallery's pictures are its own (gallery.js).
@@ -2759,6 +3365,8 @@ function mount(target) {
   root.addEventListener("keydown", onKeydown);
   root.addEventListener("load", onPicture, true);
   root.addEventListener("error", onPicture, true);
+  root.addEventListener("pointermove", onPointerMove);
+  root.addEventListener("pointerleave", onPointerLeave, true);
   // Pairing requests: their own block with the part's look (.p-frames). place() seats it, with the one listener its clicks get (pairing.js).
   pairing = document.createElement("section");
   pairing.className = "p-frames fx-pairing";

@@ -8,6 +8,8 @@
  * Owner: UI worker.
  */
 
+import { levelOf, powerOf, silent } from "../../frames/battery.js";
+
 /**
  * @typedef {object} DisplayEntry
  * @property {"pixel"|"frame"} kind
@@ -19,8 +21,10 @@
  * @property {string} hardware the hardware, long, for the pane's header
  * @property {string} content what it shows now, in a few words
  * @property {"pixoo"|"ulanzi"|"pad"|"paper"|"openpaper"} look which object it is drawn as (web/frames/devices.css)
- * @property {number|null} battery percent, null without a battery
+ * @property {number|null} battery percent, null without a battery and while its charge is not known
  * @property {boolean} charging
+ * @property {"ok"|"low"|"critical"|"unknown"} [level] a frame's battery: how it stands (battery.js)
+ * @property {boolean} [usb] a frame on USB
  */
 
 /** The heading of the group of displays without a room. */
@@ -48,7 +52,9 @@ export function pixelEntry(view, sceneName) {
 /** @param {any} frame a frame of GET /api/v2/frames @returns {DisplayEntry} */
 export function frameEntry(frame) {
   const paper = Array.isArray(frame.capabilities) && frame.capabilities.includes("images");
-  const pct = Number(frame.state?.battery?.pct);
+  // Its charge as pixdcon reckons it (`power`, PIXD-219: an OpenPaper frame's too), else as the frame itself says.
+  const power = powerOf(frame);
+  const pct = Number(power?.percent ?? NaN);
   return {
     kind: "frame",
     id: `~${frame.name}`,
@@ -60,7 +66,10 @@ export function frameEntry(frame) {
     content: "Photos",
     look: frame.type === "openpaper" ? "openpaper" : paper ? "paper" : "pad",
     battery: Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : null,
-    charging: frame.type === "openpaper" ? frame.state?.charging === true : frame.state?.battery?.charging === true,
+    // (A frame that was not heard of for days: that it charged or was on USB is how it was then, not now.)
+    charging: power?.charging === true && !silent(power),
+    level: levelOf(power),
+    usb: power?.usb === true && !silent(power),
   };
 }
 

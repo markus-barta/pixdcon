@@ -53,6 +53,16 @@
 /* The bolt of a charging frame stands beside its percent: over it, it made that one row taller than the rest. */
 .adm-row-b{display:inline-flex;align-items:center;gap:2px}
 .adm-row-b .i{width:12px;height:12px}
+/* A frame's charge (PIXD-219; battery.js rowBatteryHtml): the battery, filled as far as it is full, and its
+   percentage. Low or almost empty, the battery is amber or red and the figure stands out; the figure keeps the
+   text's own colour, which reads on a chosen row too. */
+.adm-row-b .rb{display:inline-flex;align-items:center;gap:4px;color:var(--text-2)}
+.adm-row-b .rb:is(.warn,.bad){color:var(--text);font-weight:600}
+.adm-row-b .rb.warn .bat{color:var(--warn)}
+.adm-row-b .rb.bad .bat{color:var(--bad)}
+.adm-row-b .bat{width:20px;height:11px;flex:none}
+.adm-row-b .bat-o{fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;opacity:.75}
+.adm-row-b .bat-f{fill:currentColor}
 
 /* ---- the pane ---- */
 .adm-pane{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--card-shadow);padding:24px 28px 32px}
@@ -227,6 +237,12 @@
    sight on every tab: the question before a new password, and the connection sheet that shows it once. Its own rule:
    a browser without :has() drops only this one and shows the group on every tab. */
 .adm-fslot:not([data-admin-tab="advanced"]) .p-frames .fp-admin:not(:has(.fp-pass .fx-confirm,.op-connection)){display:none}
+/* What comes next, what is done every day and the battery are Content's (PIXD-219): Display has the picture's
+   settings beside the frame, Advanced its facts. The frame itself, with what is on it and what waits for it, is
+   there on every tab. */
+.adm-fslot:not([data-admin-tab="shows"]) .p-frames :is(.fp,.pw){display:none}
+.adm-fslot .p-frames .fc-facts{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));padding-top:0;border-top:0}
+.adm-fslot .p-frames .fp-admin-row{grid-template-columns:repeat(auto-fit,minmax(150px,max-content))}
 .adm-fhead{padding-bottom:16px}
 
 /* ---- narrow: the sidebar is the first screen; a display opens full width with a way back ---- */

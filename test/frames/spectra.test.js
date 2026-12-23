@@ -20,12 +20,20 @@ const { openPaperUrl } = await import(
   new URL("../../web/frames/openpaper.js", import.meta.url).href
 );
 /** @type {any} */
-const { chipsHtml, factsHtml, captionHtml } = await import(
+const { chipsHtml, factsHtml } = await import(
   new URL("../../web/frames/parts.js", import.meta.url).href
 );
 /** @type {any} */
 const { formHtml } = await import(
   new URL("../../web/frames/settings.js", import.meta.url).href
+);
+/** @type {any} */
+const { paperCaptionHtml } = await import(
+  new URL("../../web/frames/renders.js", import.meta.url).href
+);
+/** @type {any} */
+const battery = await import(
+  new URL("../../web/frames/battery.js", import.meta.url).href
 );
 import { CLIENT_TYPES, defaultsOf } from "../../src/frames/schema.js";
 
@@ -219,10 +227,20 @@ test("OpenPaper page: URL from opened address and 128-character limit; volts/low
   ])
     assert.ok(form.includes(`data-key="${key}"`), key);
   assert.doesNotMatch(form, /data-key="gamma"/);
-  assert.match(
-    captionHtml(frame, { offered: true, taken: "2026-01-01" }, Date.now()),
-    /Offered to the frame/,
-  );
+  // What it was handed last is all pixdcon knows to be on it (PIXD-219 r2): sent to the frame until the frame
+  // named it at a later fetch, and on the frame now from then. pixdcon cannot see the panel.
+  const handed = { kind: "photo", guid: "A", taken: "2026-01-01", key: "k".repeat(64), look: null, mixing: null, confirmedAt: null };
+  const shown = { showing: { guid: "A", taken: "2026-01-01", offered: true, confirmedAt: null } };
+  assert.match(paperCaptionHtml({ ...frame, handed }, shown), /^<span><b>Sent to the frame<\/b> · taken 1 Jan 2026<\/span>/);
+  assert.match(paperCaptionHtml({ ...frame, handed: { ...handed, confirmedAt: Date.now() } }, shown), /^<span><b>On the frame now<\/b> · taken 1 Jan 2026<\/span>/);
+  assert.doesNotMatch(paperCaptionHtml({ ...frame, handed: null }, shown), /On the frame now|Sent to the frame/, "the photo pixdcon points at was not handed to it");
+  // An answer without `power` (a pixdcon from before PIXD-218): the voltage alone, as the page said it, and no
+  // percentage is made up from it.
+  const { powerChipHtml, powerOf } = battery;
+  const onBattery = { ...frame, state: { ...frame.state, usb: false } };
+  assert.match(powerChipHtml(powerOf(onBattery), Date.now(), "#"), /<span class="num">4\.20 V<\/span><span class="chip-d">low<\/span><\/a>$/);
+  assert.match(powerChipHtml(powerOf(frame), Date.now(), "#"), /<span>On USB<\/span><\/a>$/, "plugged in, its voltage says nothing of its batteries");
+  for (const one of [frame, onBattery]) assert.doesNotMatch(powerChipHtml(powerOf(one), Date.now(), "#"), /%/);
 });
 
 test("OpenPaper connection sheet: copies all three fields, works without clipboard, and dismissal removes the values", async () => {
@@ -381,30 +399,49 @@ test("Spectra comparison: four labelled quarters share exactly one crop, JJN/Sie
   }
 });
 
-test("OpenPaper page: list/card preview identity changes with delivered photo and card mode; password cancellation never writes", async () => {
-  const { openPaperPreview, renewOpenPaperPassword } = await import(
+test("OpenPaper page: list/card preview identity is the render the frame was handed; what comes is drawn beside it; password cancellation never writes", async () => {
+  const { openPaperPreview, openPaperNextPreview, renewOpenPaperPassword } = await import(
     new URL("../../web/frames/openpaper.js", import.meta.url).href
   );
   const frame = { name: "paper", type: "openpaper", settingsRev: 1 };
-  const a = openPaperPreview(frame, { showing: { previewKey: "a" } });
-  const b = openPaperPreview(frame, { showing: { previewKey: "b" } });
+  /** The frame with what it was handed (PIXD-219 r2). @param {string} key @param {Record<string, unknown>} [more] */
+  const has = (key, more = {}) => ({ ...frame, handed: { kind: "photo", guid: "A", key, look: "natural", mixing: null, confirmedAt: null, ...more } });
+  const a = openPaperPreview(has("a"));
+  const b = openPaperPreview(has("b"));
   assert.notEqual(a.src, b.src);
-  assert.match(openPaperPreview(frame, { showing: { guid: "A", previewKey: "a" } }).src, /photo=A&/,
-    "the preview stays bound to A even if the pointer changes before GET");
-  assert.equal(
-    openPaperPreview({ ...frame, testCard: true, cardKey: "card" }, {}).key,
-    "card",
-  );
-  assert.equal(
-    openPaperPreview({ ...frame, testCard: true, cardKey: "comparison" }, {})
-      .key,
-    "comparison",
-  );
-  assert.match(
-    openPaperPreview(frame, { next: { guid: "next", previewKey: "next-key" } })
-      .src,
-    /photo=next&/,
-  );
+  assert.equal(a.src, "/api/v2/frames/renders/a.webp?turn=0", "one render by its key: it is that picture even if the pointer changes before the GET");
+  // Today's render of its photo (the pointer's `previewKey`) is not what the frame has: it does not move the picture.
+  assert.equal(openPaperPreview({ ...has("a"), settingsRev: 2 }).src, a.src);
+  // A card: once the frame fetched it, by the key of that render. A card that is only asked for is not on it.
+  assert.equal(openPaperPreview(has("card-render", { kind: "card", guid: null })).key, "card-render");
+  assert.equal(openPaperPreview({ ...frame, testCard: true, cardKey: "card" }), null, "asked for before the frame's first fetch: nothing is on it");
+  assert.equal(openPaperPreview({ ...has("a"), testCard: true, cardKey: "comparison" }).key, "a");
+  // A photo chosen to come is not on the frame (PIXD-219): the list and the frame's drawing stay with what it has,
+  // and the chosen one is drawn beside it, by its own identity. What comes is pixdcon's word of the frame's next
+  // wake (`upcoming`, round 3): its photo, in the render it gets.
+  /** @param {string|null} guid @param {string} key @param {Record<string, unknown>} [more] */
+  const coming = (guid, key, more = {}) => ({ kind: "photo", guid, key, chosen: false, change: true, why: "step", ...more });
+  assert.equal(openPaperPreview(frame), null, "nothing is on it yet");
+  assert.equal(openPaperPreview(has("a")).key, "a");
+  assert.match(openPaperNextPreview({ ...frame, upcoming: coming("next", "next-key", { chosen: true, why: "choice" }) }).src, /photo=next&r=next-key$/);
+  // The next photo, the chosen one, or the photo it has in other settings. The same render: nothing new.
+  assert.match(openPaperNextPreview({ ...has("a"), upcoming: coming("B", "r2") }).src, /photo=B&r=r2$/);
+  assert.equal(openPaperNextPreview({ ...has("r2", { guid: "B" }), upcoming: coming("B", "r2", { change: false, why: "same" }) }), null);
+  assert.match(openPaperNextPreview({ ...has("a"), upcoming: coming("A", "a2", { why: "anew" }) }).src, /photo=A&r=a2$/, "the same photo, rendered anew");
+  // The render job pixdcon reports (`render`) and the playlist's photo are not what comes: without pixdcon's word
+  // of the next wake, or with its word that nothing new comes, nothing is drawn beside the frame (round 3, 1 and 2).
+  const job = { render: { id: "r2", guid: "B", state: "ready" } };
+  assert.equal(openPaperNextPreview({ ...has("a"), ...job }), null);
+  assert.equal(openPaperNextPreview({ ...has("a"), ...job, upcoming: coming("A", "a", { change: false, why: "test" }) }), null);
+  assert.equal(openPaperNextPreview({ ...has("a"), ...job, upcoming: { kind: null, guid: null, key: null, chosen: false, change: false, why: "none" } }), null);
+  const card = { kind: "card", guid: null, key: "card-render", chosen: false, change: true, why: "card" };
+  const waiting = { ...has("a"), testCard: true, cardKey: "card", upcoming: card };
+  assert.deepEqual([openPaperNextPreview(waiting)?.key, openPaperPreview(waiting)?.key], ["card", "a"], "a card on its way is what comes; the frame still has its photo");
+  const there = { ...waiting, handed: { kind: "card", guid: null, key: "card-render", look: null, mixing: null, confirmedAt: null }, upcoming: { ...card, change: false, why: "same" } };
+  assert.deepEqual([openPaperNextPreview(there), openPaperPreview(there)?.key], [null, "card-render"], "once the frame fetched it the card is on the frame");
+  // The drawing's address names the crop it was handed in, when pixdcon says it (round 3, 5).
+  assert.deepEqual(openPaperPreview(has("a", { geometry: "g1" })), { key: "a&g=g1", src: "/api/v2/frames/renders/a.webp?turn=0&g=g1" });
+  assert.notEqual(openPaperPreview(has("a", { geometry: "g1" })).key, openPaperPreview(has("a", { geometry: "g2" })).key);
   const global = /** @type {any} */ (globalThis);
   const savedFetch = global.fetch;
   let requests = 0,
@@ -436,7 +473,7 @@ test("OpenPaper page: list/card preview identity changes with delivered photo an
   }
 });
 
-test("OpenPaper page wiring: actual sidebar follows showing.previewKey", async () => {
+test("OpenPaper page wiring: actual sidebar follows the render the frame was handed", async () => {
   const { turnOf } = await import(
     new URL("../../web/js/view/displays-model.js", import.meta.url).href
   );
@@ -462,15 +499,20 @@ test("OpenPaper page wiring: actual sidebar follows showing.previewKey", async (
     openPaperPreview,
     turnOf,
   );
-  const frame = {
+  const frame = (/** @type {string} */ handed) => ({
     name: "paper",
     type: "openpaper",
     capabilities: ["images"],
     settingsRev: 1,
-  };
-  const first = thumb(frame);
+    handed: { kind: "photo", guid: "A", key: handed, look: "natural", mixing: null, confirmedAt: null },
+  });
+  const first = thumb(frame("one"));
+  assert.equal(first, "/api/v2/frames/renders/one.webp?turn=0");
+  // The pointer's render of today changes (a setting, a look): the frame has what it had, and so has the sidebar.
   key = "second";
-  assert.notEqual(thumb(frame), first, "sidebar refreshes as the photo steps");
+  assert.equal(thumb(frame("one")), first, "not before the frame fetched");
+  assert.notEqual(thumb(frame("two")), first, "sidebar refreshes as the frame gets another picture");
+  assert.equal(thumb({ ...frame("one"), handed: null }), "", "nothing yet");
 });
 
 // The password action's wiring is driven in test/frames/page.test.js ("frame

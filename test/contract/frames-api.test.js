@@ -2167,6 +2167,35 @@ test("PIXD-190 UI: the queue says what a render is for, outcomes and failures sa
   assert.equal((await s.call("POST", `${s.base}/renders/${failed.id}/retry`)).status, 404);
 });
 
+test("frames: one overview reads the album's list once, with an OpenPaper frame, an Inkplate and an iPad (PIXD-219 round 4)", async (t) => {
+  const s = await paperStack(t);
+  await s.settled();
+  await s.pair("ink", "inkplate", TOKEN_A);
+  await s.pair("pad", "ipad", TOKEN_B);
+  assert.equal((await s.fetchPicture()).status, 200);
+  assert.equal((await s.call("GET", "/api/v2/clients/ink/sync", { token: TOKEN_A })).status, 200);
+  const photos = s.album.photos;
+  let readings = 0;
+  s.album.photos = () => {
+    // (The overview's own readings: an Inkplate's renders are warmed in the background meanwhile, and that job reads
+    // the album for itself.)
+    if (/FramesService\.overview/.test(new Error().stack ?? "")) readings += 1;
+    return photos();
+  };
+  t.after(() => void (s.album.photos = photos));
+  for (const round of [1, 2]) {
+    readings = 0;
+    const { status, body } = await s.call("GET", s.base);
+    assert.deepEqual([status, readings, body.clients.map((/** @type {any} */ c) => c.type).sort()], [200, 1, ["inkplate", "ipad", "openpaper"]], `overview ${round}`);
+    assert.deepEqual([typeof body.render.frames.paper.showing?.guid, typeof body.render.frames.ink, body.clients.find((/** @type {any} */ c) => c.type === "openpaper").upcoming.kind], ["string", "object", "photo"]);
+  }
+  // Nothing of it is kept: a photo that leaves the album is gone from the next overview.
+  s.album.remove("22222222-BBBB-4000-8000-000000000002");
+  readings = 0;
+  const after = (await s.call("GET", s.base)).body;
+  assert.deepEqual([readings, after.render.faces.total], [1, 2]);
+});
+
 test("PIXD-190 UI: samples of the frame's photo in every look and method are the renders choosing them would use; small pictures of a render by its key", async (t) => {
   const s = await paperStack(t);
   await s.settled();
@@ -2186,7 +2215,7 @@ test("PIXD-190 UI: samples of the frame's photo in every look and method are the
   assert.equal(first.guid, frame.render.guid, "the photo of the frame's next picture");
   assert.equal(first.looks.natural.id, frame.render.id, "the selected look is the frame's own render");
   for (const sample of Object.values(first.looks)) {
-    assert.deepEqual(Object.keys(sample).sort(), ["error", "etaMs", "id", "progress", "state"]);
+    assert.deepEqual(Object.keys(sample).sort(), ["error", "etaMs", "geometry", "id", "progress", "state"]);
     assert.match(sample.id, /^[a-f0-9]{64}$/);
   }
   assert.equal(new Set(Object.values(first.looks).map((/** @type {any} */ sample) => sample.id)).size, 9, "nine different renders");
@@ -2195,6 +2224,15 @@ test("PIXD-190 UI: samples of the frame's photo in every look and method are the
   await s.settled();
   const looks = (await s.call("GET", route)).body.looks;
   assert.ok(Object.values(looks).every((/** @type {any} */ sample) => sample.state === "ready" && sample.progress === 1), JSON.stringify(looks));
+  // Each names the crop pixdcon holds its render in (PIXD-219 round 4: with the key that is one picture; a render
+  // made anew under the key, in another crop, has another address); none while it has no render.
+  const cache = /** @type {any} */ (s.frames.openpaper).cache;
+  for (const sample of /** @type {any[]} */ (Object.values(looks))) {
+    assert.equal(typeof sample.geometry, "string");
+    assert.equal(sample.geometry, cache.entries.get(sample.id)?.geometry);
+  }
+  assert.deepEqual([(await s.call("GET", `${s.base}/renders/${looks.vivid.id}.webp?turn=0&g=${looks.vivid.geometry}`)).status, (await s.call("GET", `${s.base}/renders/${looks.vivid.id}.webp?turn=0&g=another-crop`)).status], [200, 404]);
+  assert.equal(first.looks.vivid.geometry, null, "none while it has no render");
 
   // With the methods: in the first two minutes after a start the three expensive ones are not started by a sample.
   const early = (await s.call("GET", `${route}?methods=1`)).body;

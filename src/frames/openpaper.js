@@ -123,7 +123,7 @@ import { LOOKS, RESEARCH, preset } from "./looks.js";
 import { HttpError } from "../core/errors.js";
 import { CLIENT_TYPES } from "./schema.js";
 import { isSent, SENT_POLICY } from "./sent-photos.js";
-import { OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption, pruneModified } from "./clients.js";
+import { OPENPAPER_TEST_MIN_MILLIVOLTS, OPENPAPER_TEST_SLEEP_SECONDS, pixelCaption, pruneModified } from "./clients.js";
 import {
   buildPlaylist,
   framePosition,
@@ -153,6 +153,9 @@ const WAKES = 3;
 const tagOf = (bytes, identity) =>
   `"${createHash("sha256").update(identity).update(bytes).digest("hex")}"`;
 const WARMING_TAG = tagOf(Buffer.alloc(0), "warming");
+/** What an answer that is being written set on a frame's record and takes back when it rolls back (deliver's `old`;
+ * the other writers keep a copy of the whole record): the playback every view reads from `clients.beforeOffer`. */
+const OFFERED = ["current", "retryButton", "playlist", "testCard", "comparisonPhoto", "modified", "wake", "resumeNormal", "normalSince", "nextFetchAt", "pictureActions", "lastPicture", "validatedPicture", "testMode"];
 // Stable across restarts. Reserve seconds 1–4 after the neutral probe's
 // epoch for the four buffer turns of the built-in waiting picture.
 const WAITING_TAGS = [0, 90, 180, 270].map(turn => tagOf(Buffer.alloc(0), `waiting/v1/${turn}`));
@@ -734,6 +737,171 @@ export class OpenPaperFrames {
       index: this.numbering().findIndex((p) => p.guid === guid) + 1,
       handed: false,
       ...(photo.frame === undefined ? {} : { sent: true }),
+    };
+  }
+  /** What the frame was handed last, and whether it has said so since (PIXD-219): all the page may say is on the frame.
+   * `showing` is the pointer's photo as today's settings render it, which a sleeping frame does not have after a
+   * change; and a card that was asked for is not the card the frame holds. The render pixdcon gave it says which
+   * picture that was and in which look, while the cache has it; the frame confirms it when it names it at its next
+   * fetch (its validator). A photo that is gone (a sent photo that was removed, an album photo that left the album)
+   * is not named again and its render is not pointed to: it is on the panel until the frame fetches, not in the page.
+   * Nor is a render that the cache holds under the same key in another crop by now (a refreshed focus): those are
+   * other pixels than the frame got, and what the frame confirmed is not theirs.
+   * @param {string} name @param {import("./clients.js").Playback} [c] the committed state (not an offer that may still roll back), as every view reads it
+   * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: true, key: string|null, geometry: string|null, look: string|null, mixing: string|null, confirmedAt: number|null}|null}
+   *   null: nothing was handed yet. kind null: a card whose render is not kept any more. guid null: a card, or a photo that
+   *   is gone. key null (with geometry, look and mixing): the render is not kept any more as the frame got it, or is of
+   *   a photo that is gone. geometry: the crop of that render, by its id; with the key it names one picture
+   *   (GET …/renders/<key>.webp?g=<geometry>). */
+  handed(name, c = this.deps.clients.beforeOffer.get(this.client(name)) ?? this.client(name)) {
+    // An old store has only its photo pointer.
+    const last = c.lastPicture ?? (c.current ? { etag: c.current.etag, key: c.current.renderKey, geometry: undefined } : null);
+    if (!last) return null;
+    const entry = last.key ? this.cache.entries.get(last.key) : undefined;
+    const pointed = c.current?.etag === last.etag ? c.current : null;
+    const kind = /** @type {"photo"|"card"|"comparison"|null} */ (entry?.kind ?? (pointed ? "photo" : null));
+    const of = kind === "card" ? undefined : (entry?.guid ?? pointed?.guid);
+    const photo = of === undefined ? undefined : this.photoFor(name, of);
+    // Its render, while pixdcon keeps it as the frame got it (the same crop; an old store did not write that down)
+    // and the photo it is of is still the frame's.
+    const kept = entry && (of === undefined || photo) && (!last.geometry || entry.geometry === last.geometry) ? entry : undefined;
+    return {
+      kind,
+      guid: photo ? photo.guid : null,
+      ...(photo ? (photo.frame === undefined ? { taken: photo.taken } : { sent: /** @type {const} */ (true) }) : {}),
+      key: kept ? kept.key : null,
+      geometry: kept?.geometry ?? null,
+      look: kept?.look ?? null,
+      mixing: kept?.mixing ?? null,
+      confirmedAt: c.validatedPicture?.etag === last.etag ? (c.validatedPicture.validatedAt ?? null) : null,
+    };
+  }
+  /**
+   * What the frame's next timer wake brings, as things stand (PIXD-219 round 3): what the page says beside "Up
+   * next", so that it guesses nothing. It is the decision that wake itself makes (#decision), asked ahead of it
+   * with what such a wake brings along: the time the frame said it fetches next, a timer as its reason, and as its
+   * validator the picture it was handed last. On top of that the two cases in which a wake is answered with 304
+   * to that validator (deliver): the render it would get is the one it has, by key and crop, or test mode holds
+   * what it has until the page asks for something.
+   *
+   * Nothing is selected, committed, rendered or saved here, and no wake asks this. What it cannot know is what the
+   * wake brings itself: a sensor turn, another power reading than its last (which decides whether test mode
+   * holds), a frame that lost its picture or never got the last answer (no validator, or an older one), a render
+   * that is not there in time (the frame then keeps its picture and asks again).
+   * test/frames/openpaper.test.js holds it against the real following wake of every row of its wake matrix.
+   *
+   * @param {string} name
+   * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: true, key: string|null, job: string|null, standIn: string|null,
+   *   geometry: string|null, chosen: boolean, change: boolean, why: "none"|"same"|"paused"|"stays"|"test"|"card"|"choice"|"first"|"step"|"gone"|"anew"}}
+   *   kind null: there is no picture it may show, and it keeps what it has. guid null: a test card (or none). key: the
+   *   render it is to get. job: the render that is made for it, as the render job is named (`renderStatus`'s id): the
+   *   same but while a stand-in goes out for a render that failed three times. standIn: the render it gets first
+   *   while `key`'s is not made yet, and `key` at the fetch after (a frame that names no picture, at its first
+   *   fetch, with a research method); null where none can go out. geometry: the crop that render is in, as it is
+   *   known now. chosen: it is the photo chosen in the page (the playlist's own `next`), also when that is the photo
+   *   the frame has: then no change comes, but that wake takes the choice and the photo's time starts anew. change
+   *   false: that wake is answered with 304 and the panel stays as it is. why, without a change: none (no picture to
+   *   show), paused, stays (a sent photo that stays until it is removed), test (test mode holds it: a photo, or a
+   *   card that waits), same (the picture it has is the one it gets); with one: card, choice, first (its first
+   *   photo), step (its order goes on), gone (the photo of its pointer is no longer its to show, removed or hidden:
+   *   the next one takes its place), anew (the photo of its pointer again: in another render, or after a card).
+   */
+  upcoming(name) {
+    const c = this.client(name);
+    // An answer that is still being written set the playback it carries, and that can roll back: until it is on
+    // disk every view reads the playback before it (clients.beforeOffer; `handed` too), and so does this. What is
+    // then said is the wake that is being answered.
+    const before = /** @type {Record<string, any>|undefined} */ (this.deps.clients.beforeOffer.get(c));
+    const committed = before ? Object.fromEntries(OFFERED.filter((key) => Object.hasOwn(before, key)).map((key) => [key, before[key]])) : {};
+    const at = Math.max(this.deps.clock.now(), (before && Object.hasOwn(before, "nextFetchAt") ? before.nextFetchAt : c.nextFetchAt) ?? 0);
+    // One thing changes of itself until that wake: test mode that is over by then ends as it comes in, before
+    // anything is decided (clients.js refreshOpenPaperMode: a mode the frame fetched in leaves `resumeNormal` and a
+    // new `normalSince`). So does test mode of a frame on batteries too weak for it: the wake goes by the reading it
+    // brings, and this by the one the frame sent last (plugged in since, it would keep the mode).
+    const mode = /** @type {import("./clients.js").ClientRecord["testMode"]} */ (before && Object.hasOwn(before, "testMode") ? before.testMode : c.testMode);
+    const power = /** @type {{usb?: unknown, volts?: unknown}} */ (c.state ?? {});
+    const weak = power.usb === false && typeof power.volts === "number" && power.volts * 1000 < OPENPAPER_TEST_MIN_MILLIVOLTS;
+    const ended = mode && (at >= mode.until || weak) ? { testMode: null, ...(mode.served ? { normalSince: at, resumeNormal: true } : {}) } : {};
+    return this.#as(c, { ...committed, ...ended }, () => this.#foretold(name, c, at));
+  }
+
+  /**
+   * Ask something of a frame's record as it stands in another respect: with the playback that is committed, with
+   * test mode ended. The wake's decision reads all of that off the record itself. So while `ask` runs, and only
+   * then, the record carries `fields`; it is what it was when this returns, also when `ask` throws. `ask` waits
+   * for nothing: no wake, no save and no answer can come in between, and nothing is marked for saving.
+   *
+   * @template T @param {import("./clients.js").ClientRecord} c @param {Record<string, unknown>} fields @param {() => T} ask @returns {T}
+   */
+  #as(c, fields, ask) {
+    const record = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (c));
+    const was = Object.keys(fields).map((key) => /** @type {const} */ ([key, Object.hasOwn(record, key), record[key]]));
+    Object.assign(record, fields);
+    try {
+      return ask();
+    } finally {
+      for (const [key, own, value] of was) {
+        if (own) record[key] = value;
+        else delete record[key];
+      }
+    }
+  }
+
+  /**
+   * `upcoming`, of the record as the wake at `at` finds it (#as).
+   * @param {string} name @param {import("./clients.js").ClientRecord} c @param {number} at
+   * @returns {ReturnType<OpenPaperFrames["upcoming"]>}
+   */
+  #foretold(name, c, at) {
+    // As a wake starts: from the playback as it stands (current()).
+    const base = { current: c.current, playlist: c.playlist, choiceId: c.choiceId, cardId: c.cardId,
+      testCard: c.testCard, comparisonPhoto: c.comparisonPhoto, resumeNormal: c.resumeNormal };
+    // (Old test-mode stores can use their photo pointer once, as deliver reads it.)
+    const lastPicture = c.lastPicture ??
+      (!c.testCard && c.current && c.current.settingsRev === c.rev ? { etag: c.current.etag, pictureRevision: 0 } : null);
+    const validator = lastPicture?.etag;
+    const decision = this.#decision(name, /** @type {any} */ ({ at, base }), "timer", validator, false, at);
+    const { guid, card } = decision;
+    if (!guid) return { kind: null, guid: null, key: null, job: null, standIn: null, geometry: null, chosen: false, change: false, why: "none" };
+    // (The album in its order once, for both requests: each would sort it for itself.)
+    const as = { numbering: this.numbering() };
+    const wanted = this.request(name, guid, card, false, as);
+    const failed = this.fallback(wanted);
+    const fast = () => this.request(name, guid, card, true, as);
+    const effective = failed ? fast() : wanted;
+    const shape = this.geometryFor(name, guid, card);
+    // A frame that names no picture (its first fetch) gets the method until now at once while the render of a
+    // research method is not made yet, and that render at its next fetch (deliver's `upgrade`).
+    const standIn = !validator && !failed && wanted.kind !== "comparison" && RESEARCH.includes(wanted.mixing) ? fast().key : null;
+    // The validator of what it was handed makes that picture the validated one as the wake comes in (current()).
+    const named = !validator ? null : validator === c.lastPicture?.etag ? c.lastPicture
+      : validator === c.validatedPicture?.etag ? c.validatedPicture : null;
+    const known = !!validator && c.modified?.[validator] !== undefined;
+    const same = known && named?.key === effective.key && !!shape && shape === named.geometry && !named.upgrade;
+    const testing = !!c.testMode;
+    const held = known && !same && decision.held && testing && !c.resumeNormal && !c.lastPicture?.upgrade &&
+      (card || lastPicture?.etag === c.current?.etag) && lastPicture?.pictureRevision === (c.pictureRevision ?? 0);
+    const change = !same && !held;
+    const { choice, current } = this.playback(name);
+    // The playlist's own choice, whether or not it is another picture than the frame has: chosen again, the photo
+    // it has brings no change, but that wake takes the choice and the photo's time starts anew.
+    const chosen = !card && choice !== null && guid === choice;
+    const moved = decision.playlist !== c.playlist;
+    const why = card ? (change ? "card" : held ? "test" : "same")
+      : !change ? (c.paused ? "paused" : this.stays(name, guid) ? "stays" : testing ? "test" : "same")
+        : chosen ? "choice" : !c.current ? "first" : !moved ? "anew" : current === null ? "gone" : "step";
+    const photo = wanted.kind === "card" ? undefined : this.photoFor(name, guid);
+    return {
+      kind: wanted.kind,
+      guid: photo ? photo.guid : null,
+      ...(photo ? (photo.frame === undefined ? { taken: photo.taken } : { sent: /** @type {const} */ (true) }) : {}),
+      key: effective.key,
+      job: wanted.key,
+      standIn,
+      geometry: shape ?? null,
+      chosen,
+      change,
+      why,
     };
   }
   numbering() {

@@ -74,7 +74,7 @@ export function registerFrameRoutes(server, frames) {
   /** @param {string} name */
   const frameView = (name) => {
     const view=clients.view(name);
-    return view.type==="openpaper" ? {...view,render:frames.openpaper.renderStatus(name),comparison:frames.renders.comparison(name)} : view;
+    return view.type==="openpaper" ? {...view,render:frames.openpaper.renderStatus(name),comparison:frames.renders.comparison(name),handed:frames.openpaper.handed(name),upcoming:frames.openpaper.upcoming(name)} : view;
   };
 
   /**
@@ -279,7 +279,7 @@ export function registerFrameRoutes(server, frames) {
 
   server.route("GET", "/api/v2/frames", async () => server.answer(await frames.overview()), {
     summary: "Album status and sync progress, newest photos, face and render progress, frames with their settings schema and state, open pairing requests, left-out photos",
-    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken; an iPad also photoGuid: the album photo it reports, null when the album has none of that id), pairing, hidden: [{guid, scope, at, taken}]}",
+    ok: "{album: {set, url, source, sourceLabel, transitioning, lastSyncAt, lastOkAt, lastError, photos, syncing, progress, recent}, render: {faces, frames}, zone, types, clients (each with commands: what POST …/commands takes for it; an Inkplate and an OpenPaper also paused and pauseTaken; an OpenPaper also handed: what it was handed last, {kind: photo|card|comparison|null, guid, taken?, sent?, key, geometry, look, mixing, confirmedAt} with the render's key and crop (GET …/renders/<key>.webp?g=<geometry>; null when it is cached no more as the frame got it, or its photo is gone, as guid is then) and when the frame confirmed it at a later fetch (null: handed, not confirmed), null before its first picture; upcoming: what its next timer wake brings, by the decision that wake makes, {kind: photo|card|comparison|null, guid, taken?, sent?, key, job, standIn, geometry, chosen, change, why} (key: the render it gets; job: the render made for it, render.id when that job is its own; standIn: the render it gets first while key's is not made, at a first fetch; geometry: that render's crop; chosen: the playlist's own choice, also of the photo it has; change false: that wake is answered with 304; why none|same|paused|stays|test without a change, card|choice|first|step|gone|anew with one; kind null: no picture it may show); an iPad also photoGuid: the album photo it reports, null when the album has none of that id), pairing, hidden: [{guid, scope, at, taken}]}",
   });
 
   server.route(
@@ -516,11 +516,20 @@ export function registerFrameRoutes(server, frames) {
   server.route("GET", "/api/v2/frames/clients/:name/power", (ctx) => {
     checkName(ctx.params.name);
     const client = clients.get(ctx.params.name);
-    return server.answer({ power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name, client.type) });
+    // ?intervals=30,60,180: when it would be empty with each of them (PIXD-219). The page shows these beside the choices
+    // of the interval and reckons none itself. (An empty list asks about none: a frame's page without such choices.)
+    const asked = ctx.query.get("intervals");
+    const list = asked === null ? null : asked === "" ? [] : asked.split(",").map((one) => (/^\d{1,4}$/.test(one) ? Number(one) : NaN));
+    if (list && (list.length > 12 || list.some((minutes) => !(minutes >= 5 && minutes <= 1440))))
+      throw new HttpError(400, "invalid_request", "intervals is a list of at most 12 whole minutes from 5 to 1440, separated by commas");
+    return server.answer({
+      power: clients.power.of(ctx.params.name, client), points: clients.power.curve(ctx.params.name, client.type),
+      ...(list ? { intervals: clients.power.intervals(ctx.params.name, client, list) } : {}),
+    });
   }, {
-    summary: "A frame's battery: what is left, what a wake-up and a picture cost, when it is likely empty, and the record it rests on (PIXD-218)",
-    ok: "{power: as in the frame view, points: [{at, volts, percent, usb, drew}]}, oldest first, at most 400",
-    errors: "404 unknown_client",
+    summary: "A frame's battery: what is left, what a wake-up and a picture cost, when it is likely empty, and the record it rests on (PIXD-218). ?intervals=<minutes,…> (at most 12, each 5 to 1440; none: an empty list): also when it would be empty with each of these intervals, the frame otherwise as it is set",
+    ok: "{power: as in the frame view, points: [{at, volts, percent, usb, drew}], oldest first, at most 400, intervals?: [{interval_min, empty: {likely, from, to}|null}] in the order asked; empty null where it is not reckoned (a frame that tells its own percentage, no kind of batteries, on USB)}",
+    errors: "400 invalid_request, 404 unknown_client",
   });
 
   server.route("POST", "/api/v2/frames/clients/:name/power", async (ctx) => {
@@ -591,17 +600,21 @@ export function registerFrameRoutes(server, frames) {
     if (consumer !== null && !CONSUMER.test(consumer)) throw new HttpError(400, "invalid_request", "consumer is 8 to 64 letters, digits, dashes or underscores");
     for (const key of ctx.query.keys()) if (key !== "methods" && key !== "consumer") throw new HttpError(400, "invalid_request", "Unknown query parameter");
     return server.answer(await frames.renders.samples(ctx.params.name, methods === "1", consumer ?? ""));
-  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and holds them for the asking page (?consumer=<what the page calls itself>) for 15 s, renewed by asking again; a sample render that no page and no frame needs any more stops. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, state, progress, etaMs, error}}, methods?: {<dither>: {…}}}", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
+  }, { summary: "The OpenPaper frame's photo in every look, with ?methods=1 in every mixing method too: the key and state of each render. Starts the missing renders at background priority (memory guard, failure backoff; the research methods not in the first two minutes after a start) and holds them for the asking page (?consumer=<what the page calls itself>) for 15 s, renewed by asking again; a sample render that no page and no frame needs any more stops. Changes nothing for the frame", ok: "{guid, taken, turn, looks: {<look>: {id, geometry, state, progress, etaMs, error}}, methods?: {<dither>: {…}}} (geometry: the crop the cache holds that render in, null while it has none; GET …/renders/<id>.webp?g=<geometry> is that picture alone)", errors: "400 invalid_request, 404 no_images | unknown_client, 409 wrong_type" });
 
   server.route("GET", "/api/v2/frames/renders/:file", async (ctx) => {
     const match = /^([a-f0-9]{64})\.(webp|png)$/.exec(ctx.params.file);
     if (!match) throw new HttpError(404, "unknown_render", "No such render in the cache");
     const turn = ctx.query.get("turn") ?? "0";
     if (!["0", "90", "180", "270"].includes(turn)) throw new HttpError(400, "invalid_request", "turn is 0, 90, 180 or 270");
-    const bytes = await frames.renders.picture(match[1], match[2] === "png", /** @type {0|90|180|270} */ (Number(turn)));
+    // ?g=<crop>: that render in that crop alone (a frame view's handed.geometry). The cache can hold another render
+    // under the same key by now; that one is not the picture asked for.
+    const crop = ctx.query.get("g");
+    if (crop !== null && !/^[A-Za-z0-9_-]{1,64}$/.test(crop)) throw new HttpError(400, "invalid_request", "g is a render's crop as a frame view names it");
+    const bytes = await frames.renders.picture(match[1], match[2] === "png", /** @type {0|90|180|270} */ (Number(turn)), crop);
     return sendBinary(ctx, bytes, match[2] === "png" ? "image/png" : "image/webp",
       frames.renders.keepable(match[1], Number(turn)) ? "private, max-age=31536000, immutable" : "private, no-store");
-  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots, taken where the picture has dots to show. The address says all of it: cacheable for good, unless it is of a sent photo, which can be removed (no-store). Made a few at a time behind every frame's fetch: 503 while too many wait or the renderer is busy (ask again)", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render, 503 render_pending" });
+  }, { summary: "A small picture of a cached OpenPaper render, upright by ?turn (the frame's buffer turn): <key>.webp the panel from a distance (long side 640 px), <key>.png 28 × 28 of its ink dots, taken where the picture has dots to show. With ?g=<crop> (a frame view's handed.geometry) only that render in that crop: 404 once the cache holds another one under the key (a refreshed focus). The address says all of it: cacheable for good, unless it is of a sent photo, which can be removed (no-store). Made a few at a time behind every frame's fetch: 503 while too many wait or the renderer is busy (ask again)", ok: "image/webp | image/png", errors: "400 invalid_request, 404 unknown_render, 503 render_pending" });
 
   server.route("POST", "/api/v2/frames/renders/:key/retry", async (ctx) => {
     if (!/^[a-f0-9]{64}$/.test(ctx.params.key)) throw new HttpError(404, "unknown_render", "No failed render with that key");

@@ -18,7 +18,7 @@ import test from "node:test";
 // does not follow, as the device app's pages are in the client tests. What
 // these tests call needs no DOM.
 /** @type {any} */
-const { captionHtml, chipsHtml, factsHtml, nextCaptionHtml, presence } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
+const { captionHtml, chipsHtml, factsHtml, frameNext, headChipsHtml, nextCaptionHtml, presence, statusHtml } = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */
 const { bandHtml, formHtml, labelOf, syncRow, valueText } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
@@ -26,6 +26,8 @@ const NOW = new Date("2026-12-02T21:50:00+01:00").getTime();
 const MIN = 60_000;
 /** Text of a piece of HTML. @param {string} html */
 const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+/** What "Up next" says: its when, and its lines. @param {{when: string, html: string}} next @returns {[string, string]} */
+const said = (next) => [text(next.when), text(next.html)];
 
 /** @param {any} [state] @param {any} [more] @returns {any} an iPad as GET /api/v2/frames lists it */
 const ipad = (state = {}, more = {}) => ({ name: "ipad-mini", type: "ipad", capabilities: ["commands"], commands: ["next", "prev", "pause", "resume", "set"], settingsBy: "frame", schema: {}, settings: {}, ignored: [], state, lastSeenAt: NOW - MIN, ...more });
@@ -40,38 +42,62 @@ test("frames parts: an iPad reports every 5 minutes, so it is online until a rep
   assert.deepEqual([presence(inkplate({}, { lastSeenAt: NOW - 25 * 60 * MIN }), NOW).label, presence(inkplate({}, { lastSeenAt: NOW - 27 * 60 * MIN }), NOW).label], ["Asleep", "Overdue"]);
 });
 
-test("frames parts: the iPad's caption says since when the photo is up and when the next comes, or that the show stands for the night; every field is optional", () => {
+test("frames parts: under an iPad's picture is the photo that is up, its place and since when; beside it when the next comes, or why the show stands; every field is optional", () => {
   const photo = { id: "2B0FCD6F", taken: "2023-08-20", shownAt: NOW - 2 * MIN };
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW + 61 * MIN }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · next 22:51");
-  // Paused is the slideshow chip's word; the caption does not say it a second time, and it is no fault.
-  assert.equal(text(captionHtml(ipad({ playing: false, screen: "on", photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
-  assert.equal(text(captionHtml(ipad({ playing: false, screen: "dim", photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (dim)");
-  assert.equal(text(captionHtml(ipad({ playing: false, screen: "off", photo: { taken: "2023-08-20" } }), undefined, NOW)), "Taken 20 Aug 2023 night (screen off)");
+  // Each thing in one place (PIXD-219): under the picture what is on the frame now, beside it what comes and when.
+  const playing = ipad({ playing: true, screen: "on", photo, nextAt: NOW + 61 * MIN, position: { index: 14, total: 192 } }, { settings: { order: "random" } });
+  assert.equal(text(captionHtml(playing, undefined, NOW)), "On the frame now · taken 20 Aug 2023 · 15/192 since 21:48");
+  assert.deepEqual(said(frameNext(playing, undefined, NOW)), ["22:51", "The next photo, shuffled"]);
+  assert.doesNotMatch(captionHtml(playing, undefined, NOW), /next|22:51/, "when the next comes is said once, beside the picture");
+  // Paused is a state, never a fault: the one word where the time would stand. Under the picture nothing says it again.
+  const paused = ipad({ playing: false, screen: "on", photo });
+  assert.equal(text(captionHtml(paused, undefined, NOW)), "On the frame now · taken 20 Aug 2023 since 21:48");
+  assert.deepEqual(said(frameNext(paused, undefined, NOW)), ["Paused", "No change on its own"]);
+  assert.deepEqual(said(frameNext(ipad({ playing: false, screen: "dim", photo }), undefined, NOW)), ["Paused", "Night (dim)"]);
+  assert.deepEqual(said(frameNext(ipad({ playing: false, screen: "off", photo: { taken: "2023-08-20" } }), undefined, NOW)), ["Night", "Night (screen off)"]);
   // A frame of an older release: only what it reports.
-  assert.equal(text(captionHtml(ipad({ playing: true, photo: { taken: "2023-08-20" } }), undefined, NOW)), "Taken 20 Aug 2023");
+  assert.equal(text(captionHtml(ipad({ playing: true, photo: { taken: "2023-08-20" } }), undefined, NOW)), "On the frame now · taken 20 Aug 2023");
+  assert.deepEqual(said(frameNext(ipad({ playing: true, photo: { taken: "2023-08-20" } }), undefined, NOW)), ["", "The next photo"]);
   assert.equal(captionHtml(ipad({ playing: true }), undefined, NOW), "");
   assert.equal(captionHtml(ipad({}), undefined, NOW), "");
-  // Another day: the time says which.
-  assert.match(text(captionHtml(ipad({ playing: true, photo: { shownAt: NOW - 24 * 60 * MIN }, nextAt: NOW + 24 * 60 * MIN }), undefined, NOW)), /^since yesterday 21:50 · next tomorrow 21:50$/);
+  assert.deepEqual(frameNext(ipad({}), undefined, NOW), { when: "", html: "", photo: null }, "a frame that says nothing of its show has no \"next\"");
+  // Another day: the time says which; beside the picture its day stands before the clock.
+  const far = ipad({ playing: true, photo: { shownAt: NOW - 24 * 60 * MIN }, nextAt: NOW + 24 * 60 * MIN });
+  assert.equal(text(captionHtml(far, undefined, NOW)), "On the frame now since yesterday 21:50");
+  assert.equal(frameNext(far, undefined, NOW).when, '<span>tomorrow</span><b class="num">21:50</b>');
 });
 
 test("frames parts: a time the frame announced that has passed is not shown: no 'next 08:04' at 08:10, no night 'until' that is over, no e-paper 'next change' gone by", () => {
   const photo = { taken: "2023-08-20", shownAt: NOW - 2 * MIN };
   // The iPad went offline, or its timer ran late: its last next_at is behind us.
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW - 6 * MIN }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48", "due this very moment is not ahead");
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, nextAt: NOW + 1000 }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · next 21:50");
+  assert.equal(frameNext(ipad({ playing: true, screen: "on", photo, nextAt: NOW - 6 * MIN }), undefined, NOW).when, "");
+  assert.equal(frameNext(ipad({ playing: true, screen: "on", photo, nextAt: NOW }), undefined, NOW).when, "", "due this very moment is not ahead");
+  assert.equal(frameNext(ipad({ playing: true, screen: "on", photo, nextAt: NOW + 1000 }), undefined, NOW).when, '<b class="num">21:50</b>');
   // A night whose end has passed while the screen still reports dark: the night, without an end in the past.
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: NOW - MIN, photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off)");
+  assert.deepEqual(said(frameNext(ipad({ playing: true, screen: "off", nightUntil: NOW - MIN, photo }), undefined, NOW)), ["Night", "Night (screen off)"]);
   // The e-paper estimate: a next change gone by is dropped as well.
   const at = { taken: "2023-08-18", estimated: true, confirmedAt: NOW - 5 * MIN, nextChangeAt: NOW - MIN };
-  assert.match(text(captionHtml(inkplate(), at, NOW)), /^Probably showing · taken 18 Aug 2023 confirmed[^·]*$/);
+  assert.equal(frameNext(inkplate(), { showing: at }, NOW, 196).when, "");
+  assert.equal(text(captionHtml(inkplate(), at, NOW)), "Probably showing · taken 18 Aug 2023 confirmed");
 });
 
-test("frames parts: an e-paper frame's caption says what pixdcon knows of the picture it is at", () => {
+test("frames parts: an e-paper frame's caption says what pixdcon knows of the picture it is at; when it changes next, and when it syncs, stand beside it", () => {
   const at = { id: "x", taken: "2023-08-18", estimated: true, confirmedAt: NOW - 15 * MIN, nextChangeAt: NOW + 44 * MIN };
-  assert.match(text(captionHtml(inkplate(), at, NOW)), /^Probably showing · taken 18 Aug 2023 confirmed · next change 22:34$/);
+  assert.equal(text(captionHtml(inkplate(), at, NOW)), "Probably showing · taken 18 Aug 2023 confirmed");
   assert.match(text(captionHtml(inkplate(), { ...at, estimated: false }, NOW)), /^On the frame now · taken 18 Aug 2023/);
+  assert.doesNotMatch(captionHtml(inkplate(), at, NOW), /next change|22:34/, "the next change is said once, beside the picture");
+  // Beside it: the time of the next change, that its own order goes on, and when it syncs (which is when it takes
+  // what is changed here).
+  const ink = inkplate({}, { settings: { sync_at: "03:30", order: "date" } });
+  assert.deepEqual(said(frameNext(ink, { showing: at, next: null }, NOW, 196)), ["22:34", "The next photo by date Next sync 03:30"]);
+  assert.deepEqual(frameNext(ink, { showing: at, next: null }, NOW, 196).photo, null, "which photo follows is the frame's own matter");
+  // Paused, and the frame has it: the one word, no time. A pause that waits for its sync is the status line's: until
+  // then the frame goes on as it does.
+  assert.deepEqual(said(frameNext({ ...ink, paused: true, pauseTaken: true }, { showing: at }, NOW, 196)), ["Paused", "No change on its own Next sync 03:30"]);
+  assert.deepEqual(said(frameNext({ ...ink, paused: true, pauseTaken: false }, { showing: at }, NOW, 196)), ["22:34", "The next photo by date Next sync 03:30"]);
+  assert.match(statusHtml({ ...ink, paused: true, pauseTaken: false }), /<b>Pause<\/b><span>waiting for the sync<\/span>/);
+  // No album, or an empty one: nothing comes.
+  assert.deepEqual(frameNext(ink, { showing: null, next: null }, NOW, 0), { when: "", html: "", photo: null });
 });
 
 test("frames parts: the chips say how a frame is: presence, battery, slideshow, and its pictures only while they are rendered", () => {
@@ -112,31 +138,39 @@ test("frames settings: a setting the page has no words for is shown, with a labe
   assert.doesNotMatch(html, /type="submit"|data-act="revert"/);
 });
 
-test("frames parts: the iPad's night (OPS-833): the caption and the chip say it from `screen` and `nightUntil`, never from `playing`, which stays the day's setting", () => {
+test("frames parts: the iPad's night (OPS-833): the page says it from `screen` and `nightUntil`, never from `playing`, which stays the day's setting", () => {
   const until = new Date("2026-12-03T07:00:00+01:00").getTime();
   const photo = { taken: "2023-08-20", shownAt: NOW - 2 * MIN };
   // A dark night: the screen is off, no next photo, `playing` still true.
   const dark = ipad({ playing: true, screen: "off", nightUntil: until, photo, position: { index: 14, total: 192 } });
-  assert.equal(text(captionHtml(dark, undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off) until tomorrow 07:00");
+  assert.deepEqual(said(frameNext(dark, undefined, NOW)), ["Night", "Night (screen off) until tomorrow 07:00"]);
+  // PIXD-219 r2 (11): with its screen off the photo is not what one sees on the frame. It is the last one, and
+  // the caption says why, where the picture is on every tab ("Up next" says the night on Content alone).
+  assert.equal(text(captionHtml(dark, undefined, NOW)), "Last photo · taken 20 Aug 2023 · 15/192 The screen is off");
+  assert.doesNotMatch(captionHtml(dark, undefined, NOW), /On the frame now|since/);
   assert.match(text(chipsHtml(dark, undefined, NOW)), /Night 15 \/ 192$/);
   assert.doesNotMatch(text(chipsHtml(dark, undefined, NOW)), /Playing|Paused/);
   assert.doesNotMatch(chipsHtml(dark, undefined, NOW), /class="chip (?:bad|warn)"/, "a night is no fault");
-  // Dimmed, or woken for a while: the show goes on, the chip says how it is set; the caption says the night and its end.
+  // Dimmed, or woken for a while: the show goes on, so the next photo has its time; the night and its end are said under it.
   const dim = ipad({ playing: true, screen: "dim", nightUntil: until, photo, nextAt: NOW + 3 * MIN });
-  assert.equal(text(captionHtml(dim, undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · next 21:53 · night (dim) until tomorrow 07:00");
+  assert.deepEqual(said(frameNext(dim, undefined, NOW)), ["21:53", "The next photo Night (dim) until tomorrow 07:00"]);
+  assert.equal(text(captionHtml(dim, undefined, NOW)), "On the frame now · taken 20 Aug 2023 since 21:48", "dimmed, the photo is on it");
   assert.match(text(chipsHtml(dim, undefined, NOW)), /Playing$/);
   // After midnight the end is today's: only the time.
   const late = new Date("2026-12-03T01:00:00+01:00").getTime();
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: until }), undefined, late)), "night (screen off) until 07:00");
+  assert.deepEqual(said(frameNext(ipad({ playing: true, screen: "off", nightUntil: until }), undefined, late)), ["Night", "Night (screen off) until 07:00"]);
   // "Night now" at the frame: a dark screen with an end outside the night setting's hours reads the same; nothing here looks at the setting.
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "off", nightUntil: until, photo }, { settings: { night: "off" } }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48 · night (screen off) until tomorrow 07:00");
+  assert.deepEqual(said(frameNext(ipad({ playing: true, screen: "off", nightUntil: until, photo }, { settings: { night: "off" } }), undefined, NOW)), ["Night", "Night (screen off) until tomorrow 07:00"]);
   // By day `nightUntil` alone says nothing.
-  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", nightUntil: until, photo }), undefined, NOW)), "Taken 20 Aug 2023 since 21:48");
-  // Held by the battery ("Bitte laden"): the show waits, so the chip says so, not "Playing" (seen live 2026-12-04 07:15).
+  assert.deepEqual(said(frameNext(ipad({ playing: true, screen: "on", nightUntil: until, photo }), undefined, NOW)), ["", "The next photo"]);
+  // Held by the battery ("Bitte laden"): the show waits, so the page says so, not "Playing" (seen live 2026-12-04 07:15).
   const empty = ipad({ playing: true, screen: "on", held: "battery", photo, position: { index: 72, total: 194 }, battery: { pct: 5, charging: false } });
   assert.match(text(chipsHtml(empty, undefined, NOW)), /Waiting 73 \/ 194$/);
   assert.doesNotMatch(text(chipsHtml(empty, undefined, NOW)), /Playing|Paused/);
-  assert.match(text(captionHtml(empty, undefined, NOW)), /waits for charging$/);
+  assert.deepEqual(said(frameNext(empty, undefined, NOW)), ["Waiting", "Waits for charging"]);
+  // … and its notice to charge it is what the screen shows: the photo under it is the last one.
+  assert.equal(text(captionHtml(empty, undefined, NOW)), "Last photo · taken 20 Aug 2023 · 73/194 The frame waits for charging");
+  assert.equal(text(captionHtml(ipad({ playing: true, screen: "on", photo, position: { index: 72, total: 194 } }), undefined, NOW)), "On the frame now · taken 20 Aug 2023 · 73/194 since 21:48", "by day, playing: as ever");
 });
 
 test("frames settings: the night's choices: a list of minutes and 'morning' reads as such, false and true are a switch that is a boolean", () => {
@@ -166,25 +200,34 @@ test("frames settings: the night's choices: a list of minutes and 'morning' read
 });
 
 test("a photo chosen to come next: which one, when it comes, and the way back to its own order", () => {
-  const ink = { name: "inkplate6", settings: { sync_at: "03:30" } };
+  const ink = { name: "inkplate6", type: "inkplate", capabilities: ["images"], settings: { sync_at: "03:30" }, state: {} };
   const chosen = nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: false }, 196);
-  assert.equal(text(chosen), "Up next · taken 5 Dec 2023 · 57/196 Comes after the next sync (03:30), or at once with a long press on the frame Keep its own order");
+  // Under the block's name ("Up next") it is named as what it is: the photo chosen in the page.
+  assert.equal(text(chosen), "Chosen photo · taken 5 Dec 2023 · 57/196 Comes after the next sync (03:30), or at once with a long press on the frame Keep its own order");
   assert.match(chosen, /data-act="pick" data-step="clear" data-name="inkplate6"/);
   // The way back stands beside the words as an item of its own, apart by a gap: no separator that ends a line when it wraps (PIXD-190 B5).
   assert.match(chosen, /<span class="cap-act"><span>Comes after the next sync \(03:30\), or at once with a long press on the frame<\/span><button class="link"/);
   assert.doesNotMatch(chosen, /·\s*<button|·\s*<\/span>/);
   // Handed with a sync: the frame has it.
   assert.match(text(nextCaptionHtml(ink, { taken: "2023-12-05", index: 57, handed: true }, 196)), /The frame has it; it comes at its next change/);
+  // "Up next" of the frame: these lines, the photo to draw small, and its time once the frame has it (its next
+  // change); before that its sync is when it comes, which its own line says.
+  const showing = { guid: "A", taken: "2023-12-01", estimated: true, nextChangeAt: NOW + 10 * MIN };
+  const waiting = frameNext(ink, { showing, next: { guid: "B", previewKey: "kB", taken: "2023-12-05", index: 57, handed: false } }, NOW, 196);
+  assert.deepEqual([waiting.when, waiting.html, waiting.photo], ["", chosen, { guid: "B", key: "kB" }]);
+  const handed = frameNext(ink, { showing, next: { guid: "B", previewKey: "kB", taken: "2023-12-05", index: 57, handed: true } }, NOW, 196);
+  assert.deepEqual([text(handed.when), handed.photo], ["22:00", { guid: "B", key: "kB" }]);
+  assert.match(text(handed.html), /The frame has it; it comes at its next change Keep its own order Next sync 03:30$/);
 });
 
 test("an iPad held by its battery says the show waits for charging; a dark night says night", () => {
   const ipad = (/** @type {any} */ state) => ({ name: "ipad-mini", type: "ipad", capabilities: ["commands"], state });
   const photo = { taken: "2023-08-20", shownAt: NOW - 5 * MIN };
-  assert.match(text(captionHtml(ipad({ playing: true, screen: "on", held: "battery", photo }), undefined, NOW)), /· waits for charging$/);
-  assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "off", held: "night", photo }), undefined, NOW)), /charging/);
+  assert.deepEqual(said(frameNext(ipad({ playing: true, screen: "on", held: "battery", photo }), undefined, NOW)), ["Waiting", "Waits for charging"]);
+  assert.doesNotMatch(text(frameNext(ipad({ playing: true, screen: "off", held: "night", photo }), undefined, NOW).html), /charging/);
   // Woken in the night with a low battery: dim, and still held by the battery (Codex round 2).
-  assert.match(text(captionHtml(ipad({ playing: true, screen: "dim", held: "battery", photo }), undefined, NOW)), /night \(dim\) · waits for charging$/);
-  assert.doesNotMatch(text(captionHtml(ipad({ playing: true, screen: "on", photo }), undefined, NOW)), /charging/);
+  assert.deepEqual(said(frameNext(ipad({ playing: true, screen: "dim", held: "battery", photo }), undefined, NOW)), ["Waiting", "Night (dim) Waits for charging"]);
+  assert.doesNotMatch(text(frameNext(ipad({ playing: true, screen: "on", photo }), undefined, NOW).html), /charging/);
 });
 
 test("an inkplate with its marks hidden at the frame says so under the picture", () => {
@@ -297,4 +340,52 @@ test("frame settings (PIXD-142): \"Photos from\" says what the chosen value show
   syncRow(/** @type {any} */ (other));
   assert.equal(other.hint.textContent, "old", "a row without value hints keeps its hint");
   assert.doesNotThrow(() => syncRow(/** @type {any} */ (fakeRow("range", { radio: "all" }, false))), "a row without a hint line is fine");
+});
+
+test("frames parts, the head of a frame's page (PIXD-219): where it is and its charge, each once; what it shows and what waits for it is said where the picture is", () => {
+  const href = "#/displays/~paper/battery";
+  const DAY = 86_400_000;
+  /** @param {any} [more] @returns {any} an OpenPaper frame with all its states at once */
+  const paper = (more = {}) => ({
+    name: "paper", type: "openpaper", capabilities: ["images", "battery"], settings: { interval_min: 15 }, state: { volts: 6.43, usb: false, charging: false },
+    lastSeenAt: NOW - 4 * MIN, nextFetchAt: NOW + 11 * MIN, paused: true, pauseTaken: true, testMode: { startedAt: NOW, until: NOW + 10 * MIN },
+    render: { state: "rendering", progress: 0.4 }, pictureActions: [{ kind: "Next photo", status: "pending" }],
+    power: { percent: 70, estimated: true, volts: 6.43, usb: false, charging: false, level: "ok", at: NOW - 4 * MIN, empty: { likely: NOW + 13.5 * DAY } },
+    ...more,
+  });
+  const head = headChipsHtml(paper(), NOW, href);
+  // Two chips, whatever else is going on: the frame's own card has one for each state (chipsHtml), the head says them
+  // elsewhere. (How long ago it was seen is written by the page's ticker: the chip holds its place.)
+  assert.equal(text(head), "Asleep last seen Battery 70 % until about 16 Dec");
+  assert.match(head, new RegExp(`<span class="chip-d">last seen <span class="num" data-ago="${NOW - 4 * MIN}"></span></span></span><a `));
+  assert.equal(head.match(/class="chip[ "]/g)?.length, 2);
+  assert.ok((chipsHtml(paper(), {}, NOW).match(/class="chip[ "]/g)?.length ?? 0) > 3);
+  assert.doesNotMatch(head, /Test mode|Paused|Charging|USB|rendering|V<\/span>/);
+  // The charge is a link to the fuller place on the page; where it is is not.
+  assert.match(head, /^<span class="chip ok">.*<\/span><a class="chip chip-pw" href="#\/displays\/~paper\/battery" title="6\.43 V">.*<\/a>$/);
+  // Low, and almost empty, colour the charge only.
+  assert.match(headChipsHtml(paper({ power: { percent: 17, level: "low", empty: { likely: NOW + 3 * DAY } } }), NOW, href), /<a class="chip chip-pw warn" /);
+  assert.equal(text(headChipsHtml(paper({ power: { percent: 6, level: "critical", empty: { likely: NOW + 1.1 * DAY } } }), NOW, href)), "Asleep last seen Battery 6 % almost empty · about a day left");
+  // pixdcon knows no battery of it: where it is, and nothing else.
+  assert.equal(text(headChipsHtml(paper({ power: null }), NOW, href)), "Asleep last seen");
+  // An answer from before pixdcon reckoned (no `power`): what the frame itself says, in the same chip.
+  const old = paper();
+  delete old.power;
+  assert.equal(text(headChipsHtml(old, NOW, href)), "Asleep last seen Battery 6.43 V");
+  assert.equal(text(headChipsHtml(ipad({ battery: { pct: 98, charging: true } }, { lastSeenAt: NOW - MIN }), NOW, href)), "Online seen Battery 98 % charging");
+  assert.equal(text(headChipsHtml(inkplate({ battery: { pct: 88 } }, { lastSeenAt: NOW - 23 * MIN }), NOW, href)), "Asleep last seen Battery 88 %");
+  assert.equal(headChipsHtml(inkplate({}, { lastSeenAt: NOW - 23 * MIN }), NOW, href).match(/class="chip[ "]/g)?.length, 1, "nothing known of its battery: no chip for it");
+});
+
+test("frames settings (PIXD-219): under the choices of an e-paper frame's interval there is room for the day its batteries last with each; no other row and no other frame has it", () => {
+  const schema = { interval_min: { kind: "int", min: 5, max: 1440, presets: [30, 60, 180, 720, 1440], default: 180 }, caption_inset: { kind: "int", min: 0, max: 200, presets: [0, 36], default: 36 } };
+  const frame = (/** @type {string[]} */ capabilities, /** @type {number} */ interval = 180) => ({ name: "paper", type: "openpaper", capabilities, settingsBy: "server", schema, settings: { interval_min: interval, caption_inset: 36 }, ignored: [], state: {} });
+  const html = formHtml(frame(["images", "battery"]), "fx1", "Europe/Vienna");
+  // Between the choices and Custom's own number: the page fills it (frames.js paintWhatIf), out of sight until it has days to say.
+  assert.match(html, /<div class="ch line" role="radiogroup" aria-labelledby="[^"]+" style="--n:6">.*?<\/div><div class="wi" hidden><\/div><span class="fs-num" hidden>/);
+  assert.equal(html.match(/class="wi"/g)?.length, 1, "the interval's row only");
+  // Custom chosen: its number shows, the room for the days is the same.
+  assert.match(formHtml(frame(["images", "battery"], 15), "fx1", "Europe/Vienna"), /<div class="wi" hidden><\/div><span class="fs-num"><input class="input num"/);
+  // A frame without a battery has no days to say.
+  assert.doesNotMatch(formHtml(frame(["images"]), "fx1", "Europe/Vienna"), /class="wi"/);
 });

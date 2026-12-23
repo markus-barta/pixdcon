@@ -262,6 +262,95 @@ test("frame battery: a frame that reports often is recorded when something chang
   await power.stop();
 });
 
+test("frame battery (PIXD-219): what another interval would do is asked of pixdcon: each date is what powerOf says with that interval, the frame otherwise as it is set; the costs are worked out once", async (t) => {
+  const s = await stack(t);
+  const night = { start: "23:00", end: "07:00" };
+  await s.patch({ interval_min: 15, night });
+  await s.device.wake({ headers: { "X-OpenPaper-USB-Connected": "0", "X-OpenPaper-Battery-Millivolts": "6200" } });
+  // A week of a frame's life as its wake-ups wrote it, ending now.
+  const lived = life([[7, 15, true]], [0.02, 0.055, 0.45], { night: 480 }).points;
+  const shift = s.clock.now() - lived[lived.length - 1].at;
+  const record = { kind: /** @type {const} */ ("alkaline"), since: lived[0].at + shift, points: lived.map((point) => ({ ...point, at: point.at + shift })) };
+  const { power } = s.frames().clients;
+  power.records.set("paper", record);
+  const path = "/api/v2/frames/clients/paper/power";
+  const settings = () => s.frames().clients.get("paper").settings;
+  /** What powerOf says of each interval, the frame as it is. @param {number[]} asked @param {boolean} [paused] @param {number} [choices] */
+  const said = (asked, paused = false, choices = s.frames().openpaper.photos("paper").length) =>
+    asked.map((interval_min) => ({ interval_min, empty: powerOf(record, { type: "openpaper", settings: { ...settings(), interval_min }, paused, now: s.clock.now(), choices })?.empty ?? null }));
+  const asked = [30, 60, 180, 720, 1440, 15, 45];
+  const { body } = await s.call("GET", `${path}?intervals=${asked.join(",")}`);
+  assert.deepEqual(body.intervals, said(asked), "in the order asked, each as powerOf says it");
+  assert.ok(body.intervals.every((/** @type {any} */ one) => one.empty && one.empty.from <= one.empty.likely && one.empty.likely <= one.empty.to));
+  // The frame's own interval is what its view says; a longer one lasts longer.
+  assert.deepEqual(body.intervals[5].empty, body.power.empty);
+  const days = body.intervals.map((/** @type {any} */ one) => (one.empty.likely - s.clock.now()) / DAY);
+  assert.ok(days[5] < days[0] && days[0] < days[6] && days[6] < days[1] && days[1] < days[2] && days[2] < days[3] && days[3] < days[4], String(days));
+  // Its night counts: without one the same interval draws more often and ends sooner.
+  await s.patch({ night: null });
+  const open = (await s.call("GET", `${path}?intervals=30`)).body.intervals;
+  assert.deepEqual(open, said([30]));
+  assert.ok(/** @type {any} */ (open)[0].empty.likely < body.intervals[0].empty.likely);
+  await s.patch({ night });
+  // Its pause counts: a wake-up brings no picture then.
+  await s.call("POST", "/api/v2/frames/clients/paper/commands", { name: "pause" });
+  const held = (await s.call("GET", `${path}?intervals=30,1440`)).body.intervals;
+  assert.deepEqual(held, said([30, 1440], true));
+  assert.ok(/** @type {any} */ (held)[0].empty.likely > body.intervals[0].empty.likely);
+  await s.call("POST", "/api/v2/frames/clients/paper/commands", { name: "resume" });
+  // The photos it may show count: with one alone it draws nothing.
+  const others = s.photos.splice(1);
+  assert.deepEqual((await s.call("GET", `${path}?intervals=30`)).body.intervals, said([30], false, 1));
+  s.photos.push(...others);
+  // Without the question the answer is what it was.
+  assert.deepEqual(Object.keys((await s.call("GET", path)).body), ["power", "points"]);
+  // An empty list asks about none (a frame's page that has no such choices asks so).
+  assert.deepEqual((await s.call("GET", `${path}?intervals=`)).body.intervals, []);
+  // Whole minutes from 5 to 1440, at most 12 of them: anything else is no list.
+  for (const bad of [",", "4", "1441", "30.5", "abc", "30,,60", "-30", "30 60", "30,60,", "0030x", "99999", Array(13).fill(30).join(",")]) {
+    const refused = await s.call("GET", `${path}?intervals=${encodeURIComponent(bad)}`);
+    assert.deepEqual([refused.status, refused.body.code], [400, "invalid_request"], JSON.stringify(bad));
+  }
+  assert.equal((await s.call("GET", `${path}?intervals=${Array(12).fill(5).join(",")}`)).body.intervals.length, 12);
+  assert.equal((await s.call("GET", `${path}?intervals=5,1440`)).status, 200);
+  assert.equal((await s.call("GET", "/api/v2/frames/clients/nobody/power?intervals=30")).status, 404);
+
+  // It is cheap: what a wake-up, a picture and a day cost does not depend on the interval. One answer works it out
+  // once, for the frame's own figures, every interval and the curve; the next one not at all, until the record changes.
+  let worked = 0;
+  power.costOf = (...args) => { worked++; return costOf(...args); };
+  power.costs.clear();
+  power.answers.clear();
+  const twelve = [5, 10, 15, 30, 45, 60, 120, 180, 360, 720, 1000, 1440];
+  const all = (await s.call("GET", `${path}?intervals=${twelve.join(",")}`)).body;
+  assert.equal(worked, 1);
+  assert.deepEqual(all.intervals, said(twelve));
+  assert.ok(all.points.length > 100 && all.points.at(-1).percent === all.power.percent, "the curve ends where the indicator stands");
+  await s.call("GET", `${path}?intervals=30,60`);
+  await s.call("GET", "/api/v2/frames");
+  assert.equal(worked, 1, "the same record: nothing is worked out again");
+  await s.clock.advance(15 * 60_000);
+  await s.device.wake({ headers: { "X-OpenPaper-USB-Connected": "0", "X-OpenPaper-Battery-Millivolts": "5700" } });
+  await s.call("GET", `${path}?intervals=${twelve.join(",")}`);
+  assert.equal(worked, 2, "another wake-up: once more");
+  // A frame that tells its own percentage tells its own time left, whatever its interval; a frame without a record has none.
+  power.told("ink", { at: s.clock.now(), percent: 80, left: 3000 });
+  assert.deepEqual(power.intervals("ink", { type: "inkplate", settings: { interval_min: 60 } }, [30, 60]), [{ interval_min: 30, empty: null }, { interval_min: 60, empty: null }]);
+  assert.deepEqual(power.intervals("nobody", { type: "openpaper", settings: {} }, [30]), [{ interval_min: 30, empty: null }]);
+});
+
+test("frame battery (PIXD-219): near the end another interval's date is no share of the present one: the voltage at which the frame stops depends on its pace", () => {
+  // One reading of 4.14 V on alkaline cells, a picture every 15 minutes, no night: at that pace it sags below the
+  // cut-off at once, so nothing is left; at a slower one it sags less and there are days left. A page that scales the
+  // present date by the daily costs says "today" for every interval (the review's finding 1).
+  const now = START;
+  const record = { kind: /** @type {const} */ ("alkaline"), since: null, points: [{ at: now, volts: 4.14, usb: false, charging: false, tag: "1" }] };
+  const left = (/** @type {number} */ interval_min) => ((powerOf(record, { ...frame, settings: { interval_min, night: null }, now })?.empty?.likely ?? NaN) - now) / DAY;
+  assert.equal(left(15), 0);
+  const days = [30, 180, 720, 1440].map(left);
+  for (const [i, expected] of [0.2, 1.51, 2.8, 3.22].entries()) assert.ok(Math.abs(days[i] - expected) < 0.02, `${days[i]} for ${expected}`);
+});
+
 test("frame battery: a frame with one photo to show wakes and draws nothing; one more, and it draws", async (t) => {
   const s = await stack(t);
   const plan = async () => (await s.call("GET", "/api/v2/frames/clients/paper/power")).body.power.plan.picturesPerDay;

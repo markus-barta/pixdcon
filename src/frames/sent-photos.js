@@ -280,10 +280,11 @@ export class SentPhotos {
   }
 
   /** The album with the sent photos behind it: found by id, listed nowhere.
-   * @param {import("./service.js").AlbumLike} album @returns {import("./service.js").PhotoSource} */
-  behind(album) {
+   * @param {import("./service.js").AlbumLike} album @param {() => import("./service.js").AlbumPhoto[]} [photos] the album's list, as its owner reads it
+   * @returns {import("./service.js").PhotoSource} */
+  behind(album, photos = () => album.photos()) {
     return {
-      photos: () => album.photos(),
+      photos,
       status: () => album.status(),
       photo: (guid) => album.photo(guid) ?? this.photo(guid),
       // The album's sync repairs the files of its own mirror. A sent photo is not in it: nothing may fetch or replace one.
