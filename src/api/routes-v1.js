@@ -22,6 +22,7 @@ import { NotImplementedError } from "../core/todo.js";
 import { HANDLED } from "./http-server.js";
 import {
   deviceCommand,
+  modeCommand,
   devicePatch,
   invalid,
   newDevice,
@@ -510,17 +511,7 @@ export function registerV1Routes(server, deps) {
     "POST /api/mode": async (ctx) => {
       const body = await ctx.body();
       const name = text(body.deviceName, "deviceName");
-      if (
-        typeof body.mode !== "string" ||
-        !["play", "pause", "stop"].includes(body.mode)
-      )
-        throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
-      await deviceCommand(deps, name, () =>
-        deps.state.setMode(
-          name,
-          /** @type {import("../types.js").PlaybackMode} */ (body.mode),
-        ),
-      );
+      await modeCommand(deps, name, async () => body.mode);
       return { ok: true };
     },
     "POST /api/brightness": async (ctx) => {

@@ -232,7 +232,7 @@
       "was": "LiveChannel.handle"
     },
     {
-      "site": "src/api/routes-v1.js:553",
+      "site": "src/api/routes-v1.js:544",
       "id": "route:server.route#1",
       "input": "HTTP requests: questions and commands of pages and of outside callers",
       "metadata": "a write names its device; a settings request carries session and draft; every JSON answer carries X-Pixdcon-Position",
@@ -241,7 +241,7 @@
       "was": "${method} ${path}"
     },
     {
-      "site": "src/api/routes-v2.js:587",
+      "site": "src/api/routes-v2.js:590",
       "id": "work:deps.config.reload#1",
       "input": "HTTP request",
       "metadata": "device identity, session and draft; position header",
@@ -250,7 +250,7 @@
       "was": "${method} ${path}"
     },
     {
-      "site": "src/api/routes-v2.js:615",
+      "site": "src/api/routes-v2.js:618",
       "id": "route:server.route#1",
       "input": "HTTP requests: questions and commands of pages and of outside callers",
       "metadata": "a write names its device; a settings request carries session and draft; every JSON answer carries X-Pixdcon-Position",

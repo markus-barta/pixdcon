@@ -85,6 +85,20 @@
  */
 
 /**
+ * The hours a display is on (PIXD-221), "HH:MM" in the local time of the
+ * process; `to` earlier than `from` is the next day. Never equal.
+ *
+ * @typedef {{from: string, to: string}} ScreenTimes
+ */
+
+/**
+ * @typedef {object} ScreenTimesView
+ * @property {string} from
+ * @property {string} to
+ * @property {"on"|"off"|"by_hand"} now off: outside its hours, so dark. by_hand: outside its hours too, but turned on by hand; until `from`
+ */
+
+/**
  * One device entry of config.json after normalisation. The v1 keys keep their
  * names and meaning (matrix A-042 to A-057); `enabled`, `output` and
  * `supersedes` are v2 keys that v1 ignores.
@@ -106,6 +120,7 @@
  * @property {"awtrix3"|"awtrix-ng"} firmware default "awtrix3" (Ulanzi only): AWTRIX NG speaks its own /api/v1 API
  * @property {boolean} enabled default true; false keeps the entry in the file and does not start the device (A-075)
  * @property {OutputMode|null} output what the file asks for; null = not said, the default applies. The output in effect is `EffectiveDevice.output` (one resolved policy).
+ * @property {ScreenTimes|null} screenTimes the hours the display is on (PIXD-221); null = always
  * @property {{granular?: SceneSuppression, blob?: SceneSuppression}} supersedes bookkeeping written together with a UI choice, one entry per scene layer; only suppressions whose clear is not confirmed yet are in the file
  */
 
@@ -245,6 +260,7 @@
  * @property {PowerCyclePlugin|null} powerCyclePlugin
  * @property {boolean} cleanupLegacyApps
  * @property {"awtrix3"|"awtrix-ng"} [firmware] Ulanzi API; absent = "awtrix3"
+ * @property {ScreenTimes|null} [screenTimes] null or absent = always on
  * @property {Record<string, Record<string, unknown>>} sceneSettings the saved layer as it runs; a blob entry replaces the whole object (A-071)
  * @property {string[]} blobKeys keys of this entry that the blob overlay sets, for the Overlays page; never written to config.json
  */
@@ -366,7 +382,7 @@
  * @typedef {object} DesiredState What a device should do. Every field names its source.
  * @property {SceneResolution} scene
  * @property {SceneChoice} choice
- * @property {{value: PlaybackMode, source: "default"|"mqtt"|"ui", since: IsoTime}} mode default play; "mqtt" = retained control from another client, "ui" = set through this API
+ * @property {{value: PlaybackMode, source: "default"|"mqtt"|"ui"|"times", since: IsoTime}} mode default play; "mqtt" = retained control from another client, "ui" = set through this API, "times" = stop, because it is outside the display's screen times
  * @property {{override: number|null, source: "none"|"mqtt"|"ui", since: IsoTime}} brightness override in percent 1 to 100, null = the scene decides
  * @property {{value: string, source: "config"|"blob"|"overlay"}} address effective host[:port] (D-188); same as `EffectiveDevice.address`
  * @property {boolean} enabled
@@ -426,6 +442,7 @@
  * @property {EffectiveState} effective
  * @property {DeviceHealth} health
  * @property {HistoryView|null} history
+ * @property {ScreenTimesView|null} screenTimes
  */
 
 /**
@@ -470,6 +487,7 @@
  * @property {string[]} blobKeys keys of this device that the blob overlay sets
  * @property {number} settingOverlayCount outside setting overlays on the showing scene ("1 setting from an MQTT overlay")
  * @property {HistoryView|null} history null: the scene the display shows has no past days, or the display shows none (stopped, disabled)
+ * @property {ScreenTimesView|null} screenTimes null: the display has no screen times, it is always on
  * @property {{op: "scene"|"mode"|"brightness"|"retry", target: string|null, startedAt: IsoTime}|null} pending "Switching to …"
  */
 

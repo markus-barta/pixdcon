@@ -32,6 +32,11 @@ export function isDay(value) {
   return dayText(new Date(year, month - 1, day)) === value;
 }
 
+/** @param {unknown} value @returns {value is string} a time of day, written HH:MM */
+export function isTime(value) {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
+
 /** @param {import("../types.js").ConfigDiff} diff @returns {boolean} */
 export function hasDiff(diff) {
   return Object.values(diff).some((value) =>

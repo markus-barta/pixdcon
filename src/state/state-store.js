@@ -76,6 +76,10 @@
  *    (overlay service); in memory only when MQTT is not configured at all,
  *    and for a device in shadow.
  *
+ *  - The hours a display is on (`screenTimes`) are read from the clock and
+ *    never saved as a mode: outside them the desired mode is "stop" with the
+ *    source "times", unless the user stopped the display anyway, or turned
+ *    it on by hand for the rest of the dark hours (screen-times.js, PIXD-221).
  *  - A past day chosen for a scene that has them is in memory only, and
  *    passes (scene-history.js, PIXD-206).
  *
@@ -91,6 +95,7 @@ import { NotImplementedError } from "../core/todo.js";
 import { freeze } from "../core/values.js";
 import { resolveScene } from "./precedence.js";
 import { SceneHistory } from "./scene-history.js";
+import { ScreenTimes } from "./screen-times.js";
 
 /** @typedef {import("../types.js").DeviceState} DeviceState */
 /** @typedef {import("../types.js").DeviceView} DeviceView */
@@ -134,6 +139,10 @@ export class StateStore extends EventEmitter {
     this.unwire = [];
     this.ended = false;
     this.history = new SceneHistory({
+      clock: deps.clock,
+      changed: (name) => this.compute(name),
+    });
+    this.screenTimes = new ScreenTimes({
       clock: deps.clock,
       changed: (name) => this.compute(name),
     });
@@ -198,6 +207,12 @@ export class StateStore extends EventEmitter {
       if (!this.active) return;
       for (const name of devices) this.compute(name);
     };
+    // Whoever stops a display that was turned on by hand: a later play from
+    // elsewhere does not bring it back in the dark hours (PIXD-221).
+    /** @param {{device: string}} event */
+    const stoppedOutside = ({ device }) => {
+      if (this.active && this.screenTimes.release(device)) this.compute(device);
+    };
     const registryChanged = () => {
       if (!this.active) return;
       for (const name of this.states.keys()) this.compute(name);
@@ -208,11 +223,13 @@ export class StateStore extends EventEmitter {
     };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
+    this.deps.overlays.on("stop", stoppedOutside);
     this.deps.scenes.on("changed", registryChanged);
     this.deps.config.on("file", fileChanged);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtimeChanged),
       () => this.deps.overlays.off("changed", overlayChanged),
+      () => this.deps.overlays.off("stop", stoppedOutside),
       () => this.deps.scenes.off("changed", registryChanged),
       () => this.deps.config.off("file", fileChanged),
     );
@@ -225,6 +242,7 @@ export class StateStore extends EventEmitter {
     this.active = false;
     this.ended = true;
     this.history.stop();
+    this.screenTimes.stop();
     this.earlySuppressions.length = 0;
     this.heldRetires.clear();
     this.removedRetires.clear();
@@ -435,6 +453,7 @@ export class StateStore extends EventEmitter {
       blobKeys: device.blobKeys,
       settingOverlayCount: this.settingOverlayCounts.get(name) ?? 0,
       history: state.history,
+      screenTimes: state.screenTimes,
       pending: null,
     });
   }
@@ -642,16 +661,34 @@ export class StateStore extends EventEmitter {
   }
 
   /**
-   * Play, pause, stop. Applied in-process at once and, for a driven device,
-   * published as the retained control (A-152). Sending play while playing
-   * asks for a re-init, as in v1 (B-040).
+   * A mode command at the moment it is given: what it means for a display
+   * outside its screen times (PIXD-221) is settled here, before it waits for
+   * its turn. The answer goes to setMode().
    *
    * @param {string} name
    * @param {PlaybackMode} mode
+   * @returns {import("./screen-times.js").Press|null}
+   */
+  pressMode(name, mode) {
+    const press = this.screenTimes.press(name, mode !== "stop");
+    if (press && !press.hand) this.compute(name);
+    return press;
+  }
+
+  /**
+   * Play, pause, stop. Applied in-process at once and, for a driven device,
+   * published as the retained control (A-152). Sending play while playing
+   * asks for a re-init, as in v1 (B-040). Outside the display's screen times
+   * play and pause turn it on until they say "on" anyway; stop then only
+   * makes it dark again, and nothing is published (PIXD-221).
+   *
+   * @param {string} name
+   * @param {PlaybackMode} mode
+   * @param {import("./screen-times.js").Press|null} [press] pressMode() when the command was given, when that was earlier than this call
    * @returns {Promise<DeviceView>}
    * @throws {import("../core/errors.js").HttpError} 400 invalid_mode, 404 unknown_device, 503 mqtt_offline while a configured broker is not connected
    */
-  async setMode(name, mode) {
+  async setMode(name, mode, press = this.pressMode(name, mode)) {
     return this.command(name, async () => {
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
@@ -662,6 +699,9 @@ export class StateStore extends EventEmitter {
       const state = this.require(name);
       const repeatedPlay =
         mode === "play" && state.desired.mode.value === "play";
+      // Outside its screen times (PIXD-221) a stop only makes the display dark
+      // again: kept as a stop, it would hold it dark in the morning as well.
+      if (press && !press.hand) return this.view(name);
       await this.deps.overlays.publishControl(name, { mode });
       this.stillCurrent(name, state.incarnation);
       if (
@@ -673,6 +713,7 @@ export class StateStore extends EventEmitter {
           mode,
           at: new Date(this.deps.clock.now()).toISOString(),
         });
+      if (press?.hand) press.hand.sure = true;
       this.compute(name);
       if (repeatedPlay)
         this.emit("desired", {
@@ -860,6 +901,7 @@ export class StateStore extends EventEmitter {
       this.localControls.delete(name);
       this.tokens.delete(name);
       this.history.drop(name);
+      this.screenTimes.drop(name);
       this.emit("device-removed", { name, incarnation: old.incarnation });
     }
     for (const device of devices) {
@@ -874,8 +916,10 @@ export class StateStore extends EventEmitter {
       if (
         old?.runtime.output.mode === "shadow" &&
         device.output.mode === "drive"
-      )
+      ) {
         this.localControls.delete(device.name);
+        this.screenTimes.release(device.name);
+      }
       this.compute(device.name);
     }
   }
@@ -940,6 +984,10 @@ export class StateStore extends EventEmitter {
       brightness: null,
     });
     const local = this.localControls.get(name);
+    const screenTimes = this.screenTimes.resolve(
+      name,
+      device.screenTimes ?? null,
+    );
     /** @type {import("../types.js").DesiredState} */
     const desired = {
       scene,
@@ -1003,6 +1051,15 @@ export class StateStore extends EventEmitter {
               ? "this instance never drives a display"
               : null,
     };
+    if (screenTimes?.now === "by_hand" && desired.mode.value === "stop")
+      screenTimes.now = "off";
+    if (screenTimes?.now === "off" && desired.mode.value !== "stop")
+      desired.mode = {
+        value: "stop",
+        source: "times",
+        since:
+          old?.desired.mode.source === "times" ? old.desired.mode.since : now,
+      };
     const health = old?.health ?? {
       state:
         device.output.mode === "shadow"
@@ -1039,6 +1096,7 @@ export class StateStore extends EventEmitter {
         nextRetryAt: null,
       },
       history: this.history.resolve(name, this.historyOffered(desired)),
+      screenTimes,
     });
     // After the view is out: a scene may answer at once, which computes again.
     this.history.deliver(name);

@@ -1,6 +1,7 @@
 /** API boundary validation and shared per-device admission lanes (v1 and v2). */
 import { HttpError } from "../core/errors.js";
 import { createLane } from "../core/ordering.js";
+import { isTime } from "../core/values.js";
 
 /** @type {WeakMap<object, Map<string, ReturnType<typeof createLane>>>} */
 const lanes = new WeakMap();
@@ -34,6 +35,43 @@ export async function deviceCommand(deps, device, command) {
     throw new HttpError(503, "shutting_down", "pixdcon is stopping");
   if ("error" in result.value) throw result.value.error;
   return /** @type {T} */ (result.value.value);
+}
+
+/**
+ * What is given to a display, in the order it is given: a mode command means
+ * something else after a change of the screen times than before it
+ * (PIXD-221). Apart from the device's turn, which waits for the broker.
+ *
+ * @template T
+ * @param {object} deps @param {string} device @param {() => T|Promise<T>} command
+ * @returns {Promise<T>}
+ */
+export const inOrder = (deps, device, command) =>
+  deviceCommand(deps, `given:${device}`, command);
+
+/**
+ * Play, pause, stop: read and settled in the order they are given, then
+ * carried out when it is the device's turn.
+ *
+ * @param {{state: import("../state/state-store.js").StateStore}} deps
+ * @param {string} device
+ * @param {() => Promise<unknown>} read the mode asked for
+ * @returns {Promise<import("../types.js").DeviceView>}
+ */
+export async function modeCommand(deps, device, read) {
+  const { done } = await inOrder(deps, device, async () => {
+    const asked = await read();
+    if (typeof asked !== "string" || !["play", "pause", "stop"].includes(asked))
+      throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
+    const mode = /** @type {import("../types.js").PlaybackMode} */ (asked);
+    const press = deps.state.pressMode(device, mode);
+    return {
+      done: deviceCommand(deps, device, () =>
+        deps.state.setMode(device, mode, press),
+      ),
+    };
+  });
+  return done;
 }
 
 /** @param {unknown} value @param {string} field @returns {string} */
@@ -100,13 +138,28 @@ export function newDevice(body) {
   return { name, type: body.type, ip: text(body.ip, "ip") };
 }
 
+/** @param {any} a @param {any} b screen times, or null for none @returns {boolean} */
+export const sameTimes = (a, b) => a === b || (Boolean(a && b) && a.from === b.from && a.to === b.to);
+
+/** Two different times of a day. @param {unknown} value @param {string} field @returns {{from: string, to: string}} */
+export function timesOf(value, field) {
+  const times = object(value, field);
+  keys(times, ["from", "to"]);
+  for (const key of ["from", "to"])
+    if (!isTime(times[key]))
+      invalid(`${field}.${key}`, `${key} must be a time, HH:MM`);
+  if (times.from === times.to)
+    invalid(`${field}.to`, "from and to must be two different times");
+  return /** @type {{from: string, to: string}} */ (/** @type {unknown} */ (times));
+}
+
 /** @param {Record<string, unknown>} patch @param {boolean} [legacy] */
 export function devicePatch(patch, legacy = false) {
   keys(
     patch,
     legacy
       ? ["displayName", "comment", "preview", "ip", "scene", "enabled"]
-      : ["displayName", "room", "comment", "preview"],
+      : ["displayName", "room", "comment", "preview", "screenTimes"],
   );
   for (const key of ["displayName", "room", "comment", "ip"])
     if (key in patch && typeof patch[key] !== "string")
@@ -124,6 +177,9 @@ export function devicePatch(patch, legacy = false) {
     typeof patch.scene !== "string"
   )
     invalid("scene", "scene must be a string or null");
+  // The hours the display is on (PIXD-221): both of them, or null for always.
+  if ("screenTimes" in patch && patch.screenTimes !== null)
+    timesOf(patch.screenTimes, "screenTimes");
   if ("preview" in patch) {
     const preview = object(patch.preview, "preview");
     keys(preview, ["pollMs", "showGrid"]);

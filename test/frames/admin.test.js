@@ -118,7 +118,7 @@ test("admin: a frame's form has a Room row beside its name, and every group says
   assert.deepEqual(groups, ["show:Slideshow", "night:Night", "picture:Picture", "frame:Frame"]);
 });
 
-test("admin page: a pixel display's controls act through the operation slots of the display's life, each with its own request; adding one is the page's", () => {
+test("admin page: a pixel display's controls act through the operation slots of the display's life, each with its own request; adding one is the page's", async () => {
   // The pane's controls, run with a stand-in for ops.js and api.js: what each sends, and the slot it runs in.
   const start = pane.indexOf("\nconst SLOTS = {");
   const end = pane.indexOf("/** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */", start);
@@ -127,7 +127,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
   const sent = [];
   /** @type {any[]} */
   const answers = [];
-  const view = { name: "pixoo 1", type: "pixoo", epoch: "e7", incarnation: 3 };
+  const view = { name: "pixoo 1", type: "pixoo", epoch: "e7", incarnation: 3, screenTimes: { from: "06:30", to: "18:00" } };
   const state = { devices: new Map([[view.name, view]]) };
   const controls = runInNewContext(`let name = "pixoo 1";\n${pane.slice(start, end)}\n({ chooseScene, setMode, setBrightness, returnToChoice, adopt, patch, show: (other) => (name = other) })`, {
     getState: () => state,
@@ -141,7 +141,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     },
     request: (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ options) => {
       sent.at(-1).push(method, path, options.resource, options.key, options.body && JSON.parse(JSON.stringify(options.body)));
-      return "answer";
+      return Promise.resolve("answer");
     },
     applyAnswer: (/** @type {any} */ answer) => void answers.push(answer),
   });
@@ -159,9 +159,13 @@ test("admin page: a pixel display's controls act through the operation slots of 
     ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],
     ["pixel grid", () => controls.patch("showGrid", true), "showGrid", "PATCH", at, { preview: { showGrid: true } }],
     ["refresh", () => controls.patch("pollMs", 3000), "pollMs", "PATCH", at, { preview: { pollMs: 3000 } }],
+    ["screen times off (PIXD-221)", () => controls.patch("screenTimes", false), "screenTimes", "PATCH", at, { screenTimes: null, replaces: { from: "06:30", to: "18:00" } }],
+    ["screen times, as a change of the saved ones", () => controls.patch("screenHours", "07:00 19:00"), "screenHours", "PATCH", at, { screenTimes: { from: "07:00", to: "19:00" }, replaces: { from: "06:30", to: "18:00" } }],
   ])) {
     sent.length = 0;
     act();
+    // A change of the screen times waits for the one before it.
+    if (what.startsWith("screen times")) await new Promise((resolve) => setImmediate(resolve));
     const key = `${slot}:pixoo 1@e7/3`;
     assert.deepEqual(sent, [[key, method, path, "device:pixoo 1", key, body]], what);
   }
@@ -180,7 +184,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
 
 test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames; so does its pane, and both take their listeners with them", () => {
   // PIXD-151: the router mounts the next page into the same root, and the page the next display into the same host.
-  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "keydown", "keyup"]]])) {
+  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "focusout", "keydown", "keyup"]]])) {
     const added = [...source.matchAll(/\broot\.addEventListener\("([a-z]+)", (on[A-Z][a-z]+)\)/g)].map(([, kind, handler]) => `${kind} ${handler}`);
     assert.deepEqual(added.map((each) => each.split(" ")[0]), kinds, what);
     const unmount = source.slice(source.indexOf("\n  unmount() {"));
@@ -648,7 +652,7 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   // Status: chips for a pixel display as for a frame (it was a plain line), in the same slot with the same name.
   for (const [what, source] of Object.entries({ "the frames' pane": page, "the pixel pane": pane }))
     assert.equal(times(source, '<div class="p-frames adm-chips" role="group" aria-label="Status">'), 1, what);
-  assert.match(pane, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span>\$\{mode\.value === "stop" \? `<span class="chip">\$\{icon\("stop"\)\}Stopped<\/span>` : `<span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>`\}/);
+  assert.match(pane, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span>\$\{mode\.value === "stop" \? `<span class="chip">\$\{icon\("stop"\)\}\$\{mode\.source === "times" \? `Dark until \$\{esc\(view\.screenTimes\?\.from \?\? ""\)\}` : "Stopped"\}<\/span>` : `<span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>`\}/);
   assert.doesNotMatch(`${page}${pane}${admin}`, /adm-st\b/, "the plain status line and its rule are gone");
   for (const rule of [".chip{display:inline-flex;", ".chip > .chip-d{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}", ".chip.warn,.chip.warn .chip-d{color:var(--warn)}", ".chip.bad{background:var(--bad-tint)}"]) assert.ok(frames.includes(rule), rule);
   // Its glyph buttons are Mode's words now (PIXD-205); a frame's are the app's 32 px squares.

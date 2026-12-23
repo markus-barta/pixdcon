@@ -271,6 +271,7 @@
  * Events (EventEmitter):
  *  - "changed"      ({records: OverlayRecord[], devices: string[], scenes: string[]})  debounced 300 ms for live bursts (A-078)
  *  - "suppression"  ({device, layer, generation, ended: "outside_command"|"stored_while_away"|"confirmed"|"nothing_to_strip"|"replaced"|"dropped"})  the state store removes it from config.json
+ *  - "stop"         ({device})  another client stopped the display, told at once: "changed" may only show what came after it
  *  - "settled"      ({connection, complete})  pacing hint passed on from the gateway; nothing in the mirror changes with it
  *
  * Owner: core/state worker.
@@ -1198,6 +1199,14 @@ export class OverlayService extends EventEmitter {
       });
       this.mirror = result.state;
       if (result.effects.length) this.metadata.set(id, meta);
+      // Newer than every own write, or the fence would not have applied it.
+      if (
+        parsed.kind === "mode" &&
+        message.payload === "stop" &&
+        result.decision.action === "apply" &&
+        result.decision.reason !== "own_echo"
+      )
+        this.emit("stop", { device: parsed.device });
       this.mirrorEffects(result.effects);
     }
   }

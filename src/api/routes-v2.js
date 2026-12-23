@@ -25,6 +25,10 @@ import { HANDLED } from "./http-server.js";
 import {
   deviceCommand,
   devicePatch,
+  inOrder,
+  modeCommand,
+  sameTimes,
+  timesOf,
   draft,
   invalid,
   keys,
@@ -85,9 +89,9 @@ export const V2_ROUTES = Object.freeze([
     path: "/api/v2/devices/:name",
     summary:
       "Device settings the UI may edit. Name, type, address and removal stay in the raw config (decision Markus)",
-    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}}",
+    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}, screenTimes?: {from, to}|null, replaces?: {from, to}|null (the screen times this change was made to, null: none)}",
     ok: "DeviceView with the applied values",
-    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid",
+    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid, 409 changed_meanwhile (other screen times are saved than `replaces` says)",
     rows: "B-079, S-1",
   },
   {
@@ -332,7 +336,7 @@ export function registerV2Routes(server, deps) {
       return { status: 201, body: deps.state.view(entry.name) };
     },
     "PATCH /api/v2/devices/:name": (ctx) =>
-      deviceCommand(deps, ctx.params.name, async () => {
+      inOrder(deps, ctx.params.name, () => deviceCommand(deps, ctx.params.name, async () => {
         const view = deps.state.view(ctx.params.name);
         if (view.origin === "blob")
           throw new HttpError(
@@ -340,8 +344,19 @@ export function registerV2Routes(server, deps) {
             "overlay_only_device",
             "Add this device to config.json first",
           );
-        const patch = devicePatch(await ctx.body());
+        const { replaces, ...body } = await ctx.body();
+        const patch = devicePatch(body);
+        if (replaces !== undefined && replaces !== null) timesOf(replaces, "replaces");
         await deps.config.updateDevice(ctx.params.name, (device) => {
+          // Made to other hours than the saved ones: nobody has seen what it would undo.
+          const saved = device.screenTimes ?? null;
+          if (replaces !== undefined && !sameTimes(saved, replaces) && !sameTimes(saved, patch.screenTimes))
+            throw new HttpError(
+              409,
+              "changed_meanwhile",
+              saved ? `The screen times are ${/** @type {any} */ (saved).from} to ${/** @type {any} */ (saved).to} by now` : "The screen times are off by now",
+              { screenTimes: saved },
+            );
           for (const [key, value] of Object.entries(patch))
             device[key] =
               key === "preview"
@@ -352,7 +367,7 @@ export function registerV2Routes(server, deps) {
                 : value;
         });
         return deps.state.view(ctx.params.name);
-      }),
+      })),
     "PUT /api/v2/devices/:name/scene": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();
@@ -379,22 +394,10 @@ export function registerV2Routes(server, deps) {
         deps.state.clearSceneOverlay(ctx.params.name),
       ),
     "PUT /api/v2/devices/:name/mode": (ctx) =>
-      deviceCommand(deps, ctx.params.name, async () => {
+      modeCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();
         keys(body, ["mode"]);
-        if (
-          typeof body.mode !== "string" ||
-          !["play", "pause", "stop"].includes(body.mode)
-        )
-          throw new HttpError(
-            400,
-            "invalid_mode",
-            "Choose play, pause or stop",
-          );
-        return deps.state.setMode(
-          ctx.params.name,
-          /** @type {import("../types.js").PlaybackMode} */ (body.mode),
-        );
+        return body.mode;
       }),
     "PUT /api/v2/devices/:name/brightness": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {

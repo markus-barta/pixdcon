@@ -101,7 +101,7 @@ export const LOOP_DEFAULTS = Object.freeze({
 
 /**
  * @typedef {object} RenderLoopDeps
- * @property {{name: string, type: import("../types.js").DeviceType, address: string, output: import("../types.js").OutputMode, minFrameMs: number, maxPowerCycles: number, powerCyclePlugin: import("../types.js").PowerCyclePlugin|null}} device taken from the EffectiveDevice (types.js); output is its `output.mode`
+ * @property {{name: string, type: import("../types.js").DeviceType, address: string, output: import("../types.js").OutputMode, minFrameMs: number, maxPowerCycles: number, powerCyclePlugin: import("../types.js").PowerCyclePlugin|null, screenTimes?: import('../types.js').ScreenTimes|null}} device taken from the EffectiveDevice (types.js); output is its `output.mode`
  * @property {import("../drivers/driver.js").DeviceDriver} driver
  * @property {import("../types.js").Factories["createSurface"]} createSurface the object a scene draws on; the loop passes itself as the SurfaceSink (scenes/v1-device-facade.js) and creates one surface per driver
  * @property {import("../scenes/scene-runtime.js").SceneRuntime} scenes
@@ -149,6 +149,9 @@ export class RenderLoop {
     this.sleeper = /** @type {AbortController|null} */ (null);
     this.task = /** @type {Promise<void>|null} */ (null);
     this.quietKey = "";
+    // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
+    // that may have been the loop before this one, and the morning passed while pixdcon was down.
+    this.dark = !!deps.device.screenTimes;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
@@ -427,20 +430,30 @@ export class RenderLoop {
           const key = `${target.mode}:${target.scene ?? ""}`;
           if (target.mode === "stop") {
             if (this.quietKey !== key) {
+              // Before the answers: whatever comes instead of this stop has to turn the screen on again.
+              this.reinit = this.dark = true;
               try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
               this.deps.health.contactOk(this.deps.device.name);
-              this.quietKey = key; this.reinit = true;
+              this.quietKey = key;
               this.putBlack();
             }
             this.report({ phase: "stopped", nextRetryAt: null });
           } else if (builtin) {
             if (this.quietKey !== key || this.reinit) {
+              this.quietKey = "";
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
               if (!this.running || version !== this.version) continue;
+              if (this.dark) {
+                // As after reclaim(): a display may have lost its level while it was off.
+                this.appliedNative = null;
+                await this.applyBrightness();
+                if (!this.running || version !== this.version) continue;
+                this.dark = false;
+              }
               this.deps.health.contactOk(this.deps.device.name);
               // The firmware's picture replaced the past day; the stored preview would still have it.
               if (this.showsPast) this.putBlack();
@@ -449,15 +462,28 @@ export class RenderLoop {
             }
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
+            if (!custom && this.dark) {
+              // Nothing to show, but a stop turned the screen off: it is on again, and nothing else is touched.
+              this.quietKey = "";
+              await this.driver.setPower(true);
+              if (!this.running || version !== this.version) continue;
+              this.appliedNative = null;
+              await this.applyBrightness();
+              if (!this.running || version !== this.version) continue;
+              this.dark = false;
+              this.deps.health.contactOk(this.deps.device.name);
+            }
             this.report({ phase: custom ? "paused" : "idle", scene: target.scene, nextRetryAt: null });
             if (!custom) await this.clearPast();
             if (!this.running || version !== this.version) continue;
           } else {
             this.report({ phase: this.instance ? "running" : "starting", nextRetryAt: null });
             if (this.reinit || !this.driver.ready) {
+              // The screen goes on here: a stop that comes before the first frame is out has to turn it off again.
+              this.quietKey = "";
               await this.driver.reclaim();
               if (!this.running || version !== this.version) continue;
-              this.reinit = false; this.appliedNative = null;
+              this.reinit = this.dark = false; this.appliedNative = null;
               this.deps.health.contactOk(this.deps.device.name);
               await this.applyBrightness();
             }
