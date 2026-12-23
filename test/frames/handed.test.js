@@ -14,8 +14,14 @@ import test from "node:test";
 import { stack } from "../helpers/openpaper-stack.js";
 
 const sharp = createRequire(import.meta.url)("sharp");
+/** @type {any} the page's own functions: what it makes of what pixdcon says */
+const renders = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
+/** @type {any} */
+const looks = await import(new URL("../../web/frames/looks.js", import.meta.url).href);
 const P = "/api/v2/frames/clients/paper";
 const HOURS = 3_600_000;
+/** Text of a piece of HTML, as it reads. @param {string} html */
+const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/ ([.,?])/g, "$1").trim();
 
 /** @param {Awaited<ReturnType<typeof stack>>} s what the overview says of the frame */
 async function seen(s) {
@@ -45,13 +51,16 @@ test("frame view (PIXD-219): handed is null before the first fetch; then the pho
   assert.equal(Object.hasOwn(now.frame, "handed"), true, "the key is there, with null");
   await s.device.wake();
   now = await seen(s);
-  assert.deepEqual(Object.keys(now.handed), ["kind", "guid", "taken", "key", "look", "mixing", "confirmedAt"]);
+  assert.deepEqual(Object.keys(now.handed), ["kind", "guid", "taken", "key", "geometry", "look", "mixing", "confirmedAt"]);
   assert.deepEqual([now.handed.kind, now.handed.guid, now.handed.taken, now.handed.confirmedAt], ["photo", "a", "2026-01-01", null]);
   assert.equal(typeof now.handed.key, "string");
   assert.equal(now.handed.look, now.frame.settings.look, "the look it was rendered with");
-  // The render it got is there by its key, as the page draws it.
-  const picture = await s.call("GET", `/api/v2/frames/renders/${now.handed.key}.webp?turn=0`);
+  // The render it got is there by its key and its crop, as the page draws it.
+  assert.equal(now.handed.geometry, s.frames().openpaper.cache.entries.get(now.handed.key)?.geometry);
+  const picture = await s.call("GET", `/api/v2/frames/renders/${now.handed.key}.webp?turn=0&g=${now.handed.geometry}`);
   assert.deepEqual([picture.status, picture.headers.get("content-type")], [200, "image/webp"]);
+  assert.equal((await s.call("GET", `/api/v2/frames/renders/${now.handed.key}.webp?turn=0&g=another-crop`)).status, 404, "not in another crop");
+  assert.equal((await s.call("GET", `/api/v2/frames/renders/${now.handed.key}.webp?turn=0&g=${encodeURIComponent("not a crop!")}`)).status, 400);
   // Paused, it gets the same picture again at its next fetch: by naming it, it confirms it.
   await s.call("POST", `${P}/commands`, { name: "pause" });
   await s.clock.advance(3 * HOURS);
@@ -154,7 +163,7 @@ test("frame view (PIXD-219): an album photo that left the album while the frame 
   // It is taken out of the album (the next sync no longer has it).
   s.photos.splice(s.photos.findIndex((photo) => photo.guid === "a"), 1);
   const now = await seen(s);
-  assert.deepEqual(now.handed, { kind: "photo", guid: null, key: null, look: null, mixing: null, confirmedAt: null });
+  assert.deepEqual(now.handed, { kind: "photo", guid: null, key: null, geometry: null, look: null, mixing: null, confirmedAt: null });
   assert.equal(s.frames().openpaper.cache.entries.has(had.key), true, "the cache still has the render: the page is not pointed to it");
 });
 
@@ -168,6 +177,105 @@ test("frame view (PIXD-219): an album photo hidden on the frame while it is on i
   assert.equal((await s.call("GET", `/api/v2/frames/renders/${now.handed.key}.webp?turn=0`)).status, 200);
   assert.equal(now.rendering.showing, null, "no longer the photo it is to show");
   assert.equal(now.rendering.next.guid, "b", "its order goes on by itself");
+});
+
+test("frame view (PIXD-219 r3, 7): the comparison the frame holds is told from one made since by the render's key, not by its photo; the caption gives it no other comparison's names", async (t) => {
+  const s = await stack(t);
+  await s.patch({ night: null });
+  await s.device.wake();
+  assert.equal((await s.call("POST", `${P}/comparison-card`, {})).status, 200);
+  const first = await compared(s);
+  await s.clock.advance(HOURS);
+  assert.equal((await s.device.wake()).status, 200);
+  let now = await seen(s);
+  const view = () => ({ looks: undefined, total: 4, now: s.clock.now() });
+  const caption = () => text(renders.paperCaptionHtml(now.frame, now.rendering, view()));
+  // The comparison pixdcon tells of is the very picture the frame was handed: its four methods are said under it.
+  assert.deepEqual([now.handed.kind, now.handed.guid, now.frame.comparison.id], ["comparison", "a", now.handed.key]);
+  assert.deepEqual(now.frame.comparison.methods, ["feedback", "balance", "print", "jarvis-judice-ninke"]);
+  assert.equal(caption(), "Sent to the frame · comparison · taken 1 Jan 2026 Feedback, Balance, Print, JJN");
+  // Its look is changed while the frame sleeps on it. pixdcon makes the comparison anew: the same photo, another
+  // render, other quarters (Newspaper's own method lies in the fourth).
+  await s.patch({ look: "newspaper" });
+  const second = await compared(s);
+  now = await seen(s);
+  assert.equal(second.comparison.guid, first.comparison.guid, "of the same photo");
+  assert.notEqual(now.frame.comparison.id, now.handed.key, "but not the picture the frame has");
+  assert.notDeepEqual(now.frame.comparison.methods, first.comparison.methods);
+  // Under the picture: what the frame has. It is a comparison of that photo; the names of the new one are not its.
+  assert.equal(caption(), "Sent to the frame · comparison · taken 1 Jan 2026");
+  const mine = now.frame.comparison.methods.at(-1);
+  assert.doesNotMatch(renders.paperCaptionHtml(now.frame, now.rendering, view()), new RegExp(looks.methodOf(mine).short));
+  // The new one is what comes, with its own names, beside "Up next".
+  assert.deepEqual([now.frame.upcoming.kind, now.frame.upcoming.change, now.frame.upcoming.key], ["comparison", true, now.frame.comparison.id]);
+  const next = renders.paperNext(now.frame, now.rendering, view());
+  assert.equal(next.at, "fetch");
+  assert.match(text(next.html), new RegExp(`^Comparison · taken 1 Jan 2026 Feedback, Balance, Print, ${looks.methodOf(mine).short}$`));
+  // The frame fetches it: then that one is what it has, and its names stand under it.
+  await s.clock.advance(HOURS);
+  assert.equal((await s.device.wake()).status, 200);
+  now = await seen(s);
+  assert.equal(now.frame.comparison.id, now.handed.key);
+  assert.equal(caption(), `Sent to the frame · comparison · taken 1 Jan 2026 Feedback, Balance, Print, ${looks.methodOf(mine).short}`);
+});
+
+test("frame view (PIXD-219 r3): handed holds across a restart; a fetch that brought no picture and a probe alone hand nothing out; a store of before it was written down still says its photo", async (t) => {
+  // (Without rendering ahead: the next photo's render is made when the frame asks for it.)
+  const s = await stack(t, undefined, undefined, false);
+  await s.patch({ night: null, interval_min: 30 });
+  await s.device.wake();
+  await s.clock.advance(HOURS);
+  assert.equal((await s.device.wake()).status, 200);
+  const before = (await seen(s)).handed;
+  assert.deepEqual([before.kind, before.guid, before.confirmedAt], ["photo", "b", null]);
+  const drawn = () => s.call("GET", `/api/v2/frames/renders/${before.key}.webp?turn=0&g=${before.geometry}`);
+  assert.equal((await drawn()).status, 200);
+
+  // A restart: what the frame was handed is written down, and its render is kept. The page draws the same picture.
+  await s.restart();
+  assert.deepEqual((await seen(s)).handed, before);
+  assert.equal((await drawn()).status, 200);
+  assert.deepEqual((await s.disk()).clients.paper.lastPicture.key, before.key);
+
+  // The first leg of a wake alone: the frame asks without naming its picture and drops the answer; its real request
+  // never comes (it lost its network). What that wake would have brought is not what the frame has.
+  await s.clock.advance(HOURS);
+  assert.equal((await s.device.probe()).status, 200);
+  assert.deepEqual((await seen(s)).handed, before, "a probe hands nothing out");
+  assert.equal(s.current()?.guid, "b", "and moves no pointer");
+  // The real request comes after all: that picture is handed, sent and not confirmed; the one before is not it any more.
+  assert.equal((await s.device.real()).status, 200);
+  const after = (await seen(s)).handed;
+  assert.deepEqual([after.kind, after.guid, after.confirmedAt], ["photo", "c", null]);
+  assert.notEqual(after.key, before.key);
+
+  // A fetch that could bring no picture (the next photo's render fails): nothing else was handed to the frame. By
+  // asking, it named the picture it has: that one is confirmed now, which is all that changed.
+  await s.clock.advance(HOURS);
+  s.render.fail = true;
+  const refused = await s.device.wake();
+  s.render.fail = false;
+  assert.notEqual(refused.status, 200);
+  assert.equal(s.device.draws, 3, "the panel was not drawn again");
+  const confirmed = (await seen(s)).handed;
+  assert.deepEqual({ ...confirmed, confirmedAt: null }, after, "a fetch without a picture hands nothing out");
+  assert.equal(typeof confirmed.confirmedAt, "number");
+  // After that failure the frame asks without naming a picture: pixdcon gives it the one it was handed, again.
+  await s.clock.advance(HOURS);
+  assert.equal((await s.device.wake()).status, 200);
+  assert.deepEqual([(await seen(s)).handed.guid, (await seen(s)).handed.key, s.device.draws], ["c", after.key, 4]);
+
+  // A store written before pixdcon kept what it handed out has the photo pointer alone (its tag and its render's
+  // key, no crop): it says that photo, points to its render as the cache has it, and claims no confirmation.
+  const record = s.frames().clients.get("paper");
+  delete record.lastPicture;
+  delete record.validatedPicture;
+  const old = (await seen(s)).handed;
+  assert.deepEqual(old, after);
+  assert.equal((await s.call("GET", `/api/v2/frames/renders/${old.key}.webp?turn=0&g=${old.geometry}`)).status, 200);
+  // With no pointer either, nothing is known to be on it.
+  delete record.current;
+  assert.equal((await seen(s)).handed, null);
 });
 
 test("frame view (PIXD-219): only an OpenPaper frame has handed", async (t) => {

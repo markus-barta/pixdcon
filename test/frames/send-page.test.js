@@ -145,6 +145,10 @@ function functionSource(name) {
   return framesSource.slice(start, framesSource.indexOf("\n}\n", start) + 2);
 }
 
+/** Whether the page has a function of that name (so that these tests run against a page before one was added, and
+ * fail there on what that page does). @param {string} name */
+const inPage = (name) => new RegExp(`^(?:async )?function ${name}\\(`, "m").test(framesSource);
+
 const jpeg = (/** @type {string} */ background = "#d02020") => sharp({ create: { width: 90, height: 40, channels: 3, background } }).jpeg().toBuffer();
 /** @param {Stack} s */
 const view = async (s) => (await s.call("GET", "/api/v2/frames")).body;
@@ -196,7 +200,7 @@ async function page(t, settings = {}, policy = {}) {
     render: () => Object.assign(card, { frame: context.data.clients[0] }), POLL_BUSY_MS: 5, setTimeout, Promise,
     /** @type {() => Promise<boolean>} the page's own */ refresh: async () => false,
   };
-  const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "settle", "sendPhoto", "removeSent", "removeDrawn"].map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
+  const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "settle", "sendPhoto", "removeSent", "atPictureOf", "removeDrawn"].filter(inPage).map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
   const open = () => {
     run.openSendFor(card);
     return /** @type {El} */ (card.el.querySelector("dialog"));
@@ -424,10 +428,34 @@ test("send a photo: the last one can be used again or removed; Remove under the 
   await press(dialog, "go");
   await p.run.removeDrawn(p.card, p.guid());
   assert.deepEqual([await files(p.s), p.card.cmdNote.text, p.context.data.render.frames.paper.next], [[], "Sent photo removed", null]);
+  assert.equal(Object.hasOwn(p.card.cmdNote, "at"), false, "asked for beside \"Up next\": said in the Picture group, on the same tab");
   // Gone already (removed on another page): it is not there, which is what was wanted.
   p.card.cmdNote = null;
   await p.run.removeDrawn(p.card, guid);
   assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone], ["Sent photo removed", "ok"]);
+  // PIXD-219 r3 (4): Remove under the frame's own picture (the caption's, which every tab shows): how it went is
+  // said under that picture, whether it went through, was refused, or left something to say.
+  const underPicture = { closest: (/** @type {string} */ selector) => (selector === ".fc-device" ? {} : null) };
+  p.card.cmdNote = null;
+  await p.run.removeDrawn(p.card, guid, underPicture);
+  assert.deepEqual([p.card.cmdNote.text, p.card.cmdNote.tone, p.card.cmdNote.at], ["Sent photo removed", "ok", "picture"]);
+  p.card.picking = true;
+  p.card.cmdNote = null;
+  await p.run.removeDrawn(p.card, guid, underPicture);
+  assert.equal(p.card.cmdNote, null, "one request about the picture at a time: this one is not sent");
+  p.card.picking = false;
+  dialog = p.open();
+  await pick(dialog, await p.file());
+  await press(dialog, "go");
+  dialog.close();
+  const store = p.s.frames().clients;
+  const save = store.save.bind(store);
+  store.save = async () => { throw new Error("synthetic full disk"); };
+  t.after(() => void (store.save = save));
+  await p.run.removeDrawn(p.card, p.guid(), underPicture);
+  store.save = save;
+  assert.deepEqual([p.card.cmdNote.tone, p.card.cmdNote.at], ["bad", "picture"]);
+  assert.match(p.card.cmdNote.text, /could not write it to disk yet/, "what is left to say is said there too");
 });
 
 test("send a photo: Send waits until the look and the crop are saved; one that was not is said until it is", async (t) => {
@@ -817,7 +845,8 @@ test("send a photo: a sent photo is named as one wherever a photo's day would st
   // A frame without an album that has a sent photo: its picture, not that there is no album. While the photo is
   // still to come (PIXD-219: it is drawn beside the frame, "Up next") the frame itself has nothing yet, and how its
   // render stands is said there, as for every picture that comes (PIXD-219 r2, 15: queued, not "rendered first").
-  const frame = { name: "paper", type: "openpaper", capabilities: ["images"], settings: {}, render: { id: "q".repeat(64), guid, state: "queued" } };
+  // (That it comes, and that it was chosen, is pixdcon's word of the frame's next wake: `upcoming`, PIXD-219 round 3.)
+  const frame = { name: "paper", type: "openpaper", capabilities: ["images"], settings: {}, render: { id: "q".repeat(64), guid, state: "queued" }, upcoming: { kind: "photo", guid, sent: true, key: "q".repeat(64), chosen: true, change: true, why: "choice" } };
   const none = { set: false, photos: 0 };
   assert.match(parts.deviceEmptyHtml(frame, none, "empty", { next: { guid } }), /<b>Nothing on it yet<\/b>/);
   const coming = renders.paperNext({ ...frame, sent: [{ guid, state: "waiting" }] }, { showing: null, next: { guid, sent: true } }, { now: 0 });

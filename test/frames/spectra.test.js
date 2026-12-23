@@ -417,21 +417,31 @@ test("OpenPaper page: list/card preview identity is the render the frame was han
   assert.equal(openPaperPreview({ ...frame, testCard: true, cardKey: "card" }), null, "asked for before the frame's first fetch: nothing is on it");
   assert.equal(openPaperPreview({ ...has("a"), testCard: true, cardKey: "comparison" }).key, "a");
   // A photo chosen to come is not on the frame (PIXD-219): the list and the frame's drawing stay with what it has,
-  // and the chosen one is drawn beside it, by its own identity.
-  const chosen = { next: { guid: "next", previewKey: "next-key" } };
+  // and the chosen one is drawn beside it, by its own identity. What comes is pixdcon's word of the frame's next
+  // wake (`upcoming`, round 3): its photo, in the render it gets.
+  /** @param {string|null} guid @param {string} key @param {Record<string, unknown>} [more] */
+  const coming = (guid, key, more = {}) => ({ kind: "photo", guid, key, chosen: false, change: true, why: "step", ...more });
   assert.equal(openPaperPreview(frame), null, "nothing is on it yet");
   assert.equal(openPaperPreview(has("a")).key, "a");
-  assert.match(openPaperNextPreview(frame, chosen).src, /photo=next&r=next-key$/);
-  // What comes is the render pixdcon hands the frame next (`render`), when that is another one than it has: the
-  // next photo, the chosen one, or the photo it has in other settings. The same render: nothing new.
-  const ahead = { ...has("a"), render: { id: "r2", guid: "B", state: "ready" } };
-  assert.match(openPaperNextPreview(ahead, { showing: { guid: "A", previewKey: "a" } }).src, /photo=B&r=r2$/);
-  assert.equal(openPaperNextPreview({ ...has("r2", { guid: "B" }), render: { id: "r2", guid: "B", state: "ready" } }, { showing: { guid: "B", previewKey: "r2" } }), null);
-  assert.match(openPaperNextPreview({ ...has("a"), render: { id: "a2", guid: "A", state: "ready" } }, { showing: { guid: "A", previewKey: "a2" } }).src, /photo=A&r=a2$/, "the same photo, rendered anew");
-  const waiting = { ...has("a"), testCard: true, cardKey: "card" };
-  assert.deepEqual([openPaperNextPreview(waiting, { showing: { guid: "A", previewKey: "a" } })?.key, openPaperPreview(waiting)?.key], ["card", "a"], "a card on its way is what comes; the frame still has its photo");
-  const there = { ...waiting, handed: { kind: "card", guid: null, key: "card-render", look: null, mixing: null, confirmedAt: null } };
-  assert.deepEqual([openPaperNextPreview(there, { showing: { guid: "A", previewKey: "a" } }), openPaperPreview(there)?.key], [null, "card-render"], "once the frame fetched it the card is on the frame");
+  assert.match(openPaperNextPreview({ ...frame, upcoming: coming("next", "next-key", { chosen: true, why: "choice" }) }).src, /photo=next&r=next-key$/);
+  // The next photo, the chosen one, or the photo it has in other settings. The same render: nothing new.
+  assert.match(openPaperNextPreview({ ...has("a"), upcoming: coming("B", "r2") }).src, /photo=B&r=r2$/);
+  assert.equal(openPaperNextPreview({ ...has("r2", { guid: "B" }), upcoming: coming("B", "r2", { change: false, why: "same" }) }), null);
+  assert.match(openPaperNextPreview({ ...has("a"), upcoming: coming("A", "a2", { why: "anew" }) }).src, /photo=A&r=a2$/, "the same photo, rendered anew");
+  // The render job pixdcon reports (`render`) and the playlist's photo are not what comes: without pixdcon's word
+  // of the next wake, or with its word that nothing new comes, nothing is drawn beside the frame (round 3, 1 and 2).
+  const job = { render: { id: "r2", guid: "B", state: "ready" } };
+  assert.equal(openPaperNextPreview({ ...has("a"), ...job }), null);
+  assert.equal(openPaperNextPreview({ ...has("a"), ...job, upcoming: coming("A", "a", { change: false, why: "test" }) }), null);
+  assert.equal(openPaperNextPreview({ ...has("a"), ...job, upcoming: { kind: null, guid: null, key: null, chosen: false, change: false, why: "none" } }), null);
+  const card = { kind: "card", guid: null, key: "card-render", chosen: false, change: true, why: "card" };
+  const waiting = { ...has("a"), testCard: true, cardKey: "card", upcoming: card };
+  assert.deepEqual([openPaperNextPreview(waiting)?.key, openPaperPreview(waiting)?.key], ["card", "a"], "a card on its way is what comes; the frame still has its photo");
+  const there = { ...waiting, handed: { kind: "card", guid: null, key: "card-render", look: null, mixing: null, confirmedAt: null }, upcoming: { ...card, change: false, why: "same" } };
+  assert.deepEqual([openPaperNextPreview(there), openPaperPreview(there)?.key], [null, "card-render"], "once the frame fetched it the card is on the frame");
+  // The drawing's address names the crop it was handed in, when pixdcon says it (round 3, 5).
+  assert.deepEqual(openPaperPreview(has("a", { geometry: "g1" })), { key: "a&g=g1", src: "/api/v2/frames/renders/a.webp?turn=0&g=g1" });
+  assert.notEqual(openPaperPreview(has("a", { geometry: "g1" })).key, openPaperPreview(has("a", { geometry: "g2" })).key);
   const global = /** @type {any} */ (globalThis);
   const savedFetch = global.fetch;
   let requests = 0,

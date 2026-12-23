@@ -547,6 +547,7 @@
   .p-frames .fx-card[data-open] .fc-device > :not(.dv){grid-column:2}
   .p-frames .fx-card[data-open] .fc-device > .dv-cap{margin-top:0;text-align:left}
   .p-frames .fx-card[data-open] .fc-device > .dv-cap > .cap-act{justify-content:flex-start}
+  .p-frames .fx-card[data-open] .fc-device > .fp-stage-note{justify-content:flex-start;text-align:left}
 }
 @container fxc (min-width:760px){
   .p-frames .fx-card[data-open] .fc-body{grid-template-columns:320px minmax(0,1fr)}
@@ -850,6 +851,12 @@
 /* Nothing waits and nothing is on: the last change that arrived is said quietly, without the strip's ground. */
 .p-frames .fx-card[data-open] .fc-device > .fp-status:not(:has(.wait,.on,.bad)){justify-content:center;margin-top:4px;padding:0 4px;background:none;font-size:12px;line-height:18px}
 .p-frames .fx-card[data-open] .fc-device > .fp-look{margin-top:12px}
+/* How an action asked for at the frame's own picture went (a half of the picture, the caption's Remove): under
+   that picture, in the frame's own column, which every tab shows. In a closed card it has the Picture note's line. */
+.p-frames .fx-card[data-open] .fp-stage-note{justify-content:center;text-align:center}
+.p-frames .fx-card[data-open] .fp-stage-note:not(:empty){margin-top:6px}
+.p-frames .fx-card:not([data-open]) .fp-stage-note{grid-area:note;justify-content:flex-start;margin-top:6px}
+.p-frames .fx-card:not([data-open]) .fp-stage-note:empty{display:none}
 /* How a change of a photo's look went, right under the field it was made in (out of the flow while it is empty). */
 .p-frames :is(.fp-look-note,.fn-look-note):not(:empty){margin-top:6px}
 .p-frames .fx-card:not([data-open]) .fp-look-note{display:none}

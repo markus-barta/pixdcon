@@ -1056,7 +1056,8 @@ test("sent photo: once removed it is seen no more, from no cache and by nobody w
   go();
   assert.deepEqual((await Promise.all(waiting)).map((r) => r.status), [404, 404, 404]);
   assert.equal((await s.call("GET", small(mine))).status, 404);
-  assert.deepEqual([...renders.derived.keys()], [`${openpaper.key("paper", "a")}/0`]);
+  // (A small picture is kept under its render's key, its turn and the crop the cache holds that render in: PIXD-219 round 3.)
+  assert.deepEqual([...renders.derived.keys()], [`${openpaper.key("paper", "a")}/0/${openpaper.cache.entries.get(openpaper.key("paper", "a"))?.geometry}`]);
 });
 
 // --- the files -----------------------------------------------------------------------------------------------

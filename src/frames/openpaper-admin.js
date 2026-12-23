@@ -71,9 +71,10 @@ export class OpenPaperAdmin {
   /** @param {import('./openpaper.js').OpenPaperFrames} openpaper */
   constructor(openpaper) {
     this.op = openpaper;
-    /** Small pictures by "<render key>/<turn>", least recently asked for first. @type {Map<string, {view: Buffer, dots: Buffer, guid: string}>} */
+    /** Small pictures by "<render key>/<turn>/<crop>" (the crop the render was in when they were made from it), least
+     * recently asked for first. @type {Map<string, {view: Buffer, dots: Buffer, guid: string, geometry: string}>} */
     this.derived = new Map();
-    /** @type {Map<string, Promise<{view: Buffer, dots: Buffer, guid: string}>>} */
+    /** @type {Map<string, Promise<{view: Buffer, dots: Buffer, guid: string, geometry: string}>>} */
     this.deriving = new Map();
     /** Decodes in the worker now, and the ones waiting for a turn. */
     this.decoding = 0;
@@ -411,13 +412,17 @@ export class OpenPaperAdmin {
    * so the picture never changes under it.
    *
    * @param {string} key @param {boolean} dots @param {0|90|180|270} turn
+   * @param {string|null} [crop] only the render in this crop (its geometry id, as a frame view's `handed` names
+   *   it): a render made anew under the same key (a refreshed focus) is another picture, and is not this one
    * A sent photo that was removed is seen no more, neither from here nor by
    * whoever waited for it (`forgetPhoto`).
    *
    * @returns {Promise<Buffer>} WebP (the view) or PNG (the dots)
    */
-  async picture(key, dots, turn) {
-    const id = `${key}/${turn}`;
+  async picture(key, dots, turn, crop = null) {
+    const gone = () => new HttpError(404, "unknown_render", "No such render in the cache");
+    if (crop !== null && this.op.cache.entries.get(key)?.geometry !== crop) throw gone();
+    const id = this.#id(key, turn);
     let made = this.derived.get(id);
     if (made) {
       this.derived.delete(id);
@@ -433,11 +438,14 @@ export class OpenPaperAdmin {
         } finally {
           this.deriving.delete(id);
         }
-        if (!this.#removed(made.guid)) this.derived.set(id, made);
+        // Kept as the picture of the render it was made from: the cache can have come to hold another one under
+        // the key while this one waited its turn.
+        if (!this.#removed(made.guid)) this.derived.set(`${key}/${turn}/${made.geometry}`, made);
         while (this.derived.size > DERIVED_KEPT) this.derived.delete(/** @type {string} */ (this.derived.keys().next().value));
       }
     }
     if (this.#removed(made.guid)) throw new HttpError(404, "unknown_render", "This photo was removed");
+    if (crop !== null && made.geometry !== crop) throw gone();
     return dots ? made.dots : made.view;
   }
 
@@ -452,10 +460,18 @@ export class OpenPaperAdmin {
     for (const [id, made] of this.derived) if (made.guid === guid) this.derived.delete(id);
   }
 
+  /** Under what a render's small picture is kept: its key, its turn, and the crop the cache holds it in now. The
+   * same key can come to hold another render (a refreshed focus changes the pixels, PIXD-219 round 3): that one's
+   * small picture is made anew, not taken from the one before.
+   * @param {string} key @param {number} turn */
+  #id(key, turn) {
+    return `${key}/${turn}/${this.op.cache.entries.get(key)?.geometry ?? ""}`;
+  }
+
   /** Whether a browser may keep a render's small picture: not one of a sent photo, which can be removed.
    * @param {string} key @param {number} turn one `picture` answered with */
   keepable(key, turn) {
-    return !isSent(this.derived.get(`${key}/${turn}`)?.guid ?? this.op.cache.entries.get(key)?.guid ?? "");
+    return !isSent(this.derived.get(this.#id(key, turn))?.guid ?? this.op.cache.entries.get(key)?.guid ?? "");
   }
 
   /**
@@ -509,7 +525,7 @@ export class OpenPaperAdmin {
         .toBuffer(),
       dotsAt(data, info, size).then((at) => sharp(data, raw).extract({ ...at, width: size, height: size }).png().toBuffer()),
     ]);
-    return { view, dots: crop, guid: row.guid };
+    return { view, dots: crop, guid: row.guid, geometry: row.geometry ?? "" };
   }
 }
 

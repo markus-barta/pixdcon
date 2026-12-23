@@ -879,7 +879,8 @@ export class FramesService {
       const stays = !client.paused && this.openpaper.stays(name, state.current?.guid);
       frames[name] = { total: 0, ready: 0, queued: 0,
         showing: photo ? { ...photo, estimated: false, confirmedAt: null, nextChangeAt, offered: true, ...(stays ? { stays } : {}) } : null,
-        next: pending ? this.openpaper.photoView(name, pending) : null };
+        // `chosen`: it is the playlist's own choice (made in the page), not the photo that follows by itself.
+        next: pending ? { ...this.openpaper.photoView(name, pending), ...(choice ? { chosen: true } : {}) } : null };
     }
     return {
       album: { ...this.deps.album.status(), recent },
@@ -901,6 +902,9 @@ export class FramesService {
         cardKey:client.testCard ? `${this.openpaper.comparisonPhoto(client.name) ? "comparison" : "test"}-${this.openpaper.key(client.name,this.openpaper.comparisonPhoto(client.name)??"test-card")}-${client.settingsRev}` : null,
         // What it was handed last and whether it confirmed it (PIXD-219): `showing` is today's render of its photo.
         handed: this.openpaper.handed(client.name),
+        // … and what its next timer wake brings, by the decision that wake makes: `render` is the render job, which
+        // can be another picture's.
+        upcoming: this.openpaper.upcoming(client.name),
       } : client.type === "ipad" ? {
         ...client,
         photoGuid: this.#reportedGuid(client.state),

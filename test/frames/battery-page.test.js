@@ -372,6 +372,78 @@ test("battery page (PIXD-219 r2, 1): under the interval's choices the days are p
   assert.match(fn("onInput"), /if \(row instanceof HTMLElement && row\.dataset\.key === "interval_min"\) \{\s*card\.power\.typedAt = Date\.now\(\);\s*paintWhatIf\(card, Date\.now\(\)\);\s*\}/);
 });
 
+test("battery page (PIXD-219 r3, 9): the days under the interval's choices are of one measurement: with another one they go at once, and where pixdcon says no day (on USB) none stands on from before", async () => {
+  const slot = el();
+  /** @type {Record<string, any>} */ const slots = {};
+  /** A day as pixdcon answers it. @param {number} days from now */
+  const day = (days) => ({ likely: NOW + days * DAY, from: NOW + days * 0.8 * DAY, to: NOW + days * 1.2 * DAY });
+  const said = () => new Map([[30, day(25)], [60, day(44)], [180, day(83)], [720, day(128)], [1440, day(148)]]);
+  const labels = [30, 60, 180, 720, 1440].map((minutes) => battery.untilWords(/** @type {any} */ (said().get(minutes)), NOW).label);
+  const cells = () => [...slot.innerHTML.matchAll(/<span(?: class="on")?>(?:<span class="wi-a">([^<]*)<\/span><span class="wi-b">([^<]*)<\/span>)?<\/span>/g)].map(([, a, b]) => `${a ?? ""}${b ?? ""}`);
+  // The battery section's painter with the page's own row under the choices: the two the days pass through.
+  const record = el({ contains: () => false });
+  const paintPower = runInNewContext(`${opt("intervalChoices")}\n${fn("daysSig")}\n${fn("paintWhatIf")}\n${fn("paintPower")}\npaintPower`, {
+    ...battery, setHtml, document: { activeElement: null }, HTMLElement: Duck, HTMLInputElement: Duck,
+    cq: (/** @type {unknown} */ _card, /** @type {string} */ selector) => (selector === ".pw-rec" ? record : (slots[selector] ??= el())),
+    keepFocus: (/** @type {unknown} */ _scope, /** @type {() => void} */ paint) => paint(),
+    paintBatteries() {}, paintHover() {},
+    paintNote: (/** @type {any} */ into, /** @type {any} */ note) => void (into.innerHTML = note ? note.text : ""),
+  });
+  /** @type {any} */
+  const card = { frame: { name: "paper", type: "openpaper", settings: { interval_min: 15, night: null }, power: power() }, form: intervalForm(5, "15", slot), power: kept() };
+  /** The frame as the next overview has it. @param {any} more */
+  const overview = (more) => {
+    card.frame = { ...card.frame, power: power(more) };
+    paintPower(card, NOW);
+  };
+  // pixdcon's answer for the frame as it stands: a day under every choice.
+  paintPower(card, NOW);
+  card.power.days = said();
+  paintPower(card, NOW);
+  assert.deepEqual([slot.hidden, cells()], [false, [...labels, "5 Jan"]]);
+  overview({});
+  assert.equal(cells()[0], labels[0], "the same measurement again: they stand");
+  // The frame woke: another measurement. The days were reckoned from the one before. They go at once (and are asked
+  // for anew, the test below); the frame's own day came with the overview and stands.
+  overview({ at: NOW, percent: 69 });
+  assert.deepEqual([card.power.days.size, slot.hidden, cells()], [0, false, ["", "", "", "", "", "5 Jan"]]);
+  card.power.days = said();
+  paintPower(card, NOW);
+  assert.equal(cells()[0], labels[0]);
+  // It is plugged into USB. pixdcon reckons no day for it now (`empty` null): the days from before are of a state
+  // that is over, and none of them stands on. The row has nothing to say.
+  const onUsb = { at: NOW + MIN, usb: true, empty: null, learning: { reason: "usb" } };
+  overview(onUsb);
+  assert.deepEqual([card.power.days.size, slot.hidden, slot.innerHTML], [0, true, ""]);
+  // … nor do days stand where pixdcon gives the frame's own interval none, however they came to the page.
+  card.power.days = said();
+  paintPower(card, NOW);
+  assert.deepEqual([slot.hidden, slot.innerHTML], [true, ""]);
+  // Unplugged: a new measurement, with a day of its own. The others' are asked for anew, not taken from before USB.
+  overview({ at: NOW + 2 * MIN, percent: 71 });
+  assert.deepEqual([card.power.days.size, slot.hidden, cells()], [0, false, ["", "", "", "", "", "5 Jan"]]);
+
+  // An answer that was asked for before the measurement changed is about the one before: its days are not taken,
+  // and the record is asked for again.
+  /** @type {() => void} */ let release = () => {};
+  const gate = new Promise((resolve) => { release = () => resolve(undefined); });
+  const cards = new Map();
+  const { powerDue, askPower } = runInNewContext(`${ASKING.map(fn).join("\n")}\n({ powerDue, askPower })`, {
+    powerSig: battery.powerSig, recordSig: battery.recordSig, POLL_BUSY_MS: 2000, TYPED_MS: 400, HTMLElement: Duck, HTMLInputElement: Duck, reason, data: {}, root: { isConnected: true }, cards, Date,
+    call: async () => (await gate, { power: power(), points: [], intervals: [...said()].map(([interval_min, empty]) => ({ interval_min, empty })) }),
+    paintPower() {},
+  });
+  /** @type {any} */
+  const asked = { frame: { name: "paper", settings: { interval_min: 15, night: null }, power: power() }, form: intervalForm(5, "15"), power: kept(), el: el({ querySelector: () => el() }) };
+  cards.set("paper", asked);
+  const asking = askPower(asked);
+  asked.frame = { ...asked.frame, power: power(onUsb) };
+  release();
+  await asking;
+  assert.equal(asked.power.days.size, 0, "days of the measurement before USB are not taken for the frame on USB");
+  assert.equal(powerDue(asked, asked.power.askedAt + 2000), true, "and it is asked again, for the frame as it stands");
+});
+
 test("battery page: the record is asked for only while its section is in sight, anew when the frame woke or its batteries changed, one question at a time; with it the days of the interval's choices", async () => {
   let visible = true;
   /** @type {string[]} */ const asked = [];

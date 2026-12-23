@@ -119,6 +119,7 @@ import {
   bytes,
   captionHtml,
   chipsHtml,
+  comingRender,
   deviceEmptyHtml,
   factsHtml,
   frameNext,
@@ -170,7 +171,8 @@ const CONSUMER = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() 
  * @property {boolean} hold keep the sent values on screen until the frame answered the set
  * @property {string|null} setSaid what the screen reader was last told of the form's changes (null: nothing yet)
  * @property {boolean} open the card shows its settings and facts
- * @property {Note|null} cmdNote outcome of the last command
+ * @property {(Note & {at?: "picture"})|null} cmdNote outcome of the last command; `at`: it was asked for at the frame's own picture
+ *   (its halves, the caption's Remove), and is said there, where every tab shows it
  * @property {(Note & {guid: string, where: "now"|"next"})|null} lookNote how a change of a photo's look went, which photo's, and beside which field it is said (under the picture, or beside "Up next"): a note of its
  *   own, so the outcome of another request does not take it away (PIXD-208)
  * @property {boolean} picking a request about the frame's picture is on its way: Previous or Next, a choice in the
@@ -622,6 +624,7 @@ function cardHtml(frame, uid) {
           ${halves}
         </div>
         <p class="dv-cap"></p>
+        <p class="fp-note fp-stage-note slot" role="status" aria-live="polite"></p>
         <div class="fp-status" role="group" aria-label="How the frame stands" hidden></div>
         <p class="vh fp-live" aria-live="polite"></p>
         ${paper ? `<div class="fp-look" hidden></div><p class="fp-note fp-look-note slot" role="status" aria-live="polite"></p>` : ""}
@@ -870,7 +873,7 @@ function paintNext(card, now) {
   setAttr(thumb, "data-rot", cq(card, ".dv").getAttribute("data-rot"));
   // OpenPaper: a small picture that could not be had is asked for again as soon as its render is there, not only
   // after the pause.
-  const renderNow = paper ? String(frame.render?.state ?? "") : "";
+  const renderNow = paper ? String(comingRender(frame)?.state ?? "") : "";
   if (renderNow === "ready" && card.imgRender !== "ready" && state.state === "failed") state.retryAt = 0;
   card.imgRender = renderNow;
   if (!want) {
@@ -996,8 +999,13 @@ function paintCommands(card) {
   // comes; a failure in a line of its own under the buttons. With nothing to say the slot is empty and takes no
   // room. That commands are still on their way is the status line's. (How a change of a photo's look went is said
   // beside its own field: paintLook.)
+  // What was asked for at the frame's own picture (its halves, the caption's Remove) is said under that picture
+  // (PIXD-219 round 3): it is on every tab, the Picture group on Content alone, and a refusal said only there was
+  // said to nobody on Display and Advanced.
+  const atPicture = card.cmdNote?.at === "picture";
+  paintNote(cq(card, ".fp-stage-note"), atPicture ? card.cmdNote : null);
   const slotNote = cq(card, ".dv-note");
-  const note = card.cmdNote;
+  const note = atPicture ? null : card.cmdNote;
   paintNote(slotNote, note);
   // Beside the name there is one line: should a note ever be longer, the pointer still gets all of it.
   setAttr(slotNote, "title", note && note.tone !== "bad" ? note.text : null);
@@ -1119,8 +1127,7 @@ function lookField(card, select, guid, can, own = guid ? card.frame.photoLooks?.
  */
 function paintLook(card) {
   const frame = card.frame;
-  const rendering = data?.render?.frames?.[frame.name];
-  const next = chosenPhoto(frame, rendering);
+  const next = chosenPhoto(frame);
   // How the last change of a look went stands beside the field it was made in (PIXD-219): under the picture, which
   // every tab shows, or beside "Up next"; under the picture too once "Up next" has nothing to say any more.
   const note = card.lookNote;
@@ -1326,10 +1333,11 @@ async function sendPhoto(card, guid, stop, unsure) {
  *
  * @param {Card} card @param {string} guid @param {AbortSignal|undefined} stop nobody waits for it any more
  * @param {() => void} unsure pixdcon does not answer: it may be removed or not
+ * @param {{at?: "picture"}} [at] where how it went is said (atPictureOf): asked for under the frame's picture, there
  * @returns {Promise<string>} what is left to say ("" for nothing)
  * @throws why it was not removed; stopped before it was known, why nobody knows
  */
-async function removeSent(card, guid, stop, unsure) {
+async function removeSent(card, guid, stop, unsure, at = {}) {
   if (card.picking) throw new Error("another request about this frame's picture is still running");
   card.picking = true;
   /** @type {unknown} */
@@ -1337,8 +1345,8 @@ async function removeSent(card, guid, stop, unsure) {
   let left = "";
   const removed = () => {
     card.cmdNote = left
-      ? { text: left, tone: "bad", until: Date.now() + 10_000 }
-      : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000 };
+      ? { text: left, tone: "bad", until: Date.now() + 10_000, ...at }
+      : { text: "Sent photo removed", tone: "ok", until: Date.now() + 4000, ...at };
   };
   try {
     const answer = await call("DELETE", `/api/v2/frames/clients/${encodeURIComponent(card.frame.name)}/photos/${encodeURIComponent(guid)}`);
@@ -1357,15 +1365,27 @@ async function removeSent(card, guid, stop, unsure) {
   return left;
 }
 
-/** "Remove" under the picture. @param {Card} card @param {string} guid */
-async function removeDrawn(card, guid) {
+/**
+ * Where how an action went is to be said: at the frame's own picture when it was asked for there (a half of the
+ * picture, the caption's Remove: the frame's own column, which every tab shows), else where it always was (the
+ * Picture group, beside the buttons that are on Content).
+ *
+ * @param {Element|null|undefined} from the control that asked @returns {{at?: "picture"}}
+ */
+function atPictureOf(from) {
+  return from?.closest?.(".fc-device") ? { at: "picture" } : {};
+}
+
+/** "Remove" under the picture, or beside "Up next". @param {Card} card @param {string} guid @param {Element} [from] the button that asked */
+async function removeDrawn(card, guid, from) {
   if (card.picking || card.removing) return;
+  const at = atPictureOf(from);
   const say = (/** @type {string} */ text) => {
-    card.cmdNote = { text, tone: "bad", until: Date.now() + 20_000 };
+    card.cmdNote = { text, tone: "bad", until: Date.now() + 20_000, ...at };
     if (data && cards.get(card.frame.name) === card) updateCard(card, card.frame, Date.now());
   };
   try {
-    await removeSent(card, guid, undefined, () => say("pixdcon does not answer. Checking whether the photo was removed…"));
+    await removeSent(card, guid, undefined, () => say("pixdcon does not answer. Checking whether the photo was removed…"), at);
   } catch (error) {
     say(`Not removed: ${reason(error)}`);
   }
@@ -1476,12 +1496,15 @@ function intervalsAsked(card) {
 }
 
 /**
- * What the days of the other intervals hang on besides the measurements: the batteries that are in, the frame's
- * night and whether it is paused (pixdcon reckons each interval with them: src/frames/power.js planOf).
+ * What the days of the other intervals hang on: the batteries that are in, the frame's night and whether it is
+ * paused (pixdcon reckons each interval with them: src/frames/power.js planOf), and the measurement they start
+ * from (when it was taken, the percentage, USB). With another one of any of these the days the page has are of a
+ * state that is over: they go at once, and are asked for anew (PIXD-219 round 3: plugged into USB, pixdcon reckons
+ * no day at all, and the days from before stood on).
  * @param {any} frame @returns {string}
  */
 function daysSig(frame) {
-  return JSON.stringify([recordSig(frame.power), frame.settings?.night ?? null, frame.paused === true]);
+  return JSON.stringify([recordSig(frame.power), frame.settings?.night ?? null, frame.paused === true, frame.power?.at ?? null, frame.power?.percent ?? null, frame.power?.usb ?? null]);
 }
 
 /**
@@ -1501,8 +1524,9 @@ function paintWhatIf(card, now) {
   const saved = Number(frame.settings?.interval_min);
   // Only a battery pixdcon reckons a plan for has days (an OpenPaper's). The day of the interval the frame is set
   // to is there with the frame, so the row stands from the first paint; the others' come in as pixdcon says them.
-  // Nothing is left to stretch once the batteries are empty.
-  const known = Boolean(frame.power) && power && !asksKind(power) && Boolean(power.plan) && power.percent !== 0;
+  // Nothing is left to stretch once the batteries are empty. And where pixdcon says no day for the frame as it is
+  // set (on USB, a frame not heard of), it says none for any other interval: the row has nothing to say.
+  const known = Boolean(frame.power) && power && !asksKind(power) && Boolean(power.plan) && power.percent !== 0 && Boolean(power.empty);
   const html = known ? whatIfHtml(row.minutes.map((n) => (n === saved ? (power.empty ?? null) : (days.get(n) ?? null))), row.chosen, now, { paused: power.plan?.paused === true, rough: rough(power) }) : "";
   setHtml(row.slot, html);
   row.slot.hidden = !html;
@@ -2723,10 +2747,10 @@ async function sendCommand(button, name) {
     const sent = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].sent : command;
     if (own && typeof answer?.warning === "string") say(answer.warning, "bad"); // in effect, not on disk yet (PIXD-158)
     // Short: it is said beside the group's name. That the frame has yet to take it is the status line's.
-    card.cmdNote = { text: own ? slideshowNote(command, answer) : `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000 };
+    card.cmdNote = { text: own ? slideshowNote(command, answer) : `${sent} sent to the frame`, tone: "ok", until: Date.now() + 4000, ...atPictureOf(button) };
   } catch (error) {
     button.removeAttribute("data-state");
-    card.cmdNote = { text: `Not sent: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+    card.cmdNote = { text: `Not sent: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000, ...atPictureOf(button) };
   }
   if (button.dataset.state) button.dataset.until = String(Date.now() + 1500);
   await refresh();
@@ -2751,7 +2775,7 @@ async function pickNext(button, name) {
     if (entry) entry.next = answer.next ?? null;
     card.cmdNote = null;
   } catch (error) {
-    card.cmdNote = { text: `Not chosen: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000 };
+    card.cmdNote = { text: `Not chosen: ${reason(error)}`, tone: "bad", until: Date.now() + 10_000, ...atPictureOf(button) };
   }
   button.removeAttribute("data-state");
   card.picking = false;
@@ -3037,7 +3061,7 @@ async function onClick(event) {
   // Its batteries (PIXD-219): their kind, and that new ones were put in.
   else if (act?.startsWith("pw-") && card) await powerAction(act, card, button);
   else if (act === "send") openSendFor(card);
-  else if (act === "sent-remove") await removeDrawn(card, button.dataset.guid ?? "");
+  else if (act === "sent-remove") await removeDrawn(card, button.dataset.guid ?? "", button);
   // OpenPaper's renders (PIXD-190): the comparison once it is up, a failed render tried again, the cache, Fine-tune's reset.
   else if (act === "cp-back" || act === "cp-use") await compareAction(act, card, button);
   else if (act === "rq-retry") await retryRender(card, button.dataset.id ?? "");

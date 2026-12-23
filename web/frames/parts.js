@@ -151,8 +151,9 @@ export function chipsHtml(frame, rendering, now) {
     if (state.usb === true) chips.push('<span class="chip">USB</span>');
     if (state.charging === true) chips.push('<span class="chip">Charging</span>');
     if (frame.testMode?.until > now) chips.push(`<span class="chip">${icon("clock")}Test mode</span>`);
-    // How the picture it gets next stands (PIXD-190), while that is not simply "ready".
-    const render = frame.render;
+    // How the picture it gets next stands (PIXD-190), while that is not simply "ready": the render job, when it is
+    // that picture's (comingRender).
+    const render = comingRender(frame);
     const about = ' title="The picture this frame gets next"';
     if (render?.state === "rendering") {
       const pct = typeof render.progress === "number" ? Math.max(0, Math.min(100, Math.round(render.progress * 100))) : null;
@@ -487,18 +488,37 @@ export function handedOf(frame) {
 }
 
 /**
- * A test card or a comparison was asked for in the page and the frame does not have it yet: it comes with the
- * frame's next fetch. A comparison says so itself (`offered`, `deliveredAt`); a test card is on its way while what
- * the frame was handed last is not a card (it may hold another card meanwhile: a comparison, which is one).
+ * What an OpenPaper frame's next timer wake brings, as pixdcon says it (`frame.upcoming`, PIXD-219 round 3): the
+ * decision that wake makes, asked ahead of it. The page says what comes from this alone and reckons none of it:
+ * not from the render job pixdcon reports (`frame.render`, which can be another picture's), and not from the
+ * list of changes. `change` false: that wake leaves the panel as it is, and `why` says why (paused, a sent photo
+ * that stays, test mode, the picture it has is the one it gets, or there is no picture to show).
  *
- * @param {any} frame @returns {boolean} false for a frame without a card, and for a card the frame has
+ * @param {any} frame
+ * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: boolean, key: string|null, chosen: boolean, change: boolean, why: string}|null}
+ *   null: pixdcon does not say (an answer from before it did): nothing is said of what comes then
  */
-export function cardWaits(frame) {
-  if (!frame?.testCard) return false;
-  const comparison = frame.comparison;
-  if (comparison) return !(comparison.offered || typeof comparison.deliveredAt === "number");
-  const handed = handedOf(frame);
-  return !handed || handed.kind === "photo" || handed.kind === "comparison";
+export function upcomingOf(frame) {
+  const upcoming = frame?.upcoming;
+  return upcoming && typeof upcoming === "object" ? upcoming : null;
+}
+
+/**
+ * The render job pixdcon reports for a frame (`frame.render`), when it is the job of the picture the frame gets at
+ * its next fetch (`upcoming.job`): how that render stands is said of the next picture, in the head's chip, beside
+ * "Up next" and to a screen reader. The job can be another picture's (the photo the clock would bring while the
+ * frame's next wake brings its own again; a render no wake hands out while test mode holds the panel): that one is
+ * no word about what comes next. Where pixdcon does not say what comes (an answer from before it did), the job is
+ * taken for it, as it was.
+ *
+ * @param {any} frame @returns {any|null}
+ */
+export function comingRender(frame) {
+  const render = frame?.render;
+  if (!render || typeof render !== "object") return null;
+  if (frame.upcoming === undefined) return render;
+  const coming = upcomingOf(frame);
+  return coming?.change && typeof render.id === "string" && render.id === (coming.job ?? coming.key) ? render : null;
 }
 
 /**
@@ -526,8 +546,11 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
         ? lines("First pictures on their way", album.progress?.total ? `${grouped(Number(album.progress.done) || 0)} of ${grouped(album.progress.total)} photos downloaded.` : "The album is syncing.")
         : lines("No pictures yet", "The album has no photos so far.");
     }
-    // A photo that was removed since stays on the panel until the frame fetches; it is not shown here again.
-    if (handed.kind === "photo" && handed.guid === null) return lines("Photo removed", "It is on the frame until its next fetch.");
+    // A photo that was removed since stays on the panel until the frame gets another picture; it is not shown here
+    // again. That is its next fetch only when pixdcon has one to give it then (upcomingOf): a frame whose only photo
+    // was removed is answered "nothing new" every time, and keeps the removed one for as long.
+    if (handed.kind === "photo" && handed.guid === null)
+      return lines("Photo removed", upcomingOf(frame)?.change ? "It is on the frame until its next fetch." : "It stays until another picture comes.");
     // pixdcon keeps the picture it gave no more (the render cache let go of it).
     if (handed.key === null) return lines({ comparison: "Comparison", photo: "Photo", card: "Test card" }[String(handed.kind)] ?? "Test picture", "pixdcon no longer has the picture it sent.");
     if (state === "loading") return '<span class="dv-wait">Loading the picture…</span>';

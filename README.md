@@ -333,13 +333,24 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
     the frame** until it is confirmed and **On the frame now** from then; before the first fetch
     **Nothing on the frame yet**; a photo removed since is "a photo that was removed", not shown
     again. What is set or asked for while the frame sleeps (another look, a card, a chosen photo)
-    is not on it: it is **Up next**'s, from the render pixdcon hands out at the next fetch
-    (`render`). Another photo: "The next photo by date", the **Chosen photo**, the **First
-    photo**, the **Next photo** after one that is gone. The same photo in other settings: "The
-    same photo, rendered anew", with the look it gets. The render the frame has: **Stays**,
-    "Nothing new at its next fetch" (one photo to show, test mode, a fetch before the next change
-    is due), with when it fetches. A picture that comes says how its render stands while that is
-    not ready (queued, its percent and time left, not rendered).
+    is not on it: it is **Up next**'s. The page reckons none of that: `upcoming` in the frame
+    view is what the frame's next timer wake brings, said by pixdcon from the decision that wake
+    itself makes (`{kind, guid, key, job, chosen, change, why}`; `change: false`: that wake is
+    answered with 304; `job`: the render made for it, which is the render job `render` when that
+    carries the same id). Another photo: "The next photo by date", the **Chosen photo** (`chosen`: the
+    playlist's own choice, not a line in the list of changes), the **First photo**, the **Next
+    photo** after one that is gone (removed, or hidden on the frame), **The photo again** after
+    a card. The same photo in other
+    settings: "The same photo, rendered anew", with the look it gets. No change: **Stays** or
+    **Paused**, with why ("Nothing new at its next fetch", "No change while test mode is on",
+    "The sent photo stays until you remove it", "No other picture to show") and when it fetches.
+    A removed photo that was the frame's only picture "stays until another picture comes"; with
+    another one to show it is on the frame "until its next fetch". A picture that
+    comes says how its own render stands while that is not ready (queued, its percent and time
+    left, not rendered); a render job that is another picture's (pixdcon renders ahead what the
+    clock would bring) is not called the next picture, in "Up next", the head's chip or the alert. What pixdcon cannot say ahead is what the wake brings itself: a sensor
+    turn, a battery that ends test mode, a frame that lost its picture or did not get the last
+    answer.
   - **Picture**, what is done every day: Previous, **Choose or hide photos** (the one main action;
     with a single photo in the album it stands alone, the way back from a test card or a
     comparison), Next, **Pause** or **Resume** of an Inkplate's or an OpenPaper frame's slideshow
@@ -353,7 +364,9 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
     would be of before it is sent (the chosen one when a photo is chosen, else the frame's own).
   - **How a change went** is said beside the control that made it: a photo's look under its
     **Look for this photo** field (the one under the picture is on every tab), a comparison asked
-    for from Fine-tune beside that button too. The settings' line with its countdown is no live
+    for from Fine-tune beside that button too. What is asked for on the frame's own picture (its
+    two halves step the photos, **Remove** stands in its caption) is said under that picture,
+    which every tab shows: the Picture group's own line is Content's. The settings' line with its countdown is no live
     region: what is news of a change is said to a screen reader once, without the clock.
   - **Battery** (`power`, PIXD-218): how full, with the voltage a percentage was worked out from;
     until when the batteries last, as exactly as that is known ("Lasts until about 5 Jan", "early
@@ -1028,7 +1041,7 @@ frame without a caption, keep the key and the cached picture they had. The resol
 | `DELETE /render-cache` | `{deleted}` for the whole OpenPaper cache |
 | `POST /renders/<key>/retry` | `{ok:true}`: a failed render is tried again now; 404 `unknown_render` unless that key has a recorded failure |
 | `GET /clients/<name>/samples[?methods=1][&consumer=<id>]` | `{guid,taken,turn,looks:{<look>:{id,state,progress,etaMs,error}},methods?}`: the frame's photo in every look, with `methods=1` in every mixing method too; `consumer` (8 to 64 letters, digits, dashes, underscores) is what the asking page calls itself |
-| `GET /renders/<key>.webp?turn=` and `<key>.png?turn=` | a small picture of a cached render: the panel from a distance (long side 640 px), and 28 × 28 of its ink dots; `turn` (0, 90, 180, 270) is the frame's buffer turn; 503 `render_pending` while too many are being made (ask again) |
+| `GET /renders/<key>.webp?turn=[&g=]` and `<key>.png?turn=[&g=]` | a small picture of a cached render: the panel from a distance (long side 640 px), and 28 × 28 of its ink dots; `turn` (0, 90, 180, 270) is the frame's buffer turn; `g` (a frame view's `handed.geometry`) asks for the render in that crop alone, 404 `unknown_render` once the cache holds another one under the key; 503 `render_pending` while too many are being made (ask again) |
 | `DELETE /clients/<name>/comparison-card` | `{ok:true,ended}`: Back to the photos; a comparison render that waits or runs stops |
 
 Queue entries carry `{id,frame,guid,taken,mixing,look,kind,reason,state,progress,startedAt,etaMs}`.
@@ -1093,7 +1106,9 @@ playlist or schedule.
   photo, 409 `wrong_type` for another frame type, 400 `invalid_request` for any other query.
 - **Small pictures.** `GET /renders/<key>.webp` and `.png` read one cache entry (the read counts
   as a use) and answer `Cache-Control: private, max-age=31536000, immutable`: key, turn and
-  extension say all of the picture. Unknown or evicted keys answer 404 `unknown_render`. Each is
+  extension say all of the picture. A key can come to hold another render of the same photo (a
+  refreshed focus moves the crop): the picture of what a frame was handed is asked for with its
+  crop too (`g`), is kept by it, and is not the new render's. Unknown or evicted keys answer 404 `unknown_render`. Each is
   one decode in the frames' one render worker: two are made at a time, at background priority
   (behind whatever a frame or the page waits for, before a render nobody waits for), 32 more wait
   their turn, and one more answers 503 `render_pending`, as does a decode the renderer had to

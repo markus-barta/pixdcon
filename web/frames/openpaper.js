@@ -6,7 +6,7 @@ import { call } from "./api.js";
 import { icon } from "../js/dom.js";
 import { clockShort, duration, esc } from "../js/format.js";
 import { methodOf } from "./looks.js";
-import { agoHtml, cardWaits, handedOf, plural, slideshow, statusItem, whenText } from "./parts.js";
+import { agoHtml, comingRender, handedOf, plural, slideshow, statusItem, upcomingOf, whenText } from "./parts.js";
 import { labelOf } from "./settings.js";
 
 // PIXD-185: replace only after real-frame measurements, never inferred estimates.
@@ -298,7 +298,7 @@ export function openPaperLiveText(frame, now) {
     queued: " The next picture is queued.",
     missing: " The next picture is not rendered yet.",
     failed: " The next picture was not rendered.",
-  })[String(frame.render?.state)] ?? "";
+  })[String(comingRender(frame)?.state)] ?? "";
   return `${mode}${changes}${next}`;
 }
 
@@ -456,45 +456,33 @@ const previewOf = (frame, key, guid) => ({
  * What is on the frame (PIXD-219): the render it was handed last, as pixdcon keeps it (`GET …/renders/<key>.webp`:
  * the panel from a distance; turn 0, the drawing hangs it as the frame hangs). The list's thumbnail and the frame's
  * drawing are both this. Never today's render of its photo: a sleeping frame has what it was given, whatever was
- * changed since. A picture that comes next is drawn beside it (openPaperNextPreview).
+ * changed since. Its address names that one picture, by its key and by its crop (`g`): a render made anew under
+ * the same key (a refreshed focus) is another picture with another address. A picture that comes next is drawn
+ * beside it (openPaperNextPreview).
  *
  * @param {any} frame
  * @returns {{key: string, src: string}|null} null: nothing was handed to it yet, or pixdcon keeps that picture no more
  */
 export function openPaperPreview(frame) {
   const handed = handedOf(frame);
-  return typeof handed?.key === "string" ? { key: handed.key, src: `/api/v2/frames/renders/${encodeURIComponent(handed.key)}.webp?turn=0` } : null;
+  if (typeof handed?.key !== "string") return null;
+  const crop = typeof handed.geometry === "string" ? `&g=${encodeURIComponent(handed.geometry)}` : "";
+  return { key: `${handed.key}${crop}`, src: `/api/v2/frames/renders/${encodeURIComponent(handed.key)}.webp?turn=0${crop}` };
 }
 
 /**
- * The picture pixdcon hands the frame at its next fetch (`frame.render`), when that is another one than the frame
- * holds: another photo, the same photo rendered anew (a look, a setting), a card. null when the next fetch brings
- * nothing new (the render it has), or pixdcon names none.
+ * What the frame gets at its next fetch, to draw small beside it, when that fetch brings another picture than it
+ * has (`frame.upcoming`, with `change`): a test card or a comparison by the card's own address, a photo as the
+ * frame's settings render it now.
  *
- * @param {any} frame @returns {{id: string, guid: string, look?: string, mixing?: string, state?: string}|null}
- */
-export function openPaperComing(frame) {
-  const render = frame?.render;
-  if (!render || typeof render.id !== "string" || typeof render.guid !== "string") return null;
-  return render.id === handedOf(frame)?.key ? null : render;
-}
-
-/**
- * What the frame gets at its next fetch, to draw small beside it: a test card or a comparison that is on its way,
- * else the picture pixdcon hands it then (openPaperComing): the photo chosen in the page, the next one of its
- * order, or the photo it has in other settings.
- *
- * @param {any} frame @param {any} rendering `render.frames[name]`
+ * @param {any} frame
  * @returns {{key: string, src: string, guid: string}|null} `guid` "" for a card; null when nothing new is to come
  */
-export function openPaperNextPreview(frame, rendering) {
-  if (frame.testCard) return cardWaits(frame) && typeof frame.cardKey === "string" ? { ...previewOf(frame, frame.cardKey), guid: "" } : null;
-  const coming = openPaperComing(frame);
-  if (coming) return coming.guid === "test-card" ? null : { ...previewOf(frame, coming.id, coming.guid), guid: coming.guid };
-  // pixdcon names no render (none was begun): the photo chosen in the page, or the frame's first.
-  const next = rendering?.next;
-  if (!frame.render && typeof next?.previewKey === "string" && typeof next.guid === "string") return { ...previewOf(frame, next.previewKey, next.guid), guid: next.guid };
-  return null;
+export function openPaperNextPreview(frame) {
+  const coming = upcomingOf(frame);
+  if (!coming?.change) return null;
+  if (coming.kind !== "photo") return typeof frame.cardKey === "string" ? { ...previewOf(frame, frame.cardKey), guid: "" } : null;
+  return typeof coming.guid === "string" && typeof coming.key === "string" ? { ...previewOf(frame, coming.key, coming.guid), guid: coming.guid } : null;
 }
 
 /** Confirmation precedes the request that irreversibly invalidates the device's password.
