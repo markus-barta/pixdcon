@@ -265,6 +265,7 @@ export function buildEffectiveConfig(
       powerCyclePlugin: device.powerCyclePlugin,
       cleanupLegacyApps: device.cleanupLegacyApps,
       firmware: device.firmware,
+      screenTimes: device.screenTimes,
       sceneSettings: device.sceneSettings,
       blobKeys,
     });

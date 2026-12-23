@@ -262,7 +262,7 @@ under the list. A display has one page (PIXD-205):
 | On every tab | The picture (click it to enlarge it), the state, **Mode** (Play, Pause, Stop) and **Brightness** (Auto: the scene sets it; Fixed: the level of the slider). Both act at once |
 | **Content** | What it shows: a scene, one of the display's built-in modes, or Nothing. Each choice says how well it fits this display; none is blocked |
 | **Settings** | The settings of the scene it shows, with live preview, Save and Revert. An unsaved change stays while you look at Content; going to Display or Advanced ends its preview |
-| **Display** | Name, room and note; the preview's pixel grid and, for an Ulanzi, how often its screen is read. Each field saves by itself |
+| **Display** | Name, room and note; **Screen times**: the hours the display is on, it is dark outside them; the preview's pixel grid and, for an Ulanzi, how often its screen is read. Each field saves by itself |
 | **Advanced** | What it shows and why, its overrides with Clear, how it runs, **Troubleshooting**, and the link to `config.json` for its address, its type and removing it |
 
 An **override (MQTT overlay)** is a retained MQTT message, for example from Home Assistant, that decides

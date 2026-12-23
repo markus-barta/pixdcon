@@ -634,7 +634,7 @@
       "why": "failure logging only; subscriber invocation was fenced by current context and incarnation in its command lane"
     },
     {
-      "site": "src/state/runtime-config.js:487",
+      "site": "src/state/runtime-config.js:488",
       "id": "listener:source.on(\"changed\")#1",
       "input": "saved config, overlay, or ownership changed notice",
       "metadata": "current source values read at handling time, effective revision",
@@ -643,7 +643,7 @@
       "was": "RuntimeConfig.start"
     },
     {
-      "site": "src/state/state-store.js:170",
+      "site": "src/state/state-store.js:179",
       "id": "listener:this.deps.overlays.on(\"suppression\")#1",
       "input": "authoritative reducer retirement, possibly before state.start",
       "metadata": "device, layer, exact choice generation; ended lifecycle",
@@ -651,7 +651,7 @@
       "test": "test/contract/overlay-rules.test.js: startup retirements:"
     },
     {
-      "site": "src/state/state-store.js:194",
+      "site": "src/state/state-store.js:203",
       "id": "work:this.sync#1",
       "input": "synchronous device reconciliation",
       "metadata": "effective revision already accepted by runtimeChanged",
@@ -660,7 +660,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:209",
+      "site": "src/state/state-store.js:218",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -669,7 +669,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:210",
+      "site": "src/state/state-store.js:219",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -677,7 +677,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:211",
+      "site": "src/state/state-store.js:220",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -685,7 +685,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:212",
+      "site": "src/state/state-store.js:221",
       "id": "listener:this.deps.config.on(\"file\")#1",
       "input": "config.json file state (valid or not) after a read or write",
       "metadata": "the file state's valid flag; held retirements by device, layer and generation",
@@ -693,7 +693,7 @@
       "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
     },
     {
-      "site": "src/state/state-store.js:268",
+      "site": "src/state/state-store.js:278",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",
@@ -702,7 +702,7 @@
       "why": "logs failure only; the command lane and generation comparison fence the attempted write"
     },
     {
-      "site": "src/state/state-store.js:274",
+      "site": "src/state/state-store.js:284",
       "id": "then:this.command().catch().finally#1",
       "input": "the queued retirement's command ended (done, held, refused or failed)",
       "metadata": "the retirement key and the event object it was queued with",
@@ -740,6 +740,22 @@
       "metadata": "the device's entry and the exact AbortController of this wait",
       "fence": "elapsed and still the entry's current wait; then the view is computed from the clock and the scene as they are",
       "test": "test/contract/scene-history.test.js: scene history: yesterday moves on"
+    },
+    {
+      "site": "src/state/screen-times.js:84",
+      "id": "timer:clock.sleep#1",
+      "input": "the next full minute",
+      "metadata": "the device's entry and the exact AbortController of this wait",
+      "fence": "elapsed and still the entry's current wait; then the view is computed from the clock and the display's screen times as they are",
+      "test": "test/contract/screen-times.test.js: screen times: a change is told once"
+    },
+    {
+      "site": "src/state/screen-times.js:84",
+      "id": "then:clock.sleep().then#1",
+      "input": "the wait passed or was cancelled",
+      "metadata": "the device's entry and the exact AbortController of this wait",
+      "fence": "elapsed and still the entry's current wait; then the view is computed from the clock and the display's screen times as they are",
+      "test": "test/contract/screen-times.test.js: screen times: a change is told once"
     }
   ],
   "none": [],

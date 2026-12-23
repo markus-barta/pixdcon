@@ -1,0 +1,262 @@
+/**
+ * PIXD-221: the hours a display is on. The clock's part alone
+ * (state/screen-times.js), then config.json, the routes, the state store and
+ * the render loop together against the fake display.
+ *
+ * Owner: core/state worker.
+ */
+
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { validateConfig } from "../../src/config/schema.js";
+import { manualClock, systemClock } from "../../src/core/clock.js";
+import { ScreenTimes, isOn } from "../../src/state/screen-times.js";
+import { startStack, waitFor } from "../helpers/harness.js";
+
+process.env.TZ = "Europe/Vienna";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = { from: "06:30", to: "18:00" };
+const at = (/** @type {string} */ text) => Date.parse(text);
+
+/** @param {number} now @param {{from: string, to: string}|null} [times] */
+function world(now, times = DAY) {
+  const clock = manualClock(now);
+  /** @type {string[]} every change it told, with the time */
+  const told = [];
+  let wanted = times;
+  /** @type {import("../../src/types.js").ScreenTimesView|null} */
+  let view = null;
+  const compute = () => (view = screen.resolve("d", wanted));
+  const screen = new ScreenTimes({
+    clock,
+    changed: () => {
+      compute();
+      told.push(`${new Date(clock.now()).toTimeString().slice(0, 5)} ${view?.now}`);
+    },
+  });
+  compute();
+  return {
+    clock,
+    screen,
+    told,
+    now: () => view?.now ?? null,
+    /** @param {boolean} on */
+    byHand(on) {
+      screen.byHand("d", on);
+      compute();
+    },
+    /** @param {{from: string, to: string}|null} next */
+    set(next) {
+      wanted = next;
+      compute();
+    },
+  };
+}
+
+test("screen times: on from the first minute, off at the last, also over midnight", () => {
+  const on = (/** @type {any} */ times, /** @type {string} */ time) => isOn(times, at(`2026-12-23T${time}+01:00`));
+  assert.deepEqual(["06:29:59", "06:30:00", "17:59:59", "18:00:00", "00:00:00"].map((time) => on(DAY, time)), [false, true, true, false, false]);
+  const night = { from: "18:00", to: "06:30" };
+  assert.deepEqual(["06:29:59", "06:30:00", "17:59:59", "18:00:00", "00:00:00"].map((time) => on(night, time)), [true, false, false, true, true]);
+  assert.deepEqual([on({ from: "00:00", to: "12:00" }, "00:00:00"), on({ from: "12:00", to: "00:00" }, "23:59:59"), on({ from: "12:00", to: "00:00" }, "00:00:00")], [true, true, false]);
+});
+
+test("screen times: a change is told once, at its minute; stop() leaves no timer", async () => {
+  const w = world(at("2026-12-23T17:58:30+01:00"));
+  assert.equal(w.now(), "on");
+  await w.clock.advance(24 * HOUR);
+  assert.deepEqual(w.told, ["18:00 off", "06:30 on"]);
+  await w.clock.advance(2 * MINUTE);
+  assert.deepEqual(w.told.slice(2), ["18:00 off"]);
+  w.screen.stop();
+  assert.equal(w.clock.pending(), 0);
+});
+
+test("screen times: both clock changes: the hours on the clock count", async () => {
+  // 25 October 2026 has 25 hours, 28 March 2027 has 23 and no 02:30.
+  for (const [start, hours] of /** @type {const} */ ([["2026-10-24T18:00:00+02:00", 13.5], ["2027-03-27T18:00:00+01:00", 11.5]])) {
+    const w = world(at(start));
+    assert.equal(w.now(), "off");
+    await w.clock.advance(hours * HOUR - 1);
+    assert.deepEqual(w.told, [], start);
+    await w.clock.advance(1);
+    assert.deepEqual(w.told, ["06:30 on"], start);
+  }
+  const gap = world(at("2027-03-28T01:59:00+01:00"), { from: "02:30", to: "05:00" });
+  await gap.clock.advance(MINUTE);
+  assert.deepEqual(gap.told, ["03:00 on"], "a time the night leaves out: with the next one there is");
+});
+
+test("screen times: turned on by hand it stays on until the times say on, and is dark again at the next end", async () => {
+  const w = world(at("2026-12-23T20:00:00+01:00"));
+  w.byHand(true);
+  assert.equal(w.now(), "by_hand");
+  await w.clock.advance(24 * HOUR);
+  assert.deepEqual(w.told, ["06:30 on", "18:00 off"]);
+  w.byHand(true);
+  w.byHand(false);
+  assert.equal(w.now(), "off");
+  w.byHand(true);
+  w.set({ from: "07:00", to: "18:00" });
+  assert.equal(w.now(), "off", "other times begin anew");
+  w.set(null);
+  assert.deepEqual([w.now(), w.clock.pending()], [null, 0]);
+  w.set({ from: "19:00", to: "21:00" });
+  w.byHand(false);
+  assert.equal(w.now(), "on", "inside its hours the hand has no say here");
+});
+
+test("screen times in config.json: none by default; what is no pair of two times is refused with its place", () => {
+  const device = (/** @type {any} */ screenTimes) => validateConfig({ devices: [{ name: "d", type: "pixoo", ip: "10.0.0.1", ...(screenTimes === undefined ? {} : { screenTimes }) }], scenes: {} });
+  assert.equal(device(undefined).config.devices[0].screenTimes, null);
+  assert.equal(device(null).config.devices[0].screenTimes, null);
+  const good = device({ from: "06:30", to: "18:00" });
+  assert.deepEqual([good.config.devices[0].screenTimes, good.warnings], [DAY, []]);
+  for (const [bad, path] of /** @type {Array<[any, string]>} */ ([["06:30", "screenTimes"], [[], "screenTimes"], [{ from: "06:30" }, "screenTimes.to"], [{ from: "6:30", to: "18:00" }, "screenTimes.from"], [{ from: "06:30", to: "24:00" }, "screenTimes.to"], [{ from: "06:30", to: "06:30" }, "screenTimes.to"]]))
+    assert.throws(() => device(bad), (/** @type {any} */ error) => error.path === `devices[0].${path}`, JSON.stringify(bad));
+});
+
+// --- the whole way ------------------------------------------------------------
+
+const SOURCE = `export default {
+  name: "Lit", deviceType: "pixoo",
+  async render(device) { await device.setBrightness(40); await device.drawLineRgba([0, 0], [9, 0], [255, 0, 0, 255]); await device.push(); return 1000; },
+};`;
+
+/** Real waits for the loops; the minutes of the screen times come with leapTo(). @param {string} start */
+function dayClock(start) {
+  const real = systemClock();
+  const minutes = manualClock(at(start));
+  let offset = at(start) - Date.now();
+  const clock = { ...real, now: () => Date.now() + offset };
+  return {
+    clock,
+    /** @param {any} app */
+    attach: (app) => (app.modules.state.screenTimes.deps.clock = { ...clock, sleep: minutes.sleep }),
+    /** @param {string} time */
+    async leapTo(time) {
+      offset = at(time) - Date.now();
+      await minutes.advance(MINUTE);
+    },
+  };
+}
+
+/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean}} [options] */
+async function lit(t, start, { screenTimes, mqtt = false } = {}) {
+  const time = dayClock(start);
+  const stack = await startStack(t, {
+    clock: /** @type {any} */ (time.clock),
+    mqtt,
+    beforeStart: time.attach,
+    async prepare({ config, dataDir }) {
+      const path = join(dataDir, "lit.js");
+      await writeFile(path, SOURCE);
+      config.scenes.lit = { path };
+      config.devices[0].scene = "lit";
+      if (screenTimes) config.devices[0].screenTimes = screenTimes;
+    },
+  });
+  const url = "/api/v2/devices/pixoo-t";
+  const view = () => stack.app.modules.state.view("pixoo-t");
+  const screen = () => stack.pixoo.state();
+  return {
+    stack,
+    leapTo: time.leapTo,
+    view,
+    screen,
+    mode: (/** @type {string} */ mode) => stack.api(`${url}/mode`, { method: "PUT", body: { mode } }),
+    patch: (/** @type {any} */ body) => stack.api(url, { method: "PATCH", body }),
+    dark: (/** @type {string} */ why) => waitFor(() => !screen().screenOn && view().effective.phase === "stopped", why),
+    shows: (/** @type {string} */ why) => waitFor(() => screen().screenOn && screen().lastFrame?.[0] === 255 && view().effective.phase === "running", why),
+    switched: () => screen().requests.filter((/** @type {string} */ request) => request.includes("OnOffScreen")).length,
+  };
+}
+
+test("screen times: a display is dark outside its hours and comes back with its brightness; by hand it can be on", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
+  await d.shows("on by day");
+  assert.deepEqual([d.view().desired.mode.source, d.view().screenTimes], ["default", { ...DAY, now: "on" }]);
+
+  await d.leapTo("2026-12-23T18:00:10+01:00");
+  await d.dark("dark in the evening");
+  assert.deepEqual([d.view().desired.mode.value, d.view().desired.mode.source, d.view().screenTimes?.now], ["stop", "times", "off"]);
+  assert.ok(d.screen().lastFrame?.every((/** @type {number} */ value) => value === 0), "and black");
+  const { since } = d.view().desired.mode;
+  const switched = d.switched();
+  assert.equal((await d.mode("stop")).status, 200);
+  await d.leapTo("2026-12-23T22:00:00+01:00");
+  assert.deepEqual([d.view().desired.mode.source, d.view().desired.mode.since, d.switched()], ["times", since, switched], "nothing is sent again, and a stop is not kept");
+
+  const lit1 = await d.mode("play");
+  assert.deepEqual([lit1.body.desired.mode.value, lit1.body.screenTimes.now], ["play", "by_hand"]);
+  await d.shows("on by hand");
+  await d.mode("stop");
+  await d.dark("dark again by hand");
+  assert.equal(d.view().desired.mode.source, "times");
+  await d.mode("play");
+  await d.shows("on by hand once more");
+
+  await d.leapTo("2026-12-24T06:30:00+01:00");
+  assert.equal(d.view().screenTimes?.now, "on");
+  await d.leapTo("2026-12-24T18:00:00+01:00");
+  await d.dark("the times apply again");
+  d.screen().requests.length = 0;
+  await d.leapTo("2026-12-25T06:30:00+01:00");
+  await d.shows("on in the morning, by itself");
+  await waitFor(() => d.stack.pixoo.state().brightness === 40, "its brightness");
+
+  // A stop by day is the user's: the morning does not end it.
+  await d.mode("stop");
+  await d.dark("stopped by day");
+  assert.equal(d.view().desired.mode.source, "ui");
+  await d.leapTo("2026-12-25T19:00:00+01:00");
+  await d.leapTo("2026-12-26T07:00:00+01:00");
+  assert.deepEqual([d.view().desired.mode.value, d.view().desired.mode.source, d.view().screenTimes?.now], ["stop", "ui", "on"]);
+});
+
+test("screen times: pixdcon that starts in the dark hours never turns the screen on", async (t) => {
+  const d = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY });
+  await d.dark("dark from the start");
+  assert.equal(d.switched(), 1, "one switch, off");
+  await d.leapTo("2026-12-24T06:30:00+01:00");
+  await d.shows("on in the morning");
+});
+
+test("screen times: set, changed and removed over the API; with a broker the times publish no mode of their own", async (t) => {
+  const d = await lit(t, "2026-12-23T20:00:00+01:00", { mqtt: true });
+  await d.shows("no screen times: on");
+  assert.equal(d.view().screenTimes, null);
+  const saved = async () => JSON.parse(await readFile(d.stack.configPath, "utf8")).devices[0].screenTimes;
+
+  for (const [body, field] of /** @type {Array<[any, string]>} */ ([[{ from: "7:00", to: "22:00" }, "screenTimes.from"], [{ from: "07:00", to: 22 }, "screenTimes.to"], ["07:00", "screenTimes"], [{ on: "07:00" }, "on"]])) {
+    const bad = await d.patch({ screenTimes: body });
+    assert.deepEqual([bad.status, bad.body.field], [400, field], JSON.stringify(body));
+  }
+  assert.equal((await d.patch({ screenTimes: { from: "07:00" } })).status, 400, "the first pair needs both");
+  assert.equal(await saved(), undefined);
+
+  const set = await d.patch({ screenTimes: { from: "07:00", to: "22:00" } });
+  assert.deepEqual([set.status, set.body.screenTimes], [200, { from: "07:00", to: "22:00", now: "on" }]);
+  const { frames } = d.screen();
+  await waitFor(() => d.screen().frames > frames, "it goes on drawing");
+  assert.equal((await d.patch({ screenTimes: { to: "07:00" } })).status, 400, "twice the same time");
+  assert.deepEqual((await d.patch({ screenTimes: { to: "19:00" } })).body.screenTimes, { from: "07:00", to: "19:00", now: "off" }, "one alone keeps the other");
+  await d.dark("outside its new hours");
+  assert.deepEqual(await saved(), { from: "07:00", to: "19:00" });
+  const modeTopic = () => d.stack.app.modules.overlays.controls("pixoo-t").mode;
+  assert.equal(modeTopic(), null);
+  await d.mode("play");
+  await d.shows("by hand");
+  await waitFor(() => modeTopic()?.value === "play", "a play by hand is published as ever");
+  await d.mode("stop");
+  await d.dark("dark again");
+  assert.equal(modeTopic()?.value, "play", "the stop that ends it is not");
+
+  assert.equal((await d.patch({ screenTimes: null })).body.screenTimes, null);
+  await d.shows("no screen times any more: on");
+  assert.equal(await saved(), null);
+});

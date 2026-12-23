@@ -52,6 +52,11 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 - Words on the page: display (not device), override (MQTT overlay), picture (rendered frame), Delayed (`stale`),
   Preview only (`shadow`), Troubleshooting (the recovery dialog). Topics, API paths and config keys keep their names
 - Device config can also persist `displayName`, `comment`, and `preview` UI settings
+- Screen times (PIXD-221): `"screenTimes": {"from": "06:30", "to": "18:00"}` on a device, local time of the process, also
+  over midnight; absent or null = always on. Outside them the mode is `stop` with the source `times`
+  (`src/state/screen-times.js`), read from the clock, so a restart at night stays dark. Play or Pause by hand turns the
+  display on until `from`; Stop then makes it dark again and is not kept. A Stop by day stays until Play. A mode that
+  another MQTT client publishes does not turn it on. Set with `PATCH /api/v2/devices/:name {"screenTimes": …}`
 - Scenes can declare `settingsSchema`; per-device per-scene values persist in `device.sceneSettings`
 - Config file write + override (MQTT overlay) support
 

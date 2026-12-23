@@ -1,6 +1,7 @@
 /** API boundary validation and shared per-device admission lanes (v1 and v2). */
 import { HttpError } from "../core/errors.js";
 import { createLane } from "../core/ordering.js";
+import { isTime } from "../core/values.js";
 
 /** @type {WeakMap<object, Map<string, ReturnType<typeof createLane>>>} */
 const lanes = new WeakMap();
@@ -106,7 +107,7 @@ export function devicePatch(patch, legacy = false) {
     patch,
     legacy
       ? ["displayName", "comment", "preview", "ip", "scene", "enabled"]
-      : ["displayName", "room", "comment", "preview"],
+      : ["displayName", "room", "comment", "preview", "screenTimes"],
   );
   for (const key of ["displayName", "room", "comment", "ip"])
     if (key in patch && typeof patch[key] !== "string")
@@ -124,6 +125,14 @@ export function devicePatch(patch, legacy = false) {
     typeof patch.scene !== "string"
   )
     invalid("scene", "scene must be a string or null");
+  // The hours the display is on (PIXD-221); one of the two alone changes that one.
+  if ("screenTimes" in patch && patch.screenTimes !== null) {
+    const times = object(patch.screenTimes, "screenTimes");
+    keys(times, ["from", "to"]);
+    for (const [key, value] of Object.entries(times))
+      if (!isTime(value))
+        invalid(`screenTimes.${key}`, `${key} must be a time, HH:MM`);
+  }
   if ("preview" in patch) {
     const preview = object(patch.preview, "preview");
     keys(preview, ["pollMs", "showGrid"]);

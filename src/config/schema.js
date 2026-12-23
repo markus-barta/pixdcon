@@ -13,7 +13,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { ConfigError } from "../core/errors.js";
-import { object } from "../core/values.js";
+import { isTime, object } from "../core/values.js";
 
 /** @typedef {import("../types.js").Config} Config */
 /** @typedef {import("../types.js").DeviceConfig} DeviceConfig */
@@ -297,6 +297,7 @@ export function validateDevice(raw) {
     firmware: firmwareOf(raw.firmware),
     enabled: boolean(raw.enabled, true, "enabled"),
     output: outputMode(raw.output, "output"),
+    screenTimes: screenTimesOf(raw.screenTimes),
     supersedes,
   };
 }
@@ -372,6 +373,22 @@ function firmwareOf(raw) {
   if (raw === "awtrix3" || raw === "awtrix-ng") return raw;
   return invalid("firmware", 'expected "awtrix3" or "awtrix-ng"');
 }
+/**
+ * The hours a display is on (PIXD-221).
+ *
+ * @param {unknown} raw
+ * @returns {import("../types.js").ScreenTimes|null} null: always
+ */
+function screenTimesOf(raw) {
+  if (raw == null) return null;
+  if (!object(raw)) invalid("screenTimes", "expected an object or null");
+  const { from, to } = raw;
+  if (!isTime(from)) invalid("screenTimes.from", "expected a time, HH:MM");
+  if (!isTime(to)) invalid("screenTimes.to", "expected a time, HH:MM");
+  if (from === to)
+    invalid("screenTimes.to", "must be another time than from");
+  return { from, to };
+}
 /** @param {string} path @param {string} message @returns {never} */
 function invalid(path, message) {
   throw new ConfigError(`${path}: ${message}`, { path });
@@ -445,6 +462,7 @@ const DEVICE_KEYS = [
   "firmware",
   "enabled",
   "output",
+  "screenTimes",
   "supersedes",
 ];
 /** @param {Record<string, unknown>} raw @param {string[]} known @param {string} path @returns {string[]} */
@@ -471,6 +489,7 @@ const CHANGE_IMPACT = new Map(
     ["displayName", "view"],
     ["room", "view"],
     ["comment", "view"],
+    ["screenTimes", "view"],
     ["origin", "view"],
     ["blobKeys", "view"],
     ["addressSource", "view"],
@@ -488,7 +507,7 @@ const CHANGE_IMPACT = new Map(
  * through `Factories.changeImpact` (main.js), not by importing this file.
  *  - "restart": the driver or the loop must be rebuilt (type, address, output, enabled, held, minFrameMs, powerCyclePlugin, maxPowerCycles, cleanupLegacyApps). `held` goes with `enabled`: a device whose address rests on an overlay that is not confirmed is listed and not started
  *  - "apply":   pushed into the running loop (sceneSettings; the scene itself arrives through the state store's "desired" event)
- *  - "view":    shown only, nothing running changes by the key itself (displayName, room, comment, preview.showGrid, origin, blobKeys, addressSource, enabledSource, and savedScene: the state store turns a new saved choice into a "desired" event when it changes what shows)
+ *  - "view":    shown only, nothing running changes by the key itself (displayName, room, comment, preview.showGrid, origin, blobKeys, addressSource, enabledSource, and savedScene and screenTimes: the state store turns a new saved choice, or other hours, into a "desired" event when it changes what shows)
  *  - "preview": the preview poller is re-armed (preview.pollMs)
  * An unknown key answers "restart": the safe side.
  *

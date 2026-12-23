@@ -87,11 +87,18 @@ let wantRecovery = false;
 const SLOTS = {
   scene: "scene", mode: "mode", brightness: "brightness", history: "history", return: "restore", adopt: "adopt",
   displayName: "displayName", room: "room", comment: "comment", showGrid: "showGrid", pollMs: "pollMs",
+  screenTimes: "screenTimes", screenFrom: "screenFrom", screenTo: "screenTo",
 };
 /** The text fields of the Display tab. */
 const TEXTS = /** @type {const} */ (["displayName", "room", "comment"]);
 /** Every field of the Display tab that is saved in config.json. */
-const FIELDS = /** @type {const} */ ([...TEXTS, "showGrid", "pollMs"]);
+const FIELDS = /** @type {const} */ ([...TEXTS, "screenTimes", "screenFrom", "screenTo", "showGrid", "pollMs"]);
+/** Those that are switches: they hold nothing typed. @param {string} field @returns {field is "screenTimes"|"showGrid"} */
+const isSwitch = (field) => field === "screenTimes" || field === "showGrid";
+/** Its two times of day (PIXD-221): a browser says "change" with every part of a time that is set, so they are saved when they are left, or with Enter. @param {string|undefined} field @returns {field is "screenFrom"|"screenTo"} */
+const isTimeField = (field) => field === "screenFrom" || field === "screenTo";
+/** The hours a display starts with when its screen times are turned on. */
+const FIRST_TIMES = { from: "07:00", to: "22:00" };
 /** The life the fields were filled for: what was typed for another one goes. */
 let filledFor = "";
 /**
@@ -260,17 +267,34 @@ function patch(field, value) {
       request("PATCH", path(""), {
         resource: `device:${name}`,
         key,
-        body: field === "showGrid" || field === "pollMs" ? { preview: { [field]: value } } : { [field]: value },
+        body: patchBody(field, value),
       }),
     "Saving…",
   );
 }
 
+/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @returns {Record<string, unknown>} */
+function patchBody(field, value) {
+  switch (field) {
+    case "showGrid":
+    case "pollMs":
+      return { preview: { [field]: value } };
+    case "screenTimes":
+      return { screenTimes: value ? FIRST_TIMES : null };
+    case "screenFrom":
+      return { screenTimes: { from: value } };
+    case "screenTo":
+      return { screenTimes: { to: value } };
+    default:
+      return { [field]: value };
+  }
+}
+
 /** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */
 const savedField = (view, field) =>
-  field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
+  field === "screenTimes" ? Boolean(view.screenTimes) : field === "screenFrom" ? String(view.screenTimes?.from ?? "") : field === "screenTo" ? String(view.screenTimes?.to ?? "") : field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
 
-/** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
+/** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid"|"screenTimes">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
 const savedText = (view, field) => (field === "pollMs" ? String(savedField(view, field) / 1000) : savedField(view, field).replace(/\r\n?/g, "\n"));
 
 /** @param {any} view @returns {string} one life of a display: another epoch of pixdcon or another incarnation is another life */
@@ -461,7 +485,7 @@ function draw(state) {
   setHtml(q(".adm-hw"), `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}`);
   setHtml(
     q(".adm-chips"),
-    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}Stopped</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
+    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}${mode.source === "times" ? `Dark until ${esc(view.screenTimes?.from ?? "")}` : "Stopped"}</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
   );
   drawCondition(state, view, q(".adm-cond"), frozen);
   setHtml(q(".adm-tabw"), tabsHtml(tab, view.name));
@@ -617,26 +641,27 @@ function drawFields(state, view) {
   /** @type {HTMLElement} */ (root.querySelector(".adm-unlisted")).hidden = listed;
   setHtml(root.querySelector("datalist"), rooms.map((room) => `<option value="${esc(room)}"></option>`).join(""));
   /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="pollMs"]')).hidden = view.type !== "ulanzi";
+  for (const field of ["screenFrom", "screenTo"]) /** @type {HTMLElement} */ (root.querySelector(`.adm-pform [data-key="${field}"]`)).hidden = !view.screenTimes;
   for (const field of FIELDS) {
     const input = /** @type {HTMLInputElement} */ (root.querySelector(`[data-field="${field}"]`));
     const own = opOf(field, view);
     const slot = slotOf(field, view) ?? "";
     // Saved: by this field, or by someone else to the same words.
     if (!own.busy && !own.failure && typed.get(slot)?.sent) typed.delete(slot);
-    if (field === "showGrid") {
+    if (isSwitch(field)) {
       if (!own.busy) input.checked = savedField(view, field);
+      setHtml(root.querySelector(`.adm-pform [data-key="${field}"] .sw-l`), savedField(view, field) ? "On" : "Off");
     } else {
       const shown = typed.get(slot)?.value ?? savedText(view, field);
       if (input.value !== shown) input.value = shown;
     }
     if (field === "displayName") setAttr(input, "placeholder", view.name);
     if (input.disabled !== (own.busy || !listed)) input.disabled = own.busy || !listed;
-    const refused = field === "pollMs" && !pollMsOf(input.value);
+    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : isTimeField(field) && document.activeElement !== input ? timeRefusal(view, field, input) : "";
     const mark = root.querySelector(`[data-mark="${field}"]`);
-    setHtml(mark, own.busy ? esc(own.label) : refused ? "Not saved: enter 1 to 10 seconds." : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${field === "showGrid" ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
+    setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
   }
-  setHtml(root.querySelector(".adm-pform .sw-l"), view.preview?.showGrid ? "On" : "Off");
 }
 
 /** @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen @param {boolean} mqttBlocked */
@@ -663,8 +688,8 @@ function drawMode(view, q, frozen, mqttBlocked) {
         : mode.value === "pause"
           ? `Paused${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the picture stays as it is.`
           : mode.value === "stop"
-            ? `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
-            : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
+            ? mode.source === "times" ? `Outside its screen times: ${stopped}. On again at ${esc(view.screenTimes?.from ?? "")}; Play turns it on now.` : `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
+            : view.screenTimes?.now === "by_hand" ? `Turned on outside its screen times. Stop turns the ${shadow ? "preview" : "display"} dark until ${esc(view.screenTimes.from)}.` : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
   );
 }
 
@@ -792,9 +817,10 @@ function openCalendar(input) {
   }
 }
 
-/** The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
+/** Enter saves a time of day. The day is typed: the date field shows instead of the day in words. @param {KeyboardEvent} event */
 function onKeydown(event) {
   const input = event.target;
+  if (input instanceof HTMLInputElement && isTimeField(input.dataset.field) && event.key === "Enter") commitTime(input);
   if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) typedIs("open", input);
 }
 
@@ -923,7 +949,7 @@ function onInput(event) {
 function hold(input) {
   const view = getState().devices.get(name);
   const field = FIELDS.find((each) => each === input.dataset.field);
-  if (!view || !field || field === "showGrid" || filledFor !== lifeOf(view)) return;
+  if (!view || !field || isSwitch(field) || filledFor !== lifeOf(view)) return;
   // Undone by hand: a browser then reports no change, so nothing of it may wait to be saved later.
   if (input.value === savedText(view, field)) unedited(field, view);
   else typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
@@ -958,7 +984,27 @@ function onChange(event) {
     return;
   }
   const known = FIELDS.find((each) => each === field);
-  if (known) commit(known, input);
+  if (known && !isTimeField(known)) commit(known, input);
+}
+
+/** A time of day is saved when it is left. @param {Event} event */
+function onFocusout(event) {
+  if (event.target instanceof HTMLInputElement && isTimeField(event.target.dataset.field)) commitTime(event.target);
+}
+
+/** @param {HTMLInputElement} input one of the two screen times */
+function commitTime(input) {
+  const view = getState().devices.get(name);
+  const field = FIELDS.find((each) => each === input.dataset.field);
+  const held = view && field ? typed.get(String(slotOf(field, view))) : null;
+  if (field && held && !held.sent) commit(field, input);
+}
+
+/** @param {any} view @param {"screenFrom"|"screenTo"} field @param {HTMLInputElement|HTMLTextAreaElement} input @returns {string} why this time cannot be saved, "" when it can */
+function timeRefusal(view, field, input) {
+  if (!view.screenTimes) return "";
+  if (!/^\d\d:\d\d$/.test(input.value)) return "Not saved: enter a time.";
+  return input.value === savedField(view, field === "screenFrom" ? "screenTo" : "screenFrom") ? "Not saved: the two times are the same." : "";
 }
 
 /** Save one field, when it holds something new that can be saved. @param {typeof FIELDS[number]} known @param {HTMLInputElement|HTMLTextAreaElement} input */
@@ -966,12 +1012,17 @@ function commit(known, input) {
   const view = getState().devices.get(name);
   // A value typed for another life of the display (pixdcon restarted, the display replaced) is not sent to this one.
   if (!view || filledFor !== lifeOf(view)) return;
-  if (known === "pollMs" && !pollMsOf(input.value)) {
+  // The screen times were turned off meanwhile: there is nothing left to change.
+  if (isTimeField(known) && !view.screenTimes) {
+    unedited(known, view);
+    return;
+  }
+  if ((known === "pollMs" && !pollMsOf(input.value)) || (isTimeField(known) && timeRefusal(view, known, input))) {
     render(getState());
     return;
   }
-  const value = known === "showGrid" ? /** @type {HTMLInputElement} */ (input).checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
-  const same = known === "showGrid" || known === "pollMs" ? value === savedField(view, known) : value === savedText(view, known);
+  const value = isSwitch(known) ? /** @type {HTMLInputElement} */ (input).checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
+  const same = isSwitch(known) || known === "pollMs" ? value === savedField(view, known) : value === savedText(view, known);
   if (same) unedited(known, view);
   else patch(known, value);
 }
@@ -1010,6 +1061,13 @@ function rowHtml(field, label, hint, control) {
 /** @param {typeof TEXTS[number]} field @param {number} most @param {string} [more] @returns {string} */
 const textInput = (field, most, more = "") =>
   `<input class="input" id="adm-p-${field}" data-field="${field}" type="text" maxlength="${most}" autocomplete="off"${more}>`;
+
+/** @param {string} field @returns {string} */
+const switchInput = (field) =>
+  `<label class="sw"><input class="vh" type="checkbox" role="switch" id="adm-p-${field}" data-field="${field}" aria-labelledby="adm-p-${field}-l"><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true"></span></label>`;
+
+/** @param {"screenFrom"|"screenTo"} field @returns {string} */
+const timeInput = (field) => `<input class="input num fs-time" id="adm-p-${field}" data-field="${field}" type="time" required>`;
 
 /** @returns {string} the pane, empty: draw() fills it */
 const paneHtml = () => `
@@ -1063,8 +1121,13 @@ const paneHtml = () => `
           ${rowHtml("room", "Room", "The list of displays is sorted by room.", `${textInput("room", 40, ` list="adm-p-rooms" placeholder="${NO_ROOM}"`)}<datalist id="adm-p-rooms"></datalist>`)}
           ${rowHtml("comment", "Note", "For you. Shown only here.", `<textarea class="input" id="adm-p-comment" data-field="comment" rows="2" autocomplete="off"></textarea>`)}
         </fieldset>
+        <fieldset class="fs-g"><legend>Screen times</legend>
+          ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on.", switchInput("screenTimes"))}
+          ${rowHtml("screenFrom", "On at", "", timeInput("screenFrom"))}
+          ${rowHtml("screenTo", "Off at", "", timeInput("screenTo"))}
+        </fieldset>
         <fieldset class="fs-g"><legend>Preview on this page</legend>
-          ${rowHtml("showGrid", "Pixel grid", "Fine lines between the pixels.", `<label class="sw"><input class="vh" type="checkbox" role="switch" id="adm-p-showGrid" data-field="showGrid" aria-labelledby="adm-p-showGrid-l"><span class="sw-t" aria-hidden="true"></span><span class="sw-l" aria-hidden="true"></span></label>`)}
+          ${rowHtml("showGrid", "Pixel grid", "Fine lines between the pixels.", switchInput("showGrid"))}
           ${rowHtml("pollMs", "Refresh every", "How often pixdcon reads this display’s screen.", `<span class="fs-num"><input class="input num" id="adm-p-pollMs" data-field="pollMs" type="number" inputmode="decimal" min="1" max="10" step="0.1" required><span class="fs-unit">s</span></span>`)}
         </fieldset>
       </div></div>
@@ -1112,6 +1175,7 @@ export const page = {
     root.addEventListener("click", onClick);
     root.addEventListener("input", onInput);
     root.addEventListener("change", onChange);
+    root.addEventListener("focusout", onFocusout);
     root.addEventListener("keydown", onKeydown);
     root.addEventListener("keyup", onKeyup);
     unsubscribe = subscribe((state) => state, render);
@@ -1140,6 +1204,7 @@ export const page = {
       root.removeEventListener("click", onClick);
       root.removeEventListener("input", onInput);
       root.removeEventListener("change", onChange);
+      root.removeEventListener("focusout", onFocusout);
       root.removeEventListener("keydown", onKeydown);
       root.removeEventListener("keyup", onKeyup);
       root.replaceChildren();

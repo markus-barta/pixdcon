@@ -85,7 +85,7 @@ export const V2_ROUTES = Object.freeze([
     path: "/api/v2/devices/:name",
     summary:
       "Device settings the UI may edit. Name, type, address and removal stay in the raw config (decision Markus)",
-    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}}",
+    body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}, screenTimes?: {from?, to?}|null}",
     ok: "DeviceView with the applied values",
     errors: "400 invalid_field, 404 unknown_device, 409 config_invalid",
     rows: "B-079, S-1",
@@ -344,10 +344,10 @@ export function registerV2Routes(server, deps) {
         await deps.config.updateDevice(ctx.params.name, (device) => {
           for (const [key, value] of Object.entries(patch))
             device[key] =
-              key === "preview"
+              value !== null && (key === "preview" || key === "screenTimes")
                 ? {
-                    ...object(device.preview ?? {}, "preview"),
-                    ...object(value, "preview"),
+                    ...object(device[key] ?? {}, key),
+                    ...object(value, key),
                   }
                 : value;
         });

@@ -180,7 +180,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
 
 test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames; so does its pane, and both take their listeners with them", () => {
   // PIXD-151: the router mounts the next page into the same root, and the page the next display into the same host.
-  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "keydown", "keyup"]]])) {
+  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "focusout", "keydown", "keyup"]]])) {
     const added = [...source.matchAll(/\broot\.addEventListener\("([a-z]+)", (on[A-Z][a-z]+)\)/g)].map(([, kind, handler]) => `${kind} ${handler}`);
     assert.deepEqual(added.map((each) => each.split(" ")[0]), kinds, what);
     const unmount = source.slice(source.indexOf("\n  unmount() {"));
@@ -648,7 +648,7 @@ test("PIXD-191: the Display Admin's header is one anatomy for every display (nam
   // Status: chips for a pixel display as for a frame (it was a plain line), in the same slot with the same name.
   for (const [what, source] of Object.entries({ "the frames' pane": page, "the pixel pane": pane }))
     assert.equal(times(source, '<div class="p-frames adm-chips" role="group" aria-label="Status">'), 1, what);
-  assert.match(pane, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span>\$\{mode\.value === "stop" \? `<span class="chip">\$\{icon\("stop"\)\}Stopped<\/span>` : `<span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>`\}/);
+  assert.match(pane, /<span class="chip\$\{status\.dot === "warn" \|\| status\.dot === "bad" \? ` \$\{status\.dot\}` : ""\}">\$\{dot\(status\.dot\)\}\$\{esc\(status\.label\)\}<\/span>\$\{mode\.value === "stop" \? `<span class="chip">\$\{icon\("stop"\)\}\$\{mode\.source === "times" \? `Dark until \$\{esc\(view\.screenTimes\?\.from \?\? ""\)\}` : "Stopped"\}<\/span>` : `<span class="chip">Shows<span class="chip-d">\$\{esc\(entry\.content\)\}<\/span><\/span>`\}/);
   assert.doesNotMatch(`${page}${pane}${admin}`, /adm-st\b/, "the plain status line and its rule are gone");
   for (const rule of [".chip{display:inline-flex;", ".chip > .chip-d{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}", ".chip.warn,.chip.warn .chip-d{color:var(--warn)}", ".chip.bad{background:var(--bad-tint)}"]) assert.ok(frames.includes(rule), rule);
   // Its glyph buttons are Mode's words now (PIXD-205); a frame's are the app's 32 px squares.
