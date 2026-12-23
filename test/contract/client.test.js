@@ -9610,7 +9610,9 @@ const R4_INVENTORY = [
   "web/js/pages/device.js · act · await · store",
   // PIXD-221: the draft a request took, captured when it was sent, and nothing else.
   "web/js/pages/device.js · patch · .catch · page state",
-  "web/js/pages/device.js · patch · .finally · none",
+  // Its turn after the change of the screen times on its way.
+  "web/js/pages/device.js · inTurn · .then · none",
+  "web/js/pages/device.js · inTurn · .catch · none",
   // PIXD-114: the row's switch (its select), Play/Pause/Stop and slider:
   // the Device page's slots and requests; only the store's fence takes
   // their answers, and the slots say busy and failure.
@@ -9947,11 +9949,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // drawFields typed.delete (what was typed in them goes with the hours when
   // they are turned off); entered (a refused pair given with Enter: onKeydown;
   // gone with the next thing typed and with the page: onInput, mount); patch
-  // held.going/held.was (the draft its request took: not answered yet, and the
-  // pair a refusal told; both of the captured draft, never the slot's next
-  // one). Witness: "screen times (PIXD-221): the switch …".
+  // held.was/held.told (the pair a refusal told, on the captured draft its
+  // request took, never on the slot's next one); inTurn changing.set (what a
+  // later mode or change waits for, by the slot of the display's life).
+  // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  assert.equal(digest, "30db22eef8a51ce8a08ed3cf10686073b41cae356187069f6427ebe115b80588", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17436,7 +17439,9 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
     crossed.answer(409, { code: "changed_meanwhile", error: "The screen times are 21:00 to 06:30 by now", screenTimes: { from: "21:00", to: "06:30" } });
     await settle();
     assert.match(mark(), /^Not saved: .*21:00 to 06:30 by now/);
-    click(root.querySelector('[data-act="field-retry"][data-for="screenHours"]'));
+    const mine = root.querySelector('[data-act="field-retry"][data-for="screenHours"]');
+    assert.match(mark(), / Save mine instead$/, "what it would undo is said, and the button says that it does");
+    click(mine);
     const over = await sent();
     assert.deepEqual(over.body, { screenTimes: { from: "22:00", to: "05:00" }, replaces: { from: "21:00", to: "06:30" } }, "sent again it replaces what the page told");
     await answer(over, { from: "22:00", to: "06:30", now: "on" });
@@ -17487,20 +17492,58 @@ test("screen times (PIXD-221): the switch starts with a pair of times; the two a
     await answer(await sent(), { from: "07:00", to: "22:00", now: "on" });
     assert.deepEqual([...shown(), mark()], [true, false, "07:00", "22:00", ""]);
 
-    // Off with the click that left the times: a change of the pair on its way.
+    // Stop with the click that left the times is meant for the new ones: it waits for them, for its own display, also when they are refused.
+    applyDefaultEvent({ type: "mqtt", epoch, seq: seq++, stream, data: { state: "connected", url: "mqtt://broker:1883", since: at("18:43:06"), connection: 2, lastError: null, settled: true } });
+    for (const status of [200, 500]) {
+      const to2 = root.querySelector('[data-hours="to"]');
+      typeInto(to2, "21:00");
+      go(to2);
+      const saving = await sent();
+      click(root.querySelector('[data-mode="stop"]'));
+      await settle();
+      const stops = () => calls.filter((/** @type {any} */ call) => call.method === "PUT" && String(call.url ?? call.path).endsWith("/devices/d1/mode"));
+      const were = stops().length;
+      assert.match(root.querySelector(".mode-hint").textContent, /Stopping…/);
+      if (status === 200) await answer(saving, { from: "07:00", to: "21:00", now: "on" });
+      else { saving.answer(500, {}); await settle(); }
+      assert.equal(stops().length, were + 1, "sent once the times are answered");
+      await answer(stops().at(-1), { from: "07:00", to: status === 200 ? "21:00" : "22:00", now: "on" });
+      event(made(epoch, { from: "07:00", to: "22:00", now: "on" }));
+      typeInto(to2, "22:00");
+      go(to2);
+      await settle();
+    }
+
+    // Off with the click that left the times: once they are saved, as a change of them.
     typeInto(to, "20:00");
     go(to);
     const last = await sent();
+    const upTo = patches();
     flip(false);
     await settle();
-    assert.deepEqual(calls.filter((/** @type {any} */ call) => call.method === "PATCH").at(-1)?.body, { screenTimes: null, replaces: { from: "07:00", to: "20:00" } });
+    assert.equal(patches(), upTo);
     await answer(last, { from: "07:00", to: "20:00", now: "on" });
-    await answer(await sent(), null);
+    const gone = await sent();
+    assert.deepEqual(gone.body, { screenTimes: null, replaces: { from: "07:00", to: "20:00" } });
+    await answer(gone, null);
     assert.deepEqual(shown(), [false, true, "", ""]);
     const all = patches();
     displaysPage.unmount();
     await settle();
     assert.equal(patches(), all, "and leaving the page sends none of it");
+
+    // What waits is for the display it was given for, also when the page shows another one by then.
+    event(made(epoch, { from: "07:00", to: "22:00", now: "on" }));
+    displaysPage.mount(root, { name: "d1", tab: "settings" });
+    const end = root.querySelector('[data-hours="to"]');
+    typeInto(end, "21:00");
+    go(end);
+    const left = await sent();
+    click(root.querySelector('[data-mode="stop"]'));
+    displaysPage.unmount();
+    displaysPage.mount(root, { name: "d2", tab: "settings" });
+    await answer(left, { from: "07:00", to: "21:00", now: "on" });
+    assert.match(pending(calls, "PUT", "/mode").url, /\/devices\/d1\/mode$/);
   } finally {
     displaysPage.unmount();
     await drain(calls);

@@ -118,7 +118,7 @@ test("admin: a frame's form has a Room row beside its name, and every group says
   assert.deepEqual(groups, ["show:Slideshow", "night:Night", "picture:Picture", "frame:Frame"]);
 });
 
-test("admin page: a pixel display's controls act through the operation slots of the display's life, each with its own request; adding one is the page's", () => {
+test("admin page: a pixel display's controls act through the operation slots of the display's life, each with its own request; adding one is the page's", async () => {
   // The pane's controls, run with a stand-in for ops.js and api.js: what each sends, and the slot it runs in.
   const start = pane.indexOf("\nconst SLOTS = {");
   const end = pane.indexOf("/** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */", start);
@@ -127,13 +127,12 @@ test("admin page: a pixel display's controls act through the operation slots of 
   const sent = [];
   /** @type {any[]} */
   const answers = [];
-  const view = { name: "pixoo 1", type: "pixoo", epoch: "e7", incarnation: 3 };
+  const view = { name: "pixoo 1", type: "pixoo", epoch: "e7", incarnation: 3, screenTimes: { from: "06:30", to: "18:00" } };
   const state = { devices: new Map([[view.name, view]]) };
   const controls = runInNewContext(`let name = "pixoo 1";\n${pane.slice(start, end)}\n({ chooseScene, setMode, setBrightness, returnToChoice, adopt, patch, show: (other) => (name = other) })`, {
     getState: () => state,
     render() {},
     sceneName: () => "Home",
-    savedField: () => "06:30 18:00",
     op() {},
     deviceSlot: (/** @type {string} */ control, /** @type {any} */ v) => `${control}:${v.name}@${v.epoch}/${v.incarnation}`,
     start: (/** @type {string} */ key, /** @type {() => Promise<any>} */ run) => {
@@ -165,6 +164,8 @@ test("admin page: a pixel display's controls act through the operation slots of 
   ])) {
     sent.length = 0;
     act();
+    // A change of the screen times waits for the one before it.
+    if (what.startsWith("screen times")) await new Promise((resolve) => setImmediate(resolve));
     const key = `${slot}:pixoo 1@e7/3`;
     assert.deepEqual(sent, [[key, method, path, "device:pixoo 1", key, body]], what);
   }

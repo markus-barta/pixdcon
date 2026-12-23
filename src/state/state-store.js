@@ -210,7 +210,9 @@ export class StateStore extends EventEmitter {
     // Whoever stops a display that was turned on by hand: a later play from
     // elsewhere does not bring it back in the dark hours (PIXD-221).
     /** @param {{device: string}} event */
-    const stoppedOutside = ({ device }) => this.screenTimes.release(device);
+    const stoppedOutside = ({ device }) => {
+      if (this.active && this.screenTimes.release(device)) this.compute(device);
+    };
     const registryChanged = () => {
       if (!this.active) return;
       for (const name of this.states.keys()) this.compute(name);

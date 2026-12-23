@@ -104,8 +104,8 @@ let filledFor = "";
 /**
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
- * `going`: that request is not answered yet. `was`: what was saved when it was typed, or as the refusal told it.
- * @type {Map<string, {value: string, sent: boolean, going?: boolean, was: string}>}
+ * `was`: what was saved when it was typed, or what someone else saved since, once the page has `told` it.
+ * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean}>}
  */
 const typed = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
@@ -134,20 +134,43 @@ function slotOf(control, view = getState().devices.get(name)) {
 /** @param {keyof typeof SLOTS} control @param {any} view */
 const opOf = (control, view) => op(slotOf(control, view) ?? "");
 
+/** Changes of the screen times on their way, by the slot of the display's life. @type {Map<string, Promise<unknown>>} */
+const changing = new Map();
+
+/**
+ * A mode, or another change of the screen times, given while one is on its
+ * way waits for its answer: the click on Stop that leaves the times is meant
+ * for the new ones, and two requests may arrive in either order.
+ *
+ * @template T
+ * @param {string} control
+ * @param {() => Promise<T>} ask
+ * @returns {Promise<T>}
+ */
+function inTurn(control, ask) {
+  const changes = control === "screenHours" || control === "screenTimes";
+  const slot = slotOf("screenHours") ?? "";
+  const before = changes || control === "mode" ? changing.get(slot) : null;
+  const asked = before ? before.then(ask) : ask();
+  if (changes) changing.set(slot, asked.catch(() => {}));
+  return asked;
+}
+
 /**
  * Start a control's operation (ops.js): ignored while its slot is busy,
  * from this page or another (B-176); its outcome is said only while it is
  * the slot's current operation.
  *
  * @param {keyof typeof SLOTS} control
- * @param {(key: string) => Promise<import("../api.js").Answer>} send the request, with the slot as its control key
+ * @param {(key: string) => Promise<import("../api.js").Answer>} ask the request, with the slot as its control key; it may be sent later (inTurn), when the page shows another display
  * @param {string} busyText
  * @param {any} [value] what was asked for: the choice that says "Switching…"
  * @param {{owns?: Record<string, () => unknown>, effects?: Record<string, string[]>, retireOnChange?: boolean}} [more] what else the operation belongs to
  */
-function act(control, send, busyText, value, more = {}) {
+function act(control, ask, busyText, value, more = {}) {
   const key = slotOf(control);
   if (!key) return;
+  const send = (/** @type {string} */ slot) => inTurn(control, () => ask(slot));
   const settled = () => {
     if (sliding?.key === key) sliding = null;
   };
@@ -184,11 +207,13 @@ function chooseScene(scene) {
 
 /** @param {string} mode */
 function setMode(mode) {
+  const to = path("/mode");
+  const resource = `device:${name}`;
   act(
     "mode",
     (key) =>
-      request("PUT", path("/mode"), {
-        resource: `device:${name}`,
+      request("PUT", to, {
+        resource,
         key,
         body: { mode },
       }),
@@ -260,25 +285,26 @@ function adopt() {
  * @param {string|boolean|number} value
  */
 function patch(field, value) {
-  const view = getState().devices.get(name);
+  const device = name;
+  const to = path("");
   const held = typed.get(slotOf(field) ?? "");
-  // Of the screen times: the pair this change is made to. Turned off right after a change, that is the one on its way.
-  const hours = typed.get(slotOf("screenHours") ?? "");
-  const was = field === "screenHours" && held ? held.was : hours?.going ? hours.value : view ? String(savedField(view, "screenHours")) : "";
-  if (held) held.sent = held.going = true;
+  if (held) held.sent = true;
+  // Of the screen times: the pair this change is made to.
+  const was = () => held?.was ?? pairText(getState().devices.get(device)?.screenTimes);
   act(
     field,
     (key) =>
-      request("PATCH", path(""), {
-        resource: `device:${name}`,
+      request("PATCH", to, {
+        resource: `device:${device}`,
         key,
-        body: patchBody(field, value, was),
+        body: patchBody(field, value, was()),
       }).catch((error) => {
-        // Told what is saved by now: sending it again replaces that.
-        if (held && error.extra?.screenTimes) held.was = pairText(error.extra.screenTimes);
+        // Told what someone else saved: "Save mine instead" replaces exactly that.
+        if (held && error.extra?.screenTimes) {
+          held.was = pairText(error.extra.screenTimes);
+          held.told = true;
+        }
         throw error;
-      }).finally(() => {
-        if (held) held.going = false;
       }),
     "Saving…",
   );
@@ -719,7 +745,7 @@ function drawFields(state, view) {
     if (input.disabled !== locked) input.disabled = locked;
     const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && view.screenTimes && (!inHours(document.activeElement) || input.value === entered) ? hoursRefusal(input.value) : "";
     const mark = root.querySelector(`[data-mark="${field}"]`);
-    setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
+    setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">${typed.get(slot)?.told ? "Save mine instead" : "Retry"}</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
   }
 }
@@ -1030,7 +1056,7 @@ function hold(which) {
   else {
     const slot = String(slotOf(field, view));
     const held = typed.get(slot);
-    typed.set(slot, { value: input.value, sent: false, was: held?.was ?? savedText(view, field) });
+    typed.set(slot, { value: input.value, sent: false, was: held?.was ?? savedText(view, field), told: held?.told });
   }
 }
 

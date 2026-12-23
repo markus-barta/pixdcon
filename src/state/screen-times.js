@@ -127,10 +127,12 @@ export class ScreenTimes {
     return { hand: entry.hand };
   }
 
-  /** What was turned on by hand is over, also by a command still on its way. The caller computes the device again. @param {string} device */
+  /** What was turned on by hand is over, also by a command still on its way. The caller computes the device again. @param {string} device @returns {boolean} it was on by hand, or about to be */
   release(device) {
     const entry = this.entries.get(device);
-    if (entry) entry.hand = null;
+    if (!entry?.hand) return false;
+    entry.hand = null;
+    return true;
   }
 
   /** Look again at the next full minute, and tell only of a change. @param {string} device @param {Entry} entry */
