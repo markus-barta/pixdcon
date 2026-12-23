@@ -289,7 +289,8 @@ export function compareHtml(frame, now, view = {}) {
   } else if (state === "waiting") {
     button = back("Back to the photos");
     const fetchAt = frame.nextFetchAt;
-    status = `${icon("check")}<span>Rendered. It comes on the frame's next fetch${
+    const kept = compareKept(frame);
+    status = kept ? `${icon("check")}<span>Rendered. ${kept}.</span>` : `${icon("check")}<span>Rendered. It comes on the frame's next fetch${
       typeof fetchAt === "number" && fetchAt > now
         ? `, <span class="num">${esc(clockShort(fetchAt))}</span> · in <span class="num" data-op-countdown="${fetchAt}">${openPaperCountdown(fetchAt, now)}</span>`
         : ""
@@ -306,6 +307,19 @@ export function compareHtml(frame, now, view = {}) {
 }
 
 /**
+ * Why a comparison that is rendered does not come with the frame's next fetch, in the words "Up next" has for it:
+ * pixdcon says so of that fetch (`upcoming`: test mode holds what is on the panel). "" when it comes, and where
+ * pixdcon does not say.
+ *
+ * @param {any} frame @returns {string}
+ */
+function compareKept(frame) {
+  const coming = upcomingOf(frame);
+  if (!coming || coming.change) return "";
+  return coming.why === "test" ? "No change while test mode is on" : "Nothing new at its next fetch";
+}
+
+/**
  * What a screen reader hears of the comparison: a sentence per state, said when the state changes (frames.js keeps
  * one live line per card for it) and never with a percentage or a countdown, which the visible line carries.
  *
@@ -318,7 +332,7 @@ export function compareLiveText(frame, note) {
     idle: "",
     rendering: "The comparison is being rendered.",
     failed: "The comparison was not rendered.",
-    waiting: "The comparison is rendered. It comes on the frame's next fetch.",
+    waiting: `The comparison is rendered. ${compareKept(frame) || "It comes on the frame's next fetch"}.`,
     shown: `The comparison ${compareConfirmed(frame) ? "is on the frame" : "was sent to the frame"}. Choose the method that wins.`,
   }[compareState(frame)];
 }
@@ -527,9 +541,16 @@ export function paperNext(frame, rendering, view = {}) {
   if (!coming) return { at: "", word: "", html: handed ? fetchLine : "", photo: null };
   /** Nothing new comes at its next fetch. @param {string} word @param {string} why */
   const stands = (word, why) => ({ at: /** @type {const} */ (""), word, html: `<span>${why}</span>${fetchLine}`, photo: null });
+  /** The way back from a choice to the frame's own order. */
+  const ownOrder = `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>`;
   if (!coming.change) {
-    // A card on the frame: nothing follows it by itself.
-    if (coming.kind === "card" || coming.kind === "comparison") return stands("Stays", "No change on its own");
+    // A card on the frame: nothing follows it by itself. One that waits while test mode holds the panel is said as that.
+    if (coming.kind === "card" || coming.kind === "comparison") return stands("Stays", coming.why === "test" ? "No change while test mode is on" : "No change on its own");
+    // The photo it has was chosen in the page (Next, then Previous: back to it). That fetch brings nothing new, but
+    // it takes the choice and the photo's time starts anew: the way back to its own order stands here, as for every
+    // choice (PIXD-219 round 4).
+    if (coming.chosen)
+      return { at: "", word: coming.why === "paused" ? "Paused" : "Stays", html: `<span class="cap-act"><span>The chosen photo is the one it has</span>${ownOrder}</span>${fetchLine}`, photo: null };
     if (coming.why === "paused") return stands("Paused", "No change on its own");
     if (coming.why === "stays") return stands("Stays", "The sent photo stays until you remove it");
     if (coming.why === "test") return stands("Stays", "No change while test mode is on");
@@ -567,7 +588,7 @@ export function paperNext(frame, rendering, view = {}) {
   // Named: its day (pixdcon's word of what comes), and its place in the album where the overview has it.
   const listed = [rendering?.next, rendering?.showing].find((one) => one?.guid === guid);
   const title = { chosen: "Chosen photo", first: "First photo", next: "Next photo", again: "The photo again" }[String(as)] ?? "Next photo";
-  const own = as === "chosen" ? `<button class="link" type="button" data-act="pick" data-step="clear" data-name="${esc(frame.name)}">Keep its own order</button>` : "";
+  const own = as === "chosen" ? ownOrder : "";
   return { at: "fetch", word: "", html: `${captionTitle(frame, title, { guid, taken: coming.taken, sent: coming.sent === true }, placeHtml(listed, view.total))}${second(`${own}${back}`)}${how}`, photo };
 }
 

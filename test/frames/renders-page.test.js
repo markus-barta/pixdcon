@@ -141,8 +141,9 @@ function handed(more = {}) {
 function coming(why = "same", more = {}) {
   const change = !["none", "same", "paused", "stays", "test"].includes(why);
   const own = !change || why === "anew";
-  const said = { kind: "photo", guid: own ? "AAAA-1" : "AAAA-2", taken: own ? "2026-08-14" : "2026-08-03", key: KEY(own ? "a" : "n"), chosen: why === "choice", change, why, ...more };
-  // (`job`: the render that is made for it, by the id the render job has; its key but while a stand-in goes out.)
+  const said = { kind: "photo", guid: own ? "AAAA-1" : "AAAA-2", taken: own ? "2026-08-14" : "2026-08-03", key: KEY(own ? "a" : "n"), standIn: null, geometry: null, chosen: why === "choice", change, why, ...more };
+  // (`job`: the render that is made for it, by the id the render job has; its key but while a stand-in goes out.
+  // `standIn`: what a frame that names no picture gets first; `geometry`: the crop of what comes.)
   return { ...said, job: said.key, ...("job" in more ? { job: more.job } : {}) };
 }
 /** … of a test card and of a comparison: on their way to the frame, and once it has them (nothing follows them by itself). */
@@ -151,7 +152,7 @@ const CARD_STAYS = { ...CARD_COMING, change: false, why: "same" };
 const COMPARISON_COMING = coming("card", { kind: "comparison", guid: "AAAA-1", taken: "2026-08-14", key: KEY("c") });
 const COMPARISON_STAYS = { ...COMPARISON_COMING, change: false, why: "same" };
 /** … and of a frame pixdcon has no picture for. */
-const NOTHING_COMING = { kind: null, guid: null, key: null, job: null, chosen: false, change: false, why: "none" };
+const NOTHING_COMING = { kind: null, guid: null, key: null, job: null, standIn: null, geometry: null, chosen: false, change: false, why: "none" };
 
 /**
  * A frame whose method is Jarvis–Judice–Ninke on the calibrated inks: what Natural set until PIXD-193, now a choice
@@ -310,6 +311,11 @@ test("looks: a render's name is its look, with the method where it is not the lo
   // A sample's two pictures are addresses that say all of the picture.
   assert.equal(sampleSrc(KEY("a"), 90), `/api/v2/frames/renders/${KEY("a")}.webp?turn=90`);
   assert.equal(sampleSrc(KEY("a"), 0, true), `/api/v2/frames/renders/${KEY("a")}.png?turn=0`);
+  // … with the crop pixdcon holds that render in, when it says it (PIXD-219 round 4, 6): the same key in another
+  // crop is another picture, with another address.
+  assert.equal(sampleSrc(KEY("a"), 90, false, "crop-1"), `/api/v2/frames/renders/${KEY("a")}.webp?turn=90&g=crop-1`);
+  assert.equal(sampleSrc(KEY("a"), 90, true, "crop 2/x"), `/api/v2/frames/renders/${KEY("a")}.png?turn=90&g=crop%202%2Fx`);
+  assert.deepEqual([sampleSrc(KEY("a"), 90, false, null), sampleSrc(KEY("a"), 90, false, undefined), sampleSrc(KEY("a"), 90, false, "")], Array(3).fill(sampleSrc(KEY("a"), 90)));
   const routes = routesOf();
   assert.ok(routes.some((route) => route.method === "GET" && route.regex.test(sampleSrc(KEY("a"), 0).replace(/\?.*$/, ""))), "a declared frames route");
 });
@@ -740,6 +746,9 @@ test("frame caption, up next and alert (OpenPaper): what the frame was handed an
   assert.equal(text(paperCaptionHtml(card({ handed: CARD_ON }), { showing }, view)), "Sent to the frame · test card Stays until a photo is chosen here or at the frame");
   assert.equal(text(paperCaptionHtml(card({ handed: { ...CARD_ON, confirmedAt: NOW - 1000 } }), { showing }, view)), "On the frame now · test card Stays until a photo is chosen here or at the frame");
   assert.deepEqual(said(paperNext(card({ handed: CARD_ON, upcoming: CARD_STAYS }), { showing }, view)), ["Stays", "No change on its own Next fetch 14:32 · in 3:10"]);
+  // PIXD-219 r4 (3): a card that waits while test mode holds the panel does not come with the next fetch: said as that.
+  assert.deepEqual(said(paperNext(card({ upcoming: { ...CARD_COMING, change: false, why: "test" } }), { showing }, view)), ["Stays", "No change while test mode is on Next fetch 14:32 · in 3:10"]);
+  assert.deepEqual(said(paperNext({ ...comparing({ state: "ready" }), handed: CARD_ON, upcoming: { ...COMPARISON_COMING, change: false, why: "test" } }, { showing }, view)), ["Stays", "No change while test mode is on Next fetch 14:32 · in 3:10"]);
   // PIXD-219 r3 (1): a comparison was ended ("Back to the photos") when the photo's own time was long over. The
   // render job is the next photo's; the frame's next wake cannot name the photo it had (it names the comparison),
   // so pixdcon hands it that photo again, and says so: "Up next" is that photo, small beside the comparison.
@@ -832,6 +841,15 @@ test("up next (PIXD-219 r2, 5): a fetch that brings nothing new is said as that;
   assert.deepEqual([follows.at, text(follows.html), follows.photo?.guid], ["fetch", "The next photo by date", "AAAA-2"]);
   assert.deepEqual(said(paperNext(paper({ paused: true, pauseTaken: true, upcoming: coming("paused") }), { showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null }, { ...view, total: 24 })), ["Paused", "No change on its own Next fetch 14:32 · in 3:10", null]);
   assert.deepEqual(said(paperNext(paper({ upcoming: coming("stays") }), { showing: { ...sent, stays: true }, next: null }, view)), ["Stays", "The sent photo stays until you remove it Next fetch 14:32 · in 3:10", null]);
+  // PIXD-219 r4 (1): the photo it has was chosen in the page (Next, then Previous: back to it). No change comes,
+  // but that fetch takes the choice and the photo's time starts anew: the way back to its own order stands here,
+  // as beside every choice. The word is the one it would have without the choice.
+  const repeat = paperNext(paper({ upcoming: coming("same", { chosen: true }) }), { showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: { guid: "AAAA-1", taken: "2026-08-14", chosen: true } }, { ...view, total: 24 });
+  assert.deepEqual(said(repeat), ["Stays", "The chosen photo is the one it has Keep its own order Next fetch 14:32 · in 3:10", null]);
+  assert.match(repeat.html, /^<span class="cap-act"><span>The chosen photo is the one it has<\/span><button class="link" type="button" data-act="pick" data-step="clear" data-name="living-room">Keep its own order<\/button><\/span><span class="fp-s">/);
+  assert.deepEqual(said(paperNext(paper({ paused: true, pauseTaken: true, upcoming: coming("paused", { chosen: true }) }), { showing: { guid: "AAAA-1", taken: "2026-08-14" }, next: null }, { ...view, total: 24 })).slice(0, 2), ["Paused", "The chosen photo is the one it has Keep its own order Next fetch 14:32 · in 3:10"]);
+  for (const why of ["same", "test", "stays"]) assert.match(paperNext(paper({ upcoming: coming(why, { chosen: true }) }), { showing: null, next: null }, view).html, /data-step="clear"/, why);
+  for (const why of ["same", "test", "stays", "paused"]) assert.doesNotMatch(paperNext(paper({ upcoming: coming(why) }), { showing: null, next: null }, view).html, /Keep its own order|chosen/, `${why}: nothing chosen, nothing to take back`);
   // PIXD-219 r3: which of them it is, is pixdcon's word of the frame's next wake alone. What the page went by
   // before says nothing: the render job (another photo's), the pointer's time of a change, a pause, test mode.
   const misleading = { render: { ...paper().render, id: KEY("b"), guid: "AAAA-2" }, paused: true, pauseTaken: true, testMode: { startedAt: NOW - 1000, until: NOW + 600_000 } };
@@ -892,6 +910,12 @@ test("a card on the frame (PIXD-219): what the frame holds is what it was handed
   // no change comes or pixdcon does not say, though the render job is another picture's (r3, 1 and 2).
   assert.deepEqual([openPaperNextPreview(paper()), openPaperNextPreview(paper(noise)), openPaperNextPreview(paper({ ...noise, upcoming: undefined })), openPaperNextPreview(paper({ ...noise, upcoming: coming("test") }))], [null, null, null, null]);
   assert.deepEqual(openPaperNextPreview(paper({ render: null, upcoming: coming("step") })), { key: KEY("n"), guid: "AAAA-2", src: `/api/v2/frames/clients/living-room/preview.png?photo=AAAA-2&r=${KEY("n")}` });
+  // PIXD-219 r4 (6): … and by its crop, where pixdcon says it: the same key in another crop (a refreshed focus) is
+  // another picture, and has another identity and address. A card's too.
+  const cropped = (/** @type {string} */ geometry) => openPaperNextPreview(paper({ render: null, upcoming: coming("step", { geometry }) }));
+  assert.deepEqual(cropped("crop-1"), { key: `${KEY("n")}-crop-1`, guid: "AAAA-2", src: `/api/v2/frames/clients/living-room/preview.png?photo=AAAA-2&r=${KEY("n")}-crop-1` });
+  assert.notEqual(cropped("crop-1")?.key, cropped("crop-2")?.key);
+  assert.equal(openPaperNextPreview(paper({ testCard: true, cardKey: "comparison-7", upcoming: { ...COMPARISON_COMING, geometry: "crop-1" } }))?.key, "comparison-7-crop-1");
   assert.equal(openPaperNextPreview(paper({ testCard: true, upcoming: CARD_COMING })), null, "a card without an address of its own is not drawn");
 
   // The card reached the frame and a photo was chosen since: the card is on the panel until the frame fetches.
@@ -928,7 +952,19 @@ test("a card on the frame (PIXD-219): what the frame holds is what it was handed
   assert.equal(text(deviceEmptyHtml(paper(), album, "loading", { showing })), "Loading the picture…");
   assert.equal(text(deviceEmptyHtml(paper(), album, "failed", { showing })), "No preview This picture could not be loaded. Trying again shortly.");
   // Nothing was handed to it yet: its first picture comes with its first fetch.
-  for (const state of ["empty", "loading", "failed"]) assert.equal(text(deviceEmptyHtml(paper({ handed: null }), album, state, { showing: null, next: chosen })), "Nothing on it yet The frame gets its first picture at its first fetch.", state);
+  for (const state of ["empty", "loading", "failed"]) assert.equal(text(deviceEmptyHtml(paper({ handed: null, upcoming: coming("first") }), album, state, { showing: null, next: chosen })), "Nothing on it yet The frame gets its first picture at its first fetch.", state);
+  assert.equal(text(deviceEmptyHtml(paper({ handed: null, upcoming: undefined }), album, "empty", { showing: null, next: chosen })), "Nothing on it yet The frame gets its first picture at its first fetch.", "pixdcon does not say: as it was");
+  assert.equal(text(deviceEmptyHtml(paper({ handed: null, testCard: true, upcoming: CARD_COMING }), { set: false, photos: 0 }, "empty", { showing: null, next: null })), "Nothing on it yet The frame gets its first picture at its first fetch.", "a test card needs no album");
+  // PIXD-219 r4 (5): the album has photos, but pixdcon has none this frame may show (all are hidden on it): its
+  // first fetch is answered "no photos". No first picture is promised; the page says where one can be shown again.
+  for (const state of ["empty", "loading", "failed"]) {
+    const none = text(deviceEmptyHtml(paper({ handed: null, render: null, upcoming: NOTHING_COMING }), album, state, { showing: null, next: null }));
+    assert.equal(none, "No photo to show All photos are hidden on this frame. Show one again on the Photos page.", state);
+    assert.doesNotMatch(none, /first picture|first fetch/, state);
+  }
+  // (Without an album, or with one that has no photos yet, the words are the album's, as they were.)
+  assert.equal(text(deviceEmptyHtml(paper({ handed: null, render: null, upcoming: NOTHING_COMING }), { set: false, photos: 0 }, "empty", { showing: null, next: null })), "No album yet Set the album link on the Photos page and this frame gets its pictures.");
+  assert.equal(text(deviceEmptyHtml(paper({ handed: null, render: null, upcoming: NOTHING_COMING }), { set: true, photos: 0 }, "empty", { showing: null, next: null })), "No pictures yet The album has no photos so far.");
   // PIXD-219 r2 (4): a photo that was removed since is on the panel until the frame fetches. Not "nothing yet".
   const gone = paper({ handed: handed({ guid: null, key: null, taken: undefined }), upcoming: coming("gone") });
   for (const state of ["empty", "loading", "failed"]) assert.equal(text(deviceEmptyHtml(gone, album, state, { showing: null, next: chosen })), "Photo removed It is on the frame until its next fetch.", state);
@@ -1026,6 +1062,18 @@ test("Compare on the frame: one block that sends the comparison, says where it i
   assert.match(waiting, new RegExp(`<span class="num" data-op-countdown="${NOW + 190_000}">3:10</span>`), "the countdown is the page's ticker's");
   assert.match(text(compareHtml({ ...comparing({ state: "ready" }), nextFetchAt: null }, NOW)), /Rendered\. It comes on the frame's next fetch\.$/);
   assert.match(text(compareHtml({ ...comparing({ state: "ready" }), nextFetchAt: NOW - 5 }, NOW)), /Rendered\. It comes on the frame's next fetch\.$/);
+  // PIXD-219 r4 (3): rendered, but pixdcon says the frame's next fetch does not bring it (test mode holds what is on
+  // the panel; the frame was turned and this is the comparison for how it hangs now). No fetch is promised, in the
+  // block's line and in what a screen reader hears: the words are Up next's.
+  const heldBack = { ...comparing({ state: "ready" }), upcoming: { ...COMPARISON_COMING, change: false, why: "test" } };
+  assert.equal(compareState(heldBack), "waiting");
+  assert.match(text(compareHtml(heldBack, NOW)), /Back to the photos Rendered\. No change while test mode is on\.$/);
+  assert.doesNotMatch(compareHtml(heldBack, NOW), /next fetch|data-op-countdown/);
+  assert.equal(renders.compareLiveText(heldBack, null), "The comparison is rendered. No change while test mode is on.");
+  assert.match(text(compareHtml({ ...heldBack, upcoming: { ...COMPARISON_COMING, change: false, why: "same" } }, NOW)), /Rendered\. Nothing new at its next fetch\.$/);
+  // (Where pixdcon does not say what the next fetch brings, as it was.)
+  assert.match(text(compareHtml({ ...heldBack, upcoming: undefined }, NOW)), /Rendered\. It comes on the frame's next fetch, 14:32 · in 3:10\.$/);
+  assert.equal(renders.compareLiveText({ ...heldBack, upcoming: undefined }, null), "The comparison is rendered. It comes on the frame's next fetch.");
   // On the frame: the four cells are the buttons that take the winner; the frame's own method is kept.
   const shown = compareHtml(comparing({ state: "ready", offered: true }), NOW);
   assert.equal(compareState(comparing({ state: "ready", offered: true })), "shown");
@@ -1427,6 +1475,29 @@ test("page wiring (OpenPaper): samples are asked for while the looks are in sigh
   assert.equal(boxes[0].hasAttribute("data-loaded"), true, "the same render: nothing is loaded anew");
   card.samples.askedAt = NOW;
   assert.equal(api.samplesDue(card, NOW + 30_000), false, "all there: nothing more to ask");
+  // PIXD-219 round 4 (6): the focus of the frame's photo is found anew. Its renders are made again under the keys
+  // they had, in another crop: other pictures. pixdcon says the crop of what the frame has and of what comes, so
+  // the samples are asked for again; each names its crop, and the pictures on the page give way to the new ones.
+  world.answer = { ...world.answer, looks: { natural: sample("a", "ready", { geometry: "crop-1" }), vivid: sample("b", "ready", { geometry: "crop-1" }) } };
+  card.frame = { ...card.frame, handed: handed({ geometry: "crop-1" }), upcoming: coming("same", { geometry: "crop-1" }) };
+  assert.equal(api.samplesDue(card, NOW + 30_000), true, "pixdcon says a crop now: asked again");
+  await api.askSamples(card);
+  assert.deepEqual(boxes[0].imgs.map((/** @type {any} */ img) => img.getAttribute("src")), [`/api/v2/frames/renders/${KEY("a")}.webp?turn=90&g=crop-1`, `/api/v2/frames/renders/${KEY("a")}.png?turn=90&g=crop-1`]);
+  api.samplePicture(boxes[0].imgs[0], false);
+  assert.equal(boxes[0].hasAttribute("data-loaded"), true);
+  card.samples.askedAt = NOW;
+  assert.equal(api.samplesDue(card, NOW + 30_000), false);
+  card.frame = { ...card.frame, handed: handed({ key: null, geometry: null }), upcoming: coming("anew", { geometry: "crop-2" }) };
+  assert.equal(api.samplesDue(card, NOW + 30_000), true, "the same keys in another crop: asked again");
+  world.answer = { ...world.answer, looks: { natural: sample("a", "ready", { geometry: "crop-2" }), vivid: sample("b", "ready", { geometry: "crop-2" }) } };
+  await api.askSamples(card);
+  assert.deepEqual([boxes[0].imgs[0].getAttribute("src"), boxes[0].hasAttribute("data-loaded"), boxes[1].imgs[0].getAttribute("src")], [`/api/v2/frames/renders/${KEY("a")}.webp?turn=90&g=crop-2`, false, `/api/v2/frames/renders/${KEY("b")}.webp?turn=90&g=crop-2`], "the pictures of the crop before are not kept");
+  // (Back to the frame as these tests go on with it.)
+  world.answer = { ...world.answer, looks: { natural: sample("a", "ready"), vivid: sample("b", "ready") } };
+  card.frame = { ...card.frame, handed: handed(), upcoming: coming() };
+  await api.askSamples(card);
+  card.samples.askedAt = NOW;
+  assert.equal(api.samplesDue(card, NOW + 30_000), false);
   // Fine-tune unfolded: what is asked for changed, and the methods come with it.
   fine.open = true;
   assert.equal(api.samplesDue(card, NOW), true);

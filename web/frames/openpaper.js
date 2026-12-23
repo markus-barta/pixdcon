@@ -481,8 +481,11 @@ export function openPaperPreview(frame) {
 export function openPaperNextPreview(frame) {
   const coming = upcomingOf(frame);
   if (!coming?.change) return null;
-  if (coming.kind !== "photo") return typeof frame.cardKey === "string" ? { ...previewOf(frame, frame.cardKey), guid: "" } : null;
-  return typeof coming.guid === "string" && typeof coming.key === "string" ? { ...previewOf(frame, coming.key, coming.guid), guid: coming.guid } : null;
+  // Its identity names the crop too (`upcoming.geometry`): the same key can come to hold another crop (a refreshed
+  // focus), and that is another picture, asked for anew.
+  const id = (/** @type {string} */ key) => (typeof coming.geometry === "string" && coming.geometry ? `${key}-${coming.geometry}` : key);
+  if (coming.kind !== "photo") return typeof frame.cardKey === "string" ? { ...previewOf(frame, id(frame.cardKey)), guid: "" } : null;
+  return typeof coming.guid === "string" && typeof coming.key === "string" ? { ...previewOf(frame, id(coming.key), coming.guid), guid: coming.guid } : null;
 }
 
 /** Confirmation precedes the request that irreversibly invalidates the device's password.

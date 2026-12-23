@@ -1060,6 +1060,43 @@ test("sent photo: once removed it is seen no more, from no cache and by nobody w
   assert.deepEqual([...renders.derived.keys()], [`${openpaper.key("paper", "a")}/0/${openpaper.cache.entries.get(openpaper.key("paper", "a"))?.geometry}`]);
 });
 
+test("sent photo: its render cleared while its small picture is being made: the picture is answered, and no browser may keep it (PIXD-219 round 4, 2)", async (t) => {
+  const s = await shown(t);
+  const guid = await send(s);
+  await timer(s);
+  const { openpaper } = s.frames();
+  const handed = openpaper.handed("paper");
+  assert.deepEqual([handed?.guid, handed?.sent], [guid, true]);
+  // As the page asks for the frame's drawing: the render it was handed, in its crop.
+  const drawing = `/api/v2/frames/renders/${handed?.key}.webp?turn=0&g=${handed?.geometry}`;
+  // The picture is on its way (its decode waits) when the render cache is cleared.
+  const { spectraPreview } = s.render;
+  let held = 0;
+  /** @type {() => void} */
+  let go = () => {};
+  const gate = new Promise((resolve) => { go = () => resolve(undefined); });
+  s.render.spectraPreview = async (...args) => (held++, await gate, spectraPreview(...args));
+  t.after(() => { go(); s.render.spectraPreview = spectraPreview; });
+  const waiting = s.call("GET", drawing);
+  await waitFor(() => held === 1);
+  // (Clearing warms the frames' renders again at once: those wait too, so that the render stays gone for now.)
+  const { renderSpectra } = s.render;
+  /** @type {() => void} */
+  let render = () => {};
+  const renders = new Promise((resolve) => { render = () => resolve(undefined); });
+  s.render.renderSpectra = async (...args) => (await renders, renderSpectra(...args));
+  t.after(() => { render(); s.render.renderSpectra = renderSpectra; });
+  assert.equal((await s.call("DELETE", "/api/v2/frames/render-cache")).status, 200);
+  assert.equal(openpaper.cache.entries.has(String(handed?.key)), false, "its render is gone from the cache");
+  go();
+  const answered = await waiting;
+  assert.equal(openpaper.cache.entries.has(String(handed?.key)), false, "and still is when the picture is answered");
+  // It was made from the bytes that were read: answered. Nothing says any more whose picture it is: not kept.
+  assert.deepEqual([answered.status, answered.headers.get("content-type"), answered.headers.get("cache-control")], [200, "image/webp", "private, no-store"]);
+  // (An album photo's small picture, known as one, is kept as before: the test above.)
+  render();
+});
+
 // --- the files -----------------------------------------------------------------------------------------------
 
 test("sent photo: a file goes only after a clients.json that does not name it is on disk; until then Remove says so and tries again", async (t) => {

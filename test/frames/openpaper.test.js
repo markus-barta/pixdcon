@@ -4500,17 +4500,28 @@ test("OpenPaper preset: Natural mixes with Feedback on the ink mixtures, for a n
     if (options.dither === "feedback") await gate.promise;
     return original(file, options);
   };
+  // (PIXD-219 round 4, 4) What pixdcon says of that first fetch names both: the render the frame is to have, and
+  // the one it gets first while that is not made.
+  const cold = op.upcoming("paper");
+  assert.deepEqual([cold.guid, cold.change, cold.why, cold.key, cold.job, cold.standIn], ["a", true, "first", op.key("paper", "a"), op.key("paper", "a"), op.request("paper", "a", false, true).key]);
+  assert.notEqual(cold.standIn, cold.key);
   try {
     assert.equal((await s.device.wake()).status, 200);
     assert.equal(s.current()?.renderKey, op.request("paper", "a", false, true).key, "Jarvis–Judice–Ninke on the calibrated inks first");
     assert.equal(s.device.sleep, 60);
+    assert.equal(op.handed("paper")?.key, cold.standIn, "the stand-in that was said");
   } finally {
     gate.resolve(undefined);
   }
   await waitFor(() => !op.jobs.pending.size);
   await s.clock.advance(60_000);
+  // Once it names a picture no stand-in goes out any more: the render it is to have comes, and that is said.
+  const full = op.upcoming("paper");
+  assert.deepEqual([full.guid, full.change, full.why, full.key, full.standIn], ["a", true, "anew", cold.key, null]);
   assert.equal((await s.device.wake()).status, 200);
   assert.deepEqual([s.current()?.guid, s.current()?.renderKey], ["a", op.key("paper", "a")]);
+  assert.equal(op.handed("paper")?.key, full.key);
+  assert.equal(op.upcoming("paper").standIn, null);
   assert.equal(op.request("paper", "a").mixing, "feedback");
   assert.equal((await s.device.wake()).status, 304);
 
@@ -6998,6 +7009,13 @@ wakeMatrix.push({
     // old crop's small picture is not handed out as the new one's, and the new one's is made from the new render.
     const stale = op.handed("paper");
     assert.deepEqual([stale?.kind, stale?.guid, stale?.key, stale?.geometry], ["photo", "a", null, null]);
+    // (Round 4, 6) What comes is that photo anew, under the key it had: its crop is what tells the two apart, for
+    // the small picture beside "Up next" and for the samples of its looks, which are that render too.
+    const anew = op.upcoming("paper");
+    assert.deepEqual([anew.guid, anew.change, anew.why, anew.key, anew.geometry], ["a", true, "anew", key, op.cache.entries.get(String(key))?.geometry]);
+    assert.notEqual(anew.geometry, got?.geometry);
+    const samples = (await s.call("GET", "/api/v2/frames/clients/paper/samples")).body;
+    assert.deepEqual([samples.looks.natural.id, samples.looks.natural.geometry], [key, anew.geometry]);
     assert.notEqual(op.cache.entries.get(String(key))?.geometry, got?.geometry);
     assert.equal((await small(got?.geometry)).status, 404, "the picture in the crop the frame has is no more");
     const remade = await small(null);
@@ -7605,9 +7623,6 @@ function foretold(s, next) {
   const said = op.upcoming("paper");
   assert.deepStrictEqual(s.frames().clients.get("paper"), record, "saying it leaves the frame's record as it is");
   const snapshot = JSON.stringify(playback(s));
-  // The render it is said to get is there, in the crop that is due: else the wake leaves the frame what it has and
-  // has it ask again (said beside "Up next" as how that render stands).
-  const ready = said.key !== null && op.cache.entries.get(said.key)?.geometry === op.geometryFor("paper", said.guid ?? "test-card", said.kind !== "photo");
   return {
     said,
     /** @param {{status: number}} reply the following timer wake's answer */
@@ -7617,15 +7632,16 @@ function foretold(s, next) {
         assert.equal(reply.status, 304, `no change was said, ${label}`);
         return;
       }
-      if (reply.status === 304) {
-        assert.equal(ready, false, `a change was said and its render was there, ${label}`);
-        return;
-      }
-      // It got a picture: the one that was said, in the render that was said (or, once, a calibrated stand-in for it).
+      // A change was said: the frame got a picture. A 304 is taken for no prediction (PIXD-219 round 4: a render
+      // that is not there in time would be the one way to it, and no row of the matrix has that; one that gets it
+      // has to say so itself).
+      assert.equal(reply.status, 200, `a change was said, ${label}`);
+      // The picture that was said, in the render that was said: or, where pixdcon named one, the stand-in that goes
+      // out first while that render is not made (a frame that names no picture).
       const got = op.handed("paper");
       const last = s.frames().clients.get("paper").lastPicture;
       assert.deepEqual([got?.kind, got?.guid], [said.kind, said.guid], label);
-      if (!last?.upgrade) assert.equal(last?.key, said.key, label);
+      assert.equal(last?.key, last?.upgrade ? said.standIn : said.key, label);
     },
     /** Asking changed nothing. */
     untouched: () => assert.equal(JSON.stringify(playback(s)), snapshot, "what is said of the next wake commits nothing"),

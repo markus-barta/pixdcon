@@ -592,7 +592,7 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
     paintDevice() {}, paintLook: (/** @type {any} */ c) => void looked.push(c.nx.guid), samplePicture() {},
   });
   /** What pixdcon says the frame's next timer wake brings (PIXD-219 round 3: `upcoming`; the page reckons none of it). @param {string} guid @param {string} key @param {string} why @param {string} [taken] */
-  const coming = (guid, key, why, taken = "2026-08-15") => ({ kind: "photo", guid, taken, key, job: key, chosen: why === "choice", change: !["none", "same", "paused", "stays", "test"].includes(why), why });
+  const coming = (guid, key, why, taken = "2026-08-15") => ({ kind: "photo", guid, taken, key, job: key, standIn: null, geometry: null, chosen: why === "choice", change: !["none", "same", "paused", "stays", "test"].includes(why), why });
   // The frame has photo a (`handed`); pixdcon hands it photo b at its next fetch (`upcoming`).
   const frame = (/** @type {Record<string, unknown>} */ more) => ({ name: "paper", displayName: "Hallway", type: "openpaper", capabilities: ["images", "battery"], settings: { order: "date", look: "natural", dither: "feedback" }, nextFetchAt: now + 190_000, testCard: false, pictureActions: [], render: { id: "key-b", guid: "b", look: "natural", mixing: "feedback", state: "ready" }, handed: { kind: "photo", guid: "a", taken: "2026-08-14", key: "key-a", look: "natural", mixing: "feedback", confirmedAt: now - 60_000 }, upcoming: coming("b", "key-b", "step"), ...more });
   // The clock of a time as the page writes it: the test says nothing of the zone of the machine it runs on.
@@ -626,6 +626,18 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
   assert.deepEqual([card.nx.state, card.nx.guid, small.hidden, thumb.getAttribute("data-state"), looked], ["ready", "b", false, "ready", ["b"]]);
   api.onPicture({ target: small, type: "error" });
   assert.equal(card.nx.state, "ready", "nothing is on its way: a stray event is not this picture's");
+
+  // PIXD-219 r4 (6): the same photo under the same key in another crop (its focus was found anew) is another
+  // picture: pixdcon says the crop of what comes, the one on screen is not it, and it is asked for.
+  card.frame = frame({ upcoming: { ...coming("b", "key-b", "step"), geometry: "crop-2" } });
+  api.paintNext(card, now);
+  assert.deepEqual([small.src, small.hidden, card.nx.state, card.nx.key, card.nx.guid], ["/api/v2/frames/clients/paper/preview.png?photo=b&r=key-b-crop-2", true, "loading", "key-b-crop-2", null]);
+  small.src = "untouched";
+  api.paintNext(card, now);
+  assert.equal(small.src, "untouched", "the same crop again asks for nothing");
+  card.frame = frame({ upcoming: { ...coming("b", "key-b", "step"), geometry: "crop-3" } });
+  api.paintNext(card, now);
+  assert.equal(small.src, "/api/v2/frames/clients/paper/preview.png?photo=b&r=key-b-crop-3");
 
   // Another picture comes (a photo chosen in the page): the one on screen is not it, and it is asked for.
   data.render.frames.paper.next = { guid: "c", taken: "2026-08-03", index: 5, previewKey: "key-c" };

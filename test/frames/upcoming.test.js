@@ -52,6 +52,7 @@ async function told(s) {
     caption: text(renders.paperCaptionHtml(frame, rendering, view)),
     // (Without when the fetch comes, and without how far the render of what comes is: neither is said by `upcoming`.)
     next: [next.at || next.word, text(next.html).replace(/ ?Next (fetch|picture) .*$/, ""), next.photo?.guid ?? null],
+    nextHtml: next.html,
     drawing: text(parts.deviceEmptyHtml(frame, body.album, openpaper.openPaperPreview(frame) ? "loading" : "empty", rendering)),
   };
 }
@@ -188,7 +189,7 @@ test("upcoming (PIXD-219 r3, 3): the only photo of a frame is removed: no fetch 
   assert.doesNotMatch(before.drawing, /next fetch/);
   assert.equal(before.caption, "On the frame now · a photo that was removed");
   assert.deepEqual(before.next, ["Stays", "No other picture to show", null]);
-  assert.deepEqual(before.upcoming, { kind: null, guid: null, key: null, job: null, chosen: false, change: false, why: "none" });
+  assert.deepEqual(before.upcoming, { kind: null, guid: null, key: null, job: null, standIn: null, geometry: null, chosen: false, change: false, why: "none" });
   for (let i = 0; i < 3; i++) held(await told(s), await wakes(s));
   assert.equal(s.device.etag, tag, "the panel still has the removed photo's picture");
   assert.equal(s.device.draws, 1);
@@ -259,6 +260,224 @@ test("upcoming (PIXD-219 r3, 8): a choice that was taken back is no choice: pixd
   assert.equal(back.upcoming.chosen, false);
   assert.doesNotMatch(back.next[1], /Chosen|Keep its own order/);
   held(back, await wakes(s));
+});
+
+test("upcoming (PIXD-219 r4, 1): Next and then Previous choose the photo the frame has: no change comes, but the way back to its own order stays, and with it the next photo follows when it was due", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  await s.device.wake();
+  const record = () => s.frames().clients.get("paper");
+  assert.deepEqual((await told(s)).next, ["fetch", "The next photo by date", "b"]);
+  const press = async (/** @type {number} */ step) => assert.equal((await s.call("POST", `${P}/next`, { step })).status, 200);
+
+  // Next, then Previous: back at the photo the frame has. The playlist names that photo as a choice now.
+  await press(1);
+  assert.match((await told(s)).next[1], /^Chosen photo · taken 2 Jan 2026 · 2\/4 .* Keep its own order$/);
+  await press(-1);
+  assert.equal(record().playlist.next, "a", "the playlist's choice is the photo it has");
+  const back = await told(s);
+  // The page: nothing new comes, and the choice can still be taken back (the control was gone here).
+  assert.deepEqual(back.next, ["Stays", "The chosen photo is the one it has Keep its own order", null]);
+  assert.match(back.nextHtml, /<button class="link" type="button" data-act="pick" data-step="clear" data-name="paper">Keep its own order<\/button>/);
+  assert.deepEqual([back.upcoming.guid, back.upcoming.change, back.upcoming.chosen, back.upcoming.why, back.rendering.next?.chosen], ["a", false, true, "same", true]);
+  // Left as it is, the frame's next fetch brings nothing new, takes the choice, and the photo's time starts anew:
+  // the next photo, which was due at this fetch, comes one whole interval later.
+  const due = Number(record().nextFetchAt);
+  held(back, await wakes(s));
+  assert.deepEqual([s.current()?.guid, s.current()?.since, record().playlist.next], ["a", s.clock.now(), null]);
+  const later = await told(s);
+  assert.deepEqual([later.next, later.upcoming.chosen], [["fetch", "The next photo by date", "b"], false]);
+  assert.ok(Number(record().nextFetchAt) - due >= 29 * MIN, "a whole interval after the fetch at which it was due");
+  held(later, await wakes(s));
+  assert.equal(s.current()?.guid, "b");
+
+  // The same again, on the photo it has now: with "Keep its own order" the next photo follows when it is due.
+  await press(1);
+  await press(-1);
+  const again = await told(s);
+  assert.deepEqual([again.next[0], again.next[1], again.upcoming.guid, again.upcoming.chosen], ["Stays", "The chosen photo is the one it has Keep its own order", "b", true]);
+  assert.equal((await s.call("POST", `${P}/next`, { photo: null })).status, 200);
+  const cleared = await told(s);
+  assert.deepEqual([cleared.next, cleared.upcoming.chosen, cleared.upcoming.why], [["fetch", "The next photo by date", "c"], false, "step"]);
+  held(cleared, await wakes(s));
+  assert.equal(s.current()?.guid, "c", "the next photo followed");
+
+  // Paused, the word stays "Paused"; the way back is there all the same.
+  await s.call("POST", `${P}/commands`, { name: "pause" });
+  await press(1);
+  await press(-1);
+  const paused = await told(s);
+  assert.deepEqual([paused.next[0], paused.next[1], paused.upcoming.why, paused.upcoming.chosen], ["Paused", "The chosen photo is the one it has Keep its own order", "paused", true]);
+  held(paused, await wakes(s));
+});
+
+test("upcoming (PIXD-219 r4, 3): a comparison that is rendered for the frame as it hangs now is not promised while test mode holds the panel: the block and the screen reader say what Up next says", async (t) => {
+  const s = await stack(t);
+  await s.patch({ orientation: "auto", night: null });
+  await s.device.wake();
+  assert.equal((await s.call("POST", `${P}/comparison-card`, {})).status, 200);
+  await compared(s);
+  assert.equal((await wakes(s)).kind, "comparison");
+  await testing(s);
+  /** What the page says of the comparison: where it is, the block's line, and what a screen reader hears. @param {Awaited<ReturnType<typeof told>>} now */
+  const block = (now) => [renders.compareState(now.frame), text(renders.compareHtml(now.frame, s.clock.now(), {})).replace(/^.*(?=Rendered\.)/, "").replace(/, \d\d:\d\d · in [\d:]+/, ""), renders.compareLiveText(now.frame, null)];
+  // The frame is turned. As it hangs now the comparison is another render, which pixdcon makes; it is not offered.
+  const turned = { "X-OpenPaper-Orientation": "1" };
+  assert.equal((await wakes(s, turned)).status, 304);
+  await compared(s);
+  const before = await told(s);
+  assert.notEqual(before.frame.comparison.id, before.handed.key, "another render than the frame has");
+  assert.deepEqual(block(before), ["waiting", "Rendered. No change while test mode is on.", "The comparison is rendered. No change while test mode is on."]);
+  assert.deepEqual(before.next, ["Stays", "No change while test mode is on", null]);
+  assert.deepEqual([before.upcoming.kind, before.upcoming.change, before.upcoming.why], ["comparison", false, "test"]);
+  held(before, await wakes(s, turned));
+  // Turned back, the comparison is the one it has; turned again, the other one is in the cache already: rendered
+  // at once, and still not promised.
+  assert.equal((await wakes(s)).status, 304);
+  assert.equal(block(await told(s))[0], "shown");
+  assert.equal((await wakes(s, turned)).status, 304);
+  const cached = await told(s);
+  assert.deepEqual(block(cached), ["waiting", "Rendered. No change while test mode is on.", "The comparison is rendered. No change while test mode is on."]);
+  held(cached, await wakes(s, turned));
+  assert.equal(s.device.draws, 2, "the panel was drawn twice: its photo, and the comparison once");
+  // Test mode is ended in the page: then it comes with the next fetch, and that is said.
+  await s.call("POST", `${P}/test-mode`, { enabled: false });
+  const after = await told(s);
+  assert.deepEqual(block(after), ["waiting", "Rendered. It comes on the frame's next fetch.", "The comparison is rendered. It comes on the frame's next fetch."]);
+  assert.deepEqual([after.next[0], after.upcoming.change, after.upcoming.why], ["fetch", true, "card"]);
+  held(after, await wakes(s, turned));
+});
+
+test("upcoming (PIXD-219 r4, 5): a frame that has had no picture and whose photos are all hidden is promised no first picture: pixdcon has none to show, and its first fetch is answered that", async (t) => {
+  const s = await stack(t);
+  await s.patch({ night: null });
+  const hide = await s.call("POST", "/api/v2/frames/hidden/set", { step: "upcoming-r4-hide", changes: [{ hide: true, frames: "all", photos: ["a", "b", "c", "d"] }] });
+  assert.equal(hide.status, 200);
+  const before = await told(s);
+  assert.equal(before.frame.lastSeenAt ?? null, null, "it never fetched");
+  assert.deepEqual([before.handed, before.upcoming.kind, before.upcoming.change, before.upcoming.why], [null, null, false, "none"]);
+  // The album has photos (the count the page went by), but none this frame may show.
+  assert.equal(before.drawing, "No photo to show All photos are hidden on this frame. Show one again on the Photos page.");
+  assert.doesNotMatch(before.drawing, /first picture|first fetch/);
+  assert.deepEqual(before.next, ["", "", null], "nothing is up next");
+  // Its first fetch: "no photos", and nothing is drawn. (Not the 304 a frame that keeps a picture gets.)
+  const reply = await s.device.real();
+  assert.deepEqual([reply.status, s.device.draws, (await told(s)).handed], [404, 0, null]);
+  // A photo is shown again: then the frame is promised its first picture, and gets it.
+  assert.equal((await s.call("POST", "/api/v2/frames/hidden/set", { step: "upcoming-r4-show", changes: [{ hide: false, frames: "all", photos: ["b"] }] })).status, 200);
+  const shown = await told(s);
+  assert.equal(shown.drawing, "Nothing on it yet The frame gets its first picture at its first fetch.");
+  assert.deepEqual([shown.next[0], shown.upcoming.guid, shown.upcoming.why], ["fetch", "b", "first"]);
+  const first = await s.device.wake();
+  assert.deepEqual([first.status, s.frames().openpaper.handed("paper")?.guid], [200, "b"]);
+});
+
+test("overview (PIXD-219 r4, 8): one overview reads the album's list once, however its frame stands; no reading is kept for anybody else", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  const photos = s.album.photos;
+  let readings = 0;
+  s.album.photos = () => {
+    readings += 1;
+    return photos();
+  };
+  t.after(() => void (s.album.photos = photos));
+  /** One overview: how often it read the album's list, and what it answered. */
+  const overview = async () => {
+    readings = 0;
+    const { body } = await s.call("GET", "/api/v2/frames");
+    return { readings, frame: body.clients[0], total: body.render.faces.total };
+  };
+  /** @type {Array<[string, () => Promise<unknown>, string]>} how the frame stands, and what the forecast says of it */
+  const states = [
+    ["never fetched", async () => {}, "first"],
+    ["running, a change due", async () => s.device.wake(), "step"],
+    ["a photo chosen", async () => s.call("POST", `${P}/next`, { photo: "c" }), "choice"],
+    ["paused", async () => { await s.call("POST", `${P}/next`, { photo: null }); await s.call("POST", `${P}/commands`, { name: "pause" }); }, "paused"],
+    ["a test card asked for", async () => s.call("POST", `${P}/test-card`, { enabled: true }), "card"],
+    ["a comparison asked for", async () => { await s.call("POST", `${P}/comparison-card`, {}); await compared(s); }, "card"],
+  ];
+  for (const [name, set, why] of states) {
+    await set();
+    const one = await overview();
+    assert.deepEqual([one.readings, one.frame.upcoming.why, one.total], [1, why, 4], name);
+  }
+  // Asked outside an overview, every reader reads the album for itself, as before: nothing was kept.
+  readings = 0;
+  s.frames().openpaper.upcoming("paper");
+  assert.ok(readings > 1, `${readings} readings for one question outside an overview`);
+  // … so an album that changed is the next overview's, and the frame's next fetch reads it itself.
+  s.photos.push({ guid: "e", taken: "2026-01-05", width: 20, height: 30, file: "e", bytes: 1 });
+  assert.deepEqual([(await overview()).total, (await overview()).readings, s.frames().openpaper.numbering().length], [5, 1, 5]);
+});
+
+test("upcoming (PIXD-219 r4): when the question fails half-way the record is as it was: what was laid over it for the asking is taken off again, whatever it was", async (t) => {
+  const s = await stack(t);
+  await s.patch({ interval_min: 30, night: null });
+  await s.device.wake();
+  const store = s.frames().clients;
+  const op = s.frames().openpaper;
+  const record = /** @type {Record<string, any>} */ (/** @type {unknown} */ (store.get("paper")));
+  /** The record as it is: its own keys in their order, each with the very value it has (no copy). */
+  const own = () => Object.entries(record);
+  /** The question fails after the wake's decision was asked: the crop cannot be said. */
+  const failing = (/** @type {() => void} */ ask) => {
+    op.geometryFor = () => { throw new Error("synthetic: no crop"); };
+    try {
+      ask();
+    } finally {
+      delete (/** @type {any} */ (op)).geometryFor;
+    }
+  };
+  /** Each own property is the one it was (the same value, the same object), no key more and none less. @param {Array<[string, any]>} was @param {string} label */
+  const same = (was, label) => {
+    const now = own();
+    assert.deepEqual(now.map(([key]) => key), was.map(([key]) => key), `${label}: the same own keys, in their order`);
+    for (const [i, [key, value]] of now.entries()) assert.ok(Object.is(value, was[i][1]), `${label}: ${key} is the value it was`);
+  };
+
+  // 1. An answer that is still being written: for the asking the playback before it is laid on the record.
+  await s.clock.advance(Number(record.nextFetchAt) - s.clock.now());
+  const save = store.save.bind(store);
+  let held = false;
+  /** @type {() => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = () => resolve(undefined); });
+  store.save = () => {
+    const committed = store.beforeOffer.get(/** @type {any} */ (record));
+    if (held || !committed || committed.current?.guid === record.current?.guid) return save();
+    held = true;
+    return gate.then(save);
+  };
+  t.after(() => { release(); store.save = save; });
+  const fetching = s.device.wake();
+  for (let i = 0; i < 400 && !held; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(held, true, "the answer's write is held");
+  const committed = store.beforeOffer.get(/** @type {any} */ (record));
+  assert.notEqual(committed?.current?.guid, record.current.guid, "the playback the answer set is another one than the committed one");
+  let was = own();
+  failing(() => assert.throws(() => op.upcoming("paper"), /synthetic: no crop/));
+  same(was, "an answer being written");
+  assert.equal(store.beforeOffer.get(/** @type {any} */ (record)), committed, "and what was committed is still kept beside it");
+  release();
+  assert.equal((await fetching).status, 200);
+  store.save = save;
+  assert.equal(op.handed("paper")?.guid, "b", "the answer went on from the playback it had set");
+
+  // 2. Test mode that is over by the frame's next fetch, on a record that has neither `normalSince` nor
+  // `resumeNormal` of its own: for the asking the mode is ended and both are laid on it.
+  await s.call("POST", `${P}/test-mode`, { enabled: true });
+  record.testMode = { ...record.testMode, served: true };
+  delete record.normalSince;
+  delete record.resumeNormal;
+  assert.ok(Number(record.nextFetchAt) >= record.testMode.until, "over by its next fetch");
+  was = own();
+  failing(() => assert.throws(() => op.upcoming("paper"), /synthetic: no crop/));
+  same(was, "test mode over by then");
+  assert.deepEqual([Object.hasOwn(record, "normalSince"), Object.hasOwn(record, "resumeNormal"), record.testMode.served], [false, false, true]);
+  // (It is asked again without the fault, and answers.)
+  assert.equal(op.upcoming("paper").guid, "b");
+  same(was, "and after a question that went through");
 });
 
 /** A frame on four cells, and one on USB power, as their wakes say it. */
@@ -470,7 +689,9 @@ test("upcoming (PIXD-219 r3): only an OpenPaper frame has it, and the view a cha
   const { body } = await s.call("GET", "/api/v2/frames");
   for (const frame of body.clients) assert.equal(Object.hasOwn(frame, "upcoming"), frame.type === "openpaper", frame.name);
   const paper = body.clients.find((/** @type {any} */ c) => c.name === "paper");
-  assert.deepEqual(Object.keys(paper.upcoming), ["kind", "guid", "taken", "key", "job", "chosen", "change", "why"]);
+  assert.deepEqual(Object.keys(paper.upcoming), ["kind", "guid", "taken", "key", "job", "standIn", "geometry", "chosen", "change", "why"]);
+  // The crop of what comes, as pixdcon knows it now: with the key it names the picture.
+  assert.equal(paper.upcoming.geometry, s.frames().openpaper.geometryFor("paper", paper.upcoming.guid, false));
   // The render job pixdcon reports beside it is this picture's when it carries the same id.
   assert.equal(paper.upcoming.job, paper.upcoming.key);
   assert.deepEqual([paper.render.id, parts.comingRender(paper)?.id], [paper.upcoming.job, paper.upcoming.job]);

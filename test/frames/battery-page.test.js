@@ -422,26 +422,40 @@ test("battery page (PIXD-219 r3, 9): the days under the interval's choices are o
   // Unplugged: a new measurement, with a day of its own. The others' are asked for anew, not taken from before USB.
   overview({ at: NOW + 2 * MIN, percent: 71 });
   assert.deepEqual([card.power.days.size, slot.hidden, cells()], [0, false, ["", "", "", "", "", "5 Jan"]]);
+  // PIXD-219 round 4 (7): its pictures stop changing (one photo left to show, a test card). From the same
+  // measurement pixdcon now reckons every interval without a picture a day: the days from before are of a frame
+  // whose pictures changed, and go at once. And come back as asked when they change again.
+  card.power.days = said();
+  paintPower(card, NOW);
+  assert.equal(cells()[0], labels[0]);
+  const still = { at: NOW + 2 * MIN, percent: 71, plan: { wakesPerDay: 64, picturesPerDay: 0, paused: false }, empty: day(31) };
+  overview(still);
+  assert.deepEqual([card.power.days.size, slot.hidden, cells()], [0, false, ["", "", "", "", "", battery.untilWords(day(31), NOW).label]]);
+  card.power.days = said();
+  overview({ at: NOW + 2 * MIN, percent: 71 });
+  assert.deepEqual([card.power.days.size, cells()], [0, ["", "", "", "", "", "5 Jan"]]);
 
-  // An answer that was asked for before the measurement changed is about the one before: its days are not taken,
-  // and the record is asked for again.
-  /** @type {() => void} */ let release = () => {};
-  const gate = new Promise((resolve) => { release = () => resolve(undefined); });
-  const cards = new Map();
-  const { powerDue, askPower } = runInNewContext(`${ASKING.map(fn).join("\n")}\n({ powerDue, askPower })`, {
-    powerSig: battery.powerSig, recordSig: battery.recordSig, POLL_BUSY_MS: 2000, TYPED_MS: 400, HTMLElement: Duck, HTMLInputElement: Duck, reason, data: {}, root: { isConnected: true }, cards, Date,
-    call: async () => (await gate, { power: power(), points: [], intervals: [...said()].map(([interval_min, empty]) => ({ interval_min, empty })) }),
-    paintPower() {},
-  });
-  /** @type {any} */
-  const asked = { frame: { name: "paper", settings: { interval_min: 15, night: null }, power: power() }, form: intervalForm(5, "15"), power: kept(), el: el({ querySelector: () => el() }) };
-  cards.set("paper", asked);
-  const asking = askPower(asked);
-  asked.frame = { ...asked.frame, power: power(onUsb) };
-  release();
-  await asking;
-  assert.equal(asked.power.days.size, 0, "days of the measurement before USB are not taken for the frame on USB");
-  assert.equal(powerDue(asked, asked.power.askedAt + 2000), true, "and it is asked again, for the frame as it stands");
+  // An answer that was asked for before the frame stood another way is about the frame as it was: its days are not
+  // taken, and the record is asked for again. Whether the measurement changed (USB) or what a day costs (no picture).
+  for (const [name, change] of /** @type {Array<[string, any]>} */ ([["plugged into USB", onUsb], ["its pictures stopped changing", { plan: { wakesPerDay: 64, picturesPerDay: 0, paused: false }, empty: day(31) }]])) {
+    /** @type {() => void} */ let release = () => {};
+    const gate = new Promise((resolve) => { release = () => resolve(undefined); });
+    const cards = new Map();
+    const { powerDue, askPower } = runInNewContext(`${ASKING.map(fn).join("\n")}\n({ powerDue, askPower })`, {
+      powerSig: battery.powerSig, recordSig: battery.recordSig, POLL_BUSY_MS: 2000, TYPED_MS: 400, HTMLElement: Duck, HTMLInputElement: Duck, reason, data: {}, root: { isConnected: true }, cards, Date,
+      call: async () => (await gate, { power: power(), points: [], intervals: [...said()].map(([interval_min, empty]) => ({ interval_min, empty })) }),
+      paintPower() {},
+    });
+    /** @type {any} */
+    const asked = { frame: { name: "paper", settings: { interval_min: 15, night: null }, power: power() }, form: intervalForm(5, "15"), power: kept(), el: el({ querySelector: () => el() }) };
+    cards.set("paper", asked);
+    const asking = askPower(asked);
+    asked.frame = { ...asked.frame, power: power(change) };
+    release();
+    await asking;
+    assert.equal(asked.power.days.size, 0, `${name}: the days of the frame as it was are not taken`);
+    assert.equal(powerDue(asked, asked.power.askedAt + 2000), true, `${name}: and it is asked again, for the frame as it stands`);
+  }
 });
 
 test("battery page: the record is asked for only while its section is in sight, anew when the frame woke or its batteries changed, one question at a time; with it the days of the interval's choices", async () => {

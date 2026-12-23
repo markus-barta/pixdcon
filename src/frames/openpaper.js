@@ -791,17 +791,20 @@ export class OpenPaperFrames {
    * test/frames/openpaper.test.js holds it against the real following wake of every row of its wake matrix.
    *
    * @param {string} name
-   * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: true, key: string|null, job: string|null, chosen: boolean,
-   *   change: boolean, why: "none"|"same"|"paused"|"stays"|"test"|"card"|"choice"|"first"|"step"|"gone"|"anew"}}
+   * @returns {{kind: "photo"|"card"|"comparison"|null, guid: string|null, taken?: string, sent?: true, key: string|null, job: string|null, standIn: string|null,
+   *   geometry: string|null, chosen: boolean, change: boolean, why: "none"|"same"|"paused"|"stays"|"test"|"card"|"choice"|"first"|"step"|"gone"|"anew"}}
    *   kind null: there is no picture it may show, and it keeps what it has. guid null: a test card (or none). key: the
    *   render it is to get. job: the render that is made for it, as the render job is named (`renderStatus`'s id): the
-   *   same but while a stand-in goes out for a render that failed three times. chosen: it is the photo chosen in
-   *   the page (the playlist's own `next`). change false: that wake is answered with 304 and the panel stays as it
-   *   is. why, without a change: none (no picture to show), paused, stays (a sent photo that stays until it is
-   *   removed), test (test mode holds it), same (the picture it has is the one it gets); with one: card, choice,
-   *   first (its first photo), step (its order goes on), gone (the photo of its pointer is no longer its to show,
-   *   removed or hidden: the next one takes its place), anew (the photo of its pointer again: in another render, or
-   *   after a card).
+   *   same but while a stand-in goes out for a render that failed three times. standIn: the render it gets first
+   *   while `key`'s is not made yet, and `key` at the fetch after (a frame that names no picture, at its first
+   *   fetch, with a research method); null where none can go out. geometry: the crop that render is in, as it is
+   *   known now. chosen: it is the photo chosen in the page (the playlist's own `next`), also when that is the photo
+   *   the frame has: then no change comes, but that wake takes the choice and the photo's time starts anew. change
+   *   false: that wake is answered with 304 and the panel stays as it is. why, without a change: none (no picture to
+   *   show), paused, stays (a sent photo that stays until it is removed), test (test mode holds it: a photo, or a
+   *   card that waits), same (the picture it has is the one it gets); with one: card, choice, first (its first
+   *   photo), step (its order goes on), gone (the photo of its pointer is no longer its to show, removed or hidden:
+   *   the next one takes its place), anew (the photo of its pointer again: in another render, or after a card).
    */
   upcoming(name) {
     const c = this.client(name);
@@ -859,10 +862,17 @@ export class OpenPaperFrames {
     const validator = lastPicture?.etag;
     const decision = this.#decision(name, /** @type {any} */ ({ at, base }), "timer", validator, false, at);
     const { guid, card } = decision;
-    if (!guid) return { kind: null, guid: null, key: null, job: null, chosen: false, change: false, why: "none" };
-    const wanted = this.request(name, guid, card);
-    const effective = this.fallback(wanted) ? this.request(name, guid, card, true) : wanted;
+    if (!guid) return { kind: null, guid: null, key: null, job: null, standIn: null, geometry: null, chosen: false, change: false, why: "none" };
+    // (The album in its order once, for both requests: each would sort it for itself.)
+    const as = { numbering: this.numbering() };
+    const wanted = this.request(name, guid, card, false, as);
+    const failed = this.fallback(wanted);
+    const fast = () => this.request(name, guid, card, true, as);
+    const effective = failed ? fast() : wanted;
     const shape = this.geometryFor(name, guid, card);
+    // A frame that names no picture (its first fetch) gets the method until now at once while the render of a
+    // research method is not made yet, and that render at its next fetch (deliver's `upgrade`).
+    const standIn = !validator && !failed && wanted.kind !== "comparison" && RESEARCH.includes(wanted.mixing) ? fast().key : null;
     // The validator of what it was handed makes that picture the validated one as the wake comes in (current()).
     const named = !validator ? null : validator === c.lastPicture?.etag ? c.lastPicture
       : validator === c.validatedPicture?.etag ? c.validatedPicture : null;
@@ -873,10 +883,13 @@ export class OpenPaperFrames {
       (card || lastPicture?.etag === c.current?.etag) && lastPicture?.pictureRevision === (c.pictureRevision ?? 0);
     const change = !same && !held;
     const { choice, current } = this.playback(name);
+    // The playlist's own choice, whether or not it is another picture than the frame has: chosen again, the photo
+    // it has brings no change, but that wake takes the choice and the photo's time starts anew.
+    const chosen = !card && choice !== null && guid === choice;
     const moved = decision.playlist !== c.playlist;
-    const why = card ? (change ? "card" : "same")
+    const why = card ? (change ? "card" : held ? "test" : "same")
       : !change ? (c.paused ? "paused" : this.stays(name, guid) ? "stays" : testing ? "test" : "same")
-        : choice !== null && guid === choice ? "choice" : !c.current ? "first" : !moved ? "anew" : current === null ? "gone" : "step";
+        : chosen ? "choice" : !c.current ? "first" : !moved ? "anew" : current === null ? "gone" : "step";
     const photo = wanted.kind === "card" ? undefined : this.photoFor(name, guid);
     return {
       kind: wanted.kind,
@@ -884,7 +897,9 @@ export class OpenPaperFrames {
       ...(photo ? (photo.frame === undefined ? { taken: photo.taken } : { sent: /** @type {const} */ (true) }) : {}),
       key: effective.key,
       job: wanted.key,
-      chosen: why === "choice",
+      standIn,
+      geometry: shape ?? null,
+      chosen,
       change,
       why,
     };

@@ -335,17 +335,25 @@ settings and commands). They are in **Displays**, beside the pixel displays ([th
     again. What is set or asked for while the frame sleeps (another look, a card, a chosen photo)
     is not on it: it is **Up next**'s. The page reckons none of that: `upcoming` in the frame
     view is what the frame's next timer wake brings, said by pixdcon from the decision that wake
-    itself makes (`{kind, guid, key, job, chosen, change, why}`; `change: false`: that wake is
-    answered with 304; `job`: the render made for it, which is the render job `render` when that
-    carries the same id). Another photo: "The next photo by date", the **Chosen photo** (`chosen`: the
+    itself makes (`{kind, guid, key, job, standIn, geometry, chosen, change, why}`; `change:
+    false`: that wake is answered with 304; `job`: the render made for it, which is the render job
+    `render` when that carries the same id; `standIn`: the render a frame that names no picture
+    gets first while `key`'s is not made, at its first fetch; `geometry`: the crop of what comes,
+    which with the key names one picture). Another photo: "The next photo by date", the **Chosen photo** (`chosen`: the
     playlist's own choice, not a line in the list of changes), the **First photo**, the **Next
     photo** after one that is gone (removed, or hidden on the frame), **The photo again** after
     a card. The same photo in other
     settings: "The same photo, rendered anew", with the look it gets. No change: **Stays** or
     **Paused**, with why ("Nothing new at its next fetch", "No change while test mode is on",
     "The sent photo stays until you remove it", "No other picture to show") and when it fetches.
+    A choice of the photo the frame has (Next, then Previous) brings no change either, but that
+    fetch takes the choice and the photo's time starts anew: "The chosen photo is the one it
+    has", with **Keep its own order** as beside every choice. A comparison that is rendered
+    while test mode holds the panel is not promised, in "Up next" or in its own block.
     A removed photo that was the frame's only picture "stays until another picture comes"; with
-    another one to show it is on the frame "until its next fetch". A picture that
+    another one to show it is on the frame "until its next fetch". A frame that has had no
+    picture and whose photos are all hidden is promised none: **No photo to show**, with where
+    one is shown again. A picture that
     comes says how its own render stands while that is not ready (queued, its percent and time
     left, not rendered); a render job that is another picture's (pixdcon renders ahead what the
     clock would bring) is not called the next picture, in "Up next", the head's chip or the alert. What pixdcon cannot say ahead is what the wake brings itself: a sensor
@@ -1040,7 +1048,7 @@ frame without a caption, keep the key and the cached picture they had. The resol
 | `DELETE /photos/<guid>/renders` | `{deleted}` across all frames |
 | `DELETE /render-cache` | `{deleted}` for the whole OpenPaper cache |
 | `POST /renders/<key>/retry` | `{ok:true}`: a failed render is tried again now; 404 `unknown_render` unless that key has a recorded failure |
-| `GET /clients/<name>/samples[?methods=1][&consumer=<id>]` | `{guid,taken,turn,looks:{<look>:{id,state,progress,etaMs,error}},methods?}`: the frame's photo in every look, with `methods=1` in every mixing method too; `consumer` (8 to 64 letters, digits, dashes, underscores) is what the asking page calls itself |
+| `GET /clients/<name>/samples[?methods=1][&consumer=<id>]` | `{guid,taken,turn,looks:{<look>:{id,geometry,state,progress,etaMs,error}},methods?}` (`geometry`: the crop the cache holds that render in, null while it has none): the frame's photo in every look, with `methods=1` in every mixing method too; `consumer` (8 to 64 letters, digits, dashes, underscores) is what the asking page calls itself |
 | `GET /renders/<key>.webp?turn=[&g=]` and `<key>.png?turn=[&g=]` | a small picture of a cached render: the panel from a distance (long side 640 px), and 28 × 28 of its ink dots; `turn` (0, 90, 180, 270) is the frame's buffer turn; `g` (a frame view's `handed.geometry`) asks for the render in that crop alone, 404 `unknown_render` once the cache holds another one under the key; 503 `render_pending` while too many are being made (ask again) |
 | `DELETE /clients/<name>/comparison-card` | `{ok:true,ended}`: Back to the photos; a comparison render that waits or runs stops |
 
@@ -1108,7 +1116,9 @@ playlist or schedule.
   as a use) and answer `Cache-Control: private, max-age=31536000, immutable`: key, turn and
   extension say all of the picture. A key can come to hold another render of the same photo (a
   refreshed focus moves the crop): the picture of what a frame was handed is asked for with its
-  crop too (`g`), is kept by it, and is not the new render's. Unknown or evicted keys answer 404 `unknown_render`. Each is
+  crop too (`g`), is kept by it, and is not the new render's; the samples of the looks and the
+  small picture beside **Up next** name their crop as well. A picture whose photo is not known
+  any more when it is answered (its render was cleared while it was made) is `no-store`. Unknown or evicted keys answer 404 `unknown_render`. Each is
   one decode in the frames' one render worker: two are made at a time, at background priority
   (behind whatever a frame or the page waits for, before a render nobody waits for), 32 more wait
   their turn, and one more answers 503 `render_pending`, as does a decode the renderer had to

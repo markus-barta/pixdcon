@@ -540,7 +540,12 @@ export function deviceEmptyHtml(frame, album, state, rendering) {
     if (!handed) {
       // Nothing yet: its first picture comes with its first fetch (also a photo sent to a frame without an album, and
       // a test card, which needs none).
-      if (rendering?.next || album?.photos || frame.testCard) return lines("Nothing on it yet", "The frame gets its first picture at its first fetch.");
+      if (rendering?.next || album?.photos || frame.testCard) {
+        // pixdcon has no picture it may show on it (`upcoming` names none): its photos are all hidden on this frame,
+        // and its first fetch would be answered "no photos". No first picture is promised (PIXD-219 round 4).
+        if (upcomingOf(frame)?.kind === null) return lines("No photo to show", "All photos are hidden on this frame. Show one again on the Photos page.");
+        return lines("Nothing on it yet", "The frame gets its first picture at its first fetch.");
+      }
       if (!album?.set) return lines("No album yet", "Set the album link on the Photos page and this frame gets its pictures.");
       return album.syncing
         ? lines("First pictures on their way", album.progress?.total ? `${grouped(Number(album.progress.done) || 0)} of ${grouped(album.progress.total)} photos downloaded.` : "The album is syncing.")

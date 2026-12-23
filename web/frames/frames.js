@@ -1496,15 +1496,16 @@ function intervalsAsked(card) {
 }
 
 /**
- * What the days of the other intervals hang on: the batteries that are in, the frame's night and whether it is
- * paused (pixdcon reckons each interval with them: src/frames/power.js planOf), and the measurement they start
- * from (when it was taken, the percentage, USB). With another one of any of these the days the page has are of a
+ * What the days of the other intervals hang on: the batteries that are in, the frame's night, whether it is paused
+ * and whether its pictures change at all (one photo to show, a test card: no picture a day at any interval;
+ * pixdcon reckons each interval with them: src/frames/power.js planOf), and the measurement they start from (when
+ * it was taken, the percentage, USB). With another one of any of these the days the page has are of a
  * state that is over: they go at once, and are asked for anew (PIXD-219 round 3: plugged into USB, pixdcon reckons
  * no day at all, and the days from before stood on).
  * @param {any} frame @returns {string}
  */
 function daysSig(frame) {
-  return JSON.stringify([recordSig(frame.power), frame.settings?.night ?? null, frame.paused === true, frame.power?.at ?? null, frame.power?.percent ?? null, frame.power?.usb ?? null]);
+  return JSON.stringify([recordSig(frame.power), frame.settings?.night ?? null, frame.paused === true, frame.power?.at ?? null, frame.power?.percent ?? null, frame.power?.usb ?? null, Number(frame.power?.plan?.picturesPerDay) > 0]);
 }
 
 /**
@@ -1893,8 +1894,8 @@ function paintSamples(card) {
     const [view, dots] = box.querySelectorAll("img");
     let nopic = false;
     for (const [img, mark, own] of /** @type {Array<[Element|undefined, string, string|null]>} */ ([
-      [view, "data-loaded", ready ? sampleSrc(sample.id, turn) : null],
-      [dots, "data-dots", ready ? sampleSrc(sample.id, turn, true) : null],
+      [view, "data-loaded", ready ? sampleSrc(sample.id, turn, false, sample.geometry) : null],
+      [dots, "data-dots", ready ? sampleSrc(sample.id, turn, true, sample.geometry) : null],
     ])) {
       if (!img) continue;
       let src = own;
@@ -1952,6 +1953,11 @@ function sampleSig(card) {
     rendering?.next?.guid ?? "",
     rendering?.showing?.guid ?? "",
     frame.effectiveOrientation?.buffer ?? "",
+    // The crop of the frame's picture and of what comes: a render made anew under its key (a refreshed focus) is
+    // another picture, and the samples are that render too.
+    frame.handed?.geometry ?? "",
+    frame.upcoming?.geometry ?? "",
+    // (Last: askSamples reads it off the end.)
     fine instanceof HTMLDetailsElement && fine.open,
   ]);
 }

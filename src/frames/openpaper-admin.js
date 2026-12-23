@@ -392,7 +392,9 @@ export class OpenPaperAdmin {
     /** @param {{request: import('./render-jobs.js').Request}} entry */
     const view = ({ request }) => {
       const { state, progress, etaMs, error } = op.jobs.status(request);
-      return { id: request.key, state, progress, etaMs, error };
+      // `geometry`: the crop the cache holds that render in (null while it has none): with the key it names one
+      // picture, so a render made anew under the key (a refreshed focus) is asked for anew.
+      return { id: request.key, geometry: op.cache.entries.get(request.key)?.geometry ?? null, state, progress, etaMs, error };
     };
     const orientation = openPaperOrientation(c);
     return {
@@ -468,10 +470,13 @@ export class OpenPaperAdmin {
     return `${key}/${turn}/${this.op.cache.entries.get(key)?.geometry ?? ""}`;
   }
 
-  /** Whether a browser may keep a render's small picture: not one of a sent photo, which can be removed.
+  /** Whether a browser may keep a render's small picture: not one of a sent photo, which can be removed. And not
+   * one whose photo is not known any more (its render was cleared while the picture was made: it was answered, but
+   * nothing here says whose it is): only what is known to be an album photo's is kept.
    * @param {string} key @param {number} turn one `picture` answered with */
   keepable(key, turn) {
-    return !isSent(this.derived.get(this.#id(key, turn))?.guid ?? this.op.cache.entries.get(key)?.guid ?? "");
+    const guid = this.derived.get(this.#id(key, turn))?.guid ?? this.op.cache.entries.get(key)?.guid;
+    return guid !== undefined && !isSent(guid);
   }
 
   /**

@@ -180,9 +180,14 @@ export function lookPatch(settings, accent) {
   return { ...settings, accent };
 }
 
-/** @param {string} id a render's key @param {number} turn the frame's buffer turn @param {boolean} [dots] @returns {string} the address of its small picture */
-export function sampleSrc(id, turn, dots = false) {
-  return `/api/v2/frames/renders/${encodeURIComponent(id)}.${dots ? "png" : "webp"}?turn=${Number(turn) || 0}`;
+/**
+ * @param {string} id a render's key @param {number} turn the frame's buffer turn @param {boolean} [dots]
+ * @param {unknown} [crop] the crop pixdcon holds that render in (a sample's `geometry`): with it the address names
+ *   one picture, and a render made anew under the key (a refreshed focus) has another address
+ * @returns {string} the address of its small picture
+ */
+export function sampleSrc(id, turn, dots = false, crop = null) {
+  return `/api/v2/frames/renders/${encodeURIComponent(id)}.${dots ? "png" : "webp"}?turn=${Number(turn) || 0}${typeof crop === "string" && crop ? `&g=${encodeURIComponent(crop)}` : ""}`;
 }
 
 /** A sample's two pictures, empty until frames.js knows its render: the panel from a distance, and its dots in a circle. @param {string} name the slot, "look:vivid" */
