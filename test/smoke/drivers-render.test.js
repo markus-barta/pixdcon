@@ -757,6 +757,12 @@ test("PIXD-221: a display with nothing to show that was turned off by a stop is 
     assert.deepEqual(ops(), [["blank", null], ["power", false], ["power", true], ["brightness", 40]], mode);
     assert.equal(r.loop.status().phase, "idle");
   }
+  // With screen times the loop before this one may have turned it off, and the morning passed while pixdcon was down.
+  const b = loopRig(t, { device: { screenTimes: { from: "06:30", to: "18:00" } }, target: { scene: null, brightnessOverride: 40 } }); await flush();
+  const on = () => b.calls.filter((call) => call.op === "power").map((call) => call.value);
+  assert.deepEqual(on(), [true]);
+  b.loop.apply({ mode: "pause" }); await flush();
+  assert.deepEqual(on(), [true], "once");
 });
 
 test("a paused runtime applies brightness without another frame and adopts a ready replacement at the next probe boundary", async (t) => {

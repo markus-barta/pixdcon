@@ -101,7 +101,7 @@ export const LOOP_DEFAULTS = Object.freeze({
 
 /**
  * @typedef {object} RenderLoopDeps
- * @property {{name: string, type: import("../types.js").DeviceType, address: string, output: import("../types.js").OutputMode, minFrameMs: number, maxPowerCycles: number, powerCyclePlugin: import("../types.js").PowerCyclePlugin|null}} device taken from the EffectiveDevice (types.js); output is its `output.mode`
+ * @property {{name: string, type: import("../types.js").DeviceType, address: string, output: import("../types.js").OutputMode, minFrameMs: number, maxPowerCycles: number, powerCyclePlugin: import("../types.js").PowerCyclePlugin|null, screenTimes?: import('../types.js').ScreenTimes|null}} device taken from the EffectiveDevice (types.js); output is its `output.mode`
  * @property {import("../drivers/driver.js").DeviceDriver} driver
  * @property {import("../types.js").Factories["createSurface"]} createSurface the object a scene draws on; the loop passes itself as the SurfaceSink (scenes/v1-device-facade.js) and creates one surface per driver
  * @property {import("../scenes/scene-runtime.js").SceneRuntime} scenes
@@ -149,8 +149,9 @@ export class RenderLoop {
     this.sleeper = /** @type {AbortController|null} */ (null);
     this.task = /** @type {Promise<void>|null} */ (null);
     this.quietKey = "";
-    /** The screen was turned off by a stop and nothing turned it on since. */
-    this.dark = false;
+    // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
+    // that may have been the loop before this one, and the morning passed while pixdcon was down.
+    this.dark = !!deps.device.screenTimes;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
