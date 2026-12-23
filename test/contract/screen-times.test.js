@@ -485,6 +485,35 @@ test("screen times: what is given to a display counts in the order it came in: a
   assert.equal((await stop).body.screenTimes.now, "off");
 });
 
+test("screen times: a play at night ends the stop of the day, and a stop after it is for the night: on in the morning, whether they come one after the other or at once", async (t) => {
+  for (const atOnce of [false, true]) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY, mqtt: true });
+    await d.shows("on by day");
+    await d.mode("stop");
+    await d.dark("stopped by day");
+    await d.leapTo("2026-12-23T23:00:00+01:00");
+    if (atOnce) {
+      const held = holdControls(d.stack.app);
+      const level = d.stack.api("/api/v2/devices/pixoo-t/brightness", { method: "PUT", body: { override: 40 } });
+      await held.asked;
+      const play = d.mode("play");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const stop = d.mode("stop");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      held.answer();
+      await Promise.all([level, play, stop]);
+    } else {
+      await d.mode("play");
+      await d.shows("on by hand");
+      await d.mode("stop");
+    }
+    await d.dark("dark for the night");
+    assert.equal(d.stack.app.modules.overlays.controls("pixoo-t").mode?.value, "play", String(atOnce));
+    await d.leapTo("2026-12-24T07:00:00+01:00");
+    await d.shows("on in the morning");
+  }
+});
+
 test("screen times: a stop or a play right after a change of the hours is one in the new hours", async (t) => {
   for (const [start, hours, mode, source, now] of /** @type {const} */ ([
     ["2026-12-23T17:00:00+01:00", { from: "06:30", to: "16:00" }, "stop", "times", "off"],
