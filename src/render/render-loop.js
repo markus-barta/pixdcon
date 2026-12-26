@@ -116,7 +116,7 @@ export const LOOP_DEFAULTS = Object.freeze({
  * @property {() => number} [probeIntervalMs] effective health config; default 10000
  * @property {() => string|null} [pastDay] the past day chosen for the display now, null for today
  * @property {PlugRecovery} [plugRecovery] scheduler-owned debt survives runtime replacement
- * @property {() => boolean} [shared] another device entry drives the same display
+ * @property {() => boolean} [shared] another device entry has the same display and may be showing something on it
  */
 
 export class RenderLoop {
@@ -157,9 +157,7 @@ export class RenderLoop {
     this.dark = !!deps.device.screenTimes;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
-    /** Black for a stop was refused; said once until it is taken. */
-    this.blankFailed = false;
-    /** When a quiet display is probed next. A command that cuts the wait short does not put it off. @type {number|null} */
+    /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
     this.probeAt = null;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
@@ -362,22 +360,26 @@ export class RenderLoop {
     return elapsed;
   }
 
-  /** Nothing should be seen on the display, and no other device entry may be showing something on it. */
+  /** Nothing should be seen on the display, and no other device entry can be showing something on it. */
   get wantsDark() { return (this.target.mode === "stop" || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
 
   async probe() {
+    const dark = this.wantsDark;
+    this.probeAt = dark ? this.deps.clock.now() + this.probeInterval() : null;
     try {
-      const dark = this.wantsDark;
       const answer = await this.driver.probe();
       if (!this.running) return false;
-      const lit = dark && this.wantsDark && answer.screenOn === true;
-      if (lit) {
-        // On again without us, or never off: the next round turns it off. One line, also for a display that never goes dark.
-        if (!this.lit) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: lit although it should be dark; turning it off`);
-        this.quietKey = "";
-      }
-      this.lit = lit;
       this.deps.health.contactOk(this.deps.device.name);
+      const lit = dark && this.wantsDark && answer.screenOn === true;
+      // One line, also for a display that never goes dark.
+      if (lit && !this.lit) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: lit although it should be dark; turning it off`);
+      this.lit = lit;
+      if (lit) {
+        // Whatever comes instead of a stop has to turn the screen on again.
+        if (this.target.mode === "stop") this.reinit = this.dark = true;
+        // Off and nothing else, at once: no command to this loop comes between the answer and this.
+        await this.driver.setPower(false);
+      }
       return true;
     } catch (error) {
       if (this.running) this.deps.health.renderFailed(this.deps.device.name, error);
@@ -433,6 +435,12 @@ export class RenderLoop {
           this.retry = false; this.errors = this.deviceErrors = this.cycles = 0; this.reinit = true;
           this.deps.health.powerCycles(this.deps.device.name, { count: 0, exhausted: false });
         }
+        if (this.wantsDark) {
+          const now = this.deps.clock.now();
+          this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
+          if (this.probeAt <= now) await this.probe();
+          if (!this.running) break;
+        } else { this.probeAt = null; this.lit = false; }
         const version = this.version;
         const target = { ...this.target };
         const builtin = isBuiltin(target.scene);
@@ -441,8 +449,7 @@ export class RenderLoop {
         if (target.mode === "pause" && this.instance && !this.deps.scenes.isCurrent(this.instance)) this.pausedFrame = false;
         this.deps.health.expect(this.deps.device.name, { framesDue: target.mode === "play" && custom, hasScene: !!target.scene });
         try {
-          // Black first gets dark, then its level: a level that is refused must not leave it lit.
-          if (target.mode !== "stop" && target.scene !== "builtin:black") await this.applyBrightness();
+          if (target.mode !== "stop") await this.applyBrightness();
           if (!this.running || version !== this.version) continue;
           if (this.instance && this.instance.scene !== target.scene) {
             const old = this.instance; this.instance = null; await this.deps.scenes.release(old);
@@ -453,11 +460,8 @@ export class RenderLoop {
             if (this.quietKey !== key) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
               this.reinit = this.dark = true;
-              try { await this.driver.blank(); this.showsPast = this.blankFailed = false; }
-              catch (error) {
-                if (!this.blankFailed) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`);
-                this.blankFailed = true;
-              }
+              try { await this.driver.blank(); this.showsPast = false; }
+              catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
@@ -483,10 +487,6 @@ export class RenderLoop {
               if (this.showsPast) this.putBlack();
               this.quietKey = key; this.reinit = this.showsPast = false;
               this.errors = 0;
-            }
-            if (target.scene === "builtin:black") {
-              await this.applyBrightness();
-              if (!this.running || version !== this.version) continue;
             }
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
@@ -534,7 +534,6 @@ export class RenderLoop {
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
             this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
-            this.lit = false; this.probeAt = null;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));
@@ -543,12 +542,9 @@ export class RenderLoop {
             await this.sleep(Math.max(1, wait));
             continue;
           }
-          const now = this.deps.clock.now();
-          this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
-          if (this.probeAt <= now || await this.sleep(this.probeAt - now)) {
-            this.probeAt = null;
-            await this.probe();
-          }
+          // A display that should be dark is probed at the start of the round in which it is due.
+          if (this.probeAt !== null) await this.sleep(Math.max(1, this.probeAt - this.deps.clock.now()));
+          else if (await this.sleep(this.probeInterval())) await this.probe();
         } catch (error) {
           if (!this.running) break;
           // First, before the target's version (PIXD-90, gate r2): the
