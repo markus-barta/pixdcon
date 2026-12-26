@@ -378,7 +378,9 @@ export class RenderLoop {
         // Whatever comes instead of a stop has to turn the screen on again.
         if (this.target.mode === "stop") this.reinit = this.dark = true;
         // Off and nothing else, at once: no command to this loop comes between the answer and this.
-        await this.driver.setPower(false);
+        // A refused off is an error of the display and tried again at the next probe; the display did answer.
+        try { await this.driver.setPower(false); }
+        catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
       }
       return true;
     } catch (error) {
@@ -391,8 +393,10 @@ export class RenderLoop {
   async waitWithProbes(ms, recover = true) {
     const end = this.deps.clock.now() + ms;
     while (this.running && this.deps.clock.now() < end) {
-      const probeMs = this.probeInterval();
-      const interval = Math.min(probeMs, end - this.deps.clock.now());
+      // A display that should be dark is probed when it is due, also in the middle of a wait.
+      const now = this.deps.clock.now();
+      const probeMs = this.probeAt === null ? this.probeInterval() : Math.max(1, this.probeAt - now);
+      const interval = Math.min(probeMs, end - now);
       if (!await this.sleep(interval)) return;
       if (interval === probeMs && await this.probe() && recover) return;
     }
@@ -440,7 +444,9 @@ export class RenderLoop {
           this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
           if (this.probeAt <= now) await this.probe();
           if (!this.running) break;
-        } else { this.probeAt = null; this.lit = false; }
+        }
+        // Asked again: the target may have changed while the probe was on its way.
+        if (!this.wantsDark) { this.probeAt = null; this.lit = false; }
         const version = this.version;
         const target = { ...this.target };
         const builtin = isBuiltin(target.scene);

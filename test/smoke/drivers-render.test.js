@@ -411,12 +411,13 @@ test("PIXD-225: two device entries for one display: the stopped one does not tur
 test("PIXD-225: a lit display gets its off also while everything else fails and brightness commands keep coming", async (t) => {
   /** @param {any} target @param {any} [options] @param {boolean} [slowBlank] */
   const story = async (target, options, slowBlank) => {
-    const r = loopRig(t, { target, ...options });
+    const r = loopRig(t, options);
     const { probe, blank } = r.loop.driver;
     r.loop.driver.probe = async () => ({ ...await probe(), screenOn: true });
     if (slowBlank) r.loop.driver.blank = async () => { await blank(); await r.clock.sleep(5000); throw new DeviceError("timeout"); };
-    await flush();
+    await flush(); r.loop.apply(target); await flush();
     for (let i = 0; i < 24; i++) { await r.clock.advance(4999); r.loop.apply({ brightnessOverride: 20 + i }); await flush(); await r.clock.advance(1); await flush(); }
+    if (slowBlank) assert.ok(r.calls.filter((call) => call.op === "blank").length > 1, "black was cut short again and again");
     return r.calls.filter((call) => call.op === "power").map((call) => call.value);
   };
   const refused = { brightnessError: new DeviceError("refused") };
@@ -424,6 +425,42 @@ test("PIXD-225: a lit display gets its off also while everything else fails and 
     assert.ok(offs.length >= 5, `${offs.length} times in two minutes`);
     assert.ok(offs.every((on) => on === false));
   }
+});
+
+test("PIXD-225: in the waits after errors the probe comes when it is due; an off that is refused does not hold up play", async (t) => {
+  const r = loopRig(t, { target: { scene: "builtin:black", brightnessOverride: 40 }, brightnessError: new DeviceError("refused") });
+  const { probe, setPower } = r.loop.driver;
+  let lit = true;
+  r.loop.driver.probe = async () => ({ ...await probe(), screenOn: lit });
+  const start = r.clock.now();
+  await flush();
+  for (let i = 0; i < 40; i++) { await r.clock.advance(1000); await flush(); }
+  const offs = r.calls.filter((call) => call.op === "power").map((call) => call.at - start);
+  assert.deepEqual(offs, [10000, 20000, 30000, 40000]);
+
+  // The off is on its way when play comes, and then it is refused.
+  const held = deferred();
+  r.loop.driver.setPower = async (on) => { await setPower(on); if (!on) { await held.promise; throw new DeviceError("refused"); } };
+  await r.clock.advance(10000); await flush();
+  assert.equal(r.calls.at(-1)?.op, "power");
+  r.options.brightnessError = undefined; lit = false;
+  r.loop.apply({ scene: "red", mode: "play" }); held.resolve(null); await flush();
+  assert.equal(r.loop.status().phase, "running", "at once, not after the rest of the wait");
+});
+
+test("PIXD-225: another scene that comes while the off is on its way is probed every 10 s from then on", async (t) => {
+  const held = deferred();
+  const r = loopRig(t, { target: { scene: "builtin:black" } }); await flush();
+  const { probe, setPower } = r.loop.driver;
+  r.loop.driver.probe = async () => ({ ...await probe(), screenOn: true });
+  r.loop.driver.setPower = async (on) => { await setPower(on); await held.promise; };
+  await r.clock.advance(10000); await flush();
+  assert.equal(r.calls.at(-1)?.op, "power");
+  r.loop.apply({ scene: "builtin:clock" }); held.resolve(null); await flush();
+  const from = r.clock.now();
+  for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+  assert.deepEqual(r.calls.filter((call) => call.op === "probe" && call.at > from).map((call) => call.at - from), [10000, 20000, 30000]);
+  assert.equal(r.calls.filter((call) => call.op === "power").length, 1, "the clock is left alone");
 });
 
 test("PIXD-225: an entry that shares its display is recognised however the address is written, also one that only previews; a disabled one is not", async (t) => {
