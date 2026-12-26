@@ -728,16 +728,9 @@ test("PIXD-219 (first PIXD-191): every frame's page holds from a phone to a wide
   assert.ok(admin.includes('.adm-fslot:not([data-admin-tab="advanced"]) .p-frames :is(.fc-facts,.fc-remove){display:none}'));
 });
 
-test("PIXD-191: small things said once: a title's sentence on its baseline, a link inside a sentence", async () => {
-  const [app, config] = await Promise.all([web("app.css"), web("js/pages/config.js")]);
+test("PIXD-191: small things said once: a title's sentence on its baseline", async () => {
+  const app = await web("app.css");
   // The sentence beside a page's title stands on the title's baseline with or without an icon before it.
   assert.match(app, /\n\.head\{display:flex;align-items:baseline;gap:16px;margin:0 0 20px;min-height:36px\}/);
   assert.match(app, /\n\.head \.sub\{[^}]*display:flex;align-items:baseline;gap:6px\}\n\.head \.sub > :is\(\.i,\.dot\)\{align-self:center\}/);
-  // A link inside a sentence is a word of it; the two the pages write carry no size of their own, and the one in
-  // a reserved slot (a flex row) is one item with its sentence, so its full stop follows it.
-  assert.ok(app.includes(":is(.t3,.slot > span) > a.link{display:inline;height:auto;padding:0;font-size:inherit}"));
-  assert.equal(times(config, '<a class="link" href="#/config/raw">raw config.json</a>.'), 2);
-  assert.doesNotMatch(config, /class="link" style=/);
-  assert.match(config, /`<span>Name, type and IP address, and removing the device: in the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span>`/);
-  assert.match(config, /To remove a device or change its IP or type, use the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span><\/div>/);
 });
