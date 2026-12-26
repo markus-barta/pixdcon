@@ -588,11 +588,10 @@ test("PIXD-191: a choice of one among a few has one look: a tinted track and the
   assert.doesNotMatch(`${page}${pane}`, /role="radiogroup"/, "no second look beside it");
 });
 
-test("PIXD-191: the card pages share one rule each for the way back, a section's card and its heading line; a group's label and a row's label are the frames'", async () => {
+test("PIXD-191: the card pages share one rule each for a section's card and its heading line; a group's label and a row's label are the frames'", async () => {
   const [app, admin, frames] = await Promise.all([web("app.css"), web("admin.css"), web("frames/frames.css")]);
   // Written once (they were written per page, and the heading note's alignment had begun to differ).
   for (const [rule, selector] of /** @type {const} */ ([
-    [".crumb{display:inline-flex;", ":is(.p-config,.p-raw) .crumb{"],
     [".sec{margin-top:16px;padding:20px 24px 22px;", ":is(.p-config,.p-health) .sec{"],
     [".sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}", ":is(.p-config,.p-health) .sec-h{"],
     [".sec-h .t3{font-size:12px;margin-left:auto;text-align:right}", ":is(.p-config,.p-health) .sec-h .t3{"],
@@ -618,7 +617,7 @@ test("PIXD-191: the card pages share one rule each for the way back, a section's
   assert.match(frames, /\.fs-label\{display:block;font-size:13px;line-height:18px;font-weight:500\}/);
   assert.match(app, /\n {2}\.fr \.hint2\{display:block;font-size:12px;line-height:16px;font-weight:400;color:var\(--text-3\)\}/);
   // A table in a card and Health's key/value rows end without a line into the card's edge; a row's line is unbroken.
-  assert.ok(app.includes(":is(.p-config,.p-health) :is(.ct-row,.st-row,.ht-row):last-child{border-bottom:0}"));
+  assert.ok(app.includes(":is(.p-config,.p-health) :is(.st-row,.ht-row):last-child{border-bottom:0}"));
   assert.match(app, /\n {2}\.kv\{display:grid;grid-template-columns:140px minmax\(0,1fr\);gap:0;/);
   assert.match(app, /\n {2}\.kv dt\{padding-right:20px;color:var\(--text-3\)\}\n {2}\.kv dt:last-of-type,\.kv dd:last-of-type\{border-bottom:0\}/);
   assert.match(app, /\n {2}\.p-health \.kv\{grid-template-columns:108px minmax\(0,1fr\)\}\n {2}\.p-health \.kv dt\{padding-right:12px\}/, "narrow: the same, with less room");

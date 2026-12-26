@@ -3,7 +3,7 @@
  * Component: pixel preview.
  *
  * A canvas at a whole-number scale with `image-rendering: pixelated`.
- * Table: Pixoo 2× (128×128), Ulanzi 4× (128×32). Device page: Pixoo 5×
+ * In a list: Pixoo 2× (128×128), Ulanzi 4× (128×32). A display's page: Pixoo 5×
  * (320×320), Ulanzi 10× (320×80). Enlarged: the largest whole-number scale
  * that fits. The pixel grid (device setting) is drawn at 4× and above.
  * Offline: the last frame under a 55 to 60 % black veil. No frame yet: a

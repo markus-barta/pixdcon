@@ -193,17 +193,15 @@ input[type=range]:disabled{opacity:.5}
 @keyframes shimmer{from{background-position:100% 0}to{background-position:-100% 0}}
 
 /* ---- shared by the pages made of cards (Device, Config, Health, Raw config.json) ----
-   The way back, a section's card with its heading line, and a group's label inside a card: one rule each (PIXD-191;
+   A section's card with its heading line, and a group's label inside a card: one rule each (PIXD-191;
    they were written once per page and had begun to differ). A page's own block below adds only what is its own.
    Before the page blocks, so their rules of equal weight still win, and before .p-overlays, whose sections are not cards. */
-:is(.p-config,.p-raw) .crumb{display:inline-flex;align-items:center;gap:2px;height:24px;color:var(--text-2);text-decoration:none;font-size:13px;margin:0 0 6px -6px;padding:0 6px 0 2px;border-radius:4px}
-:is(.p-config,.p-raw) .crumb:hover{color:var(--text);background:var(--tint)}
 :is(.p-config,.p-health) .sec{margin-top:16px;padding:20px 24px 22px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);box-shadow:var(--card-shadow)}
 :is(.p-config,.p-health) .sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
 :is(.p-config,.p-health) .sec-h .t3{font-size:12px;margin-left:auto;text-align:right}
 @media (max-width:760px){:is(.p-config,.p-health) .sec{padding:16px}}
 /* A table in a card ends with the card: its last row draws no line into the card's own edge (as the frames' rows). */
-:is(.p-config,.p-health) :is(.ct-row,.st-row,.ht-row):last-child{border-bottom:0}
+:is(.p-config,.p-health) :is(.st-row,.ht-row):last-child{border-bottom:0}
 /* A group's label inside a card is the frames' (frames.css .fs-g legend, .fp-h): small, strong, grey. The scene
    settings' groups. */
 .adm-opts .grp h3{font-size:12px;line-height:18px;font-weight:600;color:var(--text-3)}
@@ -339,37 +337,14 @@ input[type=range]:disabled{opacity:.5}
    the form stands under a pixel display's Shows in the Display Admin (it kept a disabled Save and a line under it). */
 .settings-host:not(:has(.fr)) .set-acts{display:none}
 .settings-host:not(:has(.fr)) .set-h{border-bottom:0;padding-bottom:0}
-/* The edit page of one display opens with the editor open: the row's own Edit is not offered a second time. */
-.p-config.one .ct-row .act [data-act="edit"]{display:none}
 
 /* ---- Config (pixd-config-default, -edit) ---- */
 .p-config {
-  .ct-head,.ct-row{display:grid;grid-template-columns:minmax(110px,.8fr) minmax(150px,1.2fr) 120px 130px minmax(160px,1.2fr) 88px;column-gap:20px;align-items:center}
-  .ct-head{font-size:12px;line-height:18px;color:var(--text-3);padding:10px 0 8px;border-bottom:1px solid var(--line)}
-  .ct-row{min-height:48px;padding:6px 0;border-bottom:1px solid var(--line);font-size:13px}
-  .ct-row .act{display:flex;justify-content:flex-end}
-  .ct-row .ovm{display:block;font-size:12px;color:var(--ovr)}
-  .ct-edit{background:var(--tint);padding:16px 16px 16px;margin:0 -16px;border-radius:0 0 10px 10px}
-  .ct-row.open{background:var(--tint);margin:0 -16px;padding:6px 16px;border-bottom-color:transparent;border-radius:10px 10px 0 0}
-  /* What the open row's action said (Add to config.json failed), between the row and its editor. */
-  .ct-note.open{background:var(--tint);margin:0 -16px;padding:0 16px 8px;justify-content:flex-end;text-align:right}
-  .ef{display:grid;grid-template-columns:minmax(220px,1fr) minmax(220px,1fr);gap:14px 24px;max-width:860px}
-  .ef label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:500;color:var(--text-2)}
-  .ef textarea{min-height:64px;padding:8px 10px;resize:vertical;line-height:20px}
-  .ef .hint{font-size:12px;color:var(--text-3);font-weight:400}
-  .ef-f{display:flex;align-items:center;gap:8px;margin-top:16px}
-  .ef-f .slot{margin-right:auto}
   .st-head,.st-row{display:grid;grid-template-columns:minmax(180px,1fr) minmax(170px,1fr) 100px minmax(260px,1.6fr);column-gap:20px;align-items:center}
   .st-head{font-size:12px;line-height:18px;color:var(--text-3);padding:10px 0 8px;border-bottom:1px solid var(--line)}
   .st-row{min-height:40px;padding:4px 0;border-bottom:1px solid var(--line);font-size:13px}
   .pref{display:grid;grid-template-columns:200px 300px minmax(0,1fr);column-gap:24px;align-items:center;padding:14px 0;font-size:13px}
   .pref .t3{font-size:12px}
-  @media (max-width:1100px){.ct-head,.ct-row{grid-template-columns:minmax(100px,.8fr) minmax(130px,1.2fr) 100px 120px minmax(140px,1fr) 80px;column-gap:14px}}
-  
-  .addf{display:grid;grid-template-columns:minmax(160px,220px) minmax(200px,240px) minmax(150px,200px) max-content;justify-content:start;gap:12px;align-items:end}
-  .addf label{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-2);font-weight:500}
-  .addf .btn{align-self:end;justify-self:start}
-  @media (max-width:760px){.addf{grid-template-columns:1fr}}
 }
 
 /* ---- Raw config.json (pixd-config-raw, -error) ---- */
@@ -538,31 +513,14 @@ h2[tabindex="-1"]:focus {
 .p-health .kv dd .i {
   display: inline-block;
 }
-/* Config: the overlay-only row's line, with its icon (item 8). */
-.p-config .ct-row .ovm {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.p-config .ct-row .act .link {
-  white-space: nowrap;
-}
 
 /* ---- narrow windows: tables become blocks, nothing runs past the edge ----
    Checked from 320 px: every page's width is the window's. These rules come
    last so they win over the grids of the page blocks above. */
 @media (max-width:900px){
-  /* Settings: a display's entry, the scenes */
-  .p-config .ct-head,.p-config .st-head{display:none}
-  .p-config .ct-row{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
-  .p-config .ct-row > :nth-child(1){grid-column:1;grid-row:1}
-  .p-config .ct-row > :nth-child(6){grid-column:2;grid-row:1 / span 2;align-self:start}
-  .p-config .ct-row > :nth-child(n+2):nth-child(-n+5){grid-column:1}
-  .p-config .ct-row.open{padding:10px 16px}
-  .p-config .ct-row span,.p-config .st-row span{min-width:0;overflow-wrap:anywhere}
-  .p-config .ef{grid-template-columns:minmax(0,1fr)}
-  .p-config .ef-f{flex-wrap:wrap}
-  .p-config .ef-f .slot{flex-basis:100%}
+  /* System: the scenes */
+  .p-config .st-head{display:none}
+  .p-config .st-row span{min-width:0;overflow-wrap:anywhere}
   .p-config .st-row{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 0}
   .p-config .st-row > :nth-child(1){grid-column:1 / -1;grid-row:2}
   .p-config .st-row > :nth-child(2){grid-column:1;grid-row:1;font-weight:600}

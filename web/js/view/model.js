@@ -358,7 +358,7 @@ export function pageCondition(state) {
 // Devices rows (PIXD-114, package 1): the start page is the remote control.
 // Every cell is one control with one reserved line of 18 px under it; these
 // are the texts of those lines. Busy labels and failures are not here: they
-// come from the operation slots (ops.js) the Device page shares, and the page
+// come from the operation slots (ops.js) of the display's page, and the page
 // writes them into the same line.
 // ---------------------------------------------------------------------------
 
@@ -378,7 +378,7 @@ export function showsBuiltin(view) {
 }
 
 // ---------------------------------------------------------------------------
-// Device page
+// A display's page (Displays)
 // ---------------------------------------------------------------------------
 
 /**

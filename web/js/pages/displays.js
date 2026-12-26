@@ -15,8 +15,8 @@
  * part itself (web/frames/frames.js): this page leaves it the slot
  * [data-wall-frames], marks the selected frame's card, and its stylesheet
  * lays that card out as the pane (its device, its commands, its settings by
- * group per tab). So a frame saves, sends and says how it went exactly as
- * on the Devices page. The list of frames comes from the same answer
+ * group per tab). So a frame saves, sends and says how it went by the
+ * frames' own code. The list of frames comes from the same answer
  * (frames/shared.js); this page asks for nothing about them.
  *
  * Not in this version (later phases of PIXD-138): photos on a pixel display,

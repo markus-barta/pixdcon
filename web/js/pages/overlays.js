@@ -4,9 +4,9 @@
  * Approved mockups of the rows: pixd-overlays-{default,empty} (PIXD-81, -v1-approved-2026-11-16).
  *
  * There is no Overlays page any more (PIXD-114): an overlay shows on the
- * thing it acts on. The Device page mounts this view for its display
+ * thing it acts on. A display's page mounts this view for its display
  * (`params.device`: every retained record of that display, gone when there
- * is none) and Settings mounts it for the rest (`params.rest`: the config
+ * is none) and System > Overrides mounts it for the rest (`params.rest`: the config
  * overlays and records of displays that are not in the config, with the
  * topics pixdcon listens on). Mounted without either it lists everything,
  * as the page did; the contract tests drive it that way, and the rows, the
@@ -166,8 +166,8 @@ function render(state) {
 
 /**
  * The view as a part of another page: one table of the rows in its scope.
- * On a Device page the part is gone while its display has no record. In
- * Settings it stays, with the topics pixdcon listens on folded under it.
+ * On a display's page the part is gone while its display has no record. In
+ * System > Overrides it stays, with the topics pixdcon listens on folded under it.
  *
  * @param {import("../store.js").ClientState} state
  * @param {HTMLElement} sub

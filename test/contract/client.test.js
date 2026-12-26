@@ -2627,7 +2627,8 @@ test("r3 Tick (M1, Q1, Q2, default 7): overlay-only texts; 'not previewed · was
 //
 // Revision r2 (gate r4 on the note, design-note-r4.md "r2 changes"):
 //  - three more identities, each a change: the scene definition (schema),
-//    the edit-row visit (revisit), config membership; "other field" is a
+//    the edit-row visit (revisit; gone with Config's device rows, PIXD-209),
+//    config membership; "other field" is a
 //    newer draft of another field;
 //  - a piece's identities may follow what it says (a slot outcome is not
 //    draft feedback); a kind names the changes outside its projection
@@ -2660,8 +2661,6 @@ test("r3 Tick (M1, Q1, Q2, default 7): overlay-only texts; 'not previewed · was
 //    checked whatever the reference shows (M2);
 //  - every run of pixdcon has its own log lines: the Health pane holds the
 //    current run's lines and none of an earlier run (M3);
-//  - `config adopt × revisit` is unreachable as one change only: the story
-//    of two changes (membership, then revisit) runs (LOW);
 //  - every mutant a gate used is a self-test that must fail.
 //
 // Revision r4 (gate on harness r3, findings-r5a; design-note-r4.md "r4 changes"):
@@ -2721,11 +2720,11 @@ const configPage = await loadPage("config");
 const { getState: r4State, setOp: r4SetOp } = await import(new URL("../../web/js/store.js", import.meta.url).href);
 
 // The stand-in DOM, completed for the pages the earlier tests did not reach
-// (Config's edit row, Create copy, Add device, the recovery dialog):
+// (Create copy, Add a display, the recovery dialog):
 // Node.contains, isConnected, form.reset(), a FormData that reads a form,
 // and document listeners. One more primitive joins later, beside the B4
-// histories that brought it: Node.insertBefore with native semantics, for
-// Config's synchronous renderer; its own self-test pins it (PIXD-101 L2).
+// histories that brought it: Node.insertBefore with native semantics (first
+// for Config's device rows, gone since PIXD-209); its own self-test pins it (PIXD-101 L2).
 Object.assign(fakeDocument, { addEventListener() {}, removeEventListener() {} });
 Object.defineProperty(FakeNode.prototype, "contains", {
   value(/** @type {any} */ node) {
@@ -2792,7 +2791,6 @@ const R4_CHANGES = {
   "newer draft": ["draft"],
   "other field": ["draft"],
   schema: ["schema"],
-  revisit: ["visit"],
   membership: ["membership"],
   reconnect: [],
 };
@@ -2929,9 +2927,6 @@ const R4_NO_COMMIT =
   "pixdcon refuses the Save of a value its scene definition does not take (400 invalid_field): no draft is committed, unreachable as one change (with a newer edit the definition takes, Save commits: the story of two changes runs as a case)";
 /** Why no other owner can slide while a brightness request runs (gate r5a E): unreachable as one change; in a new life or run of the device the range is another slot's, and that story runs as a case. */
 const R4_NO_OWNER = "the brightness range is disabled while its request runs: unreachable as one change (in a new life or a new run of the device the range is free: the story of two changes runs as a case)";
-/** Why a blob-only device's row cannot be revisited as one change (gate note2, LOW): after a membership change it can, and that story of two changes runs. */
-const R4_NO_ROW = "a device that is not in config.json has no edit row: unreachable as one change (once its membership changed the row is there: the story of two changes runs as a case)";
-
 /** A change that cannot happen in the story: the stand-in DOM offers no way to do it. */
 class R4Unreachable extends Error {}
 
@@ -3369,9 +3364,7 @@ function r4Type(el, value) {
 /** @param {any} el */
 function r4Click(el) {
   if (!el) throw new Error("nothing to click");
-  const visit = r8ActiveStory?.root?.contains(el) && el.getAttribute("data-act") === "edit";
   if (!click(el)) throw new Error(`${r4Text(el)} is disabled`);
-  if (visit && r8ActiveStory.root.querySelector(".ct-edit form")) r8ActiveStory.visit = (r8ActiveStory.visit ?? 0) + 1;
 }
 /** The scope the settings form of the story shows, as the story counts it: the scene in one run and life, and which showing of it (a scene left and shown again is a new scope of the form). @param {any} ctx */
 const r4FormScope = (ctx) => `${r4Scope(ctx.world, ctx.world.spec.devices[0].name, r4Showing(ctx.world))}#${ctx.shows}`;
@@ -3433,27 +3426,14 @@ const R4_PAGES = {
     ],
     type: (ctx) => r4Type(ctx.root.querySelector("textarea"), '{"devices": [],\n "typed": 2}'),
   },
+  // System's sections (PIXD-209: the scenes, as #/system/scenes mounts them). Nothing is typed there.
   config: {
     module: () => configPage,
-    pieces: (root) => {
-      const row = root.querySelector(".ct-edit");
-      return [
-        ["config load and pending", ["epoch"], r4Text(root.querySelector(".head .sub"))],
-        ["edit row", ["opening", "visit", "life", "revision", "membership"], `${row ? `open for ${row.querySelector("form")?.getAttribute("data-device")}` : "closed"}${root.querySelector(".ct-row.open") ? " · row marked open" : ""}`],
-        ["edit row fields", ["opening", "visit", "epoch", "life", "revision", "membership"], row ? `${r4Value(row.querySelector('[name="displayName"]'))} | ${r4Value(row.querySelector('[name="comment"]'))}` : "∅"],
-        ["Add device fields", ["opening", "revision"], `${r4Value(root.querySelector('form.addf [name="name"]'))} | ${r4Value(root.querySelector('form.addf [name="ip"]'))} | ${r4Value(root.querySelector('form.addf [name="type"]'))}`],
-        ["focus", ["opening", "visit", "revision"], r4Focus(root)],
-        // A slot (busy label, outcome) outlives the visit and the opening (rule 5): it depends on the slot identities only.
-        ["edit row Save and outcome", ["epoch", "life", "membership", "token"], row ? `${r4Button(row.querySelector('[data-act="patch"]'))} | ${r4Text(row.querySelector(".ef-f .slot"))}` : "∅"],
-        ["Add to config.json", ["epoch", "life", "membership", "token"], `${r4Button(root.querySelector('[data-act="adopt"]'))} | ${root.querySelectorAll(".ct-body .slot").filter((/** @type {any} */ el) => !el.closest(".ct-edit")).map(r4Text).join(" ") || "∅"}`],
-        ["Add device button and outcome", ["epoch", "token"], `${r4Button(root.querySelector("form.addf button"))} | ${r4Text(root.querySelector("#add .slot"))}`],
-      ];
-    },
-    type: (ctx) => {
-      const row = ctx.root.querySelector(".ct-edit");
-      if (row) r4Type(row.querySelector('[name="displayName"]'), "Typed later");
-      else r4Type(ctx.root.querySelector('form.addf [name="name"]'), "typed-later");
-    },
+    params: { view: "scenes" },
+    pieces: (root) => [
+      ["config load and pending", ["epoch"], r4Text(root.querySelector(".head .sub"))],
+      ["scene rows", [], root.querySelectorAll(".st-row").map(r4Text).join(" | ") || "none"],
+    ],
   },
   // PIXD-138: the Display Admin's pane of a pixel display. Its slots are the Devices and config pages' (scene, mode,
   // brightness, patch): what the pane says of a request is the slot's, across openings (rule 5).
@@ -3642,32 +3622,6 @@ const R4_KINDS = [
     },
   },
   {
-    name: "config patch", site: "web/js/pages/config.js:165", page: "config", world: r4d1(), request: ["PATCH", "/api/v2/devices/d1"],
-    setup: async (ctx) => {
-      r4Click(ctx.root.querySelector('[data-act="edit"][data-device="d1"]'));
-      await settle();
-      r4Type(ctx.root.querySelector('.ct-edit [name="displayName"]'), "Kitchen");
-      ctx.root.querySelector('[data-act="patch"]').focus();
-    },
-    // The row again: Edit opens it where it is closed (Edit on an open row would close it), and the name is typed once more.
-    again: async (ctx) => {
-      if (!ctx.root.querySelector(".ct-edit")) r4Click(ctx.root.querySelector('[data-act="edit"][data-device="d1"]'));
-      await settle();
-      r4Type(ctx.root.querySelector('.ct-edit [name="displayName"]'), "Kitchen");
-      ctx.root.querySelector('[data-act="patch"]').focus();
-    },
-    begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="patch"]')),
-  },
-  { name: "config adopt", site: "web/js/pages/config.js:192", page: "config", world: r4d1({ origin: "blob" }), request: ["POST", "/api/v2/devices/d1/adopt"], begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="adopt"][data-device="d1"]')) },
-  {
-    name: "config add device", site: "web/js/pages/config.js:213", page: "config", world: r4d1(), request: ["POST", "/api/v2/devices"],
-    setup: (ctx) => {
-      r4Type(ctx.root.querySelector('form.addf [name="name"]'), "d9");
-      r4Type(ctx.root.querySelector('form.addf [name="ip"]'), "192.168.1.9");
-    },
-    begin: (ctx) => ctx.root.querySelector("form.addf").dispatchEvent(new FakeEvent("submit")),
-  },
-  {
     name: "overlays clear", site: "web/js/pages/overlays.js:153", page: "overlays", request: ["DELETE", "/api/v2/overlays/o1"],
     world: { devices: [{ name: "d1", o: { source: "overlay" } }], overlays: (/** @type {string} */ epoch, run = epoch.endsWith("1") ? 0 : 1) => [record("o1", "scene", { device: "d1", value: run === 0 ? "weather" : "clock" })] },
     begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="clear"][data-id="o1"]')),
@@ -3845,16 +3799,11 @@ function r4Unreachable(kind, change) {
     return "Save, Revert and Clear are one busy slot: Save stays disabled while the operation runs";
   // The Save is clicked and sent, and pixdcon refuses it by the same definition that refuses the preview: nothing is committed.
   if (change === "commit" && kind.name === "settings preview rejected") return R4_NO_COMMIT;
-  if (change === "revisit" && kind.page !== "config") return `the ${kind.page} page has no edit row`;
-  if (change === "revisit" && kind.world.devices?.[0]?.o?.origin === "blob") return R4_NO_ROW;
   return null;
 }
 
 /**
  * Stories of two changes, where an exclusion holds for one change only:
- *  - gate note2, LOW: `config adopt × revisit` has no row to revisit while
- *    the device is blob-only; once its membership changed (the adoption took
- *    effect, its answer still out) the row is there;
  *  - gate r5a D: `settings preview rejected × commit` commits nothing while
  *    the refused edit is the only one; with a newer edit of n the definition
  *    takes (0), Save commits, and then the old rejection is delivered;
@@ -3868,7 +3817,6 @@ function r4Unreachable(kind, change) {
  * @type {Record<string, {kind: string, steps: string[], alone: string, gate: string}>}
  */
 const R4_COMPOSITES = {
-  "membership, then revisit": { kind: "config adopt", steps: ["membership", "revisit"], alone: R4_NO_ROW, gate: "gate note2 LOW" },
   "a newer draft pixdcon takes, then commit": { kind: "settings preview rejected", steps: ["a newer draft pixdcon takes", "commit"], alone: R4_NO_COMMIT, gate: "gate r5a D" },
   "reincarnate, then the new owner slides": { kind: "device brightness range", steps: ["reincarnate", "the new owner slides"], alone: R4_NO_OWNER, gate: "gate r5a E" },
   "epoch, then the new owner slides": { kind: "device brightness range", steps: ["epoch", "the new owner slides"], alone: R4_NO_OWNER, gate: "gate r5a E, in a new run" },
@@ -3878,8 +3826,8 @@ const r4Steps = (change) => (change === null ? [] : (R4_COMPOSITES[change]?.step
 /** The identities a single change changes. @param {string} step @returns {string[]} */
 const r4StepChanges = (step) => /** @type {Record<string, string[]>} */ (R4_CHANGES)[step] ?? R4_STEPS[step];
 
-/** The page that a person leaves to (and types on there): Config, or Raw when the story is on Config. @param {any} ctx */
-const r4Away = (ctx) => (ctx.kind.page === "config" ? "raw" : "config");
+/** The page that a person leaves to (and types on there, where it has a field): Raw, or Config when the story is on Raw: its status line says that a Save runs. @param {any} ctx */
+const r4Away = (ctx) => (ctx.kind.page === "raw" ? "config" : "raw");
 
 /** @param {any} ctx @param {string} page */
 function r4Open(ctx, page) {
@@ -3968,11 +3916,9 @@ const R4_CHANGE = {
     r4Open(ctx, r4Away(ctx));
     ctx.awayFrom = ctx.home;
     await r4AnswerAll(ctx, ctx.op);
-    /** @type {any} */ (R4_PAGES[ctx.page].type)(ctx);
+    R4_PAGES[ctx.page].type?.(ctx);
   },
   type(ctx) {
-    const empty = ctx.root.querySelector(".empty-slot form.addf [name='name']");
-    if (empty) return r4Type(empty, "typed-later");
     const type = R4_PAGES[ctx.page].type;
     if (type) return type(ctx);
     const fields = r4TextFields(ctx.root);
@@ -4047,15 +3993,6 @@ const R4_CHANGE = {
     world.schemas.set(scene, world.definitions[scene][1]);
     world.rev += 1;
     r4Live(world, "settings", r4Settings(world, r4Now(world), name, scene, r4HeldPreview(world, name, scene)));
-  },
-  revisit(ctx) {
-    // Cancel, and the same device's row opens again, in the same opening: a new visit of the editor.
-    const cancel = ctx.root.querySelector('.ct-edit [data-act="cancel"]');
-    if (cancel) r4Click(cancel);
-    const edit = ctx.root.querySelector(`[data-act="edit"][data-device="${ctx.world.spec.devices[0]?.name}"]`);
-    if (!edit) throw new R4Unreachable(ctx.page === "config" ? R4_NO_ROW : `the ${ctx.page} page has no edit row`);
-    r4Click(edit);
-    ctx.root.querySelector('.ct-edit [name="displayName"]')?.focus();
   },
   membership(ctx) {
     r4Membership(ctx);
@@ -4335,7 +4272,7 @@ async function r4Run(t, kind, change, end, mode, modules, last = false) {
   const world = r4World(kind.world);
   const steps = r4Steps(change);
   /** @type {any} */
-  const ctx = { world, calls: r4Server(world), kind, page: null, root: null, op: null, modules, changed: new Set(steps.flatMap(r4StepChanges)), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  const ctx = { world, calls: r4Server(world), kind, page: null, root: null, op: null, modules, changed: new Set(steps.flatMap(r4StepChanges)), edits: new Map(), shows: 0, opening: 0, revision: 0, clock: 0 };
   world.story = ctx;
   /** The change of the story: its single changes, one after the other. */
   const make = async () => {
@@ -4738,12 +4675,9 @@ async function r4Case(t, kind, change, end, o = {}) {
 /** The gate's findings, by the case that reproduces each. */
 const R4_GATE = {
   "raw reload × reopen × success": "gate r3 M1",
-  "config patch × reincarnate × success": "gate r3 M2",
-  "config patch × type × success": "gate r3 M2, without removal",
   "overlays clear × epoch × 500": "gate r3 M3",
   "settings preview × commit × 500": "gate r3 M4",
   "settings preview × schema × 500": "gate r4 §1, schema generation",
-  "config patch × revisit × success": "gate r4 §1, edit-row visit",
   "settings save × membership × success": "gate r4 §1, config membership",
   "settings preview × epoch × success": "gate r4 §2, the queued cleanup DELETE in a new epoch",
   "settings save × other field × success": "gate r4 §3, Save acknowledges each submitted edit",
@@ -4761,8 +4695,6 @@ const R4_GATE = {
   "settings preview × scene × 500": "gate r5a A, Clock's preview fails after the display switched to Weather and Weather's n was edited",
   "settings preview × scene × timeout": "gate r5a A, the same with Clock's preview running out of time",
   "settings preview rejected × scene × success": "gate r5a A, Clock's rejection of n comes after Weather's n was edited",
-  "config patch × reopen × success, last": "sweep r5b, the row opened again in the new opening",
-  "config add device × reopen × success, last": "sweep r5b, the form typed again in the new opening",
   "raw save × reopen × success, last": "sweep r5b, the text typed again after the new opening's load was answered",
   "raw reload × leave × success": "sweep r5b, a request started after its opening ended",
   "raw save × epoch × success, last": "sweep r5b, an old Save's text taken for the new run's",
@@ -5147,49 +5079,7 @@ const R5_STORIES = [
       ops.drop("r5-superseded");
     },
   },
-  {
-    name: "saving d1 then visiting d2 cannot close d2's edited row",
-    file: "pages/config.js",
-    edits: [["mine === openings && open === name", "mine === openings && true"],
-      ["effects: { slot: [\"epoch\", \"membership\"], done: [\"epoch\", \"opening\", \"visit\", \"revision\", \"membership\"] }", "effects: { slot: [\"epoch\", \"membership\"], done: [\"epoch\", \"opening\", \"membership\"] }"]],
-    run: async (_t, m) => {
-      const world = r4World({ devices: [{ name: "d1" }, { name: "d2" }] });
-      const calls = r4Server(world);
-      r4NewEpoch(world);
-      const root = pageRoot();
-      m.page.mount(root, {});
-      try {
-        click(root.querySelector('[data-act="edit"][data-device="d1"]'));
-        typeInto(root.querySelector('.ct-edit [name="displayName"]'), "d1 saved");
-        click(root.querySelector('[data-act="patch"]'));
-        await settle();
-        click(root.querySelector('[data-act="cancel"]'));
-        click(root.querySelector('[data-act="edit"][data-device="d2"]'));
-        typeInto(root.querySelector('.ct-edit [name="displayName"]'), "d2 draft");
-        pending(calls, "PATCH", "/devices/d1").ok();
-        await settle();
-        assert.equal(
-          root.querySelector(".ct-edit form")?.getAttribute("data-device"),
-          "d2",
-          "the old Save closes only d1's row",
-        );
-        assert.equal(root.querySelector('.ct-edit [name="displayName"]')?.value, "d2 draft");
-      } finally {
-        m.page.unmount();
-        root.remove();
-        await r4AnswerAll({ calls });
-      }
-    },
-  },
 ];
-
-// Config done visit/revision keeps the old local-guard mutant from closing the visited row.
-test("r4 harness self-test: guard story: saving d1 then visiting d2 cannot close d2's edited row — old mutant alone stays caught by the central barrier", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const story = R5_STORIES.find((story) => story.name === "saving d1 then visiting d2 cannot close d2's edited row");
-  assert.ok(story);
-  await story.run(t, await r5Module(story.file, [story.edits[0]]));
-});
 
 /**
  * A browser timer queue keeps callbacks that were already queued when
@@ -7228,15 +7118,6 @@ const R4_IDENTITIES = {
       return [["the device's origin", view("config").origin, view("blob").origin]];
     },
   },
-  visit: {
-    model: "edit-row visit",
-    data: async (t) => {
-      // What a row's editor holds belongs to the visit: the name typed in the first is not in the row opened again.
-      const kind = r4KindOf("config patch");
-      const [same, again] = [await r4Run(t, kind, null, "success", "without"), await r4Run(t, kind, "revisit", "success", "without")];
-      return [["the edit row's fields", same.points[0].get("config: edit row fields")?.value, again.points[0].get("config: edit row fields")?.value]];
-    },
-  },
   opening: {
     model: "page opening",
     data: async (t) => {
@@ -8341,7 +8222,7 @@ test("r4 harness: guard probe r6: recovery focus, copy, device type, current lif
 }));
 
 test("r4 harness: guard probe r6: page input and render predicates across MQTT, config errors, scene failures and keyboard choices", async () => r6Browser(async () => {
-  for (const page of ["device", "displays", "config", "overlays", "health", "raw"])
+  for (const page of ["device", "displays", "config", "theme", "overlays", "health", "raw"])
     for (const mqtt of ["connected", "offline", "disabled"]) {
       const world = r4World({ devices: [{ name: "d1" }, { name: "d2", o: { health: "offline", type: "pixoo" } }], overlays: () => [record("blob", "blob", { value: { devices: [{ name: "d1" }] } }), record("setting", "setting", { device: "d1", scene: "clock", key: "n", value: 7 })] });
       const calls = r4Server(world); r4NewEpoch(world);
@@ -8352,7 +8233,7 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
       device.health.state = mqtt === "connected" ? "starting" : "offline";
       device.desired.scene.source = "ui"; device.desired.choice = { scene: "clock", persisted: false, notSavedReason: "config_invalid", chosenAt: at("18:00:00") };
       r4Live(world, "device", device);
-      const root = pageRoot(); const module = R4_PAGES[page].module(); module.mount(root, page === "device" ? { name: "d1" } : page === "config" ? { open: "d1" } : {});
+      const root = pageRoot(); const module = R4_PAGES[page === "theme" ? "config" : page].module(); module.mount(root, page === "device" ? { name: "d1" } : page === "config" ? { view: "scenes" } : page === "theme" ? { view: "theme" } : {});
       try {
         await r4AnswerAll({ calls });
         assert.ok(root.querySelector(page === "device" ? "h2.adm-name" : "h1"), `${page}/${mqtt}: the heading remains mounted`);
@@ -8362,10 +8243,11 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
           assert.match(r4Text(root.querySelector(".edbar .state")), /1 scene/);
           editor.scrollTop = 31; editor.dispatchEvent(new FakeEvent("scroll")); assert.equal(root.querySelector(".gut").scrollTop, 31);
         }
-        if (page === "config") {
+        if (page === "config") assert.match(r4Text(root.querySelector(".st-body")), /own scene error|extra/, "the scenes, the broken one with its reason");
+        if (page === "theme") {
           const theme = root.querySelector('#theme-seg button[value="dark"]'); assert.ok(theme); click(theme);
           assert.equal(/** @type {any} */ (fakeDocument).documentElement.getAttribute("data-theme"), "dark");
-          assert.ok(root.querySelector(".ct-edit"), "mount open=d1 selects that exact row");
+          assert.equal(theme.getAttribute("aria-pressed"), "true", "the choice is marked at once");
         }
         if (page === "device" && mqtt === "connected") {
           // Every choice is a button of its own (PIXD-205): it sends its scene, "Nothing" sends null.
@@ -8799,7 +8681,7 @@ test("r4 harness: guard probe r6: page openings retire only their idle outcomes 
     const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
     const scope = `d1@${world.epoch}/1`;
     const entry = ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((field) => `${field}:${scope}`);
-    const owned = page === "config" ? [`patch:${scope}`, `adopt:${scope}`, "add-device"] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry, "add-device"] : [];
+    const owned = page === "config" ? [] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry, "add-device"] : [];
     const busy = owned.map((key) => `${key}/busy`);
     const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
     for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key), label: "own operation", value: null, failure: null, note: "own kept note" });
@@ -9433,7 +9315,7 @@ function r6xPersistentWrites(files) {
     if (file.endsWith("/main.js")) return "live/bootstrap generation; frame requests capture epoch and device life";
     if (file.includes("overlays")) return "page opening for DOM; exact overlay id and operation token for each row's outcome";
     if (file.includes("device")) return "page opening, exact device id, epoch, life, scene and control owner; form/row revision where edited";
-    if (file.includes("config.js")) return "opening, edit-row visit, exact device id, life, revision and config membership";
+    if (file.includes("config.js")) return "page opening; the theme of this browser";
     if (file.includes("health")) return "opening and epoch for log data; current reader's filter and scroll position";
     if (file.includes("router")) return "current route and page/dialog opening";
     if (file.includes("preview") || file.endsWith("/dom.js")) return "mounted DOM/canvas target and its current device/frame owner; callback's opening";
@@ -9491,11 +9373,10 @@ function r4xProjection(file, effect, fn = "") {
   if (file.endsWith("/pages/device.js") && effect === "page callback" && fn === "onPreviewFailure") return r8Project(["scene", "epoch", "life", "owner"], "preview feedback follows its scene, epoch, life and owner");
   const settings = /settings-form/.test(file);
   const raw = /config-raw/.test(file);
-  const config = /pages\/config\.js/.test(file);
   // The live channel's continuations belong to one EventSource: its generation owns connection feedback and event admission.
   if (/live\.js/.test(file) && effect !== "store") return r8Project(["stream"], "stream generation (it owns connection feedback and event admission)");
-  const device = /device\.js|devices\.js|config\.js|recovery-dialog|settings-form/.test(file) && !/addDevice/.test(fn);
-  const member = (settings && fn === "save") || (config && /patch|adopt/.test(fn));
+  const device = /device\.js|devices\.js|recovery-dialog|settings-form/.test(file) && !/addDevice/.test(fn);
+  const member = settings && fn === "save";
   const slot = `slot token · epoch${device ? " · life" : ""}${settings ? " · scene" : ""}${file.endsWith("/overlays.js") ? " · overlay id" : ""}`;
   switch (effect) {
     case "slot note":
@@ -9507,7 +9388,7 @@ function r4xProjection(file, effect, fn = "") {
     case "close":
     case "blur":
     case "focus":
-      return r8Project(["opening", ...(config ? ["visit"] : []), "revision", "epoch", "life", ...(member ? ["membership"] : [])], `opening · ${config ? "edit-row visit · " : ""}editor revision · epoch · life${member ? " · config membership" : ""}; blur and focus only inside the opening's root`);
+      return r8Project(["opening", "revision", "epoch", "life", ...(member ? ["membership"] : [])], `opening · editor revision · epoch · life${member ? " · config membership" : ""}; blur and focus only inside the opening's root`);
     case "reset":
       return settings ? r8Project(["draft", "scene", "epoch", "life", "membership"], "each submitted edit's draft (monotonic acknowledgement) · scope (scene, epoch, life) · config membership") : r8Project(["opening", "revision"], "opening · editor revision (the form's)");
     case "field rejection":
@@ -9523,7 +9404,7 @@ function r4xProjection(file, effect, fn = "") {
       // The end of a control's request forgets the slider's level (gate r5a E): only while the slider is still that
       // request's. Its owner is the brightness slot of one life of the device in one run, and the operation in it.
       if (/pages\/device\.js/.test(file) && fn === "act") return r8Project(["owner", "epoch", "life", "token", "opening"], "the slider's current owner: the brightness slot of the device's life (epoch · life) that the level was typed for · that slot's own operation (slot token) · opening");
-      return settings ? r8Project(["opening", "scene", "epoch", "life", "schema", "draft"], "opening · scope (scene, epoch, life) · scene-definition generation · newest scheduled preview while edits remain") : raw ? r8Project(["opening", "token", "revision", "epoch"], "opening · load token · editor revision · epoch") : config ? r8Project(["opening", "visit"], "opening · edit-row visit") : r8Project(["opening", "token"], "opening · slot token");
+      return settings ? r8Project(["opening", "scene", "epoch", "life", "schema", "draft"], "opening · scope (scene, epoch, life) · scene-definition generation · newest scheduled preview while edits remain") : raw ? r8Project(["opening", "token", "revision", "epoch"], "opening · load token · editor revision · epoch") : r8Project(["opening", "token"], "opening · slot token");
     case "DOM write":
       return raw ? r8Project(["opening", "revision", "epoch", "resource"], "opening · editor revision · epoch · config resource (a replacement load writes the new run's text)") : r8Project([], "none beyond render's reading of the current state");
     case "enable/disable":
@@ -9599,12 +9480,6 @@ const R4_INVENTORY = [
   "web/js/pages/config-raw.js · save · await · store",
   "web/js/pages/config-raw.js · reloadFromDisk · await · DOM write, page state, render, request start, slot drop, store",
   "web/js/pages/config-raw.js · reloadFromDisk · await · DOM write, page state, render, store",
-  "web/js/pages/config.js · patch · ops done · blur, close, page state",
-  "web/js/pages/config.js · addDevice · ops done · reset",
-  "web/js/pages/config.js · addDevice · ops note · slot note",
-  "web/js/pages/config.js · patch · await · store",
-  "web/js/pages/config.js · adopt · await · store",
-  "web/js/pages/config.js · addDevice · await · store",
   "web/js/pages/device.js · act · ops done · page state",
   "web/js/pages/device.js · act · ops failed · page state",
   "web/js/pages/device.js · act · await · store",
@@ -9954,7 +9829,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // later mode or change waits for, by the slot of the display's life).
   // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  assert.equal(digest, "e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-209 System's sections: 452 -> 434 writers. pages/config.js lost the views nobody reached (the device rows with
+  // their editor, Add device): open, openings, visits, revision, addRevision, only, the editor's feedback and
+  // backToDisplay's location.hash. What is left is written at mount and unmount; its owner tag says so. The other
+  // rows are unchanged. Witness: "PIXD-114 no duplicates: System's sections …".
+  // Old: e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d
+  assert.equal(digest, "a453508cabd98504f500a8e4ee82cfca87d97c022074dc54f90ce893506bebd4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -10123,43 +10003,6 @@ test("r4 harness: guard probe r6 sweep: dropped Reload releases the superseded o
       );
     },
   );
-});
-
-test("r4 harness: guard probe r6 sweep: Config route parameters preserve the reserved Add destination", async () => {
-  const saved = Object.getOwnPropertyDescriptor(
-    FakeElement.prototype,
-    "scrollIntoView",
-  );
-  Object.defineProperty(FakeElement.prototype, "scrollIntoView", {
-    value() {},
-    configurable: true,
-  });
-  try {
-    for (const params of [{}, { open: "" }, { open: "add" }, { open: "d1" }]) {
-      const world = r4World({ devices: [{ name: "d1" }, { name: "add" }] });
-      const calls = r4Server(world);
-      r4NewEpoch(world);
-      const module = (await r5Module("pages/config.js")).page;
-      const root = pageRoot();
-      try {
-        module.mount(root, params);
-        await r4AnswerAll({ calls });
-        assert.equal(
-          root.querySelectorAll(".ct-edit").length,
-          params.open === "d1" ? 1 : 0,
-          "only a device route opens an edit row; Add remains reserved even with a device named add",
-        );
-      } finally {
-        module.unmount();
-        root.remove();
-        await r4AnswerAll({ calls });
-      }
-    }
-  } finally {
-    if (saved)
-      Object.defineProperty(FakeElement.prototype, "scrollIntoView", saved);
-    else Reflect.deleteProperty(FakeElement.prototype, "scrollIntoView");
-  }
 });
 
 test("r4 harness: guard probe r6 sweep: rejected settings advance position without freshness and malformed views remain classified", async (t) => {
@@ -10361,7 +10204,6 @@ const R7_IDENTITY_WORDS = {
   draft: /\bdraft\b/,
   membership: /\bmembership\b/,
   opening: /\bopening\b/,
-  visit: /edit-row visit/,
   revision: /editor revision/,
   overlay: /overlay id/,
   owner: /slider's current owner/,
@@ -11267,6 +11109,8 @@ async function r7RunAudits(t) {
       await r4Run(t, r4KindOf("settings load"), null, "500", "case", modules);
     if (r7NeedsAudit("raw", "raw save"))
       await r4Run(t, r4KindOf("raw save"), null, "refused", "case", modules);
+    // System's sections have no operation of their own (PIXD-209): their status line says that a Save of Raw runs, in the story that leaves Raw for them.
+    await r4Run(t, r4KindOf("raw save"), "leave", "success", "case", modules);
     r7Coverage = null;
     assert.deepEqual(
       [...coverage.gaps.values()],
@@ -12031,7 +11875,6 @@ function r8Frame(ctx) {
       membership: world.spec.devices.map((/** @type {any} */ d) => [d.name, d.o.origin ?? "config", state.devices.get(d.name)?.origin]),
       overlay: overlays.map((row) => row.id),
       opening: ctx.opening,
-      visit: ctx.visit ?? 0,
       revision: ctx.revision ?? 0,
       draft: [...(ctx.edits ?? new Map())].map(([key, edit]) => [key, edit.identity]),
       token: ctx.lastSlotToken ?? 0,
@@ -12050,7 +11893,7 @@ function r8Frame(ctx) {
 const R8_IDENTITY_CLASS = Object.freeze({
   epoch: "world", life: "world", scene: "world", schema: "world",
   membership: "world", overlay: "world", resource: "world", stream: "world",
-  opening: "input", visit: "input", revision: "input", draft: "input",
+  opening: "input", revision: "input", draft: "input",
   token: "internal", owner: "internal",
 });
 
@@ -12445,7 +12288,7 @@ async function r5B1aSlotRun(t, kind, end, reference, opsOverride) {
   /** @type {any} */
   const ctx = { world, kind, calls: r4Server(world), modules, page: null, root: null,
     op: null, changed: new Set(["token"]), edits: new Map(), shows: 0,
-    opening: 0, revision: 0, visit: 0, clock: 0, points: [] };
+    opening: 0, revision: 0, clock: 0, points: [] };
   world.story = ctx;
   const absolute = [];
   try {
@@ -12824,7 +12667,7 @@ test("r4 harness: B1a r5 Settings retires its captured read on values, scene cha
 // PIXD-97 B1b: named histories only. Frozen generators, audit predicates and
 // existing piece dependencies remain unchanged.
 const R5_B1B_NAMES = [
-  "config patch", "config adopt", "config add device", "overlays clear",
+  "overlays clear",
   "displays add display", "device scene",
   "device mode", "device brightness", "device brightness range", "device return",
   "device adopt", "device patch", "device history", "recovery retry", "health log",
@@ -13484,7 +13327,7 @@ async function r5B2LifeCase(t, kind, end, last = false, opsOverride) {
   } finally { stop(); Object.defineProperty(global, "__r8Operation", /** @type {PropertyDescriptor} */ (descriptor)); }
 }
 
-const R5_B2_LIFE_NAMES = ["config patch", "config adopt", "device patch", "device history", ...R5_B2_OWNER_NAMES, "recovery retry", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ")).map((kind) => kind.name)];
+const R5_B2_LIFE_NAMES = ["device patch", "device history", ...R5_B2_OWNER_NAMES, "recovery retry", ...R4_KINDS.filter((kind) => kind.name.startsWith("settings ")).map((kind) => kind.name)];
 for (const name of R5_B2_LIFE_NAMES) {
   const kind = r4KindOf(name);
   for (const end of r4Ends(kind))
@@ -14332,7 +14175,7 @@ test("r4 harness: B3 frozen definition-rule helper remains a passing control", a
 async function r5B3RetryAfterSwitch(t, end, change) {
   const world = r4World({ ...r4d1(), definitions: { ...R4_DEFINITIONS, third: R4_DEFINITIONS.clock } });
   const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind: r4KindOf("settings end retry"),
-    modules: await r8MeasurementModules(), edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
+    modules: await r8MeasurementModules(), edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0 });
   world.story = ctx;
   r4NewEpoch(world);
   const previous = R4_OTHER_SCENE.weather;
@@ -14479,7 +14322,7 @@ async function r5B3ReturnToScene(t, name, end, device) {
   const kind = r4KindOf(name);
   const world = r4World(kind.world);
   const modules = { ...await r8MeasurementModules(), ...(device ? { device } : {}) };
-  const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind, modules, edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
+  const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind, modules, edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0 });
   world.story = ctx;
   r4NewEpoch(world);
   const key = `settings:d1/clock@${world.epoch}/1`;
@@ -14565,7 +14408,7 @@ async function r5B3UnparsedFeedback(t, variant, end, device) {
   const kind = r4KindOf("settings preview");
   const world = r4World(kind.world);
   const modules = { ...await r8MeasurementModules(), ...(device ? { device } : {}) };
-  const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind, modules, edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
+  const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind, modules, edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0 });
   world.story = ctx;
   r4NewEpoch(world);
   const marker = () => r4Text(ctx.root.querySelector('[data-row="n"] .mk'));
@@ -14626,7 +14469,7 @@ async function r5B3RetiredPreview(t, variant, end, device) {
   const world = r4World(kind.world);
   const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind,
     modules: { ...await r8MeasurementModules(), ...(device ? { device } : {}) },
-    edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
+    edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0 });
   world.story = ctx;
   r4NewEpoch(world);
   const status = () => r4Text(ctx.root.querySelector(".set-status"));
@@ -14712,7 +14555,7 @@ async function r5B3SlotNote(t, story, device) {
   const world = r4World(kind.world);
   const ctx = /** @type {any} */ ({ world, calls: r4Server(world), kind,
     modules: { ...await r8MeasurementModules(), ...(device ? { device } : {}) },
-    edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0, visit: 0 });
+    edits: new Map(), changed: new Set(), shows: 0, clock: 0, opening: 0, revision: 0 });
   world.story = ctx;
   r4NewEpoch(world);
   const key = `settings:d1/clock@${world.epoch}/1`;
@@ -15112,127 +14955,6 @@ test("r4 harness self-test: B4 membership retirement rejects b7f7daf behaviour b
   await assert.rejects(r5B4MembershipSlot(previous, true), /B4 slot: membership retires pending feedback before the old end/);
 });
 
-/** These are the same frozen observations, with b7f7daf product behaviour
- * restored only for the affected page/form; unrelated previous behaviour
- * stays a required passing control.
- */
-test("r4 harness self-test: B4 Config projections reject b7f7daf while preserving its correct outcomes", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const previous = (await r5Module("pages/config.js", [
-    ['effects: { slot: ["epoch", "membership"], done: ["epoch", "opening", "visit", "revision", "membership"] }', 'effects: { slot: ["epoch"], done: ["epoch"] }'],
-    ['effects: { done: ["epoch", "opening", "revision"] }', 'effects: { done: ["epoch"] }'],
-    ['  unmount() {\n    openings += 1;', '  unmount() {'],
-    ['if (root?.contains(document.activeElement)) /** @type {HTMLElement|null} */ (document.activeElement)?.blur?.();', '/** @type {HTMLElement|null} */ (document.activeElement)?.blur?.();'],
-  ])).page;
-  const wrong = [
-    ["config patch", "membership", "success"], ["config patch", "membership", "500"], ["config patch", "membership", "timeout"],
-    ["config patch", "type", "success"], ["config patch", "revisit", "success"], ["config patch", "leave", "success"],
-    ["config add device", "type", "success"],
-  ];
-  for (const [name, change, end] of wrong) {
-    const kind = r4KindOf(name);
-    assert.deepEqual(await r4Case(t, kind, change, /** @type {R4End} */ (end)), [], `B4 ${name}/${change}/${end}: current control`);
-    assert.ok((await r4Case(t, kind, change, /** @type {R4End} */ (end), { modules: { config: previous } })).length, `B4 ${name}/${change}/${end}: previous-head behaviour must fail`);
-  }
-  for (const name of ["config patch", "config adopt", "config add device"])
-    for (const end of R4_ENDS) {
-      const kind = r4KindOf(name);
-      assert.deepEqual(await r4Case(t, kind, "reconnect", end), [], `B4 ${name}/reconnect/${end}: current control`);
-      assert.deepEqual(await r4Case(t, kind, "reconnect", end, { modules: { config: previous } }), [], `B4 ${name}/reconnect/${end}: b7f7daf was correct`);
-    }
-});
-
-/** @param {any} module */
-async function r5B4OutsideFocus(module) {
-  const world = r4World(r4d1());
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  const outside = fakeDocument.createElement("input");
-  fakeDocument.body.append(outside);
-  module.page.mount(root, {});
-  try {
-    r4Click(root.querySelector('[data-act="edit"][data-device="d1"]'));
-    r4Type(root.querySelector('.ct-edit [name="displayName"]'), "Kitchen");
-    r4Click(root.querySelector('[data-act="patch"]'));
-    await settle();
-    outside.focus();
-    pending(calls, "PATCH", "/devices/d1").ok();
-    await settle();
-    assert.equal(fakeDocument.activeElement === outside, true, "B4 Config: successful Save cannot blur focus outside its opening root");
-    assert.equal(root.querySelector(".ct-edit") === null, true, "B4 Config: its current row still closes");
-  } finally { module.page.unmount(); root.remove(); outside.remove(); await r4AnswerAll({ calls }); }
-}
-test("r4 harness: B4 Config successful patch preserves outside focus", async () => r5B4OutsideFocus(await r5Module("pages/config.js")));
-test("r4 harness self-test: B4 Config outside-focus control rejects b7f7daf unconditional blur", async () => {
-  await r5B4OutsideFocus(await r5Module("pages/config.js"));
-  const previous = await r5Module("pages/config.js", [['if (root?.contains(document.activeElement)) /** @type {HTMLElement|null} */ (document.activeElement)?.blur?.();', '/** @type {HTMLElement|null} */ (document.activeElement)?.blur?.();']]);
-  await assert.rejects(r5B4OutsideFocus(previous), /B4 Config: successful Save cannot blur/);
-});
-
-/** @param {any} module */
-async function r5B4AddSelect(module) {
-  const world = r4World(r4d1());
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  module.page.mount(root, {});
-  try {
-    r4Type(root.querySelector('form.addf [name="name"]'), "d9");
-    r4Type(root.querySelector('form.addf [name="ip"]'), "192.168.1.9");
-    root.querySelector("form.addf").dispatchEvent(new FakeEvent("submit"));
-    await settle();
-    const select = root.querySelector('form.addf [name="type"]');
-    typeInto(select, "pixoo", "change");
-    pending(calls, "POST", "/devices").ok();
-    await settle();
-    assert.equal(root.querySelector('form.addf [name="type"]').value, "pixoo", "B4 Config: changing only Type after Add preserves the newer selection");
-    assert.equal(root.querySelector('form.addf [name="name"]').value, "d9", "B4 Config: an old Add resets none of the revised form");
-    assert.match(r4Text(root.querySelector("#add .slot")), /Added d9/, "B4 Config: the slot still reports its own success");
-  } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
-}
-test("r4 harness: B4 Config Add device preserves a later Type selection", async () => r5B4AddSelect(await r5Module("pages/config.js")));
-test("r4 harness self-test: B4 Config Type control rejects b7f7daf missing change ownership", async () => {
-  await r5B4AddSelect(await r5Module("pages/config.js"));
-  const previous = await r5Module("pages/config.js", [['root.addEventListener("change", onInput);', '// b7f7daf: no select change ownership']]);
-  await assert.rejects(r5B4AddSelect(previous), /B4 Config: changing only Type after Add/);
-});
-
-/** @param {any} module */
-async function r5B4RemovedWhileTyping(module) {
-  const world = r4World(r4d1());
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  module.page.mount(root, {});
-  try {
-    r4Click(root.querySelector('[data-act="edit"][data-device="d1"]'));
-    r4Type(root.querySelector('.ct-edit [name="displayName"]'), "Keep typing");
-    const input = root.querySelector('.ct-edit [name="displayName"]');
-    r4Live(world, "device-removed", { name: "d1", incarnation: 1 });
-    await settle();
-    assert.equal(input.value, "Keep typing", "B4 Config: removing a device while typing preserves the held editor");
-    assert.equal(fakeDocument.activeElement === input, true, "B4 Config: removal leaves the focused editor alone");
-    assert.equal(input.isConnected, true, "B4 Config: the typing editor stays attached");
-    input.blur();
-    world.lives.set("d1", 2);
-    world.rev += 1;
-    r4Live(world, "device", r4View(world, "d1", world.epoch, 2, world.rev));
-    await settle();
-    assert.match(root.querySelector('.ct-edit [name="displayName"]').value, /life 2/, "B4 Config: a replacement life gets its own editor after typing ends");
-
-  } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
-}
-test("r4 harness: B4 Config removal while typing keeps the focused editor safe", async () => r5B4RemovedWhileTyping(await r5Module("pages/config.js")));
-test("r4 harness self-test: B4 Config missing-view control rejects updating feedback without its device", async () => {
-  await r5B4RemovedWhileTyping(await r5Module("pages/config.js"));
-  const mutant = await r5Module("pages/config.js", [['else if (editedView) {', 'else {']]);
-  await assert.rejects(r5B4RemovedWhileTyping(mutant), (/** @type {any} */ error) => error instanceof TypeError && /name|disabled/.test(error.message));
-  const wrongLife = await r5Module("pages/config.js", [['editing.getAttribute("data-owner") === deviceSlot("patch", editedView)', 'true']]);
-  await assert.rejects(r5B4RemovedWhileTyping(wrongLife), /B4 Config: a replacement life gets its own editor/);
-
-});
-
 /** @param {Array<[string, string]>} [edits] */
 async function r5B4WatchCleanup(edits = []) {
   const store = new URL("../../web/js/store.js", import.meta.url).href;
@@ -15338,171 +15060,6 @@ test("r4 harness self-test: B4 Save membership return rejects b7f7daf outcome ad
     await assert.rejects(r5B4SaveMemberReturn(t, end, previous), /B4 Save membership return:/);
   }
 });
-
-/** @param {any} t @param {string} name @param {R4End} end @param {any} [module] */
-async function r5B4ConfigMemberReturn(t, name, end, module) {
-  const kind = r4KindOf(name);
-  const world = r4World(kind.world);
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  const page = module ?? await r5Module("pages/config.js");
-  page.page.mount(root, {});
-  const ctx = { world, calls, root };
-  const original = r4State().devices.get("d1").origin;
-  const control = () => root.querySelector(name === "config patch" ? '[data-act="patch"]' : '[data-act="adopt"]');
-  try {
-    await kind.setup?.(ctx);
-    await kind.begin?.(ctx);
-    await settle();
-    const old = pending(calls, kind.request[0], kind.request[1]);
-    r4Membership(ctx, original === "config" ? "blob" : "config");
-    r4Membership(ctx, original);
-    await settle();
-    assert.equal(control().disabled, false, "B4 Config membership return: old pending work cannot disable the returned member");
-    assert.doesNotMatch(r4Text(control()), /Saving|Adding/, "B4 Config membership return: old pending text does not return");
-    if (end === "success") old.ok();
-    else if (end === "500") old.answer(500, {});
-    else { old.abandon(); t.mock.timers.tick(15_000); }
-    await settle();
-    assert.ok(control(), "B4 Config membership return: the old success cannot close its revised-membership editor");
-    assert.equal(control().disabled, false, "B4 Config membership return: the action stays free after the old end");
-    assert.doesNotMatch(r4Text(root.querySelector(".ct-body")), /Not saved|Not added|[Nn]ot confirmed|[Nn]icht bestätigt/, "B4 Config membership return: no failure from the old member returns");
-    if (name === "config patch") assert.equal(root.querySelector('.ct-edit [name="displayName"]').value, "Kitchen", "B4 Config membership return: the row's edit survives");
-    const before = calls.length;
-    await kind.begin?.(ctx);
-    await settle();
-    assert.ok(calls.slice(before).some((/** @type {any} */ call) => call.method === kind.request[0] && call.path.endsWith(kind.request[1])), "B4 Config membership return: the action starts a new request");
-  } finally { page.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
-}
-for (const name of ["config patch", "config adopt"])
-  for (const end of R4_ENDS)
-    test(`r4 harness: B4 ${name} membership A→B→A × ${end}`, async (t) => {
-      t.mock.timers.enable({ apis: ["setTimeout"] });
-      await r5B4ConfigMemberReturn(t, name, end);
-    });
-test("r4 harness self-test: B4 Config membership return rejects b7f7daf pending ownership", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const ops = await r4Mutant("ops.js", [['if (options.retireOnChange) {', 'if (false) {']]);
-  const previous = await r5Module("pages/config.js", [], { "../ops.js": ops });
-  for (const name of ["config patch", "config adopt"])
-    for (const end of R4_ENDS) {
-      await r5B4ConfigMemberReturn(t, name, end);
-      await assert.rejects(r5B4ConfigMemberReturn(t, name, end, previous), /B4 Config membership return:/);
-    }
-});
-
-/** @param {any} module */
-async function r5B4OtherConfigForm(module) {
-  const world = r4World(r4d1());
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  module.page.mount(root, {});
-  try {
-    r4Click(root.querySelector('[data-act="edit"][data-device="d1"]'));
-    r4Type(root.querySelector('.ct-edit [name="displayName"]'), "Kitchen");
-    r4Click(root.querySelector('[data-act="patch"]'));
-    await settle();
-    r4Type(root.querySelector('form.addf [name="name"]'), "next-device");
-    pending(calls, "PATCH", "/devices/d1").ok();
-    await settle();
-    assert.equal(root.querySelector(".ct-edit") === null, true, "B4 Config: editing Add does not take the row's successful close away");
-    assert.equal(root.querySelector('form.addf [name="name"]').value, "next-device", "B4 Config: the other form retains its own input");
-  } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
-}
-test("r4 harness: B4 Config row success is independent of Add form edits", async () => r5B4OtherConfigForm(await r5Module("pages/config.js")));
-test("r4 harness self-test: B4 Config other-form control rejects a revision shared across editors", async () => {
-  await r5B4OtherConfigForm(await r5Module("pages/config.js"));
-  const mutant = await r5Module("pages/config.js", [['if (/** @type {HTMLElement} */ (event.target).closest?.(".ct-edit form")) revision += 1;', 'if (true) revision += 1;']]);
-  await assert.rejects(r5B4OtherConfigForm(mutant), /B4 Config: editing Add does not take the row/);
-});
-
-/** Same device, same values, same opening: leaving a row visit through
- * either control is enough to retire only its editor callback.
- * @param {any} module @param {boolean} toggle
- */
-async function r5B4ConfigVisit(module, toggle) {
-  const world = r4World(r4d1());
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  module.page.mount(root, {});
-  try {
-    const edit = () => root.querySelector('[data-act="edit"][data-device="d1"]');
-    r4Click(edit());
-    r4Type(root.querySelector('.ct-edit [name="displayName"]'), "Kitchen");
-    r4Click(root.querySelector('[data-act="patch"]'));
-    await settle();
-    r4Click(toggle ? edit() : root.querySelector('[data-act="cancel"]'));
-    if (toggle) r4Click(edit());
-    const focused = root.querySelector(toggle ? '.ct-edit [name="displayName"]' : 'form.addf [name="name"]');
-    focused.focus();
-    const value = focused.value;
-    pending(calls, "PATCH", "/devices/d1").ok();
-    await settle();
-    assert.equal(fakeDocument.activeElement === focused, true, `B4 Config visit: ${toggle ? "Edit toggle" : "Cancel"} prevents the old row from taking focus`);
-    assert.equal(focused.isConnected, true, "B4 Config visit: the successor editor stays attached");
-    assert.equal(focused.value, value, "B4 Config visit: the successor editor's value survives");
-    if (toggle) assert.ok(root.querySelector(".ct-edit"), "B4 Config visit: Edit toggle reopens a distinct visit");
-  } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
-}
-for (const toggle of [false, true])
-  test(`r4 harness: B4 Config ${toggle ? "Edit toggle" : "Cancel"} retires the previous row visit`, async () => r5B4ConfigVisit(await r5Module("pages/config.js"), toggle));
-test("r4 harness self-test: B4 Config visit controls catch each removed visit increment", async () => {
-  for (const toggle of [false, true]) {
-    await r5B4ConfigVisit(await r5Module("pages/config.js"), toggle);
-    const action = toggle ? "edit" : "cancel";
-    const mutant = await r5Module("pages/config.js", [[`case "${action}":\n      visits += 1;`, `case "${action}":`]]);
-    await assert.rejects(r5B4ConfigVisit(mutant, toggle), /B4 Config visit:/);
-  }
-});
-
-/** Other devices and rows still refresh while the active editor is held.
- * @param {any} module
- */
-async function r5B4ConfigSurroundingRows(module, draft = true) {
-  const world = r4World({ devices: [{ name: "d1" }, { name: "d2" }] });
-  const calls = r4Server(world);
-  r4NewEpoch(world);
-  const root = pageRoot();
-  module.page.mount(root, {});
-  try {
-    r4Click(root.querySelector('[data-act="edit"][data-device="d1"]'));
-    if (draft) r4Type(root.querySelector('.ct-edit [name="displayName"]'), "Kitchen");
-    const input = root.querySelector('.ct-edit [name="displayName"]');
-    const focused = root.querySelector(draft ? '[data-act="patch"]' : ".head h1");
-    focused.focus();
-    const expected = input.value;
-    world.rev += 1;
-    r4Live(world, "device", { ...r4View(world, "d2", world.epoch, 1, world.rev), displayName: "Second device updated" });
-    await settle();
-    assert.match(r4Text(root.querySelector('[data-act="edit"][data-device="d2"]').closest(".ct-row")), /Second device updated/, "B4 Config rows: another device still refreshes while an editor is open");
-    world.spec.devices.push({ name: "d9", o: {} });
-    world.lives.set("d9", 2);
-    world.rev += 1;
-    r4Live(world, "device", r4View(world, "d9", world.epoch, 2, world.rev));
-    await settle();
-    assert.ok(root.querySelector('[data-act="edit"][data-device="d9"]'), "B4 Config rows: a newly added device appears immediately");
-    r4Live(world, "device-removed", { name: "d2", incarnation: 1 });
-    await settle();
-    assert.equal(root.querySelector('[data-act="edit"][data-device="d2"]') === null, true, "B4 Config rows: a removed device disappears immediately");
-    if (draft) assert.equal(root.querySelector('.ct-edit [name="displayName"]') === input, true, "B4 Config rows: the active field node is retained");
-    assert.equal(root.querySelector('.ct-edit [name="displayName"]').value, expected, "B4 Config rows: the active edit is retained");
-    assert.equal(fakeDocument.activeElement === focused, true, "B4 Config rows: the focused button is retained");
-  } finally { module.page.unmount(); root.remove(); await r4AnswerAll({ calls }); }
-}
-test("r4 harness: B4 Config surrounding rows refresh while its active editor stays", async () => r5B4ConfigSurroundingRows(await r5Module("pages/config.js")));
-test("r4 harness self-test: B4 Config surrounding rows reject a frozen body beside their control", async () => {
-  await r5B4ConfigSurroundingRows(await r5Module("pages/config.js"));
-  const mutant = await r5Module("pages/config.js", [['const priorRows = [...body.children];\n    const rows = Array.from(feedback.children, (row) => row.matches(".ct-edit") ? editor : row);\n    let next = null;\n    for (const row of rows.reverse()) {\n      if (row !== editor) body.insertBefore(row, next);\n      next = row;\n    }\n    for (const row of priorRows) if (row !== editor) row.remove();', '// stale body: no surrounding row reconciliation']]);
-  await assert.rejects(r5B4ConfigSurroundingRows(mutant), /B4 Config rows: another device still refreshes/);
-  const previous = await r5Module("pages/config.js", [['const priorRows = [...body.children];\n    const rows = Array.from(feedback.children, (row) => row.matches(".ct-edit") ? editor : row);\n    let next = null;\n    for (const row of rows.reverse()) {\n      if (row !== editor) body.insertBefore(row, next);\n      next = row;\n    }\n    for (const row of priorRows) if (row !== editor) row.remove();', 'body.innerHTML = feedback.innerHTML;']]);
-  await r5B4ConfigSurroundingRows(previous, false);
-  await assert.rejects(r5B4ConfigSurroundingRows(previous), /B4 Config rows: the active field node is retained/);
-});
-
-test("r4 harness: B4 Config surrounding rows refresh beside an unchanged saved editor", async () => r5B4ConfigSurroundingRows(await r5Module("pages/config.js"), false));
 
 /** Every refusal rule, including later overrides and its flex text child.
  * @param {string} css
@@ -16856,44 +16413,33 @@ test(`gate r3 A8: terminal old-life ${refused ? "refusal" : "success"} retires o
 // unscoped.
 // ---------------------------------------------------------------------------
 
-test("PIXD-114 no duplicates: Settings has no device table and lists the overlays no display's page shows; a display's entry opens at its own address with the editor open and Save is the row's PATCH; Health lists a display only while something is wrong with it", async () => {
+test("PIXD-114 no duplicates: System's sections show the scenes, the overlays no display's page shows, and the theme, one each and no display's entry; Health lists a display only while something is wrong", async () => {
   const calls = heldFetch();
   bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })], {
     overlays: [record("o1", "mode", { device: "d1", value: "pause" }), record("o9", "device-scene", { device: "ghost", value: "clock" }), record("blob", "blob", { value: { devices: [], scenes: {} } })],
   });
-  let root = pageRoot();
-  configPage.mount(root, { view: "settings" });
-  try {
-    assert.equal(root.querySelector(".ct-body"), null, "Devices lists the displays; Settings does not");
-    assert.equal(root.querySelector('[data-act="edit"]'), null);
-    assert.ok(root.querySelector("form.addf"), "Add device stays");
-    assert.ok(root.querySelector(".st-body"), "the scenes stay");
-    assert.ok(root.querySelector("#theme-seg"), "the theme stays");
-    const part = root.querySelector('[data-part="overlays"]');
-    assert.deepEqual(part.querySelectorAll('[data-act="clear"]').map((/** @type {any} */ b) => b.getAttribute("data-id")).sort(), ["blob", "o9"], "the config overlay and the record of a display that is not in the config; d1's is on d1's page");
-    assert.match(part.textContent, /Topics pixdcon listens on/);
-    assert.equal(root.querySelectorAll("h1").length, 1, "one title");
-  } finally {
-    configPage.unmount();
-    root.remove();
-  }
-  root = pageRoot();
-  configPage.mount(root, { view: "device", device: "d1" });
-  try {
-    assert.equal(root.querySelectorAll(".ct-row").length, 1, "one display's row, of the two in the config");
-    const form = root.querySelector(".ct-edit form");
-    assert.equal(form?.getAttribute("data-device"), "d1", "its editor is open");
-    assert.equal(root.querySelector("form.addf"), null, "nothing of Settings");
-    assert.equal(root.querySelector(".crumb").getAttribute("href"), "#/devices/d1");
-    assert.equal(root.querySelector(".crumb-t").textContent, "d1", "the way back is called what the display is called");
-    typeInto(form.querySelector('[name="displayName"]'), "Bath");
-    assert.equal(click(root.querySelector('[data-act="patch"]')), true);
-    await settle();
-    assert.equal(pending(calls, "PATCH", "/api/v2/devices/d1").body.displayName, "Bath");
-  } finally {
-    configPage.unmount();
-    root.remove();
-    await drain(calls);
+  let root;
+  const parts = { scenes: ".st-body", overlays: '[data-part="overlays"]', theme: "#theme-seg" };
+  // An address always names a section (router.js); without one the page shows the scenes.
+  for (const [params, shown, heading] of /** @type {const} */ ([[{ view: "scenes" }, "scenes", "Scenes"], [{ view: "overlays" }, "overlays", "Overrides"], [{ view: "theme" }, "theme", "Appearance"], [{}, "scenes", "Scenes"]])) {
+    root = pageRoot();
+    configPage.mount(root, params);
+    try {
+      assert.equal(r4Text(root.querySelector("h1")), heading);
+      assert.equal(root.querySelectorAll("h1").length, 1, "one title");
+      for (const [part, selector] of Object.entries(parts)) assert.equal(root.querySelector(selector) !== null, part === shown, `${heading}: ${part}`);
+      assert.equal(root.querySelectorAll('form, [data-act="edit"], [data-act="adopt"]').length, 0, "a display is added and changed under Displays");
+      if (shown === "scenes") assert.equal(root.querySelectorAll(".st-row").length, r4State().scenes.length, "every registered scene");
+      if (shown === "overlays") {
+        const part = root.querySelector(parts.overlays);
+        assert.deepEqual(part.querySelectorAll('[data-act="clear"]').map((/** @type {any} */ b) => b.getAttribute("data-id")).sort(), ["blob", "o9"], "the config overlay and the record of a display that is not in the config; d1's is on d1's page");
+        assert.match(part.textContent, /Topics pixdcon listens on/);
+      }
+    } finally {
+      configPage.unmount();
+      root.remove();
+      await drain(calls);
+    }
   }
   // Health: all well, one line; a stale display is listed with its last error.
   root = pageRoot();
@@ -16922,93 +16468,13 @@ test("PIXD-114 no duplicates: Settings has no device table and lists the overlay
   }
 });
 
-test("PIXD-114 edit page: Save and Cancel lead back to the display; the row's own Edit is not offered there; other views stay where they are", async () => r6Browser(async ({ location }) => {
-  const calls = heldFetch();
-  const boot = bootPages((e) => [view("d1", { epoch: e }), view("d2", { epoch: e })]);
-  let root = pageRoot();
-  try {
-    // Cancel
-    location.hash = "#/devices/d1/edit";
-    configPage.mount(root, { view: "device", device: "d1" });
-    assert.match(root.className, /\bone\b/, "the page of one display: its stylesheet hides the row's own Edit");
-    assert.equal(click(root.querySelector('.ct-edit [data-act="cancel"]')), true);
-    assert.equal(location.hash, "#/devices/d1", "Cancel leads back to the display");
-    configPage.unmount();
-    root.remove();
-    // Save
-    root = pageRoot();
-    location.hash = "#/devices/d1/edit";
-    configPage.mount(root, { view: "device", device: "d1" });
-    typeInto(root.querySelector('.ct-edit [name="displayName"]'), "Bath");
-    assert.equal(click(root.querySelector('[data-act="patch"]')), true);
-    await settle();
-    assert.equal(location.hash, "#/devices/d1/edit", "not before pixdcon answered");
-    const saved = view("d1", { epoch: boot.epoch, rev: 2 });
-    saved.displayName = "Bath";
-    pending(calls, "PATCH", "/api/v2/devices/d1").answer(200, { device: saved }, `${boot.epoch}-11`);
-    await settle();
-    assert.equal(location.hash, "#/devices/d1", "saved: back to the display, which shows it");
-    configPage.unmount();
-    root.remove();
-    // The unscoped view (the harness's) and Settings stay: Cancel closes the row, nothing else.
-    root = pageRoot();
-    location.hash = "#/config";
-    configPage.mount(root, { open: "d2" });
-    assert.doesNotMatch(root.className, /\bone\b/);
-    assert.equal(click(root.querySelector('.ct-edit [data-act="cancel"]')), true);
-    assert.equal(location.hash, "#/config");
-    assert.equal(root.querySelector(".ct-edit"), null);
-  } finally {
-    configPage.unmount();
-    root.remove();
-    await drain(calls);
-  }
-}));
-
-test("PIXD-114 (gate PR #59, 2): on the edit page of a display that exists only in the MQTT config overlay, a failed 'Add to config.json' says why under its row, the editor stays, and the button retries", async () => r6Browser(async ({ location }) => {
-  const calls = heldFetch();
-  bootPages((e) => [view("d1", { epoch: e, origin: "blob" }), view("d2", { epoch: e })]);
-  const root = pageRoot();
-  try {
-    location.hash = "#/devices/d1/edit";
-    configPage.mount(root, { view: "device", device: "d1" });
-    const adopt = () => root.querySelector('[data-act="adopt"][data-device="d1"]');
-    assert.ok(adopt(), "the row offers to add the display");
-    assert.ok(root.querySelector(".ct-edit form"), "the editor is open");
-    assert.equal(click(adopt()), true);
-    await settle();
-    const post = pending(calls, "POST", "/api/v2/devices/d1/adopt");
-    assert.deepEqual(post.body, {});
-    assert.match(adopt().textContent, /Adding…/);
-    post.answer(500, {});
-    await settle();
-    // The failure is said, between the row and its editor, and nothing else changed.
-    const rows = root.querySelector(".ct-body").children.map((/** @type {any} */ child) => child.className);
-    assert.deepEqual(rows, ["ct-row open", "slot ct-note open", "ct-edit"], "row, what its action said, editor");
-    assert.match(root.querySelector(".ct-note").textContent, /^Not added: pixdcon failed to answer \(500\)\.$/);
-    assert.ok(root.querySelector(".ct-edit form"), "the editor stays");
-    assert.equal(location.hash, "#/devices/d1/edit", "and the page");
-    assert.equal(adopt().disabled, false, "the button is there for another try");
-    assert.match(adopt().textContent, /Add to config\.json/);
-    // Another try sends again; while it runs the old failure is not said.
-    assert.equal(click(adopt()), true);
-    await settle();
-    assert.equal(calls.filter((c) => c.method === "POST" && c.url.endsWith("/api/v2/devices/d1/adopt")).length, 2);
-    assert.equal(root.querySelector(".ct-note"), null);
-  } finally {
-    configPage.unmount();
-    root.remove();
-    await drain(calls);
-  }
-}));
-
 test("PIXD-141: the Display Admin's options form closes cleanly on a tab switch after a preview, and ends its preview (Codex P1 on #79)", async () => {
   if (!r8HarnessLoaded) await r8HarnessReady;
   for (const key of [...r4State().ops.keys()]) r4SetOp(key, null);
   fakeDocument.activeElement = null;
   const world = r4World(r4d1());
   /** @type {any} */
-  const ctx = { world, calls: r4Server(world), kind: { name: "admin options, then Settings", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  const ctx = { world, calls: r4Server(world), kind: { name: "admin options, then Settings", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, clock: 0 };
   world.story = ctx;
   r4NewEpoch(world);
   try {
@@ -17057,7 +16523,7 @@ test("PIXD-141: the admin's options survive a scene switch and a display switch 
   fakeDocument.activeElement = null;
   const world = r4World({ devices: [{ name: "d1", o: {} }, { name: "d2", o: {} }] });
   /** @type {any} */
-  const ctx = { world, calls: r4Server(world), kind: { name: "admin options, then switches", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  const ctx = { world, calls: r4Server(world), kind: { name: "admin options, then switches", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, clock: 0 };
   world.story = ctx;
   r4NewEpoch(world);
   const deletes = () => ctx.calls.filter((/** @type {any} */ c) => c.method === "DELETE" && c.path.includes("/settings/")).length;
@@ -17095,7 +16561,7 @@ test("PIXD-145: Add a display opens the new display once added; one typed into m
   fakeDocument.activeElement = null;
   const world = r4World(r4d1());
   /** @type {any} */
-  const ctx = { world, calls: r4Server(world), kind: { name: "admin add display", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, visit: 0, clock: 0 };
+  const ctx = { world, calls: r4Server(world), kind: { name: "admin add display", page: "displays" }, page: null, root: null, op: null, modules: {}, changed: new Set(), edits: new Map(), shows: 0, opening: 0, revision: 0, clock: 0 };
   world.story = ctx;
   r4NewEpoch(world);
   try {
