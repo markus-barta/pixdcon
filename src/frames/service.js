@@ -140,6 +140,8 @@ export class FramesService {
   #hiddenSteps = new Map();
   /** The album's list for what an overview computes right now: its one reading (#once). @type {AlbumPhoto[]|null} */
   #held = null;
+  /** Warn once per unreadable Inkplate photo until a render succeeds or it leaves the album. @type {Set<string>} */
+  #warnedReads = new Set();
 
   /**
    * @param {{dir: string, clock: Clock, logger: Logger, album: AlbumLike, render: RenderLike, zone?: string, memory?: () => Promise<number>, sentPolicy?: import("./sent-photos.js").SentPolicy}} deps
@@ -557,12 +559,7 @@ export class FramesService {
       } catch {
         // not rendered yet
       }
-      const geometry = await this.#inkplateGeometry(photo, smart, control);
-      const png = await this.deps.render.renderEink(photo.file, {
-        ...options,
-        ...geometry,
-        taken: photo.taken,
-      }, control);
+      const png = await this.#renderInkplate(photo, { ...options, taken: photo.taken }, smart, control);
       // Shut down meanwhile: hand the picture back, write nothing.
       if (this.stopped) return png;
       const write = (async () => {
@@ -618,16 +615,24 @@ export class FramesService {
     return this.#smartGeometry(await this.#decision(photo, smart, control), smart);
   }
 
-  /** Smart fill reads again after detection. Retry a read failure once, with the same settings.
-   * @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {Control} [control] */
-  async #inkplateGeometry(photo, smart, control) {
+  /** One read retry across detection, cropping and rendering. Keep any completed work.
+   * @param {AlbumPhoto} photo @param {Record<string, unknown>} options @param {SmartInput} [smart] @param {Control} [control] */
+  async #renderInkplate(photo, options, smart, control) {
+    let geometry;
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.#geometry(photo, smart, control);
+        geometry ??= await this.#geometry(photo, smart, control);
+        const png = await this.deps.render.renderEink(photo.file, { ...options, ...geometry }, control);
+        this.#warnedReads.delete(photo.guid);
+        return png;
       } catch (error) {
-        if (!smart || /** @type {{code?: string}} */ (error)?.code !== PHOTO_READ_FAILED) throw error;
+        if (/** @type {{code?: string}} */ (error)?.code !== PHOTO_READ_FAILED) throw error;
         if (attempt === 0) continue;
         this.photos.recheck?.(photo.guid);
+        if (!this.#warnedReads.has(photo.guid)) {
+          this.#warnedReads.add(photo.guid);
+          this.deps.logger.warn(`[Frames] rendering ${photo.guid} failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
         throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
       }
     }
@@ -734,6 +739,7 @@ export class FramesService {
     for (const [source, { guid }] of this.faceFailures) {
       if (stale(guid, source)) this.faceFailures.delete(source);
     }
+    for (const guid of this.#warnedReads) if (stale(guid)) this.#warnedReads.delete(guid);
     this.clients.pruneCrops(stale);
   }
 
@@ -1540,7 +1546,7 @@ export class FramesService {
     const kept = this.previews.get(name) ?? [];
     const hit = kept.find((entry) => entry.key === key);
     if (hit) return hit.png;
-    const png = await this.deps.render.renderEink(photo.file, { ...options, ...await this.#inkplateGeometry(photo, smart) });
+    const png = await this.#renderInkplate(photo, options, smart);
     this.previews.set(name, [{ key, png }, ...kept.filter((entry) => entry.key !== key)].slice(0, PREVIEWS_KEPT));
     return png;
   }

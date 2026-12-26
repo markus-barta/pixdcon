@@ -132,7 +132,7 @@ import { systemClock } from "../core/clock.js";
 
 /** @typedef {import("./album-source.js").Wanted} Wanted */
 /** @typedef {import("./album-source.js").Source} Source */
-/** @typedef {{name: string, bytes: number}} Present */
+/** @typedef {{name: string, bytes: number, kept?: IndexEntry}} Present */
 /** @typedef {{count: number, until: number}} Repair */
 
 const SOURCES = [sharedstreams, photosSharedAlbum];
@@ -337,23 +337,28 @@ async function writeAtomic(dir, name, data, mtimeMs, check) {
   }
 }
 
-/** The photos in the folder by guid; empty files do not count. @param {string} dir */
-async function scanPhotos(dir) {
+/** The photos in the folder by guid; empty files do not count.
+ * @param {string} dir @param {Map<string, IndexEntry>} known */
+async function scanPhotos(dir, known) {
   /** @type {Map<string, Present>} */
   const present = new Map();
+  const uncertain = new Set();
   for (const name of await readdir(dir)) {
     const match = PHOTO_FILE.exec(name);
     if (!match) continue;
     try {
       const info = await stat(join(dir, name));
-      if (info.isFile() && info.size > 0)
+      if (info.isFile() && info.size > 0 && !present.get(match[1])?.kept)
         present.set(match[1], { name, bytes: info.size });
     } catch (error) {
-      // An uncertain file must not be overwritten as a missing one. Keep the last mirror.
-      if (errorCode(error) !== "ENOENT") throw error;
+      if (errorCode(error) === "ENOENT") continue;
+      // Protect even staged files from ordinary downloads. Only an exact match has a known size.
+      uncertain.add(match[1]);
+      const old = known.get(match[1]);
+      if (old?.file === `photos/${name}`) present.set(match[1], { name, bytes: old.bytes, kept: old });
     }
   }
-  return present;
+  return { present, uncertain };
 }
 
 /** @param {import("sharp").Sharp} image */
@@ -939,8 +944,8 @@ export class AlbumSync {
 
     const photosDir = join(this.dir, "photos");
     await mkdir(photosDir, { recursive: true });
-    const present = await scanPhotos(photosDir);
     const foreign = this.mirrorAlbum !== null && this.mirrorAlbum !== id;
+    const { present, uncertain } = await scanPhotos(photosDir, foreign ? new Map() : this.byGuid);
     const migrating = this.previous !== null;
     if (migrating && !wanted.size)
       throw new SyncError(
@@ -952,15 +957,16 @@ export class AlbumSync {
     const broken = new Set();
     for (const guid of [...this.doubted]) {
       const file = present.get(guid);
+      if (!file && uncertain.has(guid)) continue;
       const why = file && wanted.has(guid) ? await unreadable(join(photosDir, file.name)) : null;
       if (why === null) this.doubted.delete(guid);
       else if (!EXHAUSTED.includes(why) && this.now() >= (this.repairs.get(guid)?.until ?? 0)) broken.add(guid);
     }
     this.check(generation);
-    const missing = [...wanted.keys()].filter((guid) => !present.has(guid) || broken.has(guid));
+    const missing = [...wanted.keys()].filter((guid) => (!present.has(guid) && !uncertain.has(guid)) || broken.has(guid));
     const stale = guarded
       ? []
-      : [...present.keys()].filter((guid) => !wanted.has(guid));
+      : [...present.keys()].filter((guid) => !wanted.has(guid) && !uncertain.has(guid));
     if (guarded && present.size > 0)
       logger.warn(
         `[frames] the album lists no photos; keeping the ${present.size} mirrored ones`,
@@ -1062,6 +1068,10 @@ export class AlbumSync {
     for (const [guid, want] of wanted) {
       const file = present.get(guid);
       if (!file) continue;
+      if (file.kept) {
+        entries.push(file.kept); // Even a changed capture date would invalidate the crop fingerprint.
+        continue;
+      }
       const relative = `photos/${file.name}`;
       const old = before.get(guid);
       const size =

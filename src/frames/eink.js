@@ -83,7 +83,7 @@
  */
 
 import { crc32, deflateSync } from "node:zlib";
-import { cleanFocus, fillCrop, intoBuffer, preparePhoto } from "./photo-layout.js";
+import { cleanFocus, fillCrop, intoBuffer, preparePhoto, withPhoto } from "./photo-layout.js";
 export { fillCrop };
 import { drawCoverage, measure } from "./caption-font.js";
 import { captionText } from "./caption-text.js";
@@ -547,7 +547,7 @@ export async function renderEink(input, options = {}) {
   const portrait = s.orientation === 90 || s.orientation === 270;
   const pw = portrait ? s.height : s.width;
   const ph = portrait ? s.width : s.height;
-  const picture = await composePicture(input, pw, ph, s);
+  const picture = await withPhoto(input, (bytes) => composePicture(bytes, pw, ph, s));
   // The raster's squares sit on the panel buffer's grid, whatever the turn.
   const parity =
     s.orientation === 90 ? (pw - 1) & 1 : s.orientation === 180 ? (pw + ph) & 1 : s.orientation === 270 ? (ph - 1) & 1 : 0;

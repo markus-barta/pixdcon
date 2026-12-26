@@ -236,6 +236,8 @@ test("send a photo: Auto follows a turn while the dialog is open and ignores the
   const device = dialog.querySelector(".dv");
   const picture = () => dialog.querySelector(".dv-screen img");
   await pick(dialog, await p.file());
+  const crop = dialog.querySelector(".sp-crop");
+  assert.equal(crop.querySelector("b").textContent, "Crop · 1600 × 1200");
   const earlier = picture();
   await earlier.fire("load", {}, false);
   assert.deepEqual([device.dataset.rot, device.dataset.state], ["90", "ready"]);
@@ -246,6 +248,8 @@ test("send a photo: Auto follows a turn while the dialog is open and ignores the
   assert.partialDeepStrictEqual(await stale.json(), { code: "turned" });
   await p.context.refresh();
   assert.deepEqual([device.dataset.rot, device.dataset.state], ["0", "loading"]);
+  await waitFor(picture);
+  assert.equal(crop.querySelector("b").textContent, "Crop · 1200 × 1600");
   const latest = picture();
   assert.notEqual(latest, earlier);
   assert.match(latest.src, /&h=0&r=2$/);
@@ -256,6 +260,42 @@ test("send a photo: Auto follows a turn while the dialog is open and ignores the
   await p.context.refresh();
   assert.equal(picture(), latest, "no new preview without another turn");
   assert.equal(device.dataset.state, "ready");
+  await crop.querySelector('[data-crop="edit"]').fire("click");
+  await crop.querySelector('[data-crop="save"]').fire("click");
+  assert.ok(crop.querySelector('[data-crop="reset"]'), "the new shape saves without a conflict");
+  await crop.querySelector('[data-crop="edit"]').fire("click");
+  const editing = crop.querySelector(".sc-row.editing");
+  assert.ok(editing);
+  await p.s.clock.advance(60_000);
+  await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": "2" } });
+  await p.context.refresh();
+  assert.notEqual(device.dataset.rot, "0");
+  assert.equal(crop.querySelector(".sc-row.editing"), editing);
+  assert.match(picture().src, new RegExp(`&h=${device.dataset.rot}&`));
+  await crop.querySelector('[data-crop="cancel"]').fire("click");
+  await waitFor(picture);
+  assert.equal(crop.querySelector("b").textContent, "Crop · 1600 × 1200");
+});
+
+test("send a photo: a crop answer from before a turn cannot replace the new row (PIXD-202)", async (t) => {
+  const p = await page(t, { orientation: "auto" });
+  const dialog = p.open();
+  const old = Promise.withResolvers();
+  let held = false;
+  p.answered((line) => {
+    if (held || !line.includes("/crops/")) return;
+    held = true;
+    return old.promise;
+  });
+  const picking = pick(dialog, await p.file());
+  await waitFor(() => held);
+  await p.s.clock.advance(60_000);
+  await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } });
+  await p.context.refresh();
+  old.resolve(undefined);
+  await picking;
+  await waitFor(() => dialog.querySelector(".dv-screen img"));
+  assert.equal(dialog.querySelector(".sp-crop b").textContent, "Crop · 1200 × 1600");
 });
 
 test("send a photo: pick, crop, look, preview, Send; the frame gets it at its next fetch and the page says so as for any choice", async (t) => {

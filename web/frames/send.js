@@ -40,7 +40,7 @@ export const MAX_SENT_MB = 32;
 /** What needs the renderer waits for the picture it is at: a crop for the photo's faces, a copy for its file's check. */
 const RENDERER_TIMEOUT_MS = 90_000;
 
-/** One modal dialog. @type {{name: string, dialog: HTMLDialogElement, draw: () => void}|null} */
+/** One modal dialog. @type {{name: string, dialog: HTMLDialogElement, turned: () => void}|null} */
 let active = null;
 
 /** The page or the frame goes away under the dialog. */
@@ -56,7 +56,7 @@ export function updateSend(frame) {
   const turn = String(turnOf(frame));
   if (!device || device.getAttribute("data-rot") === turn) return;
   setAttr(device, "data-rot", turn);
-  if (device.querySelector(".dv-screen img")) active.draw();
+  active.turned();
 }
 
 /** @param {any} frame @returns {any} the photo last sent to it, if pixdcon still has it */
@@ -130,6 +130,8 @@ export function openSend(host, frame, page) {
   let cropped = false;
   /** Previews asked for: each has an address of its own. */
   let views = 0;
+  /** A turn can ask for another shape while the previous crop is still loading. */
+  let cropRequest = 0;
 
   /** @param {string|null} [look] the look it starts with, as pixdcon said it when it made the draft */
   function unchanged(look = null) {
@@ -201,9 +203,18 @@ export function openSend(host, frame, page) {
     await show();
   }
 
+  function turned() {
+    if (!guid) return;
+    if (part(".sc-row.editing") || edits.crop.saving || edits.crop.failed) draw();
+    else void show();
+  }
+
   /** The photo's crop, then its picture as the frame would draw it: that needs the crop, and pixdcon renders one at a time. */
   async function show() {
     const id = guid;
+    const turn = part(".dv").dataset.rot;
+    const request = ++cropRequest;
+    const current = () => !closed.signal.aborted && id === guid && request === cropRequest;
     const slot = part(".sp-crop");
     part(".dv-screen").replaceChildren();
     part(".dv").dataset.state = "loading";
@@ -213,19 +224,20 @@ export function openSend(host, frame, page) {
       const url = `${base}/crops/${encodeURIComponent(id)}`;
       try {
         const decision = await call("GET", url, undefined, RENDERER_TIMEOUT_MS);
-        if (closed.signal.aborted || id !== guid) return;
+        if (!current()) return;
         slot.replaceChildren(
           makeRow("Crop", decision, url, async () => {
-            if (id === guid) draw();
+            if (current()) draw();
             await page.refresh();
           }, (saving, failed) => {
-            if (closed.signal.aborted || id !== guid) return;
+            if (!current()) return;
             edits.crop = { saving, failed };
             paint();
+            if (!saving && !failed && turn !== part(".dv").dataset.rot) void show();
           }),
         );
       } catch (error) {
-        if (closed.signal.aborted || id !== guid) return;
+        if (!current()) return;
         slot.textContent = `${reason(error)}${cropped ? ". The crop saved for this photo is kept." : ""}`;
       }
     }
@@ -343,7 +355,7 @@ export function openSend(host, frame, page) {
     // One on its way to the frame is asked about when that request is through (`run`).
     if (guid && busy !== "send") void discard(guid);
   });
-  active = { name: frame.name, dialog, draw };
+  active = { name: frame.name, dialog, turned };
   host.append(dialog);
   paint();
   dialog.showModal();

@@ -231,7 +231,7 @@
       "test": "test/contract/scenes.test.js: PIXD-163:"
     },
     {
-      "site": "src/frames/album.js:608",
+      "site": "src/frames/album.js:613",
       "id": "timer:this.clock.every#1",
       "input": "the album sync interval (15 min) ticks",
       "metadata": "started flag; ticker handle",
@@ -239,7 +239,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:693",
+      "site": "src/frames/album.js:698",
       "id": "timer:this.clock.every#2",
       "input": "the first sync after the start delay",
       "metadata": "started flag; kick handle (cancelled after its first tick)",
@@ -247,7 +247,7 @@
       "test": "test/frames/album.test.js: start/stop"
     },
     {
-      "site": "src/frames/album.js:1210",
+      "site": "src/frames/album.js:1220",
       "id": "timer:this.clock.sleep#1",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -264,7 +264,7 @@
       "why": "read inside the download that asked for it, counted against MAX_PHOTO_BYTES and cut off there (PIXD-161); the download as a whole is fenced by the sync generation where its result is applied"
     },
     {
-      "site": "src/frames/album.js:1241",
+      "site": "src/frames/album.js:1251",
       "id": "timer:this.clock.sleep#2",
       "input": "the wait before the next try of an iCloud call or download",
       "metadata": "sync generation",
@@ -272,7 +272,7 @@
       "test": "test/frames/album.test.js: a listing that never answers times out"
     },
     {
-      "site": "src/frames/album.js:1261",
+      "site": "src/frames/album.js:1271",
       "id": "fetch:this.deps.fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -280,7 +280,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1262",
+      "site": "src/frames/album.js:1272",
       "id": "fetch:fetch#1",
       "input": "an iCloud answer: listing, asset links or photo bytes",
       "metadata": "sync generation; request timeout",
@@ -288,7 +288,7 @@
       "test": "test/frames/album.test.js: first sync: follows the 330 move"
     },
     {
-      "site": "src/frames/album.js:1288",
+      "site": "src/frames/album.js:1298",
       "id": "timer:this.clock.sleep#3",
       "input": "the timeout of one iCloud request",
       "metadata": "the request's own race",
@@ -744,7 +744,7 @@
       "test": "test/contract/frames-api.test.js: frames: commands reach a waiting iPad at once"
     },
     {
-      "site": "src/frames/service.js:188",
+      "site": "src/frames/service.js:190",
       "id": "work:this.clients.load#1",
       "input": "clients.json read at the start",
       "metadata": "none",
@@ -752,7 +752,7 @@
       "test": "test/contract/frames-api.test.js: frames: settings and pairing survive a restart"
     },
     {
-      "site": "src/frames/service.js:583",
+      "site": "src/frames/service.js:580",
       "id": "then:work.finally#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -760,7 +760,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:583",
+      "site": "src/frames/service.js:580",
       "id": "then:work.finally().catch#1",
       "input": "a render of a picture finished or failed",
       "metadata": "the in-flight map key client/id",
@@ -768,7 +768,7 @@
       "test": "test/contract/frames-api.test.js: frames: an inkplate sync answers api 1"
     },
     {
-      "site": "src/frames/service.js:754",
+      "site": "src/frames/service.js:760",
       "id": "then:this.facesSaving.then#1",
       "input": "the previous write of faces.json finished",
       "metadata": "the serialised write chain",
@@ -997,7 +997,7 @@
       "test": "test/frames/crops.test.js: crop review:"
     },
     {
-      "site": "web/frames/send.js:220",
+      "site": "web/frames/send.js:231",
       "id": "work:page.refresh#1",
       "input": "the crop of the photo in the dialog was saved",
       "metadata": "the photo the dialog is about",
@@ -1005,7 +1005,7 @@
       "test": "test/frames/send-page.test.js: send a photo: pick, crop, look, preview, Send"
     },
     {
-      "site": "web/frames/send.js:335",
+      "site": "web/frames/send.js:347",
       "id": "listener:dialog.addEventListener(\"click\")#1",
       "input": "a button of Send a photo",
       "metadata": "the photo in the dialog; what runs (`busy`); whether its look and crop are saved (`edits`)",
@@ -1013,7 +1013,7 @@
       "test": "test/frames/send-page.test.js: send a photo: the last one can be used again or removed"
     },
     {
-      "site": "web/frames/send.js:336",
+      "site": "web/frames/send.js:348",
       "id": "listener:dialog.addEventListener(\"change\")#1",
       "input": "a file was picked, or a look chosen, in Send a photo",
       "metadata": "the photo in the dialog; what runs (`busy`)",
@@ -1021,7 +1021,7 @@
       "test": "test/frames/send-page.test.js: send a photo: pick, crop, look, preview, Send"
     },
     {
-      "site": "web/frames/send.js:337",
+      "site": "web/frames/send.js:349",
       "id": "listener:dialog.addEventListener#1",
       "input": "a file is dragged over Send a photo, leaves it or is dropped",
       "metadata": "what runs (`busy`)",
@@ -1029,7 +1029,7 @@
       "test": "test/frames/send-page.test.js: send a photo: dropped anywhere on the dialog"
     },
     {
-      "site": "web/frames/send.js:338",
+      "site": "web/frames/send.js:350",
       "id": "listener:dialog.addEventListener#2",
       "input": "the preview in Send a photo arrived or could not be had (captured)",
       "metadata": "the <img> in the dialog",
@@ -1037,7 +1037,7 @@
       "test": "test/frames/send-page.test.js: send a photo: pick, crop, look, preview, Send"
     },
     {
-      "site": "web/frames/send.js:339",
+      "site": "web/frames/send.js:351",
       "id": "listener:dialog.addEventListener(\"close\")#1",
       "input": "Send a photo was closed: Cancel, Escape, sent, or the page left",
       "metadata": "the dialog's AbortController; the photo in it",
@@ -1206,7 +1206,7 @@
       "test": "test/frames/pool.test.js: render pool: renders, finds no face"
     },
     {
-      "site": "src/frames/service.js:402",
+      "site": "src/frames/service.js:404",
       "id": "then:this.#prune().catch#1",
       "input": "pruning a frame's rendered pictures failed",
       "metadata": "none",
@@ -1214,7 +1214,7 @@
       "test": "test/frames/logic.test.js: background failures are logged"
     },
     {
-      "site": "src/frames/service.js:754",
+      "site": "src/frames/service.js:760",
       "id": "then:this.facesSaving.then().catch#1",
       "input": "writing faces.json failed",
       "metadata": "the serialised write chain",

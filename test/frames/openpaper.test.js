@@ -9,6 +9,7 @@ import sharp from "sharp";
 import { systemClock } from "../../src/core/clock.js";
 import { HttpError } from "../../src/core/errors.js";
 import { RenderPool } from "../../src/frames/render-pool.js";
+import { renderEink } from "../../src/frames/eink.js";
 import { withPhoto } from "../../src/frames/photo-layout.js";
 import {
   renderSpectra,
@@ -2253,34 +2254,57 @@ test("OpenPaper broken photo: a crop decision for a file that cannot be read is 
   for (const { status, body } of await ask()) assert.deepEqual([status, body.mode, body.fallback], [200, "crop", null]);
 });
 
-for (const [misses, preview] of /** @type {const} */ ([[1, false], [2, false], [2, true]]))
-  test(`Inkplate Smart fill: ${misses} failed crop read${misses === 1 ? "" : "s"} after detection for the ${preview ? "captioned preview" : "frame"} (PIXD-198)`, async (t) => {
+for (const [stage, misses, preview] of /** @type {const} */ ([
+  ["crop", 1, false], ["crop", 2, false], ["crop", 2, true],
+  ["detection", 1, false], ["detection", 2, false],
+  ["render", 1, false], ["render", 4, false], ["render", 2, true],
+]))
+  test(`Inkplate ${stage === "detection" ? "Fill" : "Smart fill"}: ${misses} failed ${stage} read${misses === 1 ? "" : "s"} for the ${preview ? "captioned preview" : "frame"} (PIXD-198)`, async (t) => {
     const s = await stack(t, undefined, undefined, false);
     const frames = s.frames();
     const token = "t".repeat(32);
     frames.clients.requestPairing("ink", token, { type: "inkplate", code: "123456" });
     frames.clients.acceptPairing("ink", "123456");
-    frames.clients.get("ink").settings.fit = "smart";
+    frames.clients.get("ink").settings.fit = stage === "detection" ? "fill" : "smart";
     frames.warming = true; // exercise the image request itself, without a speculative render
     s.photos.splice(1);
     const file = join(s.dir, "a.jpg");
     s.photos[0].file = file;
     await sharp({ create: { width: 90, height: 60, channels: 3, background: "blue" } }).jpeg().toFile(file);
-    const get = frames.smartCrops.get.bind(frames.smartCrops);
     let reads = 0;
-    frames.smartCrops.get = (photo, input, entry) =>
-      get(++reads <= misses ? { ...photo, file: s.dir } : photo, input, entry);
+    const warn = t.mock.method(frames.deps.logger, "warn");
+    const focus = s.render.focus;
+    let detections = 0;
+    s.render.focus = async (...args) => {
+      detections++;
+      if (stage === "detection" && ++reads <= misses)
+        throw Object.assign(new Error("Photo could not be read (EMFILE)"), { code: "PHOTO_READ_FAILED" });
+      return focus(...args);
+    };
+    if (stage === "crop") {
+      const get = frames.smartCrops.get.bind(frames.smartCrops);
+      frames.smartCrops.get = (photo, input, entry) =>
+        get(++reads <= misses ? { ...photo, file: s.dir } : photo, input, entry);
+    }
+    if (stage === "render") frames.deps.render.renderEink = (path, options) =>
+      renderEink(++reads <= misses ? s.dir : path, options);
     const ask = (/** @type {string} */ path) => s.call("GET", path, undefined, { Authorization: `Bearer ${token}` });
     const sync = await ask("/api/v2/clients/ink/sync?caps=captions");
     const url = preview ? "/api/v2/frames/clients/ink/preview.png?photo=a" : sync.body.images[0].url;
-    const answer = await ask(url);
-    if (misses === 2) {
+    for (let attempt = 1; attempt <= Math.floor(misses / 2); attempt++) {
+      const answer = await ask(url);
       assert.deepEqual([answer.status, answer.body.code], [503, "photo_unreadable"]);
-      assert.deepEqual([reads, frames.faces.a.decisions, s.album.rechecks], [2, {}, ["a"]]);
-      assert.equal((await ask(url)).status, 200);
-    } else assert.deepEqual([answer.status, s.album.rechecks], [200, []]);
+      assert.deepEqual([reads, s.album.rechecks], [2 * attempt, Array(attempt).fill("a")]);
+      if (stage === "crop") assert.deepEqual(frames.faces.a.decisions, {});
+      if (stage === "render") assert.equal(Object.keys(frames.faces.a.decisions ?? {}).length, 1);
+      assert.equal(warn.mock.callCount(), 1);
+      assert.ok(warn.mock.calls[0].arguments[0].includes(`Photo could not be read (${stage === "detection" ? "EMFILE" : "EISDIR"})`));
+    }
+    assert.equal((await ask(url)).status, 200);
+    if (misses === 1) assert.deepEqual([s.album.rechecks, warn.mock.callCount()], [[], 0]);
     assert.equal(reads, misses + 1);
-    assert.equal(Object.keys(frames.faces.a.decisions ?? {}).length, 1);
+    assert.equal(detections, stage === "detection" ? misses + 1 : 1);
+    if (stage !== "detection") assert.equal(Object.keys(frames.faces.a.decisions ?? {}).length, 1);
   });
 
 test("OpenPaper broken photo: a sync clears a speculative read delay before the first wake (PIXD-198)", async (t) => {

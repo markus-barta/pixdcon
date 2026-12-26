@@ -273,6 +273,12 @@ test("frame battery (PIXD-218): only the last point uses the headline estimate, 
   await power.batteries("paper", { fresh: true });
   const fresh = await read();
   assert.deepEqual([fresh.power.percent, fresh.points], [null, []]);
+  for (const [volts, usb, expected] of /** @type {const} */ ([[6.4, false, 94], [6.4, true, null], [3.9, false, 0]])) {
+    await s.clock.advance(60_000);
+    power.woke("paper", { at: s.clock.now(), volts, usb });
+    const latest = await read();
+    assert.deepEqual([latest.power.percent, latest.points.at(-1).percent], [expected, expected]);
+  }
   for (const type of ["inkplate", "ipad"]) {
     power.told(type, { at: now - DAY, percent: 73 });
     power.told(type, { at: now, percent: 67 });

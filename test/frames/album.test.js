@@ -31,6 +31,7 @@ import test from "node:test";
 import sharp from "sharp";
 import { manualClock } from "../../src/core/clock.js";
 import { FramesService } from "../../src/frames/service.js";
+import { fingerprint } from "../../src/frames/smart-crop.js";
 import {
   AlbumSync,
   parseAlbumToken,
@@ -633,33 +634,75 @@ test("a photo whose file exists but cannot be read is downloaded again once rend
   assert.deepEqual([fake.count("image"), links()], asked, "done");
 });
 
-test("an uncertain stat leaves the original and its pending recheck alone (PIXD-198)", async (t) => {
+/** @param {import("node:test").TestContext} t @param {string[]} paths */
+function failStat(t, paths) {
+  const real = fs.stat;
+  const check = t.mock.method(fs, "stat", async (/** @type {string} */ path) => {
+    if (paths.includes(path)) throw Object.assign(new Error("inspection failed"), { code: "EIO" });
+    return real(path);
+  });
+  syncBuiltinESMExports();
+  return () => {
+    check.mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
+test("a lasting stat error protects just that file while the rest of the album syncs (PIXD-198)", async (t) => {
   const { fake, album, photosDir } = await setup(t);
   const whole = await jpeg();
   const big = "GUID-ONE-2048x1536";
-  fake.state.items = [item("GUID-ONE")];
+  fake.state.items = [item("GUID-ONE"), item("GUID-TWO"), item("GUID-OLD")];
   fake.state.images.set(big, whole);
   album.setSource(LINK);
   assert.ok((await album.syncNow()).ok);
   const file = join(photosDir, "GUID-ONE.jpg");
+  const original = fingerprint(album.photo("GUID-ONE"));
+  const published = t.mock.fn();
+  album.start(published);
+  fake.state.items = [item("GUID-ONE", { date: "2024-06-02T10:00:00Z" }), item("GUID-TWO"), item("GUID-NEW")];
   fake.state.images.set(big, whole.subarray(0, whole.length / 2));
   album.recheck("GUID-ONE");
-  const real = fs.stat;
-  const check = t.mock.method(fs, "stat", async (/** @type {string} */ path) => {
-    if (path === file) throw Object.assign(new Error("inspection failed"), { code: "EIO" });
-    return real(path);
-  });
-  syncBuiltinESMExports();
+  const recover = failStat(t, [file]);
   try {
-    const result = await album.syncNow();
-    assert.deepEqual([result.ok, fake.count("image"), album.doubted.has("GUID-ONE")], [false, 1, true]);
-    assert.equal(album.photo("GUID-ONE")?.file, file);
+    assert.deepEqual(await album.syncNow(), { ok: true, photos: 3, added: 1, removed: 1 });
+    assert.deepEqual(await album.syncNow(), { ok: true, photos: 3, added: 0, removed: 0 });
+    assert.deepEqual([published.mock.callCount(), fake.count("image")], [2, 4]);
+    assert.deepEqual(await files(photosDir), ["GUID-NEW.jpg", "GUID-ONE.jpg", "GUID-TWO.jpg"]);
+    assert.equal(album.photo("GUID-ONE")?.bytes, whole.length);
+    assert.equal(fingerprint(album.photo("GUID-ONE")), original);
     assert.ok((await readFile(file)).equals(whole));
   } finally {
-    check.mock.restore();
-    syncBuiltinESMExports();
+    recover();
   }
-  assert.deepEqual([(await album.syncNow()).ok, album.doubted.size, fake.count("image")], [true, 0, 1]);
+  assert.deepEqual([(await album.syncNow()).ok, album.doubted.size, fake.count("image")], [true, 0, 4]);
+});
+
+test("an uncertain file without a matching index path is neither downloaded over nor removed (PIXD-198)", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  const whole = await jpeg();
+  fake.state.items = [item("GUID-ONE")];
+  fake.state.images.set("GUID-ONE-2048x1536", await sharp(whole).png().toBuffer());
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const changed = join(photosDir, "GUID-ONE.jpg");
+  const staged = join(photosDir, "GUID-TWO.jpg");
+  await fs.rename(join(photosDir, "GUID-ONE.png"), changed);
+  await writeFile(changed, whole);
+  await writeFile(staged, whole);
+  fake.state.images.clear();
+  const recover = failStat(t, [changed, staged]);
+  try {
+    fake.state.items = [item("GUID-ONE"), item("GUID-TWO"), item("GUID-NEW")];
+    assert.deepEqual(await album.syncNow(), { ok: true, photos: 1, added: 1, removed: 0 });
+    fake.state.items = [item("GUID-NEW")];
+    assert.deepEqual(await album.syncNow(), { ok: true, photos: 1, added: 0, removed: 0 });
+    assert.equal(fake.count("image"), 2);
+    for (const file of [changed, staged]) assert.ok((await readFile(file)).equals(whole));
+  } finally {
+    recover();
+  }
+  assert.deepEqual(await album.syncNow(), { ok: true, photos: 1, added: 0, removed: 2 });
 });
 
 test("a file that cannot be read gives way only to a download that decodes, and the next try waits (PIXD-198)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
