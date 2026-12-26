@@ -343,6 +343,7 @@ async function scanPhotos(dir, known) {
   /** @type {Map<string, Present>} */
   const present = new Map();
   const uncertain = new Set();
+  const uninspected = [];
   for (const name of await readdir(dir)) {
     const match = PHOTO_FILE.exec(name);
     if (!match) continue;
@@ -354,11 +355,12 @@ async function scanPhotos(dir, known) {
       if (errorCode(error) === "ENOENT") continue;
       // Protect even staged files from ordinary downloads. Only an exact match has a known size.
       uncertain.add(match[1]);
+      uninspected.push(name);
       const old = known.get(match[1]);
       if (old?.file === `photos/${name}`) present.set(match[1], { name, bytes: old.bytes, kept: old });
     }
   }
-  return { present, uncertain };
+  return { present, uncertain, uninspected };
 }
 
 /** @param {import("sharp").Sharp} image */
@@ -489,6 +491,7 @@ export class AlbumSync {
     this.entries = [];
     /** @type {Map<string, IndexEntry>} */
     this.byGuid = new Map();
+    this.lastInspectionFailures = "";
     /** Photos whose mirrored file could not be read (recheck). @type {Set<string>} */
     this.doubted = new Set();
     /** Their photos downloaded again: how often in a row, and when the next time may be. @type {Map<string, Repair>} */
@@ -945,7 +948,14 @@ export class AlbumSync {
     const photosDir = join(this.dir, "photos");
     await mkdir(photosDir, { recursive: true });
     const foreign = this.mirrorAlbum !== null && this.mirrorAlbum !== id;
-    const { present, uncertain } = await scanPhotos(photosDir, foreign ? new Map() : this.byGuid);
+    const { present, uncertain, uninspected } = await scanPhotos(photosDir, foreign ? new Map() : this.byGuid);
+    this.check(generation);
+    const inspectionFailures = uninspected.toSorted().join(",");
+    if (inspectionFailures !== this.lastInspectionFailures) {
+      this.lastInspectionFailures = inspectionFailures;
+      if (uninspected.length)
+        logger.warn(`[frames] could not inspect album files (${uninspected.length}), first ${uninspected[0]}`);
+    }
     const migrating = this.previous !== null;
     if (migrating && !wanted.size)
       throw new SyncError(

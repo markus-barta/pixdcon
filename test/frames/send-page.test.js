@@ -173,7 +173,7 @@ async function page(t, settings = {}, policy = {}) {
   const requests = [];
   /** What a request waits for before it goes out. @type {(line: string) => Promise<void>|void} */
   let hold = () => {};
-  /** What happens to its answer. @type {(line: string) => Promise<void>|void} */
+  /** What happens to its answer. @type {(line: string, response: Response) => Promise<void>|void} */
   let answered = () => {};
   globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (!String(url).startsWith("/")) return real(url, init);
@@ -181,7 +181,7 @@ async function page(t, settings = {}, policy = {}) {
     requests.push({ line, type: init.headers["Content-Type"] ?? null, bytes: init.body?.size ?? 0 });
     await hold(line);
     const response = await real(s.base() + url, init);
-    await answered(line);
+    await answered(line, response);
     return response;
   });
   t.after(() => {
@@ -296,6 +296,67 @@ test("send a photo: a crop answer from before a turn cannot replace the new row 
   await picking;
   await waitFor(() => dialog.querySelector(".dv-screen img"));
   assert.equal(dialog.querySelector(".sp-crop b").textContent, "Crop · 1200 × 1600");
+});
+
+test("send a photo: a crop PUT held across a turn settles on success or 409 and Cancel (PIXD-198)", async (t) => {
+  const p = await page(t, { orientation: "auto" });
+  const dialog = p.open();
+  await pick(dialog, await p.file());
+  const crop = dialog.querySelector(".sp-crop");
+  const act = (/** @type {string} */ name) => crop.querySelector(`[data-crop="${name}"]`).fire("click");
+  const canSend = () => button(dialog, "go").getAttribute("aria-disabled");
+  const stored = () => p.s.frames().clients.get("paper").crops;
+  for (const { orientation, rotation, shape, reply } of [
+    { orientation: "1", rotation: "0", shape: "1200 × 1600", reply: 200 },
+    { orientation: "2", rotation: "90", shape: "1600 × 1200", reply: 409 },
+  ]) {
+    const release = Promise.withResolvers();
+    let held = false;
+    let received;
+    const put = `PUT /api/v2/frames/clients/paper/crops/${p.guid()}`;
+    p.hold((line) => {
+      if (line !== put || reply !== 409) return;
+      held = true;
+      return release.promise;
+    });
+    p.answered((line, response) => {
+      if (line !== put) return;
+      received = response.status;
+      if (reply !== 200) return;
+      held = true;
+      return release.promise;
+    });
+    const before = structuredClone(stored());
+    await act("edit");
+    const editing = crop.querySelector(".sc-row.editing");
+    const saving = act("save");
+    try {
+      await waitFor(() => held, "crop PUT held across the turn");
+      await p.s.clock.advance(60_000);
+      await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": orientation } });
+      await p.context.refresh();
+      assert.equal(crop.querySelector(".sc-row.editing"), editing);
+      assert.equal(canSend(), "true");
+      assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(`&h=${rotation}&`));
+    } finally {
+      release.resolve(undefined);
+    }
+    await saving;
+    assert.equal(received, reply);
+    if (reply === 409) {
+      assert.deepEqual(stored(), before);
+      assert.equal(crop.querySelector(".sc-row.editing"), editing);
+      assert.equal(canSend(), "true");
+      assert.match(status(dialog), /^The crop was not saved: Photo or frame shape changed/);
+      await act("cancel");
+    } else {
+      assert.equal(Object.keys(stored() ?? {}).length, 1, "the old shape's crop was saved");
+    }
+    await waitFor(() => crop.querySelector("b")?.textContent === `Crop · ${shape}`, "crop row for the current turn");
+    assert.deepEqual([canSend(), status(dialog), crop.querySelector(".sc-row.editing")], [null, "", null]);
+    assert.equal(Boolean(crop.querySelector('[data-crop="reset"]')), reply === 409, "only the landscape crop is manual");
+  }
+  assert.deepEqual(p.lines().filter((line) => line.startsWith("PUT")), ["PUT /crops/ID", "PUT /crops/ID"]);
 });
 
 test("send a photo: pick, crop, look, preview, Send; the frame gets it at its next fetch and the page says so as for any choice", async (t) => {

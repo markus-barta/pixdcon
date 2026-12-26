@@ -648,6 +648,118 @@ function failStat(t, paths) {
   };
 }
 
+/** @param {import("node:test").TestContext} t @param {string} photosDir @param {string[]} names */
+function listPhotos(t, photosDir, names) {
+  const list = fs.readdir;
+  const listing = t.mock.method(fs, "readdir", (/** @type {string} */ dir, /** @type {any} */ options) =>
+    dir === photosDir && options === undefined ? Promise.resolve([...names]) : list(dir, options));
+  syncBuiltinESMExports();
+  return () => {
+    listing.mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
+test("album warns once per set of files it cannot inspect (PIXD-198)", async (t) => {
+  const { fake, album, lines, photosDir } = await setup(t);
+  const names = ["GUID-ONE.jpg", "GUID-ONE.png", "GUID-TWO.jpg"];
+  fake.state.items = [item("GUID-ONE"), item("GUID-TWO")];
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const [jpg, png, other] = names.map((name) => join(photosDir, name));
+  await writeFile(png, await sharp(await jpeg()).png().toBuffer());
+  const paths = [jpg, png];
+  const warnings = () => lines.filter(([level]) => level === "warn").map(([, message]) => message);
+  const recover = failStat(t, paths);
+  const restoreListing = listPhotos(t, photosDir, names);
+  const warning = "[frames] could not inspect album files (2), first GUID-ONE.jpg";
+  try {
+    assert.ok((await album.syncNow()).ok);
+    names.reverse();
+    assert.ok((await album.syncNow()).ok);
+    assert.deepEqual(warnings(), [warning]);
+    names.reverse();
+    paths[1] = other;
+    assert.ok((await album.syncNow()).ok);
+    assert.deepEqual(warnings(), [warning, warning], "the set changed with the same count and first filename");
+    paths.length = 0;
+    assert.ok((await album.syncNow()).ok);
+    assert.equal(warnings().length, 2);
+    paths.push(jpg, other);
+    assert.ok((await album.syncNow()).ok);
+    assert.deepEqual(warnings(), [warning, warning, warning]);
+  } finally {
+    restoreListing();
+    recover();
+  }
+});
+
+test("an uncertain indexed JPEG wins over a readable PNG in either directory order (PIXD-198)", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  const whole = await jpeg();
+  fake.state.items = [item("GUID-ONE")];
+  fake.state.images.set("GUID-ONE-2048x1536", whole);
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const original = album.photo("GUID-ONE");
+  assert.ok(original);
+  assert.equal(original.file, join(photosDir, "GUID-ONE.jpg"));
+  const names = ["GUID-ONE.jpg", "GUID-ONE.png"];
+  await writeFile(join(photosDir, names[1]), await sharp(whole).png().toBuffer());
+  fake.state.items = [item("GUID-ONE", { date: "2024-06-02T10:00:00Z" })];
+  const recover = failStat(t, [original.file]);
+  const restoreListing = listPhotos(t, photosDir, names);
+  try {
+    for (let i = 0; i < 2; i++) {
+      assert.deepEqual(await album.syncNow(), { ok: true, photos: 1, added: 0, removed: 0 });
+      assert.deepEqual(album.photo("GUID-ONE"), original, names.join(" before "));
+      names.reverse();
+    }
+    assert.equal(fake.count("image"), 1);
+  } finally {
+    restoreListing();
+    recover();
+  }
+});
+
+test("an indexed file with failed stat and read uses checked repair and backoff (PIXD-198)", async (t) => {
+  let now = Date.parse("2026-12-10T09:00:00Z");
+  const { fake, album, photosDir } = await setup(t, { now: () => now });
+  const whole = await jpeg();
+  const big = "GUID-ONE-2048x1536";
+  fake.state.items = [item("GUID-ONE", { sizes: [[2048, 1536]] })];
+  fake.state.images.set(big, whole);
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const file = join(photosDir, "GUID-ONE.jpg");
+  const original = album.photo("GUID-ONE");
+  const recover = failStat(t, [file]);
+  const read = fs.readFile;
+  const unreadable = t.mock.method(fs, "readFile", (/** @type {string} */ path, /** @type {any} */ options) => {
+    if (path === file) return Promise.reject(Object.assign(new Error("read failed"), { code: "EIO" }));
+    return read(path, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    fake.state.images.set(big, whole.subarray(0, whole.length / 2));
+    album.recheck("GUID-ONE");
+    assert.deepEqual([(await album.syncNow()).ok, fake.count("image")], [false, 2]);
+    assert.deepEqual(album.photo("GUID-ONE"), original);
+    assert.ok((await read(file)).equals(whole), "a truncated repair must leave the original intact");
+    const replacement = await sharp(whole).resize(32, 24).jpeg().toBuffer();
+    fake.state.images.set(big, replacement);
+    now += 15 * 60_000;
+    assert.deepEqual([(await album.syncNow()).ok, fake.count("image")], [true, 2], "repair backs off");
+    now += 15 * 60_000;
+    assert.deepEqual(await album.syncNow(), { ok: true, photos: 1, added: 1, removed: 0 });
+    assert.ok((await read(file)).equals(replacement));
+    assert.deepEqual([album.photo("GUID-ONE")?.width, album.doubted.size, fake.count("image")], [32, 0, 3]);
+  } finally {
+    unreadable.mock.restore();
+    recover();
+  }
+});
+
 test("a lasting stat error protects just that file while the rest of the album syncs (PIXD-198)", async (t) => {
   const { fake, album, photosDir } = await setup(t);
   const whole = await jpeg();
