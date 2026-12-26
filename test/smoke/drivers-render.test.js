@@ -751,6 +751,39 @@ test("PIXD-223: a stopped display that was away gets the power-off again when it
   }
 });
 
+test("PIXD-223: scenes and levels chosen behind the dark screen do not put off the probe that notices a display was away", async (t) => {
+  const r = loopRig(t, { target: { scene: "red" } }); await flush();
+  r.loop.apply({ mode: "stop" }); await flush();
+  r.calls.length = 0;
+  r.options.probeError = new DeviceError("away");
+  for (const patch of [{ scene: "builtin:clock" }, { brightnessOverride: 20 }, { scene: "red" }, { brightnessOverride: 30 }]) {
+    await r.clock.advance(4_000);
+    r.loop.apply(patch); await flush();
+  }
+  r.options.probeError = undefined;
+  await r.clock.advance(20_000);
+  assert.deepEqual(r.calls.filter((call) => call.op !== "probe" && call.op !== "release").map((call) => [call.op, call.value]), [["power", false]]);
+  assert.equal(r.calls.filter((call) => call.op === "probe").length, 3, "one probe every ten seconds, as without the changes");
+});
+
+test("PIXD-223: a level the display refuses is tried again alone; what turned the screen on is not sent again", async (t) => {
+  for (const [scene, on] of /** @type {const} */ ([["builtin:clock", "builtin"], [null, "power"], ["red", "reclaim"]])) {
+    const r = loopRig(t, { target: { scene, brightnessOverride: 48 } }); await flush();
+    r.loop.apply({ mode: "stop" }); await flush();
+    r.calls.length = 0;
+    const { setBrightness } = r.loop.driver;
+    let refused = 0;
+    r.loop.driver.setBrightness = async () => { refused += 1; throw new DeviceError("no level"); };
+    r.loop.apply({ mode: "play" }); await flush();
+    await r.clock.advance(60_000);
+    assert.ok(refused > 1, String(scene));
+    assert.equal(r.calls.filter((call) => call.op === on).length, 1, `${scene}: on, once`);
+    r.loop.driver.setBrightness = setBrightness;
+    await r.clock.advance(60_000);
+    assert.equal(r.calls.filter((call) => call.op === "brightness").length, 1, `${scene}: and its level in the end`);
+  }
+});
+
 test("PIXD-223: a stop that could not blank the display does it before the screen is on again, and a display that takes no blank comes on all the same", async (t) => {
   for (const [scene, on] of /** @type {const} */ ([["red", "reclaim"], [null, "power"]]))
     for (const never of [false, true]) {

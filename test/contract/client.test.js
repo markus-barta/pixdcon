@@ -9955,13 +9955,12 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // later mode or change waits for, by the slot of the display's life).
   // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  // PIXD-223 hours somebody else turned off: 453 -> 456 writers. patch hours.switched (the draft of the hours, when
-  // their switch is pressed here: at the click, not with an answer); unmount typed.delete (hours refused because someone
-  // else turned the screen times off: this opening said so); inTurn changing.delete (a change that is through takes
+  // PIXD-223 hours somebody else turned off: 453 -> 455 writers. patch hours.switched (the draft of the hours, when
+  // their switch is pressed here: at the click, not with an answer); inTurn changing.delete (a change that is through takes
   // itself out, and only itself: witness "a change that is through is history").
   // Witness: "screen times (PIXD-223): hours on their way when someone else …".
   // Old: e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d
-  assert.equal(digest, "181a5df34dff3f258fe55fddaaf90b8f776d980eacf793efff9cc8ad1c5c68e2", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "aa7e22a9e623b68cab570d7556329dae608033a11267e8d214b006d1b12da67f", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17644,24 +17643,42 @@ test("screen times (PIXD-223): hours still being typed when someone else turns t
   } finally { await d.end(); }
 });
 
-test("screen times (PIXD-223): a refusal that came while the page was left is said at the next opening, and gone at the one after", async () => {
+test("screen times (PIXD-223): turned on again while the hours typed here are still on their way: with these, once, and their refusal is not left behind", async () => {
   const d = hoursPane({ from: "06:30", to: "18:00" });
-  const row = () => d.root.querySelector('[data-key="screenHours"]');
-  const again = () => { displaysPage.unmount(); displaysPage.mount(d.root, { name: "d1", tab: "settings" }); };
   try {
+    typeInto(d.to, "20:00");
+    d.event(null);
+    await settle();
     await d.until("20:00");
     const saving = d.patches().at(-1);
-    displaysPage.unmount();
-    d.event(null);
+    await d.flip(true);
+    assert.equal(d.patches().length, 1, "the switch waits");
     saving.answer(409, { code: "changed_meanwhile", error: "The screen times are off by now", screenTimes: null });
     await settle();
-    displaysPage.mount(d.root, { name: "d1", tab: "settings" });
-    assert.deepEqual([row().hidden, d.root.querySelector('[data-hours="to"]').value], [false, "20:00"]);
-    assert.match(d.mark(), /^Not saved: The screen times are off by now\.? Save mine instead$/);
-    again();
-    assert.equal(row().hidden, true);
-    assert.equal(d.patches().length, 1);
+    assert.deepEqual(d.patches().at(-1).body, { screenTimes: { from: "06:30", to: "20:00" }, replaces: null });
+    await d.answer(d.patches().at(-1), { from: "06:30", to: "20:00" });
+    assert.deepEqual([d.toggle.checked, d.row.hidden, d.to.value, d.mark(), d.patches().length], [true, false, "20:00", "", 2]);
   } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): a refusal that nobody saw, as the page was left or another tab was open, is said at the next opening", async () => {
+  for (const tab of ["left", "shows"]) {
+    const d = hoursPane({ from: "06:30", to: "18:00" });
+    try {
+      await d.until("20:00");
+      const saving = d.patches().at(-1);
+      if (tab === "left") displaysPage.unmount();
+      else displaysPage.update?.({ name: "d1", tab: "shows" });
+      d.event(null);
+      saving.answer(409, { code: "changed_meanwhile", error: "The screen times are off by now", screenTimes: null });
+      await settle();
+      if (tab === "shows") displaysPage.unmount();
+      displaysPage.mount(d.root, { name: "d1", tab: "settings" });
+      assert.deepEqual([d.root.querySelector('[data-key="screenHours"]').hidden, d.root.querySelector('[data-hours="to"]').value], [false, "20:00"]);
+      assert.match(d.mark(), /^Not saved: The screen times are off by now\.? Save mine instead$/);
+      assert.equal(d.patches().length, 1);
+    } finally { await d.end(); }
+  }
 });
 
 test("screen times (PIXD-223): what waits for them is not sent to a display that took the name meanwhile", async () => {
@@ -17679,7 +17696,7 @@ test("screen times (PIXD-223): what waits for them is not sent to a display that
   } finally { await d.end(); }
 });
 
-test("screen times (PIXD-223): hours on their way when someone else turns the screen times off stay, with what became of them; the switch or a new opening lets them go", async () => {
+test("screen times (PIXD-223): hours on their way when someone else turns the screen times off stay, with what became of them, also at the next opening; the switch turns the screen times on with them", async () => {
   for (const then of ["mine", "switch", "leave"]) {
     const d = hoursPane({ from: "06:30", to: "18:00" });
     try {
@@ -17700,12 +17717,14 @@ test("screen times (PIXD-223): hours on their way when someone else turns the sc
         assert.deepEqual([d.toggle.checked, d.row.hidden, d.to.value, d.mark()], [true, false, "20:00", ""]);
       } else if (then === "switch") {
         await d.flip(true);
-        await d.answer(d.patches().at(-1), { from: "07:00", to: "22:00" });
-        assert.deepEqual([d.toggle.checked, d.row.hidden, d.to.value, d.mark()], [true, false, "22:00", ""]);
+        assert.deepEqual(d.patches().at(-1).body, { screenTimes: { from: "06:30", to: "20:00" }, replaces: null }, "with the hours that stand there");
+        await d.answer(d.patches().at(-1), { from: "06:30", to: "20:00" });
+        assert.deepEqual([d.toggle.checked, d.row.hidden, d.to.value, d.mark()], [true, false, "20:00", ""]);
       } else {
         displaysPage.unmount();
         displaysPage.mount(d.root, { name: "d1", tab: "settings" });
-        assert.equal(d.root.querySelector('[data-key="screenHours"]').hidden, true);
+        assert.equal(d.root.querySelector('[data-key="screenHours"]').hidden, false);
+        assert.match(d.mark(), /Save mine instead$/, "it is said again");
         assert.equal(d.patches().length, 1);
       }
     } finally { await d.end(); }

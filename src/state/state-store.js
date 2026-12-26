@@ -115,6 +115,7 @@ import { ScreenTimes } from "./screen-times.js";
  * @property {import("../types.js").Epoch} epoch stamped into every view
  * @property {import("../types.js").Clock} clock
  * @property {import("../types.js").Logger} logger
+ * @property {import("./kept-modes.js").KeptModes|null} [kept] what holds a stop over a restart where no broker is configured
  */
 
 export class StateStore extends EventEmitter {
@@ -132,8 +133,6 @@ export class StateStore extends EventEmitter {
     this.choices = new Map();
     /** @type {Map<string, {mode?: PlaybackMode, brightness?: number|null, at: string}>} */
     this.localControls = new Map();
-    /** @type {Set<string>} Displays whose last mode config.json did not take: tried again once it is valid. */
-    this.unkept = new Set();
     /** @type {Map<string, number>} */
     this.tokens = new Map();
     /** @type {Map<string, ReturnType<typeof commandLane>>} */
@@ -225,9 +224,7 @@ export class StateStore extends EventEmitter {
     };
     /** @param {{valid: boolean}} file */
     const fileChanged = (file) => {
-      if (!this.active || !file.valid) return;
-      this.replayRetires();
-      for (const name of this.unkept) this.keepAgain(name);
+      if (this.active && file.valid) this.replayRetires();
     };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
@@ -731,6 +728,7 @@ export class StateStore extends EventEmitter {
           "Expected play, pause or stop",
         );
       const state = this.require(name);
+      const at = new Date(this.deps.clock.now()).toISOString();
       const repeatedPlay =
         mode === "play" && state.desired.mode.value === "play";
       // Outside its screen times (PIXD-221) a stop only makes the display dark
@@ -745,7 +743,7 @@ export class StateStore extends EventEmitter {
         this.localControls.set(name, {
           ...this.localControls.get(name),
           mode,
-          at: new Date(this.deps.clock.now()).toISOString(),
+          at,
         });
       if (press?.hand) press.hand.sure = true;
       this.compute(name);
@@ -756,77 +754,32 @@ export class StateStore extends EventEmitter {
           previous: state.desired,
           changed: ["mode"],
         });
-      await this.keepMode(name, mode);
+      if (state.runtime.output.mode === "drive")
+        await this.deps.kept?.set(
+          name,
+          mode === "play" ? null : { mode, since: at },
+        );
       this.stillCurrent(name, state.incarnation);
       return this.view(name);
     });
   }
 
   /**
-   * Without a broker nothing else holds a stop or a pause over a restart:
-   * config.json does (`keptMode`, PIXD-223). A display that is stopped is
-   * stopped also when that cannot be saved; it is saved once the file is valid
-   * again.
-   *
-   * @param {string} name
-   * @param {PlaybackMode} mode
-   */
-  async keepMode(name, mode) {
-    const state = this.require(name);
-    if (this.deps.overlays.deps.mqtt || state.runtime.output.mode !== "drive")
-      return;
-    const saved = this.deps.config
-      .get()
-      .devices.find((device) => device.name === name);
-    if (!saved || (mode === "play" && !saved.keptMode)) return;
-    const kept =
-      mode === "play"
-        ? null
-        : { mode, since: new Date(this.deps.clock.now()).toISOString() };
-    try {
-      await this.deps.config.updateDevice(name, (device) => {
-        this.stillCurrent(name, state.incarnation);
-        if (kept) device.keptMode = kept;
-        else delete device.keptMode;
-      });
-      this.unkept.delete(name);
-    } catch (error) {
-      this.unkept.add(name);
-      this.deps.logger.warn(
-        `[State] ${name}: ${mode} is not kept over a restart: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-  }
-
-  /** keepMode() with the mode of now, in the display's lane. @param {string} name */
-  keepAgain(name) {
-    if (!this.states.has(name)) return;
-    void this.command(name, () =>
-      this.keepMode(name, this.localControls.get(name)?.mode ?? "play"),
-    ).catch((error) =>
-      this.deps.logger.error(`[State] ${name}: cannot keep its mode`, error),
-    );
-  }
-
-  /** What keepMode() saved, when pixdcon begins to drive a display without a broker, which would tell it otherwise. @param {string} name */
-  restoreMode(name) {
-    if (this.deps.overlays.deps.mqtt) return;
-    const kept = this.deps.config
-      .get()
-      .devices.find((device) => device.name === name)?.keptMode;
-    if (kept) this.localControls.set(name, { mode: kept.mode, at: kept.since });
-  }
-
-  /**
-   * get(), with the clock as it is now: for something that is built on it,
-   * as the clock may have jumped since the last look (PIXD-223).
+   * get(), for something that is built on it: with screen times as the clock
+   * is now, as it may have jumped since the last look (PIXD-223).
    *
    * @param {string} name
    * @returns {DeviceState|undefined}
    */
   getNow(name) {
-    if (this.states.has(name)) this.compute(name);
+    if (this.states.get(name)?.runtime.screenTimes) this.compute(name);
     return this.get(name);
+  }
+
+  /** What was kept, when pixdcon begins to drive the display. @param {string} name */
+  restoreMode(name) {
+    const kept = this.deps.kept?.get(name);
+    if (kept) this.localControls.set(name, { mode: kept.mode, at: kept.since });
   }
 
   /**
@@ -1002,7 +955,8 @@ export class StateStore extends EventEmitter {
       this.settingOverlayCounts.delete(name);
       this.choices.delete(name);
       this.localControls.delete(name);
-      this.unkept.delete(name);
+      // Set up anew, or gone: what was stopped is not this display.
+      void this.deps.kept?.set(name, null);
       this.tokens.delete(name);
       this.history.drop(name);
       this.screenTimes.drop(name);

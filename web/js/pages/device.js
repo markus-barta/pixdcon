@@ -306,18 +306,22 @@ function patch(field, value) {
   const to = path("");
   const held = typed.get(slotOf(field) ?? "");
   if (held) held.sent = true;
-  // Of the screen times: the pair this change is made to, as it stands on the page now. Someone else's that comes while it waits is not undone unseen.
+  // Of the screen times: the pair this change is made to, as it stands on the page now. Someone else's that comes while it waits is not undone unseen: pixdcon refuses it.
   // What is typed in the hours hides it: then it is the pair that stood there before.
   const hours = field === "screenTimes" ? typed.get(slotOf("screenHours") ?? "") : null;
-  const seen = (held ?? hours)?.was ?? pairText(getState().devices.get(device)?.screenTimes);
-  if (hours) hours.switched = true;
+  const saved = pairText(getState().devices.get(device)?.screenTimes);
+  const seen = held?.was ?? (value === false ? hours?.was : null) ?? saved;
+  // Turned on: with the hours that stand there. Turned off, or with half a time there: what is typed goes.
+  const ready = value && hours && !hoursRefusal(hours.value) ? hours.value : null;
+  if (hours && !ready) hours.switched = true;
+  const next = field === "screenHours" ? String(value) : field === "screenTimes" ? (ready ?? pairText(value ? FIRST_TIMES : null)) : undefined;
   act(
     field,
     (key, saved) =>
       request("PATCH", to, {
         resource: `device:${device}`,
         key,
-        body: patchBody(field, value, saved ?? seen),
+        body: next === undefined ? patchBody(field, value) : { screenTimes: pairOf(next), replaces: pairOf(saved ?? seen) },
       }).catch((error) => {
         // Told what someone else saved: "Save mine instead" replaces exactly that.
         if (held && error.code === "changed_meanwhile") {
@@ -329,21 +333,16 @@ function patch(field, value) {
     "Saving…",
     undefined,
     {},
-    field === "screenHours" ? String(value) : field === "screenTimes" ? pairText(value ? FIRST_TIMES : null) : undefined,
+    next,
   );
 }
 
-/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @param {string} was the screen times it is made to @returns {Record<string, unknown>} */
-function patchBody(field, value, was) {
+/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @returns {Record<string, unknown>} */
+function patchBody(field, value) {
   switch (field) {
     case "showGrid":
     case "pollMs":
       return { preview: { [field]: value } };
-    // What someone else, or the switch, saved since is not undone unseen: pixdcon refuses it.
-    case "screenTimes":
-      return value ? { screenTimes: FIRST_TIMES, replaces: null } : { screenTimes: null, replaces: pairOf(was) };
-    case "screenHours":
-      return { screenTimes: pairOf(String(value)), replaces: pairOf(was) };
     default:
       return { [field]: value };
   }
@@ -749,11 +748,11 @@ function drawFields(state, view) {
     const locked = own.busy || !listed || (field === "screenHours" && switching);
     const slot = slotOf(field, view) ?? "";
     if (field === "screenHours") {
-      // Turned off here: what was typed in them, and what became of it, goes with the hours. By someone else: it stays until it is saved or was said.
+      // Turned off here: what was typed in them, and what became of it, goes with the hours. By someone else: it stays until it is saved or switched.
       const mine = typed.get(slot);
       const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (!mine.sent || own.busy || own.failure));
       /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !stays;
-      if (!stays) {
+      if (!stays || (!own.busy && mine?.value === savedText(view, field))) {
         typed.delete(slot);
         forgetIdle((key) => key === slot);
       }
@@ -1316,11 +1315,6 @@ export const page = {
     unsubscribe?.();
     unsubscribe = null;
     picked = null;
-    // Hours refused because someone else turned the screen times off: this opening said so.
-    const view = getState().devices.get(name);
-    const hours = String(slotOf("screenHours", view));
-    const said = typed.get(hours);
-    if (view && !view.screenTimes && said?.told && said.sent) typed.delete(hours);
     commitTyped();
     dialog?.close();
     dialog = null;

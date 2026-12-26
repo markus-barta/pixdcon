@@ -7,9 +7,9 @@
  */
 
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { validateConfig } from "../../src/config/schema.js";
 import { manualClock, systemClock } from "../../src/core/clock.js";
@@ -221,8 +221,11 @@ function dayClock(start) {
   };
 }
 
-/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean, output?: string, keptMode?: any}} [options] */
-async function lit(t, start, { screenTimes, mqtt = false, output, keptMode } = {}) {
+/** @param {any} stack */
+const modesOf = (stack) => join(dirname(stack.configPath), ".pixdcon2", "modes.json");
+
+/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean, output?: string, modes?: any}} [options] */
+async function lit(t, start, { screenTimes, mqtt = false, output, modes } = {}) {
   const time = dayClock(start);
   const stack = await startStack(t, {
     clock: /** @type {any} */ (time.clock),
@@ -235,7 +238,10 @@ async function lit(t, start, { screenTimes, mqtt = false, output, keptMode } = {
       config.devices[0].scene = "lit";
       if (screenTimes) config.devices[0].screenTimes = screenTimes;
       if (output) config.devices[0].output = output;
-      if (keptMode) config.devices[0].keptMode = keptMode;
+      if (modes === undefined) return;
+      const file = join(dataDir, ".pixdcon2", "modes.json");
+      await mkdir(modes === null ? file : dirname(file), { recursive: true });
+      if (modes !== null) await writeFile(file, typeof modes === "string" ? modes : JSON.stringify(modes));
     },
   });
   const url = "/api/v2/devices/pixoo-t";
@@ -646,61 +652,65 @@ test("screen times: what waits is not given to another display that has the name
   assert.deepEqual([d.view().screenTimes?.now, d.view().comment], ["off", ""], "neither the play nor the note");
 });
 
-test("a stop or a pause without a broker is kept over a restart in config.json; play takes it out; a stop at night is not kept", async (t) => {
-  const saved = async (/** @type {any} */ d) => JSON.parse(await readFile(d.stack.configPath, "utf8")).devices[0].keptMode;
+/** @param {any} d what modes.json says of the display */
+const kept = async (d) => JSON.parse(await readFile(modesOf(d.stack), "utf8"))["pixoo-t"];
+const SINCE = "2026-12-22T12:00:00.000Z";
+
+test("a stop or a pause without a broker is kept over a restart, in a file of its own; play takes it out; a stop at night is not kept", async (t) => {
   for (const screenTimes of [DAY, undefined])
     for (const mode of ["stop", "pause"]) {
       const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes });
       await d.shows("on by day");
+      const config = await readFile(d.stack.configPath, "utf8");
       const answer = await d.mode(mode);
       assert.deepEqual([answer.status, answer.body.desired.mode.value], [200, mode]);
-      const keptMode = await saved(d);
-      assert.deepEqual([keptMode.mode, Number.isFinite(Date.parse(keptMode.since))], [mode, true]);
-      const next = await lit(t, "2026-12-24T12:00:00+01:00", { screenTimes, keptMode });
-      assert.deepEqual([next.view().desired.mode.value, next.view().desired.mode.source, next.view().desired.mode.since], [mode, "ui", keptMode.since]);
+      const was = await kept(d);
+      assert.deepEqual([was.mode, was.since], [mode, answer.body.desired.mode.since]);
+      assert.equal(await readFile(d.stack.configPath, "utf8"), config, "config.json is not touched");
+      const next = await lit(t, "2026-12-24T12:00:00+01:00", { screenTimes, modes: { "pixoo-t": was } });
+      assert.deepEqual([next.view().desired.mode.value, next.view().desired.mode.source, next.view().desired.mode.since], [mode, "ui", was.since]);
       await waitFor(() => next.view().effective.phase === (mode === "stop" ? "stopped" : "paused"), "as it was left");
       await next.mode("play");
       await next.shows("on again");
-      assert.equal(await saved(next), undefined);
+      assert.equal(await kept(next), undefined);
     }
-  const night = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY });
+  const night = await lit(t, "2026-12-23T23:00:00+01:00", { screenTimes: DAY, modes: { other: { mode: "stop", since: SINCE } } });
   await night.mode("play");
   await night.shows("on by hand");
   await night.mode("stop");
   await night.dark("dark again");
-  assert.equal(await saved(night), undefined);
-  // With a broker its retained message is the one place; what config.json may still say is not asked.
-  const broker = await lit(t, "2026-12-23T12:00:00+01:00", { mqtt: true, keptMode: { mode: "stop", since: "2026-12-22T12:00:00.000Z" } });
-  await broker.shows("the broker holds no stop");
+  assert.equal(await kept(night), undefined);
 });
 
-test("screen times: a stop that cannot be saved is one all the same", async (t) => {
-  const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
-  await d.shows("on by day");
-  await writeFile(d.stack.configPath, "{");
-  assert.equal((await d.mode("stop")).status, 200);
-  await d.dark("stopped");
+test("with a broker its retained message is the one place for a stop: modes.json is not asked and not written", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { mqtt: true, modes: { "pixoo-t": { mode: "stop", since: SINCE } } });
+  await d.shows("the broker holds no stop");
+  await d.mode("pause");
+  assert.deepEqual(await kept(d), { mode: "stop", since: SINCE });
 });
 
-test("a stop or a play that config.json did not take is kept once the file is valid again", async (t) => {
-  for (const keptMode of [undefined, { mode: "stop", since: "2026-12-23T08:00:00.000Z" }]) {
-    const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY, keptMode });
-    const { config } = d.stack.app.modules;
-    const text = await readFile(d.stack.configPath, "utf8");
+test("a stop is one, and is kept, also while config.json is not valid; a play then ends the one that was kept", async (t) => {
+  for (const mode of ["stop", "play"]) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY, modes: mode === "play" ? { "pixoo-t": { mode: "stop", since: SINCE } } : undefined });
     await writeFile(d.stack.configPath, "{");
-    await config.reload().catch(() => {});
-    await d.mode(keptMode ? "play" : "stop");
-    await writeFile(d.stack.configPath, text);
-    await config.reload();
-    const kept = async () => JSON.parse(await readFile(d.stack.configPath, "utf8")).devices[0].keptMode?.mode;
-    const wanted = keptMode ? undefined : "stop";
-    for (let i = 0; i < 100 && (await kept()) !== wanted; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(await kept(), wanted);
-    assert.equal(d.view().desired.mode.value, keptMode ? "play" : "stop");
+    assert.equal((await d.mode(mode)).status, 200);
+    await d[mode === "stop" ? "dark" : "shows"]("at once");
+    assert.equal((await kept(d))?.mode, mode === "stop" ? "stop" : undefined);
   }
 });
 
-test("a stop kept without a broker holds also after the display was renamed, or shown as a preview only in between: as after a restart", async (t) => {
+test("a modes.json that is damaged or cannot be written stops nothing", async (t) => {
+  for (const text of ["{", "[]", "null", '{"pixoo-t": null}', '{"pixoo-t": {"mode": "play", "since": "x"}}', '{"pixoo-t": {"mode": "stop"}}']) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { modes: text });
+    await d.shows(`plays with ${text}`);
+  }
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { modes: null });
+  await d.shows("on by day");
+  assert.equal((await d.mode("stop")).status, 200);
+  await d.dark("stopped all the same");
+});
+
+test("a stop holds after a while as preview only, as after a restart; a display set up anew or renamed plays", async (t) => {
   const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
   const { config, state } = d.stack.app.modules;
   await d.shows("on by day");
@@ -709,14 +719,15 @@ test("a stop kept without a broker holds also after the display was renamed, or 
   const first = (/** @type {(device: any) => void} */ change) => config.update((/** @type {any} */ raw) => change(raw.devices[0]));
   await first((device) => { device.output = "shadow"; });
   await waitFor(() => state.get("pixoo-t")?.runtime.output.mode === "shadow", "preview only");
+  await d.mode("play");
+  assert.equal((await kept(d)).mode, "stop", "what is pressed in a preview is not kept");
   await first((device) => { device.output = "drive"; });
   await waitFor(() => state.get("pixoo-t")?.runtime.output.mode === "drive", "driven again");
   assert.equal(d.view().desired.mode.value, "stop");
   await first((device) => { device.name = "pixoo-u"; });
-  await waitFor(() => state.get("pixoo-u"), "the new name");
-  assert.equal(state.get("pixoo-u")?.desired.mode.value, "stop");
-  await waitFor(() => state.get("pixoo-u")?.effective.phase === "stopped", "stopped");
-  assert.equal(d.screen().screenOn, false);
+  await waitFor(() => state.get("pixoo-u")?.desired.mode.value === "play", "another display");
+  for (let i = 0; i < 100 && (await kept(d)); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(await kept(d), undefined, "and its restart says the same");
 });
 
 test("screen times: an old stop that the broker tells after a reconnect does not cancel a play that is on its way; one that comes when the display is on by hand is another client's", async (t) => {
@@ -735,6 +746,21 @@ test("screen times: an old stop that the broker tells after a reconnect does not
   mqtt.emit("connect", { connection: ++connection });
   told(connection);
   assert.equal(state.screenTimes.resolve("pixoo-t", DAY)?.now, "off");
+});
+
+test("a loop that is built anew for a display without screen times takes the state as it was told, not what the broker is still telling", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { mqtt: true });
+  await d.shows("on");
+  await d.mode("stop");
+  await d.dark("stopped");
+  const { overlays } = d.stack.app.modules;
+  const mqtt = /** @type {any} */ (overlays.deps.mqtt);
+  const connection = mqtt.status().connection + 1;
+  mqtt.emit("connect", { connection });
+  assert.equal(d.stack.app.modules.state.getNow("pixoo-t")?.desired.mode.value, "stop");
+  overlays.accept({ topic: "home/hsb1/pixdcon/pixoo-t/mode", payload: "stop", retain: true, connection, receivedAt: new Date().toISOString() });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(d.view().desired.mode.value, "stop");
 });
 
 test("screen times: a loop that is built after the clock jumped into the dark hours does not turn the screen on", async (t) => {

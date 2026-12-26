@@ -133,13 +133,18 @@ import { freeze } from "../core/values.js";
  */
 
 export class MqttGateway extends EventEmitter {
+  /** @param {NodeJS.ProcessEnv} env @returns {boolean} a broker is configured; whether it is used in this run is another matter */
+  static configured(env) {
+    return Boolean(env.MOSQUITTO_PASS) || env.PIXDCON2_MQTT_ANONYMOUS === "1";
+  }
+
   /**
    * @param {NodeJS.ProcessEnv} env
    * @param {{instance: string, will?: LastWill, syncTopic: (nonce: string) => string, logger: import("../types.js").Logger, clock: import("../types.js").Clock}} deps
    * @returns {MqttGateway|null} null when MQTT is not configured
    */
   static fromEnv(env, deps) {
-    if (!env.MOSQUITTO_PASS && env.PIXDCON2_MQTT_ANONYMOUS !== "1") return null;
+    if (!MqttGateway.configured(env)) return null;
     const port = env.MQTT_PORT ?? "1883";
     if (!/^\d+$/.test(port) || +port < 1 || +port > 65535)
       throw new Error("Invalid MQTT_PORT: expected 1 to 65535");
