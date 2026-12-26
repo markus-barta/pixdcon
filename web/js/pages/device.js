@@ -231,13 +231,15 @@ function chooseScene(scene) {
 function setMode(mode) {
   const to = path("/mode");
   const resource = `device:${name}`;
+  // For the display or for its preview, as the page shows it now: it may be changed while the request is on its way.
+  const output = getState().devices.get(name)?.desired?.output;
   act(
     "mode",
     (key) =>
       request("PUT", to, {
         resource,
         key,
-        body: { mode },
+        body: { mode, ...(output && { output }) },
       }),
     mode === "play" ? "Starting…" : mode === "pause" ? "Pausing…" : "Stopping…",
   );
@@ -567,7 +569,8 @@ function draw(state) {
   const frozen = state.live.state === "lost";
   const shadow = view.desired?.output === "shadow";
   const mqttOk = state.mqtt?.state === "connected" || state.mqtt?.state === "disabled";
-  const controlsNeedMqtt = !shadow && state.mqtt?.state !== "disabled";
+  // A broker that takes no commands for displays (PIXDCON2_MQTT_CONTROL) is not needed for them.
+  const controlsNeedMqtt = !shadow && state.mqtt?.state !== "disabled" && state.controller?.mqttControl !== false;
   const mqttBlocked = controlsNeedMqtt && !mqttOk;
   const entry = pixelEntry(view, (key, type) => sceneName(state, key, type));
   const status = deviceStatus(view, state);
@@ -763,7 +766,8 @@ function drawFields(state, view) {
       const mine = typed.get(slot);
       const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (!mine.sent || own.busy || own.failure));
       /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !stays;
-      if (!stays || (!own.busy && mine?.value === savedText(view, field))) {
+      // Turned off here, and not answered yet: a refusal brings them back.
+      if ((!stays && !(mine && switching)) || (!own.busy && mine?.value === savedText(view, field))) {
         typed.delete(slot);
         forgetIdle((key) => key === slot);
       }

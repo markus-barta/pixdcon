@@ -16,8 +16,9 @@ import { RenderLoop } from "../../src/render/render-loop.js";
 import { deviceEntry, flush, healthConfig, logger, StubMqtt } from "./runtime-fixture.js";
 
 const SEEDS = Number(process.env.PIXDCON2_AWAY_SEEDS) || 30;
-/** Stories that ended wrong before PIXD-223 was through its third review. */
-const TOLD = [71, 81, 92, 98, 122, 127, 139, 178, 252, 300];
+const FROM = Number(process.env.PIXDCON2_AWAY_FROM) || 1;
+/** Stories that ended wrong before PIXD-223 was through its fourth review. */
+const TOLD = [71, 81, 92, 98, 122, 127, 139, 178, 252, 300, 326, 895, 1500, 4499, 4682, 5203, 5412, 6657, 6727, 7156, 8066, 8916, 8993, 9195];
 const ONLY = process.env.PIXDCON2_AWAY_SEED;
 
 /** @param {number} seed @returns {() => number} 0 to 1 */
@@ -40,6 +41,8 @@ function display(now, says) {
     unseen: false,
     /** Turned on again since the last stop, with its level. */
     whole: true,
+    /** pixdcon asked it since it was turned on, and heard that it is on. */
+    seen: true,
     /** What its screen was last switched to. */
     lit: true,
     /** Turned on; the level is still to come. */
@@ -63,7 +66,7 @@ function display(now, says) {
         it.on = it.lit = it.waking = body.OnOff === 1;
         it.dirty = it.on && (it.dirty || it.unseen);
         it.unseen = false;
-        if (!it.on) it.whole = false;
+        if (!it.on) it.whole = it.seen = false;
         if (!it.whole) it.loose = false;
       }
       if (op === "SetIndex") it.channel = body.SelectIndex;
@@ -80,14 +83,14 @@ function display(now, says) {
       return { error_code: 0 };
     },
     leaves() {
-      if (it.whole) it.loose = true;
+      if (says ? it.seen : it.whole) it.loose = true;
       Object.assign(it, { away: true, waking: false, missed: 0 });
     },
     /** @param {boolean} on */
     returns(on) {
       Object.assign(it, { away: false, on, channel: 0, level: 100, picture: "own", unseen: it.missed === 0 });
-      // Between two tries for its level.
-      if (it.unseen && it.lit) it.loose = true;
+      // Between two tries for its level. One that says that it is off is asked before pixdcon is done with it.
+      if (it.unseen && it.lit && (on || !says)) it.loose = true;
     },
   };
   return it;
@@ -109,6 +112,8 @@ async function play(t, seed, says) {
   const device = deviceEntry("p", "pixoo", "display");
   health.register("p", { shadow: false, powerCycleMax: 0, plugTopic: null });
   const driver = createPixooDriver({ name: "p", address: "display", logger, clock });
+  const { probe } = driver;
+  driver.probe = async () => { const answer = await probe(); it.seen = answer.screenOn === true; return answer; };
   const scene = {
     scene: "red", device: "p", ref: { scene: "red", device: "p", token: "one" },
     async renderFrame() { await sink.show({ kind: "frame", frame: { width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3).fill(4) } }); return 5_000; },
@@ -193,7 +198,7 @@ test("PIXD-223: whatever happens between a display and pixdcon, it is as it was 
   const asked = {};
   /** @type {string[]} */
   const wrong = [];
-  const seeds = ONLY ? [Number(ONLY)] : [...new Set([...TOLD, ...Array.from({ length: SEEDS }, (_, i) => i + 1)])];
+  const seeds = ONLY ? [Number(ONLY)] : [...new Set([...TOLD, ...Array.from({ length: SEEDS }, (_, i) => FROM + i)])];
   for (const [seed, says] of seeds.flatMap((each) => /** @type {Array<[number, boolean]>} */ ([[each, false], [each, true]]))) {
     let end;
     try { end = await play(t, seed, says); }

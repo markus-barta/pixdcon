@@ -17233,7 +17233,7 @@ test("PIXD-114 real mode change, on the Display Admin: the control page's reques
   try {
     r4Click(button("pause"));
     await intWaitFor(() => transport.held.length === 1);
-    assert.deepEqual(sent("mode").map((call) => [call.body, call.status]), [[{ mode: "pause" }, 200]], "the admin sends the control page's request, and real W1/W4 takes it");
+    assert.deepEqual(sent("mode").map((call) => [call.body, call.status]), [[{ mode: "pause", output: "drive" }, 200]], "the admin sends the control page's request, and real W1/W4 takes it");
     assert.equal(measured().desired.mode.value, "pause");
     assert.equal(ops.op(ops.deviceSlot("mode", ctx.view())).busy, true, "the operation runs in the control page's mode slot");
     assert.equal(button("stop").disabled, true, "while it runs the buttons take no click");
@@ -17253,7 +17253,7 @@ test("PIXD-114 real mode change, on the Display Admin: the control page's reques
   r4Click(button("stop"));
   await intWaitFor(() => sent("mode").length === 2 && sent("mode")[1].status !== 0);
   await settle();
-  assert.deepEqual([sent("mode")[1].body, sent("mode")[1].status], [{ mode: "stop" }, 503]);
+  assert.deepEqual([sent("mode")[1].body, sent("mode")[1].status], [{ mode: "stop", output: "drive" }, 503]);
   assert.equal(r4Text(root.querySelector(".mode-hint")), "Not changed: MQTT is offline.", "C3: the failure is said under the buttons");
   assert.equal(measured().desired.mode.value, "pause", "real W1/W4 still pauses");
   assert.equal(button("stop").disabled, false, "the button stays for a retry");
@@ -17579,6 +17579,10 @@ function hoursPane(times) {
     event: (/** @type {any} */ screenTimes, incarnation = 1, /** @type {string|null} */ output = null) => applyDefaultEvent({ type: "device", epoch, seq: seq++, stream, data: made(epoch, screenTimes, incarnation, output) }),
     answer: async (/** @type {any} */ call, /** @type {any} */ screenTimes) => { call.answer(200, made(epoch, screenTimes), `${epoch}-${seq++}`); await settle(); },
     patches: () => /** @type {any} */ (calls.filter((/** @type {any} */ call) => call.method === "PATCH")),
+    mqtt(/** @type {string} */ state, /** @type {boolean|undefined} */ mqttControl) {
+      applyDefaultEvent({ type: "controller", epoch, seq: seq++, stream, data: { version: "261009065314.0.0", restartRequired: null, mqttControl } });
+      applyDefaultEvent({ type: "mqtt", epoch, seq: seq++, stream, data: { state, url: null, since: null, connection: 1, lastError: null, settled: true } });
+    },
     async until(/** @type {string} */ time) {
       const to = root.querySelector('[data-hours="to"]');
       typeInto(to, time);
@@ -17706,6 +17710,42 @@ test("screen times (PIXD-223): hours sent once more after a refused switch stay 
     assert.deepEqual([d.toggle.checked, d.row.hidden, d.to.value], [false, false, "20:00"]);
     assert.match(d.mark(), /Save mine instead$/);
   } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): hours turned off here while someone else turns them off too are kept until that is answered; refused, they are there again, also at the next opening", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  const others = { from: "08:00", to: "21:00" };
+  const refuse = async (/** @type {any} */ call, /** @type {any} */ screenTimes) => { call.answer(409, { code: "changed_meanwhile", error: "Others were saved", screenTimes }); await settle(); };
+  try {
+    await d.until("20:00");
+    await d.flip(false);
+    d.event(null);
+    await settle();
+    d.event(others);
+    await settle();
+    await refuse(d.patches().at(-1), others);
+    assert.equal(d.patches().length, 2);
+    await refuse(d.patches().at(-1), others);
+    displaysPage.unmount();
+    displaysPage.mount(d.root, { name: "d1", tab: "settings" });
+    assert.deepEqual([d.root.querySelector('[data-key="screenHours"]').hidden, d.root.querySelector('[data-hours="to"]').value], [false, "20:00"]);
+    assert.match(d.mark(), /Save mine instead$/);
+  } finally { await d.end(); }
+});
+
+test("PIXD-223: a broker that takes no commands for displays locks nothing when it is away; one that does, does", async () => {
+  for (const mqttControl of [false, true, undefined]) {
+    const locked = mqttControl !== false;
+    const d = hoursPane({ from: "06:30", to: "18:00" });
+    try {
+      d.mqtt("offline", mqttControl);
+      await settle();
+      const buttons = [...d.root.querySelectorAll('[data-act="mode"]'), ...d.root.querySelectorAll('[data-act="bri-mode"]')];
+      assert.ok(buttons.length >= 5);
+      assert.deepEqual([...new Set(buttons.map((button) => button.disabled))], [locked], String(mqttControl));
+      assert.equal(buttons[0].getAttribute("title") === "Needs MQTT, which is offline", locked);
+    } finally { await d.end(); }
+  }
 });
 
 test("screen times (PIXD-223): a play given to the preview waits for the hours and is not sent once the display is driven again", async () => {

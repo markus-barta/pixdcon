@@ -220,14 +220,16 @@ export function loopRig(t, options = {}) {
   const calls = [];
   const record = (/** @type {string} */ op, /** @type {any} */ value) => calls.push({ op, value, at: clock.now() });
   let ready = false;
+  /** Probes without an answer. */
+  let missed = 0;
   const driver = {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: device.output.mode === "drive" },
     get ready() { return ready; },
     /** What any request misses, also one that is not the loop's. */
-    get unanswered() { return options.unanswered; },
+    get unanswered() { return (options.unanswered ?? 0) + missed; },
     async init() { ready = true; record("init", null); },
     async reclaim() { ready = true; record("reclaim", null); },
-    async probe() { record("probe", null); if (options.probeError) throw options.probeError; return { at: new Date(clock.now()).toISOString() }; },
+    async probe() { record("probe", null); if (options.probeError) { missed += 1; throw options.probeError; } return { at: new Date(clock.now()).toISOString(), screenOn: options.screenOn }; },
     async show(/** @type {any} */ output) { record("show", output); if (options.deviceError) throw options.deviceError; },
     async setBrightness(/** @type {number} */ value) { record("brightness", value); if (options.brightnessError) throw options.brightnessError; },
     async setPower(/** @type {boolean} */ value) { record("power", value); },

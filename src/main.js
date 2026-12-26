@@ -562,6 +562,7 @@ export async function createApp(env = process.env, overrides = {}) {
       forceShadow,
       blobWriter,
       mqttNamespace,
+      mqttControl: controlMqtt !== null,
       restartRequired,
     };
   };

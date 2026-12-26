@@ -2,7 +2,7 @@
   "owner": "W3",
   "rows": [
     {
-      "site": "src/drivers/awtrix-driver.js:64",
+      "site": "src/drivers/awtrix-driver.js:65",
       "id": "timer:options.clock.sleep#1",
       "input": "unfinished legacy app cleanup retry, every five minutes",
       "metadata": "driver lifetime, cleanup completion, one abortable retry identity",
@@ -94,7 +94,7 @@
       "was": "PreviewStore.feedFromDevice"
     },
     {
-      "site": "src/render/render-loop.js:214",
+      "site": "src/render/render-loop.js:212",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "pacing, stop deadline or plug wait",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -102,7 +102,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends"
     },
     {
-      "site": "src/render/render-loop.js:374",
+      "site": "src/render/render-loop.js:371",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "frame pacing, quiet/backoff/exhausted probe or plug OFF/ON wait wake",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -199,7 +199,7 @@
       "test": "test/smoke/drivers-render.test.js: a dead runtime rebuilt by watchdog keeps its pending ON"
     },
     {
-      "site": "src/drivers/awtrix-driver.js:64",
+      "site": "src/drivers/awtrix-driver.js:65",
       "id": "then:options.clock.sleep().then#1",
       "input": "cleanup retry timer completion",
       "metadata": "driver lifetime and captured cleanup timer",
@@ -207,7 +207,7 @@
       "test": "test/smoke/drivers-render.test.js: AWTRIX cleanup has one slow retry timer"
     },
     {
-      "site": "src/drivers/awtrix-driver.js:68",
+      "site": "src/drivers/awtrix-driver.js:69",
       "id": "then:options.clock.sleep().then().catch#1",
       "input": "cleanup retry rejection",
       "metadata": "driver lifetime",
@@ -263,7 +263,7 @@
       "test": "test/smoke/drivers-render.test.js: owed original ON survives shadow"
     },
     {
-      "site": "src/render/render-loop.js:185",
+      "site": "src/render/render-loop.js:183",
       "id": "then:this.run().catch#1",
       "input": "loop task rejection",
       "metadata": "this runtime loop object",
@@ -272,7 +272,7 @@
       "was": "RenderLoop.start"
     },
     {
-      "site": "src/render/render-loop.js:187",
+      "site": "src/render/render-loop.js:185",
       "id": "then:this.run().catch().finally#1",
       "input": "loop task settlement",
       "metadata": "this runtime loop object",
@@ -280,7 +280,7 @@
       "test": "test/smoke/drivers-render.test.js: watchdog restarts a dead runtime only"
     },
     {
-      "site": "src/render/render-loop.js:213",
+      "site": "src/render/render-loop.js:211",
       "id": "then:this.task.then#1",
       "input": "loop task completion during stop",
       "metadata": "stop call and this loop task",
@@ -288,7 +288,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:214",
+      "site": "src/render/render-loop.js:212",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "stop deadline or cancellation",
       "metadata": "stop-local AbortController",
@@ -296,7 +296,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:226",
+      "site": "src/render/render-loop.js:224",
       "id": "then:this.deps.scenes.release().catch#1",
       "input": "release rejection after stop deadline",
       "metadata": "captured retired instance",

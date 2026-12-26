@@ -680,6 +680,7 @@
  * @property {boolean} forceShadow true when PIXDCON2_FORCE_SHADOW is set: no device of this instance is driven
  * @property {BlobWriter} blobWriter whether this instance is the one writer of `<base>/overlay/blob` in this run, and if not, why
  * @property {{baseTopic: string, statusBaseTopic: string, settingsBaseTopic: string, discoveryPrefix: string, transition: boolean}} mqttNamespace the topics this process started with; transition = statusBaseTopic differs from baseTopic, so the v1 interlock is on
+ * @property {boolean} mqttControl commands for displays go over the broker: mode, brightness and overrides need it (PIXDCON2_MQTT_CONTROL)
  * @property {{reason: string, since: IsoTime}|null} restartRequired set while config.json asks for something that is only read at start (today: any key of `mqtt`). Nothing moves on the wire until the process is restarted.
  */
 

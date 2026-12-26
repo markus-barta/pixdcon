@@ -56,16 +56,19 @@ export const inOrder = (deps, device, command) =>
  *
  * @param {{state: import("../state/state-store.js").StateStore}} deps
  * @param {string} device
- * @param {() => Promise<unknown>} read the mode asked for
+ * @param {() => Promise<{mode: unknown, output?: unknown}>} read the mode asked for, and the output it was given to when the client says that: "drive" for the display, "shadow" for its preview. It may have been changed while the request was on its way
  * @returns {Promise<import("../types.js").DeviceView>}
  */
 export async function modeCommand(deps, device, read) {
-  const given = deps.state.given(device);
+  const came = deps.state.given(device);
   const { done } = await inOrder(deps, device, async () => {
-    const asked = await read();
+    const { mode: asked, output } = await read();
     if (typeof asked !== "string" || !["play", "pause", "stop"].includes(asked))
       throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
     const mode = /** @type {import("../types.js").PlaybackMode} */ (asked);
+    if (output !== undefined && output !== "drive" && output !== "shadow")
+      invalid("output", "output must be drive or shadow");
+    const given = output ? { ...came, output: /** @type {import("../types.js").OutputMode} */ (output) } : came;
     const press = deps.state.pressMode(device, mode, given);
     return {
       done: deviceCommand(deps, device, () =>

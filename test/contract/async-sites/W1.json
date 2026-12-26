@@ -190,7 +190,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:624",
+      "site": "src/main.js:625",
       "id": "route:server.route#1",
       "input": "an HTTP request for the controller health (GET /api/health)",
       "metadata": "none: a question",
@@ -199,7 +199,7 @@
       "why": "answers from the state of that moment and changes nothing; the answer carries X-Pixdcon-Position"
     },
     {
-      "site": "src/main.js:702",
+      "site": "src/main.js:703",
       "id": "work:live.publish#1",
       "input": "nothing arrives here: the controller status goes out to the pages",
       "metadata": "none",
@@ -208,7 +208,7 @@
       "why": "not an input: LiveChannel.publish is a synchronous fan-out and returns its seq"
     },
     {
-      "site": "src/main.js:756",
+      "site": "src/main.js:757",
       "id": "work:scenes.sync#1",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs; the lane's signal, handed to the registry call",
@@ -216,7 +216,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:765",
+      "site": "src/main.js:766",
       "id": "work:sceneRuntime.invalidate#2",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs",
@@ -224,7 +224,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:824",
+      "site": "src/main.js:825",
       "id": "listener:runtime.on(\"changed\")#1",
       "input": "effective config change notice",
       "metadata": "epoch and effective revision",
@@ -232,7 +232,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:837",
+      "site": "src/main.js:838",
       "id": "work:scenes.load#1",
       "input": "the first load of every registered scene",
       "metadata": "position 1 in the registry lane; the lane's signal, handed to the registry call",
@@ -240,7 +240,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:844",
+      "site": "src/main.js:845",
       "id": "work:kept.load#1",
       "input": "modes.json as read when the process starts, without a broker",
       "metadata": "display name; stop or pause and when",
@@ -248,7 +248,7 @@
       "test": "test/contract/screen-times.test.js: a stop or a pause without a broker is kept over a restart"
     },
     {
-      "site": "src/main.js:857",
+      "site": "src/main.js:858",
       "id": "timer:clock.every#1",
       "input": "the 1 s tick of the controller status",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -256,7 +256,7 @@
       "test": "test/contract/composition.test.js: controller health: the measured status and its reasons are in the snapshot"
     },
     {
-      "site": "src/main.js:896",
+      "site": "src/main.js:897",
       "id": "then:runStep().catch#1",
       "input": "shutdown step rejects, possibly after its wait ended",
       "metadata": "named shutdown step; application stopping",
@@ -265,7 +265,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:906",
+      "site": "src/main.js:907",
       "id": "timer:clock.sleep#1",
       "input": "one shutdown phase exhausts its allocated wait budget",
       "metadata": "absolute app deadline; phase budget capped by remaining time",
@@ -273,7 +273,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:978",
+      "site": "src/main.js:979",
       "id": "timer:setTimeout#1",
       "input": "the 8 s limit for the whole shutdown",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -281,7 +281,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:992",
+      "site": "src/main.js:993",
       "id": "listener:process.on(\"SIGINT\")#1",
       "input": "SIGINT of the process",
       "metadata": "none; the first one wins",
@@ -289,7 +289,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:993",
+      "site": "src/main.js:994",
       "id": "listener:process.on(\"SIGTERM\")#1",
       "input": "SIGTERM of the process",
       "metadata": "none; the first one wins",
@@ -297,7 +297,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:994",
+      "site": "src/main.js:995",
       "id": "listener:process.on(\"uncaughtException\")#1",
       "input": "uncaughtException of the process",
       "metadata": "none; the first one wins",
@@ -305,7 +305,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:998",
+      "site": "src/main.js:999",
       "id": "listener:process.on(\"unhandledRejection\")#1",
       "input": "unhandledRejection of the process",
       "metadata": "none; the first one wins",
@@ -668,7 +668,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:232",
+      "site": "src/state/state-store.js:235",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -677,7 +677,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:233",
+      "site": "src/state/state-store.js:236",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -685,7 +685,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:234",
+      "site": "src/state/state-store.js:237",
       "id": "listener:this.deps.overlays.on(\"stop\")#1",
       "input": "another client's stop, told by the mode message the fence applied (never an own echo or an older message); one from the broker's store says so (replay)",
       "metadata": "device name; the current screen times entry and the hand it holds",
@@ -693,7 +693,7 @@
       "test": "test/contract/screen-times.test.js: screen times: an old stop that the broker tells after a reconnect"
     },
     {
-      "site": "src/state/state-store.js:235",
+      "site": "src/state/state-store.js:238",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -701,7 +701,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:236",
+      "site": "src/state/state-store.js:239",
       "id": "listener:this.deps.config.on(\"file\")#1",
       "input": "config.json file state (valid or not) after a read or write",
       "metadata": "the file state's valid flag; held retirements by device, layer and generation",
@@ -709,7 +709,7 @@
       "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
     },
     {
-      "site": "src/state/state-store.js:294",
+      "site": "src/state/state-store.js:297",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",
@@ -718,7 +718,7 @@
       "why": "logs failure only; the command lane and generation comparison fence the attempted write"
     },
     {
-      "site": "src/state/state-store.js:300",
+      "site": "src/state/state-store.js:303",
       "id": "then:this.command().catch().finally#1",
       "input": "the queued retirement's command ended (done, held, refused or failed)",
       "metadata": "the retirement key and the event object it was queued with",
@@ -734,7 +734,7 @@
       "test": "test/contract/ordering.test.js: F3: v1's empty list is held back as a replay"
     },
     {
-      "site": "src/main.js:868",
+      "site": "src/main.js:869",
       "id": "then:frames.start().catch#1",
       "input": "the photo frames' start failed",
       "metadata": "none",

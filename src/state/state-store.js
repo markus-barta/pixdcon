@@ -227,7 +227,10 @@ export class StateStore extends EventEmitter {
     };
     /** @param {{valid: boolean}} file */
     const fileChanged = (file) => {
-      if (this.active && file.valid) this.replayRetires();
+      if (!this.active || !file.valid) return;
+      this.replayRetires();
+      // Valid for the first time, and as empty as what was assumed until then: nothing else would tell.
+      this.firstKnown();
     };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
@@ -754,7 +757,12 @@ export class StateStore extends EventEmitter {
         mode === "play" && state.desired.mode.value === "play";
       // Outside its screen times (PIXD-221) a stop only makes the display dark
       // again: kept as a stop, it would hold it dark in the morning as well.
-      if (press && !press.hand) return this.view(name);
+      if (press && !press.hand) {
+        // Not kept itself; but it may end a play whose write failed.
+        if (state.runtime.output.mode === "drive")
+          await this.deps.kept?.flush();
+        return this.view(name);
+      }
       await this.deps.overlays.publishControl(name, { mode });
       this.stillCurrent(name, state.incarnation);
       if (
@@ -1003,10 +1011,15 @@ export class StateStore extends EventEmitter {
         this.restoreMode(device.name);
       this.compute(device.name);
     }
-    if (!this.known && this.deps.config.file().valid) {
-      this.known = true;
-      void this.deps.kept?.only(names);
-    }
+    this.firstKnown();
+  }
+
+  /** What was kept for displays that are not there when they are known for the first time is not for one that is set up later. */
+  firstKnown() {
+    if (this.known || !this.deps.config.file().valid) return;
+    this.known = true;
+    const { devices } = this.deps.runtime.get();
+    void this.deps.kept?.only(new Set(devices.map((device) => device.name)));
   }
 
   /** @param {string} scene @param {import("../types.js").DeviceType} type @returns {string|null} */

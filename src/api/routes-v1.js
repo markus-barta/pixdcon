@@ -511,7 +511,7 @@ export function registerV1Routes(server, deps) {
     "POST /api/mode": async (ctx) => {
       const body = await ctx.body();
       const name = text(body.deviceName, "deviceName");
-      await modeCommand(deps, name, async () => body.mode);
+      await modeCommand(deps, name, async () => ({ mode: body.mode }));
       return { ok: true };
     },
     "POST /api/brightness": async (ctx) => {

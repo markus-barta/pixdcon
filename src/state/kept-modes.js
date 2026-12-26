@@ -71,10 +71,14 @@ export class KeptModes {
    */
   async set(name, kept) {
     if (kept) this.modes.set(name, kept);
-    // Nothing to take out; but the file may still have what could not be written then.
-    else if (!this.modes.delete(name) && this.written === this.changes) return;
+    else if (!this.modes.delete(name)) return this.flush();
     this.changes += 1;
     await this.write();
+  }
+
+  /** What could not be written before, if anything. */
+  async flush() {
+    if (this.written !== this.changes) await this.write();
   }
 
   /**

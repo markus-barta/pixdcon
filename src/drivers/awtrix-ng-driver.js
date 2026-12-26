@@ -78,7 +78,10 @@ export function createAwtrixNgDriver(options) {
     get ready() { return transport.ready; },
     get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
-    probe: () => transport.queue(async () => { await device(); return { at: new Date(options.clock.now()).toISOString() }; }),
+    probe: () => transport.queue(async () => {
+      const { matrixPower: matrix } = await device();
+      return { at: new Date(options.clock.now()).toISOString(), screenOn: typeof matrix === "boolean" ? matrix : null };
+    }),
     show: (output) => transport.queue(async () => {
       if (!transport.ready) await initialize();
       await push(output.kind === "frame" ? bitmap(output.frame) : translateApp(output.app, warn));

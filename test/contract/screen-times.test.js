@@ -770,6 +770,47 @@ test("a mode given to the preview is not carried out on the display, nor the oth
   }
 });
 
+test("a play at night whose write failed is written with the stop that ends it, though that stop itself is not kept", async (t) => {
+  const d = await lit(t, "2026-12-23T19:00:00+01:00", { screenTimes: DAY, modes: { "pixoo-t": { mode: "stop", since: SINCE } } });
+  await d.dark("stopped by day, and night");
+  const blocker = `${modesOf(d.stack)}.tmp`;
+  await mkdir(blocker);
+  await d.mode("play");
+  await d.shows("on by hand");
+  assert.equal((await kept(d))?.mode, "stop", "it could not be written");
+  await rm(blocker, { recursive: true });
+  await d.mode("stop");
+  await d.dark("dark again");
+  assert.equal(await kept(d), undefined, "in the morning it is on, also after a restart");
+});
+
+test("a mode says whether it was given to the display or to its preview: it is refused when that was changed while the request was on its way", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
+  await d.shows("on by day");
+  await d.mode("stop");
+  await d.dark("stopped");
+  const put = (/** @type {any} */ body) => d.stack.api("/api/v2/devices/pixoo-t/mode", { method: "PUT", body });
+  const late = await put({ mode: "play", output: "shadow" });
+  assert.deepEqual([late.status, late.body.code], [409, "output_changed"]);
+  assert.deepEqual([d.view().desired.mode.value, (await kept(d))?.mode], ["stop", "stop"]);
+  assert.equal((await put({ mode: "play", output: "both" })).status, 400);
+  assert.equal((await put({ mode: "play", output: "drive" })).status, 200);
+  await d.shows("on again");
+});
+
+test("what was kept is forgotten too when config.json is valid for the first time and lists no display", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { configText: "{", modes: { "pixoo-t": { mode: "stop", since: SINCE } } });
+  const { config, state } = d.stack.app.modules;
+  assert.equal((await kept(d))?.mode, "stop", "not while nobody knows the displays");
+  await writeFile(d.stack.configPath, JSON.stringify({ devices: [], scenes: {} }));
+  await config.reload();
+  for (let i = 0; i < 100 && (await kept(d)); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(await kept(d), undefined);
+  await config.addDevice({ name: "pixoo-t", type: "pixoo", ip: d.stack.pixoo.address });
+  await waitFor(() => state.get("pixoo-t"), "set up anew");
+  assert.equal(d.view().desired.mode.value, "play");
+});
+
 test("a play that could not be written is written with the next one", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pixdcon2-modes-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

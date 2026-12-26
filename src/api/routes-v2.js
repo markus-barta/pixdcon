@@ -127,9 +127,10 @@ export const V2_ROUTES = Object.freeze([
     method: "PUT",
     path: "/api/v2/devices/:name/mode",
     summary: "Play, pause, stop. Play while playing re-initialises the display",
-    body: "{mode: 'play'|'pause'|'stop'}",
+    body: "{mode: 'play'|'pause'|'stop', output?: 'drive'|'shadow' what the display was when the mode was given}",
     ok: "DeviceView",
-    errors: "400 invalid_mode, 404 unknown_device, 503 mqtt_offline",
+    errors:
+      "400 invalid_mode, 404 unknown_device, 409 device_replaced, output_changed, 503 mqtt_offline",
     rows: "A-152, B-036 to B-040, B-072",
   },
   {
@@ -400,8 +401,8 @@ export function registerV2Routes(server, deps) {
     "PUT /api/v2/devices/:name/mode": (ctx) =>
       modeCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();
-        keys(body, ["mode"]);
-        return body.mode;
+        keys(body, ["mode", "output"]);
+        return { mode: body.mode, output: body.output };
       }),
     "PUT /api/v2/devices/:name/brightness": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {
