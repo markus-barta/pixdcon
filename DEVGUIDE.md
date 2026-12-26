@@ -177,6 +177,8 @@ pixdcon/
 │       │                            #   (red + triangle up while heating), compact door states, battery filling from its nub;
 │       │                            #   one draw command per frame, one frame per frame_ms (default 1 s)
 │       ├── clock.js                 # Simple HH:MM:SS clock
+│       ├── solar_temperature.js     # The clock of Markus's parents (PIXD-228): temperature, solar yield today, power now, total yield in turn;
+│       │                            #   from two MQTT topics, "--" for a value that is not current
 │       └── test-pattern.js          # Animated dot for display verification
 ├── assets/pixoo/         # 7×7 icons (Nuki states, icons/: PC, PS5, TV)
 ├── tools/                # render-scene.js + scenario/: render a scene from scenario files (also in the image)
