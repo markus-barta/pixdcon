@@ -803,6 +803,7 @@ test("registry lane: a path overlay whose import is slow, then a newer path for 
       MOSQUITTO_HOST: stack.broker.host,
       MQTT_PORT: String(stack.broker.port),
       PIXDCON2_MQTT_ANONYMOUS: "1",
+      PIXDCON2_MQTT_CONTROL: "1",
     },
     { clock, logger: stack.app.logger },
   );
@@ -1019,6 +1020,7 @@ test("interlock order: v1's list held back as a replay and delivered after a liv
       MOSQUITTO_HOST: stack.broker.host,
       MQTT_PORT: String(stack.broker.port),
       PIXDCON2_MQTT_ANONYMOUS: "1",
+      PIXDCON2_MQTT_CONTROL: "1",
     },
     { logger: stack.app.logger },
   );
@@ -1458,6 +1460,72 @@ test("config contract: a consumer failure propagates without labelling valid dis
   assert.equal(config.file().valid, true);
   assert.equal(config.get().devices[0].comment, "outside");
 });
+
+// PIXD-228: a broker without a login (Markus's parents) may bring values to a scene, never a command to a display.
+const COMMANDS = (/** @type {ReturnType<typeof createTopics>} */ topics, /** @type {string} */ stray) => ({
+  [topics.mode("ulanzi-t")]: "stop",
+  [topics.brightnessOverride("ulanzi-t")]: "3",
+  [topics.overlayDeviceScene("ulanzi-t")]: "test-pattern",
+  [topics.overlayDeviceIp("ulanzi-t")]: "127.0.0.1:9",
+  [topics.overlayDeviceEnabled("ulanzi-t")]: "false",
+  [topics.overlayScenePath("value")]: stray,
+  [topics.overlayBlob]: JSON.stringify({ devices: [{ name: "extra", type: "ulanzi", ip: "127.0.0.1:9" }] }),
+  [topics.setting("ulanzi-t", "value", "prefix")]: "hacked",
+});
+const VALUE_SCENE = `export default { name: "value", deviceType: "ulanzi",
+  settingsSchema: { prefix: { type: "string", label: "Prefix", default: "v" } },
+  async init(context) { this.context = context; this.value = "none"; context.mqtt.subscribe("sensor/value", (message) => { this.value = String(message); }); },
+  async destroy(context) { context.mqtt.unsubscribeAll(); },
+  async render(device) { await device.drawCustom({ text: this.context.settings.all().prefix + ":" + this.value }); return 50; } };`;
+
+for (const [name, env, open] of /** @type {Array<[string, Record<string, string>, boolean]>} */ ([
+  ["without a login and without the switch", { PIXDCON2_MQTT_CONTROL: "" }, false],
+  ["with the switch at 0, also with a login", { PIXDCON2_MQTT_CONTROL: "0", MOSQUITTO_PASS: "x" }, false],
+  ["with a word the switch does not know", { PIXDCON2_MQTT_CONTROL: "false", MOSQUITTO_PASS: "x" }, false],
+  ["with a login and without the switch, as at Markus's home", { PIXDCON2_MQTT_CONTROL: "", MOSQUITTO_PASS: "x" }, true],
+]))
+  test(`commands over MQTT ${name}: ${open ? "taken" : "none is taken, stored or live, while the scene's value arrives"}`, async (t) => {
+    const stack = await startStack(t, {
+      env,
+      prepare: async ({ config, dataDir, broker }) => {
+        await writeFile(join(dataDir, "value.mjs"), VALUE_SCENE);
+        await writeFile(join(dataDir, "stray.mjs"), VALUE_SCENE.replaceAll('"none"', '"STRAY"'));
+        config.scenes.value = { path: join(dataDir, "value.mjs") };
+        config.devices.find((/** @type {any} */ device) => device.name === "ulanzi-t").scene = "value";
+        if (!open)
+          for (const [topic, payload] of Object.entries(COMMANDS(createTopics(config.mqtt), join(dataDir, "stray.mjs"))))
+            await broker.inject(topic, payload, { retain: true });
+      },
+    });
+    const { mqtt, overlays, state } = stack.app.modules;
+    const text = () => /** @type {any} */ (stack.awtrix.state().apps["pixdcon_ulanzi-t"])?.text;
+    await until(() => text() === "v:none");
+    if (open) {
+      await stack.broker.inject(stack.app.topics.mode("ulanzi-t"), "stop", { retain: true });
+      await until(() => state.view("ulanzi-t").desired.mode.value === "stop");
+      return;
+    }
+    const before = { view: state.view("ulanzi-t").desired, devices: state.views().length, brightness: stack.awtrix.state().brightness };
+    const commands = COMMANDS(stack.app.topics, join(stack.dataDir, "stray.mjs"));
+    for (const [topic, payload] of Object.entries(commands)) await stack.broker.inject(topic, payload);
+    await stack.broker.inject("sensor/value", "21.5");
+    await until(() => text() === "v:21.5");
+    assert.deepEqual(state.view("ulanzi-t").desired, before.view);
+    assert.equal(state.views().length, before.devices);
+    assert.equal(stack.awtrix.state().brightness, before.brightness);
+    assert.equal(stack.awtrix.state().power, true);
+    assert.deepEqual(overlays.list(), []);
+    assert.deepEqual([...(mqtt?.subscriptions.values() ?? [])].map(({ filter }) => filter), ["sensor/value"], "nothing else is even listened to");
+
+    // The page still commands the display, a reconnect opens nothing, and pixdcon leaves the stored commands alone.
+    assert.equal((await stack.api("/api/v2/devices/ulanzi-t/mode", { method: "PUT", body: { mode: "stop" } })).status, 200);
+    await until(() => stack.awtrix.state().power === false);
+    assert.equal((await stack.api("/api/v2/devices/ulanzi-t/mode", { method: "PUT", body: { mode: "play" } })).status, 200);
+    await until(() => stack.awtrix.state().power === true);
+    for (const [topic, payload] of Object.entries(commands)) assert.equal(stack.broker.retained()[topic], payload);
+    assert.ok(stack.logLines.some((line) => line.includes("No commands over MQTT")));
+    assert.ok(stack.broker.retained()[stack.app.topics.health], "its own status is published");
+  });
 
 /** @param {() => boolean} predicate */
 async function until(predicate) {
