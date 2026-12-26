@@ -1,0 +1,30 @@
+{
+  "name": "solar_temperature--temperature",
+  "scene": "solar_temperature",
+  "deviceType": "ulanzi",
+  "now": "2026-12-26T11:20:00+01:00",
+  "timeZone": "Europe/Vienna",
+  "settings": {},
+  "mqtt": [
+    {
+      "topic": "esp32-3/ds18b20/temperature",
+      "payload": {
+        "0": 35.875,
+        "1": -3.4375,
+        "2": 17.5,
+        "rssi": -52
+      }
+    },
+    {
+      "topic": "home/hsb8/solar/status",
+      "payload": {
+        "power_w": 1840,
+        "today_kwh": 3.62,
+        "total_kwh": 92515
+      }
+    }
+  ],
+  "http": [],
+  "frames": 1,
+  "note": "In blue it reads -3.4 with a cream °C at the right edge."
+}

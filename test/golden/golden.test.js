@@ -85,6 +85,7 @@ test("harness: every scene loads in the controller's process", async (t) => {
     "ulanzi/clock.js",
     "ulanzi/clock_with_homestats.js",
     "ulanzi/clock_with_homestats2.js",
+    "ulanzi/solar_temperature.js",
     "ulanzi/test-pattern.js",
     "pixoo/home.js",
     "pixoo/home2.js",
@@ -181,6 +182,18 @@ for (const state of [
 ]) {
   test(`clock_with_homestats2--${state}`, async (t) => {
     await goldenCase(t, `clock_with_homestats2--${state}`);
+  });
+}
+// PIXD-228: the clock of Markus's father, one picture per page
+for (const state of [
+  "temperature",
+  "solar-today-under-the-limit",
+  "solar-now-over-the-limit",
+  "solar-all-time",
+  "solar-now-without-data",
+]) {
+  test(`solar_temperature--${state}`, async (t) => {
+    await goldenCase(t, `solar_temperature--${state}`);
   });
 }
 // Pixoo64 (64×64 picture)

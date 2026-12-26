@@ -1,0 +1,22 @@
+{
+  "name": "solar_temperature--solar-now-without-data",
+  "scene": "solar_temperature",
+  "deviceType": "ulanzi",
+  "now": "2026-12-26T11:20:14+01:00",
+  "timeZone": "Europe/Vienna",
+  "settings": {},
+  "mqtt": [
+    {
+      "topic": "esp32-3/ds18b20/temperature",
+      "payload": {
+        "0": 35.875,
+        "1": -3.4375,
+        "2": 17.5,
+        "rssi": -52
+      }
+    }
+  ],
+  "http": [],
+  "frames": 1,
+  "note": "Two grey dashes stand before a cream W, because no solar value has come."
+}

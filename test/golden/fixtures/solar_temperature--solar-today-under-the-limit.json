@@ -1,0 +1,30 @@
+{
+  "name": "solar_temperature--solar-today-under-the-limit",
+  "scene": "solar_temperature",
+  "deviceType": "ulanzi",
+  "now": "2026-12-26T11:20:07+01:00",
+  "timeZone": "Europe/Vienna",
+  "settings": {},
+  "mqtt": [
+    {
+      "topic": "esp32-3/ds18b20/temperature",
+      "payload": {
+        "0": 35.875,
+        "1": -3.4375,
+        "2": 17.5,
+        "rssi": -52
+      }
+    },
+    {
+      "topic": "home/hsb8/solar/status",
+      "payload": {
+        "power_w": 1840,
+        "today_kwh": 3.62,
+        "total_kwh": 92515
+      }
+    }
+  ],
+  "http": [],
+  "frames": 1,
+  "note": "In red it reads 3.6 with a cream kWh, because the day has not passed 5 kWh yet."
+}
