@@ -286,7 +286,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221):"
     },
     {
-      "site": "web/js/pages/device.js:159",
+      "site": "web/js/pages/device.js:163",
       "id": "then:before.then#1",
       "input": "the answer, or the failure, of the change of the screen times on its way",
       "metadata": "the slot of the display's life, and the path and resource captured when it was given",
@@ -294,7 +294,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221):"
     },
     {
-      "site": "web/js/pages/device.js:165",
+      "site": "web/js/pages/device.js:170",
       "id": "then:asked.then#1",
       "input": "a change of the screen times ended: the pair it saved, or nothing when it did not",
       "metadata": "the slot of the display's life, and the path and resource captured when it was given",
@@ -302,7 +302,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-223): turned off right after"
     },
     {
-      "site": "web/js/pages/device.js:168",
+      "site": "web/js/pages/device.js:173",
       "id": "then:through.then#1",
       "input": "a change of the screen times ended, whatever became of it",
       "metadata": "the slot of the hours in the display's life and the change itself, captured when it was given",

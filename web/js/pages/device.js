@@ -142,7 +142,8 @@ const changing = new Map();
  * A mode, or another change of the screen times, given while one is on its
  * way waits for its answer: the click on Stop that leaves the times is meant
  * for the new ones, and two requests may arrive in either order. What waited
- * is not sent to a display that took the name meanwhile (PIXD-223).
+ * is not sent to a display that took the name meanwhile, nor a mode that was
+ * given to the preview to the display itself, or the other way round (PIXD-223).
  *
  * @template T
  * @param {string} control
@@ -155,9 +156,13 @@ function inTurn(control, ask, current, pair) {
   const changes = control === "screenHours" || control === "screenTimes";
   const slot = slotOf("screenHours") ?? "";
   const before = changes || control === "mode" ? changing.get(slot) : null;
+  const device = name;
+  const output = () => getState().devices.get(device)?.desired?.output;
+  const given = output();
   const asked = before
     ? before.then((saved) => {
         if (!current()) throw new Error("The display was replaced");
+        if (control === "mode" && output() !== given) throw new Error("The display was changed between preview only and driven meanwhile");
         return ask(saved);
       })
     : ask();
@@ -225,20 +230,15 @@ function chooseScene(scene) {
 /** @param {string} mode */
 function setMode(mode) {
   const to = path("/mode");
-  const device = name;
-  const output = () => getState().devices.get(device)?.desired?.output;
-  // For the display or for its preview, as it is on the page now.
-  const given = output();
+  const resource = `device:${name}`;
   act(
     "mode",
-    async (key) => {
-      if (output() !== given) throw new Error("The display was changed between preview only and driven meanwhile");
-      return request("PUT", to, {
-        resource: `device:${device}`,
+    (key) =>
+      request("PUT", to, {
+        resource,
         key,
         body: { mode },
-      });
-    },
+      }),
     mode === "play" ? "Starting…" : mode === "pause" ? "Pausing…" : "Stopping…",
   );
 }
