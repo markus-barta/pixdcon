@@ -15,8 +15,8 @@
  * part itself (web/frames/frames.js): this page leaves it the slot
  * [data-wall-frames], marks the selected frame's card, and its stylesheet
  * lays that card out as the pane (its device, its commands, its settings by
- * group per tab). So a frame saves, sends and says how it went exactly as
- * on the Devices page. The list of frames comes from the same answer
+ * group per tab). So a frame saves, sends and says how it went by the
+ * frames' own code. The list of frames comes from the same answer
  * (frames/shared.js); this page asks for nothing about them.
  *
  * Not in this version (later phases of PIXD-138): photos on a pixel display,
@@ -419,7 +419,7 @@ function openAdd() {
 // --- what the user does --------------------------------------------------------------------
 
 /** This page's openings, and the edits of its Add form: an add's end clears the form and opens the display only if
- *  neither changed meanwhile (what a person typed since is not wiped; the config page's rule). */
+ *  neither changed meanwhile (what a person typed since is not wiped). */
 let openings = 0;
 let addRevision = 0;
 
@@ -434,8 +434,8 @@ function addReady(form) {
 }
 
 /**
- * Add a display (PIXD-145; it was on Settings and the empty Devices page): POST /api/v2/devices in the slot `add-device`
- * those pages share, so a press on any of them is the same operation. Once added, the admin opens it.
+ * Add a display (PIXD-145): POST /api/v2/devices in the slot `add-device`, kept when the page is left and opened again.
+ * Once added, the admin opens it.
  * @param {HTMLFormElement} form
  */
 function addDisplay(form) {

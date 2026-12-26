@@ -6,7 +6,7 @@
  *
  *   scene:<device>@<epoch>/<incarnation>    a control of one life of a device
  *                                           (scene, mode, brightness, restore,
- *                                           adopt, retry, patch)
+ *                                           adopt, retry, a field of its entry)
  *   settings:<device>/<scene>@<epoch>/<incarnation>   Save, Revert, Clear of a form
  *   load:<device>/<scene>@<epoch>/<incarnation>       the settings values of a scope
  *   preview:<device>/<scene>@<epoch>/<incarnation>   one preview lane outcome

@@ -153,7 +153,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     ["brightness, fixed", () => controls.setBrightness(40), "brightness", "PUT", `${at}/brightness`, { override: 40 }],
     ["brightness, back to the scene", () => controls.setBrightness(null), "brightness", "PUT", `${at}/brightness`, { override: null }],
     ["return to your choice (PIXD-141)", () => controls.returnToChoice(), "restore", "DELETE", `${at}/scene-overlay`, undefined],
-    ["add to config.json, in the slot System shares", () => controls.adopt(), "adopt", "POST", `${at}/adopt`, {}],
+    ["add to config.json", () => controls.adopt(), "adopt", "POST", `${at}/adopt`, {}],
     ["name", () => controls.patch("displayName", "Pixoo"), "displayName", "PATCH", at, { displayName: "Pixoo" }],
     ["room", () => controls.patch("room", "Bad"), "room", "PATCH", at, { room: "Bad" }],
     ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],
@@ -177,7 +177,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
   assert.equal((pane.match(/\bstart\(/g) ?? []).length, 1, "every control is the one start() of ops.js: ignored while its slot is busy");
   assert.match(pane, /start\(key, async \(\) => applyAnswer\(await send\(key\)\), \{/, "every answer goes through the store's fence");
   assert.equal((pane.match(/\brequest\(/g) ?? []).length, (pane.match(/\(key\) =>\s*request\(/g) ?? []).length, "no request outside a control's operation");
-  // Add a display (PIXD-145), in the slot System's Add shares, is the page's only action.
+  // Add a display (PIXD-145) is the page's only action.
   assert.match(page, /"add-device",[\s\S]*?applyAnswer\(\s*await request\("POST", "\/api\/v2\/devices"/);
   for (const call of [/\bstart\(/g, /applyAnswer\(/g, /\brequest\(/g]) assert.equal((page.match(call) ?? []).length, 1, String(call));
 });
@@ -588,11 +588,10 @@ test("PIXD-191: a choice of one among a few has one look: a tinted track and the
   assert.doesNotMatch(`${page}${pane}`, /role="radiogroup"/, "no second look beside it");
 });
 
-test("PIXD-191: the card pages share one rule each for the way back, a section's card and its heading line; a group's label and a row's label are the frames'", async () => {
+test("PIXD-191: the card pages share one rule each for a section's card and its heading line; a group's label and a row's label are the frames'", async () => {
   const [app, admin, frames] = await Promise.all([web("app.css"), web("admin.css"), web("frames/frames.css")]);
   // Written once (they were written per page, and the heading note's alignment had begun to differ).
   for (const [rule, selector] of /** @type {const} */ ([
-    [".crumb{display:inline-flex;", ":is(.p-config,.p-raw) .crumb{"],
     [".sec{margin-top:16px;padding:20px 24px 22px;", ":is(.p-config,.p-health) .sec{"],
     [".sec-h{display:flex;align-items:baseline;gap:16px;padding-bottom:10px;border-bottom:1px solid var(--line)}", ":is(.p-config,.p-health) .sec-h{"],
     [".sec-h .t3{font-size:12px;margin-left:auto;text-align:right}", ":is(.p-config,.p-health) .sec-h .t3{"],
@@ -618,7 +617,7 @@ test("PIXD-191: the card pages share one rule each for the way back, a section's
   assert.match(frames, /\.fs-label\{display:block;font-size:13px;line-height:18px;font-weight:500\}/);
   assert.match(app, /\n {2}\.fr \.hint2\{display:block;font-size:12px;line-height:16px;font-weight:400;color:var\(--text-3\)\}/);
   // A table in a card and Health's key/value rows end without a line into the card's edge; a row's line is unbroken.
-  assert.ok(app.includes(":is(.p-config,.p-health) :is(.ct-row,.st-row,.ht-row):last-child{border-bottom:0}"));
+  assert.ok(app.includes(":is(.p-config,.p-health) :is(.st-row,.ht-row):last-child{border-bottom:0}"));
   assert.match(app, /\n {2}\.kv\{display:grid;grid-template-columns:140px minmax\(0,1fr\);gap:0;/);
   assert.match(app, /\n {2}\.kv dt\{padding-right:20px;color:var\(--text-3\)\}\n {2}\.kv dt:last-of-type,\.kv dd:last-of-type\{border-bottom:0\}/);
   assert.match(app, /\n {2}\.p-health \.kv\{grid-template-columns:108px minmax\(0,1fr\)\}\n {2}\.p-health \.kv dt\{padding-right:12px\}/, "narrow: the same, with less room");
@@ -729,16 +728,9 @@ test("PIXD-219 (first PIXD-191): every frame's page holds from a phone to a wide
   assert.ok(admin.includes('.adm-fslot:not([data-admin-tab="advanced"]) .p-frames :is(.fc-facts,.fc-remove){display:none}'));
 });
 
-test("PIXD-191: small things said once: a title's sentence on its baseline, a link inside a sentence", async () => {
-  const [app, config] = await Promise.all([web("app.css"), web("js/pages/config.js")]);
+test("PIXD-191: small things said once: a title's sentence on its baseline", async () => {
+  const app = await web("app.css");
   // The sentence beside a page's title stands on the title's baseline with or without an icon before it.
   assert.match(app, /\n\.head\{display:flex;align-items:baseline;gap:16px;margin:0 0 20px;min-height:36px\}/);
   assert.match(app, /\n\.head \.sub\{[^}]*display:flex;align-items:baseline;gap:6px\}\n\.head \.sub > :is\(\.i,\.dot\)\{align-self:center\}/);
-  // A link inside a sentence is a word of it; the two the pages write carry no size of their own, and the one in
-  // a reserved slot (a flex row) is one item with its sentence, so its full stop follows it.
-  assert.ok(app.includes(":is(.t3,.slot > span) > a.link{display:inline;height:auto;padding:0;font-size:inherit}"));
-  assert.equal(times(config, '<a class="link" href="#/config/raw">raw config.json</a>.'), 2);
-  assert.doesNotMatch(config, /class="link" style=/);
-  assert.match(config, /`<span>Name, type and IP address, and removing the device: in the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span>`/);
-  assert.match(config, /To remove a device or change its IP or type, use the <a class="link" href="#\/config\/raw">raw config\.json<\/a>\.<\/span><\/div>/);
 });

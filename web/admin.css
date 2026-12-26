@@ -216,7 +216,7 @@
 
 /* ---- a frame's pane: the frames part's card, by tab ---- */
 .adm-fslot .p-frames{margin-top:0}
-/* The part's heading and album are the Devices page's; what it says of a failure stays: its message line (a frame
+/* The part's heading is this page's and its album is on Photos; what it says of a failure stays: its message line (a frame
    not removed, an album not saved) and its status line when pixdcon does not answer. */
 .adm-fslot .p-frames :is(.fx-load,.fx-empty,.fx-album,.ga){display:none}
 .adm-fslot .p-frames .fx-h h2,.adm-fslot .p-frames .fx-h .sub:not(.bad){display:none}
