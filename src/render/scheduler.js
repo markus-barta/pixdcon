@@ -305,7 +305,8 @@ export class Scheduler {
       });
       this.plugRecoveries.set(name, plugRecovery);
     }
-    const loop = new RenderLoop({ device: { ...device, output: device.output.mode }, driver: driverView, createSurface: this.deps.factories.createSurface, scenes: this.deps.scenes, health, previews, report, mqtt: this.deps.mqtt, clock: this.deps.clock, logger: this.deps.logger, probeIntervalMs: () => this.deps.runtime.get().health.probeIntervalMs, pastDay: () => this.deps.state.get(name)?.history?.day ?? null, plugRecovery }, target);
+    const loop = new RenderLoop({ device: { ...device, output: device.output.mode }, driver: driverView, createSurface: this.deps.factories.createSurface, scenes: this.deps.scenes, health, previews, report, mqtt: this.deps.mqtt, clock: this.deps.clock, logger: this.deps.logger, probeIntervalMs: () => this.deps.runtime.get().health.probeIntervalMs, pastDay: () => this.deps.state.get(name)?.history?.day ?? null, plugRecovery,
+      shared: () => [...this.expected.values()].some((other) => other.name !== name && other.enabled && other.output.mode === "drive" && other.address === device.address) }, target);
     const record = { device, token, driver, loop, stopFeed: () => {} };
     this.runtimes.set(name, record);
     this.retryAfter.delete(name);

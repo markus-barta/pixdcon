@@ -116,6 +116,7 @@ export const LOOP_DEFAULTS = Object.freeze({
  * @property {() => number} [probeIntervalMs] effective health config; default 10000
  * @property {() => string|null} [pastDay] the past day chosen for the display now, null for today
  * @property {PlugRecovery} [plugRecovery] scheduler-owned debt survives runtime replacement
+ * @property {() => boolean} [shared] another device entry drives the same display
  */
 
 export class RenderLoop {
@@ -154,8 +155,12 @@ export class RenderLoop {
     // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
     // that may have been the loop before this one, and the morning passed while pixdcon was down.
     this.dark = !!deps.device.screenTimes;
-    /** The last probe: the display itself said that its screen is on. */
+    /** The last probe found the screen on although it should be dark. */
     this.lit = false;
+    /** Black for a stop was refused; said once until it is taken. */
+    this.blankFailed = false;
+    /** When a quiet display is probed next. A command that cuts the wait short does not put it off. @type {number|null} */
+    this.probeAt = null;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
@@ -357,11 +362,21 @@ export class RenderLoop {
     return elapsed;
   }
 
+  /** Nothing should be seen on the display, and no other device entry may be showing something on it. */
+  get wantsDark() { return (this.target.mode === "stop" || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
+
   async probe() {
     try {
+      const dark = this.wantsDark;
       const answer = await this.driver.probe();
       if (!this.running) return false;
-      this.lit = answer.screenOn === true;
+      const lit = dark && this.wantsDark && answer.screenOn === true;
+      if (lit) {
+        // On again without us, or never off: the next round turns it off. One line, also for a display that never goes dark.
+        if (!this.lit) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: lit although it should be dark; turning it off`);
+        this.quietKey = "";
+      }
+      this.lit = lit;
       this.deps.health.contactOk(this.deps.device.name);
       return true;
     } catch (error) {
@@ -426,7 +441,8 @@ export class RenderLoop {
         if (target.mode === "pause" && this.instance && !this.deps.scenes.isCurrent(this.instance)) this.pausedFrame = false;
         this.deps.health.expect(this.deps.device.name, { framesDue: target.mode === "play" && custom, hasScene: !!target.scene });
         try {
-          if (target.mode !== "stop") await this.applyBrightness();
+          // Black first gets dark, then its level: a level that is refused must not leave it lit.
+          if (target.mode !== "stop" && target.scene !== "builtin:black") await this.applyBrightness();
           if (!this.running || version !== this.version) continue;
           if (this.instance && this.instance.scene !== target.scene) {
             const old = this.instance; this.instance = null; await this.deps.scenes.release(old);
@@ -437,8 +453,11 @@ export class RenderLoop {
             if (this.quietKey !== key) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
               this.reinit = this.dark = true;
-              try { await this.driver.blank(); this.showsPast = false; }
-              catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
+              try { await this.driver.blank(); this.showsPast = this.blankFailed = false; }
+              catch (error) {
+                if (!this.blankFailed) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`);
+                this.blankFailed = true;
+              }
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
@@ -464,6 +483,10 @@ export class RenderLoop {
               if (this.showsPast) this.putBlack();
               this.quietKey = key; this.reinit = this.showsPast = false;
               this.errors = 0;
+            }
+            if (target.scene === "builtin:black") {
+              await this.applyBrightness();
+              if (!this.running || version !== this.version) continue;
             }
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
@@ -511,6 +534,7 @@ export class RenderLoop {
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
             this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
+            this.lit = false; this.probeAt = null;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));
@@ -519,11 +543,11 @@ export class RenderLoop {
             await this.sleep(Math.max(1, wait));
             continue;
           }
-          const lit = this.lit;
-          if (await this.sleep(this.probeInterval()) && await this.probe() && this.lit && (target.mode === "stop" || target.scene === "builtin:black")) {
-            // Turned off once, and on again without us. One line, also for a display that never goes dark.
-            if (!lit) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: lit although it should be dark; turned off again`);
-            this.quietKey = "";
+          const now = this.deps.clock.now();
+          this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
+          if (this.probeAt <= now || await this.sleep(this.probeAt - now)) {
+            this.probeAt = null;
+            await this.probe();
           }
         } catch (error) {
           if (!this.running) break;
