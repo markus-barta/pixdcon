@@ -103,6 +103,7 @@ import { ScreenTimes } from "./screen-times.js";
 /** @typedef {import("../types.js").EffectiveState} EffectiveState */
 /** @typedef {import("../types.js").PlaybackMode} PlaybackMode */
 /** @typedef {{device: string, layer: import("../types.js").SceneLayer, generation: number}} SuppressionEvent */
+/** A command as it came in. @typedef {{at: number, incarnation: number|null}} Given incarnation null: no such display then */
 
 /**
  * @typedef {object} StateStoreDeps
@@ -131,6 +132,8 @@ export class StateStore extends EventEmitter {
     this.choices = new Map();
     /** @type {Map<string, {mode?: PlaybackMode, brightness?: number|null, at: string}>} */
     this.localControls = new Map();
+    /** @type {Set<string>} Displays with screen times whose mode the broker has yet to tell again (overlay-service.js awaitedMode). */
+    this.awaiting = new Set();
     /** @type {Map<string, number>} */
     this.tokens = new Map();
     /** @type {Map<string, ReturnType<typeof commandLane>>} */
@@ -209,9 +212,16 @@ export class StateStore extends EventEmitter {
     };
     // Whoever stops a display that was turned on by hand: a later play from
     // elsewhere does not bring it back in the dark hours (PIXD-221).
-    /** @param {{device: string}} event */
-    const stoppedOutside = ({ device }) => {
-      if (this.active && this.screenTimes.release(device)) this.compute(device);
+    // One the broker tells from its store may be older than a play still on
+    // its way here, which then stands (PIXD-223).
+    /** @param {{device: string, replay: boolean}} event */
+    const stoppedOutside = ({ device, replay }) => {
+      if (this.active && this.screenTimes.release(device, { sure: replay }))
+        this.compute(device);
+    };
+    const brokerRead = () => {
+      if (!this.active) return;
+      for (const name of [...this.awaiting]) this.compute(name);
     };
     const registryChanged = () => {
       if (!this.active) return;
@@ -224,15 +234,18 @@ export class StateStore extends EventEmitter {
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
     this.deps.overlays.on("stop", stoppedOutside);
+    this.deps.overlays.on("settled", brokerRead);
     this.deps.scenes.on("changed", registryChanged);
     this.deps.config.on("file", fileChanged);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtimeChanged),
       () => this.deps.overlays.off("changed", overlayChanged),
       () => this.deps.overlays.off("stop", stoppedOutside),
+      () => this.deps.overlays.off("settled", brokerRead),
       () => this.deps.scenes.off("changed", registryChanged),
       () => this.deps.config.off("file", fileChanged),
     );
+    this.restoreModes();
     runtimeChanged({ effective: this.deps.runtime.get() });
     for (const event of this.earlySuppressions.splice(0))
       this.retireSuppression(event);
@@ -661,16 +674,40 @@ export class StateStore extends EventEmitter {
   }
 
   /**
-   * A mode command at the moment it is given: what it means for a display
+   * When, and to which life of the display, a command is given: it may wait
+   * for its turn, and the display may be another one by then.
+   *
+   * @param {string} name
+   * @returns {Given}
+   */
+  given(name) {
+    return {
+      at: this.deps.clock.now(),
+      incarnation: this.states.get(name)?.incarnation ?? null,
+    };
+  }
+
+  /**
+   * @param {string} name @param {Given} given
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 device_replaced
+   */
+  stillGiven(name, { incarnation }) {
+    if (incarnation !== null) this.stillCurrent(name, incarnation);
+  }
+
+  /**
+   * A mode command in the order it was given: what it means for a display
    * outside its screen times (PIXD-221) is settled here, before it waits for
    * its turn. The answer goes to setMode().
    *
    * @param {string} name
    * @param {PlaybackMode} mode
+   * @param {Given} [given] given() when the command came in, when that was earlier than this call: its minute counts, in the hours that are set by now
    * @returns {import("./screen-times.js").Press|null}
    */
-  pressMode(name, mode) {
-    const press = this.screenTimes.press(name, mode !== "stop");
+  pressMode(name, mode, given = this.given(name)) {
+    this.stillGiven(name, given);
+    const press = this.screenTimes.press(name, mode !== "stop", given.at);
     if (press && !press.hand) this.compute(name);
     return press;
   }
@@ -685,11 +722,13 @@ export class StateStore extends EventEmitter {
    * @param {string} name
    * @param {PlaybackMode} mode
    * @param {import("./screen-times.js").Press|null} [press] pressMode() when the command was given, when that was earlier than this call
+   * @param {Given} [given] as for pressMode()
    * @returns {Promise<DeviceView>}
    * @throws {import("../core/errors.js").HttpError} 400 invalid_mode, 404 unknown_device, 503 mqtt_offline while a configured broker is not connected
    */
-  async setMode(name, mode, press = this.pressMode(name, mode)) {
+  async setMode(name, mode, press = this.pressMode(name, mode), given = this.given(name)) {
     return this.command(name, async () => {
+      this.stillGiven(name, given);
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
           400,
@@ -722,8 +761,66 @@ export class StateStore extends EventEmitter {
           previous: state.desired,
           changed: ["mode"],
         });
+      await this.keepMode(name, mode);
+      this.stillCurrent(name, state.incarnation);
       return this.view(name);
     });
+  }
+
+  /**
+   * Without a broker nothing else holds a stop or a pause over a restart:
+   * config.json does (`keptMode`, PIXD-223). A display that is stopped is
+   * stopped also when that cannot be saved.
+   *
+   * @param {string} name
+   * @param {PlaybackMode} mode
+   */
+  async keepMode(name, mode) {
+    const state = this.require(name);
+    if (this.deps.overlays.deps.mqtt || state.runtime.output.mode !== "drive")
+      return;
+    const saved = this.deps.config
+      .get()
+      .devices.find((device) => device.name === name);
+    if (!saved || (mode === "play" && !saved.keptMode)) return;
+    const kept =
+      mode === "play"
+        ? null
+        : { mode, since: new Date(this.deps.clock.now()).toISOString() };
+    try {
+      await this.deps.config.updateDevice(name, (device) => {
+        this.stillCurrent(name, state.incarnation);
+        if (kept) device.keptMode = kept;
+        else delete device.keptMode;
+      });
+    } catch (error) {
+      this.deps.logger.warn(
+        `[State] ${name}: ${mode} is not kept over a restart: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /** What keepMode() saved, at the start and without a broker, which would tell it otherwise. */
+  restoreModes() {
+    if (this.deps.overlays.deps.mqtt) return;
+    for (const { name, keptMode } of this.deps.config.get().devices)
+      if (keptMode && this.deps.runtime.device(name)?.output.mode === "drive")
+        this.localControls.set(name, {
+          mode: keptMode.mode,
+          at: keptMode.since,
+        });
+  }
+
+  /**
+   * get(), with the clock as it is now: for something that is built on it,
+   * as the clock may have jumped since the last look (PIXD-223).
+   *
+   * @param {string} name
+   * @returns {DeviceState|undefined}
+   */
+  getNow(name) {
+    if (this.states.has(name)) this.compute(name);
+    return this.get(name);
   }
 
   /**
@@ -902,6 +999,7 @@ export class StateStore extends EventEmitter {
       this.tokens.delete(name);
       this.history.drop(name);
       this.screenTimes.drop(name);
+      this.awaiting.delete(name);
       this.emit("device-removed", { name, incarnation: old.incarnation });
     }
     for (const device of devices) {
@@ -988,6 +1086,14 @@ export class StateStore extends EventEmitter {
       name,
       device.screenTimes ?? null,
     );
+    // Their hours may begin while the broker is still telling its store.
+    const mode =
+      controls.mode ??
+      (screenTimes
+        ? skeletonRead(() => this.deps.overlays.awaitedMode(name), null)
+        : null);
+    if (mode && mode !== controls.mode) this.awaiting.add(name);
+    else this.awaiting.delete(name);
     /** @type {import("../types.js").DesiredState} */
     const desired = {
       scene,
@@ -1002,11 +1108,11 @@ export class StateStore extends EventEmitter {
       },
       mode: local?.mode
         ? { value: local.mode, source: "ui", since: local.at }
-        : controls.mode
+        : mode
           ? {
-              value: controls.mode.value,
+              value: mode.value,
               source: "mqtt",
-              since: controls.mode.record.receivedAt,
+              since: mode.record.receivedAt,
             }
           : {
               value: "play",

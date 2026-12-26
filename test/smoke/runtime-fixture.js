@@ -174,6 +174,7 @@ export async function rig(t, options = {}) {
   const states = new Map(devices.map((/** @type {any} */ d) => [d.name, { desired: desiredOf(d) }]));
   const state = Object.assign(new EventEmitter(), {
     get: (/** @type {string} */ name) => states.get(name),
+    getNow: (/** @type {string} */ name) => states.get(name),
     runtimeStarted(/** @type {string} */ name, /** @type {number} */ token) { tokens.set(name, token); },
     reportEffective(/** @type {string} */ name, /** @type {any} */ patch, /** @type {number} */ token) { reports.push({ name, patch, token }); state.emit("reported", { name, patch, token }); },
     reportHealth(/** @type {string} */ name, /** @type {any} */ view) { healthReports.push({ name, view }); },

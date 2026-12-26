@@ -98,6 +98,8 @@
  * @property {"on"|"off"|"by_hand"} now off: outside its hours, so dark. by_hand: outside its hours too, but turned on by hand; until `from`
  */
 
+/** @typedef {{mode: "stop"|"pause", since: IsoTime}} KeptMode */
+
 /**
  * One device entry of config.json after normalisation. The v1 keys keep their
  * names and meaning (matrix A-042 to A-057); `enabled`, `output` and
@@ -121,6 +123,7 @@
  * @property {boolean} enabled default true; false keeps the entry in the file and does not start the device (A-075)
  * @property {OutputMode|null} output what the file asks for; null = not said, the default applies. The output in effect is `EffectiveDevice.output` (one resolved policy).
  * @property {ScreenTimes|null} screenTimes the hours the display is on (PIXD-221); null = always
+ * @property {KeptMode|null} keptMode a stop or a pause given by hand while no broker is configured, for the next start (PIXD-223); null = plays
  * @property {{granular?: SceneSuppression, blob?: SceneSuppression}} supersedes bookkeeping written together with a UI choice, one entry per scene layer; only suppressions whose clear is not confirmed yet are in the file
  */
 

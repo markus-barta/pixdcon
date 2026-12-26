@@ -335,8 +335,9 @@ export function registerV2Routes(server, deps) {
       await deps.config.addDevice(entry);
       return { status: 201, body: deps.state.view(entry.name) };
     },
-    "PATCH /api/v2/devices/:name": (ctx) =>
-      inOrder(deps, ctx.params.name, () => deviceCommand(deps, ctx.params.name, async () => {
+    "PATCH /api/v2/devices/:name": (ctx) => {
+      const given = deps.state.given(ctx.params.name);
+      return inOrder(deps, ctx.params.name, () => deviceCommand(deps, ctx.params.name, async () => {
         const view = deps.state.view(ctx.params.name);
         if (view.origin === "blob")
           throw new HttpError(
@@ -348,6 +349,8 @@ export function registerV2Routes(server, deps) {
         const patch = devicePatch(body);
         if (replaces !== undefined && replaces !== null) timesOf(replaces, "replaces");
         await deps.config.updateDevice(ctx.params.name, (device) => {
+          // Not to another display that has the name by now.
+          deps.state.stillGiven(ctx.params.name, given);
           // Made to other hours than the saved ones: nobody has seen what it would undo.
           const saved = device.screenTimes ?? null;
           if (replaces !== undefined && !sameTimes(saved, replaces) && !sameTimes(saved, patch.screenTimes))
@@ -367,7 +370,8 @@ export function registerV2Routes(server, deps) {
                 : value;
         });
         return deps.state.view(ctx.params.name);
-      })),
+      }));
+    },
     "PUT /api/v2/devices/:name/scene": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();

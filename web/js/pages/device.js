@@ -105,7 +105,8 @@ let filledFor = "";
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
  * `was`: what was saved when it was typed, or what someone else saved since, once the page has `told` it.
- * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean}>}
+ * `switched`: hours, and the screen times were turned on or off here since: they go with them.
+ * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean, switched?: boolean}>}
  */
 const typed = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
@@ -134,25 +135,33 @@ function slotOf(control, view = getState().devices.get(name)) {
 /** @param {keyof typeof SLOTS} control @param {any} view */
 const opOf = (control, view) => op(slotOf(control, view) ?? "");
 
-/** Changes of the screen times on their way, by the slot of the display's life. @type {Map<string, Promise<unknown>>} */
+/** Changes of the screen times on their way, by the slot of the display's life: the pair each saved, undefined when it did not. @type {Map<string, Promise<string|undefined>>} */
 const changing = new Map();
 
 /**
  * A mode, or another change of the screen times, given while one is on its
  * way waits for its answer: the click on Stop that leaves the times is meant
- * for the new ones, and two requests may arrive in either order.
+ * for the new ones, and two requests may arrive in either order. What waited
+ * is not sent to a display that took the name meanwhile (PIXD-223).
  *
  * @template T
  * @param {string} control
- * @param {() => Promise<T>} ask
+ * @param {(saved?: string) => Promise<T>} ask saved: the pair the change before this one saved
+ * @param {() => boolean} current the operation still belongs to its display
+ * @param {string} [pair] of a change of the screen times: the pair it saves
  * @returns {Promise<T>}
  */
-function inTurn(control, ask) {
+function inTurn(control, ask, current, pair) {
   const changes = control === "screenHours" || control === "screenTimes";
   const slot = slotOf("screenHours") ?? "";
   const before = changes || control === "mode" ? changing.get(slot) : null;
-  const asked = before ? before.then(ask) : ask();
-  if (changes) changing.set(slot, asked.catch(() => {}));
+  const asked = before
+    ? before.then((saved) => {
+        if (!current()) throw new Error("The display was replaced");
+        return ask(saved);
+      })
+    : ask();
+  if (changes) changing.set(slot, asked.then(() => pair, () => undefined));
   return asked;
 }
 
@@ -162,19 +171,20 @@ function inTurn(control, ask) {
  * the slot's current operation.
  *
  * @param {keyof typeof SLOTS} control
- * @param {(key: string) => Promise<import("../api.js").Answer>} ask the request, with the slot as its control key; it may be sent later (inTurn), when the page shows another display
+ * @param {(key: string, saved?: string) => Promise<import("../api.js").Answer>} ask the request, with the slot as its control key; it may be sent later (inTurn), when the page shows another display
  * @param {string} busyText
  * @param {any} [value] what was asked for: the choice that says "Switching…"
  * @param {{owns?: Record<string, () => unknown>, effects?: Record<string, string[]>, retireOnChange?: boolean}} [more] what else the operation belongs to
+ * @param {string} [pair] for inTurn()
  */
-function act(control, ask, busyText, value, more = {}) {
+function act(control, ask, busyText, value, more = {}, pair) {
   const key = slotOf(control);
   if (!key) return;
-  const send = (/** @type {string} */ slot) => inTurn(control, () => ask(slot));
+  const send = (/** @type {string} */ slot, /** @type {() => boolean} */ current) => inTurn(control, (saved) => ask(slot, saved), current, pair);
   const settled = () => {
     if (sliding?.key === key) sliding = null;
   };
-  start(key, async () => applyAnswer(await send(key)), {
+  start(key, async (current) => applyAnswer(await send(key, () => current())), {
     device: name,
     label: busyText,
     value,
@@ -289,24 +299,29 @@ function patch(field, value) {
   const to = path("");
   const held = typed.get(slotOf(field) ?? "");
   if (held) held.sent = true;
-  // Of the screen times: the pair this change is made to.
-  const was = () => held?.was ?? pairText(getState().devices.get(device)?.screenTimes);
+  // Of the screen times: the pair this change is made to, as it stands on the page now. Someone else's that comes while it waits is not undone unseen.
+  const seen = held?.was ?? pairText(getState().devices.get(device)?.screenTimes);
+  const hours = field === "screenTimes" ? typed.get(slotOf("screenHours") ?? "") : null;
+  if (hours) hours.switched = true;
   act(
     field,
-    (key) =>
+    (key, saved) =>
       request("PATCH", to, {
         resource: `device:${device}`,
         key,
-        body: patchBody(field, value, was()),
+        body: patchBody(field, value, saved ?? seen),
       }).catch((error) => {
         // Told what someone else saved: "Save mine instead" replaces exactly that.
-        if (held && error.extra?.screenTimes) {
+        if (held && error.code === "changed_meanwhile") {
           held.was = pairText(error.extra.screenTimes);
           held.told = true;
         }
         throw error;
       }),
     "Saving…",
+    undefined,
+    {},
+    field === "screenHours" ? String(value) : field === "screenTimes" ? pairText(value ? FIRST_TIMES : null) : undefined,
   );
 }
 
@@ -326,8 +341,8 @@ function patchBody(field, value, was) {
   }
 }
 
-/** @param {string} text "HH:MM HH:MM" @returns {{from: string, to: string}} */
-const pairOf = (text) => ({ from: text.split(" ")[0], to: text.split(" ")[1] });
+/** @param {string} text "HH:MM HH:MM", or nothing but the space between them @returns {{from: string, to: string}|null} */
+const pairOf = (text) => (text.trim() ? { from: text.split(" ")[0], to: text.split(" ")[1] } : null);
 
 /** @param {{from: string, to: string}|null|undefined} times @returns {string} */
 const pairText = (times) => `${times?.from ?? ""} ${times?.to ?? ""}`;
@@ -717,13 +732,6 @@ function drawFields(state, view) {
   /** @type {HTMLElement} */ (root.querySelector(".adm-unlisted")).hidden = listed;
   setHtml(root.querySelector("datalist"), rooms.map((room) => `<option value="${esc(room)}"></option>`).join(""));
   /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="pollMs"]')).hidden = view.type !== "ulanzi";
-  /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !view.screenTimes;
-  // Turned off: what was typed in them, and what became of it, goes with the hours.
-  if (!view.screenTimes) {
-    const slot = String(slotOf("screenHours", view));
-    typed.delete(slot);
-    forgetIdle((key) => key === slot);
-  }
   // No other hours while they are being turned off: they would turn them on again.
   let switching = false;
   for (const field of FIELDS) {
@@ -732,6 +740,16 @@ function drawFields(state, view) {
     if (field === "screenTimes") switching = own.busy;
     const locked = own.busy || !listed || (field === "screenHours" && switching);
     const slot = slotOf(field, view) ?? "";
+    if (field === "screenHours") {
+      // Turned off: what was typed in them, and what became of it, goes with the hours. Unless someone else turned them off while it was on its way.
+      const mine = typed.get(slot);
+      const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (own.busy || own.failure));
+      /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !stays;
+      if (!stays) {
+        typed.delete(slot);
+        forgetIdle((key) => key === slot);
+      }
+    }
     // Saved: by this field, or by someone else to the same words.
     if (!own.busy && !own.failure && typed.get(slot)?.sent) typed.delete(slot);
     if (isSwitch(field)) {
@@ -1108,8 +1126,8 @@ function commit(known, input) {
   const view = getState().devices.get(name);
   // A value typed for another life of the display (pixdcon restarted, the display replaced) is not sent to this one.
   if (!view || filledFor !== lifeOf(view)) return;
-  // The screen times were turned off meanwhile: there is nothing left to change.
-  if (known === "screenHours" && !view.screenTimes) {
+  // The screen times were turned off meanwhile, and what was typed went with them: there is nothing left to change.
+  if (known === "screenHours" && !view.screenTimes && !typed.has(String(slotOf(known, view)))) {
     unedited(known, view);
     return;
   }
@@ -1259,6 +1277,9 @@ export const page = {
     // an operation that runs keeps its slot, and its outcome is said when it
     // comes. A failed end of a preview stays until it is retried or replaced,
     // and a field's refusal as long as the field still holds what was refused.
+    // Hours refused because someone else turned the screen times off: that was said at the last opening.
+    const known = getState().devices.get(name);
+    if (known && !known.screenTimes && typed.get(String(slotOf("screenHours", known)))?.told) typed.delete(String(slotOf("screenHours", known)));
     forgetIdle((key) => PANE_SLOT.test(key) && !typed.has(key) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
     refocus = null;
     sliding = null;

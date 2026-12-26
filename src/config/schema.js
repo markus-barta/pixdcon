@@ -298,6 +298,7 @@ export function validateDevice(raw) {
     enabled: boolean(raw.enabled, true, "enabled"),
     output: outputMode(raw.output, "output"),
     screenTimes: screenTimesOf(raw.screenTimes),
+    keptMode: keptModeOf(raw.keptMode),
     supersedes,
   };
 }
@@ -389,6 +390,22 @@ function screenTimesOf(raw) {
     invalid("screenTimes.to", "must be another time than from");
   return { from, to };
 }
+/**
+ * A stop or a pause, saved because no broker holds it (PIXD-223).
+ *
+ * @param {unknown} raw
+ * @returns {import("../types.js").KeptMode|null}
+ */
+function keptModeOf(raw) {
+  if (raw == null) return null;
+  if (!object(raw)) invalid("keptMode", "expected an object or null");
+  const { mode, since } = raw;
+  if (mode !== "stop" && mode !== "pause")
+    return invalid("keptMode.mode", "expected stop or pause");
+  if (typeof since !== "string" || !Number.isFinite(Date.parse(since)))
+    return invalid("keptMode.since", "expected a time");
+  return { mode, since };
+}
 /** @param {string} path @param {string} message @returns {never} */
 function invalid(path, message) {
   throw new ConfigError(`${path}: ${message}`, { path });
@@ -463,6 +480,7 @@ const DEVICE_KEYS = [
   "enabled",
   "output",
   "screenTimes",
+  "keptMode",
   "supersedes",
 ];
 /** @param {Record<string, unknown>} raw @param {string[]} known @param {string} path @returns {string[]} */

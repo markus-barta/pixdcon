@@ -713,17 +713,74 @@ test("mode changes during a stop request and scene failures cannot strand the ne
 test("PIXD-221: stop, play, and stop again before the first frame is out: the screen that play turned on goes off again", async (t) => {
   for (const scene of ["red", "builtin:clock"]) {
     const held = deferred();
-    /** @type {boolean[]} */
-    const power = [];
+    /** @type {boolean[]} what the screen was, one entry per change of it */
+    const screen = [true];
+    const turn = (/** @type {boolean} */ on) => { if (screen.at(-1) !== on) screen.push(on); };
     const r = loopRig(t, { target: { mode: "stop", scene }, render: () => held.promise });
-    r.loop.driver.setPower = async (on) => { power.push(on); };
+    r.loop.driver.setPower = async (on) => { turn(on); };
+    r.loop.driver.reclaim = async () => { turn(true); };
+    // On at once; its answer comes later.
+    r.loop.driver.activateBuiltin = async () => { turn(true); await held.promise; };
     await flush();
-    assert.deepEqual(power, [false], scene);
-    if (scene !== "red") r.loop.driver.activateBuiltin = async () => { await held.promise; };
+    assert.deepEqual(screen, [true, false], scene);
     r.loop.apply({ mode: "play" }); await flush();
+    assert.deepEqual(screen, [true, false, true], `${scene}: play turned it on`);
     r.loop.apply({ mode: "stop" }); held.resolve(null); await flush();
     assert.equal(r.loop.status().phase, "stopped", scene);
-    assert.deepEqual(power, [false, false], `${scene}: turned off again`);
+    assert.deepEqual(screen, [true, false, true, false], `${scene}: turned off again`);
+  }
+});
+
+test("PIXD-223: a stopped display that was away gets the power-off again when it answers, once, and nothing that could light it up; the old picture goes before the screen is on again", async (t) => {
+  for (const scene of ["red", null]) {
+    const r = loopRig(t, { target: { scene } }); await flush();
+    const sent = () => r.calls.filter((call) => call.op !== "probe").map((call) => [call.op, call.op === "show" ? null : call.value]);
+    r.loop.apply({ mode: "stop" }); await flush();
+    r.calls.length = 0;
+    await r.clock.advance(60_000);
+    assert.deepEqual(sent(), [], "it answers all the time: nothing");
+    r.options.probeError = new DeviceError("away");
+    await r.clock.advance(60_000);
+    assert.deepEqual([sent(), r.loop.status().phase], [[], "stopped"]);
+    r.options.probeError = undefined;
+    await r.clock.advance(60_000);
+    assert.deepEqual([sent(), r.loop.status().phase], [[["power", false]], "stopped"]);
+    r.calls.length = 0;
+    r.loop.apply({ mode: "play" }); await flush();
+    assert.deepEqual(sent().slice(0, 2), [["blank", null], scene ? ["reclaim", null] : ["power", true]], String(scene));
+  }
+});
+
+test("PIXD-223: a stop that could not blank the display does it before the screen is on again, and a display that takes no blank comes on all the same", async (t) => {
+  for (const [scene, on] of /** @type {const} */ ([["red", "reclaim"], [null, "power"]]))
+    for (const never of [false, true]) {
+      const r = loopRig(t, { target: { scene } }); await flush();
+      r.calls.length = 0;
+      r.options.blankError = new DeviceError("no");
+      r.loop.apply({ mode: "stop" }); await flush();
+      assert.equal(r.loop.status().phase, "stopped");
+      if (!never) r.options.blankError = undefined;
+      r.loop.apply({ mode: "play" }); await flush();
+      assert.deepEqual(r.calls.slice(0, 4).map((call) => call.op), ["blank", "power", "blank", on]);
+      r.options.blankError = undefined;
+      r.loop.apply({ mode: "stop" }); await flush();
+      r.calls.length = 0;
+      r.loop.apply({ mode: "play" }); await flush();
+      assert.equal(r.calls[0].op, on, "a stop that did blank it leaves nothing to do");
+    }
+});
+
+test("PIXD-223: with screen times the level is sent once, after the screen is on; another scene behind a dark screen sends nothing", async (t) => {
+  for (const scene of ["builtin:clock", null]) {
+    const r = loopRig(t, { device: { screenTimes: { from: "06:30", to: "18:00" } }, target: { scene, brightnessOverride: 40 } }); await flush();
+    assert.deepEqual(r.calls.map((call) => [call.op, call.value]), [scene ? ["builtin", scene] : ["power", true], ["brightness", 40]], String(scene));
+    r.loop.apply({ mode: "stop" }); await flush();
+    r.calls.length = 0;
+    r.loop.apply({ scene: "red" }); await flush();
+    r.loop.apply({ scene: "builtin:clock" }); await flush();
+    assert.equal(r.calls.length, 0);
+    r.loop.apply({ mode: "play" }); await flush();
+    assert.deepEqual(r.calls.map((call) => [call.op, call.value]), [["builtin", "builtin:clock"], ["brightness", 40]]);
   }
 });
 

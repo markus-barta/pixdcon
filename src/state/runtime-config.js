@@ -47,7 +47,8 @@
  *   `enabled`     an overlay can switch a device off (false), not on.
  *   `screenTimes` is set in config.json only: the page that edits the hours
  *                 shows them as they are saved (PIXD-221).
- *   `supersedes`  is v2's bookkeeping in config.json, never read from a blob.
+ *   `keptMode`    and
+ *   `supersedes`  are v2's bookkeeping in config.json, never read from a blob.
  * Such keys of a blob entry are ignored and named in the overlay record.
  *
  * A blob that the current connection has not delivered again commands
@@ -116,6 +117,7 @@ import { resolveOutput } from "./precedence.js";
 export const NOT_OVERLAY_KEYS = Object.freeze([
   "output",
   "screenTimes",
+  "keptMode",
   "supersedes",
 ]);
 

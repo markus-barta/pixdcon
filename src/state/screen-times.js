@@ -27,9 +27,11 @@
  * A play or pause given in the dark hours: the display is to be on up to the
  * next start. `sure` once that command went through; until then it has no
  * effect. The entry holds the one that counts: whatever ends it lets go of
- * it, and a command that goes through later finds itself let go.
+ * it, and a command that goes through later finds itself let go. `seen`: the
+ * clock when `until` was last looked at; a clock that is earlier than that
+ * was set back, and the next start may have come nearer.
  *
- * @typedef {{until: number, sure: boolean}} Hand
+ * @typedef {{until: number, sure: boolean, seen: number}} Hand
  */
 
 /**
@@ -102,6 +104,10 @@ export class ScreenTimes {
     const now = this.deps.clock.now();
     const on = isOn(entry.times, now);
     if (on || (entry.hand && now >= entry.hand.until)) entry.hand = null;
+    if (entry.hand) {
+      if (now < entry.hand.seen) entry.hand.until = nextStart(entry.times, now);
+      entry.hand.seen = now;
+    }
     return on ? "on" : entry.hand?.sure ? "by_hand" : "off";
   }
 
@@ -113,24 +119,30 @@ export class ScreenTimes {
    *
    * @param {string} device
    * @param {boolean} on
+   * @param {number} [at] when it was given, if that was before now: a stop of the night stays one when its turn comes by day
    * @returns {Press|null} null: not in the dark hours, a command like any other
    */
-  press(device, on) {
+  press(device, on, at = this.deps.clock.now()) {
     const entry = this.entries.get(device);
-    if (!entry || this.read(entry) === "on") return null;
+    if (!entry) return null;
+    this.read(entry);
+    if (isOn(entry.times, at)) return null;
     if (!on) entry.hand = null;
-    else
-      entry.hand ??= {
-        until: nextStart(entry.times, this.deps.clock.now()),
-        sure: false,
-      };
+    else entry.hand ??= { until: nextStart(entry.times, at), sure: false, seen: at };
     return { hand: entry.hand };
   }
 
-  /** What was turned on by hand is over, also by a command still on its way. The caller computes the device again. @param {string} device @returns {boolean} it was on by hand, or about to be */
-  release(device) {
+  /**
+   * What was turned on by hand is over, also by a command still on its way.
+   * The caller computes the device again.
+   *
+   * @param {string} device
+   * @param {{sure?: boolean}} [only] sure: only what is on by now, not a command still on its way
+   * @returns {boolean} it was on by hand, or about to be
+   */
+  release(device, only) {
     const entry = this.entries.get(device);
-    if (!entry?.hand) return false;
+    if (!entry?.hand || (only?.sure && !entry.hand.sure)) return false;
     entry.hand = null;
     return true;
   }
