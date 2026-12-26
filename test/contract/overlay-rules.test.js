@@ -2160,6 +2160,7 @@ async function serviceWorld(t, options = {}) {
           MOSQUITTO_HOST: stack.broker.host,
           MQTT_PORT: String(stack.broker.port),
           PIXDCON2_MQTT_ANONYMOUS: "1",
+          PIXDCON2_MQTT_CONTROL: "1",
           PIXDCON2_FORCE_SHADOW: options.shadow ? "1" : "0",
         },
         { clock, logger: stack.app.logger },
