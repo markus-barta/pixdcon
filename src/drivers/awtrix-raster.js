@@ -9,7 +9,7 @@
  *
  * Scope: exactly what the shipped scenes send (scenes/ulanzi/*.js):
  *   text, color, center, and the draw commands df (filled rect), dp (pixel),
- *   dl (line), dr (rect), dt (text); colours as "#RRGGBB" or [r, g, b].
+ *   dl (line), dr (rect), dt (text); colours as "#RRGGBB" or [r, g, b]; db (bitmap, colours as numbers).
  * Anything else in a payload is passed to the real display unchanged and is
  * simply not drawn here; `unsupported` in the result names it. The glyphs are
  * AWTRIX's 3×5 font as far as the shipped scenes use it (digits, colon, the
@@ -181,6 +181,8 @@ export function rasterizeAwtrixApp(app) {
         else if ((op === "dr" || op === "df") && raw.length === 5)
           rect(x, y, a, b, colorOf(c), op === "df");
         else if (op === "dt" && raw.length === 4) text(x, y, a, colorOf(b));
+        else if (op === "db" && raw.length === 5 && Array.isArray(c) && c.length === a * b && c.every((value) => Number.isInteger(value) && value >= 0 && value <= 0xffffff))
+          c.forEach((value, i) => pixel(x + (i % a), y + Math.floor(i / a), [value >> 16, (value >> 8) & 255, value & 255]));
         else unsupported.add(`draw.${op}`);
       }
     }

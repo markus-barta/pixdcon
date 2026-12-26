@@ -86,6 +86,7 @@ test("harness: every scene loads in the controller's process", async (t) => {
     "ulanzi/clock_with_homestats.js",
     "ulanzi/clock_with_homestats2.js",
     "ulanzi/solar_temperature.js",
+    "ulanzi/solar_temperature2.js",
     "ulanzi/test-pattern.js",
     "pixoo/home.js",
     "pixoo/home2.js",
@@ -194,6 +195,20 @@ for (const state of [
 ]) {
   test(`solar_temperature--${state}`, async (t) => {
     await goldenCase(t, `solar_temperature--${state}`);
+  });
+}
+// PIXD-231: its second version, one picture per kind of page
+for (const state of [
+  "outside-frost",
+  "inside-house",
+  "power-in-the-sun",
+  "power-without-data",
+  "today-halfway-to-green",
+  "total",
+  "money-spread",
+]) {
+  test(`solar_temperature2--${state}`, async (t) => {
+    await goldenCase(t, `solar_temperature2--${state}`);
   });
 }
 // Pixoo64 (64×64 picture)

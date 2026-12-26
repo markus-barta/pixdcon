@@ -1,0 +1,22 @@
+{
+  "name": "solar_temperature2--power-without-data",
+  "scene": "solar_temperature2",
+  "deviceType": "ulanzi",
+  "now": "2026-12-26T11:20:06+01:00",
+  "timeZone": "Europe/Vienna",
+  "settings": {
+    "outside_s": 0,
+    "inside_s": 0,
+    "water_s": 0,
+    "power_s": 5,
+    "today_s": 0,
+    "curve_s": 0,
+    "total_s": 0,
+    "money_s": 0,
+    "clock_s": 0
+  },
+  "mqtt": [],
+  "http": [],
+  "frames": 1,
+  "note": "A dark sun and two grey dashes; no bar."
+}
