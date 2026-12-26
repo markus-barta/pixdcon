@@ -257,7 +257,7 @@
       "site": "web/js/pages/config.js:114",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for System",
-      "metadata": "none: the store calls it after a change it applied",
+      "metadata": "none: the store calls it after a change it applied, and once at once when the page subscribes",
       "fence": "store.js: a subscriber is called only after the store applied a change, and the store applies nothing unless the fence (ordering.js) answered apply",
       "test": "test/contract/client.test.js: client store:"
     },
@@ -288,15 +288,15 @@
     {
       "site": "web/js/pages/device.js:1273",
       "id": "listener:root.addEventListener(\"click\")#1",
-      "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json",
+      "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json, Retry of a field, a day of History (earlier, later, today, in the calendar)",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots <control>:<device>@<epoch>/<incarnation> for scene, mode, brightness, restore (Return to your choice), adopt; Retry of a failed end of a preview (settings-form.js retryEnd) in the slot end:<device>/<scene>@<epoch>/<incarnation>, as a step in the scene's lane",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots <control>:<device>@<epoch>/<incarnation> for scene, mode, brightness, restore (Return to your choice), history, adopt, and the field a Retry is for; a day chosen while another is on its way waits as `picked` for that same slot and scene, the last one only; Retry of a failed end of a preview (settings-form.js retryEnd) in the slot end:<device>/<scene>@<epoch>/<incarnation>, as a step in the scene's lane",
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
       "site": "web/js/pages/device.js:1274",
       "id": "listener:root.addEventListener(\"input\")#1",
-      "input": "the brightness slider moving, typing in a saved field of the Display tab (name, room, note, the screen times)",
+      "input": "the brightness slider moving, typing in a saved field of the Display tab (name, room, note, the preview's refresh, the screen times)",
       "metadata": "a command of the user (a click, a key, a form)",
       "fence": "none",
       "why": "it shows the level beside the slider or keeps what is typed as that slot's draft; nothing is sent until the field is let go (change, focusout, Enter)",
@@ -431,7 +431,7 @@
       "input": "typing in the Add a display form",
       "metadata": "a command of the user (a click, a key, a form)",
       "fence": "none",
-      "why": "it counts the edits of the form, so an earlier add's end does not wipe a later one, and enables its button; nothing is sent",
+      "why": "it counts the edits of the form, so the end of an earlier add of a pixel display does not wipe a later one (an OpenPaper's add resets its own form while it is connected), and enables its button; nothing is sent",
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {

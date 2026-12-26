@@ -3630,6 +3630,7 @@ const R4_KINDS = [
     // PIXD-145: Add a display, under the Display Admin's sidebar.
     name: "displays add display", site: "web/js/pages/displays.js (addDisplay)", page: "displays", world: r4d1(), request: ["POST", "/api/v2/devices"],
     setup: (ctx) => {
+      ctx.root.querySelector(".adm-add").open = true;
       r4Type(ctx.root.querySelector('form.adm-addf [name="name"]'), "d9");
       r4Type(ctx.root.querySelector('form.adm-addf [name="ip"]'), "192.168.1.9");
     },
@@ -4549,8 +4550,8 @@ function r4EndAlone(got, want) {
  * The scope the requests of a kind's continuations belong to (note §3, the
  * projection of "request start"): the settings form's is its opening and
  * the scene in one life of the device in one run; Raw's and Health's the
- * opening and the run; Create copy's the scene and the run; Add device's
- * and Overlays' the run; a device control's the device's life in one run.
+ * opening and the run; Add a display's and Overlays' the run; a device
+ * control's the device's life in one run.
  *
  * @param {R4Kind} kind
  * @returns {string[]}
@@ -4597,10 +4598,9 @@ function r4Started(kind, got, want, reference) {
  * Changes that are outside everything a kind's end may change, and that are
  * compared both ways: by the rule (the pieces of the changed identity read
  * as without the old operation), and as a commuted story (every piece ends
- * where it ends when the change comes after the end). On the Device page a
- * person types into the Create copy form while another operation runs: that
- * form's revision is no identity of any other operation, so none of their
- * outcomes may be lost to it. `device copy` is the form's own operation.
+ * where it ends when the change comes after the end). On a display's page a
+ * person types into a field while another operation runs: what is typed is no
+ * identity of any other operation, so none of their outcomes may be lost to it.
  *
  * @param {R4Kind} kind
  * @returns {string[]}
@@ -4609,8 +4609,8 @@ const r4Keeps = (kind) => (kind.page === "device" ? ["type"] : []);
 
 /**
  * The kinds whose effects are a scene's (r4, gate r5a A): the settings form
- * (its scope is the scene in one life of the device) and Create copy (its
- * slot is `copy:<scene>`). For every other kind the scene the display shows
+ * (its scope is the scene in one life of the device). For every other kind
+ * the scene the display shows
  * is outside its projection.
  *
  * @param {R4Kind} kind
@@ -8699,12 +8699,13 @@ test("r4 harness: guard probe r6: page openings retire only their idle outcomes 
     const busy = owned.map((key) => `${key}/busy`);
     const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "config" ? [`adopt:${scope}`, "add-device", "unrelated:r6"] : ["unrelated:r6"];
     for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key) || (foreignRuns && unrelated.includes(key)), label: "own operation", value: null, failure: null, note: "own kept note" });
+    const kept = new Map([...busy, ...unrelated].map((key) => [key, { ...r4State().ops.get(key) }]));
     const root = pageRoot(); const module = R4_PAGES[page].module();
     try {
       module.mount(root, page === "device" ? { name: "d1" } : {});
       await r4AnswerAll({ calls });
       for (const key of owned) assert.equal(r4State().ops.has(key), false, `${page} retires its own idle outcome: ${key}`);
-      for (const key of [...busy, ...unrelated]) assert.equal(r4State().ops.has(key), true, `${page} preserves another owner or pending outcome: ${key}`);
+      for (const [key, slot] of kept) assert.deepEqual({ ...r4State().ops.get(key) }, slot, `${page} preserves another owner or pending outcome: ${key}`);
       const formHost = root.querySelector(".settings-host");
       const count = (/** @type {any} */ node) => [...node.listeners.values()].reduce((sum, listeners) => sum + listeners.length, 0);
       assert.ok(count(root) > 0, "the mounted root owns interaction listeners");
@@ -16424,11 +16425,10 @@ test(`gate r3 A8: terminal old-life ${refused ? "refusal" : "success"} retires o
 
 // ---------------------------------------------------------------------------
 // PIXD-114, the night of 2026-12-02: no Overlays page, no device table in
-// Settings, no Displays table on Health while all is well. The views moved;
+// System, no Displays table on Health while all is well. The views moved;
 // these tests witness the moved behaviour on the pages that show it now. The
-// rows, the Clear operation with its slot, and the editor are still
-// pages/overlays.js and pages/config.js, which the harness above drives
-// unscoped.
+// overlay rows and the Clear operation with its slot are still
+// pages/overlays.js, which the harness above drives unscoped.
 // ---------------------------------------------------------------------------
 
 test("PIXD-114 no duplicates: System's sections show the scenes, the overlays no display's page shows, and the theme, one each and no display's entry; Health lists a display only while something is wrong", async () => {
@@ -16446,7 +16446,7 @@ test("PIXD-114 no duplicates: System's sections show the scenes, the overlays no
       assert.equal(r4Text(root.querySelector("h1")), heading);
       assert.equal(root.querySelectorAll("h1").length, 1, "one title");
       for (const [part, selector] of Object.entries(parts)) assert.equal(root.querySelector(selector) !== null, part === shown, `${heading}: ${part}`);
-      assert.equal(root.querySelectorAll('form, [data-act="edit"], [data-act="adopt"]').length, 0, "a display is added and changed under Displays");
+      assert.equal(root.querySelectorAll('form, [data-act="edit"], [data-act="adopt"], .ct-body, .ct-row').length, 0, "a display is listed, added and changed under Displays");
       if (shown === "scenes") assert.equal(root.querySelectorAll(".st-row").length, r4State().scenes.length, "every registered scene");
       if (shown === "overlays") {
         const part = root.querySelector(parts.overlays);
@@ -16584,9 +16584,10 @@ test("PIXD-145: Add a display opens the new display once added; one typed into m
   r4NewEpoch(world);
   try {
     location.hash = "#/displays/d1";
-    r4Open(ctx, "displays");
+    r4Open(ctx, "displays", { name: "d1", add: "1" });
     await settle();
     const form = ctx.root.querySelector("form.adm-addf");
+    assert.equal(ctx.root.querySelector(".adm-add").open, true, "the form is open");
     const add = async (/** @type {string} */ name) => {
       r4Type(form.querySelector('[name="name"]'), name);
       r4Type(form.querySelector('[name="ip"]'), "192.168.1.9");
@@ -16607,10 +16608,34 @@ test("PIXD-145: Add a display opens the new display once added; one typed into m
     await settle();
     assert.equal(location.hash, "#/displays/d1", "no navigation after a newer edit");
     assert.equal(r4Value(form.querySelector('[name="name"]')), "d7", "what was typed meanwhile stays");
+    assert.match(r4Text(form.querySelector(".adm-add-s")), /^Added d8\./, "and the add still says that it went through");
   } finally {
     r4Close(ctx);
   }
 }));
+
+test("PIXD-114 (gate PR #59, 2), on a display's page: a failed 'Add to config.json' says why, and the button sends again; while it runs the old failure is not said", async () => {
+  const calls = heldFetch();
+  bootPages((e) => [view("d1", { epoch: e, origin: "blob" })]);
+  const root = pageRoot();
+  displaysPage.mount(root, { name: "d1", tab: "settings" });
+  const adopt = () => root.querySelector('[data-act="adopt"]');
+  const posts = () => calls.filter((/** @type {any} */ call) => call.method === "POST" && call.url.endsWith("/api/v2/devices/d1/adopt"));
+  try {
+    assert.equal(click(adopt()), true);
+    await settle();
+    assert.deepEqual([posts().length, posts()[0]?.body, adopt().disabled], [1, {}, true]);
+    assert.match(adopt().textContent, /Adding…/);
+    /** @type {any} */ (posts()[0]).answer(500, {});
+    await settle();
+    assert.match(r4Text(root), /Not added: pixdcon failed to answer \(500\)\./);
+    assert.equal(adopt().disabled, false, "the button is there for another try");
+    assert.equal(click(adopt()), true);
+    await settle();
+    assert.equal(posts().length, 2);
+    assert.doesNotMatch(r4Text(root), /Not added/);
+  } finally { displaysPage.unmount(); root.remove(); await drain(calls); }
+});
 
 test("PIXD-114 fix 2 (real server): a scene chosen in the Display Admin carries real W1/W4's stamp of the choice; a second client choosing the same scene again gets a newer stamp, and W1/W4 keeps it (PIXD-151: first the Devices row's switch)", async (t) => {
   const ctx = await intRealClient(t);

@@ -177,7 +177,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
   assert.equal((pane.match(/\bstart\(/g) ?? []).length, 1, "every control is the one start() of ops.js: ignored while its slot is busy");
   assert.match(pane, /start\(key, async \(\) => applyAnswer\(await send\(key\)\), \{/, "every answer goes through the store's fence");
   assert.equal((pane.match(/\brequest\(/g) ?? []).length, (pane.match(/\(key\) =>\s*request\(/g) ?? []).length, "no request outside a control's operation");
-  // Add a display (PIXD-145), in the slot System's Add shares, is the page's only action.
+  // Add a display (PIXD-145) is the page's only action.
   assert.match(page, /"add-device",[\s\S]*?applyAnswer\(\s*await request\("POST", "\/api\/v2\/devices"/);
   for (const call of [/\bstart\(/g, /applyAnswer\(/g, /\brequest\(/g]) assert.equal((page.match(call) ?? []).length, 1, String(call));
 });
