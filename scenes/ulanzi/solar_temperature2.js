@@ -10,13 +10,15 @@
  *   power                    solar power now; the bar is its share of the plant's peak
  *   today                    yield today; the bar runs to the day's goal; gold on the best day so far
  *   curve                    the day's power from sunrise to sunset, 32 columns
+ *   forecast                 the yield expected for today, after sunset for tomorrow; whole kWh, only when there is a forecast
  *   total, money, clock      total yield, what today's yield is worth, the time
  *
  * Sources over MQTT, as in the first version, and the same rule: a value that
  * is not current is "--" in grey, never an old number (see solar_temperature.js).
  *
- * The day's goal comes from Home Assistant (goal_topic, {"goal_kwh"}; for the parents the best day of the last 30),
- * else from the setting. Euros: the yield of each hour at aWATTar's market price of that hour (one request a day,
+ * Goal and forecast come from Home Assistant (plan_topic, {"goal_kwh", "forecast_today_kwh", "forecast_tomorrow_kwh"};
+ * the parents' goal is the best day of the last 30), the goal else from the setting. A blue pixel on the bar of the day
+ * is the forecast. Euros: the yield of each hour at aWATTar's market price of that hour (one request a day,
  * api.awattar.at; without VAT and fees), or at a fixed price.
  *
  * Picture: the scene paints 32x8 pixels itself and sends them as one bitmap
@@ -51,6 +53,7 @@ const JERKY = 250; // frames further apart than this are no motion: change at on
 const GREY = 0x808080;
 const GOLD = 0xffd21a;
 const NIGHT = 0x8090c0;
+const FORECAST = 0x40a0ff;
 const hex = (text, fallback) => (/^#[0-9a-f]{6}$/i.test(String(text)) ? parseInt(String(text).slice(1), 16) : fallback);
 const mix = (a, b, share) => {
   const part = (shift) => Math.round(((a >> shift) & 255) + (((b >> shift) & 255) - ((a >> shift) & 255)) * share) << shift;
@@ -88,6 +91,7 @@ const HOUSE = ["...r...", "..rrr..", ".rrrrr.", "rrrrrrr", ".w.c.w.", ".w.c.w.",
 const DROP = ["..c..", "..c..", ".ccc.", ".ccc.", "cwccc", "cwccc", ".ccc."];
 const SUN = ["...a...", ".b...b.", "..sss..", "a.sss.a", "..sss..", ".b...b.", "...a..."];
 const MOON = ["..mm...", ".mm....", "mm.....", "mm.....", "mmm..m.", ".mmmmm.", "..mmm.."];
+const AHEAD = ["....", "s...", ".s..", "..s.", ".s..", "s...", "...."];
 const SUM = ["sssss", "s....", ".s...", "..s..", ".s...", "s....", "sssss"];
 const COIN = ["..sss..", ".swwss.", "swsssss", "swsssss", "sssssbs", ".ssbbs.", "..sss.."];
 
@@ -149,6 +153,7 @@ export default {
     power_s: seconds("Solar power now", 8),
     today_s: seconds("Solar yield today", 7),
     curve_s: seconds("Curve of the day", 7),
+    forecast_s: seconds("Forecast, when Home Assistant has one", 5),
     total_s: seconds("Total solar yield", 6),
     money_s: seconds("Today's yield in euros", 0),
     clock_s: seconds("Time", 0),
@@ -189,7 +194,7 @@ export default {
     inside_field: { type: "string", label: "Name of the inside temperature in it", group: "Sources", default: "4" },
     water_field: { type: "string", label: "Name of the hot water in it", group: "Sources", default: "6" },
     solar_topic: { type: "string", label: "Solar topic (power_w, today_kwh, total_kwh)", group: "Sources", default: "home/hsb8/solar/status" },
-    goal_topic: { type: "string", label: "Topic of the day's goal (goal_kwh)", group: "Sources", default: "home/hsb8/solar/goal" },
+    plan_topic: { type: "string", label: "Goal and forecast topic (goal_kwh, forecast_today_kwh, forecast_tomorrow_kwh)", group: "Sources", default: "home/hsb8/solar/plan" },
   },
 
   async init(context) {
@@ -219,7 +224,7 @@ export default {
   _configure(values) {
     const before = this._cfg;
     const cfg = Object.fromEntries(Object.entries(this.settingsSchema).map(([key, field]) => [key, values[key] ?? field.default]));
-    for (const key of ["temperature_topic", "outside_field", "inside_field", "water_field", "solar_topic", "goal_topic"]) cfg[key] = String(cfg[key]).trim();
+    for (const key of ["temperature_topic", "outside_field", "inside_field", "water_field", "solar_topic", "plan_topic"]) cfg[key] = String(cfg[key]).trim();
     this._cfg = cfg;
     if (before?.temperature_topic !== cfg.temperature_topic) {
       this._temperature = null;
@@ -233,10 +238,10 @@ export default {
       void this._load(cfg.solar_topic);
       this._listen(cfg.solar_topic, "solar_topic", (message, at) => this._takeSolar(message, at));
     }
-    if (before?.goal_topic !== cfg.goal_topic) {
-      this._goal = null;
-      // A goal holds for the day and longer, so a retained one is good.
-      this._listen(cfg.goal_topic, "goal_topic", (message) => (this._goal = number(message.goal_kwh)), true);
+    if (before?.plan_topic !== cfg.plan_topic) {
+      this._plan = null;
+      // It holds for hours, so a retained one is good; it carries no time of its own, hence the day it came.
+      this._listen(cfg.plan_topic, "plan_topic", (message, at) => (this._plan = { message, day: dayOf(at) }), true);
     }
   },
 
@@ -358,6 +363,17 @@ export default {
     if (this._cfg.solar_colors === "one") return high;
     if (this._cfg.solar_colors === "limits") return value > good ? high : low;
     return onScale([[0, low], [good / 2, mix(low, high, 0.5) | (Math.max(low >> 16, high >> 16) << 16) | (Math.max((low >> 8) & 255, (high >> 8) & 255) * 0.75 << 8)], [good, high]], value);
+  },
+
+  /** The plan's number under this name, above 0; the forecast only on the day it came. */
+  _planned(key, now) {
+    const { message, day } = this._plan ?? {};
+    const value = message && (key === "goal_kwh" || day === dayOf(now)) ? number(message[key]) : null;
+    return value > 0 ? value : null;
+  },
+  /** What to expect: today's yield, after sunset tomorrow's. */
+  _expected(now) {
+    return this._planned(now < daylight(now).set ? "forecast_today_kwh" : "forecast_tomorrow_kwh", now);
   },
 
   /** The day's prices from aWATTar, when euros are shown. Never waited for: until they are there it is "--". */
@@ -491,8 +507,22 @@ export default {
     const record = cfg.record && days >= RECORD_AFTER_DAYS && best > 0 && kwh > best;
     const shade = record ? GOLD : this._solarColor(kwh ?? 0, cfg.good_today_kwh);
     this._line(px, { icon: this._sun(now, 0.6), value: kwh === null ? null : this._text(kwh, 1), widest: "20.0", color: shade, unit: "kWh" });
-    if (kwh !== null) this._bar(px, kwh / (this._goal > 0 ? this._goal : cfg.goal_kwh), shade);
+    if (kwh !== null) {
+      const goal = this._planned("goal_kwh", now) ?? cfg.goal_kwh;
+      const expected = this._planned("forecast_today_kwh", now);
+      this._bar(px, kwh / goal, shade);
+      if (cfg.bars && expected) put(px, clamp(Math.ceil((expected / goal) * WIDTH) - 1, 0, WIDTH - 1), 7, FORECAST);
+    }
     if (record && cfg.motion && cfg.bars) put(px, (Math.floor(now / 1000) * 7) % WIDTH, 7, 0xffffff);
+  },
+
+  _drawForecast(px, now) {
+    const kwh = this._expected(now);
+    this._line(px, { icon: { art: AHEAD, colors: { s: FORECAST } }, value: kwh === null ? null : String(Math.round(kwh)), widest: "20", color: FORECAST, unit: "kWh" });
+    if (this._cfg.bars && kwh !== null) {
+      const length = clamp(kwh / (this._planned("goal_kwh", now) ?? this._cfg.goal_kwh), 0, 1) * WIDTH;
+      for (let x = 0; x < length; x += 2) put(px, x, 7, dim(FORECAST, 0.7)); // dotted: not there yet
+    }
   },
 
   /** Mean power per column, null where nothing was measured. */
@@ -559,6 +589,7 @@ export default {
       ["power", sun && !(cfg.rest_at_zero && solar?.power === 0), (px) => this._drawPower(px, now)],
       ["today", sun, (px) => this._drawToday(px, now)],
       ["curve", sun && this._columns(now).some((one) => one.watts > 0), (px) => this._drawCurve(px, now)],
+      ["forecast", this._expected(now) !== null, (px) => this._drawForecast(px, now)],
       ["total", sun, (px) => this._drawTotal(px, now)],
       ["money", sun, (px) => this._drawMoney(px, now)],
       ["clock", true, (px) => this._drawClock(px, now)],

@@ -12,7 +12,7 @@ const NOON = Date.parse("2026-12-27T12:00:00+01:00");
 const HEAT = scene.settingsSchema.temperature_topic.default;
 const SOLAR = scene.settingsSchema.solar_topic.default;
 const QUIET = { transition: "none", motion: false };
-const GOAL = scene.settingsSchema.goal_topic.default;
+const PLAN = scene.settingsSchema.plan_topic.default;
 const only = (key, more = {}) => ({ ...Object.fromEntries(Object.keys(scene.settingsSchema).filter((one) => one.endsWith("_s")).map((one) => [one, 0])), [`${key}_s`]: 5, ...QUIET, ...more });
 
 async function start(t, values = {}, { now = NOON, folder } = {}) {
@@ -167,16 +167,32 @@ test("the bar is the share of the peak and of the goal", async (t) => {
   assert.equal(await full(), 0);
 });
 
-test("the goal is Home Assistant's, also a retained one; without it the setting's", async (t) => {
+test("goal and forecast are Home Assistant's, also retained; without a goal the setting's", async (t) => {
   const s = await start(t, only("today", { goal_kwh: 20, solar_colors: "one" }));
-  const full = async () => row((await s.frame()).px, 7).filter((one) => one === 0x00ff00).length;
+  const BLUE = 0x40a0ff;
+  const bar = async () => row((await s.frame()).px, 7);
+  const full = async () => (await bar()).filter((one) => one === 0x00ff00).length;
   s.send(SOLAR, { ...good, today_kwh: 5 });
   assert.equal(await full(), 8);
-  s.send(GOAL, { goal_kwh: 10 }, true);
+  s.send(PLAN, { goal_kwh: 10, forecast_today_kwh: 7.5, forecast_tomorrow_kwh: 3.4 }, true);
   assert.equal(await full(), 16);
-  for (const none of [{ goal_kwh: null }, { goal_kwh: 0 }, { goal_kwh: -3 }, {}]) {
-    s.send(GOAL, none);
+  assert.equal((await bar()).indexOf(BLUE), 23, "three quarters of the bar");
+  s.set({ ...QUIET, curve_s: 0 });
+  assert.ok((await s.pages(40_000)).includes("forecast"));
+  s.set(only("forecast"));
+  assert.equal(s.own._expected(Date.now()), 7.5);
+  assert.equal(row((await s.frame()).px, 7).filter(Boolean).length, 12, "every second pixel up to three quarters");
+  s.at(NOON + 5 * 60 * MINUTE);
+  assert.equal(s.own._expected(Date.now()), 3.4, "after sunset it is tomorrow's");
+  s.at(NOON + 24 * 60 * MINUTE);
+  assert.equal(s.own._expected(Date.now()), null, "yesterday's forecast is not today's");
+  assert.equal(s.own._planned("goal_kwh", Date.now()), 10, "the goal stays");
+  s.set(only("today", { goal_kwh: 20, solar_colors: "one" }));
+  for (const none of [{ goal_kwh: null }, { goal_kwh: 0 }, { goal_kwh: -3, forecast_today_kwh: "x" }, {}]) {
+    s.send(SOLAR, { ...good, power_w: 1500, today_kwh: 5 }); // not yesterday's numbers again: those would be old
+    s.send(PLAN, none);
     assert.equal(await full(), 8, JSON.stringify(none));
+    assert.ok(!(await bar()).includes(BLUE));
   }
 });
 
