@@ -11,6 +11,8 @@
  *    without a plug: one more wait with probing, then start counting again (B-033)
  *  - modes: pause = render one frame, then hold; stop = blank, power or screen off; play = power on, init, reclaim;
  *    play while playing = re-init (B-036 to B-040). Stop and pause keep the scene instance (B-171).
+ *  - a display that should be dark (stop, or the built-in black) and says at a probe that its screen is on is turned off again:
+ *    a Pixoo that restarts comes up lit on its own start channel (PIXD-225)
  *  - built-in modes: hand the display to its firmware and push nothing (B-041, B-042)
  *  - brightness override replaces what the scene asks for (B-043)
  *  - after every frame: is my scene instance still the current one? If not, reload (B-045)
@@ -152,6 +154,8 @@ export class RenderLoop {
     // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
     // that may have been the loop before this one, and the morning passed while pixdcon was down.
     this.dark = !!deps.device.screenTimes;
+    /** The last probe: the display itself said that its screen is on. */
+    this.lit = false;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
@@ -355,8 +359,9 @@ export class RenderLoop {
 
   async probe() {
     try {
-      await this.driver.probe();
+      const answer = await this.driver.probe();
       if (!this.running) return false;
+      this.lit = answer.screenOn === true;
       this.deps.health.contactOk(this.deps.device.name);
       return true;
     } catch (error) {
@@ -514,7 +519,12 @@ export class RenderLoop {
             await this.sleep(Math.max(1, wait));
             continue;
           }
-          if (await this.sleep(this.probeInterval())) await this.probe();
+          const lit = this.lit;
+          if (await this.sleep(this.probeInterval()) && await this.probe() && this.lit && (target.mode === "stop" || target.scene === "builtin:black")) {
+            // Turned off once, and on again without us. One line, also for a display that never goes dark.
+            if (!lit) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: lit although it should be dark; turned off again`);
+            this.quietKey = "";
+          }
         } catch (error) {
           if (!this.running) break;
           // First, before the target's version (PIXD-90, gate r2): the

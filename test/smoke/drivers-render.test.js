@@ -321,6 +321,62 @@ test("pause holds one frame, stop blanks and switches off, play takes the displa
   assert.equal(r.released.length, 0, "pause and stop keep the scene instance");
 });
 
+test("PIXD-225: a stopped Pixoo that restarts, seen or unseen, is dark again after the next probe; one that stays dark gets nothing but probes", async (t) => {
+  const r = await rig(t); await until(() => r.pixoo.state().frames === 1);
+  r.choose("p", { mode: { value: "stop" } }); await until(() => r.scheduler.loop("p")?.status().phase === "stopped");
+  const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  const probed = async () => { await asleep(); const n = r.pixoo.state().requests.length; await r.clock.advance(10000); await until(() => r.pixoo.state().requests.length > n); await asleep(); };
+  let sent = r.pixoo.state().requests.length;
+  await probed(); await probed();
+  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf"]);
+
+  r.pixoo.restart();
+  assert.deepEqual([r.pixoo.state().screenOn, r.pixoo.state().channel], [true, 1]);
+  await probed(); await until(() => !r.pixoo.state().screenOn, "dark after a restart nobody noticed");
+
+  await r.pixoo.setOffline(true);
+  for (let i = 0; i < 30 && r.health.get("p")?.state !== "offline"; i++) { await asleep(); await r.clock.advance(10000); await flush(); }
+  assert.equal(r.health.get("p")?.state, "offline");
+  r.pixoo.restart(); await asleep(); await r.pixoo.setOffline(false);
+  await probed();
+  await until(() => !r.pixoo.state().screenOn, "dark after an outage");
+  assert.equal(r.scheduler.loop("p")?.status().phase, "stopped");
+
+  r.choose("p", { mode: { value: "play" } }); await until(() => r.pixoo.state().screenOn && r.pixoo.state().channel === 3 && r.pixoo.state().lastFrame?.[0] === 3);
+  r.choose("p", { mode: { value: "pause" } }); await until(() => r.scheduler.loop("p")?.status().phase === "paused");
+  sent = r.pixoo.state().requests.length;
+  await probed(); await probed();
+  assert.equal(r.pixoo.state().screenOn, true, "a display that shows something is never turned off");
+  assert.ok(!r.pixoo.state().requests.slice(sent).includes("Channel/OnOffScreen"));
+});
+
+test("PIXD-225: the built-in black is dark again after a restart, another built-in mode is left alone", async (t) => {
+  const r = await rig(t); await until(() => r.pixoo.state().frames === 1);
+  r.choose("p", { scene: { scene: "builtin:black" } }); await until(() => !r.pixoo.state().screenOn);
+  await until(() => r.scheduler.loop("p")?.status().phase === "builtin");
+  const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  await asleep(); r.pixoo.restart(); await r.clock.advance(10000); await until(() => !r.pixoo.state().screenOn);
+  r.choose("p", { scene: { scene: "builtin:clock" } }); await until(() => r.pixoo.state().screenOn && r.pixoo.state().channel === 0);
+  await asleep();
+  const sent = r.pixoo.state().requests.length;
+  await r.clock.advance(10000); await until(() => r.pixoo.state().requests.length > sent); await asleep();
+  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf"]);
+});
+
+test("PIXD-225: a display that says nothing about its screen is turned off once; one that says on for good is tried at every probe, with one line in the log", async (t) => {
+  for (const [screenOn, offs] of /** @type {const} */ ([[undefined, 1], [null, 1], [false, 1], [true, 4]])) {
+    const r = loopRig(t, { target: { mode: "stop" } });
+    /** @type {string[]} */
+    const lines = [];
+    r.loop.deps.logger = { ...r.loop.deps.logger, warn: (/** @type {any} */ line) => { lines.push(String(line)); } };
+    r.loop.driver.probe = async () => ({ at: "", screenOn });
+    await flush();
+    for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+    assert.deepEqual(r.calls.filter((call) => call.op === "power").map((call) => call.value), Array(offs).fill(false), String(screenOn));
+    assert.equal(lines.length, screenOn ? 1 : 0, String(screenOn));
+  }
+});
+
 test("stop still powers off when the fake rejects /api/draw and stop errors never cycle the plug", async (t) => {
   const r = await rig(t, { start: false });
   r.devices[1].powerCyclePlugin = { topic: "plug" };

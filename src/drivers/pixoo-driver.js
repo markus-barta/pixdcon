@@ -11,6 +11,7 @@
  *  - channel: {Command:"Channel/SetIndex", SelectIndex:n}; built-in modes use the indexes of builtin-modes.js,
  *    selectChannel(index) forwards any index a scene asks for, unchanged (D-008)
  *  - telemetry: {Command:"Channel/GetAllConf"} → Brightness, CurClockId (D-183)
+ *  - probe: the same command; LightSwitch 1|0 is the screen, on or off (PIXD-225)
  *  - success: HTTP 2xx and error_code absent, null, 0 or "0"; an unparseable 2xx body counts as success (D-033, D-034)
  *  - 5 s deadline per request; timeout text "Pixoo HTTP timeout after 5000ms" (D-035)
  *
@@ -64,7 +65,10 @@ export function createPixooDriver(options) {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: true },
     get ready() { return transport.ready; },
     init: () => transport.queue(initialize),
-    probe: () => transport.queue(async () => { await post({ Command: "Channel/GetAllConf" }); return { at: new Date(options.clock.now()).toISOString() }; }),
+    probe: () => transport.queue(async () => {
+      const { LightSwitch: light } = await post({ Command: "Channel/GetAllConf" });
+      return { at: new Date(options.clock.now()).toISOString(), screenOn: light === 1 ? true : light === 0 ? false : null };
+    }),
     show: (output) => transport.queue(async () => {
       if (output.kind !== "frame") throw new DeviceError("Pixoo requires an RGB frame");
       await send(output.frame);
