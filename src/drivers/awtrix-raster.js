@@ -13,7 +13,8 @@
  * Anything else in a payload is passed to the real display unchanged and is
  * simply not drawn here; `unsupported` in the result names it. The glyphs are
  * AWTRIX's 3×5 font as far as the shipped scenes use it (digits, colon, the
- * letters of the test scenes); a missing glyph is drawn as an empty cell.
+ * letters of the test scenes; C, M, W, h, k and ° as read back from a real
+ * display with 0.98, PIXD-228); a missing glyph is drawn as an empty cell.
  *
  * The result is an approximation of the firmware, good enough to see what a
  * scene does. It is deterministic, so it can be compared in golden tests; the
@@ -46,7 +47,7 @@ const GLYPHS = Object.fromEntries(
     " ": "000/000/000/000/000",
     A: "010/101/111/101/101",
     B: "110/101/110/101/110",
-    C: "111/100/100/100/111",
+    C: "010/101/100/101/010",
     D: "110/101/101/101/110",
     E: "111/100/110/100/111",
     F: "111/100/110/100/100",
@@ -56,7 +57,7 @@ const GLYPHS = Object.fromEntries(
     J: "001/001/001/101/111",
     K: "101/101/110/101/101",
     L: "100/100/100/100/111",
-    M: "101/111/111/101/101",
+    M: "10001/11011/10101/10001/10001",
     N: "101/111/111/111/101",
     O: "111/101/101/101/111",
     P: "111/101/111/100/100",
@@ -66,10 +67,13 @@ const GLYPHS = Object.fromEntries(
     T: "111/010/010/010/010",
     U: "101/101/101/101/111",
     V: "101/101/101/101/010",
-    W: "101/101/111/111/101",
+    W: "10001/10001/10001/10101/01010",
     X: "101/101/010/101/101",
     Y: "101/101/010/010/010",
     Z: "111/001/010/100/111",
+    h: "100/110/101/101/101",
+    k: "100/101/110/110/101",
+    "°": "11/11/00/00/00",
     "-": "000/000/111/000/000",
     ".": "0/0/0/0/1",
     "%": "101/001/010/100/101",
@@ -115,7 +119,7 @@ export function rasterizeAwtrixApp(app) {
   };
   /** @param {string} value */
   const cells = (value) =>
-    Array.from(value).map((ch) => GLYPHS[ch.toUpperCase()] ?? GLYPHS[" "]);
+    Array.from(value).map((ch) => GLYPHS[ch] ?? GLYPHS[ch.toUpperCase()] ?? GLYPHS[" "]);
   /** @param {string} value */
   const textWidth = (value) =>
     Math.max(

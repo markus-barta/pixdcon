@@ -80,6 +80,11 @@
   "power_price--winter-morning-battery-charging": [
     100
   ],
+  "solar_temperature--solar-all-time": [],
+  "solar_temperature--solar-now-over-the-limit": [],
+  "solar_temperature--solar-now-without-data": [],
+  "solar_temperature--solar-today-under-the-limit": [],
+  "solar_temperature--temperature": [],
   "test-pattern--first-frame": [],
   "test-pattern--frame-17": []
 }
