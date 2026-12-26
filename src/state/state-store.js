@@ -73,8 +73,9 @@
  *    way into the file (A-151, and the approved rule "Save never promotes
  *    overlays").
  *  - Mode and brightness override live on the broker as retained controls
- *    (overlay service); in memory only when MQTT is not configured at all,
- *    and for a device in shadow.
+ *    (overlay service); here when no commands go over MQTT, or it is not
+ *    configured at all (a stop and a pause over a restart: kept-modes.js),
+ *    and, in memory only, for a device in shadow.
  *
  *  - The hours a display is on (`screenTimes`) are read from the clock and
  *    never saved as a mode: outside them the desired mode is "stop" with the
@@ -115,7 +116,7 @@ import { ScreenTimes } from "./screen-times.js";
  * @property {import("../types.js").Epoch} epoch stamped into every view
  * @property {import("../types.js").Clock} clock
  * @property {import("../types.js").Logger} logger
- * @property {import("./kept-modes.js").KeptModes|null} [kept] what holds a stop over a restart where no broker is configured
+ * @property {import("./kept-modes.js").KeptModes|null} [kept] what holds a stop over a restart where no broker does
  */
 
 export class StateStore extends EventEmitter {

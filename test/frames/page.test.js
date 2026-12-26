@@ -416,6 +416,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
     };
   };
   const data = { album: { set: true, photos: 4 } };
+  let latest;
   const noop = () => {};
   const blank = () => "";
   const update = runInNewContext(
@@ -428,6 +429,7 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
       paintCommands: noop, paintPanel: noop, paintRemove: noop, paintStatus: noop,
       // OpenPaper's renders (PIXD-190): its caption, comparison and sections have a painter of their own.
       paintPaper: noop,
+      updateSend: (/** @type {any} */ frame) => { latest = frame; },
       // What comes next, "Try out" and the battery (PIXD-219) have theirs.
       paintNext: noop, paintTry: noop, paintPower: noop,
       typedField: () => false, sigOf: blank,
@@ -454,11 +456,41 @@ test("frames page: OpenPaper Auto sensor 2 rotates the card and open-card previe
     for (const open of [false, true]) {
       card.open = open;
       update(card, frame, 0);
+      if (type === "openpaper") assert.equal(latest, frame, "the open dialog gets the same overview");
       assert.equal(card.slots[".dv"].getAttribute("data-rot"), expected, `${type} ${orientation}, fit=${fit}, open=${open}`);
       assert.equal(card.slots[".dv-img"].src, "/api/v2/frames/clients/paper/preview.png?r=sensor-2");
       assert.equal(card.el.hasAttribute("data-open"), open);
     }
   }
+});
+
+test("frames page (PIXD-202): a turn hides the Inkplate preview even when the picture key did not change", async () => {
+  const source = await readFile(resolve(webRoot, "frames/frames.js"), "utf8");
+  const img = fakeEl({ classList: { contains: (/** @type {string} */ name) => name === "dv-img" }, closest: () => ({ getAttribute: () => "ink" }), complete: true });
+  img.setAttribute("src", "preview");
+  const device = fakeEl();
+  const frame = { name: "ink", type: "inkplate", capabilities: ["images"], settings: { orientation: 0 } };
+  const card = { frame, imgKey: "", imgState: "empty", imgShown: false };
+  const api = runInNewContext(["pictureOf", "paintDevice", "onPicture"].map(name => functionSource(source, name)).join("\n") + "\n({ paintDevice, onPicture })", {
+    cards: new Map([["ink", card]]), setAttr, setHtml, root: { isConnected: true }, deviceEmptyHtml: () => "",
+    data: { album: { set: true, photos: 1 }, render: { frames: { ink: { showing: { previewKey: "a" } } } } },
+    cq: (/** @type {any} */ _card, /** @type {string} */ sel) => sel === ".dv" ? device : sel === ".dv-img" ? img : fakeEl(),
+    HTMLImageElement: class { static [Symbol.hasInstance](/** @type {unknown} */ target) { return target === img; } },
+  });
+  api.paintDevice(card, 0);
+  img.currentSrc = img.src;
+  api.onPicture({ target: img, type: "load" });
+  assert.equal(card.imgShown, true);
+  frame.settings.orientation = 90;
+  api.paintDevice(card, 1);
+  assert.deepEqual([img.hidden, card.imgShown, card.imgState], [true, false, "loading"]);
+  assert.match(img.currentSrc, /&h=0$/);
+  assert.match(img.src, /&h=90$/);
+  api.onPicture({ target: img, type: "load" });
+  assert.equal(img.hidden, true, "late load for the old turn");
+  img.currentSrc = img.src;
+  api.onPicture({ target: img, type: "load" });
+  assert.deepEqual([img.hidden, card.imgShown, card.imgState], [false, true, "ready"]);
 });
 
 test("frames page (PIXD-219): the drawing is the render the frame was handed, by its key: a look set since, a card asked for and a photo chosen do not change it; it changes when the frame fetched", async () => {
@@ -718,7 +750,11 @@ test("frames page (PIXD-219): \"Up next\" says what comes and when, and draws it
   /** @type {any} */
   const ink = { frame: { name: "ink", type: "inkplate", capabilities: ["images"], settings: { sync_at: "03:30" }, state: {} }, nx: { key: "", state: "empty", fails: 0, retryAt: 0, want: "", guid: null } };
   api.paintNext(ink, clock);
-  assert.deepEqual([small.src, ink.nx.want, slots[".fn"].hidden], ["/api/v2/frames/clients/ink/preview.png?photo=d&r=key-d", "d", false]);
+  assert.deepEqual([small.src, ink.nx.want, slots[".fn"].hidden], ["/api/v2/frames/clients/ink/preview.png?photo=d&r=key-d&h=90", "d", false]);
+  small.hidden = false;
+  slots[".dv"].setAttribute("data-rot", "0");
+  api.paintNext(ink, clock);
+  assert.deepEqual([small.src, small.hidden], ["/api/v2/frames/clients/ink/preview.png?photo=d&r=key-d&h=0", true]);
 });
 
 test("frames page (gate PR #56, 3): detached from the page the part does nothing: no tick work, no render, no preview retry", async () => {

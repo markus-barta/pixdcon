@@ -275,6 +275,13 @@ const round = (n, digits) => Number(n.toFixed(digits));
 /** An OpenPaper tells volts, the others their percentage: a line without it is none of this frame's. @param {boolean} own */
 const tells = (own) => (/** @type {Point} */ p) => (own ? p.percent : p.volts) !== undefined;
 
+/** The headline and the newest point use the same recent readings, before thinning the curve.
+ * @param {Point[]} points @param {Point} last */
+function recentVolts(points, last) {
+  const recent = points.slice(-5).filter((p) => onBatteries(p) && last.at - p.at < SAG_MS && Math.abs((p.volts ?? 0) - (last.volts ?? 0)) < JUMP_VOLTS);
+  return median(recent.map((p) => p.volts ?? 0));
+}
+
 /**
  * What the page shows of a frame's battery.
  *
@@ -330,8 +337,7 @@ export function powerOf(record, { type, settings, paused, now, choices }, costs 
     const { kind } = record;
     const { cost: [wake, picture, day], sag, load, spread, typical, wakes, pictures: drawn, days } = costs(points, kind);
     // Single readings jump a little. The last hours are one reading; a frame that wakes once a day has only its last.
-    const recent = points.slice(-5).filter((p) => onBatteries(p) && last.at - p.at < SAG_MS && Math.abs((p.volts ?? 0) - (last.volts ?? 0)) < JUMP_VOLTS);
-    percent = percentOf(median(recent.map((p) => p.volts ?? 0)) + sag * load, kind);
+    percent = percentOf(recentVolts(points, last) + sag * load, kind);
     // It stops at the cut-off as it is measured, sagging as it will at this pace: what is left then is of no use to it.
     const rest = plan && plan.picturesPerDay ? Math.exp(-DAY / plan.picturesPerDay / SAG_MS) : 0;
     const stop = percentOf(CUTOFF_VOLTS + sag * (DAY / SAG_MS) * (rest / (1 - rest)), kind);
@@ -589,7 +595,11 @@ export class FramePower {
     const rested = new Map();
     if (!own && kind) {
       const { sag } = this.#costs(name)(points, kind);
-      for (const run of stretches(points)) for (const { point, volts, load } of run) rested.set(point, volts < CUTOFF_VOLTS ? 0 : Math.round(percentOf(volts + sag * load, kind)));
+      const last = points.at(-1);
+      for (const run of stretches(points)) for (const { point, volts, load } of run) {
+        const reading = point === last ? recentVolts(points, point) : volts;
+        rested.set(point, volts < CUTOFF_VOLTS ? 0 : Math.round(percentOf(reading + sag * load, kind)));
+      }
     }
     const step = Math.max(1, (points.length - 1) / (most - 1));
     const picked = points.length <= most ? points.map((_, i) => i) : Array.from({ length: most }, (_, i) => Math.round(i * step));

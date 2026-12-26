@@ -65,6 +65,7 @@ Frame buffer: `64 × 64 × 3 = 12288` bytes, base64-encoded. RGB order.
 {"Command": "Draw/ResetHttpGifId"}                   // reset GIF ID counter
 {"Command": "Channel/OnOffScreen", "OnOff": 0}       // screen off (NOT brightness=0)
 {"Command": "Channel/OnOffScreen", "OnOff": 1}       // screen on
+{"Command": "Channel/GetAllConf"}                    // read only; LightSwitch 1 = screen on, 0 = off
 ```
 
 ### System

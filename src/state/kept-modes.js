@@ -1,6 +1,7 @@
 /**
- * A Stop or a Pause given by hand, over a restart, where no broker is
- * configured that would hold it (PIXD-223): <data dir>/.pixdcon2/modes.json,
+ * A Stop or a Pause given by hand, over a restart, where no broker holds it:
+ * none is configured, or no commands go over it (PIXDCON2_MQTT_CONTROL)
+ * (PIXD-223): <data dir>/.pixdcon2/modes.json,
  *
  *   {"<display>": {"mode": "stop", "since": "2026-12-26T11:00:00.000Z"}}
  *

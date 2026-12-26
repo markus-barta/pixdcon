@@ -133,12 +133,18 @@ A device may name its `room` (a short text, `""` for none; set from the Display 
 | `MOSQUITTO_HOST`           | `localhost`     | MQTT broker hostname                |
 | `MQTT_PORT`                | `1883`          | MQTT port                           |
 | `MOSQUITTO_USER`           | `smarthome`     | MQTT username                       |
-| `MOSQUITTO_PASS`           | —               | MQTT password (required)            |
+| `MOSQUITTO_PASS`           | —               | MQTT password                       |
+| `PIXDCON2_MQTT_ANONYMOUS`  | —               | `1`: a broker without a login       |
+| `PIXDCON2_MQTT_CONTROL`    | see text        | Commands over MQTT: `1` on, else off |
 | `LOG_LEVEL`                | `info`          | `error` / `warn` / `info` / `debug` |
 | `TZ`                       | `Europe/Vienna` | Timezone                            |
 | `SONNEN_BATTERY_HOST`      | —               | Sonnen battery API host             |
 | `SONNEN_BATTERY_API_TOKEN` | —               | Sonnen battery API token            |
 | `SYNCBOX_BEARER_TOKEN`     | —               | Hue Play Sync Box bearer token      |
+
+Without `MOSQUITTO_PASS` and `PIXDCON2_MQTT_ANONYMOUS`, pixdcon runs without MQTT. `PIXDCON2_MQTT_CONTROL` decides whether
+outside clients may control displays over MQTT (scene, address, mode, brightness, settings). By default they may only on a
+broker with a login, because anyone who reaches a broker without one could send commands. Scenes read their topics either way.
 
 ---
 

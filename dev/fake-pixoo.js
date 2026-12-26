@@ -30,6 +30,7 @@ const HEIGHT = 64;
  * @property {(offline: boolean) => Promise<void>} setOffline
  * @property {(hang: boolean) => void} setHang
  * @property {(count: number, command?: string) => void} failNext optional protocol command filter
+ * @property {() => void} restart what a Pixoo64 does when it gets power: the screen is on, with the Cloud Channel
  * @property {() => Promise<void>} stop
  */
 
@@ -188,6 +189,10 @@ export async function startFakePixoo(options = {}) {
     failNext(count, command) {
       failures = count;
       failureCommand = command ?? null;
+    },
+    restart() {
+      state.screenOn = true;
+      state.channel = 1;
     },
     stop: close,
   };

@@ -28,10 +28,10 @@ const randomOf = (seed) => () => {
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 };
 
-/** A Pixoo as far as its screen goes. @param {() => number} now */
-function display(now) {
+/** A Pixoo as far as its screen goes. @param {() => number} now @param {boolean} says at a probe whether its screen is on (PIXD-225) */
+function display(now, says) {
   const it = {
-    away: false, closes: false, refuses: false,
+    says, away: false, closes: false, refuses: false,
     on: true, channel: 0, level: 100, picture: "own",
     // What pixdcon cannot know, or never looked after, is not asked of it below.
     /** Requests that got no answer while it was away. */
@@ -76,6 +76,7 @@ function display(now) {
         it.dirty = Buffer.from(body.PicData, "base64").some((byte) => byte > 0);
         it.picture = it.dirty ? "frame" : "black";
       }
+      if (op === "GetAllConf" && says) return { error_code: 0, LightSwitch: it.on ? 1 : 0 };
       return { error_code: 0 };
     },
     leaves() {
@@ -92,14 +93,14 @@ function display(now) {
   return it;
 }
 
-/** @param {import("node:test").TestContext} t @param {number} seed */
-async function play(t, seed) {
+/** @param {import("node:test").TestContext} t @param {number} seed @param {boolean} says */
+async function play(t, seed, says) {
   const random = randomOf(seed);
   const pick = (/** @type {any[]} */ list) => list[Math.floor(random() * list.length)];
   const manual = manualClock();
   let set = 0;
   const clock = { ...manual, now: () => manual.now() + set };
-  const it = display(manual.now);
+  const it = display(manual.now, says);
   const stub = t.mock.method(globalThis, "fetch", async (/** @type {string} */ _url, /** @type {any} */ init) => {
     const answer = await it.answer(JSON.parse(init.body), init.signal);
     return { ok: true, status: 200, text: async () => JSON.stringify(answer) };
@@ -167,19 +168,20 @@ async function play(t, seed) {
     const from = it.log.length;
     await pass(65_000);
     const late = it.log.slice(from).filter((entry) => entry.op !== "GetAllConf");
-    const says = `seed ${seed}\n  ${story.join("\n  ")}\n  asked for ${JSON.stringify(target)}, is ${JSON.stringify({ on: it.on, level: it.level, channel: it.channel, picture: it.picture })}`;
+    const told = `seed ${seed}${says ? ", says whether it is on" : ""}\n  ${story.join("\n  ")}\n  asked for ${JSON.stringify(target)}, is ${JSON.stringify({ on: it.on, level: it.level, channel: it.channel, picture: it.picture })}`;
     const switches = late.filter((entry) => entry.op !== "SendHttpGif" && entry.op !== "ResetHttpGifId");
-    assert.deepEqual(switches, [], `nothing is switched again and again: ${says}`);
+    assert.deepEqual(switches, [], `nothing is switched again and again: ${told}`);
     if (target.mode === "stop") {
-      if (!it.unseen) assert.equal(it.on, false, `dark: ${says}`);
-      assert.deepEqual(late, [], `and left alone: ${says}`);
+      // One that says that it is on is turned off, whether anybody saw it go or not.
+      if (!it.unseen || says) assert.equal(it.on, false, `dark: ${told}`);
+      assert.deepEqual(late, [], `and left alone: ${told}`);
     } else if (target.scene === "red") {
-      if (!it.unseen) assert.deepEqual([it.on, it.level, it.channel, it.picture], [true, target.brightnessOverride, 3, "frame"], says);
+      if (!it.unseen) assert.deepEqual([it.on, it.level, it.channel, it.picture], [true, target.brightnessOverride, 3, "frame"], told);
     } else if (!it.loose) {
-      assert.deepEqual([it.on, it.level], [true, target.brightnessOverride], says);
-      if (!target.scene && !it.dirty) assert.equal(it.picture, "black", says);
+      assert.deepEqual([it.on, it.level], [true, target.brightnessOverride], told);
+      if (!target.scene && !it.dirty) assert.equal(it.picture, "black", told);
     }
-    return { mode: target.mode, scene: target.scene, asked: target.mode === "stop" || target.scene === "red" ? !it.unseen : !it.loose };
+    return { mode: target.mode, scene: target.scene, asked: target.mode === "stop" ? !it.unseen || says : target.scene === "red" ? !it.unseen : !it.loose };
   } finally {
     const stopped = loop.stop({ deadlineMs: 5 }); await manual.advance(6); await stopped; await driver.close();
     stub.mock.restore();
@@ -191,9 +193,10 @@ test("PIXD-223: whatever happens between a display and pixdcon, it is as it was 
   const asked = {};
   /** @type {string[]} */
   const wrong = [];
-  for (const seed of ONLY ? [Number(ONLY)] : new Set([...TOLD, ...Array.from({ length: SEEDS }, (_, i) => i + 1)])) {
+  const seeds = ONLY ? [Number(ONLY)] : [...new Set([...TOLD, ...Array.from({ length: SEEDS }, (_, i) => i + 1)])];
+  for (const [seed, says] of seeds.flatMap((each) => /** @type {Array<[number, boolean]>} */ ([[each, false], [each, true]]))) {
     let end;
-    try { end = await play(t, seed); }
+    try { end = await play(t, seed, says); }
     catch (error) {
       if (!(error instanceof assert.AssertionError)) throw error;
       wrong.push(error.message);

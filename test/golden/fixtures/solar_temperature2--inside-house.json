@@ -1,0 +1,33 @@
+{
+  "name": "solar_temperature2--inside-house",
+  "scene": "solar_temperature2",
+  "deviceType": "ulanzi",
+  "now": "2026-12-26T11:20:06+01:00",
+  "timeZone": "Europe/Vienna",
+  "settings": {
+    "outside_s": 0,
+    "inside_s": 5,
+    "water_s": 0,
+    "power_s": 0,
+    "today_s": 0,
+    "curve_s": 0,
+    "total_s": 0,
+    "money_s": 0,
+    "clock_s": 0
+  },
+  "mqtt": [
+    {
+      "topic": "esp32-3/ds18b20/temperature",
+      "payload": {
+        "0": 35.875,
+        "1": 2.5,
+        "4": 19.1875,
+        "6": 39.875,
+        "rssi": -52
+      }
+    }
+  ],
+  "http": [],
+  "frames": 1,
+  "note": "A house with a red roof, 19,2 °C."
+}

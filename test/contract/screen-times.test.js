@@ -226,12 +226,13 @@ function dayClock(start) {
 /** @param {any} stack */
 const modesOf = (stack) => join(dirname(stack.configPath), ".pixdcon2", "modes.json");
 
-/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean, output?: string, modes?: any, configText?: string}} [options] */
-async function lit(t, start, { screenTimes, mqtt = false, output, modes, configText } = {}) {
+/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean, output?: string, modes?: any, configText?: string, env?: Record<string, string>}} [options] */
+async function lit(t, start, { screenTimes, mqtt = false, output, modes, configText, env } = {}) {
   const time = dayClock(start);
   const stack = await startStack(t, {
     clock: /** @type {any} */ (time.clock),
     mqtt,
+    env,
     configText,
     beforeStart: time.attach,
     async prepare({ config, dataDir }) {
@@ -685,11 +686,28 @@ test("a stop or a pause without a broker is kept over a restart, in a file of it
   assert.equal(await kept(night), undefined);
 });
 
-test("with a broker its retained message is the one place for a stop: modes.json is not asked and not written", async (t) => {
+test("with a broker that takes commands its retained message is the one place for a stop: modes.json is not asked and not written", async (t) => {
   const d = await lit(t, "2026-12-23T12:00:00+01:00", { mqtt: true, modes: { "pixoo-t": { mode: "stop", since: SINCE } } });
   await d.shows("the broker holds no stop");
   await d.mode("pause");
   assert.deepEqual(await kept(d), { mode: "stop", since: SINCE });
+});
+
+test("a broker that only brings the scenes their topics holds no stop: it is kept as without one, with and without a login (as at the parents' home)", async (t) => {
+  for (const env of /** @type {Array<Record<string, string>>} */ ([{ PIXDCON2_MQTT_CONTROL: "0" }, { PIXDCON2_MQTT_CONTROL: "0", MOSQUITTO_PASS: "x" }, { PIXDCON2_MQTT_CONTROL: "" }])) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { mqtt: true, env, screenTimes: DAY });
+    await d.shows("on by day");
+    assert.equal((await d.mode("stop")).status, 200);
+    await d.dark("stopped");
+    const was = await kept(d);
+    assert.equal(was?.mode, "stop");
+    const next = await lit(t, "2026-12-24T12:00:00+01:00", { mqtt: true, env, screenTimes: DAY, modes: { "pixoo-t": was } });
+    await next.dark("still, after the restart");
+    assert.equal(next.view().desired.mode.source, "ui");
+    await next.mode("play");
+    await next.shows("on again");
+    assert.equal(await kept(next), undefined);
+  }
 });
 
 test("a stop is one, and is kept, also while config.json is not valid; a play then ends the one that was kept", async (t) => {
