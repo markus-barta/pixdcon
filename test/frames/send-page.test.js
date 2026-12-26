@@ -131,7 +131,7 @@ Object.assign(globalThis, {
   Element: El, Node: El, HTMLInputElement: of("input"), HTMLSelectElement: of("select"),
 });
 
-/** @type {any} */ const { closeSend, MAX_SENT_MB, openSend, sendHtml } = await import(new URL("../../web/frames/send.js", import.meta.url).href);
+/** @type {any} */ const { closeSend, MAX_SENT_MB, openSend, sendHtml, updateSend } = await import(new URL("../../web/frames/send.js", import.meta.url).href);
 /** @type {any} */ const api = await import(new URL("../../web/frames/api.js", import.meta.url).href);
 /** @type {any} */ const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */ const renders = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
@@ -173,7 +173,7 @@ async function page(t, settings = {}, policy = {}) {
   const requests = [];
   /** What a request waits for before it goes out. @type {(line: string) => Promise<void>|void} */
   let hold = () => {};
-  /** What happens to its answer. @type {(line: string) => Promise<void>|void} */
+  /** What happens to its answer. @type {(line: string, response: Response) => Promise<void>|void} */
   let answered = () => {};
   globalThis.fetch = /** @type {any} */ (async (/** @type {any} */ url, /** @type {any} */ init) => {
     if (!String(url).startsWith("/")) return real(url, init);
@@ -181,7 +181,7 @@ async function page(t, settings = {}, policy = {}) {
     requests.push({ line, type: init.headers["Content-Type"] ?? null, bytes: init.body?.size ?? 0 });
     await hold(line);
     const response = await real(s.base() + url, init);
-    await answered(line);
+    await answered(line, response);
     return response;
   });
   t.after(() => {
@@ -197,7 +197,7 @@ async function page(t, settings = {}, policy = {}) {
     lookOf: (/** @type {string} */ look) => ({ name: look }),
     // What refresh() counts and paints, and how soon it is asked again.
     asked: 0, answered: 0, told: 0, asking: 0, lastAskedAt: 0, lastAnswerAt: 0, loadError: "", setFrames() {},
-    render: () => Object.assign(card, { frame: context.data.clients[0] }), POLL_BUSY_MS: 5, setTimeout, Promise,
+    render: () => { card.frame = context.data.clients[0]; updateSend?.(card.frame); }, POLL_BUSY_MS: 5, setTimeout, Promise,
     /** @type {() => Promise<boolean>} the page's own */ refresh: async () => false,
   };
   const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "settle", "sendPhoto", "removeSent", "atPictureOf", "removeDrawn"].filter(inPage).map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
@@ -230,6 +230,135 @@ const drag = (dialog, type, dropped = []) => dialog.fire(type, { dataTransfer: {
 
 // --- the dialog ----------------------------------------------------------------------------------------------
 
+test("send a photo: Auto follows a turn while the dialog is open and ignores the earlier preview (PIXD-202)", async (t) => {
+  const p = await page(t, { orientation: "auto" });
+  const dialog = p.open();
+  const device = dialog.querySelector(".dv");
+  const picture = () => dialog.querySelector(".dv-screen img");
+  await pick(dialog, await p.file());
+  const crop = dialog.querySelector(".sp-crop");
+  assert.equal(crop.querySelector("b").textContent, "Crop · 1600 × 1200");
+  const earlier = picture();
+  await earlier.fire("load", {}, false);
+  assert.deepEqual([device.dataset.rot, device.dataset.state], ["90", "ready"]);
+  await p.s.clock.advance(60_000);
+  await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } });
+  const stale = await fetch(p.s.base() + earlier.src);
+  assert.equal(stale.status, 409);
+  assert.partialDeepStrictEqual(await stale.json(), { code: "turned" });
+  await p.context.refresh();
+  assert.deepEqual([device.dataset.rot, device.dataset.state], ["0", "loading"]);
+  await waitFor(picture);
+  assert.equal(crop.querySelector("b").textContent, "Crop · 1200 × 1600");
+  const latest = picture();
+  assert.notEqual(latest, earlier);
+  assert.match(latest.src, /&h=0&r=2$/);
+  await earlier.fire("load", {}, false);
+  assert.equal(device.dataset.state, "loading");
+  assert.equal((await fetch(p.s.base() + latest.src)).status, 200);
+  await latest.fire("load", {}, false);
+  await p.context.refresh();
+  assert.equal(picture(), latest, "no new preview without another turn");
+  assert.equal(device.dataset.state, "ready");
+  await crop.querySelector('[data-crop="edit"]').fire("click");
+  await crop.querySelector('[data-crop="save"]').fire("click");
+  assert.ok(crop.querySelector('[data-crop="reset"]'), "the new shape saves without a conflict");
+  await crop.querySelector('[data-crop="edit"]').fire("click");
+  const editing = crop.querySelector(".sc-row.editing");
+  assert.ok(editing);
+  await p.s.clock.advance(60_000);
+  await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": "2" } });
+  await p.context.refresh();
+  assert.notEqual(device.dataset.rot, "0");
+  assert.equal(crop.querySelector(".sc-row.editing"), editing);
+  assert.match(picture().src, new RegExp(`&h=${device.dataset.rot}&`));
+  await crop.querySelector('[data-crop="cancel"]').fire("click");
+  await waitFor(picture);
+  assert.equal(crop.querySelector("b").textContent, "Crop · 1600 × 1200");
+});
+
+test("send a photo: a crop answer from before a turn cannot replace the new row (PIXD-202)", async (t) => {
+  const p = await page(t, { orientation: "auto" });
+  const dialog = p.open();
+  const old = Promise.withResolvers();
+  let held = false;
+  p.answered((line) => {
+    if (held || !line.includes("/crops/")) return;
+    held = true;
+    return old.promise;
+  });
+  const picking = pick(dialog, await p.file());
+  await waitFor(() => held);
+  await p.s.clock.advance(60_000);
+  await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } });
+  await p.context.refresh();
+  old.resolve(undefined);
+  await picking;
+  await waitFor(() => dialog.querySelector(".dv-screen img"));
+  assert.equal(dialog.querySelector(".sp-crop b").textContent, "Crop · 1200 × 1600");
+});
+
+test("send a photo: a crop PUT held across a turn settles on success or 409 and Cancel (PIXD-198)", async (t) => {
+  const p = await page(t, { orientation: "auto" });
+  const dialog = p.open();
+  await pick(dialog, await p.file());
+  const crop = dialog.querySelector(".sp-crop");
+  const act = (/** @type {string} */ name) => crop.querySelector(`[data-crop="${name}"]`).fire("click");
+  const canSend = () => button(dialog, "go").getAttribute("aria-disabled");
+  const stored = () => p.s.frames().clients.get("paper").crops;
+  for (const { orientation, rotation, shape, reply } of [
+    { orientation: "1", rotation: "0", shape: "1200 × 1600", reply: 200 },
+    { orientation: "2", rotation: "90", shape: "1600 × 1200", reply: 409 },
+  ]) {
+    const release = Promise.withResolvers();
+    let held = false;
+    let received;
+    const put = `PUT /api/v2/frames/clients/paper/crops/${p.guid()}`;
+    p.hold((line) => {
+      if (line !== put || reply !== 409) return;
+      held = true;
+      return release.promise;
+    });
+    p.answered((line, response) => {
+      if (line !== put) return;
+      received = response.status;
+      if (reply !== 200) return;
+      held = true;
+      return release.promise;
+    });
+    const before = structuredClone(stored());
+    await act("edit");
+    const editing = crop.querySelector(".sc-row.editing");
+    const saving = act("save");
+    try {
+      await waitFor(() => held, "crop PUT held across the turn");
+      await p.s.clock.advance(60_000);
+      await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": orientation } });
+      await p.context.refresh();
+      assert.equal(crop.querySelector(".sc-row.editing"), editing);
+      assert.equal(canSend(), "true");
+      assert.match(dialog.querySelector(".dv-screen img").src, new RegExp(`&h=${rotation}&`));
+    } finally {
+      release.resolve(undefined);
+    }
+    await saving;
+    assert.equal(received, reply);
+    if (reply === 409) {
+      assert.deepEqual(stored(), before);
+      assert.equal(crop.querySelector(".sc-row.editing"), editing);
+      assert.equal(canSend(), "true");
+      assert.match(status(dialog), /^The crop was not saved: Photo or frame shape changed/);
+      await act("cancel");
+    } else {
+      assert.equal(Object.keys(stored() ?? {}).length, 1, "the old shape's crop was saved");
+    }
+    await waitFor(() => crop.querySelector("b")?.textContent === `Crop · ${shape}`, "crop row for the current turn");
+    assert.deepEqual([canSend(), status(dialog), crop.querySelector(".sc-row.editing")], [null, "", null]);
+    assert.equal(Boolean(crop.querySelector('[data-crop="reset"]')), reply === 409, "only the landscape crop is manual");
+  }
+  assert.deepEqual(p.lines().filter((line) => line.startsWith("PUT")), ["PUT /crops/ID", "PUT /crops/ID"]);
+});
+
 test("send a photo: pick, crop, look, preview, Send; the frame gets it at its next fetch and the page says so as for any choice", async (t) => {
   const p = await page(t);
   const dialog = p.open();
@@ -251,7 +380,7 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
   assert.match(crop.querySelector("b").textContent, /^Crop · 1200 × 1600$/);
   assert.match(crop.querySelector("img").src, new RegExp(`^/api/v2/frames/photos/${guid}\\.jpg\\?`));
   const img = dialog.querySelector(".dv-screen img");
-  assert.equal(img.src, `/api/v2/frames/clients/paper/preview.png?photo=${guid}&r=1`);
+  assert.equal(img.src, `/api/v2/frames/clients/paper/preview.png?photo=${guid}&h=0&r=1`);
   assert.deepEqual([dialog.querySelector(".dv").dataset.state, dialog.querySelector(".dv-empty").textContent], ["loading", "Rendering the preview…"]);
   const png = await fetch(p.s.base() + img.src);
   assert.deepEqual([png.status, png.headers.get("content-type")], [200, "image/png"]);

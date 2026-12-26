@@ -137,7 +137,7 @@ import {
 } from "./parts.js";
 import { lookFieldHtml, lookOf, lookPatch, methodOf, sampleSrc } from "./looks.js";
 import { CACHE_FEW, CACHE_MANY, cacheHtml, chosenPhoto, compareCurrent, compareHtml, compareLiveText, comparePointerHtml, compareTarget, drawnPhoto, paperCaptionHtml, paperNext, pickedText, queueHtml, queueSummary, quarterOf, quarterText, recentHtml, renderAlertHtml, typicalMs } from "./renders.js";
-import { closeSend, openSend } from "./send.js";
+import { closeSend, openSend, updateSend } from "./send.js";
 import { NAME_KEY, ROOM_KEY, formHtml, labelOf, markChanged, readForm, syncPicture, syncRow } from "./settings.js";
 import { setFrames } from "./shared.js";
 import { createSaver } from "./saver.js";
@@ -778,9 +778,9 @@ function buildForm(card) {
   card.sig = sigOf(card.frame);
 }
 
-/** @param {any} frame @returns {{key: string, src: string}|null} the picture on the frame (PIXD-219: an OpenPaper's is
+/** @param {any} frame @param {string} turn @returns {{key: string, src: string}|null} the picture on the frame (PIXD-219: an OpenPaper's is
  *   the render it was handed last; what comes next is drawn small beside it), when there is one to ask for */
-function pictureOf(frame) {
+function pictureOf(frame, turn) {
   if (frame.type === "openpaper") return openPaperPreview(frame);
   if (frame.capabilities.includes("images")) {
     if (!data.album?.set || !(Number(data.album.photos) > 0)) return null;
@@ -792,7 +792,7 @@ function pictureOf(frame) {
         : typeof showing?.id === "string"
           ? showing.id
           : `${Number(frame.settingsRev) || 0}-${String(frame.state?.photo?.id ?? "")}`;
-    return { key, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(key)}` };
+    return { key: `${key}/${turn}`, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?r=${encodeURIComponent(key)}&h=${turn}` };
   }
   if (frame.smartPreview) {
     const { guid, source } = frame.smartPreview;
@@ -814,12 +814,14 @@ function paintDevice(card, now) {
   const turn = frame.type === "openpaper" && frame.effectiveOrientation?.buffer != null
     ? frame.effectiveOrientation.buffer
     : Number(frame.settings?.orientation);
-  setAttr(device, "data-rot", String([0, 90, 180, 270].includes(turn) ? turn : frame.capabilities.includes("images") ? 0 : 90));
+  const rotation = String([0, 90, 180, 270].includes(turn) ? turn : frame.capabilities.includes("images") ? 0 : 90);
+  const turned = frame.type === "inkplate" && device.getAttribute("data-rot") !== rotation;
+  setAttr(device, "data-rot", rotation);
   if (!frame.capabilities.includes("images")) {
     setAttr(device, "data-fit", smart || frame.settings?.fit === "fit" ? "fit" : "fill");
     setAttr(img, "style", tabletStyle(frame.smartPreview, turn));
   }
-  const want = pictureOf(frame);
+  const want = pictureOf(frame, rotation);
   if (!want) {
     if (card.imgKey) img.removeAttribute("src");
     img.hidden = true;
@@ -829,7 +831,7 @@ function paintDevice(card, now) {
   } else if (want.key !== card.imgKey || (card.imgState === "failed" && now >= card.retryAt)) {
     const again = want.key === card.imgKey;
     if (!again) card.imgFails = 0;
-    if (frame.type === "openpaper") {
+    if (frame.type === "openpaper" || turned) {
       img.hidden = true;
       card.imgShown = false;
     }
@@ -865,12 +867,13 @@ function paintNext(card, now) {
   setHtml(cq(card, ".fn-when"), when);
   const lines = cq(card, ".fn-t");
   keepFocus(lines, () => setHtml(lines, next.html));
+  const turn = cq(card, ".dv").getAttribute("data-rot");
   /** @type {{key: string, src: string, guid: string}|null} */
-  const want = !next.photo ? null : paper ? next.photo : { key: next.photo.key, guid: next.photo.guid, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?photo=${encodeURIComponent(next.photo.guid)}&r=${encodeURIComponent(next.photo.key)}` };
+  const want = !next.photo ? null : paper ? next.photo : { key: `${next.photo.key}/${turn}`, guid: next.photo.guid, src: `/api/v2/frames/clients/${encodeURIComponent(frame.name)}/preview.png?photo=${encodeURIComponent(next.photo.guid)}&r=${encodeURIComponent(next.photo.key)}&h=${turn}` };
   const thumb = cq(card, ".fn-th");
   const small = /** @type {HTMLImageElement} */ (cq(card, ".fn-img"));
   const state = card.nx;
-  setAttr(thumb, "data-rot", cq(card, ".dv").getAttribute("data-rot"));
+  setAttr(thumb, "data-rot", turn);
   // OpenPaper: a small picture that could not be had is asked for again as soon as its render is there, not only
   // after the pause.
   const renderNow = paper ? String(comingRender(frame)?.state ?? "") : "";
@@ -2550,6 +2553,7 @@ function paintStatus(card) {
 /** @param {Card} card @param {any} frame @param {number} now */
 function updateCard(card, frame, now) {
   card.frame = frame;
+  if (frame.type === "openpaper") updateSend(frame);
   const title = frame.displayName || frame.name;
   const heading = cq(card, "h3");
   if (heading.textContent !== title) heading.textContent = title;
@@ -3240,7 +3244,7 @@ function onPicture(event) {
   if (img.classList.contains("dv-img")) {
     const card = cards.get(img.closest("[data-frame]")?.getAttribute("data-frame") ?? "");
     if (!card || !img.hasAttribute("src")) return;
-    if (card.frame.type === "openpaper" && (!img.complete || (!failed && img.currentSrc !== img.src))) return;
+    if ((card.frame.type === "openpaper" || card.frame.type === "inkplate") && (!img.complete || (!failed && img.currentSrc !== img.src))) return;
     card.imgState = failed ? "failed" : "ready";
     card.imgShown = !failed;
     img.hidden = failed;

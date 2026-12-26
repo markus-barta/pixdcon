@@ -9,6 +9,7 @@ import sharp from "sharp";
 import { systemClock } from "../../src/core/clock.js";
 import { HttpError } from "../../src/core/errors.js";
 import { RenderPool } from "../../src/frames/render-pool.js";
+import { renderEink } from "../../src/frames/eink.js";
 import { withPhoto } from "../../src/frames/photo-layout.js";
 import {
   renderSpectra,
@@ -2253,6 +2254,73 @@ test("OpenPaper broken photo: a crop decision for a file that cannot be read is 
   for (const { status, body } of await ask()) assert.deepEqual([status, body.mode, body.fallback], [200, "crop", null]);
 });
 
+for (const [stage, misses, preview] of /** @type {const} */ ([
+  ["crop", 1, false], ["crop", 2, false], ["crop", 2, true],
+  ["detection", 1, false], ["detection", 2, false],
+  ["render", 1, false], ["render", 4, false], ["render", 2, true],
+]))
+  test(`Inkplate ${stage === "detection" ? "Fill" : "Smart fill"}: ${misses} failed ${stage} read${misses === 1 ? "" : "s"} for the ${preview ? "captioned preview" : "frame"} (PIXD-198)`, async (t) => {
+    const s = await stack(t, undefined, undefined, false);
+    const frames = s.frames();
+    const token = "t".repeat(32);
+    frames.clients.requestPairing("ink", token, { type: "inkplate", code: "123456" });
+    frames.clients.acceptPairing("ink", "123456");
+    frames.clients.get("ink").settings.fit = stage === "detection" ? "fill" : "smart";
+    frames.warming = true; // exercise the image request itself, without a speculative render
+    s.photos.splice(1);
+    const file = join(s.dir, "a.jpg");
+    s.photos[0].file = file;
+    await sharp({ create: { width: 90, height: 60, channels: 3, background: "blue" } }).jpeg().toFile(file);
+    let reads = 0;
+    const warn = t.mock.method(frames.deps.logger, "warn");
+    const focus = s.render.focus;
+    let detections = 0;
+    s.render.focus = async (...args) => {
+      detections++;
+      if (stage === "detection" && ++reads <= misses)
+        throw Object.assign(new Error("Photo could not be read (EMFILE)"), { code: "PHOTO_READ_FAILED" });
+      return focus(...args);
+    };
+    if (stage === "crop") {
+      const get = frames.smartCrops.get.bind(frames.smartCrops);
+      frames.smartCrops.get = (photo, input, entry) =>
+        get(++reads <= misses ? { ...photo, file: s.dir } : photo, input, entry);
+    }
+    if (stage === "render") frames.deps.render.renderEink = (path, options) =>
+      renderEink(++reads <= misses ? s.dir : path, options);
+    const ask = (/** @type {string} */ path) => s.call("GET", path, undefined, { Authorization: `Bearer ${token}` });
+    const sync = await ask("/api/v2/clients/ink/sync?caps=captions");
+    const url = preview ? "/api/v2/frames/clients/ink/preview.png?photo=a" : sync.body.images[0].url;
+    for (let attempt = 1; attempt <= Math.floor(misses / 2); attempt++) {
+      const answer = await ask(url);
+      assert.deepEqual([answer.status, answer.body.code], [503, "photo_unreadable"]);
+      assert.deepEqual([reads, s.album.rechecks], [2 * attempt, Array(attempt).fill("a")]);
+      if (stage === "crop") assert.deepEqual(frames.faces.a.decisions, {});
+      if (stage === "render") assert.equal(Object.keys(frames.faces.a.decisions ?? {}).length, 1);
+      assert.equal(warn.mock.callCount(), 1);
+      assert.ok(warn.mock.calls[0].arguments[0].includes(`Photo could not be read (${stage === "detection" ? "EMFILE" : "EISDIR"})`));
+    }
+    assert.equal((await ask(url)).status, 200);
+    if (misses === 1) assert.deepEqual([s.album.rechecks, warn.mock.callCount()], [[], 0]);
+    assert.equal(reads, misses + 1);
+    assert.equal(detections, stage === "detection" ? misses + 1 : 1);
+    if (stage !== "detection") assert.equal(Object.keys(frames.faces.a.decisions ?? {}).length, 1);
+  });
+
+test("OpenPaper broken photo: a sync clears a speculative read delay before the first wake (PIXD-198)", async (t) => {
+  const s = await stack(t, undefined, undefined, false);
+  const op = s.frames().openpaper;
+  await s.patch({ interval_min: 60, night: null });
+  await s.device.wake();
+  await s.clock.advance(3600_000);
+  const b = await photoOnDisk(s, true);
+  s.render.unread.add(b.file);
+  await assert.rejects(op.rendered("paper", "b", false, true), { code: "PHOTO_READ_FAILED" });
+  s.render.unread.clear();
+  await synced(s);
+  assert.deepEqual([(await s.device.wake()).status, s.current()?.guid], [200, "b"]);
+});
+
 test("OpenPaper broken photo: once a sync can read a file again only its read failures are forgotten; what else failed brings JJN at the third time (PIXD-198)", async (t) => {
   const s = await stack(t, undefined, undefined, false);
   await s.patch({ interval_min: 60, night: null, dither: "feedback" });
@@ -2323,8 +2391,11 @@ for (const changed of [false, true])
       assert.deepEqual(card(), count < 3 ? [true, "a"] : [false, null], `wake ${count}`);
     }
     assert.deepEqual([[...op.passedBy("paper")], op.photos("paper").length], [["a"], 1], "still the photo to try");
-    await s.call("POST", "/api/v2/frames/clients/paper/comparison-card");
-    assert.deepEqual(card(), [true, null], "asked for again: only the choice of a photo falls back on it");
+    const actions = structuredClone(op.client("paper").pictureActions);
+    const again = await s.call("POST", "/api/v2/frames/clients/paper/comparison-card");
+    assert.deepEqual([again.status, again.body.code], [503, "photo_unreadable"]);
+    assert.deepEqual(card(), [false, null], "only the choice of a photo falls back on it");
+    assert.deepEqual(op.client("paper").pictureActions, actions);
     await s.clock.advance(400_000);
     assert.equal((await s.device.wake()).status, 304);
     assert.deepEqual(card(), [false, null]);
