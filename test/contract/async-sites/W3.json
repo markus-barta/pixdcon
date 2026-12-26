@@ -11,7 +11,7 @@
       "was": "createAwtrixDriver"
     },
     {
-      "site": "src/drivers/http-transport.js:44",
+      "site": "src/drivers/http-transport.js:45",
       "id": "listener:cancellation.addEventListener(\"abort\")#1",
       "input": "request lifetime or poll AbortSignal",
       "metadata": "serialized HTTP operation, lifetime and per-poll cancellation signals",
@@ -19,7 +19,7 @@
       "test": "test/smoke/drivers-render.test.js: fake drivers close queued work"
     },
     {
-      "site": "src/drivers/http-transport.js:46",
+      "site": "src/drivers/http-transport.js:47",
       "id": "timer:options.clock.sleep#1",
       "input": "per-request deadline",
       "metadata": "serialized operation and request identity; lifetime and deadline AbortSignals",
@@ -27,7 +27,7 @@
       "test": "test/smoke/drivers-render.test.js: drivers in order:"
     },
     {
-      "site": "src/drivers/http-transport.js:56",
+      "site": "src/drivers/http-transport.js:60",
       "id": "fetch:fetch#1",
       "input": "HTTP headers and body, including an answer after its deadline",
       "metadata": "serialized operation and request identity; lifetime and deadline AbortSignals",
@@ -35,7 +35,7 @@
       "test": "test/smoke/drivers-render.test.js: drivers in order:"
     },
     {
-      "site": "src/drivers/http-transport.js:74",
+      "site": "src/drivers/http-transport.js:82",
       "id": "timer:options.clock.sleep#2",
       "input": "100 ms initialization pause",
       "metadata": "serialized HTTP operation, lifetime and per-poll cancellation signals",
@@ -94,7 +94,7 @@
       "was": "PreviewStore.feedFromDevice"
     },
     {
-      "site": "src/render/render-loop.js:203",
+      "site": "src/render/render-loop.js:209",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "pacing, stop deadline or plug wait",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -102,7 +102,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends"
     },
     {
-      "site": "src/render/render-loop.js:357",
+      "site": "src/render/render-loop.js:369",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "frame pacing, quiet/backoff/exhausted probe or plug OFF/ON wait wake",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -110,7 +110,7 @@
       "test": "test/smoke/drivers-render.test.js: slow exhausted probes preserve the cycle budget"
     },
     {
-      "site": "src/render/render-loop.js:531",
+      "site": "src/render/render-loop.js:569",
       "id": "work:this.deps.scenes.acquire#1",
       "input": "scene instance acquired asynchronously",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -215,7 +215,7 @@
       "test": "test/smoke/drivers-render.test.js: AWTRIX cleanup has one slow retry timer"
     },
     {
-      "site": "src/drivers/http-transport.js:14",
+      "site": "src/drivers/http-transport.js:15",
       "id": "then:tail.then#1",
       "input": "previous HTTP operation settlement",
       "metadata": "driver lifetime and FIFO queue position",
@@ -223,7 +223,7 @@
       "test": "test/smoke/drivers-render.test.js: fake drivers close queued work"
     },
     {
-      "site": "src/drivers/http-transport.js:26",
+      "site": "src/drivers/http-transport.js:27",
       "id": "then:result.then#1",
       "input": "HTTP operation success or rejection",
       "metadata": "this queue operation promise",
@@ -231,7 +231,7 @@
       "test": "test/smoke/drivers-render.test.js: fake drivers keep compound frame writes serialized"
     },
     {
-      "site": "src/drivers/http-transport.js:46",
+      "site": "src/drivers/http-transport.js:47",
       "id": "then:options.clock.sleep().then#1",
       "input": "request deadline completion or cancellation",
       "metadata": "request-local deadline and abort controllers",
@@ -263,7 +263,7 @@
       "test": "test/smoke/drivers-render.test.js: owed original ON survives shadow"
     },
     {
-      "site": "src/render/render-loop.js:174",
+      "site": "src/render/render-loop.js:180",
       "id": "then:this.run().catch#1",
       "input": "loop task rejection",
       "metadata": "this runtime loop object",
@@ -272,7 +272,7 @@
       "was": "RenderLoop.start"
     },
     {
-      "site": "src/render/render-loop.js:176",
+      "site": "src/render/render-loop.js:182",
       "id": "then:this.run().catch().finally#1",
       "input": "loop task settlement",
       "metadata": "this runtime loop object",
@@ -280,7 +280,7 @@
       "test": "test/smoke/drivers-render.test.js: watchdog restarts a dead runtime only"
     },
     {
-      "site": "src/render/render-loop.js:202",
+      "site": "src/render/render-loop.js:208",
       "id": "then:this.task.then#1",
       "input": "loop task completion during stop",
       "metadata": "stop call and this loop task",
@@ -288,7 +288,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:203",
+      "site": "src/render/render-loop.js:209",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "stop deadline or cancellation",
       "metadata": "stop-local AbortController",
@@ -296,7 +296,7 @@
       "test": "test/smoke/drivers-render.test.js: stop retries an owed ON within its deadline"
     },
     {
-      "site": "src/render/render-loop.js:215",
+      "site": "src/render/render-loop.js:221",
       "id": "then:this.deps.scenes.release().catch#1",
       "input": "release rejection after stop deadline",
       "metadata": "captured retired instance",

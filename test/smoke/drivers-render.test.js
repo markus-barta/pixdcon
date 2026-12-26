@@ -784,6 +784,51 @@ test("PIXD-223: a level the display refuses is tried again alone; what turned th
   }
 });
 
+test("PIXD-223: a display that missed any request while it was stopped is turned off again, once; and gets a new blank before the morning", async (t) => {
+  const r = loopRig(t, { target: { scene: null }, unanswered: 0 }); await flush();
+  const sent = () => r.calls.splice(0).filter((call) => call.op !== "probe").map((call) => [call.op, call.value]);
+  r.loop.apply({ mode: "stop" }); await flush();
+  assert.deepEqual(sent(), [["blank", null], ["power", false]]);
+  // The telemetry's, or a read of the screen: the loop's own probes are all answered.
+  r.options.unanswered = 1;
+  await r.clock.advance(60_000);
+  assert.deepEqual(sent(), [["power", false]]);
+  r.loop.apply({ mode: "play" }); await flush();
+  assert.deepEqual(sent(), [["blank", null], ["power", true]]);
+  r.loop.apply({ mode: "stop" }); await flush();
+  sent();
+  r.options.unanswered = 2;
+  r.loop.apply({ mode: "play" }); await flush();
+  assert.deepEqual(sent(), [["blank", null], ["power", true]], "also when the morning comes before the next probe");
+});
+
+test("PIXD-223: a clock that is set back does not put off the probe of a stopped display", async (t) => {
+  const r = loopRig(t, { target: { scene: "red" } }); await flush();
+  r.loop.apply({ mode: "stop" }); await flush();
+  await r.clock.advance(4_000);
+  const now = r.loop.deps.clock.now;
+  r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 };
+  r.calls.length = 0;
+  r.loop.apply({ scene: "builtin:clock" }); await flush();
+  await r.clock.advance(20_000);
+  assert.equal(r.calls.filter((call) => call.op === "probe").length, 2);
+});
+
+test("PIXD-223: a display that gives no answer to its level right after it was turned on is turned on again; a real one that only refuses the level is not", async (t) => {
+  for (const [scene, on] of /** @type {const} */ ([["builtin:clock", "builtin"], [null, "power"], ["red", "reclaim"]])) {
+    const r = loopRig(t, { target: { scene, brightnessOverride: 48 }, unanswered: 0 }); await flush();
+    r.loop.apply({ mode: "stop" }); await flush();
+    r.calls.length = 0;
+    const { setBrightness } = r.loop.driver;
+    r.loop.driver.setBrightness = async () => { r.options.unanswered += 1; throw new DeviceError("away", { timeout: true }); };
+    r.loop.apply({ mode: "play" }); await flush();
+    r.loop.driver.setBrightness = setBrightness;
+    await r.clock.advance(60_000);
+    const sent = r.calls.map((call) => call.op).filter((op) => op === on || op === "brightness");
+    assert.deepEqual(sent, [on, on, "brightness"], String(scene));
+  }
+});
+
 test("PIXD-223: a stop that could not blank the display does it before the screen is on again, and a display that takes no blank comes on all the same", async (t) => {
   for (const [scene, on] of /** @type {const} */ ([["red", "reclaim"], [null, "power"]]))
     for (const never of [false, true]) {

@@ -9955,12 +9955,13 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // later mode or change waits for, by the slot of the display's life).
   // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  // PIXD-223 hours somebody else turned off: 453 -> 455 writers. patch hours.switched (the draft of the hours, when
-  // their switch is pressed here: at the click, not with an answer); inTurn changing.delete (a change that is through takes
+  // PIXD-223 hours somebody else turned off: 453 -> 457 writers. patch hours.switched (the captured draft of the
+  // hours: set when their switch is pressed here, taken back when that is refused) and held.switched (they are sent, after
+  // the switch: at the click); inTurn changing.delete (a change that is through takes
   // itself out, and only itself: witness "a change that is through is history").
   // Witness: "screen times (PIXD-223): hours on their way when someone else …".
   // Old: e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d
-  assert.equal(digest, "aa7e22a9e623b68cab570d7556329dae608033a11267e8d214b006d1b12da67f", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "fecae7bde07aae784c6bb5e353746ade9214da23e3210d73f8d15bc5551cb1ee", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17561,7 +17562,11 @@ function hoursPane(times) {
   const calls = heldFetch();
   let rev = 2;
   let seq = 20;
-  const made = (/** @type {string} */ epoch, /** @type {any} */ screenTimes, incarnation = 1) => Object.assign(view("d1", { epoch, rev: rev++, incarnation }), { screenTimes: screenTimes && { ...screenTimes, now: "on" } });
+  const made = (/** @type {string} */ epoch, /** @type {any} */ screenTimes, incarnation = 1, /** @type {string|null} */ output = null) => {
+    const it = Object.assign(view("d1", { epoch, rev: rev++, incarnation }), { screenTimes: screenTimes && { ...screenTimes, now: "on" } });
+    if (output) it.desired.output = output;
+    return it;
+  };
   const { epoch, stream } = bootPages((e) => [made(e, times)]);
   const root = pageRoot();
   displaysPage.mount(root, { name: "d1", tab: "settings" });
@@ -17571,7 +17576,7 @@ function hoursPane(times) {
     row: root.querySelector('[data-key="screenHours"]'),
     to: root.querySelector('[data-hours="to"]'),
     mark: () => root.querySelector('[data-mark="screenHours"]').textContent,
-    event: (/** @type {any} */ screenTimes, incarnation = 1) => applyDefaultEvent({ type: "device", epoch, seq: seq++, stream, data: made(epoch, screenTimes, incarnation) }),
+    event: (/** @type {any} */ screenTimes, incarnation = 1, /** @type {string|null} */ output = null) => applyDefaultEvent({ type: "device", epoch, seq: seq++, stream, data: made(epoch, screenTimes, incarnation, output) }),
     answer: async (/** @type {any} */ call, /** @type {any} */ screenTimes) => { call.answer(200, made(epoch, screenTimes), `${epoch}-${seq++}`); await settle(); },
     patches: () => /** @type {any} */ (calls.filter((/** @type {any} */ call) => call.method === "PATCH")),
     async until(/** @type {string} */ time) {
@@ -17677,6 +17682,44 @@ test("screen times (PIXD-223): a refusal that nobody saw, as the page was left o
       assert.deepEqual([d.root.querySelector('[data-key="screenHours"]').hidden, d.root.querySelector('[data-hours="to"]').value], [false, "20:00"]);
       assert.match(d.mark(), /^Not saved: The screen times are off by now\.? Save mine instead$/);
       assert.equal(d.patches().length, 1);
+    } finally { await d.end(); }
+  }
+});
+
+test("screen times (PIXD-223): hours sent once more after a refused switch stay with their refusal, whoever turns the screen times off meanwhile", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  const others = { from: "08:00", to: "21:00" };
+  const refuse = async (/** @type {any} */ call, /** @type {any} */ screenTimes) => { call.answer(409, { code: "changed_meanwhile", error: "Others were saved", screenTimes }); await settle(); };
+  try {
+    await d.until("20:00");
+    await d.flip(false);
+    d.event(others);
+    await refuse(d.patches().at(-1), others);
+    assert.equal(d.patches().length, 2);
+    await refuse(d.patches().at(-1), others);
+    assert.deepEqual([d.row.hidden, d.to.value], [false, "20:00"]);
+    click(d.root.querySelector('[data-act="field-retry"][data-for="screenHours"]'));
+    await settle();
+    assert.equal(d.patches().length, 3);
+    d.event(null);
+    await refuse(d.patches().at(-1), null);
+    assert.deepEqual([d.toggle.checked, d.row.hidden, d.to.value], [false, false, "20:00"]);
+    assert.match(d.mark(), /Save mine instead$/);
+  } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): a play given to the preview waits for the hours and is not sent once the display is driven again", async () => {
+  for (const changed of [true, false]) {
+    const d = hoursPane({ from: "06:30", to: "18:00" });
+    try {
+      await d.until("20:00");
+      const saving = d.patches().at(-1);
+      click(d.root.querySelector('[data-mode="stop"]'));
+      await settle();
+      d.event({ from: "06:30", to: "20:00" }, 1, changed ? "shadow" : "drive");
+      saving.answer(500, {});
+      await settle();
+      assert.equal(d.calls.some((/** @type {any} */ call) => call.method === "PUT" && call.url.endsWith("/mode")), !changed);
     } finally { await d.end(); }
   }
 });

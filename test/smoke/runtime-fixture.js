@@ -223,6 +223,8 @@ export function loopRig(t, options = {}) {
   const driver = {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: device.output.mode === "drive" },
     get ready() { return ready; },
+    /** What any request misses, also one that is not the loop's. */
+    get unanswered() { return options.unanswered; },
     async init() { ready = true; record("init", null); },
     async reclaim() { ready = true; record("reclaim", null); },
     async probe() { record("probe", null); if (options.probeError) throw options.probeError; return { at: new Date(clock.now()).toISOString() }; },

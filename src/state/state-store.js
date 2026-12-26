@@ -103,7 +103,7 @@ import { ScreenTimes } from "./screen-times.js";
 /** @typedef {import("../types.js").EffectiveState} EffectiveState */
 /** @typedef {import("../types.js").PlaybackMode} PlaybackMode */
 /** @typedef {{device: string, layer: import("../types.js").SceneLayer, generation: number}} SuppressionEvent */
-/** A command as it came in. @typedef {{at: number, incarnation: number|null}} Given incarnation null: no such display then */
+/** A command as it came in. @typedef {{at: number, incarnation: number|null, output: import("../types.js").OutputMode|null}} Given null: no such display then */
 
 /**
  * @typedef {object} StateStoreDeps
@@ -124,6 +124,8 @@ export class StateStore extends EventEmitter {
     super();
     this.deps = deps;
     this.active = false;
+    /** The displays were known once, from a valid config.json. */
+    this.known = false;
     this.runtimeRev = 0;
     /** @type {Map<string, DeviceState>} */
     this.states = new Map();
@@ -673,9 +675,11 @@ export class StateStore extends EventEmitter {
    * @returns {Given}
    */
   given(name) {
+    const state = this.states.get(name);
     return {
       at: this.deps.clock.now(),
-      incarnation: this.states.get(name)?.incarnation ?? null,
+      incarnation: state?.incarnation ?? null,
+      output: state?.runtime.output.mode ?? null,
     };
   }
 
@@ -685,6 +689,22 @@ export class StateStore extends EventEmitter {
    */
   stillGiven(name, { incarnation }) {
     if (incarnation !== null) this.stillCurrent(name, incarnation);
+  }
+
+  /**
+   * A mode is for the display or for its preview, as it was when it was given.
+   *
+   * @param {string} name @param {Given} given
+   * @throws {import("../core/errors.js").HttpError} as stillGiven(), 409 output_changed
+   */
+  sameOutput(name, given) {
+    this.stillGiven(name, given);
+    if (given.output !== null && this.states.get(name)?.runtime.output.mode !== given.output)
+      throw new HttpError(
+        409,
+        "output_changed",
+        "The display was changed between preview only and driven meanwhile",
+      );
   }
 
   /**
@@ -698,7 +718,7 @@ export class StateStore extends EventEmitter {
    * @returns {import("./screen-times.js").Press|null}
    */
   pressMode(name, mode, given = this.given(name)) {
-    this.stillGiven(name, given);
+    this.sameOutput(name, given);
     const press = this.screenTimes.press(name, mode !== "stop", given.at);
     if (press && !press.hand) this.compute(name);
     return press;
@@ -720,7 +740,7 @@ export class StateStore extends EventEmitter {
    */
   async setMode(name, mode, press = this.pressMode(name, mode), given = this.given(name)) {
     return this.command(name, async () => {
-      this.stillGiven(name, given);
+      this.sameOutput(name, given);
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
           400,
@@ -981,6 +1001,10 @@ export class StateStore extends EventEmitter {
       if (old?.runtime.output.mode !== "drive" && device.output.mode === "drive")
         this.restoreMode(device.name);
       this.compute(device.name);
+    }
+    if (!this.known && this.deps.config.file().valid) {
+      this.known = true;
+      void this.deps.kept?.only(names);
     }
   }
 

@@ -76,6 +76,7 @@ export function createAwtrixNgDriver(options) {
   return {
     info: { type: "ulanzi", width: 32, height: 8, brightness: { min: 0, max: 255 }, drives: true },
     get ready() { return transport.ready; },
+    get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
     probe: () => transport.queue(async () => { await device(); return { at: new Date(options.clock.now()).toISOString() }; }),
     show: (output) => transport.queue(async () => {

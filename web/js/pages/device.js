@@ -225,15 +225,20 @@ function chooseScene(scene) {
 /** @param {string} mode */
 function setMode(mode) {
   const to = path("/mode");
-  const resource = `device:${name}`;
+  const device = name;
+  const output = () => getState().devices.get(device)?.desired?.output;
+  // For the display or for its preview, as it is on the page now.
+  const given = output();
   act(
     "mode",
-    (key) =>
-      request("PUT", to, {
-        resource,
+    async (key) => {
+      if (output() !== given) throw new Error("The display was changed between preview only and driven meanwhile");
+      return request("PUT", to, {
+        resource: `device:${device}`,
         key,
         body: { mode },
-      }),
+      });
+    },
     mode === "play" ? "Starting…" : mode === "pause" ? "Pausing…" : "Stopping…",
   );
 }
@@ -305,7 +310,11 @@ function patch(field, value) {
   const device = name;
   const to = path("");
   const held = typed.get(slotOf(field) ?? "");
-  if (held) held.sent = true;
+  // Sent after the switch was used: it is newer than that.
+  if (held) {
+    held.sent = true;
+    held.switched = false;
+  }
   // Of the screen times: the pair this change is made to, as it stands on the page now. Someone else's that comes while it waits is not undone unseen: pixdcon refuses it.
   // What is typed in the hours hides it: then it is the pair that stood there before.
   const hours = field === "screenTimes" ? typed.get(slotOf("screenHours") ?? "") : null;
@@ -328,6 +337,8 @@ function patch(field, value) {
           held.was = pairText(error.extra.screenTimes);
           held.told = true;
         }
+        // Not switched: what is typed in the hours stays.
+        if (hours) hours.switched = false;
         throw error;
       }),
     "Saving…",

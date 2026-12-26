@@ -156,8 +156,14 @@ export class RenderLoop {
     this.off = false;
     /** That stop could not blank the display: the old picture is still in it, behind the dark screen. */
     this.unblanked = false;
-    /** Whether the display answers the probes; "back": again, and a display that was away may have started anew, with its screen on. */
+    /** The screen went on, and its level is not through: a display that goes away now is turned on again. */
+    this.waking = false;
+    /** The last level the display refused; that took nothing from the picture. @type {unknown} */
+    this.refused = null;
+    /** Whether the display answers; "back": again, and a display that was away may have started anew, with its screen on. */
     this.contact = /** @type {"ok"|"lost"|"back"} */ ("ok");
+    /** driver.unanswered when the screen was last turned on or off. */
+    this.heard = this.driver.unanswered;
     /** When a stopped display is asked next whether it is there. */
     this.probeDue = /** @type {number|null} */ (null);
     this.lastTickAt = /** @type {string|null} */ (null);
@@ -340,10 +346,16 @@ export class RenderLoop {
 
   async applyBrightness() {
     const native = this.target.brightnessOverride ?? this.lastSceneBrightness;
-    if (native === null || native === this.appliedNative) return;
-    await this.driver.setBrightness(native);
+    if (native === null || native === this.appliedNative) { this.waking &&= this.doubtful; return; }
+    const before = this.driver.unanswered;
+    try { await this.driver.setBrightness(native); }
+    catch (error) {
+      if (this.driver.unanswered === before) this.refused = error;
+      throw error;
+    }
     if (!this.running) return;
     this.appliedNative = native;
+    this.waking &&= this.doubtful;
     this.deps.health.contactOk(this.deps.device.name);
     this.report({ appliedBrightness: this.percent(native) });
   }
@@ -361,11 +373,29 @@ export class RenderLoop {
     return elapsed;
   }
 
+  /** Since its screen was turned on or off the display did not answer once, whatever it was asked: it may have started anew. */
+  get doubtful() { return this.contact !== "ok" || this.driver.unanswered !== this.heard; }
+
+  /** The display took a command that turns its screen on or off. */
+  switched() {
+    this.contact = "ok";
+    this.heard = this.driver.unanswered;
+    this.deps.health.contactOk(this.deps.device.name);
+  }
+
+  /** The screen is about to go on. */
+  lightUp() {
+    // What was blank when it was turned off may not be any more.
+    if (this.dark && this.doubtful) this.unblanked = true;
+    this.quietKey = "";
+    this.off = false;
+  }
+
   async probe() {
     try {
       await this.driver.probe();
       if (!this.running) return false;
-      if (this.contact === "lost") this.contact = "back";
+      if (this.doubtful) this.contact = "back";
       this.deps.health.contactOk(this.deps.device.name);
       return true;
     } catch (error) {
@@ -441,6 +471,8 @@ export class RenderLoop {
         if (target.mode === "pause" && this.instance && !this.deps.scenes.isCurrent(this.instance)) this.pausedFrame = false;
         this.deps.health.expect(this.deps.device.name, { framesDue: target.mode === "play" && custom, hasScene: !!target.scene });
         try {
+          // It went away before its level was through: on again, from the start.
+          if (this.waking && this.doubtful) this.reinit = this.dark = true;
           // A dark display gets its level once it is on again.
           if (target.mode !== "stop" && !this.dark) await this.applyBrightness();
           if (!this.running || version !== this.version) continue;
@@ -454,13 +486,13 @@ export class RenderLoop {
             if (!this.off) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
               this.reinit = this.dark = true;
+              this.waking = false;
               await this.blank();
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
-              this.contact = "ok";
+              this.switched();
               this.probeDue = null;
-              this.deps.health.contactOk(this.deps.device.name);
               this.off = true;
               this.quietKey = "";
               this.putBlack();
@@ -468,25 +500,25 @@ export class RenderLoop {
               // Only the screen: a picture sent to a display that never went away could light it up at night.
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
-              this.contact = "ok";
+              this.switched();
               this.unblanked = true;
-              this.deps.health.contactOk(this.deps.device.name);
             }
             this.report({ phase: "stopped", nextRetryAt: null });
           } else if (builtin) {
             if (this.quietKey !== key || this.reinit) {
-              this.quietKey = ""; this.off = false;
+              this.lightUp();
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
               if (!this.running || version !== this.version) continue;
               // As after reclaim(): a display may have lost its level while it was off.
               const woken = this.dark;
               if (woken) this.appliedNative = null;
+              this.waking = woken;
               this.dark = false;
-              this.deps.health.contactOk(this.deps.device.name);
+              this.switched();
               // The firmware's picture replaced the past day; the stored preview would still have it.
               if (this.showsPast) this.putBlack();
               this.quietKey = key; this.reinit = this.showsPast = this.unblanked = false;
-              // It is on from here: a level that is refused is tried again alone (above).
+              // It is on from here: a level that is refused is tried again alone.
               if (woken) await this.applyBrightness();
               if (!this.running || version !== this.version) continue;
               this.errors = 0;
@@ -495,15 +527,19 @@ export class RenderLoop {
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
             if (!custom && this.dark) {
               // Nothing to show, but a stop turned the screen off: it is on again, and nothing else is touched.
-              this.quietKey = ""; this.off = false;
+              this.lightUp();
               // No frame will replace the old picture, should the stop have left one.
               if (this.unblanked) await this.blank();
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(true);
               if (!this.running || version !== this.version) continue;
               this.dark = false;
+              this.waking = true;
               this.appliedNative = null;
-              this.deps.health.contactOk(this.deps.device.name);
+              this.switched();
+              // It did not take the black before, but it answers now.
+              if (this.unblanked) await this.blank();
+              if (!this.running || version !== this.version) continue;
               await this.applyBrightness();
               if (!this.running || version !== this.version) continue;
             }
@@ -512,15 +548,17 @@ export class RenderLoop {
             if (!this.running || version !== this.version) continue;
           } else {
             this.report({ phase: this.instance ? "running" : "starting", nextRetryAt: null });
-            if (this.reinit || !this.driver.ready) {
+            // After a refused level the driver is not ready either, but the display is still ours.
+            if (this.reinit || !this.driver.ready && !this.refused) {
               // The screen goes on here: a stop that comes before the first frame is out has to turn it off again.
-              this.quietKey = ""; this.off = false;
+              this.lightUp();
               if (this.unblanked) await this.blank();
               if (!this.running || version !== this.version) continue;
               await this.driver.reclaim();
               if (!this.running || version !== this.version) continue;
               this.reinit = this.dark = false; this.appliedNative = null;
-              this.deps.health.contactOk(this.deps.device.name);
+              this.waking = true;
+              this.switched();
               await this.applyBrightness();
             }
             if (!this.surface) this.surface = await this.deps.createSurface(this.deps.device, this);
@@ -541,7 +579,7 @@ export class RenderLoop {
             this.framePast = this.pastDay() !== null;
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
-            this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
+            this.errors = 0; this.refused = null; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));
@@ -552,13 +590,16 @@ export class RenderLoop {
           }
           // A change behind the dark screen does not put the probe off: a display that was away meanwhile would go unnoticed.
           const now = this.deps.clock.now();
-          const due = target.mode === "stop" ? this.probeDue ??= now + this.probeInterval() : now + this.probeInterval();
-          if (await this.sleep(Math.max(1, due - now))) {
+          const next = now + this.probeInterval();
+          // Never further away than one interval: the clock may have been set back.
+          this.probeDue = target.mode === "stop" ? Math.min(this.probeDue ?? next, next) : next;
+          if (await this.sleep(Math.max(1, this.probeDue - now))) {
             this.probeDue = null;
             await this.probe();
           }
         } catch (error) {
           if (!this.running) break;
+          if (error !== this.refused) this.refused = null;
           // First, before the target's version (PIXD-90, gate r2): the
           // device's output is no longer this loop's (W3 item 2;
           // SupersededLoadError): the scheduler stops this runtime and builds

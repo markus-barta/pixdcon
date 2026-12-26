@@ -651,7 +651,7 @@
       "was": "RuntimeConfig.start"
     },
     {
-      "site": "src/state/state-store.js:181",
+      "site": "src/state/state-store.js:183",
       "id": "listener:this.deps.overlays.on(\"suppression\")#1",
       "input": "authoritative reducer retirement, possibly before state.start",
       "metadata": "device, layer, exact choice generation; ended lifecycle",
@@ -659,7 +659,7 @@
       "test": "test/contract/overlay-rules.test.js: startup retirements:"
     },
     {
-      "site": "src/state/state-store.js:205",
+      "site": "src/state/state-store.js:207",
       "id": "work:this.sync#1",
       "input": "synchronous device reconciliation",
       "metadata": "effective revision already accepted by runtimeChanged",
@@ -668,7 +668,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:229",
+      "site": "src/state/state-store.js:231",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -677,7 +677,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:230",
+      "site": "src/state/state-store.js:232",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -685,7 +685,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:231",
+      "site": "src/state/state-store.js:233",
       "id": "listener:this.deps.overlays.on(\"stop\")#1",
       "input": "another client's stop, told by the mode message the fence applied (never an own echo or an older message); one from the broker's store says so (replay)",
       "metadata": "device name; the current screen times entry and the hand it holds",
@@ -693,7 +693,7 @@
       "test": "test/contract/screen-times.test.js: screen times: an old stop that the broker tells after a reconnect"
     },
     {
-      "site": "src/state/state-store.js:232",
+      "site": "src/state/state-store.js:234",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -701,7 +701,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:233",
+      "site": "src/state/state-store.js:235",
       "id": "listener:this.deps.config.on(\"file\")#1",
       "input": "config.json file state (valid or not) after a read or write",
       "metadata": "the file state's valid flag; held retirements by device, layer and generation",
@@ -709,7 +709,7 @@
       "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
     },
     {
-      "site": "src/state/state-store.js:291",
+      "site": "src/state/state-store.js:293",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",
@@ -718,7 +718,7 @@
       "why": "logs failure only; the command lane and generation comparison fence the attempted write"
     },
     {
-      "site": "src/state/state-store.js:297",
+      "site": "src/state/state-store.js:299",
       "id": "then:this.command().catch().finally#1",
       "input": "the queued retirement's command ended (done, held, refused or failed)",
       "metadata": "the retirement key and the event object it was queued with",

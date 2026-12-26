@@ -26,6 +26,8 @@ export class KeptModes {
     this.logger = logger;
     /** @type {Map<string, import("../types.js").KeptMode>} */
     this.modes = new Map();
+    /** Changes so far, and how many of them the file has. */
+    this.changes = this.written = 0;
     this.lane = createLane({
       onError: (_name, error) =>
         this.logger.warn(
@@ -68,12 +70,34 @@ export class KeptModes {
    */
   async set(name, kept) {
     if (kept) this.modes.set(name, kept);
-    else if (!this.modes.delete(name)) return;
+    // Nothing to take out; but the file may still have what could not be written then.
+    else if (!this.modes.delete(name) && this.written === this.changes) return;
+    this.changes += 1;
+    await this.write();
+  }
+
+  /**
+   * The displays there are when pixdcon knows them for the first time: what
+   * was kept for another one is not for a display that is set up later.
+   *
+   * @param {Set<string>} names
+   */
+  async only(names) {
+    const gone = [...this.modes.keys()].filter((name) => !names.has(name));
+    if (!gone.length) return;
+    for (const name of gone) this.modes.delete(name);
+    this.changes += 1;
+    await this.write();
+  }
+
+  async write() {
     await this.lane.run("write", async () => {
+      const { changes } = this;
       await mkdir(dirname(this.path), { recursive: true });
       const text = `${JSON.stringify(Object.fromEntries(this.modes), null, 2)}\n`;
       await writeFile(`${this.path}.tmp`, text, { mode: 0o600 });
       await rename(`${this.path}.tmp`, this.path);
+      this.written = changes;
     });
   }
 }

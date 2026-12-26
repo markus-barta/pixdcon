@@ -7,12 +7,14 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { validateConfig } from "../../src/config/schema.js";
 import { manualClock, systemClock } from "../../src/core/clock.js";
+import { KeptModes } from "../../src/state/kept-modes.js";
 import { overlayDevicePatch } from "../../src/state/runtime-config.js";
 import { ScreenTimes, isOn } from "../../src/state/screen-times.js";
 import { startStack, waitFor } from "../helpers/harness.js";
@@ -224,12 +226,13 @@ function dayClock(start) {
 /** @param {any} stack */
 const modesOf = (stack) => join(dirname(stack.configPath), ".pixdcon2", "modes.json");
 
-/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean, output?: string, modes?: any}} [options] */
-async function lit(t, start, { screenTimes, mqtt = false, output, modes } = {}) {
+/** @param {import("node:test").TestContext} t @param {string} start @param {{screenTimes?: any, mqtt?: boolean, output?: string, modes?: any, configText?: string}} [options] */
+async function lit(t, start, { screenTimes, mqtt = false, output, modes, configText } = {}) {
   const time = dayClock(start);
   const stack = await startStack(t, {
     clock: /** @type {any} */ (time.clock),
     mqtt,
+    configText,
     beforeStart: time.attach,
     async prepare({ config, dataDir }) {
       const path = join(dataDir, "lit.js");
@@ -728,6 +731,65 @@ test("a stop holds after a while as preview only, as after a restart; a display 
   await waitFor(() => state.get("pixoo-u")?.desired.mode.value === "play", "another display");
   for (let i = 0; i < 100 && (await kept(d)); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(await kept(d), undefined, "and its restart says the same");
+});
+
+test("a mode given to the preview is not carried out on the display, nor the other way round, when the output is changed while it waits", async (t) => {
+  for (const [from, to, mode] of /** @type {const} */ ([["shadow", "drive", "play"], ["drive", "shadow", "stop"]])) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { output: from, modes: from === "shadow" ? { "pixoo-t": { mode: "stop", since: SINCE } } : undefined });
+    const { config, state } = d.stack.app.modules;
+    const before = await slowPatch(d);
+    const given = d.mode(mode);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await config.update((/** @type {any} */ raw) => { raw.devices[0].output = to; });
+    await waitFor(() => state.get("pixoo-t")?.runtime.output.mode === to, to);
+    before.end();
+    const answer = await given;
+    assert.deepEqual([await before.status, answer.status, answer.body.code], [200, 409, "output_changed"]);
+    if (to === "drive") {
+      assert.equal(d.view().desired.mode.value, "stop");
+      assert.equal((await kept(d)).mode, "stop");
+    } else assert.equal(d.view().desired.mode.value, "play");
+  }
+});
+
+test("a play that could not be written is written with the next one", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pixdcon2-modes-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "modes.json");
+  /** @type {string[]} */
+  const warned = [];
+  const modes = new KeptModes({ path, logger: /** @type {any} */ ({ warn: (/** @type {string} */ line) => warned.push(line) }) });
+  const file = async () => JSON.parse(await readFile(path, "utf8"));
+  await modes.set("d", { mode: "stop", since: SINCE });
+  await mkdir(`${path}.tmp`);
+  await modes.set("d", null);
+  assert.deepEqual([modes.get("d"), warned.length, Object.keys(await file())], [null, 1, ["d"]]);
+  await rm(`${path}.tmp`, { recursive: true });
+  await modes.set("d", null);
+  assert.deepEqual(await file(), {});
+  const { mtimeMs } = await stat(path);
+  await modes.set("d", null);
+  assert.equal((await stat(path)).mtimeMs, mtimeMs, "and then left alone");
+});
+
+test("what was kept for a display that is gone at the start is not for one that is set up later; after a start with an invalid config.json it waits for a valid one", async (t) => {
+  const stop = { mode: "stop", since: SINCE };
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { modes: { gone: stop, "pixoo-t": stop } });
+  const { config, state } = d.stack.app.modules;
+  await config.addDevice({ name: "gone", type: "pixoo", ip: d.stack.awtrix.address });
+  await waitFor(() => state.get("gone"), "set up anew");
+  assert.deepEqual([state.get("gone")?.desired.mode.value, d.view().desired.mode.value], ["play", "stop"]);
+
+  const broken = await lit(t, "2026-12-23T12:00:00+01:00", { configText: "{", modes: { gone: stop, "pixoo-t": stop } });
+  assert.equal((await kept(broken)).mode, "stop");
+  const text = (await readFile(d.stack.configPath, "utf8")).replace(d.stack.pixoo.address, broken.stack.pixoo.address);
+  const repaired = JSON.parse(text);
+  repaired.devices = repaired.devices.filter((/** @type {any} */ each) => each.name !== "gone");
+  await writeFile(broken.stack.configPath, JSON.stringify(repaired));
+  await waitFor(() => broken.stack.app.modules.state.get("pixoo-t"), "repaired");
+  assert.equal(broken.view().desired.mode.value, "stop");
+  await waitFor(() => !broken.stack.app.modules.state.deps.kept?.get("gone"), "and the other one is forgotten");
+  assert.equal((await kept(broken)).mode, "stop");
 });
 
 test("screen times: an old stop that the broker tells after a reconnect does not cancel a play that is on its way; one that comes when the display is on by hand is another client's", async (t) => {
