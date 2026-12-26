@@ -307,8 +307,9 @@ function patch(field, value) {
   const held = typed.get(slotOf(field) ?? "");
   if (held) held.sent = true;
   // Of the screen times: the pair this change is made to, as it stands on the page now. Someone else's that comes while it waits is not undone unseen.
-  const seen = held?.was ?? pairText(getState().devices.get(device)?.screenTimes);
+  // What is typed in the hours hides it: then it is the pair that stood there before.
   const hours = field === "screenTimes" ? typed.get(slotOf("screenHours") ?? "") : null;
+  const seen = (held ?? hours)?.was ?? pairText(getState().devices.get(device)?.screenTimes);
   if (hours) hours.switched = true;
   act(
     field,
@@ -748,9 +749,9 @@ function drawFields(state, view) {
     const locked = own.busy || !listed || (field === "screenHours" && switching);
     const slot = slotOf(field, view) ?? "";
     if (field === "screenHours") {
-      // Turned off: what was typed in them, and what became of it, goes with the hours. Unless someone else turned them off while it was on its way.
+      // Turned off here: what was typed in them, and what became of it, goes with the hours. By someone else: it stays until it is saved or was said.
       const mine = typed.get(slot);
-      const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (own.busy || own.failure));
+      const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (!mine.sent || own.busy || own.failure));
       /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !stays;
       if (!stays) {
         typed.delete(slot);
@@ -768,7 +769,7 @@ function drawFields(state, view) {
     }
     if (field === "displayName") setAttr(input, "placeholder", view.name);
     if (input.disabled !== locked) input.disabled = locked;
-    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && view.screenTimes && (!inHours(document.activeElement) || input.value === entered) ? hoursRefusal(input.value) : "";
+    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && (view.screenTimes || typed.has(slot)) && (!inHours(document.activeElement) || input.value === entered) ? hoursRefusal(input.value) : "";
     const mark = root.querySelector(`[data-mark="${field}"]`);
     setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">${typed.get(slot)?.told ? "Save mine instead" : "Retry"}</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
@@ -1284,9 +1285,6 @@ export const page = {
     // an operation that runs keeps its slot, and its outcome is said when it
     // comes. A failed end of a preview stays until it is retried or replaced,
     // and a field's refusal as long as the field still holds what was refused.
-    // Hours refused because someone else turned the screen times off: that was said at the last opening.
-    const known = getState().devices.get(name);
-    if (known && !known.screenTimes && typed.get(String(slotOf("screenHours", known)))?.told) typed.delete(String(slotOf("screenHours", known)));
     forgetIdle((key) => PANE_SLOT.test(key) && !typed.has(key) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
     refocus = null;
     sliding = null;
@@ -1318,6 +1316,11 @@ export const page = {
     unsubscribe?.();
     unsubscribe = null;
     picked = null;
+    // Hours refused because someone else turned the screen times off: this opening said so.
+    const view = getState().devices.get(name);
+    const hours = String(slotOf("screenHours", view));
+    const said = typed.get(hours);
+    if (view && !view.screenTimes && said?.told && said.sent) typed.delete(hours);
     commitTyped();
     dialog?.close();
     dialog = null;

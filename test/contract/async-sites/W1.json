@@ -474,7 +474,7 @@
       "why": "removes only that promise from the SUBACK set; no overlay/device state changes"
     },
     {
-      "site": "src/overlay/overlay-service.js:451",
+      "site": "src/overlay/overlay-service.js:446",
       "id": "listener:mqtt.on(\"connect\")#1",
       "input": "gateway connect notice",
       "metadata": "gateway connection number",
@@ -483,7 +483,7 @@
       "was": "OverlayService.start"
     },
     {
-      "site": "src/overlay/overlay-service.js:452",
+      "site": "src/overlay/overlay-service.js:447",
       "id": "listener:mqtt.on(\"disconnect\")#1",
       "input": "gateway disconnect notice",
       "metadata": "gateway connection number",
@@ -491,7 +491,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay service and scene layers:"
     },
     {
-      "site": "src/overlay/overlay-service.js:453",
+      "site": "src/overlay/overlay-service.js:448",
       "id": "listener:mqtt.on(\"settled\")#1",
       "input": "gateway settled notice",
       "metadata": "gateway connection number",
@@ -499,7 +499,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay service and scene layers:"
     },
     {
-      "site": "src/overlay/overlay-service.js:468",
+      "site": "src/overlay/overlay-service.js:463",
       "id": "subscribe:mqtt.subscribe#1",
       "input": "overlay, setting or retained-control message",
       "metadata": "connection and delivered retain flag; parsed topic identity",
@@ -507,7 +507,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/overlay/overlay-service.js:471",
+      "site": "src/overlay/overlay-service.js:466",
       "id": "timer:this.deps.clock.every#1",
       "input": "one-second repeat tick",
       "metadata": "active service; owed-on connection and outstanding writes held by the scene reducer",
@@ -515,7 +515,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 4:"
     },
     {
-      "site": "src/overlay/overlay-service.js:475",
+      "site": "src/overlay/overlay-service.js:470",
       "id": "work:mqtt.settle#1",
       "input": "initial settle hint resolves",
       "metadata": "gateway connection and active service",
@@ -523,7 +523,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 10 "
     },
     {
-      "site": "src/overlay/overlay-service.js:1129",
+      "site": "src/overlay/overlay-service.js:1108",
       "id": "work:this.deps.mqtt.publish#1",
       "input": "explicit write publish outcome: a granular scene or clear, or the blob clear (PIXD-95 item 1)",
       "metadata": "reducer write number and the connection of its admission (ExplicitTicket); current output permission",
@@ -532,7 +532,7 @@
       "was": "OverlayService.clear"
     },
     {
-      "site": "src/overlay/overlay-service.js:1307",
+      "site": "src/overlay/overlay-service.js:1286",
       "id": "work:this.deps.mqtt.publish#2",
       "input": "scene reducer clear/blob-rewrite publish result",
       "metadata": "reducer write number, choice generations, captured connection",
@@ -540,7 +540,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay service and scene layers:"
     },
     {
-      "site": "src/overlay/overlay-service.js:1308",
+      "site": "src/overlay/overlay-service.js:1287",
       "id": "then:this.deps.mqtt?.publish().then#1",
       "input": "scene reducer clear/blob-rewrite publish result",
       "metadata": "reducer write number, choice generations, captured connection",
@@ -549,7 +549,7 @@
       "was": "OverlayService.applySupersede"
     },
     {
-      "site": "src/overlay/overlay-service.js:1353",
+      "site": "src/overlay/overlay-service.js:1332",
       "id": "timer:this.deps.clock.sleep#1",
       "input": "300 ms change-notice debounce expires or is cancelled",
       "metadata": "exact debounce AbortController and active service",
@@ -557,7 +557,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/overlay/overlay-service.js:1353",
+      "site": "src/overlay/overlay-service.js:1332",
       "id": "then:this.deps.clock.sleep().then#1",
       "input": "300 ms change-notice debounce expires or is cancelled",
       "metadata": "exact debounce AbortController and active service",
@@ -565,7 +565,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/overlay/overlay-service.js:1407",
+      "site": "src/overlay/overlay-service.js:1386",
       "id": "work:this.deps.mqtt.publish#3",
       "input": "mirror own-write result",
       "metadata": "unique mirror write number, key and captured connection",
@@ -660,7 +660,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:234",
+      "site": "src/state/state-store.js:232",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -669,7 +669,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:235",
+      "site": "src/state/state-store.js:233",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -677,7 +677,7 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:236",
+      "site": "src/state/state-store.js:234",
       "id": "listener:this.deps.overlays.on(\"stop\")#1",
       "input": "another client's stop, told by the mode message the fence applied (never an own echo or an older message); one from the broker's store says so (replay)",
       "metadata": "device name; the current screen times entry and the hand it holds",
@@ -685,15 +685,7 @@
       "test": "test/contract/screen-times.test.js: screen times: an old stop that the broker tells after a reconnect"
     },
     {
-      "site": "src/state/state-store.js:237",
-      "id": "listener:this.deps.overlays.on(\"settled\")#1",
-      "input": "the broker told its store after a (re)connect, or the hint's time is up",
-      "metadata": "the displays with screen times whose mode was awaited (this.awaiting)",
-      "fence": "active before computing; no value comes with it: compute() reads the mirror as it is now",
-      "test": "test/contract/screen-times.test.js: screen times: a stop on the broker holds when the hours begin"
-    },
-    {
-      "site": "src/state/state-store.js:238",
+      "site": "src/state/state-store.js:235",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -701,7 +693,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:239",
+      "site": "src/state/state-store.js:236",
       "id": "listener:this.deps.config.on(\"file\")#1",
       "input": "config.json file state (valid or not) after a read or write",
       "metadata": "the file state's valid flag; held retirements by device, layer and generation",
@@ -709,7 +701,7 @@
       "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
     },
     {
-      "site": "src/state/state-store.js:299",
+      "site": "src/state/state-store.js:294",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",
@@ -718,12 +710,21 @@
       "why": "logs failure only; the command lane and generation comparison fence the attempted write"
     },
     {
-      "site": "src/state/state-store.js:305",
+      "site": "src/state/state-store.js:300",
       "id": "then:this.command().catch().finally#1",
       "input": "the queued retirement's command ended (done, held, refused or failed)",
       "metadata": "the retirement key and the event object it was queued with",
       "fence": "removes the key from queuedRetires only while it still holds that same event (identity); an explicit write that finished it meanwhile removed it already",
       "test": "test/contract/overlay-rules.test.js: explicit writes (PIXD-95 item 1, code gate r1):"
+    },
+    {
+      "site": "src/state/state-store.js:806",
+      "id": "then:this.command().catch#2",
+      "input": "keeping a display's mode in config.json fails for another reason than the file (the display is gone)",
+      "metadata": "device command; the mode is read when it runs",
+      "fence": "none",
+      "why": "logs failure only; the command lane and stillCurrent fence the attempted write",
+      "test": "test/contract/screen-times.test.js: a stop or a play that config.json did not take"
     },
     {
       "site": "src/state/v1-ownership.js:219",

@@ -132,8 +132,8 @@ export class StateStore extends EventEmitter {
     this.choices = new Map();
     /** @type {Map<string, {mode?: PlaybackMode, brightness?: number|null, at: string}>} */
     this.localControls = new Map();
-    /** @type {Set<string>} Displays with screen times whose mode the broker has yet to tell again (overlay-service.js awaitedMode). */
-    this.awaiting = new Set();
+    /** @type {Set<string>} Displays whose last mode config.json did not take: tried again once it is valid. */
+    this.unkept = new Set();
     /** @type {Map<string, number>} */
     this.tokens = new Map();
     /** @type {Map<string, ReturnType<typeof commandLane>>} */
@@ -219,33 +219,28 @@ export class StateStore extends EventEmitter {
       if (this.active && this.screenTimes.release(device, { sure: replay }))
         this.compute(device);
     };
-    const brokerRead = () => {
-      if (!this.active) return;
-      for (const name of [...this.awaiting]) this.compute(name);
-    };
     const registryChanged = () => {
       if (!this.active) return;
       for (const name of this.states.keys()) this.compute(name);
     };
     /** @param {{valid: boolean}} file */
     const fileChanged = (file) => {
-      if (this.active && file.valid) this.replayRetires();
+      if (!this.active || !file.valid) return;
+      this.replayRetires();
+      for (const name of this.unkept) this.keepAgain(name);
     };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
     this.deps.overlays.on("stop", stoppedOutside);
-    this.deps.overlays.on("settled", brokerRead);
     this.deps.scenes.on("changed", registryChanged);
     this.deps.config.on("file", fileChanged);
     this.unwire.push(
       () => this.deps.runtime.off("changed", runtimeChanged),
       () => this.deps.overlays.off("changed", overlayChanged),
       () => this.deps.overlays.off("stop", stoppedOutside),
-      () => this.deps.overlays.off("settled", brokerRead),
       () => this.deps.scenes.off("changed", registryChanged),
       () => this.deps.config.off("file", fileChanged),
     );
-    this.restoreModes();
     runtimeChanged({ effective: this.deps.runtime.get() });
     for (const event of this.earlySuppressions.splice(0))
       this.retireSuppression(event);
@@ -770,7 +765,8 @@ export class StateStore extends EventEmitter {
   /**
    * Without a broker nothing else holds a stop or a pause over a restart:
    * config.json does (`keptMode`, PIXD-223). A display that is stopped is
-   * stopped also when that cannot be saved.
+   * stopped also when that cannot be saved; it is saved once the file is valid
+   * again.
    *
    * @param {string} name
    * @param {PlaybackMode} mode
@@ -793,22 +789,32 @@ export class StateStore extends EventEmitter {
         if (kept) device.keptMode = kept;
         else delete device.keptMode;
       });
+      this.unkept.delete(name);
     } catch (error) {
+      this.unkept.add(name);
       this.deps.logger.warn(
         `[State] ${name}: ${mode} is not kept over a restart: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
 
-  /** What keepMode() saved, at the start and without a broker, which would tell it otherwise. */
-  restoreModes() {
+  /** keepMode() with the mode of now, in the display's lane. @param {string} name */
+  keepAgain(name) {
+    if (!this.states.has(name)) return;
+    void this.command(name, () =>
+      this.keepMode(name, this.localControls.get(name)?.mode ?? "play"),
+    ).catch((error) =>
+      this.deps.logger.error(`[State] ${name}: cannot keep its mode`, error),
+    );
+  }
+
+  /** What keepMode() saved, when pixdcon begins to drive a display without a broker, which would tell it otherwise. @param {string} name */
+  restoreMode(name) {
     if (this.deps.overlays.deps.mqtt) return;
-    for (const { name, keptMode } of this.deps.config.get().devices)
-      if (keptMode && this.deps.runtime.device(name)?.output.mode === "drive")
-        this.localControls.set(name, {
-          mode: keptMode.mode,
-          at: keptMode.since,
-        });
+    const kept = this.deps.config
+      .get()
+      .devices.find((device) => device.name === name)?.keptMode;
+    if (kept) this.localControls.set(name, { mode: kept.mode, at: kept.since });
   }
 
   /**
@@ -996,10 +1002,10 @@ export class StateStore extends EventEmitter {
       this.settingOverlayCounts.delete(name);
       this.choices.delete(name);
       this.localControls.delete(name);
+      this.unkept.delete(name);
       this.tokens.delete(name);
       this.history.drop(name);
       this.screenTimes.drop(name);
-      this.awaiting.delete(name);
       this.emit("device-removed", { name, incarnation: old.incarnation });
     }
     for (const device of devices) {
@@ -1018,6 +1024,8 @@ export class StateStore extends EventEmitter {
         this.localControls.delete(device.name);
         this.screenTimes.release(device.name);
       }
+      if (old?.runtime.output.mode !== "drive" && device.output.mode === "drive")
+        this.restoreMode(device.name);
       this.compute(device.name);
     }
   }
@@ -1086,14 +1094,6 @@ export class StateStore extends EventEmitter {
       name,
       device.screenTimes ?? null,
     );
-    // Their hours may begin while the broker is still telling its store.
-    const mode =
-      controls.mode ??
-      (screenTimes
-        ? skeletonRead(() => this.deps.overlays.awaitedMode(name), null)
-        : null);
-    if (mode && mode !== controls.mode) this.awaiting.add(name);
-    else this.awaiting.delete(name);
     /** @type {import("../types.js").DesiredState} */
     const desired = {
       scene,
@@ -1108,11 +1108,11 @@ export class StateStore extends EventEmitter {
       },
       mode: local?.mode
         ? { value: local.mode, source: "ui", since: local.at }
-        : mode
+        : controls.mode
           ? {
-              value: mode.value,
+              value: controls.mode.value,
               source: "mqtt",
-              since: mode.record.receivedAt,
+              since: controls.mode.record.receivedAt,
             }
           : {
               value: "play",

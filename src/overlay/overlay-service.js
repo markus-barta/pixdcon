@@ -399,8 +399,6 @@ export class OverlayService extends EventEmitter {
     this.debounce = null;
     /** @type {{cancel: () => void}|null} */
     this.tick = null;
-    /** Connected, and the broker may still be telling what it holds (up to the settle hint). */
-    this.unread = false;
     /** @type {Array<() => void>} */
     this.unwire = [];
   }
@@ -430,7 +428,6 @@ export class OverlayService extends EventEmitter {
     /** @param {{connection: number}} event */
     const connect = ({ connection }) => {
       if (!this.active) return;
-      this.unread = true;
       this.feed({ type: "connect", connection });
       this.feedMirror({ type: "connect", connection });
     };
@@ -444,9 +441,7 @@ export class OverlayService extends EventEmitter {
     const settled = (event) => {
       if (!this.active) return;
       const decision = this.feed({ type: "settled", ...event });
-      if (decision.action !== "apply") return;
-      this.unread = false;
-      this.emit("settled", event);
+      if (decision.action === "apply") this.emit("settled", event);
     };
     mqtt.on("connect", connect);
     mqtt.on("disconnect", disconnect);
@@ -838,22 +833,6 @@ export class OverlayService extends EventEmitter {
           }
         : null,
     };
-  }
-
-  /**
-   * The mode the last connection held, while the current one has not told it
-   * yet: nothing to act on (M4), but a display that is dark by it need not
-   * light up for the moment until the broker says so again (PIXD-223). Null
-   * from the settle hint on, which "settled" tells.
-   *
-   * @param {string} device
-   * @returns {{value: PlaybackMode, record: OverlayRecord}|null}
-   */
-  awaitedMode(device) {
-    const mode = this.unread ? this.get(`mode:${device}`) : null;
-    return mode?.valid && !mode.confirmed
-      ? { value: /** @type {PlaybackMode} */ (mode.value), record: mode }
-      : null;
   }
 
   // -------------------------------------------------------------------------

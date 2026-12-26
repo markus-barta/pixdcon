@@ -682,27 +682,41 @@ test("screen times: a stop that cannot be saved is one all the same", async (t) 
   await d.dark("stopped");
 });
 
-test("screen times: a stop on the broker holds when the hours begin just after a reconnect, before the broker told it again; one that is gone by then does not", async (t) => {
-  for (const told of [true, false]) {
-    const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY, mqtt: true });
-    await d.shows("on by day");
-    await d.mode("stop");
-    await d.dark("stopped by day");
-    await d.leapTo("2026-12-23T19:00:00+01:00");
-    await d.leapTo("2026-12-24T06:29:10+01:00");
-    const { overlays } = d.stack.app.modules;
-    const mqtt = /** @type {any} */ (overlays.deps.mqtt);
-    const connection = mqtt.status().connection + 1;
-    const switched = d.switched();
-    mqtt.emit("connect", { connection });
-    await d.leapTo("2026-12-24T06:30:10+01:00");
-    assert.deepEqual([d.view().desired.mode.value, d.view().desired.mode.source, d.view().screenTimes?.now], ["stop", "mqtt", "on"]);
-    if (told) overlays.accept({ topic: "home/hsb1/pixdcon/pixoo-t/mode", payload: "stop", retain: true, connection, receivedAt: new Date().toISOString() });
-    mqtt.emit("settled", { connection, complete: true });
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    if (told) assert.deepEqual([d.view().desired.mode.value, d.switched()], ["stop", switched], "and nothing was sent to the display");
-    else await d.shows("the broker holds no stop any more");
+test("a stop or a play that config.json did not take is kept once the file is valid again", async (t) => {
+  for (const keptMode of [undefined, { mode: "stop", since: "2026-12-23T08:00:00.000Z" }]) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY, keptMode });
+    const { config } = d.stack.app.modules;
+    const text = await readFile(d.stack.configPath, "utf8");
+    await writeFile(d.stack.configPath, "{");
+    await config.reload().catch(() => {});
+    await d.mode(keptMode ? "play" : "stop");
+    await writeFile(d.stack.configPath, text);
+    await config.reload();
+    const kept = async () => JSON.parse(await readFile(d.stack.configPath, "utf8")).devices[0].keptMode?.mode;
+    const wanted = keptMode ? undefined : "stop";
+    for (let i = 0; i < 100 && (await kept()) !== wanted; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await kept(), wanted);
+    assert.equal(d.view().desired.mode.value, keptMode ? "play" : "stop");
   }
+});
+
+test("a stop kept without a broker holds also after the display was renamed, or shown as a preview only in between: as after a restart", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
+  const { config, state } = d.stack.app.modules;
+  await d.shows("on by day");
+  await d.mode("stop");
+  await d.dark("stopped");
+  const first = (/** @type {(device: any) => void} */ change) => config.update((/** @type {any} */ raw) => change(raw.devices[0]));
+  await first((device) => { device.output = "shadow"; });
+  await waitFor(() => state.get("pixoo-t")?.runtime.output.mode === "shadow", "preview only");
+  await first((device) => { device.output = "drive"; });
+  await waitFor(() => state.get("pixoo-t")?.runtime.output.mode === "drive", "driven again");
+  assert.equal(d.view().desired.mode.value, "stop");
+  await first((device) => { device.name = "pixoo-u"; });
+  await waitFor(() => state.get("pixoo-u"), "the new name");
+  assert.equal(state.get("pixoo-u")?.desired.mode.value, "stop");
+  await waitFor(() => state.get("pixoo-u")?.effective.phase === "stopped", "stopped");
+  assert.equal(d.screen().screenOn, false);
 });
 
 test("screen times: an old stop that the broker tells after a reconnect does not cancel a play that is on its way; one that comes when the display is on by hand is another client's", async (t) => {
