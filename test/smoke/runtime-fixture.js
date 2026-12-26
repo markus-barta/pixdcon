@@ -222,6 +222,8 @@ export function loopRig(t, options = {}) {
   let ready = false;
   /** Probes without an answer. */
   let missed = 0;
+  /** As with the real drivers: after any request that failed it is not ready, until init, reclaim or a picture. @param {Error|undefined|null} error */
+  const maybeFail = (error) => { if (error) { ready = false; throw error; } };
   const driver = {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: device.output.mode === "drive" },
     get ready() { return ready; },
@@ -229,11 +231,11 @@ export function loopRig(t, options = {}) {
     get unanswered() { return (options.unanswered ?? 0) + missed; },
     async init() { ready = true; record("init", null); },
     async reclaim() { ready = true; record("reclaim", null); },
-    async probe() { record("probe", null); if (options.probeError) { missed += 1; throw options.probeError; } return { at: new Date(clock.now()).toISOString(), screenOn: options.screenOn }; },
-    async show(/** @type {any} */ output) { record("show", output); if (options.deviceError) throw options.deviceError; },
-    async setBrightness(/** @type {number} */ value) { record("brightness", value); if (options.brightnessError) throw options.brightnessError; },
+    async probe() { record("probe", null); if (options.probeError) missed += 1; maybeFail(options.probeError); return { at: new Date(clock.now()).toISOString(), screenOn: options.screenOn }; },
+    async show(/** @type {any} */ output) { record("show", output); maybeFail(options.deviceError); ready = true; },
+    async setBrightness(/** @type {number} */ value) { record("brightness", value); maybeFail(options.brightnessError); },
     async setPower(/** @type {boolean} */ value) { record("power", value); },
-    async blank() { record("blank", null); if (options.blankError) throw options.blankError; },
+    async blank() { record("blank", null); maybeFail(options.blankError); },
     async activateBuiltin(/** @type {string} */ value) { record("builtin", value); },
     async close() { ready = false; record("close", null); },
   };

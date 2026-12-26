@@ -983,16 +983,16 @@ test("PIXD-223: a level the display refuses is tried again alone; what turned th
     const r = loopRig(t, { target: { scene, brightnessOverride: 48 } }); await flush();
     r.loop.apply({ mode: "stop" }); await flush();
     r.calls.length = 0;
-    const { setBrightness } = r.loop.driver;
-    let refused = 0;
-    r.loop.driver.setBrightness = async () => { refused += 1; throw new DeviceError("no level"); };
+    r.options.brightnessError = new DeviceError("no level");
     r.loop.apply({ mode: "play" }); await flush();
     await r.clock.advance(60_000);
+    const refused = r.calls.filter((call) => call.op === "brightness").length;
     assert.ok(refused > 1, String(scene));
     assert.equal(r.calls.filter((call) => call.op === on).length, 1, `${scene}: on, once`);
-    r.loop.driver.setBrightness = setBrightness;
+    r.options.brightnessError = undefined;
     await r.clock.advance(60_000);
-    assert.equal(r.calls.filter((call) => call.op === "brightness").length, 1, `${scene}: and its level in the end`);
+    assert.equal(r.calls.filter((call) => call.op === "brightness").length, refused + 1, `${scene}: and its level in the end`);
+    assert.equal(r.calls.filter((call) => call.op === on).length, 1, `${scene}: still once`);
   }
 });
 
