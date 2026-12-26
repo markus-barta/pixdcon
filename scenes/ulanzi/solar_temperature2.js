@@ -15,6 +15,10 @@
  * Sources over MQTT, as in the first version, and the same rule: a value that
  * is not current is "--" in grey, never an old number (see solar_temperature.js).
  *
+ * The day's goal comes from Home Assistant (goal_topic, {"goal_kwh"}; for the parents the best day of the last 30),
+ * else from the setting. Euros: the yield of each hour at aWATTar's market price of that hour (one request a day,
+ * api.awattar.at; without VAT and fees), or at a fixed price.
+ *
  * Picture: the scene paints 32x8 pixels itself and sends them as one bitmap
  * (AWTRIX "db"; 45 ms on the real display). Transitions need the device's
  * minFrameMs at 80 or so; at the default of 500 the pages change at once.
@@ -39,6 +43,7 @@ const SAVE_EVERY = 10 * MINUTE;
 const STEP = 5; // minutes per kept power value
 const STEPS = (24 * 60) / STEP;
 const RECORD_AFTER_DAYS = 7;
+const PRICES_EVERY = 30 * MINUTE; // at most, until the day's prices are there
 const FRAME = 40; // wanted pause between the frames of a transition, on top of the display's own time
 const JERKY = 250; // frames further apart than this are no motion: change at once
 
@@ -175,14 +180,16 @@ export default {
     good_power_w: { type: "int", label: "Solar power is good from (W)", group: "Scale", default: 1500, min: 1, max: 30000, step: 100 },
     good_today_kwh: { type: "int", label: "The day is good from (kWh)", group: "Scale", default: 5, min: 1, max: 200, step: 1 },
     peak_w: { type: "int", label: "The plant's peak (W), a full bar", group: "Scale", default: 5500, min: 100, max: 30000, step: 100 },
-    goal_kwh: { type: "int", label: "Goal for a day (kWh), a full bar", group: "Scale", default: 20, min: 1, max: 200, step: 1 },
-    cent_per_kwh: { type: "float", label: "Worth of a kWh (ct)", group: "Scale", default: 10, min: 0, max: 100, step: 0.1 },
+    goal_kwh: { type: "int", label: "Goal for a day (kWh), a full bar, when Home Assistant gives none", group: "Scale", default: 20, min: 1, max: 200, step: 1 },
+    price_source: { type: "enum", label: "Worth of a kWh", group: "Scale", default: "awattar", options: options({ awattar: "aWATTar's market price, hour by hour", fixed: "Fixed price" }) },
+    cent_per_kwh: { type: "float", label: "Fixed price of a kWh (ct)", group: "Scale", default: 10, min: 0, max: 100, step: 0.1 },
 
     temperature_topic: { type: "string", label: "Temperature topic (JSON)", group: "Sources", default: "esp32-3/ds18b20/temperature" },
     outside_field: { type: "string", label: "Name of the outside temperature in it", group: "Sources", default: "1" },
     inside_field: { type: "string", label: "Name of the inside temperature in it", group: "Sources", default: "4" },
     water_field: { type: "string", label: "Name of the hot water in it", group: "Sources", default: "6" },
     solar_topic: { type: "string", label: "Solar topic (power_w, today_kwh, total_kwh)", group: "Sources", default: "home/hsb8/solar/status" },
+    goal_topic: { type: "string", label: "Topic of the day's goal (goal_kwh)", group: "Sources", default: "home/hsb8/solar/goal" },
   },
 
   async init(context) {
@@ -191,6 +198,8 @@ export default {
     this._boilerStatePath ??= resolve(process.env.PIXDCON_CONFIG_PATH ? dirname(process.env.PIXDCON_CONFIG_PATH) : HERE, ".state", "solar_temperature2.json");
     this._files = Promise.resolve();
     this._savedAt = Date.now();
+    this._stop = new AbortController();
+    this._prices = { day: null, tried: -Infinity, busy: false, hours: new Map() }; // hour's start → ct/kWh
     this._cfg = null;
     this._page = null; // {key, since}: the page on the display
     this._from = null; // the picture it came from
@@ -201,6 +210,7 @@ export default {
   },
 
   async destroy(context) {
+    this._stop?.abort();
     this._unsubscribe?.();
     context.mqtt.unsubscribeAll();
     await this._save();
@@ -209,7 +219,7 @@ export default {
   _configure(values) {
     const before = this._cfg;
     const cfg = Object.fromEntries(Object.entries(this.settingsSchema).map(([key, field]) => [key, values[key] ?? field.default]));
-    for (const key of ["temperature_topic", "outside_field", "inside_field", "water_field", "solar_topic"]) cfg[key] = String(cfg[key]).trim();
+    for (const key of ["temperature_topic", "outside_field", "inside_field", "water_field", "solar_topic", "goal_topic"]) cfg[key] = String(cfg[key]).trim();
     this._cfg = cfg;
     if (before?.temperature_topic !== cfg.temperature_topic) {
       this._temperature = null;
@@ -223,12 +233,17 @@ export default {
       void this._load(cfg.solar_topic);
       this._listen(cfg.solar_topic, "solar_topic", (message, at) => this._takeSolar(message, at));
     }
+    if (before?.goal_topic !== cfg.goal_topic) {
+      this._goal = null;
+      // A goal holds for the day and longer, so a retained one is good.
+      this._listen(cfg.goal_topic, "goal_topic", (message) => (this._goal = number(message.goal_kwh)), true);
+    }
   },
 
-  _listen(topic, key, take) {
+  _listen(topic, key, take, retained = false) {
     if (!topic) return;
     this._context.mqtt.subscribe(topic, (payload, _topic, packet) => {
-      if (packet?.retain === true || this._cfg[key] !== topic) return;
+      if ((packet?.retain === true && !retained) || this._cfg[key] !== topic) return;
       const message = objectOf(payload);
       if (message) take(message, Date.now());
     });
@@ -345,6 +360,51 @@ export default {
     return onScale([[0, low], [good / 2, mix(low, high, 0.5) | (Math.max(low >> 16, high >> 16) << 16) | (Math.max((low >> 8) & 255, (high >> 8) & 255) * 0.75 << 8)], [good, high]], value);
   },
 
+  /** The day's prices from aWATTar, when euros are shown. Never waited for: until they are there it is "--". */
+  _fetchPrices(now) {
+    const prices = this._prices;
+    const day = dayOf(now);
+    if (!this._cfg.money_s || this._cfg.price_source !== "awattar" || prices.busy || prices.day === day || (now >= prices.tried && now - prices.tried < PRICES_EVERY)) return;
+    Object.assign(prices, { busy: true, tried: now });
+    const start = new Date(now).setHours(0, 0, 0, 0);
+    const end = new Date(start).setDate(new Date(start).getDate() + 1);
+    this._asked = (async () => {
+      try {
+        const response = await fetch(`https://api.awattar.at/v1/marketdata?start=${start}&end=${end}`, { signal: AbortSignal.any([this._stop.signal, AbortSignal.timeout(10_000)]) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const rows = (await response.json())?.data;
+        if (!Array.isArray(rows) || !rows.length || !rows.every((row) => Number.isFinite(row?.start_timestamp) && Number.isFinite(row.marketprice))) throw new Error("no price list in the answer");
+        Object.assign(prices, { day, hours: new Map(rows.map((row) => [row.start_timestamp, row.marketprice / 10])) });
+      } catch (error) {
+        if (!this._stop.signal.aborted) this._context.logger?.warn?.(`[solar_temperature2] no prices from awattar.at: ${error?.message ?? error}`);
+      } finally {
+        prices.busy = false;
+      }
+    })();
+  },
+  /** Euros for today's yield; null while a price is missing. The inverter's count, at the mean price of the power over the hours. */
+  _worth(kwh, now) {
+    if (this._cfg.price_source === "fixed") return (kwh * this._cfg.cent_per_kwh) / 100;
+    const { day, hours } = this._prices;
+    if (day !== dayOf(now)) return null;
+    let [weight, sum] = [0, 0];
+    const steps = this._history.day === day ? this._history.steps : [];
+    for (const [i, step] of steps.entries()) {
+      if (!step?.[0]) continue;
+      const price = hours.get(new Date(now).setHours(Math.floor((i * STEP) / 60), 0, 0, 0));
+      if (price === undefined) return null;
+      weight += step[0] / step[1];
+      sum += (step[0] / step[1]) * price;
+    }
+    if (!weight && kwh > 0) {
+      // Begun after sunset: nothing is known of the day's course, so all its bright hours count the same.
+      const { rise, set } = daylight(now);
+      for (const [at, price] of hours) if (at >= rise && at < set) [weight, sum] = [weight + 1, sum + price];
+      if (!weight) return null;
+    }
+    return weight ? (kwh * sum) / weight / 100 : 0;
+  },
+
   // --- one page -------------------------------------------------------------------------------------
   /**
    * Icon, value and unit in a row. What does not fit is left out, the icon first, or with "always" the unit first.
@@ -431,7 +491,7 @@ export default {
     const record = cfg.record && days >= RECORD_AFTER_DAYS && best > 0 && kwh > best;
     const shade = record ? GOLD : this._solarColor(kwh ?? 0, cfg.good_today_kwh);
     this._line(px, { icon: this._sun(now, 0.6), value: kwh === null ? null : this._text(kwh, 1), widest: "20.0", color: shade, unit: "kWh" });
-    if (kwh !== null) this._bar(px, kwh / cfg.goal_kwh, shade);
+    if (kwh !== null) this._bar(px, kwh / (this._goal > 0 ? this._goal : cfg.goal_kwh), shade);
     if (record && cfg.motion && cfg.bars) put(px, (Math.floor(now / 1000) * 7) % WIDTH, 7, 0xffffff);
   },
 
@@ -471,7 +531,7 @@ export default {
   _drawMoney(px, now) {
     const kwh = this._solarNow(now)?.today ?? null;
     const shade = hex(this._cfg.color_total, 0xffdb15);
-    const euros = kwh === null ? null : (kwh * this._cfg.cent_per_kwh) / 100;
+    const euros = kwh === null ? null : this._worth(kwh, now);
     this._line(px, { icon: { art: COIN, colors: { s: dim(shade, 0.6), w: shade, b: dim(shade, 0.35) } }, value: euros === null ? null : this._text(euros, euros < 99.995 ? 2 : 0), widest: "9.99", color: shade, unit: "€" });
   },
 
@@ -510,6 +570,7 @@ export default {
   async render(device) {
     const now = Date.now();
     const cfg = this._cfg;
+    this._fetchPrices(now);
     const all = this._pages(now);
     const pages = all.filter((page) => page.there);
     if (!pages.length) {

@@ -12,6 +12,7 @@ const NOON = Date.parse("2026-12-27T12:00:00+01:00");
 const HEAT = scene.settingsSchema.temperature_topic.default;
 const SOLAR = scene.settingsSchema.solar_topic.default;
 const QUIET = { transition: "none", motion: false };
+const GOAL = scene.settingsSchema.goal_topic.default;
 const only = (key, more = {}) => ({ ...Object.fromEntries(Object.keys(scene.settingsSchema).filter((one) => one.endsWith("_s")).map((one) => [one, 0])), [`${key}_s`]: 5, ...QUIET, ...more });
 
 async function start(t, values = {}, { now = NOON, folder } = {}) {
@@ -128,7 +129,7 @@ test("every page fits, whatever is chosen: nothing is cut off at an edge", async
         for (const [heat, power, today, total] of [[-20.5, 5500, 48.8, 99_949], [38.8, 8, 0, 123_456], [5, 12_345, 100.4, 5], [null, null, null, null]]) {
           s.send(HEAT, { 1: heat, 4: heat, 6: heat });
           s.send(SOLAR, { power_w: power, today_kwh: today, total_kwh: total });
-          const more = { icons, units, bars: false, trend: false, rest_at_zero: false };
+          const more = { icons, units, bars: false, trend: false, rest_at_zero: false, price_source: "fixed" };
           const left = await shape(only(page, { ...more, align: "left" }));
           assert.deepEqual(await shape(only(page, { ...more, align: "right" })), left, `${page} ${icons} ${units} ${power}`);
           assert.deepEqual(await shape(only(page, { ...more, align: "center" })), left, `${page} ${icons} ${units} ${power}`);
@@ -164,6 +165,76 @@ test("the bar is the share of the peak and of the goal", async (t) => {
   assert.equal(await full(), 16);
   s.set(only("today", { goal_kwh: 20, solar_colors: "one", bars: false }));
   assert.equal(await full(), 0);
+});
+
+test("the goal is Home Assistant's, also a retained one; without it the setting's", async (t) => {
+  const s = await start(t, only("today", { goal_kwh: 20, solar_colors: "one" }));
+  const full = async () => row((await s.frame()).px, 7).filter((one) => one === 0x00ff00).length;
+  s.send(SOLAR, { ...good, today_kwh: 5 });
+  assert.equal(await full(), 8);
+  s.send(GOAL, { goal_kwh: 10 }, true);
+  assert.equal(await full(), 16);
+  for (const none of [{ goal_kwh: null }, { goal_kwh: 0 }, { goal_kwh: -3 }, {}]) {
+    s.send(GOAL, none);
+    assert.equal(await full(), 8, JSON.stringify(none));
+  }
+});
+
+test("euros: every hour's yield at aWATTar's price of that hour, asked for once a day", async (t) => {
+  const midnight = new Date(NOON).setHours(0, 0, 0, 0);
+  const asked = [];
+  let answer = () => ({ ok: false, status: 503 });
+  t.mock.method(globalThis, "fetch", async (url) => { asked.push(String(url)); return answer(); });
+  const s = await start(t, only("money"), { now: midnight + 10 * 60 * MINUTE });
+  const warned = [];
+  s.own._context = { ...s.own._context, logger: { warn: (text) => warned.push(text) } };
+  const worth = (kwh = 10) => { const euros = s.own._worth(kwh, Date.now()); return euros === null ? null : Math.round(euros * 1000) / 1000; };
+  const sun = (hour, watts) => { s.at(midnight + hour * 60 * MINUTE); s.send(SOLAR, { ...good, power_w: watts, today_kwh: hour }); };
+
+  sun(10, 1000);
+  await s.frame();
+  await s.own._asked;
+  assert.equal(worth(), null, "no prices yet: dashes");
+  assert.equal(warned.length, 1);
+  await s.frame();
+  assert.equal(asked.length, 1, "not asked again at once");
+
+  const rows = Array.from({ length: 24 }, (_, hour) => ({ start_timestamp: midnight + hour * 60 * MINUTE, end_timestamp: 0, marketprice: hour === 10 ? 100 : hour === 11 ? -20 : 50, unit: "Eur/MWh" }));
+  answer = () => ({ ok: true, json: async () => ({ data: rows }) });
+  sun(10.6, 1000);
+  await s.frame();
+  await s.own._asked;
+  assert.equal(asked.length, 2);
+  assert.match(asked[1], new RegExp(`^https://api\\.awattar\\.at/v1/marketdata\\?start=${midnight}&end=${midnight + 24 * 60 * MINUTE}$`));
+  assert.equal(worth(), 1, "10 kWh at 10 ct");
+  sun(11, 2000);
+  assert.equal(worth(), 0.4, "half of it at 10 ct, half at -2 ct");
+  s.set(only("money", { price_source: "fixed", cent_per_kwh: 12 }));
+  assert.equal(worth(), 1.2);
+  s.set(only("money"));
+  await s.frame();
+  assert.equal(asked.length, 2);
+
+  s.own._history.steps = [];
+  assert.equal(worth(), 0.478, "the course of the day is not known: the mean of the 9 bright hours, 43/9 ct");
+  assert.equal(worth(0), 0);
+  s.at(midnight + 34 * 60 * MINUTE);
+  assert.equal(worth(), null, "yesterday's prices are not today's");
+
+  for (const broken of [{}, { data: [] }, { data: [{ start_timestamp: 1 }] }, null]) {
+    answer = () => ({ ok: true, json: async () => broken });
+    s.at(Date.now() + 31 * MINUTE);
+    await s.frame();
+    await s.own._asked;
+    assert.equal(worth(), null);
+  }
+  const before = asked.length;
+  s.at(Date.now() + 31 * MINUTE);
+  s.set(only("today"));
+  await s.frame();
+  s.set(only("money", { price_source: "fixed" }));
+  await s.frame();
+  assert.equal(asked.length, before, "nobody asks for prices that are not shown");
 });
 
 test("the arrow: half a degree within the hour, up, down and neither", async (t) => {
@@ -299,7 +370,7 @@ test("every setting is used, has a plain name and a default within its limits", 
   const code = source.slice(source.indexOf("async init(context)"));
   for (const [key, field] of Object.entries(scene.settingsSchema)) {
     assert.ok(key.endsWith("_s") ? code.includes("cfg[`${key}_s`]") : code.includes(key), `${key} is used`);
-    assert.ok(field.label && !field.label.includes("_") || field.label.includes("power_w"), key);
+    assert.ok(field.label && (field.group === "Sources" || !field.label.includes("_")), key);
     if (field.type === "enum") assert.ok(field.options.some((one) => one.value === field.default), key);
     if (field.min !== undefined) assert.ok(field.default >= field.min && field.default <= field.max, key);
   }

@@ -14,7 +14,8 @@
     "total_s": 0,
     "money_s": 5,
     "clock_s": 0,
-    "align": "spread"
+    "align": "spread",
+    "price_source": "fixed"
   },
   "mqtt": [
     {
