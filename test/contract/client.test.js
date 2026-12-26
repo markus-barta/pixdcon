@@ -651,7 +651,7 @@ test("client pages, a record that is not confirmed (item 11): after a reconnect 
   assert.equal(switchedOff.received.sub, "not confirmed since the reconnect at 18:42 · still disabled");
   assert.equal(overlayRow(state, restricting[0]).status, "Waiting for the MQTT broker · display on hold");
 
-  // The held display, on the Devices page and the Device page.
+  // The held display, in the Display Admin's sidebar and on its page.
   assert.equal(deviceStatus(held, state).label, "On hold");
   assert.equal(
     deviceCondition(state, held)?.text,
@@ -3435,8 +3435,8 @@ const R4_PAGES = {
       ["scene rows", [], root.querySelectorAll(".st-row").map(r4Text).join(" | ") || "none"],
     ],
   },
-  // PIXD-138: the Display Admin's pane of a pixel display. Its slots are the Devices and config pages' (scene, mode,
-  // brightness, patch): what the pane says of a request is the slot's, across openings (rule 5).
+  // PIXD-138: the Display Admin's pane of a pixel display. Its slots are the display's (scene, mode, brightness, one per
+  // field of its entry): what the pane says of a request is the slot's, across openings (rule 5).
   displays: {
     module: () => displaysPage,
     params: { name: "d1" },
@@ -3466,7 +3466,7 @@ const R4_PAGES = {
       ["focus", ["opening", "revision"], r4Focus(root)],
     ];
     },
-    // Typing: in the Add a display form (PIXD-145), as on the config page; the options form's typed values are its
+    // Typing: in the Add a display form (PIXD-145); the options form's typed values are its
     // edits, run by the commit, newer draft and other field changes (PIXD-141).
     type: (ctx) => r4Type(ctx.root.querySelector('form.adm-addf [name="name"]'), "typed-later"),
   },
@@ -3627,7 +3627,7 @@ const R4_KINDS = [
     begin: (ctx) => r4Click(ctx.root.querySelector('[data-act="clear"][data-id="o1"]')),
   },
   {
-    // PIXD-145: Add a display, under the Display Admin's sidebar, in the slot the other pages' Add device share.
+    // PIXD-145: Add a display, under the Display Admin's sidebar.
     name: "displays add display", site: "web/js/pages/displays.js (addDisplay)", page: "displays", world: r4d1(), request: ["POST", "/api/v2/devices"],
     setup: (ctx) => {
       r4Type(ctx.root.querySelector('form.adm-addf [name="name"]'), "d9");
@@ -3831,14 +3831,14 @@ const r4Away = (ctx) => (ctx.kind.page === "raw" ? "displays" : "raw");
 /** The page that a person leaves to and only reads: Raw, or System's scenes when the story is on Raw: their status line says that a Save runs (PIXD-209). @param {any} ctx */
 const r4AwayRead = (ctx) => (ctx.kind.page === "raw" ? "config" : "raw");
 
-/** @param {any} ctx @param {string} page */
-function r4Open(ctx, page) {
+/** @param {any} ctx @param {string} page @param {Record<string, string>} [params] */
+function r4Open(ctx, page, params = R4_PAGES[page].params ?? {}) {
   r8ActiveStory = ctx;
   ctx.page = page;
   ctx.opening = (ctx.opening ?? 0) + 1;
   ctx.root = pageRoot();
   if (r7Coverage) r7Coverage.ctx = ctx;
-  (ctx.modules?.[page] ?? R4_PAGES[page].module()).mount(ctx.root, R4_PAGES[page].params ?? {});
+  (ctx.modules?.[page] ?? R4_PAGES[page].module()).mount(ctx.root, params);
   ctx.root.addEventListener("input", (/** @type {any} */ event) => {
     if (event.target?.disabled) return;
     if (event.target?.getAttribute("type") === "range")
@@ -3915,9 +3915,14 @@ const R4_CHANGE = {
   async leave(ctx) {
     ctx.home = ctx.page;
     r4Close(ctx);
-    r4Open(ctx, r4Away(ctx));
+    const away = r4Away(ctx);
+    r4Open(ctx, away, away === "displays" ? { name: "d1", add: "1" } : undefined);
     ctx.awayFrom = ctx.home;
     await r4AnswerAll(ctx, ctx.op);
+    if (away === "displays") {
+      assert.equal(ctx.root.querySelector(".adm-add").open, true, "the form that is typed into is open");
+      assert.equal(fakeDocument.activeElement, ctx.root.querySelector('form.adm-addf [name="name"]'), "and its name has the focus");
+    }
     /** @type {any} */ (R4_PAGES[ctx.page].type)(ctx);
   },
   type(ctx) {
@@ -4553,7 +4558,7 @@ function r4EndAlone(got, want) {
 function r4RequestScope(kind) {
   if (kind.name.startsWith("settings ")) return ["opening", "epoch", "life", "scene"];
   if (kind.page === "raw" || kind.page === "health") return ["opening", "epoch"];
-  if (/add device$/.test(kind.name) || kind.page === "overlays") return ["epoch"];
+  if (/add display$/.test(kind.name) || kind.page === "overlays") return ["epoch"];
   return ["epoch", "life"];
 }
 
@@ -8230,7 +8235,7 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
       const calls = r4Server(world); r4NewEpoch(world);
       r4Live(world, "mqtt", { ...r4State().mqtt, state: mqtt });
       r4Live(world, "config", { ...CONFIG_STATE, rev: ++world.rev, valid: false, error: { message: "own config error" }, lastReload: { ok: false, message: "own reload error" } });
-      r4Live(world, "scenes", [...SCENES.map((scene) => ({ ...scene, status: scene.key === "clock" ? "broken" : "ok", error: "own scene error" })), { ...SCENES[0], key: "extra", pretty_name: "", name: "extra", deviceType: "pixoo" }]);
+      r4Live(world, "scenes", [...SCENES.map((scene) => ({ ...scene, status: scene.key === "clock" ? "broken" : "ok", error: "own scene error" })), { ...SCENES[0], key: "extra", pretty_name: "", name: "", deviceType: "pixoo" }]);
       const device = r4View(world, "d1", world.epoch, 1, ++world.rev);
       device.health.state = mqtt === "connected" ? "starting" : "offline";
       device.desired.scene.source = "ui"; device.desired.choice = { scene: "clock", persisted: false, notSavedReason: "config_invalid", chosenAt: at("18:00:00") };
@@ -8246,9 +8251,11 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
           editor.scrollTop = 31; editor.dispatchEvent(new FakeEvent("scroll")); assert.equal(root.querySelector(".gut").scrollTop, 31);
         }
         if (page === "config") {
-          const rows = root.querySelectorAll(".st-row").map(r4Text);
+          const cells = root.querySelectorAll(".st-row");
+          const rows = cells.map(r4Text);
           assert.equal(rows.filter((/** @type {string} */ row) => row.includes("broken: own scene error")).length, 1, "the broken scene alone, with its reason");
-          assert.ok(rows.some((/** @type {string} */ row) => row.includes("extra") && !row.includes("broken")), "a scene without a name goes by its key");
+          const unnamed = cells.filter((/** @type {any} */ row) => r4Text(row).startsWith("extra"));
+          assert.deepEqual(unnamed.map((/** @type {any} */ row) => r4Text(row.querySelectorAll('[role="cell"]')[1])), ["extra"], "a scene without a name goes by its key, and is not broken");
         }
         if (page === "theme") {
           const theme = root.querySelector('#theme-seg button[value="dark"]'); assert.ok(theme); click(theme);
@@ -8683,14 +8690,15 @@ test("r4 harness: guard probe r6: store caches follow exact device life, snapsho
 test("r4 harness: guard probe r6: page openings retire only their idle outcomes and detach owned listeners", async () => {
   // PIXD-151: the Devices page retired; the Display Admin takes its place here. PIXD-152: it retires the idle
   // outcomes of the slots it shows on opening, as the control page does.
-  for (const page of ["config", "device", "displays", "raw", "health", "overlays"]) {
+  // System owns no slot: what is not its own stays, idle and while it runs.
+  for (const [page, foreignRuns] of /** @type {Array<[string, boolean]>} */ ([["config", false], ["config", true], ["device", false], ["displays", false], ["raw", false], ["health", false], ["overlays", false]])) {
     const world = r4World(r4d1()); const calls = r4Server(world); r4NewEpoch(world);
     const scope = `d1@${world.epoch}/1`;
     const entry = ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((field) => `${field}:${scope}`);
     const owned = page === "config" ? [] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry, "add-device"] : [];
     const busy = owned.map((key) => `${key}/busy`);
     const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "config" ? [`adopt:${scope}`, "add-device", "unrelated:r6"] : ["unrelated:r6"];
-    for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key), label: "own operation", value: null, failure: null, note: "own kept note" });
+    for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key) || (foreignRuns && unrelated.includes(key)), label: "own operation", value: null, failure: null, note: "own kept note" });
     const root = pageRoot(); const module = R4_PAGES[page].module();
     try {
       module.mount(root, page === "device" ? { name: "d1" } : {});
@@ -9381,7 +9389,7 @@ function r4xProjection(file, effect, fn = "") {
   const raw = /config-raw/.test(file);
   // The live channel's continuations belong to one EventSource: its generation owns connection feedback and event admission.
   if (/live\.js/.test(file) && effect !== "store") return r8Project(["stream"], "stream generation (it owns connection feedback and event admission)");
-  const device = /device\.js|devices\.js|recovery-dialog|settings-form/.test(file) && !/addDevice/.test(fn);
+  const device = /device\.js|devices\.js|recovery-dialog|settings-form/.test(file) && !/addDisplay/.test(fn);
   const member = settings && fn === "save";
   const slot = `slot token · epoch${device ? " · life" : ""}${settings ? " · scene" : ""}${file.endsWith("/overlays.js") ? " · overlay id" : ""}`;
   switch (effect) {
@@ -9401,7 +9409,7 @@ function r4xProjection(file, effect, fn = "") {
       // Not Save's acknowledgement: no config membership (a blob-only device previews too), and the scene definition is part of it.
       return r8Project(["schema", "draft", "scene", "epoch", "life"], "scene-definition generation (the definition pixdcon judged the value by is the one the form shows) · the submitted edit's own draft (the edit of that key is still the one that was sent) · scope (scene, epoch, life)");
     case "request start": {
-      const scope = settings ? "opening, scene, epoch, life" : raw || file.endsWith("/health.js") ? "opening, epoch" : fn === "addDevice" || file.endsWith("/overlays.js") ? "epoch" : "epoch, life";
+      const scope = settings ? "opening, scene, epoch, life" : raw || file.endsWith("/health.js") ? "opening, epoch" : fn === "addDisplay" || file.endsWith("/overlays.js") ? "epoch" : "epoch, life";
       return r8Project(scope.split(/, */), `the identities captured when the operation began, inherited and never re-read (scope: ${scope}), checked before the request starts`);
     }
     case "page state":
@@ -9503,8 +9511,8 @@ const R4_INVENTORY = [
   // conservative match of arm's local `choice`).
   // Fix 2: Undo and its read before the switch back are gone (PIXD-118).
   // PIXD-138: the Display Admin's pane of a pixel display acts through the
-  // Devices and config pages' requests and slots (scene, mode, brightness,
-  // patch); only the store's fence takes the answers, the slots say busy and
+  // display's slots (scene, mode, brightness, one per field of its entry);
+  // only the store's fence takes the answers, the slots say busy and
   // failure, and the page draws both from the slots.
   "web/js/pages/displays.js · addDisplay · await · store",
   "web/js/pages/displays.js · addDisplay · ops done · reset",
@@ -9824,7 +9832,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // mount, dropped at unmount) and writes nothing in a continuation. Witness:
   // "Photos (PIXD-148, PIXD-212): the album and its gallery are a page …".
   // Old: 0231d052f4dd89b52b442be63f35b902d55701c587251e1c56672e9331bd6254
-  // PIXD-221 screen times: 443 -> 452 writers; extractor and owner tags
+  // PIXD-221 screen times: 444 -> 453 writers; extractor and owner tags
   // unchanged. device.js inputOf (value and disabled of the two times, read
   // and written as one field of the Display tab, by drawFields alone) and
   // drawFields typed.delete (what was typed in them goes with the hours when
@@ -9835,7 +9843,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // later mode or change waits for, by the slot of the display's life).
   // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  // PIXD-209 System's sections: 453 -> 434 writers (the 452 above was one short). pages/config.js lost the views nobody reached (the device rows with
+  // PIXD-209 System's sections: 453 -> 434 writers. pages/config.js lost the views nobody reached (the device rows with
   // their editor, Add device): open, openings, visits, revision, addRevision, only, the editor's feedback and
   // backToDisplay's location.hash. What is left is written at mount and unmount; its owner tag says so. The other
   // rows are unchanged. Witness: "PIXD-114 no duplicates: System's sections …".
@@ -10774,7 +10782,7 @@ async function r7ProbeOutcomes(ctx) {
           ++ctx.world.rev,
         ),
       );
-    // An empty Devices page renders on a config event as well.
+    // An empty Display Admin renders on a config event as well.
     if (!ctx.world.spec.devices.length)
       r4Live(ctx.world, "config", { ...CONFIG_STATE, rev: ++ctx.world.rev });
     await settle();
@@ -14619,7 +14627,7 @@ test("r4 harness self-test: B3 r4 slot notes must fail with 1c80077 scene-gated 
 });
 
 // PIXD-100 B4: additive histories; frozen observers and mutant recipes stay.
-// Add the native insertion primitive used by Config's synchronous renderer.
+// Add the native insertion primitive the synchronous renderers use.
 // Existing stand-in methods, observers and comparisons are unchanged.
 Object.assign(FakeNode.prototype, {
   /** @this {FakeNode} @param {FakeNode} node @param {FakeNode|null} before */

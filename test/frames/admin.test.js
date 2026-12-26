@@ -153,7 +153,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     ["brightness, fixed", () => controls.setBrightness(40), "brightness", "PUT", `${at}/brightness`, { override: 40 }],
     ["brightness, back to the scene", () => controls.setBrightness(null), "brightness", "PUT", `${at}/brightness`, { override: null }],
     ["return to your choice (PIXD-141)", () => controls.returnToChoice(), "restore", "DELETE", `${at}/scene-overlay`, undefined],
-    ["add to config.json, in the slot System shares", () => controls.adopt(), "adopt", "POST", `${at}/adopt`, {}],
+    ["add to config.json", () => controls.adopt(), "adopt", "POST", `${at}/adopt`, {}],
     ["name", () => controls.patch("displayName", "Pixoo"), "displayName", "PATCH", at, { displayName: "Pixoo" }],
     ["room", () => controls.patch("room", "Bad"), "room", "PATCH", at, { room: "Bad" }],
     ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],

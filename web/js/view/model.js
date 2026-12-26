@@ -184,7 +184,7 @@ export function shadowReason(view) {
  * @property {string} kind "ok", "warn", "bad", "idle", "shadow", "off", "held"
  * @property {string} dot "ok", "warn", "bad", "idle", "shadow"
  * @property {string} label "Online", "Stale", …
- * @property {Line[]} meta the lines under it in the Devices table
+ * @property {Line[]} meta the lines under it
  */
 
 /**
