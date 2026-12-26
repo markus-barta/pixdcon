@@ -54,7 +54,8 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 - Device config can also persist `displayName`, `comment`, and `preview` UI settings
 - Screen times (PIXD-221): `"screenTimes": {"from": "06:30", "to": "18:00"}` on a device, local time of the process, also
   over midnight; absent or null = always on. Outside them the mode is `stop` with the source `times`
-  (`src/state/screen-times.js`), read from the clock, so a restart at night stays dark. Play or Pause by hand turns the
+  (`src/state/screen-times.js`), read from the clock, so a restart at night stays dark. A Pixoo that is lit again by itself
+  (it starts with its own channel when it gets power) is turned off at the next probe, within 10 s (PIXD-225). Play or Pause by hand turns the
   display on until `from`; Stop then makes it dark again and is not kept. A Stop by day stays until Play. A mode that
   another MQTT client publishes does not turn it on, and the MQTT config overlay cannot set the hours. Set with
   `PATCH /api/v2/devices/:name {"screenTimes": {"from", "to"} | null}`; with `"replaces": {"from", "to"} | null` it is refused
@@ -176,6 +177,10 @@ pixdcon/
 │       │                            #   (red + triangle up while heating), compact door states, battery filling from its nub;
 │       │                            #   one draw command per frame, one frame per frame_ms (default 1 s)
 │       ├── clock.js                 # Simple HH:MM:SS clock
+│       ├── solar_temperature.js     # The clock of Markus's parents (PIXD-228): temperature, solar yield today, power now, total yield in turn;
+│       │                            #   from two MQTT topics, "--" for a value that is not current
+│       ├── solar_temperature2.js    # Its second version (PIXD-231): icons, bars, the day's curve, transitions; pages, look, colours
+│       │                            #   and scale are settings; transitions need the device's minFrameMs ≤ 100, else pages change at once
 │       └── test-pattern.js          # Animated dot for display verification
 ├── assets/pixoo/         # 7×7 icons (Nuki states, icons/: PC, PS5, TV)
 ├── tools/                # render-scene.js + scenario/: render a scene from scenario files (also in the image)

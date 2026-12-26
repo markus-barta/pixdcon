@@ -11,7 +11,7 @@ import { HealthModel } from "../../src/health/health-model.js";
 import { TelemetryCollector } from "../../src/health/telemetry.js";
 import { PreviewStore } from "../../src/render/preview-store.js";
 import { createTopics } from "../../src/mqtt/topics.js";
-import { deferred, flush, healthConfig, logger, loopRig, nextFrameReport, owedOnRig, rig, StubMqtt, until } from "./runtime-fixture.js";
+import { deferred, deviceEntry, flush, healthConfig, logger, loopRig, nextFrameReport, owedOnRig, rig, StubMqtt, until } from "./runtime-fixture.js";
 
 test("both fakes receive frames of their scenes within 2 s of the start", async (t) => {
   const r = await rig(t);
@@ -319,6 +319,184 @@ test("pause holds one frame, stop blanks and switches off, play takes the displa
   assert.ok(r.pixoo.state().lastFrame?.every((v) => v === 0));
   r.choose("p", { mode: { value: "play" } }); await until(() => r.pixoo.state().screenOn && r.pixoo.state().lastFrame?.[0] === 3);
   assert.equal(r.released.length, 0, "pause and stop keep the scene instance");
+});
+
+test("PIXD-225: a stopped Pixoo that restarts, seen or unseen, is dark again after the next probe; one that stays dark gets nothing but probes", async (t) => {
+  const r = await rig(t, { timeoutMs: 5000 }); await until(() => r.pixoo.state().frames === 1);
+  r.choose("p", { mode: { value: "stop" } }); await until(() => r.scheduler.loop("p")?.status().phase === "stopped");
+  const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  const probed = async () => { await asleep(); const n = r.pixoo.state().requests.length; await r.clock.advance(10000); await until(() => r.pixoo.state().requests.length > n); await asleep(); };
+  let sent = r.pixoo.state().requests.length;
+  await probed(); await probed();
+  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf"]);
+
+  r.pixoo.restart();
+  assert.deepEqual([r.pixoo.state().screenOn, r.pixoo.state().channel], [true, 1]);
+  await probed(); await until(() => !r.pixoo.state().screenOn, "dark after a restart nobody noticed");
+
+  await r.pixoo.setOffline(true);
+  for (let i = 0; i < 30 && r.health.get("p")?.state !== "offline"; i++) { await asleep(); await r.clock.advance(10000); await flush(); }
+  assert.equal(r.health.get("p")?.state, "offline");
+  r.pixoo.restart(); await asleep(); await r.pixoo.setOffline(false);
+  await probed();
+  await until(() => !r.pixoo.state().screenOn, "dark after an outage");
+  assert.equal(r.scheduler.loop("p")?.status().phase, "stopped");
+
+  r.choose("p", { mode: { value: "play" } }); await until(() => r.pixoo.state().screenOn && r.pixoo.state().channel === 3 && r.pixoo.state().lastFrame?.[0] === 3);
+  r.choose("p", { mode: { value: "pause" } }); await until(() => r.scheduler.loop("p")?.status().phase === "paused");
+  sent = r.pixoo.state().requests.length;
+  await probed(); await probed();
+  assert.equal(r.pixoo.state().screenOn, true, "a display that shows something is never turned off");
+  assert.ok(!r.pixoo.state().requests.slice(sent).includes("Channel/OnOffScreen"));
+});
+
+test("PIXD-225: the built-in black is dark again after a restart, another built-in mode is left alone", async (t) => {
+  const r = await rig(t, { timeoutMs: 5000 }); await until(() => r.pixoo.state().frames === 1);
+  r.choose("p", { scene: { scene: "builtin:black" } }); await until(() => !r.pixoo.state().screenOn);
+  await until(() => r.scheduler.loop("p")?.status().phase === "builtin");
+  const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  await asleep(); r.pixoo.restart(); await r.clock.advance(10000); await until(() => !r.pixoo.state().screenOn);
+  r.choose("p", { scene: { scene: "builtin:clock" } }); await until(() => r.pixoo.state().screenOn && r.pixoo.state().channel === 0);
+  await asleep();
+  const sent = r.pixoo.state().requests.length;
+  await r.clock.advance(10000); await until(() => r.pixoo.state().requests.length > sent); await asleep();
+  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf"]);
+});
+
+test("PIXD-225: a display that says nothing about its screen is turned off once; one that says on for good is tried at every probe, with one line in the log", async (t) => {
+  for (const [screenOn, offs] of /** @type {const} */ ([[undefined, 1], [null, 1], [false, 1], [true, 4]])) {
+    const r = loopRig(t, { target: { mode: "stop" } });
+    /** @type {string[]} */
+    const lines = [];
+    r.loop.deps.logger = { ...r.loop.deps.logger, warn: (/** @type {any} */ line) => { lines.push(String(line)); } };
+    r.loop.driver.probe = async () => ({ at: "", screenOn });
+    await flush();
+    for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+    assert.deepEqual(r.calls.filter((call) => call.op === "power").map((call) => call.value), Array(offs).fill(false), String(screenOn));
+    assert.equal(lines.length, screenOn ? 1 : 0, String(screenOn));
+  }
+});
+
+test("PIXD-225: commands that keep cutting the wait short do not put the probe off", async (t) => {
+  const r = loopRig(t, { target: { mode: "stop" } });
+  const probe = r.loop.driver.probe;
+  r.loop.driver.probe = async () => ({ ...await probe(), screenOn: true });
+  await flush();
+  for (let i = 0; i < 12; i++) { await r.clock.advance(5000); r.loop.apply({ brightnessOverride: 20 + i }); await flush(); }
+  const at = (/** @type {string} */ op) => r.calls.filter((call) => call.op === op).map((call) => call.at);
+  const start = at("power")[0];
+  assert.deepEqual(at("probe").map((time) => time - start), [10000, 20000, 30000, 40000, 50000, 60000]);
+  assert.equal(at("power").length, 7, "off at the start and after each probe that found it on");
+  assert.ok(r.calls.every((call) => call.op !== "power" || call.value === false));
+});
+
+test("PIXD-225: two device entries for one display: the stopped one does not turn off what the other shows", async (t) => {
+  const pixoo = await rig(t, { start: false }).then((r) => r.pixoo);
+  const r = await rig(t, { timeoutMs: 5000, devices: [deviceEntry("p", "pixoo", pixoo.address), deviceEntry("q", "pixoo", pixoo.address)] });
+  await until(() => pixoo.state().frames >= 2);
+  r.choose("p", { mode: { value: "stop" } }); await until(() => r.scheduler.loop("p")?.status().phase === "stopped");
+  r.choose("q", { mode: { value: "stop" } }); await until(() => r.scheduler.loop("q")?.status().phase === "stopped");
+  r.choose("q", { mode: { value: "pause" } }); await until(() => r.scheduler.loop("q")?.status().phase === "paused" && pixoo.state().screenOn);
+  const sent = pixoo.state().requests.length;
+  for (let i = 0; i < 3; i++) {
+    await until(() => r.scheduler.loop("p")?.status().nextWakeAt && r.scheduler.loop("q")?.status().nextWakeAt);
+    const before = pixoo.state().requests.length;
+    await r.clock.advance(10000); await until(() => pixoo.state().requests.length >= before + 2);
+  }
+  await until(() => r.scheduler.loop("p")?.status().nextWakeAt && r.scheduler.loop("q")?.status().nextWakeAt, "every answer is in");
+  assert.deepEqual([...new Set(pixoo.state().requests.slice(sent))], ["Channel/GetAllConf"]);
+  assert.equal(pixoo.state().screenOn, true);
+});
+
+test("PIXD-225: a lit display gets its off also while everything else fails and brightness commands keep coming", async (t) => {
+  /** @param {any} target @param {any} [options] @param {boolean} [slowBlank] */
+  const story = async (target, options, slowBlank) => {
+    const r = loopRig(t, options);
+    const { probe, blank } = r.loop.driver;
+    r.loop.driver.probe = async () => ({ ...await probe(), screenOn: true });
+    if (slowBlank) r.loop.driver.blank = async () => { await blank(); await r.clock.sleep(5000); throw new DeviceError("timeout"); };
+    await flush(); r.loop.apply(target); await flush();
+    for (let i = 0; i < 24; i++) { await r.clock.advance(4999); r.loop.apply({ brightnessOverride: 20 + i }); await flush(); await r.clock.advance(1); await flush(); }
+    if (slowBlank) assert.ok(r.calls.filter((call) => call.op === "blank").length > 1, "black was cut short again and again");
+    return r.calls.filter((call) => call.op === "power").map((call) => call.value);
+  };
+  const refused = { brightnessError: new DeviceError("refused") };
+  for (const offs of [await story({ mode: "stop" }, {}, true), await story({ scene: "builtin:black" }, refused)]) {
+    assert.ok(offs.length >= 5, `${offs.length} times in two minutes`);
+    assert.ok(offs.every((on) => on === false));
+  }
+});
+
+test("PIXD-225: in the waits after errors the probe comes when it is due; an off that is refused does not hold up play", async (t) => {
+  const r = loopRig(t, { target: { scene: "builtin:black", brightnessOverride: 40 }, brightnessError: new DeviceError("refused") });
+  const { probe, setPower } = r.loop.driver;
+  let lit = true;
+  r.loop.driver.probe = async () => ({ ...await probe(), screenOn: lit });
+  const start = r.clock.now();
+  await flush();
+  for (let i = 0; i < 40; i++) { await r.clock.advance(1000); await flush(); }
+  const offs = r.calls.filter((call) => call.op === "power").map((call) => call.at - start);
+  assert.deepEqual(offs, [10000, 20000, 30000, 40000]);
+
+  // The off is on its way when play comes, and then it is refused.
+  const held = deferred();
+  r.loop.driver.setPower = async (on) => { await setPower(on); if (!on) { await held.promise; throw new DeviceError("refused"); } };
+  await r.clock.advance(10000); await flush();
+  assert.equal(r.calls.at(-1)?.op, "power");
+  r.options.brightnessError = undefined; lit = false;
+  r.loop.apply({ scene: "red", mode: "play" }); held.resolve(null); await flush();
+  assert.equal(r.loop.status().phase, "running", "at once, not after the rest of the wait");
+});
+
+test("PIXD-225: another scene that comes while the off is on its way is probed every 10 s from then on", async (t) => {
+  const held = deferred();
+  const r = loopRig(t, { target: { scene: "builtin:black" } }); await flush();
+  const { probe, setPower } = r.loop.driver;
+  r.loop.driver.probe = async () => ({ ...await probe(), screenOn: true });
+  r.loop.driver.setPower = async (on) => { await setPower(on); await held.promise; };
+  await r.clock.advance(10000); await flush();
+  assert.equal(r.calls.at(-1)?.op, "power");
+  r.loop.apply({ scene: "builtin:clock" }); held.resolve(null); await flush();
+  const from = r.clock.now();
+  for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+  assert.deepEqual(r.calls.filter((call) => call.op === "probe" && call.at > from).map((call) => call.at - from), [10000, 20000, 30000]);
+  assert.equal(r.calls.filter((call) => call.op === "power").length, 1, "the clock is left alone");
+});
+
+test("PIXD-225: an entry that shares its display is recognised however the address is written, also one that only previews; a disabled one is not", async (t) => {
+  const shadow = { output: { mode: /** @type {const} */ ("shadow"), requested: /** @type {const} */ ("drive"), reason: /** @type {const} */ ("v1_owner") } };
+  for (const [address, patch, shared] of /** @type {const} */ ([["10.0.0.20:80", {}, true], ["10.0.0.20", {}, true], ["10.0.0.21", {}, false], ["10.0.0.20:81", {}, false], ["10.0.0.20", { enabled: false }, false]])) {
+    const r = await rig(t, { devices: [deviceEntry("p", "pixoo", "10.0.0.20", shadow), deviceEntry("q", "pixoo", address, { ...shadow, ...patch })] });
+    assert.equal(r.scheduler.loop("p")?.deps.shared?.(), shared, `${address} ${JSON.stringify(patch)}`);
+  }
+  // Another entry takes the display while the probe is on its way.
+  const held = deferred();
+  const r = loopRig(t, { target: { mode: "stop" } });
+  r.loop.driver.probe = async () => { await held.promise; return { at: "", screenOn: true }; };
+  await flush(); await r.clock.advance(10000); await flush();
+  r.loop.deps.shared = () => true; held.resolve(null); await flush();
+  assert.equal(r.calls.filter((call) => call.op === "power").length, 1);
+});
+
+test("PIXD-225: play that arrives while the probe is on its way is not turned off and not reported; black that is refused for good is reported once", async (t) => {
+  /** @type {string[]} */
+  const lines = [];
+  const listen = (/** @type {ReturnType<typeof loopRig>} */ r) => { r.loop.deps.logger = { ...r.loop.deps.logger, warn: (/** @type {any} */ line) => { lines.push(String(line)); } }; };
+  const held = deferred();
+  const r = loopRig(t, { target: { mode: "stop" } }); listen(r);
+  r.loop.driver.probe = async () => { await held.promise; return { at: "", screenOn: true }; };
+  await flush(); await r.clock.advance(10000); await flush();
+  r.loop.apply({ mode: "play" }); held.resolve(null); await flush();
+  assert.equal(r.loop.status().phase, "running");
+  assert.equal(r.calls.filter((call) => call.op === "power").length, 1);
+  assert.equal(lines.length, 0);
+
+  const b = loopRig(t, { target: { mode: "stop" }, blankError: new DeviceError("no black") }); listen(b);
+  b.loop.driver.probe = async () => ({ at: "", screenOn: true });
+  await flush();
+  for (let i = 0; i < 5; i++) { await b.clock.advance(10000); await flush(); }
+  assert.equal(b.calls.filter((call) => call.op === "power").length, 6);
+  assert.deepEqual(lines.map((line) => line.replace(/^.*?p: /, "").split(":")[0]), ["stop blank failed", "lit although it should be dark; turning it off"]);
 });
 
 test("stop still powers off when the fake rejects /api/draw and stop errors never cycle the plug", async (t) => {

@@ -1880,6 +1880,7 @@ test("resources: home, health and the Ulanzi scenes report no asset folder and n
       "ulanzi/clock",
       "ulanzi/clock_with_homestats",
       "ulanzi/clock_with_homestats2",
+      "ulanzi/solar_temperature",
       "ulanzi/test-pattern",
     ].map((key) => [
       key,

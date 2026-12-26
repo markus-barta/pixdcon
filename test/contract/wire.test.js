@@ -593,6 +593,7 @@ async function gatewayStack(t, options = {}) {
       MOSQUITTO_HOST: broker.host,
       MQTT_PORT: String(broker.port),
       PIXDCON2_MQTT_ANONYMOUS: "1",
+      PIXDCON2_MQTT_CONTROL: "1",
     },
     {
       instance: "contract",

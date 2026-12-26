@@ -72,7 +72,10 @@
  *   WEB_PORT                  default 8080
  *   LOG_LEVEL                 error | warn | info | debug
  *   MOSQUITTO_HOST, MQTT_PORT, MOSQUITTO_USER, MOSQUITTO_PASS     broker, v1 names; no MOSQUITTO_PASS = no MQTT
- *   PIXDCON2_MQTT_ANONYMOUS   1 = connect without credentials (dev and tests, in-memory broker)
+ *   PIXDCON2_MQTT_ANONYMOUS   1 = connect without credentials (a broker without a login; dev and tests)
+ *   PIXDCON2_MQTT_CONTROL     1 = take commands over MQTT: overlays (scene, address, enabled, scene path, settings), mode, brightness.
+ *                             Default: only with MOSQUITTO_PASS, since anyone who reaches a broker without a login could send them.
+ *                             Any other value = off. Scenes read their topics and the status is published either way.
  *   PIXDCON2_INSTANCE         default "pixdcon2"; the edge lane uses "pixdcon2-edge"
  *   PIXDCON2_DEFAULT_OUTPUT   drive | shadow for devices that do not say and a config without output.default (default drive)
  *   PIXDCON2_FORCE_SHADOW     1 = no device of this instance is ever driven, whatever config.json says
@@ -250,6 +253,15 @@ export async function createApp(env = process.env, overrides = {}) {
       )
     : null;
 
+  // What outside clients may command reaches pixdcon through the overlay
+  // service alone. Without it (null) that service is as in an instance without
+  // MQTT: nothing is subscribed for it, and mode and brightness of the page are
+  // kept here instead of on the broker (state-store.js).
+  const remoteControl = env.PIXDCON2_MQTT_CONTROL
+    ? env.PIXDCON2_MQTT_CONTROL === "1"
+    : Boolean(env.MOSQUITTO_PASS);
+  const controlMqtt = remoteControl ? mqtt : null;
+
   // --- 5. and 6. who drives what, and the config as it runs ----------------
   const ownership = new V1Ownership({ mqtt, topics, clock, logger });
 
@@ -279,7 +291,7 @@ export async function createApp(env = process.env, overrides = {}) {
   const blobWriter = Object.freeze(
     // PIXD-92: keep the frozen run policy; singleton enforcement is separate.
     resolveBlobWriter({
-      mqtt: mqtt !== null,
+      mqtt: controlMqtt !== null,
       forceShadow,
       transition: topics.transition,
     }),
@@ -287,7 +299,7 @@ export async function createApp(env = process.env, overrides = {}) {
 
   /** @type {OverlayService} */
   const overlays = new OverlayService({
-    mqtt,
+    mqtt: controlMqtt,
     topics,
     outputOf,
     blobWriter: blobWriter.writer,
@@ -792,6 +804,10 @@ export async function createApp(env = process.env, overrides = {}) {
       else if (topics.transition)
         logger.info(
           `[pixdcon2] Transition: controller topics under ${topics.statusBase}, v1's device list is read from ${topics.v1ConfigEffective}; ${topics.overlayBlob} is written by pixdcon v1 only`,
+        );
+      if (mqtt && !remoteControl)
+        logger.info(
+          "[pixdcon2] No commands over MQTT (PIXDCON2_MQTT_CONTROL): scenes read their topics, displays are controlled on the page",
         );
       const { port: listening } = await server.start();
       await runStep("mqtt.start", () => mqtt?.start(), logger);
