@@ -423,7 +423,10 @@ export class OpenPaperFrames {
     const passed = [...this.deps.clients.clients.values()]
       .flatMap((client) => [...(this.unread.get(client) ?? [])])
       .filter(([, entry]) => entry.passed);
-    for (const guid of new Set(passed.map(([guid]) => guid))) {
+    const recheck = new Set(passed.map(([guid]) => guid));
+    // Even a speculative render can have left a read delay before any wake asked.
+    for (const failure of this.jobs.failures.values()) if (failure.unread) recheck.add(failure.guid);
+    for (const guid of recheck) {
       const photo = this.deps.album.photo(guid);
       if (!photo) continue;
       // Of a sent photo there is no other copy to fetch (sent-photos.js).

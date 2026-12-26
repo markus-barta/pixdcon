@@ -254,6 +254,32 @@ test("frame battery: the record survives a restart and a line torn by a power cu
   assert.equal((await open()).of("ink", { type: "inkplate", settings: {} }), null);
 });
 
+test("frame battery (PIXD-218): only the last point uses the headline estimate, even on a thinned curve", async (t) => {
+  const s = await stack(t);
+  const { power } = s.frames().clients;
+  const read = async () => (await s.call("GET", "/api/v2/frames/clients/paper/power")).body;
+  assert.deepEqual(await read(), { power: null, points: [] });
+  await power.batteries("paper", { kind: "alkaline" });
+  const now = s.clock.now();
+  for (const [hours, volts] of [[12, 6.5], [3, 6.4], [2, 6.4], [1, 6.37], [0, 6.43]])
+    power.woke("paper", { at: now - hours * 3600_000, volts });
+  const { power: headline, points } = await read();
+  assert.deepEqual([headline.at, headline.percent], [now, 94]);
+  const { curveOf, curveHtml } = await import(new URL("../../web/frames/battery.js", import.meta.url).href);
+  assert.match(curveHtml(curveOf(points, headline, now), now), /class="pw-val"[^>]*>94 %<\/span>/);
+  assert.deepEqual(points.map((/** @type {any} */ p) => p.percent), [97, 94, 94, 93, 94]);
+  assert.deepEqual(power.curve("paper", "openpaper", 2).at(-1), points.at(-1));
+  assert.deepEqual([points.at(-1).at, points.at(-1).volts], [now, 6.43]);
+  await power.batteries("paper", { fresh: true });
+  const fresh = await read();
+  assert.deepEqual([fresh.power.percent, fresh.points], [null, []]);
+  for (const type of ["inkplate", "ipad"]) {
+    power.told(type, { at: now - DAY, percent: 73 });
+    power.told(type, { at: now, percent: 67 });
+    assert.deepEqual(power.curve(type, type).map(p => p.percent), [73, 67]);
+  }
+});
+
 test("frame battery: a frame that reports often is recorded when something changed, or every hour", async () => {
   const power = new FramePower({ dir: await mkdtemp(join(tmpdir(), "power-")), clock: clock(START), logger: quiet().logger });
   await power.load([]);

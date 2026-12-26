@@ -348,7 +348,10 @@ async function scanPhotos(dir) {
       const info = await stat(join(dir, name));
       if (info.isFile() && info.size > 0)
         present.set(match[1], { name, bytes: info.size });
-    } catch {}
+    } catch (error) {
+      // An uncertain file must not be overwritten as a missing one. Keep the last mirror.
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
   }
   return present;
 }
@@ -827,10 +830,12 @@ export class AlbumSync {
       albumPhotos: 0,
       videos: 0,
     };
+    /** Repairs that received bytes, across both listings. @type {Set<string>} */
+    const repaired = new Set();
     try {
       let result;
       try {
-        result = await this.mirror(source, generation, counts, true);
+        result = await this.mirror(source, generation, counts, true, repaired);
       } catch (error) {
         if (!(error instanceof ExpiredAccess)) throw error;
         this.check(generation);
@@ -838,7 +843,7 @@ export class AlbumSync {
         // completed files and keep a single refresh budget per sync.
         this.progress.phase = "listing";
         this.progress.failed = 0;
-        result = await this.mirror(source, generation, counts, false);
+        result = await this.mirror(source, generation, counts, false, repaired);
       }
       const { failed, missing } = result;
       this.check(generation);
@@ -870,6 +875,9 @@ export class AlbumSync {
       this.deps.logger.warn(`[frames] ${error}`);
       return { ok: false, photos: this.entries.length, ...counts, error };
     } finally {
+      // A bad candidate followed by an expired link still gets this sync's one refresh.
+      if (generation === this.generation)
+        for (const guid of repaired) this.repairs.set(guid, this.repair(guid));
       this.progress = null;
     }
   }
@@ -879,10 +887,10 @@ export class AlbumSync {
    *
    * @param {Source} source @param {number} generation
    * @param {{added: number, removed: number}} counts updated as it goes
-   * @param {boolean} canRefresh
+   * @param {boolean} canRefresh @param {Set<string>} repaired
    * @returns {Promise<{failed: number, missing: number}>}
    */
-  async mirror(source, generation, counts, canRefresh) {
+  async mirror(source, generation, counts, canRefresh, repaired) {
     const { logger } = this.deps;
     const { token } = source;
     const id = albumId(source.identity);
@@ -996,7 +1004,7 @@ export class AlbumSync {
             links,
             generation,
             source,
-            broken.has(guid) ? this.repair(guid) : undefined,
+            broken.has(guid) ? repaired : undefined,
           );
           const old = present.get(guid);
           if (old && old.name !== saved.name)
@@ -1118,7 +1126,7 @@ export class AlbumSync {
    *
    * @param {string} photosDir @param {string} guid @param {Wanted} want
    * @param {Map<string,string>} links @param {number} generation @param {Source} source
-   * @param {Repair} [repair] it replaces a file that may still be whole: only with a picture that decodes
+   * @param {Set<string>} [repair] it replaces a file that may still be whole: only with a picture that decodes
    * @returns {Promise<{name: string, bytes: number, width: number, height: number}>}
    */
   async download(photosDir, guid, want, links, generation, source, repair) {
@@ -1133,7 +1141,7 @@ export class AlbumSync {
         throw new SyncError("image download failed");
       }
       // Counted once the bytes are here, whatever comes of them. A failed download is tried again at the next sync.
-      if (repair) this.repairs.set(guid, repair);
+      repair?.add(guid);
       const kind = kindOf(bytes);
       if (kind === null) continue;
       if (source.verifyDecode || repair) {

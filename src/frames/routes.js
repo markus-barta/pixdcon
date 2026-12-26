@@ -181,11 +181,14 @@ export function registerFrameRoutes(server, frames) {
     await frames.openpaper.refreshAspects(name);
     const guid = frames.openpaper.previewPhoto(name);
     if (!guid) throw new HttpError(404, "no_images", "Choose an album photo for the comparison card");
+    // Playback can try its only photo again, but a comparison cannot use a passed-by file.
+    if (frames.openpaper.passedBy(name).has(guid))
+      throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
     clients.openPaperCard(name, true, guid);
     await clients.save();
     frames.openpaper.prewarm(name, true);
     return server.answer({ok:true});
-  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, Feedback, Balance, Print and Current (the method until now, by name, when the photo's own is one of the three); full sleep interval or night end, until Next, Choose, button or DELETE",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type"});
+  }, {summary:"OpenPaper comparison card: same album crop in four labelled quarters, Feedback, Balance, Print and Current (the method until now, by name, when the photo's own is one of the three); full sleep interval or night end, until Next, Choose, button or DELETE",ok:"{ok:true}",errors:"404 no_images, 409 wrong_type, 503 photo_unreadable"});
 
   // --- the frame's side ------------------------------------------------------
 
@@ -231,7 +234,7 @@ export function registerFrameRoutes(server, frames) {
     {
       summary: "A rendered picture (<id>.png) or the calibration wedge (wedge.png), 800×600, 8 grey levels",
       ok: "image/png",
-      errors: "404 unknown_image | no_images",
+      errors: "404 unknown_image | no_images, 503 photo_unreadable",
     },
   );
 
@@ -427,7 +430,7 @@ export function registerFrameRoutes(server, frames) {
     {
       summary: "An e-paper frame's current picture (or ?photo=<guid>), rendered with its settings; OpenPaper PNG uses the panel's measured colours. ?h=<0|90|180|270>: only a picture made for that way of hanging",
       ok: "image/png",
-      errors: "404 unknown_photo or no_images, 409 turned, 503 not_ready",
+      errors: "404 unknown_photo or no_images, 409 turned, 503 not_ready or photo_unreadable",
     },
   );
 

@@ -131,7 +131,7 @@ Object.assign(globalThis, {
   Element: El, Node: El, HTMLInputElement: of("input"), HTMLSelectElement: of("select"),
 });
 
-/** @type {any} */ const { closeSend, MAX_SENT_MB, openSend, sendHtml } = await import(new URL("../../web/frames/send.js", import.meta.url).href);
+/** @type {any} */ const { closeSend, MAX_SENT_MB, openSend, sendHtml, updateSend } = await import(new URL("../../web/frames/send.js", import.meta.url).href);
 /** @type {any} */ const api = await import(new URL("../../web/frames/api.js", import.meta.url).href);
 /** @type {any} */ const parts = await import(new URL("../../web/frames/parts.js", import.meta.url).href);
 /** @type {any} */ const renders = await import(new URL("../../web/frames/renders.js", import.meta.url).href);
@@ -197,7 +197,7 @@ async function page(t, settings = {}, policy = {}) {
     lookOf: (/** @type {string} */ look) => ({ name: look }),
     // What refresh() counts and paints, and how soon it is asked again.
     asked: 0, answered: 0, told: 0, asking: 0, lastAskedAt: 0, lastAnswerAt: 0, loadError: "", setFrames() {},
-    render: () => Object.assign(card, { frame: context.data.clients[0] }), POLL_BUSY_MS: 5, setTimeout, Promise,
+    render: () => { card.frame = context.data.clients[0]; updateSend?.(card.frame); }, POLL_BUSY_MS: 5, setTimeout, Promise,
     /** @type {() => Promise<boolean>} the page's own */ refresh: async () => false,
   };
   const run = runInNewContext(["refresh", "sendPhotoLook", "savePhotoLook", "lookField", "openSendFor", "settle", "sendPhoto", "removeSent", "atPictureOf", "removeDrawn"].filter(inPage).map(functionSource).join("\n") + "\n({ openSendFor, removeDrawn })", context);
@@ -230,6 +230,34 @@ const drag = (dialog, type, dropped = []) => dialog.fire(type, { dataTransfer: {
 
 // --- the dialog ----------------------------------------------------------------------------------------------
 
+test("send a photo: Auto follows a turn while the dialog is open and ignores the earlier preview (PIXD-202)", async (t) => {
+  const p = await page(t, { orientation: "auto" });
+  const dialog = p.open();
+  const device = dialog.querySelector(".dv");
+  const picture = () => dialog.querySelector(".dv-screen img");
+  await pick(dialog, await p.file());
+  const earlier = picture();
+  await earlier.fire("load", {}, false);
+  assert.deepEqual([device.dataset.rot, device.dataset.state], ["90", "ready"]);
+  await p.s.clock.advance(60_000);
+  await p.s.device.wake({ headers: { "X-OpenPaper-Orientation": "1" } });
+  const stale = await fetch(p.s.base() + earlier.src);
+  assert.equal(stale.status, 409);
+  assert.partialDeepStrictEqual(await stale.json(), { code: "turned" });
+  await p.context.refresh();
+  assert.deepEqual([device.dataset.rot, device.dataset.state], ["0", "loading"]);
+  const latest = picture();
+  assert.notEqual(latest, earlier);
+  assert.match(latest.src, /&h=0&r=2$/);
+  await earlier.fire("load", {}, false);
+  assert.equal(device.dataset.state, "loading");
+  assert.equal((await fetch(p.s.base() + latest.src)).status, 200);
+  await latest.fire("load", {}, false);
+  await p.context.refresh();
+  assert.equal(picture(), latest, "no new preview without another turn");
+  assert.equal(device.dataset.state, "ready");
+});
+
 test("send a photo: pick, crop, look, preview, Send; the frame gets it at its next fetch and the page says so as for any choice", async (t) => {
   const p = await page(t);
   const dialog = p.open();
@@ -251,7 +279,7 @@ test("send a photo: pick, crop, look, preview, Send; the frame gets it at its ne
   assert.match(crop.querySelector("b").textContent, /^Crop · 1200 × 1600$/);
   assert.match(crop.querySelector("img").src, new RegExp(`^/api/v2/frames/photos/${guid}\\.jpg\\?`));
   const img = dialog.querySelector(".dv-screen img");
-  assert.equal(img.src, `/api/v2/frames/clients/paper/preview.png?photo=${guid}&r=1`);
+  assert.equal(img.src, `/api/v2/frames/clients/paper/preview.png?photo=${guid}&h=0&r=1`);
   assert.deepEqual([dialog.querySelector(".dv").dataset.state, dialog.querySelector(".dv-empty").textContent], ["loading", "Rendering the preview…"]);
   const png = await fetch(p.s.base() + img.src);
   assert.deepEqual([png.status, png.headers.get("content-type")], [200, "image/png"]);

@@ -1,6 +1,6 @@
 /** Synthetic photos3 record shapes. No Apple account, signed URLs or network. */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -122,6 +122,10 @@ async function setup(t) {
     if (link.origin === cdn) {
       state.observe();
       state.gets.push(link.pathname);
+      if (state.error === "expiredMedium" && state.resolves === 2)
+        return link.pathname.startsWith("/full/")
+          ? new Response(new Uint8Array(state.photos[0].subarray(0, 100)))
+          : new Response(null, { status: 403 });
       if (
         state.expiredDownload &&
         link.pathname.includes("/1/") &&
@@ -450,6 +454,21 @@ for (const status of [401, 403, 410]) {
     assert.equal(state.gets.length, 3);
   });
 }
+
+test("photos3 repair after a bad JPEG and an expired smaller candidate uses the fresh listing before backing off (PIXD-198)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
+  const { album, state } = await setup(t);
+  album.setSource(url);
+  assert.ok((await album.syncNow()).ok);
+  const { guid, file } = album.photos()[0];
+  await chmod(file, 0o000);
+  album.recheck(guid);
+  state.gets.length = 0;
+  state.error = "expiredMedium";
+  const result = await album.syncNow();
+  assert.deepEqual([result.ok, result.added, state.resolves, state.gets], [true, 1, 3, ["/full/0/photo.jpg", "/medium/0", "/full/0/photo.jpg"]]);
+  assert.ok((await readFile(file)).equals(state.photos[0]));
+  assert.equal(album.repairs.get(guid)?.count, 1);
+});
 
 test("photos3 falls back after invalid JPEG bytes and never stores HEIC", async (t) => {
   const { album, state } = await setup(t);

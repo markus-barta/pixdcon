@@ -29,6 +29,7 @@
 
 import { fromHtml, icon, setAttr, setHtml } from "../js/dom.js";
 import { ago, esc } from "../js/format.js";
+import { turnOf } from "../js/view/displays-model.js";
 import { call, reason, upload } from "./api.js";
 import { makeRow } from "./crops.js";
 import { lookFieldHtml } from "./looks.js";
@@ -39,12 +40,23 @@ export const MAX_SENT_MB = 32;
 /** What needs the renderer waits for the picture it is at: a crop for the photo's faces, a copy for its file's check. */
 const RENDERER_TIMEOUT_MS = 90_000;
 
-/** Closes the dialog that is open: it is modal, so there is one. @type {(() => void)|null} */
-let shut = null;
+/** One modal dialog. @type {{name: string, dialog: HTMLDialogElement, draw: () => void}|null} */
+let active = null;
 
 /** The page or the frame goes away under the dialog. */
 export function closeSend() {
-  shut?.();
+  active?.dialog.close();
+}
+
+/** Follow this frame's latest overview, including turns while a draft is uploading.
+ * @param {any} frame */
+export function updateSend(frame) {
+  if (!active || active.name !== frame.name) return;
+  const device = active.dialog.querySelector(".dv");
+  const turn = String(turnOf(frame));
+  if (!device || device.getAttribute("data-rot") === turn) return;
+  setAttr(device, "data-rot", turn);
+  if (device.querySelector(".dv-screen img")) active.draw();
 }
 
 /** @param {any} frame @returns {any} the photo last sent to it, if pixdcon still has it */
@@ -63,7 +75,6 @@ export function fateText(policy) {
 export function sendHtml(frame, policy) {
   const last = lastSent(frame);
   const smart = frame.settings?.fit === "smart";
-  const buffer = frame.effectiveOrientation?.buffer ?? Number(frame.settings?.orientation);
   return `<dialog class="pp sp" aria-labelledby="sp-h" data-name="${esc(frame.name)}">
     <header class="pp-head">
       <div class="pp-t"><h3 id="sp-h">Send a photo</h3><p class="pp-sub"><span>${esc(frame.displayName || frame.name)}</span><span class="pp-why">${esc(fateText(policy))}</span></p></div>
@@ -78,7 +89,7 @@ export function sendHtml(frame, policy) {
       </div>
       <div class="sp-edit" hidden>
         <section><h4 class="fp-h">Crop</h4>${smart ? '<div class="sp-crop"></div>' : '<p class="sp-off">Select Smart fill in Fit to choose a crop.</p>'}</section>
-        <section><h4 class="fp-h">Preview</h4><div class="dv" data-kind="openpaper" data-rot="${[0, 90, 180, 270].includes(buffer) ? buffer : 0}" data-state="loading"><div class="dv-body"><div class="dv-screen"></div></div><div class="dv-empty"></div></div></section>
+        <section><h4 class="fp-h">Preview</h4><div class="dv" data-kind="openpaper" data-rot="${turnOf(frame)}" data-state="loading"><div class="dv-body"><div class="dv-screen"></div></div><div class="dv-empty"></div></div></section>
       </div>
     </div>
     <footer class="pp-foot">
@@ -226,7 +237,7 @@ export function openSend(host, frame, page) {
     if (closed.signal.aborted) return;
     const img = document.createElement("img");
     img.alt = "The photo as the frame draws it";
-    img.src = `${base}/preview.png?photo=${encodeURIComponent(guid)}&r=${++views}`;
+    img.src = `${base}/preview.png?photo=${encodeURIComponent(guid)}&h=${part(".dv").dataset.rot}&r=${++views}`;
     part(".dv-screen").replaceChildren(img);
     part(".dv").dataset.state = "loading";
     part(".dv-empty").innerHTML = '<span class="dv-wait">Rendering the preview…</span>';
@@ -326,13 +337,13 @@ export function openSend(host, frame, page) {
   for (const type of ["dragover", "dragleave", "drop"]) dialog.addEventListener(type, /** @type {any} */ (onDrag));
   for (const type of ["load", "error"]) dialog.addEventListener(type, onPicture, true);
   dialog.addEventListener("close", () => {
-    shut = null;
+    if (active?.dialog === dialog) active = null;
     closed.abort();
     dialog.remove();
     // One on its way to the frame is asked about when that request is through (`run`).
     if (guid && busy !== "send") void discard(guid);
   });
-  shut = () => dialog.close();
+  active = { name: frame.name, dialog, draw };
   host.append(dialog);
   paint();
   dialog.showModal();

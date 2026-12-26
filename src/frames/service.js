@@ -557,7 +557,7 @@ export class FramesService {
       } catch {
         // not rendered yet
       }
-      const geometry = await this.#geometry(photo, smart, control);
+      const geometry = await this.#inkplateGeometry(photo, smart, control);
       const png = await this.deps.render.renderEink(photo.file, {
         ...options,
         ...geometry,
@@ -616,6 +616,21 @@ export class FramesService {
   async #geometry(photo, smart, control) {
     if (!smart) return { focus: (await this.#faces(photo, undefined, true, control)).box };
     return this.#smartGeometry(await this.#decision(photo, smart, control), smart);
+  }
+
+  /** Smart fill reads again after detection. Retry a read failure once, with the same settings.
+   * @param {AlbumPhoto} photo @param {SmartInput} [smart] @param {Control} [control] */
+  async #inkplateGeometry(photo, smart, control) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.#geometry(photo, smart, control);
+      } catch (error) {
+        if (!smart || /** @type {{code?: string}} */ (error)?.code !== PHOTO_READ_FAILED) throw error;
+        if (attempt === 0) continue;
+        this.photos.recheck?.(photo.guid);
+        throw new HttpError(503, "photo_unreadable", "This photo's file cannot be read right now. Try again later.");
+      }
+    }
   }
 
   /** @param {AlbumPhoto} photo @param {SmartInput} input @param {Control} [control] */
@@ -1525,7 +1540,7 @@ export class FramesService {
     const kept = this.previews.get(name) ?? [];
     const hit = kept.find((entry) => entry.key === key);
     if (hit) return hit.png;
-    const png = await this.deps.render.renderEink(photo.file, { ...options, ...await this.#geometry(photo, smart) });
+    const png = await this.deps.render.renderEink(photo.file, { ...options, ...await this.#inkplateGeometry(photo, smart) });
     this.previews.set(name, [{ key, png }, ...kept.filter((entry) => entry.key !== key)].slice(0, PREVIEWS_KEPT));
     return png;
   }

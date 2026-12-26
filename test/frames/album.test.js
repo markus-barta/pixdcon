@@ -13,7 +13,7 @@
 process.env.TZ = "Europe/Vienna";
 
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmod,
   mkdtemp,
   readFile,
@@ -24,6 +24,7 @@ import {
   mkdir,
 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -630,6 +631,35 @@ test("a photo whose file exists but cannot be read is downloaded again once rend
   const asked = [fake.count("image"), links()];
   assert.equal((await album.syncNow()).added, 0);
   assert.deepEqual([fake.count("image"), links()], asked, "done");
+});
+
+test("an uncertain stat leaves the original and its pending recheck alone (PIXD-198)", async (t) => {
+  const { fake, album, photosDir } = await setup(t);
+  const whole = await jpeg();
+  const big = "GUID-ONE-2048x1536";
+  fake.state.items = [item("GUID-ONE")];
+  fake.state.images.set(big, whole);
+  album.setSource(LINK);
+  assert.ok((await album.syncNow()).ok);
+  const file = join(photosDir, "GUID-ONE.jpg");
+  fake.state.images.set(big, whole.subarray(0, whole.length / 2));
+  album.recheck("GUID-ONE");
+  const real = fs.stat;
+  const check = t.mock.method(fs, "stat", async (/** @type {string} */ path) => {
+    if (path === file) throw Object.assign(new Error("inspection failed"), { code: "EIO" });
+    return real(path);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await album.syncNow();
+    assert.deepEqual([result.ok, fake.count("image"), album.doubted.has("GUID-ONE")], [false, 1, true]);
+    assert.equal(album.photo("GUID-ONE")?.file, file);
+    assert.ok((await readFile(file)).equals(whole));
+  } finally {
+    check.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual([(await album.syncNow()).ok, album.doubted.size, fake.count("image")], [true, 0, 1]);
 });
 
 test("a file that cannot be read gives way only to a download that decodes, and the next try waits (PIXD-198)", { skip: process.getuid?.() === 0 && "root reads every file" }, async (t) => {
