@@ -9612,6 +9612,7 @@ const R4_INVENTORY = [
   "web/js/pages/device.js · patch · .catch · page state",
   // Its turn after the change of the screen times on its way.
   "web/js/pages/device.js · inTurn · .then · none",
+  "web/js/pages/device.js · inTurn · .then · none",
   "web/js/pages/device.js · inTurn · .then · page state, request start",
   // PIXD-114: the row's switch (its select), Play/Pause/Stop and slider:
   // the Device page's slots and requests; only the store's fence takes
@@ -9954,12 +9955,13 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // later mode or change waits for, by the slot of the display's life).
   // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  // PIXD-223 hours somebody else turned off: 453 -> 455 writers. patch hours.switched (the draft of the hours, when
+  // PIXD-223 hours somebody else turned off: 453 -> 456 writers. patch hours.switched (the draft of the hours, when
   // their switch is pressed here: at the click, not with an answer); mount typed.delete (hours refused because someone
-  // else turned the screen times off, at the next opening).
+  // else turned the screen times off, at the next opening); inTurn changing.delete (a change
+  // that is through takes itself out, and only itself: witness "a change that is through is history").
   // Witness: "screen times (PIXD-223): hours on their way when someone else …".
   // Old: e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d
-  assert.equal(digest, "a88c9338b39ae5cbe7a46b22549e0ca52930a83fc1e76800cad8edff107faae4", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "c130566ded2974be73aff4124aa00e7ffa824409b0d23daf5847a10ed9517aae", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17600,6 +17602,19 @@ test("screen times (PIXD-223): turned off right after they were changed, the req
       assert.deepEqual(d.patches().at(-1).body, { screenTimes: null, replaces: { from: "06:30", to: refused ? "18:00" : "20:00" } });
     } finally { await d.end(); }
   }
+});
+
+test("screen times (PIXD-223): a change that is through is history: the next one names what stands on the page, also when someone else saved it since", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  try {
+    await d.until("20:00");
+    await d.answer(d.patches().at(-1), { from: "06:30", to: "20:00" });
+    d.event({ from: "09:00", to: "21:00" });
+    await settle();
+    assert.equal(d.to.value, "21:00");
+    await d.flip(false);
+    assert.deepEqual(d.patches().at(-1).body, { screenTimes: null, replaces: { from: "09:00", to: "21:00" } });
+  } finally { await d.end(); }
 });
 
 test("screen times (PIXD-223): what waits for them is not sent to a display that took the name meanwhile", async () => {

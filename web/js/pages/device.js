@@ -161,7 +161,14 @@ function inTurn(control, ask, current, pair) {
         return ask(saved);
       })
     : ask();
-  if (changes) changing.set(slot, asked.then(() => pair, () => undefined));
+  if (changes) {
+    const through = asked.then(() => pair, () => undefined);
+    changing.set(slot, through);
+    // From then on the page shows what is saved, by whomever.
+    void through.then(() => {
+      if (changing.get(slot) === through) changing.delete(slot);
+    });
+  }
   return asked;
 }
 
