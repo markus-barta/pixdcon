@@ -85,6 +85,13 @@
   "solar_temperature--solar-now-without-data": [],
   "solar_temperature--solar-today-under-the-limit": [],
   "solar_temperature--temperature": [],
+  "solar_temperature2--inside-house": [],
+  "solar_temperature2--money-spread": [],
+  "solar_temperature2--outside-frost": [],
+  "solar_temperature2--power-in-the-sun": [],
+  "solar_temperature2--power-without-data": [],
+  "solar_temperature2--today-halfway-to-green": [],
+  "solar_temperature2--total": [],
   "test-pattern--first-frame": [],
   "test-pattern--frame-17": []
 }

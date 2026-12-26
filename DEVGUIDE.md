@@ -179,6 +179,8 @@ pixdcon/
 │       ├── clock.js                 # Simple HH:MM:SS clock
 │       ├── solar_temperature.js     # The clock of Markus's parents (PIXD-228): temperature, solar yield today, power now, total yield in turn;
 │       │                            #   from two MQTT topics, "--" for a value that is not current
+│       ├── solar_temperature2.js    # Its second version (PIXD-231): icons, bars, the day's curve, transitions; pages, look, colours
+│       │                            #   and scale are settings; transitions need the device's minFrameMs ≤ 100, else pages change at once
 │       └── test-pattern.js          # Animated dot for display verification
 ├── assets/pixoo/         # 7×7 icons (Nuki states, icons/: PC, PS5, TV)
 ├── tools/                # render-scene.js + scenario/: render a scene from scenario files (also in the image)

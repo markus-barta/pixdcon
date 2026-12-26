@@ -1,0 +1,32 @@
+{
+  "name": "solar_temperature2--money-spread",
+  "scene": "solar_temperature2",
+  "deviceType": "ulanzi",
+  "now": "2026-12-26T11:20:06+01:00",
+  "timeZone": "Europe/Vienna",
+  "settings": {
+    "outside_s": 0,
+    "inside_s": 0,
+    "water_s": 0,
+    "power_s": 0,
+    "today_s": 0,
+    "curve_s": 0,
+    "total_s": 0,
+    "money_s": 5,
+    "clock_s": 0,
+    "align": "spread"
+  },
+  "mqtt": [
+    {
+      "topic": "home/hsb8/solar/status",
+      "payload": {
+        "power_w": 1840,
+        "today_kwh": 11.22,
+        "total_kwh": 92515
+      }
+    }
+  ],
+  "http": [],
+  "frames": 1,
+  "note": "Coin and 1,12 on the left, the euro sign at the right edge."
+}
