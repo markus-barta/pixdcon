@@ -354,14 +354,6 @@ export function pageCondition(state) {
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Devices rows (PIXD-114, package 1): the start page is the remote control.
-// Every cell is one control with one reserved line of 18 px under it; these
-// are the texts of those lines. Busy labels and failures are not here: they
-// come from the operation slots (ops.js) of the display's page, and the page
-// writes them into the same line.
-// ---------------------------------------------------------------------------
-
 /**
  * The display shows a built-in mode (PIXD-114 B2): it draws the picture
  * itself, so pixdcon has no frame of it and waits for none. Stopped, the

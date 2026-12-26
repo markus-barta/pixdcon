@@ -3826,8 +3826,10 @@ const r4Steps = (change) => (change === null ? [] : (R4_COMPOSITES[change]?.step
 /** The identities a single change changes. @param {string} step @returns {string[]} */
 const r4StepChanges = (step) => /** @type {Record<string, string[]>} */ (R4_CHANGES)[step] ?? R4_STEPS[step];
 
-/** The page that a person leaves to (and types on there, where it has a field): Raw, or Config when the story is on Raw: its status line says that a Save runs. @param {any} ctx */
-const r4Away = (ctx) => (ctx.kind.page === "raw" ? "config" : "raw");
+/** The page that a person leaves to and types on: Raw, or Displays (its Add form) when the story is on Raw. @param {any} ctx */
+const r4Away = (ctx) => (ctx.kind.page === "raw" ? "displays" : "raw");
+/** The page that a person leaves to and only reads: Raw, or System's scenes when the story is on Raw: their status line says that a Save runs (PIXD-209). @param {any} ctx */
+const r4AwayRead = (ctx) => (ctx.kind.page === "raw" ? "config" : "raw");
 
 /** @param {any} ctx @param {string} page */
 function r4Open(ctx, page) {
@@ -3916,7 +3918,7 @@ const R4_CHANGE = {
     r4Open(ctx, r4Away(ctx));
     ctx.awayFrom = ctx.home;
     await r4AnswerAll(ctx, ctx.op);
-    R4_PAGES[ctx.page].type?.(ctx);
+    /** @type {any} */ (R4_PAGES[ctx.page].type)(ctx);
   },
   type(ctx) {
     const type = R4_PAGES[ctx.page].type;
@@ -4005,7 +4007,7 @@ const R4_CHANGE = {
 /** The single changes of R4_STEPS. @type {Record<string, (ctx: any) => Promise<void>|void>} */
 const R4_STEP = {
   "same stream epoch"(ctx) { r4NewEpoch(ctx.world, true); },
-  "leave without editing"(ctx) { ctx.home = ctx.page; r4Close(ctx); r4Open(ctx, r4Away(ctx)); ctx.awayFrom = ctx.home; },
+  "leave without editing"(ctx) { ctx.home = ctx.page; r4Close(ctx); r4Open(ctx, r4AwayRead(ctx)); ctx.awayFrom = ctx.home; },
   "equal editor value"(ctx) {
     const input = r4TextFields(ctx.root).find((/** @type {any} */ el) => !el.getAttribute("data-key"));
     if (!input) throw new R4Unreachable("no editor input in this opening");
@@ -8228,7 +8230,7 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
       const calls = r4Server(world); r4NewEpoch(world);
       r4Live(world, "mqtt", { ...r4State().mqtt, state: mqtt });
       r4Live(world, "config", { ...CONFIG_STATE, rev: ++world.rev, valid: false, error: { message: "own config error" }, lastReload: { ok: false, message: "own reload error" } });
-      r4Live(world, "scenes", [...SCENES.map((scene) => ({ ...scene, status: scene.key === "clock" ? "error" : "ok", error: "own scene error" })), { ...SCENES[0], key: "extra", pretty_name: "", name: "extra", deviceType: "pixoo" }]);
+      r4Live(world, "scenes", [...SCENES.map((scene) => ({ ...scene, status: scene.key === "clock" ? "broken" : "ok", error: "own scene error" })), { ...SCENES[0], key: "extra", pretty_name: "", name: "extra", deviceType: "pixoo" }]);
       const device = r4View(world, "d1", world.epoch, 1, ++world.rev);
       device.health.state = mqtt === "connected" ? "starting" : "offline";
       device.desired.scene.source = "ui"; device.desired.choice = { scene: "clock", persisted: false, notSavedReason: "config_invalid", chosenAt: at("18:00:00") };
@@ -8243,7 +8245,11 @@ test("r4 harness: guard probe r6: page input and render predicates across MQTT, 
           assert.match(r4Text(root.querySelector(".edbar .state")), /1 scene/);
           editor.scrollTop = 31; editor.dispatchEvent(new FakeEvent("scroll")); assert.equal(root.querySelector(".gut").scrollTop, 31);
         }
-        if (page === "config") assert.match(r4Text(root.querySelector(".st-body")), /own scene error|extra/, "the scenes, the broken one with its reason");
+        if (page === "config") {
+          const rows = root.querySelectorAll(".st-row").map(r4Text);
+          assert.equal(rows.filter((/** @type {string} */ row) => row.includes("broken: own scene error")).length, 1, "the broken scene alone, with its reason");
+          assert.ok(rows.some((/** @type {string} */ row) => row.includes("extra") && !row.includes("broken")), "a scene without a name goes by its key");
+        }
         if (page === "theme") {
           const theme = root.querySelector('#theme-seg button[value="dark"]'); assert.ok(theme); click(theme);
           assert.equal(/** @type {any} */ (fakeDocument).documentElement.getAttribute("data-theme"), "dark");
@@ -8683,7 +8689,7 @@ test("r4 harness: guard probe r6: page openings retire only their idle outcomes 
     const entry = ["displayName", "room", "comment", "screenTimes", "showGrid", "pollMs"].map((field) => `${field}:${scope}`);
     const owned = page === "config" ? [] : page === "device" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry] : page === "displays" ? [`scene:${scope}`, `mode:${scope}`, `brightness:${scope}`, `restore:${scope}`, `adopt:${scope}`, ...entry, "add-device"] : [];
     const busy = owned.map((key) => `${key}/busy`);
-    const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : ["unrelated:r6"];
+    const unrelated = page === "device" ? [`brightness:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "displays" ? [`patch:${scope}`, `mode:d2@${world.epoch}/1`, `foreign:${scope}`, "unrelated:r6"] : page === "config" ? [`adopt:${scope}`, "add-device", "unrelated:r6"] : ["unrelated:r6"];
     for (const key of [...owned, ...unrelated, ...busy]) r4SetOp(key, { token: 900, busy: busy.includes(key), label: "own operation", value: null, failure: null, note: "own kept note" });
     const root = pageRoot(); const module = R4_PAGES[page].module();
     try {
@@ -9829,7 +9835,7 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // later mode or change waits for, by the slot of the display's life).
   // Witness: "screen times (PIXD-221): the switch …".
   // Old: 7a26c69e6680f2781bda82342e7874cf25a75c4005e97fd945f5d01c318f745c
-  // PIXD-209 System's sections: 452 -> 434 writers. pages/config.js lost the views nobody reached (the device rows with
+  // PIXD-209 System's sections: 453 -> 434 writers (the 452 above was one short). pages/config.js lost the views nobody reached (the device rows with
   // their editor, Add device): open, openings, visits, revision, addRevision, only, the editor's feedback and
   // backToDisplay's location.hash. What is left is written at mount and unmount; its owner tag says so. The other
   // rows are unchanged. Witness: "PIXD-114 no duplicates: System's sections …".
@@ -11110,7 +11116,7 @@ async function r7RunAudits(t) {
     if (r7NeedsAudit("raw", "raw save"))
       await r4Run(t, r4KindOf("raw save"), null, "refused", "case", modules);
     // System's sections have no operation of their own (PIXD-209): their status line says that a Save of Raw runs, in the story that leaves Raw for them.
-    await r4Run(t, r4KindOf("raw save"), "leave", "success", "case", modules);
+    await r4Run(t, r4KindOf("raw save"), "leave without editing", "success", "case", modules);
     r7Coverage = null;
     assert.deepEqual(
       [...coverage.gaps.values()],
@@ -13554,7 +13560,8 @@ test("r4 harness self-test: B3 scene family has controls and must-fail central s
  * page's "history" piece observes it.
  * PIXD-209: 34 -> 29, the device rows and Add device of System's sections
  * retired: their entry, adopt and add-device slots, the form's reset and which
- * row was open (a display's page and Add a display read the same slots).
+ * row was open. A display's page has a slot per field and its adopt slot, Add
+ * a display the add-device slot.
  * @param {any[]} sites */
 function r5B3RequirePreviewSource(sites) {
   assert.ok(sites.length >= 29, `B3 callback observation: ${sites.length} sources; 28 sources fails`);
@@ -14664,7 +14671,7 @@ R4_STEP["leave without editing"] = async (ctx) => {
   const revision = ctx.revision;
   ctx.home = ctx.page;
   r4Close(ctx);
-  r4Open(ctx, r4Away(ctx));
+  r4Open(ctx, r4AwayRead(ctx));
   ctx.awayFrom = ctx.home;
   await r4AnswerAll(ctx, ctx.op);
   assert.deepEqual([...ctx.edits], edits, "B4 leave: no field edit or Reset");

@@ -3,17 +3,16 @@
  * Component: pixel preview.
  *
  * A canvas at a whole-number scale with `image-rendering: pixelated`.
- * In a list: Pixoo 2× (128×128), Ulanzi 4× (128×32). A display's page: Pixoo 5×
- * (320×320), Ulanzi 10× (320×80). Enlarged: the largest whole-number scale
- * that fits. The pixel grid (device setting) is drawn at 4× and above.
+ * The sidebar draws at 1×, a display's page a Pixoo at 4× and an Ulanzi at 8×.
+ * Enlarged: the largest whole-number scale that fits. The pixel grid (device
+ * setting) is drawn at 4× and above.
  * Offline: the last frame under a 55 to 60 % black veil. No frame yet: a
  * black box with the reason. A frame is checked before it is drawn; a bad one
  * shows "Unreadable picture" (matrix B-180). Each preview holds its own canvas
  * element, never an id derived from the device name (B-178).
  *
- * The Devices rows (PIXD-114 B7) show every display in a box of their own
- * (Pixoo 80 px, Ulanzi 176 × 44, smaller on a phone): with `box: "css"` the
- * canvas keeps its whole-number scale and the page's stylesheet sizes it. A
+ * With `box: "css"` (the sidebar, a display's page) the canvas keeps its
+ * whole-number scale and the page's stylesheet sizes it (PIXD-114 B7). A
  * built-in mode draws without pixdcon (B2): `icon` puts a tile with that
  * icon in place of a reason, the reason being its tooltip.
  *
