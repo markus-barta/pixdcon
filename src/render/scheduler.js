@@ -296,7 +296,8 @@ export class Scheduler {
     const health = /** @type {import('../health/health-model.js').HealthModel} */ (whileCurrent(current, this.deps.health, ["frameOk", "contactOk", "renderFailed", "expect", "powerCycles"]));
     const previews = /** @type {import('./preview-store.js').PreviewStore} */ (whileCurrent(current, this.deps.previews, ["put"]));
     const report = whileCurrent(current, { report: (/** @type {Partial<import('../types.js').EffectiveState>} */ patch) => { this.deps.state.reportEffective(name, patch, token); } }, ["report"]).report;
-    const desired = this.deps.state.get(name)?.desired;
+    // Now: a loop built on what held before the clock jumped could light up a display in its dark hours.
+    const desired = this.deps.state.getNow(name)?.desired;
     const target = desired ? this.targetOf(desired, device.type) : { scene: device.savedScene, mode: /** @type {const} */ ("play"), brightnessOverride: null };
     let plugRecovery = this.plugRecoveries.get(name);
     if (!plugRecovery) {

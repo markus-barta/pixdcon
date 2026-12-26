@@ -132,6 +132,7 @@ import {
   resolveBlobWriter,
 } from "./state/precedence.js";
 import { RuntimeConfig } from "./state/runtime-config.js";
+import { KeptModes } from "./state/kept-modes.js";
 import { StateStore } from "./state/state-store.js";
 import { V1Ownership } from "./state/v1-ownership.js";
 
@@ -376,6 +377,11 @@ export async function createApp(env = process.env, overrides = {}) {
   });
 
   // --- state, health, rendering --------------------------------------------
+  // Also with a broker that is off in this run (config.json was not valid):
+  // it still holds the stops.
+  const kept = MqttGateway.configured(env)
+    ? null
+    : new KeptModes({ path: join(dataDir, ".pixdcon2", "modes.json"), logger });
   /** @type {StateStore} */
   const state = new StateStore({
     config,
@@ -386,6 +392,7 @@ export async function createApp(env = process.env, overrides = {}) {
     epoch,
     clock,
     logger,
+    kept,
   });
   const health = new HealthModel({
     config: () => orSkeleton(() => runtime.get().health, DEFAULTS.health),
@@ -817,6 +824,7 @@ export async function createApp(env = process.env, overrides = {}) {
       // until its time limit, PIXD-163): start nothing after stop().
       if (stopping) return { port: listening };
       await runStep("settings.start", () => settings.start(), logger);
+      await runStep("modes.load", () => kept?.load(), logger);
       await runStep("state.start", () => state.start(), logger);
       await runStep("health.start", () => health.start(), logger);
       await runStep("scheduler.start", () => scheduler.start(), logger);

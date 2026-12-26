@@ -63,6 +63,7 @@ export function createPixooDriver(options) {
   return {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: true },
     get ready() { return transport.ready; },
+    get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
     probe: () => transport.queue(async () => { await post({ Command: "Channel/GetAllConf" }); return { at: new Date(options.clock.now()).toISOString() }; }),
     show: (output) => transport.queue(async () => {

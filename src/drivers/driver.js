@@ -52,6 +52,7 @@ import { createShadowDriver } from "./shadow-driver.js";
  * @typedef {object} DeviceDriver
  * @property {DriverInfo} info
  * @property {boolean} ready true after a successful init() until the next failure
+ * @property {number} [unanswered] requests of any kind (telemetry and screen reads too) that got no answer so far; one that was refused or cancelled does not count. More of them than before: the display may have been away, and started anew
  * @property {() => Promise<void>} init claim the display: Pixoo resets the GIF id and selects the custom channel; Ulanzi reads stats and, when configured, runs the legacy-app cleanup
  * @property {() => Promise<{at: string}>} probe read-only liveness check
  * @property {(output: DeviceOutput) => Promise<void>} show send one frame or app; resolves when the display accepted it

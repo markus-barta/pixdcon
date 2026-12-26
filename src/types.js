@@ -99,6 +99,11 @@
  */
 
 /**
+ * A stop or a pause given by hand while no broker is configured, for the next start (state/kept-modes.js, PIXD-223).
+ * @typedef {{mode: "stop"|"pause", since: IsoTime}} KeptMode
+ */
+
+/**
  * One device entry of config.json after normalisation. The v1 keys keep their
  * names and meaning (matrix A-042 to A-057); `enabled`, `output` and
  * `supersedes` are v2 keys that v1 ignores.

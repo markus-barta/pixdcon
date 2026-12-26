@@ -5,6 +5,7 @@ import { DeviceError } from "../core/errors.js";
 export function createTransport(options, label) {
   let closed = false;
   let ready = false;
+  let unanswered = 0;
   let tail = Promise.resolve();
   const lifetime = new AbortController();
   const timeoutMs = options.timeoutMs ?? 5000;
@@ -46,6 +47,7 @@ export function createTransport(options, label) {
     const expired = options.clock.sleep(timeoutMs, deadline.signal).then((elapsed) => {
       if (!elapsed) return new Promise(() => {});
       abort.abort();
+      unanswered += 1;
       throw new DeviceError(`${label} HTTP timeout after ${timeoutMs}ms`, {
         device: options.name, op: path, timeout: true,
       });
@@ -53,13 +55,19 @@ export function createTransport(options, label) {
     try {
       // The race covers the body as well as the headers. A late answer has no side effects.
       return await Promise.race([expired, interrupted, (async () => {
-        const response = await fetch(`http://${options.address}${path}`, {
-          method: method ?? (body === undefined ? "GET" : "POST"),
-          headers: { "Content-Type": "application/json" },
-          body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-          signal: combined,
-        });
-        const text = await response.text();
+        let response, text;
+        try {
+          response = await fetch(`http://${options.address}${path}`, {
+            method: method ?? (body === undefined ? "GET" : "POST"),
+            headers: { "Content-Type": "application/json" },
+            body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+            signal: combined,
+          });
+          text = await response.text();
+        } catch (error) {
+          if (!combined.aborted) unanswered += 1;
+          throw error;
+        }
         if (!response.ok) throw new DeviceError(`${label} HTTP ${response.status}`, { device: options.name, op: path });
         try { return JSON.parse(text); } catch { return null; }
       })()]);
@@ -75,6 +83,7 @@ export function createTransport(options, label) {
     },
     get ready() { return ready; },
     set ready(value) { ready = value && !closed; },
+    get unanswered() { return unanswered; },
     async close() { closed = true; ready = false; lifetime.abort(); },
   };
 }

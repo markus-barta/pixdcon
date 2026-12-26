@@ -166,7 +166,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:219",
+      "site": "src/main.js:220",
       "id": "work:config.load#1",
       "input": "config.json as read when the process starts",
       "metadata": "config revision 1; nothing is built from its content before the read resolved",
@@ -174,7 +174,7 @@
       "test": "test/contract/composition.test.js: namespace: an invalid config.json at start leaves MQTT off for the run"
     },
     {
-      "site": "src/main.js:467",
+      "site": "src/main.js:474",
       "id": "work:scenes.refresh#1",
       "input": "a changed scene file: its metadata is read again, then the instances of its scenes are replaced",
       "metadata": "position in the registry lane; the keys of the file are read inside the piece; the lane's signal, handed to the registry call",
@@ -182,7 +182,7 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:472",
+      "site": "src/main.js:479",
       "id": "work:sceneRuntime.invalidate#1",
       "input": "a changed scene file: its metadata is read again, then the instances of its scenes are replaced",
       "metadata": "position in the registry lane; the keys of the file are read inside the piece",
@@ -190,7 +190,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:604",
+      "site": "src/main.js:611",
       "id": "route:server.route#1",
       "input": "an HTTP request for the controller health (GET /api/health)",
       "metadata": "none: a question",
@@ -199,7 +199,7 @@
       "why": "answers from the state of that moment and changes nothing; the answer carries X-Pixdcon-Position"
     },
     {
-      "site": "src/main.js:682",
+      "site": "src/main.js:689",
       "id": "work:live.publish#1",
       "input": "nothing arrives here: the controller status goes out to the pages",
       "metadata": "none",
@@ -208,7 +208,7 @@
       "why": "not an input: LiveChannel.publish is a synchronous fan-out and returns its seq"
     },
     {
-      "site": "src/main.js:736",
+      "site": "src/main.js:743",
       "id": "work:scenes.sync#1",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs; the lane's signal, handed to the registry call",
@@ -216,7 +216,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:745",
+      "site": "src/main.js:752",
       "id": "work:sceneRuntime.invalidate#2",
       "input": "a change of the effective scene map: keys added, removed or pointed to another file",
       "metadata": "position in the registry lane; the registry reads the effective map when the piece runs",
@@ -224,7 +224,7 @@
       "test": "test/contract/ordering.test.js: N7: closing the lane aborts its signal"
     },
     {
-      "site": "src/main.js:800",
+      "site": "src/main.js:807",
       "id": "listener:runtime.on(\"changed\")#1",
       "input": "effective config change notice",
       "metadata": "epoch and effective revision",
@@ -232,7 +232,7 @@
       "test": "test/contract/ordering.test.js: F9: a slow import that was asked for first"
     },
     {
-      "site": "src/main.js:813",
+      "site": "src/main.js:820",
       "id": "work:scenes.load#1",
       "input": "the first load of every registered scene",
       "metadata": "position 1 in the registry lane; the lane's signal, handed to the registry call",
@@ -240,7 +240,15 @@
       "test": "test/contract/ordering.test.js: F9: a scene map change that arrives during the first load"
     },
     {
-      "site": "src/main.js:832",
+      "site": "src/main.js:827",
+      "id": "work:kept.load#1",
+      "input": "modes.json as read when the process starts, without a broker",
+      "metadata": "display name; stop or pause and when",
+      "fence": "awaited before state.start: nothing is set and no display is driven before the read resolved",
+      "test": "test/contract/screen-times.test.js: a stop or a pause without a broker is kept over a restart"
+    },
+    {
+      "site": "src/main.js:840",
       "id": "timer:clock.every#1",
       "input": "the 1 s tick of the controller status",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -248,7 +256,7 @@
       "test": "test/contract/composition.test.js: controller health: the measured status and its reasons are in the snapshot"
     },
     {
-      "site": "src/main.js:871",
+      "site": "src/main.js:879",
       "id": "then:runStep().catch#1",
       "input": "shutdown step rejects, possibly after its wait ended",
       "metadata": "named shutdown step; application stopping",
@@ -257,7 +265,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:881",
+      "site": "src/main.js:889",
       "id": "timer:clock.sleep#1",
       "input": "one shutdown phase exhausts its allocated wait budget",
       "metadata": "absolute app deadline; phase budget capped by remaining time",
@@ -265,7 +273,7 @@
       "test": "test/contract/composition.test.js: shutdown deadline:"
     },
     {
-      "site": "src/main.js:953",
+      "site": "src/main.js:961",
       "id": "timer:setTimeout#1",
       "input": "the 8 s limit for the whole shutdown",
       "metadata": "none: a timer says when, never what (core/ordering.js EVIDENCE.timer)",
@@ -273,7 +281,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:967",
+      "site": "src/main.js:975",
       "id": "listener:process.on(\"SIGINT\")#1",
       "input": "SIGINT of the process",
       "metadata": "none; the first one wins",
@@ -281,7 +289,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:968",
+      "site": "src/main.js:976",
       "id": "listener:process.on(\"SIGTERM\")#1",
       "input": "SIGTERM of the process",
       "metadata": "none; the first one wins",
@@ -289,7 +297,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:969",
+      "site": "src/main.js:977",
       "id": "listener:process.on(\"uncaughtException\")#1",
       "input": "uncaughtException of the process",
       "metadata": "none; the first one wins",
@@ -297,7 +305,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/main.js:973",
+      "site": "src/main.js:981",
       "id": "listener:process.on(\"unhandledRejection\")#1",
       "input": "unhandledRejection of the process",
       "metadata": "none; the first one wins",
@@ -305,7 +313,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends within 8 s also while a render hangs"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:218",
+      "site": "src/mqtt/mqtt-gateway.js:223",
       "id": "listener:this.once(\"connect\")#1",
       "input": "first connect notice while start is waiting",
       "metadata": "gateway connection number, fenced by the transport handler",
@@ -314,7 +322,7 @@
       "was": "MqttGateway.start"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:219",
+      "site": "src/mqtt/mqtt-gateway.js:224",
       "id": "timer:this.options.clock.sleep#1",
       "input": "initial connect wait expires or is aborted",
       "metadata": "the start invocation",
@@ -322,7 +330,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:241",
+      "site": "src/mqtt/mqtt-gateway.js:246",
       "id": "timer:this.options.clock.sleep#2",
       "input": "two-second graceful-close budget expires",
       "metadata": "transport retired by stop before the wait",
@@ -331,7 +339,7 @@
       "was": "MqttGateway.stop"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:355",
+      "site": "src/mqtt/mqtt-gateway.js:360",
       "id": "timer:this.options.clock.sleep#3",
       "input": "publish acknowledgement deadline expires or is aborted",
       "metadata": "captured attempt, connection, exact finish closure",
@@ -339,7 +347,7 @@
       "test": "test/contract/wire.test.js: gateway publish outcome:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:356",
+      "site": "src/mqtt/mqtt-gateway.js:361",
       "id": "then:this.options.clock.sleep().then#1",
       "input": "publish acknowledgement deadline expires or is aborted",
       "metadata": "captured attempt, connection, exact finish closure",
@@ -347,7 +355,7 @@
       "test": "test/contract/wire.test.js: gateway publish outcome:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:370",
+      "site": "src/mqtt/mqtt-gateway.js:375",
       "id": "work:client.publish#1",
       "input": "MQTT publish callback returns",
       "metadata": "captured attempt and connection; exact finish closure",
@@ -356,7 +364,7 @@
       "was": "MqttGateway.publish"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:431",
+      "site": "src/mqtt/mqtt-gateway.js:436",
       "id": "subscribe:this.subscribe#1",
       "input": "settle marker echo",
       "metadata": "nonce topic and connection of this settle invocation",
@@ -365,7 +373,7 @@
       "was": "MqttGateway.settle"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:440",
+      "site": "src/mqtt/mqtt-gateway.js:445",
       "id": "timer:this.options.clock.sleep#4",
       "input": "settle marker wait expires or is aborted",
       "metadata": "settle invocation and its AbortController",
@@ -373,7 +381,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:452",
+      "site": "src/mqtt/mqtt-gateway.js:457",
       "id": "work:this.publish#1",
       "input": "settle marker publish outcome",
       "metadata": "attempt and connection captured before waiting for SUBACKs",
@@ -381,7 +389,7 @@
       "test": "test/contract/wire.test.js: gateway settle:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:512",
+      "site": "src/mqtt/mqtt-gateway.js:517",
       "id": "subscribe:this.subscribe#2",
       "input": "message to a scene instance subscription",
       "metadata": "InstanceRef owner and released flag; gateway transport identity",
@@ -390,7 +398,7 @@
       "was": "MqttGateway.sceneContext"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:520",
+      "site": "src/mqtt/mqtt-gateway.js:525",
       "id": "subscribe:this.subscribe#3",
       "input": "message to a scene instance subscription",
       "metadata": "InstanceRef owner and released flag; gateway transport identity",
@@ -398,7 +406,7 @@
       "test": "test/contract/wire.test.js: gateway instance tokens:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:574",
+      "site": "src/mqtt/mqtt-gateway.js:579",
       "id": "listener:client.on(\"connect\")#1",
       "input": "CONNACK on a disposable transport",
       "metadata": "transport attempt",
@@ -406,7 +414,7 @@
       "test": "test/contract/wire.test.js: gateway order:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:584",
+      "site": "src/mqtt/mqtt-gateway.js:589",
       "id": "listener:client.on(\"message\")#1",
       "input": "MQTT PUBLISH packet",
       "metadata": "transport attempt, delivered retain flag, monotonically numbered connection",
@@ -414,7 +422,7 @@
       "test": "test/contract/wire.test.js: gateway: every message"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:599",
+      "site": "src/mqtt/mqtt-gateway.js:604",
       "id": "then:Promise.resolve().catch#1",
       "input": "owner handler rejects",
       "metadata": "the handler promise",
@@ -423,7 +431,7 @@
       "why": "logs rejection without applying state or blocking delivery to other owners"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:607",
+      "site": "src/mqtt/mqtt-gateway.js:612",
       "id": "listener:client.on(\"error\")#1",
       "input": "transport error",
       "metadata": "transport attempt",
@@ -431,7 +439,7 @@
       "test": "test/contract/wire.test.js: gateway timers:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:623",
+      "site": "src/mqtt/mqtt-gateway.js:628",
       "id": "listener:client.on(\"close\")#1",
       "input": "transport closes",
       "metadata": "transport attempt and last connection",
@@ -439,7 +447,7 @@
       "test": "test/contract/wire.test.js: gateway order:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:628",
+      "site": "src/mqtt/mqtt-gateway.js:633",
       "id": "timer:this.options.clock.sleep#5",
       "input": "five-second reconnect wait expires or is aborted",
       "metadata": "closed transport attempt and reconnect AbortController",
@@ -447,7 +455,7 @@
       "test": "test/contract/wire.test.js: gateway publish:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:628",
+      "site": "src/mqtt/mqtt-gateway.js:633",
       "id": "then:this.options.clock.sleep().then#2",
       "input": "five-second reconnect wait expires or is aborted",
       "metadata": "closed transport attempt and reconnect AbortController",
@@ -455,7 +463,7 @@
       "test": "test/contract/wire.test.js: gateway publish:"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:663",
+      "site": "src/mqtt/mqtt-gateway.js:668",
       "id": "subscribe:client.subscribe#1",
       "input": "SUBACK or subscription failure",
       "metadata": "the subscription promise of this transport",
@@ -465,7 +473,7 @@
       "why": "settles a pacing barrier only; actual messages are fenced and delivered at client.on(message)"
     },
     {
-      "site": "src/mqtt/mqtt-gateway.js:666",
+      "site": "src/mqtt/mqtt-gateway.js:671",
       "id": "then:ack.then#1",
       "input": "SUBACK barrier promise settles",
       "metadata": "exact pending promise",
@@ -643,7 +651,7 @@
       "was": "RuntimeConfig.start"
     },
     {
-      "site": "src/state/state-store.js:179",
+      "site": "src/state/state-store.js:183",
       "id": "listener:this.deps.overlays.on(\"suppression\")#1",
       "input": "authoritative reducer retirement, possibly before state.start",
       "metadata": "device, layer, exact choice generation; ended lifecycle",
@@ -651,7 +659,7 @@
       "test": "test/contract/overlay-rules.test.js: startup retirements:"
     },
     {
-      "site": "src/state/state-store.js:203",
+      "site": "src/state/state-store.js:207",
       "id": "work:this.sync#1",
       "input": "synchronous device reconciliation",
       "metadata": "effective revision already accepted by runtimeChanged",
@@ -660,7 +668,7 @@
       "why": "not an import: local sync runs synchronously inside the revision-fenced handler"
     },
     {
-      "site": "src/state/state-store.js:224",
+      "site": "src/state/state-store.js:231",
       "id": "listener:this.deps.runtime.on(\"changed\")#1",
       "input": "runtime config change notice",
       "metadata": "epoch and effective revision",
@@ -669,7 +677,7 @@
       "was": "StateStore.start"
     },
     {
-      "site": "src/state/state-store.js:225",
+      "site": "src/state/state-store.js:232",
       "id": "listener:this.deps.overlays.on(\"changed\")#1",
       "input": "reducer-derived changed device names",
       "metadata": "device names from the notice; current incarnation and current stores",
@@ -677,15 +685,15 @@
       "test": "test/contract/overlay-rules.test.js: overlay rule 26 "
     },
     {
-      "site": "src/state/state-store.js:226",
+      "site": "src/state/state-store.js:233",
       "id": "listener:this.deps.overlays.on(\"stop\")#1",
-      "input": "another client's stop, told by the mode message the fence applied (never an own echo, a replay or an older message)",
+      "input": "another client's stop, told by the mode message the fence applied (never an own echo or an older message); one from the broker's store says so (replay)",
       "metadata": "device name; the current screen times entry and the hand it holds",
-      "fence": "the topic fence decides before it is told; it only lets go of the hand the entry holds now, and a hand let go of has no effect when its command goes through",
-      "test": "test/contract/screen-times.test.js: screen times: a display that is stopped on the broker"
+      "fence": "the topic fence decides before it is told; it only lets go of the hand the entry holds now, a replay only of one that went through already, and a hand let go of has no effect when its command goes through",
+      "test": "test/contract/screen-times.test.js: screen times: an old stop that the broker tells after a reconnect"
     },
     {
-      "site": "src/state/state-store.js:227",
+      "site": "src/state/state-store.js:234",
       "id": "listener:this.deps.scenes.on(\"changed\")#1",
       "input": "scene metadata/status change notice",
       "metadata": "current registry and effective devices",
@@ -693,7 +701,7 @@
       "test": "test/contract/overlay-rules.test.js: held setting overlay:"
     },
     {
-      "site": "src/state/state-store.js:228",
+      "site": "src/state/state-store.js:235",
       "id": "listener:this.deps.config.on(\"file\")#1",
       "input": "config.json file state (valid or not) after a read or write",
       "metadata": "the file state's valid flag; held retirements by device, layer and generation",
@@ -701,7 +709,7 @@
       "test": "test/contract/overlay-rules.test.js: PIXD-95 item 5"
     },
     {
-      "site": "src/state/state-store.js:286",
+      "site": "src/state/state-store.js:293",
       "id": "then:this.command().catch#1",
       "input": "saved-suppression retirement write fails",
       "metadata": "device command and exact generation",
@@ -710,7 +718,7 @@
       "why": "logs failure only; the command lane and generation comparison fence the attempted write"
     },
     {
-      "site": "src/state/state-store.js:292",
+      "site": "src/state/state-store.js:299",
       "id": "then:this.command().catch().finally#1",
       "input": "the queued retirement's command ended (done, held, refused or failed)",
       "metadata": "the retirement key and the event object it was queued with",
@@ -726,7 +734,7 @@
       "test": "test/contract/ordering.test.js: F3: v1's empty list is held back as a replay"
     },
     {
-      "site": "src/main.js:843",
+      "site": "src/main.js:851",
       "id": "then:frames.start().catch#1",
       "input": "the photo frames' start failed",
       "metadata": "none",
@@ -750,7 +758,7 @@
       "test": "test/contract/scene-history.test.js: scene history: yesterday moves on"
     },
     {
-      "site": "src/state/screen-times.js:143",
+      "site": "src/state/screen-times.js:155",
       "id": "timer:clock.sleep#1",
       "input": "the next full minute",
       "metadata": "the device's entry and the exact AbortController of this wait",
@@ -758,7 +766,7 @@
       "test": "test/contract/screen-times.test.js: screen times: a change is told once"
     },
     {
-      "site": "src/state/screen-times.js:143",
+      "site": "src/state/screen-times.js:155",
       "id": "then:clock.sleep().then#1",
       "input": "the wait passed or was cancelled",
       "metadata": "the device's entry and the exact AbortController of this wait",

@@ -174,6 +174,7 @@ export async function rig(t, options = {}) {
   const states = new Map(devices.map((/** @type {any} */ d) => [d.name, { desired: desiredOf(d) }]));
   const state = Object.assign(new EventEmitter(), {
     get: (/** @type {string} */ name) => states.get(name),
+    getNow: (/** @type {string} */ name) => states.get(name),
     runtimeStarted(/** @type {string} */ name, /** @type {number} */ token) { tokens.set(name, token); },
     reportEffective(/** @type {string} */ name, /** @type {any} */ patch, /** @type {number} */ token) { reports.push({ name, patch, token }); state.emit("reported", { name, patch, token }); },
     reportHealth(/** @type {string} */ name, /** @type {any} */ view) { healthReports.push({ name, view }); },
@@ -222,6 +223,8 @@ export function loopRig(t, options = {}) {
   const driver = {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: device.output.mode === "drive" },
     get ready() { return ready; },
+    /** What any request misses, also one that is not the loop's. */
+    get unanswered() { return options.unanswered; },
     async init() { ready = true; record("init", null); },
     async reclaim() { ready = true; record("reclaim", null); },
     async probe() { record("probe", null); if (options.probeError) throw options.probeError; return { at: new Date(clock.now()).toISOString() }; },
