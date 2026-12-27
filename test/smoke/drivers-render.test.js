@@ -1164,6 +1164,33 @@ test("PIXD-223: as long as the level is owed a display is not through with being
     }
 });
 
+test("PIXD-223: a display that is on, but leaves a request unanswered each time its picture is chosen, is not started anew for ever; it keeps its level, and a new choice counts anew", async (t) => {
+  for (const scene of ["builtin:clock", null]) {
+    const r = loopRig(t, { target: { scene, brightnessOverride: 48 }, unanswered: 0, screenOn: true }); await flush();
+    r.loop.apply({ mode: "stop" }); await flush();
+    const { setBrightness, setPower, activateBuiltin } = r.loop.driver;
+    let busy = false;
+    r.loop.driver.setPower = async (value) => { busy = value; await setPower(value); };
+    r.loop.driver.activateBuiltin = async (value) => { busy = true; await activateBuiltin(value); };
+    r.loop.driver.setBrightness = async (value) => {
+      if (busy) { busy = false; r.options.unanswered += 1; throw new DeviceError("busy", { timeout: true }); }
+      await setBrightness(value);
+    };
+    const on = () => r.calls.filter((call) => call.op === (scene ? "builtin" : "power") && call.value !== false).length;
+    for (let round = 0; round < 2; round++) {
+      r.calls.length = 0;
+      r.loop.apply({ mode: "play" }); await flush();
+      if (round) { r.loop.apply({ mode: "stop" }); await flush(); r.calls.length = 0; r.loop.apply({ mode: "play" }); await flush(); }
+      for (let i = 0; i < 200; i++) { await r.clock.advance(1_000); await flush(); }
+      assert.equal(on(), 6, `${scene}: once, and five times more`);
+      assert.equal(r.calls.filter((call) => call.op !== "probe").at(-1)?.op, "brightness", "and it has its level");
+      const { length } = r.calls.filter((call) => call.op !== "probe");
+      for (let i = 0; i < 120; i++) { await r.clock.advance(1_000); await flush(); }
+      assert.equal(r.calls.filter((call) => call.op !== "probe").length, length, "then it is at rest");
+    }
+  }
+});
+
 test("PIXD-223: a request that is not answered while the display is being turned on counts, whoever sent it: the black picture comes again", async (t) => {
   const r = loopRig(t, { target: { scene: null }, unanswered: 0, screenOn: true }); await flush();
   r.loop.apply({ mode: "stop" }); await flush();

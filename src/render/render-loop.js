@@ -81,6 +81,9 @@ import { PlugRecovery } from "./plug-recovery.js";
 /** @typedef {import("../types.js").PlaybackMode} PlaybackMode */
 /** @typedef {import("../types.js").EffectiveState} EffectiveState */
 
+/** How often a display that is being turned on gets all of it again, when it is on and only left a request unanswered. */
+const MAX_DOUBTS = 5;
+
 /** v1 timing constants. Changing one changes how recovery feels on the real displays. */
 export const LOOP_DEFAULTS = Object.freeze({
   minFrameMs: 500,
@@ -168,6 +171,8 @@ export class RenderLoop {
     this.heard = this.driver.unanswered;
     /** Commands so far that cut a wait short. */
     this.nudges = 0;
+    /** How often in a row, with no command in between, all of it was sent once more only because a request was left unanswered. */
+    this.doubts = 0;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
     /** When a display that should be dark, or is being turned on, is probed next, whatever cuts the waits short until then. @type {number|null} */
@@ -261,6 +266,7 @@ export class RenderLoop {
   /** Something was asked: no wait goes on, also not one that is only being interrupted by a probe. */
   nudge() {
     this.nudges += 1;
+    this.doubts = 0;
     this.sleeper?.abort();
   }
 
@@ -427,6 +433,7 @@ export class RenderLoop {
    * Ask the display, and go by what it says of its screen (PIXD-225, PIXD-223). One that should be dark and says nothing
    * is taken for lit once it left a request unanswered. One that is being turned on is through with that when it is on,
    * or says nothing, has its level and left nothing unanswered; if it is off or missed something, all of it comes again.
+   * Not for ever: one that leaves the same request unanswered each time is not to start its picture anew every ten seconds.
    */
   async probe() {
     const dark = this.wantsDark;
@@ -448,8 +455,10 @@ export class RenderLoop {
         try { await this.driver.setPower(false); }
         catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
       } else if (!dark && this.waking) {
-        if (answer.screenOn === false || this.doubtful) this.wakeAgain();
-        else if (this.owedLevel === null) this.waking = false;
+        const missed = this.doubtful && this.doubts < MAX_DOUBTS;
+        if (missed) this.doubts += 1;
+        if (missed || answer.screenOn === false) this.wakeAgain();
+        else if (this.owedLevel === null) { this.waking = false; this.doubts = 0; }
       }
       return true;
     } catch (error) {
