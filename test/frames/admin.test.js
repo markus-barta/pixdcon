@@ -133,7 +133,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
     getState: () => state,
     render() {},
     sceneName: () => "Home",
-    op() {},
+    op: () => ({ busy: false, failure: null }),
     deviceSlot: (/** @type {string} */ control, /** @type {any} */ v) => `${control}:${v.name}@${v.epoch}/${v.incarnation}`,
     start: (/** @type {string} */ key, /** @type {(current: () => boolean) => Promise<any>} */ run) => {
       sent.push([key]);

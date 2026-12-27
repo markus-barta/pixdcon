@@ -322,8 +322,9 @@ function patch(field, value) {
   // What is typed in the hours hides it: then it is the pair that stood there before.
   const hours = field === "screenTimes" ? typed.get(slotOf("screenHours") ?? "") : null;
   const saved = pairText(getState().devices.get(device)?.screenTimes);
-  // A refused Off was told, and the page says it, what is saved by now: pressed again it is meant for that.
-  const seen = held?.was ?? (value === false ? (hours?.shown ?? hours?.was) : null) ?? saved;
+  // A refused Off was told what is saved by now: pressed again while the page still says it, it is meant for that.
+  const told = op(slotOf("screenTimes") ?? "").failure ? hours?.shown : null;
+  const seen = held?.was ?? (value === false ? (told ?? hours?.was) : null) ?? saved;
   // Turned on: with the hours that stand there. Turned off, or with half a time there: what is typed goes.
   const ready = value && hours && !hoursRefusal(hours.value) ? hours.value : null;
   if (hours && !ready) hours.switched = true;

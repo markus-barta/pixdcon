@@ -60,11 +60,10 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
   another MQTT client publishes does not turn it on, and the MQTT config overlay cannot set the hours. Set with
   `PATCH /api/v2/devices/:name {"screenTimes": {"from", "to"} | null}`; with `"replaces": {"from", "to"} | null` it is refused
   (409) when other hours are saved by then. A Play or Stop counts for the moment it is given, not for when it gets its turn
-- A display that is turned on is asked within 10 s, also between the frames of a scene (PIXD-223): only when it is on, with its
-  level, and left no request unanswered since is that finished; else all of it is sent once more. After that a scene takes the
-  display back after any request it left unanswered, as it may have started anew; a built-in mode, a paused scene or nothing
-  selected is left alone. A stopped display that does not say whether its screen is on gets the power-off again when it answers.
-  Play after a Stop turns the screen on also with nothing selected, with or without screen times
+- A scene takes its display back, with its level, after any request the display left unanswered, as it may have started anew
+  (PIXD-223). A built-in mode, a paused scene or nothing selected is left alone. Play after a Stop turns the screen on also
+  with nothing selected, with or without screen times; then it is black. A display that drops out in the seconds in which it
+  is being turned on may stay dark until something is chosen again
 - Without a broker, or with commands over MQTT off (`PIXDCON2_MQTT_CONTROL`), a Stop or a Pause by hand is kept over a restart
   in `.pixdcon2/modes.json` beside `config.json`, by the display's name; Play takes it out, and a display that is renamed or
   set up anew plays. Where commands go over the broker its retained control is the one place; with screen times as well, a

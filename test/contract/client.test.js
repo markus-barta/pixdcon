@@ -17762,6 +17762,34 @@ test("screen times (PIXD-223): an Off that was refused because of somebody else'
   } finally { await d.end(); }
 });
 
+test("screen times (PIXD-223): an Off that was refused while the page was closed is not meant for the hours nobody was shown", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  const others = { from: "08:00", to: "21:00" };
+  const off = async () => {
+    const toggle = d.root.querySelector('[data-field="screenTimes"]');
+    toggle.checked = false;
+    toggle.dispatchEvent(new FakeEvent("change"));
+    await settle();
+    return d.patches().at(-1);
+  };
+  const refuse = async (/** @type {any} */ call) => { call.answer(409, { code: "changed_meanwhile", error: "The screen times are 08:00 to 21:00 by now", screenTimes: others }); await settle(); };
+  try {
+    await d.until("06:30");
+    const first = await off();
+    displaysPage.unmount();
+    d.event(others);
+    await refuse(first);
+    displaysPage.mount(d.root, { name: "d1", tab: "settings" });
+    await settle();
+    assert.ok(!d.root.textContent.includes("21:00"), "the page says nothing of them");
+    const second = await off();
+    assert.deepEqual(second.body, { screenTimes: null, replaces: { from: "06:30", to: "18:00" } });
+    await refuse(second);
+    assert.match(d.root.textContent, /08:00 to 21:00/, "now it does");
+    assert.deepEqual((await off()).body, { screenTimes: null, replaces: others });
+  } finally { await d.end(); }
+});
+
 test("PIXD-223: a broker that takes no commands for displays locks nothing when it is away; one that does, does", async () => {
   for (const mqttControl of [false, true, undefined]) {
     const locked = mqttControl !== false;
