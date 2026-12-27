@@ -9961,7 +9961,10 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // itself out, and only itself: witness "a change that is through is history").
   // Witness: "screen times (PIXD-223): hours on their way when someone else …".
   // Old: e7762e9d891b0f405dcb543fcbf75e1985c31b1c7012eeeb31e8cf442608c95d
-  assert.equal(digest, "fecae7bde07aae784c6bb5e353746ade9214da23e3210d73f8d15bc5551cb1ee", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-223 review 5: 457 -> 458 writers. patch hours.shown (the captured draft of the hours: what a refused Off said is
+  // saved, for the next Off). Witness: "screen times (PIXD-223): an Off that was refused because of somebody else's …".
+  // Old: fecae7bde07aae784c6bb5e353746ade9214da23e3210d73f8d15bc5551cb1ee
+  assert.equal(digest, "5b95321d26d5d61b4a19d0a348f39158523d238b2c39beb41024bb33b6db6395", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
