@@ -12,7 +12,8 @@
  *  - modes: pause = render one frame, then hold; stop = blank, power or screen off; play = power on, init, reclaim;
  *    play while playing = re-init (B-036 to B-040). Stop and pause keep the scene instance (B-171).
  *  - a display that should be dark (stop, or the built-in black) and says at a probe that its screen is on is turned off again:
- *    a display that restarts comes up lit (PIXD-225, PIXD-229). One that should be lit is asked once after it was turned on
+ *    a display that restarts comes up lit (PIXD-225, PIXD-229). One that was turned on is asked too, until it said once
+ *    that it is on, with its level, and missed nothing since; else all of it is sent once more (PIXD-223)
  *  - built-in modes: hand the display to its firmware and push nothing (B-041, B-042)
  *  - brightness override replaces what the scene asks for (B-043)
  *  - after every frame: is my scene instance still the current one? If not, reload (B-045)
@@ -159,15 +160,17 @@ export class RenderLoop {
     this.off = false;
     /** That stop could not blank the display: the old picture is still in it, behind the dark screen. */
     this.unblanked = false;
-    /** The screen was turned on, and no probe has found it on since. */
+    /** The screen is being turned on: until a probe finds it on, with its level, and nothing was left unanswered since it began. */
     this.waking = false;
     /** The last level the display refused; that took nothing from the picture. @type {unknown} */
     this.refused = null;
-    /** driver.unanswered when the screen was last turned on or off. */
+    /** driver.unanswered before the first command that last turned the screen on or off. */
     this.heard = this.driver.unanswered;
+    /** Commands so far that cut a wait short. */
+    this.nudges = 0;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
-    /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
+    /** When a display that should be dark, or is being turned on, is probed next, whatever cuts the waits short until then. @type {number|null} */
     this.probeAt = null;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
@@ -246,12 +249,18 @@ export class RenderLoop {
     if (sceneChanged || patch.mode !== undefined) this.pausedFrame = false;
     this.target = { ...this.target, ...patch };
     this.version += 1;
-    this.sleeper?.abort();
+    this.nudge();
   }
 
   /** "Retry now": cut the OFF wait short, then await owed ON before re-init/count reset. */
   retryNow() {
     this.retry = true;
+    this.nudge();
+  }
+
+  /** Something was asked: no wait goes on, also not one that is only being interrupted by a probe. */
+  nudge() {
+    this.nudges += 1;
     this.sleeper?.abort();
   }
 
@@ -259,14 +268,14 @@ export class RenderLoop {
   reloadScene() {
     this.reload = true;
     this.pausedFrame = false;
-    this.sleeper?.abort();
+    this.nudge();
   }
 
   /** What the scene draws changed (PIXD-206): one new frame soon, also while paused, where nothing else would bring one. The waits of a recovery are left alone. */
   redraw() {
     this.redraws += 1;
     this.pausedFrame = false;
-    if (this.errors === 0) this.sleeper?.abort();
+    if (this.errors === 0) this.nudge();
   }
 
   /**
@@ -347,9 +356,15 @@ export class RenderLoop {
     return Number.isFinite(ms) && ms > 0 ? ms : LOOP_DEFAULTS.probeIntervalMs;
   }
 
-  async applyBrightness() {
+  /** The level that was asked for and is not on the display yet, null when there is none. */
+  get owedLevel() {
     const native = this.target.brightnessOverride ?? this.lastSceneBrightness;
-    if (native === null || native === this.appliedNative) return;
+    return native === this.appliedNative ? null : native;
+  }
+
+  async applyBrightness() {
+    const native = this.owedLevel;
+    if (native === null) return;
     const before = this.driver.unanswered;
     try { await this.driver.setBrightness(native); }
     catch (error) {
@@ -375,37 +390,47 @@ export class RenderLoop {
     return elapsed;
   }
 
-  /** Since its screen was turned on or off the display left a request unanswered, whatever it was: it may have started anew. */
+  /** Since pixdcon began to turn its screen on or off the display left a request unanswered, whatever it was: it may have started anew. */
   get doubtful() { return this.driver.unanswered !== this.heard; }
 
-  /** The display took a command that turns its screen on or off. */
-  switched() {
+  /** The first command that turns the screen on or off is about to go out. @param {boolean} on */
+  switching(on) {
     this.heard = this.driver.unanswered;
-    this.deps.health.contactOk(this.deps.device.name);
-  }
-
-  /** The screen is about to go on. */
-  lightUp() {
+    this.waking = on;
+    // One whole interval after the last of these commands.
+    if (on) this.probeAt = null;
     this.quietKey = "";
     this.off = false;
+  }
+
+  /** Turn it on once more, with everything that belongs to it. */
+  wakeAgain() {
+    this.reinit = this.dark = true;
+    this.pausedFrame = false;
   }
 
   /** Nothing should be seen on the display, and no other device entry can be showing something on it. */
   get wantsDark() { return (this.target.mode === "stop" || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
 
-  /** Until the next probe, never more than one interval: the clock may have been set back. */
+  /**
+   * Until the next probe, 0 or less when it is due. One that should be dark, or is being turned on, is probed on time
+   * whatever comes in between; never later than one interval from now, as the clock may have been set back.
+   */
   untilProbe() {
     const every = this.probeInterval();
-    return this.probeAt === null ? every : Math.min(every, Math.max(1, this.probeAt - this.deps.clock.now()));
+    const now = this.deps.clock.now();
+    this.probeAt = this.wantsDark || this.waking ? Math.min(this.probeAt ?? Infinity, now + every) : null;
+    return this.probeAt === null ? every : this.probeAt - now;
   }
 
   /**
-   * Ask the display, and go by what it says of its screen (PIXD-225, PIXD-223). One that says nothing is taken for lit
-   * while it should be dark, and for dark after it was turned on, once it left a request unanswered since.
+   * Ask the display, and go by what it says of its screen (PIXD-225, PIXD-223). One that should be dark and says nothing
+   * is taken for lit once it left a request unanswered. One that is being turned on is through with that when it is on,
+   * or says nothing, has its level and left nothing unanswered; if it is off or missed something, all of it comes again.
    */
   async probe() {
     const dark = this.wantsDark;
-    this.probeAt = dark ? this.deps.clock.now() + this.probeInterval() : null;
+    this.probeAt = this.deps.clock.now() + this.probeInterval();
     try {
       const answer = await this.driver.probe();
       if (!this.running) return false;
@@ -419,18 +444,12 @@ export class RenderLoop {
         if (this.target.mode === "stop") this.reinit = this.dark = true;
         // Off and nothing else, at once: no command to this loop comes between the answer and this.
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
-        try { await this.driver.setPower(false); if (this.running) this.switched(); }
+        this.heard = this.driver.unanswered;
+        try { await this.driver.setPower(false); }
         catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
       } else if (!dark && this.waking) {
-        this.waking = false;
-        // It went off again before anybody saw it on: once more, from the start.
-        if (!(answer.screenOn ?? !this.doubtful)) this.reinit = this.dark = true;
-        // It is on, but missed something: perhaps with a picture and a level of its own. Those once more: a built-in
-        // is selected again, and where nothing is shown it is black again.
-        else if (this.doubtful) {
-          this.quietKey = "";
-          if (!this.target.scene) { this.appliedNative = null; await this.blank(); }
-        }
+        if (answer.screenOn === false || this.doubtful) this.wakeAgain();
+        else if (this.owedLevel === null) this.waking = false;
       }
       return true;
     } catch (error) {
@@ -439,9 +458,9 @@ export class RenderLoop {
     }
   }
 
-  /** @returns {Promise<boolean>} the display has no picture any more */
-  async blank() {
-    try { await this.driver.blank(); this.showsPast = this.unblanked = false; }
+  /** @param {boolean} [select] on the channel for pixdcon's pictures @returns {Promise<boolean>} the display has no picture any more */
+  async blank(select = false) {
+    try { if (select) await this.driver.init(); await this.driver.blank(); this.showsPast = this.unblanked = false; }
     catch (error) {
       this.unblanked = true;
       this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`);
@@ -451,13 +470,27 @@ export class RenderLoop {
 
   /** @param {number} ms @param {boolean} [recover] */
   async waitWithProbes(ms, recover = true) {
+    const { nudges } = this;
     const end = this.deps.clock.now() + ms;
-    while (this.running && this.deps.clock.now() < end) {
-      // A display that should be dark is probed when it is due, also in the middle of a wait.
-      const probeMs = this.untilProbe();
+    while (this.running && nudges === this.nudges && this.deps.clock.now() < end) {
+      // A display that should be dark is probed when it is due, also in the middle of a wait. For any other the wait has
+      // its own rhythm: an answer ends it, and how soon the next try comes counts for the breaker.
+      const probeMs = this.wantsDark ? Math.max(1, this.untilProbe()) : this.probeInterval();
       const interval = Math.min(probeMs, end - this.deps.clock.now());
       if (!await this.sleep(interval)) return;
       if (interval === probeMs && await this.probe() && recover) return;
+    }
+  }
+
+  /** The wait between two frames; a display that is being turned on is probed in it when that is due. @param {number} ms */
+  async rest(ms) {
+    const { nudges } = this;
+    for (let left = ms; left > 0 && this.running && nudges === this.nudges && !this.reinit;) {
+      const probeMs = this.waking ? Math.max(1, this.untilProbe()) : Infinity;
+      const part = Math.min(left, probeMs);
+      if (!await this.sleep(part)) return;
+      left -= part;
+      if (part === probeMs) await this.probe();
     }
   }
 
@@ -498,14 +531,10 @@ export class RenderLoop {
           this.retry = false; this.errors = this.deviceErrors = this.cycles = 0; this.reinit = true;
           this.deps.health.powerCycles(this.deps.device.name, { count: 0, exhausted: false });
         }
-        if (this.wantsDark) {
-          const now = this.deps.clock.now();
-          this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
-          if (this.probeAt <= now) await this.probe();
-          if (!this.running) break;
-        }
-        // Asked again: the target may have changed while the probe was on its way.
-        if (!this.wantsDark) { this.probeAt = null; this.lit = false; }
+        if (this.untilProbe() <= 0) await this.probe();
+        if (!this.running) break;
+        // Asked now: the target may have changed while the probe was on its way.
+        if (!this.wantsDark) this.lit = false;
         const version = this.version;
         const target = { ...this.target };
         const builtin = isBuiltin(target.scene);
@@ -527,29 +556,26 @@ export class RenderLoop {
             if (!this.off) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
               this.reinit = this.dark = true;
-              this.waking = false;
+              this.switching(false);
               await this.blank();
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(false);
               if (!this.running || version !== this.version) continue;
-              this.switched();
+              this.deps.health.contactOk(this.deps.device.name);
               this.off = true;
-              this.quietKey = "";
               this.putBlack();
             }
             this.report({ phase: "stopped", nextRetryAt: null });
           } else if (builtin) {
             if (this.quietKey !== key || this.reinit) {
-              this.lightUp();
-              await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
-              if (!this.running || version !== this.version) continue;
               // As after reclaim(): a display may have lost its level while it was off, or away.
               const woken = this.dark || this.waking || this.doubtful;
               if (woken) this.appliedNative = null;
-              // Asked for by a probe that found it on (no reinit), it is not asked again.
-              this.waking = woken && this.reinit && target.scene !== "builtin:black";
+              this.switching(target.scene !== "builtin:black");
+              await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
+              if (!this.running || version !== this.version) continue;
               this.dark = false;
-              this.switched();
+              this.deps.health.contactOk(this.deps.device.name);
               // The firmware's picture replaced the past day; the stored preview would still have it.
               if (this.showsPast) this.putBlack();
               this.quietKey = key; this.reinit = this.showsPast = this.unblanked = false;
@@ -562,16 +588,15 @@ export class RenderLoop {
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
             if (!custom && this.dark) {
               // Nothing to show, but a stop turned the screen off: it is on again, and nothing else is touched.
-              this.lightUp();
-              // No frame will replace the picture the display has by now, whatever the stop left.
-              await this.blank();
+              this.switching(true);
+              // No frame will replace the picture the display has by now, whatever the stop left; and it may be on a channel of its own.
+              await this.blank(true);
               if (!this.running || version !== this.version) continue;
               await this.driver.setPower(true);
               if (!this.running || version !== this.version) continue;
               this.dark = false;
-              this.waking = true;
               this.appliedNative = null;
-              this.switched();
+              this.deps.health.contactOk(this.deps.device.name);
               // It did not take the black before, but it answers now.
               if (this.unblanked) await this.blank();
               if (!this.running || version !== this.version) continue;
@@ -587,14 +612,13 @@ export class RenderLoop {
             // After a refused level it is not ready either, but the display is still ours.
             if (this.reinit || this.doubtful || !this.driver.ready && !this.refused) {
               // The screen goes on here: a stop that comes before the first frame is out has to turn it off again.
-              this.lightUp();
+              this.switching(true);
               if (this.unblanked) await this.blank();
               if (!this.running || version !== this.version) continue;
               await this.driver.reclaim();
               if (!this.running || version !== this.version) continue;
               this.reinit = this.dark = false; this.appliedNative = null;
-              this.waking = true;
-              this.switched();
+              this.deps.health.contactOk(this.deps.device.name);
               await this.applyBrightness();
             }
             if (!this.surface) this.surface = await this.deps.createSurface(this.deps.device, this);
@@ -621,12 +645,10 @@ export class RenderLoop {
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));
             // Asked to draw again meanwhile: there was no sleep to cut short, so none is begun.
             if (target.mode === "pause" || this.reload || redraws !== this.redraws || !this.deps.scenes.isCurrent(this.instance)) continue;
-            await this.sleep(Math.max(1, wait));
+            await this.rest(Math.max(1, wait));
             continue;
           }
-          // A display that should be dark is probed at the start of the round in which it is due.
-          if (this.probeAt !== null) { if (await this.sleep(this.untilProbe())) this.probeAt = 0; }
-          else if (await this.sleep(this.probeInterval())) await this.probe();
+          if (await this.sleep(Math.max(1, this.untilProbe()))) await this.probe();
         } catch (error) {
           if (!this.running) break;
           if (error !== this.refused) this.refused = null;

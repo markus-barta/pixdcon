@@ -784,6 +784,20 @@ test("a play at night whose write failed is written with the stop that ends it, 
   assert.equal(await kept(d), undefined, "in the morning it is on, also after a restart");
 });
 
+test("what is kept is on the disk when pixdcon has stopped, also when that write was still on its way", async (t) => {
+  const d = await lit(t, "2026-12-23T12:00:00+01:00", { modes: { "pixoo-t": { mode: "stop", since: SINCE } } });
+  const store = /** @type {any} */ (d.stack.app.modules.state.deps.kept);
+  assert.equal((await kept(d))?.mode, "stop");
+  const { flush, lane: { run } } = store;
+  // A disk that is not through before pixdcon asks for it at its stop.
+  const asked = Promise.withResolvers();
+  store.flush = () => { asked.resolve(undefined); return flush.call(store); };
+  store.lane.run = (/** @type {string} */ name, /** @type {any} */ task) => run.call(store.lane, name, async (/** @type {any[]} */ ...given) => { await asked.promise; return task(...given); });
+  void store.only(new Set());
+  await d.stack.app.stop();
+  assert.equal(await kept(d), undefined);
+});
+
 test("a mode says whether it was given to the display or to its preview: it is refused when that was changed while the request was on its way", async (t) => {
   const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY });
   await d.shows("on by day");

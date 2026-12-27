@@ -106,7 +106,8 @@ let filledFor = "";
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
  * `was`: what was saved when it was typed, or what someone else saved since, once the page has `told` it.
  * `switched`: hours, and the screen times were turned on or off here since: they go with them.
- * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean, switched?: boolean}>}
+ * `shown`: hours, and what a refused Off said is saved.
+ * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean, switched?: boolean, shown?: string}>}
  */
 const typed = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
@@ -321,7 +322,8 @@ function patch(field, value) {
   // What is typed in the hours hides it: then it is the pair that stood there before.
   const hours = field === "screenTimes" ? typed.get(slotOf("screenHours") ?? "") : null;
   const saved = pairText(getState().devices.get(device)?.screenTimes);
-  const seen = held?.was ?? (value === false ? hours?.was : null) ?? saved;
+  // A refused Off was told, and the page says it, what is saved by now: pressed again it is meant for that.
+  const seen = held?.was ?? (value === false ? (hours?.shown ?? hours?.was) : null) ?? saved;
   // Turned on: with the hours that stand there. Turned off, or with half a time there: what is typed goes.
   const ready = value && hours && !hoursRefusal(hours.value) ? hours.value : null;
   if (hours && !ready) hours.switched = true;
@@ -340,7 +342,10 @@ function patch(field, value) {
           held.told = true;
         }
         // Not switched: what is typed in the hours stays.
-        if (hours) hours.switched = false;
+        if (hours) {
+          hours.switched = false;
+          if (error.code === "changed_meanwhile") hours.shown = pairText(error.extra.screenTimes);
+        }
         throw error;
       }),
     "Saving…",

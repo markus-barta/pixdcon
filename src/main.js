@@ -947,6 +947,8 @@ export async function createApp(env = process.env, overrides = {}) {
         await bounded("health.stop", () => health.stop(), 0);
         await bounded("settings.stop", () => settings.stop(), 0);
         await bounded("state.stop", () => state.stop(), 0);
+        // What the state had to keep last may still be on its way to the disk.
+        await bounded("modes.flush", () => kept?.flush(), Math.min(250, remaining()));
         await bounded(
           "status.stop",
           () => statusPublisher?.stop(),

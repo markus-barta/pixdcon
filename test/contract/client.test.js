@@ -17733,6 +17733,32 @@ test("screen times (PIXD-223): hours turned off here while someone else turns th
   } finally { await d.end(); }
 });
 
+test("screen times (PIXD-223): an Off that was refused because of somebody else's hours is meant for those when it is pressed again, and what was typed stays; other ones by then are refused again", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  const off = async (/** @type {any} */ replaces, /** @type {any} */ saved) => {
+    await d.flip(false);
+    const call = d.patches().at(-1);
+    assert.deepEqual(call.body, { screenTimes: null, replaces });
+    call.answer(409, { code: "changed_meanwhile", error: "Others were saved", screenTimes: saved });
+    await settle();
+    assert.equal(d.root.querySelector('[data-hours="to"]').value, "06:30", "what is typed stays");
+  };
+  try {
+    await d.until("06:30");
+    assert.equal(d.patches().length, 0, "no hours: not sent");
+    d.event({ from: "08:00", to: "21:00" });
+    await settle();
+    await off({ from: "06:30", to: "18:00" }, { from: "08:00", to: "21:00" });
+    d.event({ from: "09:00", to: "22:00" });
+    await settle();
+    await off({ from: "08:00", to: "21:00" }, { from: "09:00", to: "22:00" });
+    await d.flip(false);
+    assert.deepEqual(d.patches().at(-1).body, { screenTimes: null, replaces: { from: "09:00", to: "22:00" } });
+    await d.answer(d.patches().at(-1), null);
+    assert.equal(d.root.querySelector('[data-key="screenHours"]').hidden, true, "off");
+  } finally { await d.end(); }
+});
+
 test("PIXD-223: a broker that takes no commands for displays locks nothing when it is away; one that does, does", async () => {
   for (const mqttControl of [false, true, undefined]) {
     const locked = mqttControl !== false;
