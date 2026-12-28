@@ -2,7 +2,7 @@
   "owner": "W3",
   "rows": [
     {
-      "site": "src/drivers/awtrix-driver.js:64",
+      "site": "src/drivers/awtrix-driver.js:66",
       "id": "timer:options.clock.sleep#1",
       "input": "unfinished legacy app cleanup retry, every five minutes",
       "metadata": "driver lifetime, cleanup completion, one abortable retry identity",
@@ -199,7 +199,7 @@
       "test": "test/smoke/drivers-render.test.js: a dead runtime rebuilt by watchdog keeps its pending ON"
     },
     {
-      "site": "src/drivers/awtrix-driver.js:64",
+      "site": "src/drivers/awtrix-driver.js:66",
       "id": "then:options.clock.sleep().then#1",
       "input": "cleanup retry timer completion",
       "metadata": "driver lifetime and captured cleanup timer",
@@ -207,7 +207,7 @@
       "test": "test/smoke/drivers-render.test.js: AWTRIX cleanup has one slow retry timer"
     },
     {
-      "site": "src/drivers/awtrix-driver.js:68",
+      "site": "src/drivers/awtrix-driver.js:70",
       "id": "then:options.clock.sleep().then().catch#1",
       "input": "cleanup retry rejection",
       "metadata": "driver lifetime",
