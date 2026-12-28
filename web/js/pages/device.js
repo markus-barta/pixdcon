@@ -79,7 +79,7 @@ let wantRecovery = false;
 /**
  * The slots of this display's controls (ops.js), in the display's life:
  * `scene`, `mode`, `brightness`, `history`, `restore` (Return to your choice),
- * `adopt` (shared with System), and one per field of its entry in config.json, so
+ * `adopt`, and one per field of its entry in config.json, so
  * two fields saved one after the other both go. Busy labels, failures and
  * notes are read from the slots, so another display, or another life of this
  * one, never shows what belongs to a different operation.
