@@ -155,12 +155,16 @@ export class RenderLoop {
     // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
     // that may have been the loop before this one, and the morning passed while pixdcon was down.
     this.dark = !!deps.device.screenTimes;
+    /** That stop was this loop's: the picture on the display may be the one from before it (PIXD-223). */
+    this.stopped = false;
     /** driver.unanswered before a scene last took the display: more by now, and it may have started anew meanwhile (PIXD-223). */
     this.heard = this.driver.unanswered;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
     this.probeAt = null;
+    /** The time at the last look(). */
+    this.looked = -Infinity;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
@@ -365,6 +369,13 @@ export class RenderLoop {
   /** Nothing should be seen on the display, and no other device entry can be showing something on it. */
   get wantsDark() { return (this.target.mode === "stop" || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
 
+  /** Now. A clock that was set back since the last look would put off the probe that waits: it is due (PIXD-223). */
+  look() {
+    const now = this.deps.clock.now();
+    if (now < this.looked && this.probeAt !== null) this.probeAt = now;
+    return this.looked = now;
+  }
+
   async probe() {
     const dark = this.wantsDark;
     this.probeAt = dark ? this.deps.clock.now() + this.probeInterval() : null;
@@ -378,7 +389,7 @@ export class RenderLoop {
       this.lit = lit;
       if (lit) {
         // Whatever comes instead of a stop has to turn the screen on again.
-        if (this.target.mode === "stop") this.reinit = this.dark = true;
+        if (this.target.mode === "stop") this.reinit = this.dark = this.stopped = true;
         // Off and nothing else, at once: no command to this loop comes between the answer and this.
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
         try { await this.driver.setPower(false); }
@@ -396,10 +407,8 @@ export class RenderLoop {
     const end = this.deps.clock.now() + ms;
     while (this.running && this.deps.clock.now() < end) {
       // A display that should be dark is probed when it is due, also in the middle of a wait.
-      const now = this.deps.clock.now();
-      // Never later than one interval from now: the clock may have been set back.
-      const every = this.probeInterval();
-      const probeMs = this.probeAt === null ? every : Math.min(every, Math.max(1, this.probeAt - now));
+      const now = this.look();
+      const probeMs = this.probeAt === null ? this.probeInterval() : Math.max(1, this.probeAt - now);
       const interval = Math.min(probeMs, end - now);
       if (!await this.sleep(interval)) return;
       if (interval === probeMs && await this.probe() && recover) return;
@@ -444,7 +453,7 @@ export class RenderLoop {
           this.deps.health.powerCycles(this.deps.device.name, { count: 0, exhausted: false });
         }
         if (this.wantsDark) {
-          const now = this.deps.clock.now();
+          const now = this.look();
           this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
           if (this.probeAt <= now) await this.probe();
           if (!this.running) break;
@@ -469,7 +478,7 @@ export class RenderLoop {
           if (target.mode === "stop") {
             if (this.quietKey !== key) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
-              this.reinit = this.dark = true;
+              this.reinit = this.dark = this.stopped = true;
               try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
@@ -504,9 +513,12 @@ export class RenderLoop {
               // Nothing to show, but a stop turned the screen off: it is on again, and black. No frame would replace the
               // picture the display has by now: a stop that could not blank it left the old one, a restart its own (PIXD-223).
               this.quietKey = "";
-              try { await this.driver.init(); await this.driver.blank(); }
-              catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: not black before it is on: ${String(error)}`); }
-              if (!this.running || version !== this.version) continue;
+              if (this.stopped) {
+                // A Pixoo draws on the channel init() selects; an Ulanzi's init() does more than that, and its picture needs none.
+                try { if (this.deps.device.type === "pixoo") await this.driver.init(); await this.driver.blank(); }
+                catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: not black before it is on: ${String(error)}`); }
+                if (!this.running || version !== this.version) continue;
+              }
               await this.driver.setPower(true);
               if (!this.running || version !== this.version) continue;
               this.appliedNative = null;
@@ -561,8 +573,10 @@ export class RenderLoop {
           }
           // A display that should be dark is probed at the start of the round in which it is due.
           // Slept through, it is due, whatever the clock says by then.
-          if (this.probeAt !== null) { if (await this.sleep(Math.max(1, this.probeAt - this.deps.clock.now()))) this.probeAt = 0; }
-          else if (await this.sleep(this.probeInterval())) await this.probe();
+          if (this.probeAt !== null) {
+            const now = this.look();
+            if (await this.sleep(Math.max(1, this.probeAt - now))) this.probeAt = 0;
+          } else if (await this.sleep(this.probeInterval())) await this.probe();
         } catch (error) {
           if (!this.running) break;
           // First, before the target's version (PIXD-90, gate r2): the

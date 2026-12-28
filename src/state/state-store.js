@@ -783,11 +783,13 @@ export class StateStore extends EventEmitter {
           previous: state.desired,
           changed: ["mode"],
         });
-      if (state.runtime.output.mode === "drive")
+      if (state.runtime.output.mode === "drive") {
+        const { type, address } = this.require(name).runtime;
         await this.deps.kept?.set(
           name,
-          mode === "play" ? null : { mode, since: at },
+          mode === "play" ? null : { mode, since: at, type, address },
         );
+      }
       this.stillCurrent(name, state.incarnation);
       return this.view(name);
     });
@@ -805,10 +807,10 @@ export class StateStore extends EventEmitter {
     return this.get(name);
   }
 
-  /** What was kept, when pixdcon begins to drive the display. @param {string} name */
-  restoreMode(name) {
-    const kept = this.deps.kept?.get(name);
-    if (kept) this.localControls.set(name, { mode: kept.mode, at: kept.since });
+  /** What was kept for it, when pixdcon begins to drive the display. @param {import("../types.js").EffectiveDevice} device */
+  restoreMode(device) {
+    const kept = this.deps.kept?.of(device);
+    if (kept) this.localControls.set(device.name, { mode: kept.mode, at: kept.since });
   }
 
   /**
@@ -1007,19 +1009,22 @@ export class StateStore extends EventEmitter {
         this.localControls.delete(device.name);
         this.screenTimes.release(device.name);
       }
+      // Given another address or type while pixdcon runs, it stays stopped: also after a restart.
+      const kept = old && this.deps.kept?.of(old.runtime);
+      if (kept && !this.deps.kept?.of(device))
+        void this.deps.kept?.set(device.name, { ...kept, type: device.type, address: device.address });
       if (old?.runtime.output.mode !== "drive" && device.output.mode === "drive")
-        this.restoreMode(device.name);
+        this.restoreMode(device);
       this.compute(device.name);
     }
     this.firstKnown();
   }
 
-  /** What was kept for displays that are not there when they are known for the first time is not for one that is set up later. */
+  /** What was kept for displays that are not there, or are other ones, when they are known for the first time is not for one that is set up later. */
   firstKnown() {
     if (this.known || !this.deps.config.file().valid) return;
     this.known = true;
-    const { devices } = this.deps.runtime.get();
-    void this.deps.kept?.only(new Set(devices.map((device) => device.name)));
+    void this.deps.kept?.only(this.deps.runtime.get().devices);
   }
 
   /** @param {string} scene @param {import("../types.js").DeviceType} type @returns {string|null} */

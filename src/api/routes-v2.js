@@ -91,7 +91,7 @@ export const V2_ROUTES = Object.freeze([
       "Device settings the UI may edit. Name, type, address and removal stay in the raw config (decision Markus)",
     body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}, screenTimes?: {from, to}|null, replaces?: {from, to}|null (the screen times this change was made to, null: none)}",
     ok: "DeviceView with the applied values",
-    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid, 409 changed_meanwhile (other screen times are saved than `replaces` says)",
+    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid, 409 changed_meanwhile (other screen times are saved than `replaces` says), 409 device_replaced (the display was taken out and set up anew before it was this request's turn)",
     rows: "B-079, S-1",
   },
   {

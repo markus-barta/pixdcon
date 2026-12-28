@@ -278,7 +278,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/device.js:339",
+      "site": "web/js/pages/device.js:341",
       "id": "then:request().catch#1",
       "input": "a refused change of the display, with the screen times that are saved by now",
       "metadata": "the draft the request took, captured when it was sent",
@@ -286,7 +286,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221):"
     },
     {
-      "site": "web/js/pages/device.js:164",
+      "site": "web/js/pages/device.js:165",
       "id": "then:before.then#1",
       "input": "the answer, or the failure, of the change of the screen times on its way",
       "metadata": "the slot of the display's life, and the path and resource captured when it was given",
@@ -294,7 +294,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221):"
     },
     {
-      "site": "web/js/pages/device.js:171",
+      "site": "web/js/pages/device.js:172",
       "id": "then:asked.then#1",
       "input": "a change of the screen times ended: the pair it saved, or nothing when it did not",
       "metadata": "the slot of the display's life, and the path and resource captured when it was given",
@@ -302,7 +302,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-223): turned off right after"
     },
     {
-      "site": "web/js/pages/device.js:174",
+      "site": "web/js/pages/device.js:175",
       "id": "then:through.then#1",
       "input": "a change of the screen times ended, whatever became of it",
       "metadata": "the slot of the hours in the display's life and the change itself, captured when it was given",

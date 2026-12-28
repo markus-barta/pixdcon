@@ -843,6 +843,8 @@ export async function createApp(env = process.env, overrides = {}) {
       if (stopping) return { port: listening };
       await runStep("settings.start", () => settings.start(), logger);
       await runStep("modes.load", () => kept?.load(), logger);
+      // Nor while modes.json was read (PIXD-223): at night a display would be turned on.
+      if (stopping) return { port: listening };
       await runStep("state.start", () => state.start(), logger);
       await runStep("health.start", () => health.start(), logger);
       await runStep("scheduler.start", () => scheduler.start(), logger);

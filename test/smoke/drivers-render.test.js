@@ -374,8 +374,9 @@ test("PIXD-223: a clock that is set back does not put off the probe of a stopped
   r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 };
   r.calls.length = 0;
   r.loop.apply({ scene: "builtin:clock" }); await flush();
-  await r.clock.advance(20_000);
-  assert.equal(r.calls.filter((call) => call.op === "probe").length, 2);
+  const from = r.clock.now();
+  for (let i = 0; i < 21; i++) { await r.clock.advance(1_000); await flush(); }
+  assert.deepEqual(r.calls.filter((call) => call.op === "probe").map((call) => call.at - from), [0, 10_000, 20_000], "at once, then as ever");
 
   // Nothing is chosen meanwhile: the wait that is under way ends when it would have.
   const quiet = loopRig(t, { target: { mode: "stop" } }); await flush();
@@ -411,6 +412,32 @@ test("PIXD-223: with nothing to show the picture a stop left behind, or a restar
   sent();
   r.loop.apply({ mode: "play" }); await flush();
   assert.deepEqual([sent(), r.loop.status().phase], [[["init", null], ["blank", null], ["power", true]], "idle"]);
+});
+
+test("PIXD-223: with nothing to show the black picture comes only after a stop of this run, and an Ulanzi gets it without the init that may remove its other apps", async (t) => {
+  const sent = (/** @type {any} */ r) => r.calls.splice(0).filter((/** @type {any} */ call) => call.op !== "probe").map((/** @type {any} */ call) => [call.op, call.value]);
+  const start = loopRig(t, { target: { scene: null }, device: { screenTimes: { from: "06:30", to: "18:00" } } }); await flush();
+  assert.deepEqual(sent(start), [["power", true]], "a start by day leaves the picture alone");
+  start.loop.apply({ mode: "stop" }); await flush();
+  start.loop.apply({ mode: "play" }); await flush();
+  assert.deepEqual(sent(start), [["blank", null], ["power", false], ["init", null], ["blank", null], ["power", true]]);
+  const ulanzi = loopRig(t, { target: { scene: null }, device: { type: "ulanzi" } }); await flush();
+  ulanzi.loop.apply({ mode: "stop" }); await flush();
+  ulanzi.loop.apply({ mode: "play" }); await flush();
+  assert.deepEqual(sent(ulanzi), [["blank", null], ["power", false], ["blank", null], ["power", true]]);
+});
+
+test("PIXD-223: a clock that is set back between the tries of an Off, or while the probe itself is on its way, puts off no probe", async (t) => {
+  const probes = (/** @type {any} */ r) => r.calls.filter((/** @type {any} */ call) => call.op === "probe").map((/** @type {any} */ call) => call.at);
+  const back = (/** @type {any} */ r) => { const { now } = r.loop.deps.clock; r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 }; };
+  const tries = loopRig(t, { target: { mode: "stop" }, powerError: new DeviceError("refused") }); await flush();
+  const start = tries.clock.now();
+  for (let i = 0; i < 20; i++) { if (i === 6) back(tries); await tries.clock.advance(1_000); await flush(); }
+  assert.ok(probes(tries)[0] - start <= 10_000, `first probe after ${probes(tries)[0] - start} ms`);
+
+  const during = loopRig(t, { target: { mode: "stop" }, onProbe: () => { if (probes(during).length === 1) back(during); } }); await flush();
+  for (let i = 0; i < 40; i++) { await during.clock.advance(1_000); await flush(); }
+  assert.ok(probes(during).length >= 3, `${probes(during).length} probes in 40 s`);
 });
 
 test("PIXD-223: a scene takes its display back after a request that went unanswered between two frames, also when the driver is ready again by then; once", async (t) => {

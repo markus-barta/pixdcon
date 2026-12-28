@@ -9964,7 +9964,11 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // PIXD-223 review 5: 457 -> 458 writers. patch hours.shown (the captured draft of the hours: what a refused Off said is
   // saved, for the next Off). Witness: "screen times (PIXD-223): an Off that was refused because of somebody else's …".
   // Old: fecae7bde07aae784c6bb5e353746ade9214da23e3210d73f8d15bc5551cb1ee
-  assert.equal(digest, "5b95321d26d5d61b4a19d0a348f39158523d238b2c39beb41024bb33b6db6395", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-223 review 7: 458 writers as before. patch hours.shown is gone; patch refusedOff (the pair a refused Off was told,
+  // with the token of that operation: read only while the slot still holds that very failure). Witness: "screen times
+  // (PIXD-223): what a refused Off said counts for that refusal alone …".
+  // Old: 5b95321d26d5d61b4a19d0a348f39158523d238b2c39beb41024bb33b6db6395
+  assert.equal(digest, "c34ab595b560d276b95438fbb96eccce00eda02b98198d8c2b34a4c012464df0", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17788,6 +17792,43 @@ test("screen times (PIXD-223): an Off that was refused while the page was closed
     assert.match(d.root.textContent, /08:00 to 21:00/, "now it does");
     assert.deepEqual((await off()).body, { screenTimes: null, replaces: others });
   } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): what a refused Off said counts for that refusal alone, also when a time is cleared meanwhile: not after it was forgotten and another Off failed for another reason", async () => {
+  const others = { from: "08:00", to: "21:00" };
+  const first = { from: "06:30", to: "18:00" };
+  const refused = { code: "changed_meanwhile", error: "The screen times are 08:00 to 21:00 by now", screenTimes: others };
+  for (const story of ["forgotten", "cleared"]) {
+    const d = hoursPane(first);
+    const off = async (/** @type {any} */ replaces) => {
+      const toggle = d.root.querySelector('[data-field="screenTimes"]');
+      toggle.checked = false;
+      toggle.dispatchEvent(new FakeEvent("change"));
+      await settle();
+      assert.deepEqual(d.patches().at(-1).body, { screenTimes: null, replaces }, story);
+      return d.patches().at(-1);
+    };
+    const answer = async (/** @type {any} */ call, /** @type {number} */ status, /** @type {any} */ body) => { call.answer(status, body); await settle(); };
+    try {
+      await d.until("06:30");
+      const asked = await off(first);
+      if (story === "forgotten") {
+        displaysPage.unmount();
+        await answer(asked, 409, refused);
+        displaysPage.mount(d.root, { name: "d1", tab: "settings" });
+        await settle();
+        await answer(await off(first), 500, { error: "The disk is full" });
+        assert.ok(!d.root.textContent.includes("21:00"), "the page never said them");
+        await off(first);
+      } else {
+        await answer(asked, 409, refused);
+        assert.match(d.root.textContent, /08:00 to 21:00/);
+        typeInto(d.to, "");
+        await settle();
+        await off(others);
+      }
+    } finally { await d.end(); }
+  }
 });
 
 test("PIXD-223: a broker that takes no commands for displays locks nothing when it is away; one that does, does", async () => {

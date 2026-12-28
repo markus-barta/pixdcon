@@ -235,7 +235,7 @@ async function lit(t, start, { screenTimes, mqtt = false, output, modes, configT
     env,
     configText,
     beforeStart: time.attach,
-    async prepare({ config, dataDir }) {
+    async prepare({ config, dataDir, pixoo }) {
       const path = join(dataDir, "lit.js");
       await writeFile(path, SOURCE);
       config.scenes.lit = { path };
@@ -245,6 +245,8 @@ async function lit(t, start, { screenTimes, mqtt = false, output, modes, configT
       if (modes === undefined) return;
       const file = join(dataDir, ".pixdcon2", "modes.json");
       await mkdir(modes === null ? file : dirname(file), { recursive: true });
+      // Kept for this stack's display, unless the test says for which one.
+      if (modes && typeof modes === "object") modes = Object.fromEntries(Object.entries(modes).map(([name, kept]) => [name, { type: "pixoo", address: pixoo.address, .../** @type {any} */ (kept) }]));
       if (modes !== null) await writeFile(file, typeof modes === "string" ? modes : JSON.stringify(modes));
     },
   });
@@ -657,7 +659,12 @@ test("screen times: what waits is not given to another display that has the name
 });
 
 /** @param {any} d what modes.json says of the display */
-const kept = async (d) => JSON.parse(await readFile(modesOf(d.stack), "utf8"))["pixoo-t"];
+const keptAs = async (d) => JSON.parse(await readFile(modesOf(d.stack), "utf8"))["pixoo-t"];
+/** The same without the display it is for: the next stack's has another address. @param {any} d */
+const kept = async (d) => {
+  const it = await keptAs(d);
+  return it && { mode: it.mode, since: it.since };
+};
 const SINCE = "2026-12-22T12:00:00.000Z";
 
 test("a stop or a pause without a broker is kept over a restart, in a file of its own; play takes it out; a stop at night is not kept", async (t) => {
@@ -721,7 +728,7 @@ test("a stop is one, and is kept, also while config.json is not valid; a play th
 });
 
 test("a modes.json that is damaged or cannot be written stops nothing", async (t) => {
-  for (const text of ["{", "[]", "null", '{"pixoo-t": null}', '{"pixoo-t": {"mode": "play", "since": "x"}}', '{"pixoo-t": {"mode": "stop"}}']) {
+  for (const text of ["{", "[]", "null", '{"pixoo-t": null}', '{"pixoo-t": {"mode": "play", "since": "x"}}', '{"pixoo-t": {"mode": "stop"}}', `{"pixoo-t": {"mode": "stop", "since": "${SINCE}"}}`]) {
     const d = await lit(t, "2026-12-23T12:00:00+01:00", { modes: text });
     await d.shows(`plays with ${text}`);
   }
@@ -749,6 +756,26 @@ test("a stop holds after a while as preview only, as after a restart; a display 
   await waitFor(() => state.get("pixoo-u")?.desired.mode.value === "play", "another display");
   for (let i = 0; i < 100 && (await kept(d)); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(await kept(d), undefined, "and its restart says the same");
+});
+
+test("a stop is kept for the display it was given to: another one that has its name at the next start plays, one that was given another address while pixdcon ran does not", async (t) => {
+  for (const other of [{ type: "ulanzi" }, { address: "192.0.2.7" }]) {
+    const d = await lit(t, "2026-12-23T12:00:00+01:00", { screenTimes: DAY, modes: { "pixoo-t": { mode: "stop", since: SINCE, ...other } } });
+    await d.shows(`plays: ${JSON.stringify(other)}`);
+    for (let i = 0; i < 100 && (await kept(d)); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(await kept(d), undefined, "and it is forgotten");
+  }
+  const d = await lit(t, "2026-12-23T12:00:00+01:00");
+  await d.shows("on by day");
+  await d.mode("stop");
+  await d.dark("stopped");
+  assert.deepEqual(await keptAs(d), { mode: "stop", since: d.view().desired.mode.since, type: "pixoo", address: d.stack.pixoo.address });
+  const moved = d.stack.pixoo.address.replace("127.0.0.1", "localhost");
+  await d.stack.app.modules.config.update((/** @type {any} */ raw) => { raw.devices[0].ip = moved; });
+  await waitFor(() => d.stack.app.modules.state.get("pixoo-t")?.runtime.address === moved, "at its new address");
+  assert.equal(d.view().desired.mode.value, "stop");
+  for (let i = 0; i < 100 && (await keptAs(d)).address !== moved; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(await keptAs(d), { mode: "stop", since: d.view().desired.mode.since, type: "pixoo", address: moved });
 });
 
 test("a mode given to the preview is not carried out on the display, nor the other way round, when the output is changed while it waits", async (t) => {
@@ -793,7 +820,7 @@ test("what is kept is on the disk when pixdcon has stopped, also when that write
   const asked = Promise.withResolvers();
   store.flush = () => { asked.resolve(undefined); return flush.call(store); };
   store.lane.run = (/** @type {string} */ name, /** @type {any} */ task) => run.call(store.lane, name, async (/** @type {any[]} */ ...given) => { await asked.promise; return task(...given); });
-  void store.only(new Set());
+  void store.only([]);
   await d.stack.app.stop();
   assert.equal(await kept(d), undefined);
 });
@@ -833,7 +860,7 @@ test("a play that could not be written is written with the next one", async (t) 
   const warned = [];
   const modes = new KeptModes({ path, logger: /** @type {any} */ ({ warn: (/** @type {string} */ line) => warned.push(line) }) });
   const file = async () => JSON.parse(await readFile(path, "utf8"));
-  await modes.set("d", { mode: "stop", since: SINCE });
+  await modes.set("d", { mode: "stop", since: SINCE, type: "pixoo", address: "a" });
   await mkdir(`${path}.tmp`);
   await modes.set("d", null);
   assert.deepEqual([modes.get("d"), warned.length, Object.keys(await file())], [null, 1, ["d"]]);

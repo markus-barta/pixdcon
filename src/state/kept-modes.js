@@ -3,7 +3,10 @@
  * none is configured, or no commands go over it (PIXDCON2_MQTT_CONTROL)
  * (PIXD-223): <data dir>/.pixdcon2/modes.json,
  *
- *   {"<display>": {"mode": "stop", "since": "2026-12-26T11:00:00.000Z"}}
+ *   {"<display>": {"mode": "stop", "since": "2026-12-26T11:00:00.000Z", "type": "pixoo", "address": "192.168.1.20"}}
+ *
+ * Type and address say which display it was given to: another one that has the
+ * name at the next start plays.
  *
  * A file of pixdcon's own and not a key of config.json: that one is also
  * edited by hand and as a whole, may be invalid for a while, and would have to
@@ -19,6 +22,8 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { createLane } from "../core/ordering.js";
+
+/** @typedef {Pick<import("../types.js").EffectiveDevice, "name"|"type"|"address">} Display */
 
 export class KeptModes {
   /** @param {{path: string, logger: import("../types.js").Logger}} deps */
@@ -53,7 +58,7 @@ export class KeptModes {
           (kept?.mode === "stop" || kept?.mode === "pause") &&
           Number.isFinite(Date.parse(kept.since))
         )
-          this.modes.set(name, { mode: kept.mode, since: kept.since });
+          this.modes.set(name, { mode: kept.mode, since: kept.since, type: kept.type, address: kept.address });
     } catch (error) {
       this.logger.warn(`[State] ${this.path} is not read: ${String(error)}`);
     }
@@ -62,6 +67,12 @@ export class KeptModes {
   /** @param {string} name @returns {import("../types.js").KeptMode|null} */
   get(name) {
     return this.modes.get(name) ?? null;
+  }
+
+  /** What is kept for this very display. @param {Display|undefined} display @returns {import("../types.js").KeptMode|null} */
+  of(display) {
+    const kept = display && this.get(display.name);
+    return kept && kept.type === display.type && kept.address === display.address ? kept : null;
   }
 
   /**
@@ -85,10 +96,10 @@ export class KeptModes {
    * The displays there are when pixdcon knows them for the first time: what
    * was kept for another one is not for a display that is set up later.
    *
-   * @param {Set<string>} names
+   * @param {Display[]} displays
    */
-  async only(names) {
-    const gone = [...this.modes.keys()].filter((name) => !names.has(name));
+  async only(displays) {
+    const gone = [...this.modes.keys()].filter((name) => !this.of(displays.find((display) => display.name === name)));
     if (!gone.length) return;
     for (const name of gone) this.modes.delete(name);
     this.changes += 1;

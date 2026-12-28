@@ -99,8 +99,8 @@
  */
 
 /**
- * A stop or a pause given by hand where no broker holds it, for the next start (state/kept-modes.js, PIXD-223).
- * @typedef {{mode: "stop"|"pause", since: IsoTime}} KeptMode
+ * A stop or a pause given by hand where no broker holds it, for the next start (state/kept-modes.js, PIXD-223); type and address: the display it was given to.
+ * @typedef {{mode: "stop"|"pause", since: IsoTime, type: DeviceType, address: string}} KeptMode
  */
 
 /**
