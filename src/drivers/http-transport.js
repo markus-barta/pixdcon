@@ -56,12 +56,13 @@ export function createTransport(options, label) {
         device: options.name, op: path, timeout: true,
       });
     });
+    const url = `http://${options.address}${path}`;
     try {
       // The race covers the body as well as the headers. A late answer has no side effects.
       return await Promise.race([expired, interrupted, (async () => {
         let response, text;
         try {
-          response = await fetch(`http://${options.address}${path}`, {
+          response = await fetch(url, {
             method: method ?? (body === undefined ? "GET" : "POST"),
             headers: { "Content-Type": "application/json" },
             body: payload,
@@ -70,7 +71,8 @@ export function createTransport(options, label) {
           refused = !response.ok;
           text = await response.text();
         } catch (error) {
-          if (!combined.aborted && !refused) unanswered += 1;
+          // An address that is none (192.168.1.999) was never asked.
+          if (!combined.aborted && !refused && URL.canParse(url)) unanswered += 1;
           throw error;
         }
         if (!response.ok) throw new DeviceError(`${label} HTTP ${response.status}`, { device: options.name, op: path });

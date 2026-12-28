@@ -686,6 +686,13 @@ test("a mode or a change given to a display that is not there is refused, also w
   preview.end();
   assert.equal(await preview.status, 409);
   assert.equal(state.view("late").desired.mode.value, "play");
+
+  // One that names it is meant for that, whatever the display has when it comes in.
+  const older = (/** @type {any} */ body) => d.stack.api("/api/mode", { method: "POST", body: { deviceName: "late", mode: "stop", ...body } });
+  assert.deepEqual([(await older({ output: "shadow" })).status, (await older({ output: "both" })).status], [409, 400]);
+  assert.deepEqual([state.view("late").desired.mode.value, state.deps.kept?.get("late")], ["play", null]);
+  assert.equal((await older({ output: "drive" })).status, 200);
+  assert.equal(state.view("late").desired.mode.value, "stop");
 });
 
 /** @param {any} d what modes.json says of the display */

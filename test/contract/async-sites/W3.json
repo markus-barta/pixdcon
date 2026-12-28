@@ -27,7 +27,7 @@
       "test": "test/smoke/drivers-render.test.js: drivers in order:"
     },
     {
-      "site": "src/drivers/http-transport.js:64",
+      "site": "src/drivers/http-transport.js:65",
       "id": "fetch:fetch#1",
       "input": "HTTP headers and body, including an answer after its deadline",
       "metadata": "serialized operation and request identity; lifetime and deadline AbortSignals",
@@ -35,7 +35,7 @@
       "test": "test/smoke/drivers-render.test.js: drivers in order:"
     },
     {
-      "site": "src/drivers/http-transport.js:87",
+      "site": "src/drivers/http-transport.js:89",
       "id": "timer:options.clock.sleep#2",
       "input": "100 ms initialization pause",
       "metadata": "serialized HTTP operation, lifetime and per-poll cancellation signals",

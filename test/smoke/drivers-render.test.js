@@ -858,6 +858,11 @@ test("PIXD-223: what counts as unanswered: no refusal, also when the rest of it 
     await assert.rejects(driver.notify({ text: 1n }), DeviceError);
     assert.deepEqual([driver.unanswered, asked - before], [0, 0], "never sent");
   }
+  for (const make of [createPixooDriver, createAwtrixDriver, createAwtrixNgDriver]) {
+    const nowhere = make({ name: "x", address: "192.168.1.999", clock: systemClock(), logger, timeoutMs: 200 }); t.after(() => nowhere.close());
+    await assert.rejects(nowhere.readTelemetry(), DeviceError);
+    assert.equal(nowhere.unanswered, 0, "an address that is none");
+  }
 });
 
 test("PIXD-223: a black picture that is not wanted any more is not sent, also when that turns out right before it", async (t) => {
@@ -872,6 +877,15 @@ test("PIXD-223: a black picture that is not wanted any more is not sent, also wh
   assert.deepEqual(sent().slice(from), ["Draw/ResetHttpGifId"]);
   await driver.blank();
   assert.equal(sent().at(-1), "Draw/SendHttpGif");
+
+  // AWTRIX NG shows a picture in two steps: chosen meanwhile is what comes after the first.
+  /** @type {string[]} */ const asked = [];
+  t.mock.method(globalThis, "fetch", async (/** @type {string} */ url) => { asked.push(new URL(url).pathname); return Response.json({}); });
+  const ng = createAwtrixNgDriver({ name: "n", address: "ng.invalid", clock: systemClock(), logger }); t.after(() => ng.close());
+  await ng.blank(() => asked.length === 0);
+  assert.deepEqual(asked.splice(0), ["/api/v1/apps/pushed/pixdcon_n"]);
+  await ng.blank();
+  assert.deepEqual(asked, ["/api/v1/apps/pushed/pixdcon_n", "/api/v1/apps/active"]);
 });
 
 test("health timers: the 1 s re-derive and the probe only move a display towards stale and offline by the clock; only an accepted frame or an answered probe moves it back", async () => {

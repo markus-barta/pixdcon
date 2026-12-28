@@ -17170,6 +17170,20 @@ test("screen times (PIXD-223): hours still being typed when someone else turns t
   } finally { await d.end(); }
 });
 
+test("screen times (PIXD-223): hours still being typed stay when someone else saves the same, and are refused in words when other ones were saved after that", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  try {
+    typeInto(d.to, "20:00");
+    d.event({ from: "06:30", to: "20:00" });
+    await settle();
+    d.event({ from: "08:00", to: "21:00" });
+    await settle();
+    assert.deepEqual([d.to.value, d.patches().length], ["20:00", 0]);
+    await d.until("20:00");
+    assert.deepEqual(d.patches().map((/** @type {any} */ call) => call.body), [{ screenTimes: { from: "06:30", to: "20:00" }, replaces: { from: "06:30", to: "18:00" } }]);
+  } finally { await d.end(); }
+});
+
 test("screen times (PIXD-223): turned on with half a time there: the hours that are saved with it stand there, and the next Off is meant for them", async () => {
   const first = { from: "07:00", to: "22:00" };
   const d = hoursPane({ from: "06:30", to: "18:00" });
