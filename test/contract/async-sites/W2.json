@@ -172,7 +172,7 @@
     {
       "site": "web/js/main.js:63",
       "id": "subscribe:subscribe#1",
-      "input": "the store's state, for the top bar (overlay count, MQTT state and its dot, Restart needed)",
+      "input": "the store's state, for the top bar (MQTT state and its dot, Restart needed)",
       "metadata": "none: the store calls it after a change it applied",
       "fence": "store.js: a subscriber is called only after the store applied a change, and the store applies nothing unless the fence (ordering.js) answered apply",
       "test": "test/contract/client.test.js: client store:"
@@ -245,35 +245,19 @@
       "test": "test/contract/client.test.js: r3 gate 4.1 (finding 1, raw retry):"
     },
     {
-      "site": "web/js/pages/config.js:487",
+      "site": "web/js/pages/config.js:113",
       "id": "listener:root.addEventListener(\"click\")#1",
-      "input": "Edit, Cancel, Save of a device row, Add to config.json, the theme of this browser",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots patch:<device>@<epoch>/<incarnation> and adopt:<device>@<epoch>/<incarnation> (adopt shared with the Device page)",
-      "test": "test/contract/client.test.js: r3 sweep (Overlays, rule 5):"
-    },
-    {
-      "site": "web/js/pages/config.js:488",
-      "id": "listener:root.addEventListener(\"input\")#1",
-      "input": "typing in the Add device form",
+      "input": "the theme of this browser",
       "metadata": "a command of the user (a click, a key, a form)",
       "fence": "none",
-      "why": "it only enables the Add device button; nothing is sent",
-      "test": "test/contract/client.test.js: client controls:"
+      "why": "it writes this browser's own setting and marks the button; nothing is sent",
+      "test": "test/contract/client.test.js: r4 harness: guard probe r6: page input and render predicates"
     },
     {
-      "site": "web/js/pages/config.js:490",
-      "id": "listener:root.addEventListener(\"submit\")#1",
-      "input": "Add device",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot add-device, shared with the Devices page's empty state; the button and its line are drawn from the slot",
-      "test": "test/contract/client.test.js: r3 sweep (Overlays, rule 5):"
-    },
-    {
-      "site": "web/js/pages/config.js:491",
+      "site": "web/js/pages/config.js:114",
       "id": "subscribe:subscribe#1",
-      "input": "the store's state, for the Config page",
-      "metadata": "none: the store calls it after a change it applied",
+      "input": "the store's state, for System",
+      "metadata": "none: the store calls it after a change it applied, and once at once when the page subscribes",
       "fence": "store.js: a subscriber is called only after the store applied a change, and the store applies nothing unless the fence (ordering.js) answered apply",
       "test": "test/contract/client.test.js: client store:"
     },
@@ -304,26 +288,26 @@
     {
       "site": "web/js/pages/device.js:1273",
       "id": "listener:root.addEventListener(\"click\")#1",
-      "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json",
+      "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json, Retry of a field, a day of History (earlier, later, today, in the calendar)",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots <control>:<device>@<epoch>/<incarnation> for scene, mode, brightness, restore (Return to your choice; the Devices page's Restore is the same slot), adopt (shared with Config); Retry of a failed end of a preview (settings-form.js retryEnd) in the slot end:<device>/<scene>@<epoch>/<incarnation>, as a step in the scene's lane",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots <control>:<device>@<epoch>/<incarnation> for scene, mode, brightness, restore (Return to your choice), history, adopt, and the field a Retry is for; a day chosen while another is on its way waits as `picked` for that same slot and scene, the last one only; Retry of a failed end of a preview (settings-form.js retryEnd) in the slot end:<device>/<scene>@<epoch>/<incarnation>, as a step in the scene's lane",
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
       "site": "web/js/pages/device.js:1274",
       "id": "listener:root.addEventListener(\"input\")#1",
-      "input": "the brightness slider moving",
+      "input": "the brightness slider moving, typing in a saved field of the Display tab (name, room, note, the preview's refresh, the screen times)",
       "metadata": "a command of the user (a click, a key, a form)",
       "fence": "none",
-      "why": "it shows the level beside the slider; nothing is sent until the slider is let go (change)",
+      "why": "it shows the level beside the slider or keeps what is typed as that slot's draft; nothing is sent until the field is let go (change, focusout, Enter)",
       "test": "test/contract/client.test.js: client controls:"
     },
     {
       "site": "web/js/pages/device.js:1275",
       "id": "listener:root.addEventListener(\"change\")#1",
-      "input": "the brightness slider let go",
+      "input": "the brightness slider let go, a saved field or switch of the Display tab changed, a day chosen in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot brightness:<device>@<epoch>/<incarnation>; the slider's level is kept until that operation's own outcome",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slots brightness:, history: and one per field (displayName:, room:, comment:, screenTimes:, showGrid:, pollMs:), each <device>@<epoch>/<incarnation>; the slider's level and what is typed are kept until that operation's own outcome",
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
@@ -331,25 +315,23 @@
       "id": "listener:root.addEventListener(\"focusout\")#1",
       "input": "one of the two screen times was left (PIXD-221)",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot brightness:<device>@<epoch>/<incarnation>; the slider's level is kept until that operation's own outcome",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot screenHours:<device>@<epoch>/<incarnation>; the pair is sent once both times are left, and only when it is another one than is saved",
       "test": "test/contract/client.test.js: screen times (PIXD-221): "
     },
     {
       "site": "web/js/pages/device.js:1277",
       "id": "listener:root.addEventListener(\"keydown\")#1",
-      "input": "a key in the date field of History",
+      "input": "Enter in the screen times (PIXD-221), or a key in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "none",
-      "why": "it shows the date field instead of the day in words; nothing is sent until the field has a day (change)",
-      "test": "test/contract/client.test.js: History (PIXD-206):"
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); Enter saves the pair in the slot screenHours:<device>@<epoch>/<incarnation>, as leaving both times does; a key in the date field shows it instead of the day in words and sends nothing",
+      "test": "test/contract/client.test.js: screen times (PIXD-221): "
     },
     {
       "site": "web/js/pages/device.js:1278",
       "id": "listener:root.addEventListener(\"keyup\")#1",
       "input": "a key let go in the date field that emptied it: back to today (PIXD-206)",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "none",
-      "why": "an emptied field asks for today through pickDay, in the slot of the display's life, like any other day",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot history:<device>@<epoch>/<incarnation>, through takeDay and pickDay like any other day",
       "test": "test/contract/client.test.js: History (PIXD-206): a typed day that was taken leaves the field"
     },
     {
@@ -444,20 +426,12 @@
       "test": "test/contract/client.test.js: r4 harness self-test: B4 membership retirement rejects b7f7daf behaviour beside its unchanged generic control"
     },
     {
-      "site": "web/js/pages/config.js:489",
-      "id": "listener:root.addEventListener(\"change\")#1",
-      "input": "Config edit-row and Add device form changes, including selects and checkboxes",
-      "metadata": "mounted opening; monotonic editor and Add revisions; current edit-row visit",
-      "fence": "ops captures opening, visit and revision before the action and projects editor callbacks separately from slot feedback",
-      "test": "test/contract/client.test.js: r4 harness: B4 Config Add device preserves a later Type selection"
-    },
-    {
       "site": "web/js/pages/displays.js:579",
       "id": "listener:root.addEventListener(\"input\")#1",
-      "input": "the brightness slider moving",
+      "input": "typing in the Add a display form",
       "metadata": "a command of the user (a click, a key, a form)",
       "fence": "none",
-      "why": "it only writes the slider's level into its label; nothing is sent until the slider is let go (change)",
+      "why": "it counts the edits of the form, so the end of an earlier add of a pixel display does not wipe a later one (an OpenPaper's add resets its own form while it is connected), and enables its button; nothing is sent",
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {
@@ -474,7 +448,7 @@
       "id": "listener:root.addEventListener(\"submit\")#1",
       "input": "the Display Admin's Add a display form sent (PIXD-145)",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "one POST /api/v2/devices in the shared slot add-device (ops.js start), its answer through the store's fence",
+      "fence": "a pixel display: one POST /api/v2/devices in the slot add-device (ops.js start), its answer through the store's fence; an OpenPaper: one POST /api/v2/frames/openpaper by the frames part (frames/openpaper.js addOpenPaper), with its own busy state and answer",
       "test": "test/frames/admin.test.js: admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames"
     },
     {

@@ -17,7 +17,7 @@
  *
  * Also here: the top bar (MQTT state, "Restart needed"; no build stamp since
  * PIXD-114 B6, Health shows the version with Copy; no overlay count since
- * the Overlays page is gone: Devices' title line and each row say it), the
+ * the Overlays page is gone: a display's page and System say them), the
  * one 1 s clock the ages on screen are computed against, the first frame of
  * every display, and the end of this page's settings previews when the page
  * is left.
