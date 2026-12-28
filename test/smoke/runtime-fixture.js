@@ -229,8 +229,8 @@ export function loopRig(t, options = {}) {
     get ready() { return ready; },
     /** What any request misses, also one that is not the loop's. */
     get unanswered() { return (options.unanswered ?? 0) + missed; },
-    async init() { ready = true; record("init", null); },
-    async reclaim() { ready = true; record("reclaim", null); },
+    async init() { ready = true; record("init", null); await options.held; },
+    async reclaim() { ready = true; record("reclaim", null); await options.held; },
     async probe() { record("probe", null); options.onProbe?.(); if (options.probeError) missed += 1; maybeFail(options.probeError); return { at: new Date(clock.now()).toISOString(), screenOn: options.screenOn }; },
     async show(/** @type {any} */ output) { record("show", output); maybeFail(options.deviceError); ready = true; },
     async setBrightness(/** @type {number} */ value) { record("brightness", value); maybeFail(options.brightnessError); },

@@ -109,8 +109,8 @@ let filledFor = "";
  * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean, switched?: boolean}>}
  */
 const typed = new Map();
-/** The hours that are saved, as a refused Off was told, and which operation that was: they are on the page as long as that one's failure is. @type {{token: number, pair: string}|null} */
-let refusedOff = null;
+/** The hours that are saved, as a refused Off was told, by its slot, and which operation that was: they are on the page as long as that one's failure is. @type {Map<string, {token: number, pair: string}>} */
+const refusedOff = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
 let refocus = null;
 /** Brightness typed on the slider, until its own request was answered: the slot it belongs to, the level, and whether the slider was let go. @type {{key: string, level: number, sent?: boolean}|null} */
@@ -325,7 +325,8 @@ function patch(field, value) {
   const saved = pairText(getState().devices.get(device)?.screenTimes);
   // A refused Off was told what is saved by now: pressed again while the page still says it, it is meant for that.
   const off = op(slotOf("screenTimes") ?? "");
-  const told = off.failure && off.token === refusedOff?.token ? refusedOff.pair : null;
+  const refusal = refusedOff.get(slotOf("screenTimes") ?? "");
+  const told = off.failure && off.token === refusal?.token ? refusal.pair : null;
   const seen = held?.was ?? (hours && value === false ? (told ?? hours.was) : null) ?? saved;
   // Turned on: with the hours that stand there. Turned off, or with half a time there: what is typed goes.
   const ready = value && hours && !hoursRefusal(hours.value) ? hours.value : null;
@@ -346,7 +347,7 @@ function patch(field, value) {
         }
         // Not switched: what is typed in the hours stays.
         if (hours) hours.switched = false;
-        if (field === "screenTimes" && error.code === "changed_meanwhile") refusedOff = { token: op(key).token, pair: pairText(error.extra.screenTimes) };
+        if (field === "screenTimes" && error.code === "changed_meanwhile") refusedOff.set(key, { token: op(key).token, pair: pairText(error.extra.screenTimes) });
         throw error;
       }),
     "Saving…",

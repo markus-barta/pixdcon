@@ -9964,11 +9964,11 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // PIXD-223 review 5: 457 -> 458 writers. patch hours.shown (the captured draft of the hours: what a refused Off said is
   // saved, for the next Off). Witness: "screen times (PIXD-223): an Off that was refused because of somebody else's …".
   // Old: fecae7bde07aae784c6bb5e353746ade9214da23e3210d73f8d15bc5551cb1ee
-  // PIXD-223 review 7: 458 writers as before. patch hours.shown is gone; patch refusedOff (the pair a refused Off was told,
-  // with the token of that operation: read only while the slot still holds that very failure). Witness: "screen times
-  // (PIXD-223): what a refused Off said counts for that refusal alone …".
+  // PIXD-223 reviews 7 and 8: 458 writers as before. patch hours.shown is gone; patch refusedOff.set (the pair a refused Off
+  // was told, by its slot, with the token of that operation: read only while the slot still holds that very failure).
+  // Witness: "screen times (PIXD-223): what a refused Off said counts for that refusal alone …" and "… of one display …".
   // Old: 5b95321d26d5d61b4a19d0a348f39158523d238b2c39beb41024bb33b6db6395
-  assert.equal(digest, "c34ab595b560d276b95438fbb96eccce00eda02b98198d8c2b34a4c012464df0", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  assert.equal(digest, "25b52c928cb35e8ffb1a17b36960355dd80945de8bee58254ced67ad533f21c9", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17828,6 +17828,34 @@ test("screen times (PIXD-223): what a refused Off said counts for that refusal a
         await off(others);
       }
     } finally { await d.end(); }
+  }
+});
+
+test("screen times (PIXD-223): what a refused Off of one display said is not lost when an Off of another one is refused after it", async () => {
+  const calls = heldFetch();
+  const times = { from: "06:30", to: "18:00", now: "on" };
+  const { epoch } = bootPages((e) => ["d1", "d2"].map((name) => Object.assign(view(name, { epoch: e, rev: 2, incarnation: 1 }), { screenTimes: times })));
+  assert.ok(epoch);
+  const root = pageRoot();
+  const patches = () => /** @type {any[]} */ (calls.filter((/** @type {any} */ call) => call.method === "PATCH"));
+  const off = async () => { const toggle = root.querySelector('[data-field="screenTimes"]'); toggle.checked = false; toggle.dispatchEvent(new FakeEvent("change")); await settle(); return patches().at(-1); };
+  const refuse = async (/** @type {any} */ call, /** @type {any} */ screenTimes) => { call.answer(409, { code: "changed_meanwhile", error: `The screen times are ${screenTimes.from} to ${screenTimes.to} by now`, screenTimes }); await settle(); };
+  try {
+    displaysPage.mount(root, { name: "d1", tab: "settings" });
+    const first = await off();
+    displaysPage.unmount();
+    displaysPage.mount(root, { name: "d2", tab: "settings" });
+    typeInto(root.querySelector('[data-hours="to"]'), "");
+    await settle();
+    await refuse(await off(), { from: "08:00", to: "21:00" });
+    await refuse(first, { from: "05:00", to: "23:00" });
+    assert.match(root.textContent, /08:00 to 21:00/);
+    assert.deepEqual((await off()).body, { screenTimes: null, replaces: { from: "08:00", to: "21:00" } });
+    assert.match(patches().at(-1).url, /\/devices\/d2$/);
+  } finally {
+    displaysPage.unmount();
+    root.remove();
+    await drain(calls);
   }
 });
 

@@ -427,6 +427,28 @@ test("PIXD-223: with nothing to show the black picture comes only after a stop o
   assert.deepEqual(sent(ulanzi), [["blank", null], ["power", false], ["blank", null], ["power", true]]);
 });
 
+test("PIXD-223: what is asked for while a display is being taken back, or made black, counts: its level is sent again, and the black picture is not sent any more", async (t) => {
+  const back = loopRig(t, { target: { brightnessOverride: 48 }, unanswered: 0, delay: 1_000 }); await flush();
+  let held = deferred();
+  Object.assign(back.options, { unanswered: 1, held: held.promise });
+  back.calls.length = 0;
+  await back.clock.advance(1_000); await flush();
+  assert.deepEqual(back.calls.map((call) => call.op), ["reclaim"]);
+  back.loop.apply({ mode: "pause" });
+  held.resolve(undefined); await flush();
+  assert.deepEqual(back.calls.filter((call) => call.op === "brightness").map((call) => call.value), [48]);
+
+  const black = loopRig(t, { target: { scene: null } }); await flush();
+  black.loop.apply({ mode: "stop" }); await flush();
+  held = deferred();
+  black.options.held = held.promise;
+  black.calls.length = 0;
+  black.loop.apply({ mode: "play" }); await flush();
+  black.loop.apply({ scene: "builtin:clock" });
+  held.resolve(undefined); await flush();
+  assert.deepEqual(black.calls.map((call) => call.op), ["init", "builtin"]);
+});
+
 test("PIXD-223: a clock that is set back between the tries of an Off, or while the probe itself is on its way, puts off no probe", async (t) => {
   const probes = (/** @type {any} */ r) => r.calls.filter((/** @type {any} */ call) => call.op === "probe").map((/** @type {any} */ call) => call.at);
   const back = (/** @type {any} */ r) => { const { now } = r.loop.deps.clock; r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 }; };
@@ -434,6 +456,13 @@ test("PIXD-223: a clock that is set back between the tries of an Off, or while t
   const start = tries.clock.now();
   for (let i = 0; i < 20; i++) { if (i === 6) back(tries); await tries.clock.advance(1_000); await flush(); }
   assert.ok(probes(tries)[0] - start <= 10_000, `first probe after ${probes(tries)[0] - start} ms`);
+
+  // One probe for one jump, also of a display that answers nothing.
+  const mute = loopRig(t, { target: { mode: "stop" }, powerError: new DeviceError("away"), probeError: new DeviceError("away") }); await flush();
+  const since = mute.clock.now();
+  for (let i = 0; i < 60; i++) { if (i === 37) back(mute); await mute.clock.advance(1_000); await flush(); }
+  const at = probes(mute).map((/** @type {number} */ time) => time - since);
+  assert.ok(at.every((/** @type {number} */ time, /** @type {number} */ i) => i === 0 || time - at[i - 1] >= 1_000 && time - at[i - 1] <= 10_000), at.join(" "));
 
   const during = loopRig(t, { target: { mode: "stop" }, onProbe: () => { if (probes(during).length === 1) back(during); } }); await flush();
   for (let i = 0; i < 40; i++) { await during.clock.advance(1_000); await flush(); }

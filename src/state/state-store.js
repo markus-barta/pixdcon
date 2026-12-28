@@ -104,7 +104,7 @@ import { ScreenTimes } from "./screen-times.js";
 /** @typedef {import("../types.js").EffectiveState} EffectiveState */
 /** @typedef {import("../types.js").PlaybackMode} PlaybackMode */
 /** @typedef {{device: string, layer: import("../types.js").SceneLayer, generation: number}} SuppressionEvent */
-/** A command as it came in. @typedef {{at: number, incarnation: number|null, output: import("../types.js").OutputMode|null}} Given null: no such display then */
+/** A command as it came in. @typedef {{at: number, incarnation: number, output: import("../types.js").OutputMode}} Given */
 
 /**
  * @typedef {object} StateStoreDeps
@@ -673,18 +673,16 @@ export class StateStore extends EventEmitter {
 
   /**
    * When, and to which life of the display, a command is given: it may wait
-   * for its turn, and the display may be another one by then.
+   * for its turn, and the display may be another one by then. One that is not
+   * there gets nothing, also when it is set up in the meantime.
    *
    * @param {string} name
    * @returns {Given}
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device
    */
   given(name) {
-    const state = this.states.get(name);
-    return {
-      at: this.deps.clock.now(),
-      incarnation: state?.incarnation ?? null,
-      output: state?.runtime.output.mode ?? null,
-    };
+    const { incarnation, runtime } = this.require(name);
+    return { at: this.deps.clock.now(), incarnation, output: runtime.output.mode };
   }
 
   /**
@@ -692,7 +690,7 @@ export class StateStore extends EventEmitter {
    * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 device_replaced
    */
   stillGiven(name, { incarnation }) {
-    if (incarnation !== null) this.stillCurrent(name, incarnation);
+    this.stillCurrent(name, incarnation);
   }
 
   /**
@@ -703,7 +701,7 @@ export class StateStore extends EventEmitter {
    */
   sameOutput(name, given) {
     this.stillGiven(name, given);
-    if (given.output !== null && this.states.get(name)?.runtime.output.mode !== given.output)
+    if (this.require(name).runtime.output.mode !== given.output)
       throw new HttpError(
         409,
         "output_changed",

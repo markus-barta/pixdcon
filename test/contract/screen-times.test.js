@@ -658,6 +658,25 @@ test("screen times: what waits is not given to another display that has the name
   assert.deepEqual([d.view().screenTimes?.now, d.view().comment], ["off", ""], "neither the play nor the note");
 });
 
+test("a mode or a change given to a display that is not there is refused, also when it is set up before the request has ended", async (t) => {
+  const d = await lit(t, "2026-12-23T14:00:00+01:00");
+  const base = new URL(d.stack.base);
+  const ask = (/** @type {string} */ method, /** @type {string} */ path, /** @type {string} */ body) => {
+    const it = request({ host: base.hostname, port: base.port, path: `/api/v2/devices/late${path}`, method, headers: { "content-type": "application/json", "content-length": body.length } });
+    const status = new Promise((resolve, reject) => it.on("response", (answer) => resolve(answer.resume().statusCode)).on("error", reject));
+    it.write(body.slice(0, 5));
+    return { status, end: () => it.end(body.slice(5)) };
+  };
+  const asked = [ask("PUT", "/mode", '{"mode":"stop"}'), ask("PATCH", "", '{"comment":"x"}')];
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const { config, state } = d.stack.app.modules;
+  await config.addDevice({ name: "late", type: "ulanzi", ip: d.stack.awtrix.address });
+  await waitFor(() => state.get("late"), "set up");
+  for (const each of asked) each.end();
+  assert.deepEqual(await Promise.all(asked.map(({ status }) => status)), [404, 404]);
+  assert.deepEqual([state.view("late").desired.mode.value, state.view("late").comment, state.deps.kept?.get("late")], ["play", "", null]);
+});
+
 /** @param {any} d what modes.json says of the display */
 const keptAs = async (d) => JSON.parse(await readFile(modesOf(d.stack), "utf8"))["pixoo-t"];
 /** The same without the display it is for: the next stack's has another address. @param {any} d */

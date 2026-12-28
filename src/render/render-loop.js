@@ -378,7 +378,7 @@ export class RenderLoop {
 
   async probe() {
     const dark = this.wantsDark;
-    this.probeAt = dark ? this.deps.clock.now() + this.probeInterval() : null;
+    this.probeAt = dark ? this.look() + this.probeInterval() : null;
     try {
       const answer = await this.driver.probe();
       if (!this.running) return false;
@@ -515,8 +515,11 @@ export class RenderLoop {
               this.quietKey = "";
               if (this.stopped) {
                 // A Pixoo draws on the channel init() selects; an Ulanzi's init() does more than that, and its picture needs none.
-                try { if (this.deps.device.type === "pixoo") await this.driver.init(); await this.driver.blank(); }
-                catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: not black before it is on: ${String(error)}`); }
+                try {
+                  if (this.deps.device.type === "pixoo") await this.driver.init();
+                  // Something else may be wanted by now.
+                  if (this.running && version === this.version) await this.driver.blank();
+                } catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: not black before it is on: ${String(error)}`); }
                 if (!this.running || version !== this.version) continue;
               }
               await this.driver.setPower(true);
@@ -539,8 +542,10 @@ export class RenderLoop {
               this.quietKey = "";
               this.heard = this.driver.unanswered;
               await this.driver.reclaim();
+              // Also when something else was asked for meanwhile: the display may have lost its level.
+              this.appliedNative = null;
               if (!this.running || version !== this.version) continue;
-              this.reinit = this.dark = false; this.appliedNative = null;
+              this.reinit = this.dark = false;
               this.deps.health.contactOk(this.deps.device.name);
               await this.applyBrightness();
             }
