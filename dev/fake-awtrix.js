@@ -4,7 +4,7 @@
  * Speaks the routes pixdcon uses (matrix D-052 to D-077, C-113, B-050):
  *   GET  /api/stats                    device statistics incl. uid
  *   POST /api/custom?name=<app>        store a custom app; an empty body deletes it
- *   POST /api/switch {name}            select the app that is shown
+ *   POST /api/switch {name}            select an app, or return 500 if it is missing (PIXD-235)
  *   POST /api/power {power}            matrix on or off
  *   POST /api/settings {BRI, …}        brightness and other settings
  *   POST /api/draw {matrix}            raw 32×8 frame as base64 RGB (used by stop blanking)
@@ -23,6 +23,7 @@ import { createServer } from "node:http";
 
 const WIDTH = 32;
 const HEIGHT = 8;
+const BUILT_IN = ["Time", "Date", "Temperature", "Humidity", "Battery"];
 
 /**
  * @typedef {object} FakeAwtrix
@@ -35,6 +36,7 @@ const HEIGHT = 8;
  * @property {(offline: boolean) => Promise<void>} setOffline
  * @property {(hang: boolean) => void} setHang
  * @property {(count: number, route?: string) => void} failNext optional "METHOD /path?query" or "METHOD /path" filter
+ * @property {() => void} restart clear custom apps and turn the screen on
  * @property {() => Promise<void>} stop
  */
 
@@ -148,9 +150,12 @@ export async function startFakeAwtrix(options = {}) {
         for (const resolveApp of waiting) resolveApp({ name, app });
         return { status: 200 };
       }
-      case "POST /api/switch":
-        state.currentApp = String(json().name ?? "");
+      case "POST /api/switch": {
+        const name = String(json().name ?? "");
+        if (!Object.hasOwn(state.apps, name) && !BUILT_IN.includes(name)) return { status: 500 };
+        state.currentApp = name;
         return { status: 200 };
+      }
       case "POST /api/power":
         state.power = Boolean(json().power);
         return { status: 200 };
@@ -276,6 +281,12 @@ export async function startFakeAwtrix(options = {}) {
     failNext(count, route) {
       failures = count;
       failureRoute = route ?? null;
+    },
+    restart() {
+      state.apps = {};
+      state.currentApp = null;
+      state.rawFrame = null;
+      state.power = true;
     },
     stop: close,
   };

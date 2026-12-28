@@ -1608,6 +1608,83 @@ test("AWTRIX startup creates its custom app before selecting it and a failed swi
   assert.equal(r.scheduler.loop("u")?.driver.ready, false);
 });
 
+for (const restart of ["during an outage", "between frames", "while stopped"]) {
+  test(`PIXD-235: an AWTRIX restart ${restart} gets its scene back in the first reclaim round`, async (t) => {
+    const r = await rig(t, { timeoutMs: 1000 });
+    const loop = r.scheduler.loop("u"); assert.ok(loop);
+    await until(() => loop.status().frameCount === 1);
+    assert.equal(r.awtrix.state().currentApp, "pixdcon_u");
+
+    if (restart === "during an outage") {
+      await r.awtrix.setOffline(true);
+      loop.retryNow(); await until(() => loop.status().phase === "retrying");
+      assert.equal(r.health.get("u")?.lastError?.kind, "device");
+    } else if (restart === "while stopped") {
+      r.choose("u", { mode: { value: "stop" } }); await until(() => loop.status().phase === "stopped");
+      assert.equal(r.awtrix.state().power, false);
+    }
+
+    r.awtrix.restart();
+    assert.deepEqual(r.awtrix.state().apps, {});
+    if (restart === "during an outage") await r.awtrix.setOffline(false);
+    const before = r.awtrix.state().requests.length;
+    if (restart === "while stopped") r.choose("u", { mode: { value: "play" } });
+    else loop.retryNow();
+    // Keep the loop clock still so a failed round cannot finish its backoff.
+    await until(() => loop.status().frameCount === 2, "app restored without a retry");
+    const { apps, currentApp, power, requests, updates } = r.awtrix.state();
+    assert.deepEqual(requests.slice(before), ["POST /api/power", "GET /api/stats", "POST /api/switch", "GET /api/stats", "POST /api/custom", "POST /api/switch"]);
+    assert.deepEqual(apps["pixdcon_u"], { text: "3", color: "#00FF00" });
+    assert.deepEqual([currentApp, power, updates], ["pixdcon_u", true, 2]);
+    assert.equal(r.health.get("u")?.consecutiveErrors, 0);
+  });
+}
+
+test("PIXD-235: an AWTRIX clock that still has its app is taken back with the same requests as before", async (t) => {
+  const r = await rig(t, { timeoutMs: 1000 });
+  const loop = r.scheduler.loop("u"); assert.ok(loop);
+  await until(() => loop.status().frameCount === 1);
+  const before = r.awtrix.state().requests.length;
+  loop.retryNow(); await until(() => loop.status().frameCount === 2);
+  assert.deepEqual(r.awtrix.state().requests.slice(before),
+    ["POST /api/power", "GET /api/stats", "POST /api/switch", "POST /api/custom", "POST /api/switch"]);
+});
+
+test("PIXD-235: an AWTRIX clock that stops answering during reclaim fails the next frame", async (t) => {
+  const clock = manualClock();
+  /** @type {string[]} */ const requests = [];
+  /** @type {string[]} */ const warnings = [];
+  let dropAtSwitch = false;
+  let answering = true;
+  t.mock.method(globalThis, "fetch", async (/** @type {string} */ url) => {
+    const { pathname } = new URL(url);
+    requests.push(pathname);
+    if (dropAtSwitch && pathname === "/api/switch") answering = false;
+    return answering ? Response.json({}) : new Promise(() => {});
+  });
+  const driver = createAwtrixDriver({ name: "u", address: "awtrix.invalid", clock, logger: { ...logger, warn: (line) => warnings.push(line) } });
+  t.after(() => driver.close());
+  const frame = /** @type {const} */ ({ kind: "app", app: { text: "3" } });
+  await driver.show(frame);
+  requests.length = 0;
+  dropAtSwitch = true;
+  const reclaim = driver.reclaim();
+  await until(() => requests.at(-1) === "/api/switch");
+  await clock.advance(5000); await reclaim;
+  assert.equal(driver.ready, false);
+
+  const rejected = assert.rejects(driver.show(frame), { timeout: true, op: "/api/stats" });
+  await until(() => requests.length === 4);
+  await clock.advance(5000); await rejected;
+  assert.equal(driver.ready, false);
+  assert.deepEqual(requests, ["/api/power", "/api/stats", "/api/switch", "/api/stats"]);
+
+  dropAtSwitch = false; answering = true;
+  await driver.reclaim();
+  assert.deepEqual(requests.slice(4), ["/api/power", "/api/stats"]);
+  assert.equal(warnings.length, 1);
+});
+
 test("quiet probes and recovery waits read the effective health probe interval", async (t) => {
   const r = loopRig(t, { target: { scene: null } });
   let interval = 2500;

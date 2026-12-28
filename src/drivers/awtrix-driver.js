@@ -8,6 +8,8 @@
  *  - app:   POST /api/custom?name=pixdcon_<device> with the scene's JSON unchanged,
  *           then POST /api/switch {"name":"pixdcon_<device>"}; a failed switch
  *           is logged and does not fail the frame (D-067 to D-069, D-111)
+ *  - reclaim: power on, init, then switch to the cached app if any. If the switch
+ *             fails, clear the app cache and readiness so show() can recreate it (PIXD-235).
  *  - raw frame and blank: POST /api/draw {"matrix": <base64 768 RGB bytes>} (D-063 to D-066;
  *           firmware support unverified, D-193: keep, and check on a real display before switch-over)
  *  - brightness: POST /api/settings {"BRI": <0..255>}; ABRI is left alone (D-076, D-166)
@@ -127,8 +129,14 @@ export function createAwtrixDriver(options) {
     reclaim: () => transport.queue(async () => {
       await transport.request("/api/power", { power: true });
       await initialize();
-      // A fresh display may have no custom app yet; show() creates it before selecting it.
-      if (hasApp) await transport.request("/api/switch", { name: appName });
+      if (!hasApp) return;
+      try { await transport.request("/api/switch", { name: appName }); }
+      catch (error) {
+        hasApp = false;
+        transport.ready = false;
+        if (closed) throw error;
+        options.logger.warn(`[UlanziDriver] ${options.name}: reclaim switch failed, cleared cached app: ${String(error)}`);
+      }
     }),
     readTelemetry: (readOptions) => transport.queue(() => stats(readOptions?.signal)),
     readScreen: (readOptions) => transport.queue(async () => screenToFrame(await transport.request("/api/screen", undefined, readOptions?.signal))),
