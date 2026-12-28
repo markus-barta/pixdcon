@@ -613,16 +613,33 @@ test("screen times: the config overlay on the broker has no say in them", () => 
 
 // --- PIXD-223: what the follow-up review found -------------------------------
 
-/** A PATCH whose body does not end before `end()`: everything given to the display after it waits. @param {any} d */
-async function slowPatch(d) {
+/** A PATCH, or another request, whose body does not end before `end()`: everything given to the display after it waits. @param {any} d */
+async function slowPatch(d, method = "PATCH", tail = "", body = '{"comment":"x"}') {
   const base = new URL(d.stack.base);
-  const body = '{"comment":"x"}';
-  const slow = request({ host: base.hostname, port: base.port, path: "/api/v2/devices/pixoo-t", method: "PATCH", headers: { "content-type": "application/json", "content-length": body.length } });
+  const slow = request({ host: base.hostname, port: base.port, path: `/api/v2/devices/pixoo-t${tail}`, method, headers: { "content-type": "application/json", "content-length": body.length } });
   const status = new Promise((resolve, reject) => slow.on("response", (answer) => resolve(answer.resume().statusCode)).on("error", reject));
   slow.write(body.slice(0, 5));
   await new Promise((resolve) => setTimeout(resolve, 100));
   return { status, end: () => slow.end(body.slice(5)) };
 }
+
+test("PIXD-223: a stop at night of a display that was turned on by hand is done when it is given: no change to preview only refuses it after that", async (t) => {
+  for (const v1 of [false, true]) {
+    const d = await lit(t, "2026-12-23T20:00:00+01:00", { screenTimes: DAY });
+    await d.dark("dark");
+    await d.mode("play");
+    await d.shows("on by hand");
+    const level = await slowPatch(d, "PUT", "/brightness", '{"override":50}');
+    const stop = v1 ? d.stack.api("/api/mode", { method: "POST", body: { deviceName: "pixoo-t", mode: "stop", output: "drive" } }) : d.stack.api("/api/v2/devices/pixoo-t/mode", { method: "PUT", body: { mode: "stop", output: "drive" } });
+    await d.dark("dark at once");
+    await d.stack.app.modules.config.updateDevice("pixoo-t", (/** @type {any} */ device) => { device.output = "shadow"; });
+    await waitFor(() => d.view().desired.output === "shadow", "preview only");
+    level.end();
+    await level.status;
+    assert.equal((await stop).status, 200);
+    assert.deepEqual([d.view().desired.mode.value, d.view().screenTimes?.now], ["stop", "off"]);
+  }
+});
 
 test("screen times: a stop counts for the minute it was given in, also when a change of the display kept it waiting over the start or the end of the hours", async (t) => {
   for (const [given, turn, kept] of /** @type {const} */ ([

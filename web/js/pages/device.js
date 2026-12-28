@@ -105,7 +105,7 @@ let filledFor = "";
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
  * `was`: what was saved when it was typed, or what someone else saved since, once the page has `told` it.
- * `switched`: hours, and the screen times were turned on or off here since: they go with them.
+ * `switched`: hours, and the screen times were turned on or off here since, or saved with them: they go with that.
  * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean, switched?: boolean}>}
  */
 const typed = new Map();
@@ -339,7 +339,11 @@ function patch(field, value) {
         resource: `device:${device}`,
         key,
         body: next === undefined ? patchBody(field, value) : { screenTimes: pairOf(next), replaces: pairOf(saved ?? seen) },
-      }).catch((error) => {
+      }).then((answer) => {
+        // Turned on with them: they are saved.
+        if (hours) hours.switched = true;
+        return answer;
+      }, (error) => {
         // Told what someone else saved: "Save mine instead" replaces exactly that.
         if (held && error.code === "changed_meanwhile") {
           held.was = pairText(error.extra.screenTimes);
@@ -773,8 +777,8 @@ function drawFields(state, view) {
       const mine = typed.get(slot);
       const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (!mine.sent || own.busy || own.failure));
       /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !stays;
-      // Turned off here, and not answered yet: a refusal brings them back. Turned on with half a time there: then the hours that were saved with it stand there. Not sent yet: they stay, also when someone else saves the same.
-      if ((!stays && !(mine && switching)) || (mine?.switched && !switching) || (!own.busy && mine?.sent && mine.value === savedText(view, field))) {
+      // Turned off here, and not answered yet: a refusal brings them back. Turned on, with them or with half a time there: then the hours that were saved with it stand there. That someone else saved the same is no reason: the page may not know yet what came after that.
+      if ((!stays && !(mine && switching)) || (mine?.switched && !switching)) {
         typed.delete(slot);
         forgetIdle((key) => key === slot);
       }
@@ -1167,7 +1171,9 @@ function commit(known, input) {
     return;
   }
   const value = isSwitch(known) ? /** @type {HTMLInputElement} */ (input).checked : known === "pollMs" ? pollMsOf(input.value) : input.value.trim();
-  const same = isSwitch(known) || known === "pollMs" ? value === savedField(view, known) : value === savedText(view, known);
+  // Told by a refusal what is saved: the page may still show what was before that.
+  const held = typed.get(String(slotOf(known, view)));
+  const same = isSwitch(known) || known === "pollMs" ? value === savedField(view, known) : value === (held?.told ? held.was : savedText(view, known));
   if (same) unedited(known, view);
   else patch(known, value);
 }

@@ -884,6 +884,8 @@ test("PIXD-223: a black picture that is not wanted any more is not sent, also wh
   const ng = createAwtrixNgDriver({ name: "n", address: "ng.invalid", clock: systemClock(), logger }); t.after(() => ng.close());
   await ng.blank(() => asked.length === 0);
   assert.deepEqual(asked.splice(0), ["/api/v1/apps/pushed/pixdcon_n"]);
+  await ng.reclaim();
+  assert.ok(!asked.splice(0).includes("/api/v1/apps/active"), "nor when the display is taken back before its next picture");
   await ng.blank();
   assert.deepEqual(asked, ["/api/v1/apps/pushed/pixdcon_n", "/api/v1/apps/active"]);
 });

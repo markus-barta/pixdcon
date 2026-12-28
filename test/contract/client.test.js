@@ -9499,7 +9499,7 @@ const R4_INVENTORY = [
   "web/js/pages/device.js · act · ops failed · page state",
   "web/js/pages/device.js · act · await · store",
   // PIXD-221: the draft a request took, captured when it was sent, and nothing else.
-  "web/js/pages/device.js · patch · .catch · page state",
+  "web/js/pages/device.js · patch · .then · page state",
   // Its turn after the change of the screen times on its way.
   "web/js/pages/device.js · inTurn · .then · none",
   "web/js/pages/device.js · inTurn · .then · none",
@@ -9865,7 +9865,10 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // Old: 5b95321d26d5d61b4a19d0a348f39158523d238b2c39beb41024bb33b6db6395
   // Together with PIXD-209: its 434 and the five above, no other row changed.
   // Old: 25b52c928cb35e8ffb1a17b36960355dd80945de8bee58254ced67ad533f21c9
-  assert.equal(digest, "acc704c65d18dde7b28032980a81cc0f30e258cf411ada51697d7c2a18436b48", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // PIXD-223 review 11: 439 -> 440 writers. patch hours.switched once more (the captured draft of the hours: the screen
+  // times were turned on with it, so it is saved). Witness: "screen times (PIXD-223): hours the screen times were turned on with …".
+  // Old: acc704c65d18dde7b28032980a81cc0f30e258cf411ada51697d7c2a18436b48
+  assert.equal(digest, "83dc2bbe43151ca4420122de3b7b0bab28ae309fc9ca47e330c0befd4b6ae69a", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17182,6 +17185,61 @@ test("screen times (PIXD-223): hours still being typed stay when someone else sa
     await d.until("20:00");
     assert.deepEqual(d.patches().map((/** @type {any} */ call) => call.body), [{ screenTimes: { from: "06:30", to: "20:00" }, replaces: { from: "06:30", to: "18:00" } }]);
   } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): hours that were refused stay with their refusal when someone else saved the same just before, and the page does not know yet what came after that", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  try {
+    await d.until("20:00");
+    d.event({ from: "06:30", to: "20:00" });
+    await settle();
+    d.patches().at(-1).answer(409, { code: "changed_meanwhile", error: "Others were saved", screenTimes: { from: "08:00", to: "21:00" } });
+    await settle();
+    d.event({ from: "08:00", to: "21:00" });
+    await settle();
+    assert.equal(d.to.value, "20:00");
+    assert.match(d.mark(), /Save mine instead/);
+  } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): Save mine instead sends the hours also while the page still shows the same ones, from before those the refusal named", async () => {
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  try {
+    await d.until("20:00");
+    d.event({ from: "06:30", to: "20:00" });
+    await settle();
+    d.patches().at(-1).answer(409, { code: "changed_meanwhile", error: "Others were saved", screenTimes: { from: "08:00", to: "21:00" } });
+    await settle();
+    click(d.root.querySelector('[data-act="field-retry"][data-for="screenHours"]'));
+    await settle();
+    assert.deepEqual(d.patches().at(-1).body, { screenTimes: { from: "06:30", to: "20:00" }, replaces: { from: "08:00", to: "21:00" } });
+    d.event({ from: "08:00", to: "21:00" });
+    await settle();
+    assert.equal(d.to.value, "20:00");
+  } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): hours the screen times were turned on with are saved, whether they were sent before or not: what someone else saves then stands there", async () => {
+  for (const sent of [false, true]) {
+    const d = hoursPane({ from: "06:30", to: "18:00" });
+    try {
+      typeInto(d.to, "20:00");
+      d.event(null);
+      await settle();
+      if (sent) {
+        await d.until("20:00");
+        d.patches().at(-1).answer(409, { code: "changed_meanwhile", error: "The screen times are off by now", screenTimes: null });
+        await settle();
+      }
+      await d.flip(true);
+      assert.deepEqual(d.patches().at(-1).body, { screenTimes: { from: "06:30", to: "20:00" }, replaces: null });
+      await d.answer(d.patches().at(-1), { from: "06:30", to: "20:00" });
+      assert.deepEqual([d.row.hidden, d.to.value, d.mark()], [false, "20:00", ""]);
+      d.event({ from: "08:00", to: "21:00" });
+      await settle();
+      assert.deepEqual([d.to.value, d.mark()], ["21:00", ""]);
+    } finally { await d.end(); }
+  }
 });
 
 test("screen times (PIXD-223): turned on with half a time there: the hours that are saved with it stand there, and the next Off is meant for them", async () => {

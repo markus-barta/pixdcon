@@ -63,8 +63,9 @@ export function createAwtrixNgDriver(options) {
   /** @param {Record<string, unknown>} payload @param {() => boolean} [wanted] asked again once the app is there: something else may have been chosen meanwhile */
   async function push(payload, wanted = () => true) {
     await transport.request(pushedPath, payload, undefined, "PUT");
-    hasApp = true;
-    if (!wanted()) return;
+    // Not wanted any more: nothing may switch to it before it has its next picture.
+    hasApp = wanted();
+    if (!hasApp) return;
     try { await transport.request("/api/v1/apps/active", { name: appName, fast: true }, undefined, "PUT"); }
     catch (error) { transport.ready = false; options.logger.warn(`[UlanziNgDriver] switchToApp failed: ${String(error)}`); }
   }

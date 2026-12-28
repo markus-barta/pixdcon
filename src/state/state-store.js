@@ -753,6 +753,15 @@ export class StateStore extends EventEmitter {
    */
   async setMode(name, mode, press = this.pressMode(name, mode), given = this.given(name)) {
     return this.command(name, async () => {
+      // Outside its screen times (PIXD-221) a stop only makes the display dark
+      // again: kept as a stop, it would hold it dark in the morning as well.
+      // pressMode() did that already, so no change of the output refuses it now.
+      if (press && !press.hand) {
+        this.stillGiven(name, given);
+        // Not kept itself; but it may end a play whose write failed.
+        if (given.output === "drive") await this.deps.kept?.flush();
+        return this.view(name);
+      }
       this.sameOutput(name, given);
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
@@ -764,14 +773,6 @@ export class StateStore extends EventEmitter {
       const at = new Date(this.deps.clock.now()).toISOString();
       const repeatedPlay =
         mode === "play" && state.desired.mode.value === "play";
-      // Outside its screen times (PIXD-221) a stop only makes the display dark
-      // again: kept as a stop, it would hold it dark in the morning as well.
-      if (press && !press.hand) {
-        // Not kept itself; but it may end a play whose write failed.
-        if (state.runtime.output.mode === "drive")
-          await this.deps.kept?.flush();
-        return this.view(name);
-      }
       await this.deps.overlays.publishControl(name, { mode });
       this.stillCurrent(name, state.incarnation);
       if (
