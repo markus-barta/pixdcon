@@ -86,7 +86,7 @@ export function createAwtrixNgDriver(options) {
       if (!transport.ready) await initialize();
       await push(output.kind === "frame" ? bitmap(output.frame) : translateApp(output.app, warn));
     }),
-    blank: () => transport.queue(() => push(bitmap({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3) }))),
+    blank: (wanted = () => true) => transport.queue(async () => { if (wanted()) await push(bitmap({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3) })); }),
     setBrightness: (native) => transport.queue(async () => {
       await transport.request("/api/v1/settings", { brightness: brightness(native, 0, 255) }, undefined, "PATCH");
     }),
@@ -98,6 +98,7 @@ export function createAwtrixNgDriver(options) {
       await switchTo(mode.app);
     }),
     reclaim: () => transport.queue(async () => {
+      transport.taken();
       await transport.request("/api/v1/display", { power: true }, undefined, "PATCH");
       await initialize();
       // A fresh display (or one that restarted) has no pushed app; show() creates it before selecting it.

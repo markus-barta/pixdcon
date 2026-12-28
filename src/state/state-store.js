@@ -686,6 +686,17 @@ export class StateStore extends EventEmitter {
   }
 
   /**
+   * As given(), for a command that says only in its body which display it is
+   * for: called when it comes in, asked for the display once that is known.
+   *
+   * @returns {(name: string) => Given}
+   */
+  givenToOne() {
+    const all = new Map([...this.states.keys()].map((name) => [name, this.given(name)]));
+    return (name) => all.get(name) ?? unknownDevice(name);
+  }
+
+  /**
    * @param {string} name @param {Given} given
    * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 device_replaced
    */
@@ -938,10 +949,7 @@ export class StateStore extends EventEmitter {
 
   /** @param {string} name @returns {DeviceState} */
   require(name) {
-    const state = this.states.get(name);
-    if (!state)
-      throw new HttpError(404, "unknown_device", `Unknown device: ${name}`);
-    return state;
+    return this.states.get(name) ?? unknownDevice(name);
   }
 
   /** @param {string} name @param {number} incarnation */
@@ -1270,4 +1278,9 @@ function skeletonRead(read, fallback) {
     if (error instanceof NotImplementedError) return fallback;
     throw error;
   }
+}
+
+/** @param {string} name @returns {never} */
+function unknownDevice(name) {
+  throw new HttpError(404, "unknown_device", `Unknown device: ${name}`);
 }

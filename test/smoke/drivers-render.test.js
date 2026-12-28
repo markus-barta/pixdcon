@@ -6,6 +6,7 @@ import { startFakePixoo } from "../../dev/fake-pixoo.js";
 import { DeviceError, SceneError } from "../../src/core/errors.js";
 import { createPixooDriver } from "../../src/drivers/pixoo-driver.js";
 import { AWTRIX_CLEANUP_RETRY_MS, createAwtrixDriver, screenToFrame } from "../../src/drivers/awtrix-driver.js";
+import { createAwtrixNgDriver } from "../../src/drivers/awtrix-ng-driver.js";
 import { systemClock, manualClock } from "../../src/core/clock.js";
 import { HealthModel } from "../../src/health/health-model.js";
 import { TelemetryCollector } from "../../src/health/telemetry.js";
@@ -438,6 +439,17 @@ test("PIXD-223: what is asked for while a display is being taken back, or made b
   held.resolve(undefined); await flush();
   assert.deepEqual(back.calls.filter((call) => call.op === "brightness").map((call) => call.value), [48]);
 
+  // A built-in mode is there at once, also when the display takes no level just now.
+  const clock = loopRig(t, { target: { brightnessOverride: 48 }, delay: 1_000 }); await flush();
+  held = deferred();
+  clock.options.held = held.promise;
+  clock.calls.length = 0;
+  clock.loop.apply({ mode: "play" }); await flush();
+  clock.options.brightnessError = new DeviceError("refused");
+  clock.loop.apply({ scene: "builtin:clock" });
+  held.resolve(undefined); await flush();
+  assert.deepEqual(clock.calls.map((call) => call.op).filter((op) => op !== "release"), ["reclaim", "builtin"]);
+
   const black = loopRig(t, { target: { scene: null } }); await flush();
   black.loop.apply({ mode: "stop" }); await flush();
   held = deferred();
@@ -815,6 +827,51 @@ test("drivers in order: a request that timed out is reported once; its late answ
     await assert.rejects(driver.init(), (error) => error instanceof DeviceError && error.timeout);
     finish(); await flush(); assert.equal(driver.ready, false);
   }
+});
+
+test("PIXD-223: what counts as unanswered: no refusal, also when the rest of it never comes, nothing that was not sent, nothing from before the display was taken back", async (t) => {
+  /** What the server does with a request. @type {(res: import('node:http').ServerResponse, req: import('node:http').IncomingMessage) => void} */
+  let answer = (res) => res.destroy();
+  let asked = 0;
+  const server = createServer((req, res) => { asked += 1; req.resume(); answer(res, req); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(null)));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = `127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`;
+  const ok = (/** @type {import('node:http').ServerResponse} */ res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); };
+  const half = (/** @type {number} */ status, /** @type {boolean} */ cut) => (/** @type {import('node:http').ServerResponse} */ res) => { res.writeHead(status, { "Content-Length": "10" }); res.write("x", () => { if (cut) setTimeout(() => res.destroy(), 20); }); };
+  for (const make of [createPixooDriver, createAwtrixDriver, createAwtrixNgDriver]) {
+    const driver = make({ name: "x", address, clock: systemClock(), logger, timeoutMs: 200 }); t.after(() => driver.close());
+    for (const [what, how, counted] of /** @type {Array<[string, typeof answer, number]>} */ ([
+      ["refused, and cut off", half(404, true), 0], ["refused, and never ended", half(404, false), 0],
+      ["cut off", half(200, true), 1], ["never ended", half(200, false), 2], ["no answer", (res) => res.destroy(), 3],
+    ])) {
+      answer = how;
+      await assert.rejects(driver.readTelemetry(), DeviceError);
+      assert.equal(driver.unanswered, counted, what);
+    }
+    // Missed while the display's take-back waits behind it: made up for by that.
+    answer = (res) => { answer = ok; res.destroy(); };
+    const [missed, taken] = await Promise.allSettled([driver.readTelemetry(), driver.reclaim()]);
+    assert.deepEqual([missed.status, taken.status, driver.unanswered], ["rejected", "fulfilled", 0]);
+    if (!driver.notify) continue;
+    const before = asked;
+    await assert.rejects(driver.notify({ text: 1n }), DeviceError);
+    assert.deepEqual([driver.unanswered, asked - before], [0, 0], "never sent");
+  }
+});
+
+test("PIXD-223: a black picture that is not wanted any more is not sent, also when that turns out right before it", async (t) => {
+  const r = await rig(t, { start: false });
+  const driver = createPixooDriver({ name: "p", address: r.pixoo.address, clock: systemClock(), logger }); t.after(() => driver.close()); await driver.init();
+  const sent = () => r.pixoo.state().requests;
+  let from = sent().length;
+  await driver.blank(() => false);
+  assert.deepEqual(sent().slice(from), []);
+  from = sent().length;
+  await driver.blank(() => sent().length === from);
+  assert.deepEqual(sent().slice(from), ["Draw/ResetHttpGifId"]);
+  await driver.blank();
+  assert.equal(sent().at(-1), "Draw/SendHttpGif");
 });
 
 test("health timers: the 1 s re-derive and the probe only move a display towards stale and offline by the clock; only an accepted frame or an answered probe moves it back", async () => {

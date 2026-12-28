@@ -17659,6 +17659,25 @@ test("screen times (PIXD-223): hours still being typed when someone else turns t
   } finally { await d.end(); }
 });
 
+test("screen times (PIXD-223): turned on with half a time there: the hours that are saved with it stand there, and the next Off is meant for them", async () => {
+  const first = { from: "07:00", to: "22:00" };
+  const d = hoursPane({ from: "06:30", to: "18:00" });
+  try {
+    typeInto(d.to, "");
+    d.event(null);
+    await settle();
+    assert.deepEqual([d.row.hidden, d.to.value], [false, ""]);
+    await d.flip(true);
+    assert.deepEqual(d.patches().at(-1).body, { screenTimes: first, replaces: null });
+    d.event(first);
+    await settle();
+    await d.answer(d.patches().at(-1), first);
+    assert.deepEqual([d.row.hidden, d.to.value, d.mark()], [false, "22:00", ""]);
+    await d.flip(false);
+    assert.deepEqual(d.patches().at(-1).body, { screenTimes: null, replaces: first });
+  } finally { await d.end(); }
+});
+
 test("screen times (PIXD-223): turned on again while the hours typed here are still on their way: with these, once, and their refusal is not left behind", async () => {
   const d = hoursPane({ from: "06:30", to: "18:00" });
   try {

@@ -52,12 +52,13 @@ export function createPixooDriver(options) {
     await post({ Command: "Channel/SetIndex", SelectIndex: 3 });
     transport.ready = true;
   }
-  /** @param {import('../types.js').Frame} frame */
-  async function send(frame) {
+  /** @param {import('../types.js').Frame} frame @param {() => boolean} [wanted] */
+  async function send(frame, wanted = () => true) {
     const copy = copyFrame(frame, 64, 64);
     if (!transport.ready) await initialize();
     try { await post({ Command: "Draw/ResetHttpGifId" }); }
     catch (error) { options.logger.warn(`[PixooDriver] reset failed: ${String(error)}`); }
+    if (!wanted()) return;
     picId = picId % 9999 + 1;
     await post({ Command: "Draw/SendHttpGif", PicNum: 1, PicWidth: 64, PicHeight: 64, PicOffset: 0, PicID: picId, PicSpeed: 1000, PicData: Buffer.from(copy.rgb).toString("base64") });
   }
@@ -74,7 +75,7 @@ export function createPixooDriver(options) {
       if (output.kind !== "frame") throw new DeviceError("Pixoo requires an RGB frame");
       await send(output.frame);
     }),
-    blank: () => transport.queue(() => send({ width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3) })),
+    blank: (wanted = () => true) => transport.queue(async () => { if (wanted()) await send({ width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3) }, wanted); }),
     setBrightness: (native) => transport.queue(async () => { await post({ Command: "Channel/SetBrightness", Brightness: brightness(native, 1, 100) }); }),
     setPower: (on) => transport.queue(async () => { await post({ Command: "Channel/OnOffScreen", OnOff: on ? 1 : 0 }); }),
     selectChannel: (index) => transport.queue(async () => { await post({ Command: "Channel/SetIndex", SelectIndex: index }); }),
@@ -84,7 +85,7 @@ export function createPixooDriver(options) {
       await post({ Command: "Channel/OnOffScreen", OnOff: key === "builtin:black" ? 0 : 1 });
       if (mode.channel !== undefined) await post({ Command: "Channel/SetIndex", SelectIndex: mode.channel });
     }),
-    reclaim: () => transport.queue(async () => { await post({ Command: "Channel/OnOffScreen", OnOff: 1 }); await initialize(); }),
+    reclaim: () => transport.queue(async () => { transport.taken(); await post({ Command: "Channel/OnOffScreen", OnOff: 1 }); await initialize(); }),
     readTelemetry: (readOptions) => transport.queue(async () => {
       const data = await post({ Command: "Channel/GetAllConf" }, readOptions?.signal);
       return { reachable: true, brightness: data.Brightness ?? null, cur_clock_id: data.CurClockId ?? null };

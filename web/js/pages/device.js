@@ -773,8 +773,8 @@ function drawFields(state, view) {
       const mine = typed.get(slot);
       const stays = Boolean(view.screenTimes) || Boolean(mine && !mine.switched && (!mine.sent || own.busy || own.failure));
       /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !stays;
-      // Turned off here, and not answered yet: a refusal brings them back.
-      if ((!stays && !(mine && switching)) || (!own.busy && mine?.value === savedText(view, field))) {
+      // Turned off here, and not answered yet: a refusal brings them back. Turned on with half a time there: then the hours that were saved with it stand there.
+      if ((!stays && !(mine && switching)) || (mine?.switched && !switching) || (!own.busy && mine?.value === savedText(view, field))) {
         typed.delete(slot);
         forgetIdle((key) => key === slot);
       }

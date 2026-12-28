@@ -57,10 +57,10 @@ export const inOrder = (deps, device, command) =>
  * @param {{state: import("../state/state-store.js").StateStore}} deps
  * @param {string} device
  * @param {() => Promise<{mode: unknown, output?: unknown}>} read the mode asked for, and the output it was given to when the client says that: "drive" for the display, "shadow" for its preview. It may have been changed while the request was on its way
+ * @param {import("../state/state-store.js").Given} [came] when it came in, if that was before this call
  * @returns {Promise<import("../types.js").DeviceView>}
  */
-export async function modeCommand(deps, device, read) {
-  const came = deps.state.given(device);
+export async function modeCommand(deps, device, read, came = deps.state.given(device)) {
   const { done } = await inOrder(deps, device, async () => {
     const { mode: asked, output } = await read();
     if (typeof asked !== "string" || !["play", "pause", "stop"].includes(asked))

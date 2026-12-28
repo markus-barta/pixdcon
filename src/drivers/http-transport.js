@@ -35,6 +35,10 @@ export function createTransport(options, label) {
    */
   async function request(path, body, signal, method) {
     if (closed || signal?.aborted) throw new DeviceError(`${label} HTTP cancelled`, { device: options.name, op: path });
+    // Before anything is on its way: what cannot be written was never sent.
+    const payload = body === undefined || typeof body === "string" ? body : JSON.stringify(body);
+    /** The display said no: it is there, also when the rest of that answer does not come. */
+    let refused = false;
     const deadline = new AbortController();
     const abort = new AbortController();
     const combined = AbortSignal.any([lifetime.signal, abort.signal, ...(signal ? [signal] : [])]);
@@ -47,7 +51,7 @@ export function createTransport(options, label) {
     const expired = options.clock.sleep(timeoutMs, deadline.signal).then((elapsed) => {
       if (!elapsed) return new Promise(() => {});
       abort.abort();
-      unanswered += 1;
+      if (!refused) unanswered += 1;
       throw new DeviceError(`${label} HTTP timeout after ${timeoutMs}ms`, {
         device: options.name, op: path, timeout: true,
       });
@@ -60,12 +64,13 @@ export function createTransport(options, label) {
           response = await fetch(`http://${options.address}${path}`, {
             method: method ?? (body === undefined ? "GET" : "POST"),
             headers: { "Content-Type": "application/json" },
-            body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
+            body: payload,
             signal: combined,
           });
+          refused = !response.ok;
           text = await response.text();
         } catch (error) {
-          if (!combined.aborted) unanswered += 1;
+          if (!combined.aborted && !refused) unanswered += 1;
           throw error;
         }
         if (!response.ok) throw new DeviceError(`${label} HTTP ${response.status}`, { device: options.name, op: path });
@@ -84,6 +89,8 @@ export function createTransport(options, label) {
     get ready() { return ready; },
     set ready(value) { ready = value && !closed; },
     get unanswered() { return unanswered; },
+    /** The display is being taken back: what it missed until now is made up for by that. */
+    taken() { unanswered = 0; },
     async close() { closed = true; ready = false; lifetime.abort(); },
   };
 }

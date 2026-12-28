@@ -662,19 +662,30 @@ test("a mode or a change given to a display that is not there is refused, also w
   const d = await lit(t, "2026-12-23T14:00:00+01:00");
   const base = new URL(d.stack.base);
   const ask = (/** @type {string} */ method, /** @type {string} */ path, /** @type {string} */ body) => {
-    const it = request({ host: base.hostname, port: base.port, path: `/api/v2/devices/late${path}`, method, headers: { "content-type": "application/json", "content-length": body.length } });
+    const it = request({ host: base.hostname, port: base.port, path, method, headers: { "content-type": "application/json", "content-length": body.length } });
     const status = new Promise((resolve, reject) => it.on("response", (answer) => resolve(answer.resume().statusCode)).on("error", reject));
     it.write(body.slice(0, 5));
     return { status, end: () => it.end(body.slice(5)) };
   };
-  const asked = [ask("PUT", "/mode", '{"mode":"stop"}'), ask("PATCH", "", '{"comment":"x"}')];
+  const asked = [ask("PUT", "/api/v2/devices/late/mode", '{"mode":"stop"}'), ask("PATCH", "/api/v2/devices/late", '{"comment":"x"}'), ask("POST", "/api/mode", '{"deviceName":"late","mode":"stop"}')];
   await new Promise((resolve) => setTimeout(resolve, 100));
   const { config, state } = d.stack.app.modules;
   await config.addDevice({ name: "late", type: "ulanzi", ip: d.stack.awtrix.address });
   await waitFor(() => state.get("late"), "set up");
   for (const each of asked) each.end();
-  assert.deepEqual(await Promise.all(asked.map(({ status }) => status)), [404, 404]);
+  assert.deepEqual(await Promise.all(asked.map(({ status }) => status)), [404, 404, 404]);
   assert.deepEqual([state.view("late").desired.mode.value, state.view("late").comment, state.deps.kept?.get("late")], ["play", "", null]);
+
+  // The older request names no output: it is meant for the one the display had when it came in.
+  await config.updateDevice("late", (device) => { device.output = "shadow"; });
+  await waitFor(() => state.get("late")?.runtime.output.mode === "shadow", "preview only");
+  const preview = ask("POST", "/api/mode", '{"deviceName":"late","mode":"stop"}');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await config.updateDevice("late", (device) => { device.output = "drive"; });
+  await waitFor(() => state.get("late")?.runtime.output.mode === "drive", "driven again");
+  preview.end();
+  assert.equal(await preview.status, 409);
+  assert.equal(state.view("late").desired.mode.value, "play");
 });
 
 /** @param {any} d what modes.json says of the display */

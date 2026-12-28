@@ -157,8 +157,6 @@ export class RenderLoop {
     this.dark = !!deps.device.screenTimes;
     /** That stop was this loop's: the picture on the display may be the one from before it (PIXD-223). */
     this.stopped = false;
-    /** driver.unanswered before a scene last took the display: more by now, and it may have started anew meanwhile (PIXD-223). */
-    this.heard = this.driver.unanswered;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
@@ -517,8 +515,7 @@ export class RenderLoop {
                 // A Pixoo draws on the channel init() selects; an Ulanzi's init() does more than that, and its picture needs none.
                 try {
                   if (this.deps.device.type === "pixoo") await this.driver.init();
-                  // Something else may be wanted by now.
-                  if (this.running && version === this.version) await this.driver.blank();
+                  await this.driver.blank(() => this.running && version === this.version);
                 } catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: not black before it is on: ${String(error)}`); }
                 if (!this.running || version !== this.version) continue;
               }
@@ -537,15 +534,14 @@ export class RenderLoop {
             this.report({ phase: this.instance ? "running" : "starting", nextRetryAt: null });
             // Also after a request it missed that nobody saw here: a frame that was waiting behind that one makes the driver
             // ready again, and would be drawn on a display that is off or shows its own (PIXD-223).
-            if (this.reinit || !this.driver.ready || this.driver.unanswered !== this.heard) {
+            if (this.reinit || !this.driver.ready || this.driver.unanswered) {
               // The screen goes on here: a stop that comes before the first frame is out has to turn it off again.
               this.quietKey = "";
-              this.heard = this.driver.unanswered;
+              // Until it is done: what is asked for meanwhile, a pause for one, begins with it again.
+              this.reinit = true;
               await this.driver.reclaim();
-              // Also when something else was asked for meanwhile: the display may have lost its level.
-              this.appliedNative = null;
               if (!this.running || version !== this.version) continue;
-              this.reinit = this.dark = false;
+              this.reinit = this.dark = false; this.appliedNative = null;
               this.deps.health.contactOk(this.deps.device.name);
               await this.applyBrightness();
             }

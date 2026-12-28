@@ -201,7 +201,7 @@ export const V1_ROUTES = Object.freeze([
     summary: "Play, pause or stop a device",
     body: "{deviceName, mode}",
     ok: "{ok: true}",
-    errors: "400 invalid mode, 404 unknown device (fix), 503 mqtt_offline",
+    errors: "400 invalid mode, 404 unknown device (fix), 409 device_replaced or output_changed while the request was on its way (PIXD-223), 503 mqtt_offline",
     rows: "A-152, C-072",
   },
   {
@@ -509,9 +509,10 @@ export function registerV1Routes(server, deps) {
       return { ok: true };
     },
     "POST /api/mode": async (ctx) => {
+      const given = deps.state.givenToOne();
       const body = await ctx.body();
       const name = text(body.deviceName, "deviceName");
-      await modeCommand(deps, name, async () => ({ mode: body.mode }));
+      await modeCommand(deps, name, async () => ({ mode: body.mode }), given(name));
       return { ok: true };
     },
     "POST /api/brightness": async (ctx) => {

@@ -67,7 +67,7 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 - Without a broker, or with commands over MQTT off (`PIXDCON2_MQTT_CONTROL`), a Stop or a Pause by hand is kept over a restart,
   and over a while as preview only, in `.pixdcon2/modes.json` beside `config.json`, by the display's name, with its type
   and address; Play takes it out, and a display that is renamed or set up anew, or has another type or address at the next
-  start, plays. Where commands go over the broker its retained control is the one place; with screen times as well, a
+  start, plays (one that gets it while pixdcon runs stays stopped). Where commands go over the broker its retained control is the one place; with screen times as well, a
   stopped display may light up for a moment when its hours begin while the broker is still telling its store after a reconnect
 - Scenes can declare `settingsSchema`; per-device per-scene values persist in `device.sceneSettings`
 - Config file write + override (MQTT overlay) support
