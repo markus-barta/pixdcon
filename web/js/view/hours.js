@@ -23,13 +23,15 @@
 
 /** The hours a display starts with when its screen times are turned on. */
 const FIRST_HOURS = "07:00 22:00";
+/** After a save that pixdcon did not confirm: it is saved, or it is not, and the same once more settles it. */
+const AGAIN = " Save again to be sure.";
 
 /**
  * @typedef {object} HoursDraft
  * @property {boolean} switched the switch: on or off
  * @property {string} pair what stands in the two times, also half a time, and also while the switch is off
  * @property {string} over the saved value this change replaces: it stood beside the form
- * @property {boolean} sent it was sent once: it may be saved although no answer said so
+ * @property {string|null} sent what was sent last: it may be saved although no answer said so; null: nothing was sent yet
  */
 
 /** @param {{from: string, to: string}|null|undefined} times @returns {string} */
@@ -58,8 +60,8 @@ function missing(draft) {
  * @returns {HoursDraft|null} null: the form is back to what is saved
  */
 export function editHours(draft, saved, change) {
-  const next = { ...(draft ?? { switched: saved !== "", pair: saved || FIRST_HOURS, over: saved, sent: false }), ...change };
-  return !next.sent && askedHours(next) === saved ? null : next;
+  const next = { ...(draft ?? { switched: saved !== "", pair: saved || FIRST_HOURS, over: saved, sent: null }), ...change };
+  return next.sent === null && askedHours(next) === saved ? null : next;
 }
 
 /**
@@ -70,7 +72,7 @@ export function editHours(draft, saved, change) {
  * @returns {{draft: HoursDraft, body: {screenTimes: {from: string, to: string}|null, replaces: {from: string, to: string}|null}}}
  */
 export const sendHours = (draft, over) => ({
-  draft: { ...draft, over, sent: true },
+  draft: { ...draft, over, sent: askedHours(draft) },
   body: { screenTimes: hoursOf(askedHours(draft)), replaces: hoursOf(over) },
 });
 
@@ -97,7 +99,10 @@ export function hoursForm(draft, saved, { busy, failure }) {
         : saved === asked
           ? ["This is what is saved.", false]
           : failure
-            ? [`${failure}${failure.startsWith("Not confirmed") ? " Save again to be sure." : ""}`, true]
-            : ["Not saved yet.", false];
+            ? [`${failure}${failure.startsWith("Not confirmed") ? AGAIN : ""}`, true]
+            // What became of it is not known here any more: pixdcon was restarted since, for one.
+            : draft.sent === asked
+              ? [`Not confirmed.${AGAIN}`, true]
+              : ["Not saved yet.", false];
   return { switched: draft.switched, pair: draft.pair, text, bad, save: { label: other ? "Save mine instead" : "Save", over: other ? saved : draft.over, ready: !busy && !lacks } };
 }

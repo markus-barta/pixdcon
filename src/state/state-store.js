@@ -733,8 +733,9 @@ export class StateStore extends EventEmitter {
   pressMode(name, mode, given = this.given(name)) {
     this.sameOutput(name, given);
     const press = this.screenTimes.press(name, mode !== "stop", given.at);
-    if (press && !press.hand) this.compute(name);
-    return press;
+    if (!press || press.hand) return press;
+    this.compute(name);
+    return { ...press, view: this.view(name) };
   }
 
   /**
@@ -752,16 +753,16 @@ export class StateStore extends EventEmitter {
    * @throws {import("../core/errors.js").HttpError} 400 invalid_mode, 404 unknown_device, 503 mqtt_offline while a configured broker is not connected
    */
   async setMode(name, mode, press = this.pressMode(name, mode), given = this.given(name)) {
+    // Outside its screen times (PIXD-221) a stop only makes the display dark
+    // again: kept as a stop, it would hold it dark in the morning as well.
+    // pressMode() did that already, so nothing refuses it now, not even that
+    // the display is gone, or another one has its name.
+    if (press?.view) {
+      // Not kept itself; but it may end a play whose write failed.
+      if (given.output === "drive") await this.deps.kept?.flush();
+      return this.states.get(name)?.incarnation === given.incarnation ? this.view(name) : press.view;
+    }
     return this.command(name, async () => {
-      // Outside its screen times (PIXD-221) a stop only makes the display dark
-      // again: kept as a stop, it would hold it dark in the morning as well.
-      // pressMode() did that already, so no change of the output refuses it now.
-      if (press && !press.hand) {
-        this.stillGiven(name, given);
-        // Not kept itself; but it may end a play whose write failed.
-        if (given.output === "drive") await this.deps.kept?.flush();
-        return this.view(name);
-      }
       this.sameOutput(name, given);
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(

@@ -655,6 +655,32 @@ test("PIXD-223: a stop at night of a display that was turned on by hand is done 
   }
 });
 
+test("PIXD-223: that stop is answered as done also when the display is taken out meanwhile, or another one gets its name", async (t) => {
+  for (const v1 of [false, true]) for (const next of [null, "192.0.2.7"]) {
+    const d = await lit(t, "2026-12-23T20:00:00+01:00", { screenTimes: DAY });
+    await d.mode("play");
+    await d.shows("on by hand");
+    const level = await slowPatch(d, "PUT", "/brightness", '{"override":50}');
+    const stop = v1 ? d.stack.api("/api/mode", { method: "POST", body: { deviceName: "pixoo-t", mode: "stop" } }) : d.stack.api("/api/v2/devices/pixoo-t/mode", { method: "PUT", body: { mode: "stop" } });
+    await d.dark("dark at once");
+    const file = JSON.parse(await readFile(d.stack.configPath, "utf8"));
+    const old = file.devices.shift();
+    await writeFile(d.stack.configPath, JSON.stringify(file));
+    await d.stack.app.modules.config.reload();
+    if (next) {
+      file.devices.unshift({ ...old, ip: next, screenTimes: undefined });
+      await writeFile(d.stack.configPath, JSON.stringify(file));
+      await d.stack.app.modules.config.reload();
+    }
+    level.end();
+    await level.status;
+    const { status, body } = await stop;
+    assert.equal(status, 200, `${v1 ? "older" : "newer"} route, ${next ? "another one" : "gone"}`);
+    if (!v1) assert.deepEqual([body.desired.mode.value, body.screenTimes.now], ["stop", "off"], "the answer is of the one that was stopped");
+    if (next) assert.equal(d.view().desired.mode.value, "play", "the new one is not stopped");
+  }
+});
+
 test("screen times: a stop counts for the minute it was given in, also when a change of the display kept it waiting over the start or the end of the hours", async (t) => {
   for (const [given, turn, kept] of /** @type {const} */ ([
     ["2026-12-24T06:29:58+01:00", "2026-12-24T06:30:01+01:00", false],

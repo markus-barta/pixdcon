@@ -348,7 +348,7 @@ function saveHours(over) {
       request("PATCH", path(""), { resource: `device:${device}`, key, body }).then(
         (answer) => {
           // Only an answer that says so ends the draft.
-          if (hoursText(answer.body?.screenTimes) !== askedHours(sent) || answer.body?.name !== device) throw new Error("The answer does not say what is saved.");
+          if (answer.body?.name !== device || answer.body.screenTimes === undefined || hoursText(answer.body.screenTimes) !== askedHours(sent)) throw new Error("The answer does not say what is saved.");
           if (drafts.get(device) === sent) drafts.delete(device);
           return answer;
         },
@@ -584,7 +584,7 @@ function draw(state) {
   setHtml(q(".adm-hw"), `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}`);
   setHtml(
     q(".adm-chips"),
-    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}${mode.source === "times" ? `Dark until ${esc(view.screenTimes?.from ?? "")}` : "Stopped"}</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
+    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}${mode.source !== "times" ? "Stopped" : view.desired?.scene?.scene ? `Dark until ${esc(view.screenTimes?.from ?? "")}` : "Dark"}</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
   );
   drawCondition(state, view, q(".adm-cond"), frozen);
   setHtml(q(".adm-tabw"), tabsHtml(tab, view.name));
@@ -781,7 +781,7 @@ function drawHours(view, listed) {
   for (const input of [toggle, ...times]) if (input.disabled !== (busy || !listed)) input.disabled = busy || !listed;
   const row = /** @type {HTMLElement} */ (pane.querySelector('[data-key="hoursSave"]'));
   const mark = row.querySelector(".adm-mark");
-  const focused = row.contains(document.activeElement);
+  const had = row.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset : null;
   setHtml(mark, esc(form.text));
   setAttr(mark, "data-tone", form.bad ? "bad" : null);
   // Another value to replace is another button: a click that began on the one before does not count for it.
@@ -789,7 +789,11 @@ function drawHours(view, listed) {
   setAttr(row.querySelector('[data-act="hours-save"]'), "aria-disabled", form.save?.ready ? null : "true");
   setAttr(row.querySelector('[data-act="hours-revert"]'), "aria-disabled", busy ? "true" : null);
   row.hidden = !form.save;
-  if (focused && !row.contains(document.activeElement)) (/** @type {HTMLElement|null} */ (row.querySelector("button")) ?? toggle).focus();
+  if (!had || row.contains(document.activeElement)) return;
+  // The focus goes back to the button that does the same. Never to one that replaces something else than the one that had it
+  // (PIXD-223): then it goes to the times, where Enter replaces nothing that was not there before.
+  const same = [...row.querySelectorAll("button")].find((/** @type {any} */ each) => each.dataset.act === had.act && each.dataset.over === had.over);
+  (/** @type {HTMLElement|undefined} */ (same) ?? (form.save && form.switched ? times[0] : toggle)).focus();
 }
 
 /** @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen @param {boolean} mqttBlocked */
@@ -820,7 +824,7 @@ function drawMode(view, q, frozen, mqttBlocked) {
         : mode.value === "pause"
           ? `Paused${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the picture stays as it is.`
           : mode.value === "stop"
-            ? mode.source === "times" ? `Outside its screen times: ${stopped}. On again at ${esc(view.screenTimes?.from ?? "")}; Play turns it on now.` : `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
+            ? mode.source === "times" ? `Outside its screen times: ${stopped}. ${view.desired?.scene?.scene ? `On again at ${esc(view.screenTimes?.from ?? "")}; Play turns it on now.` : "Nothing is selected, so it stays dark until you choose something under Content."}` : `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
             : view.screenTimes?.now === "by_hand" ? `Turned on outside its screen times. Stop turns the ${shadow ? "preview" : "display"} dark until ${esc(view.screenTimes.from)}.` : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
   );
 }

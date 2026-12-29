@@ -9510,7 +9510,7 @@ const R4_INVENTORY = [
   "web/js/pages/device.js · act · await · store",
   // PIXD-223: a refusal of the screen times brings the display as it is by then, through the store's fence; a success ends
   // the captured draft, and only while it is still the display's. The failure text is made of the error alone.
-  "web/js/pages/device.js · saveHours · .then · store",
+  "web/js/pages/device.js · saveHours · .then · page state, store",
   "web/js/pages/device.js · saveHours · ops describe · page state, slot failure text",
   // A mode's turn after the change of the screen times on its way.
   "web/js/pages/device.js · inTurn · .then · none",
@@ -17074,6 +17074,14 @@ test("screen times (PIXD-223): a save without an answer is said, and can be sent
     await d.answer(await d.press("save"), night);
     assert.deepEqual(d.shows(), [true, "06:30 20:00", ""]);
 
+    // Off as well: an answer without the screen times does not say that they are off.
+    d.flip(false);
+    (await d.press("save")).answer(200, { name: "d1" });
+    await settle();
+    assert.match(d.shows()[2], /^Not confirmed: /);
+    assert.deepEqual(d.shows().slice(3), ["Save", "Revert"]);
+    d.flip(true);
+
     // The very order the last review found: refused, saved, the answer lost, then the hours of that refusal.
     const first = await d.save("22:00");
     await d.refuse(first, { from: "06:30", to: "21:00" });
@@ -17097,6 +17105,18 @@ test("screen times (PIXD-223): a change that is not saved outlives a restart of 
     d.type("20:00");
     d.restart(DAY_HOURS);
     assert.deepEqual(d.shows(), [true, "06:30 20:00", "Not saved yet.", "Save", "Revert"]);
+    // Sent, and what became of it is not known: also after a restart, whichever of the two comes first.
+    for (const first of ["answer", "restart"]) {
+      const lost = await d.press("save");
+      if (first === "restart") d.restart(DAY_HOURS);
+      lost.answer(500, {});
+      await settle();
+      if (first === "answer") d.restart(DAY_HOURS);
+      assert.deepEqual(d.shows(), [true, "06:30 20:00", "Not confirmed. Save again to be sure.", "Save", "Revert"], first);
+    }
+    d.type("20:15");
+    assert.equal(d.shows()[2], "Not saved yet.", "that was not sent");
+    d.type("20:00");
     const cut = await d.press("save");
     d.restart({ from: "08:00", to: "21:00" });
     cut.answer(500, {});
@@ -17107,6 +17127,40 @@ test("screen times (PIXD-223): a change that is not saved outlives a restart of 
     await d.answer(over, { from: "06:30", to: "20:00" });
     assert.deepEqual(d.shows(), [true, "06:30 20:00", ""]);
   } finally { await d.end(); }
+});
+
+test("screen times (PIXD-223): the keyboard stays on the button it was on when somebody else saves, and never lands on one that would replace that", async () => {
+  const other = { from: "08:00", to: "21:00" };
+  for (const on of ["revert", "save"]) {
+    const d = hoursPane(DAY_HOURS);
+    try {
+      d.type("20:00");
+      d.button(on).focus();
+      d.event(other);
+      assert.deepEqual(d.shows().slice(3), ["Save mine instead", "Revert"]);
+      const now = fakeDocument.activeElement;
+      assert.equal(now, on === "revert" ? d.button("revert") : d.from, on);
+      if (on === "revert") click(now);
+      else now.dispatchEvent(Object.assign(new FakeEvent("keydown"), { key: "Enter" }));
+      await settle();
+      assert.equal(d.patches().length, 0, "nothing of theirs is replaced");
+      if (on === "revert") continue;
+      // Chosen on purpose, it keeps the keyboard while it is sent and after a failure; saved, the switch has it.
+      d.button("save").focus();
+      const mine = await d.press("save");
+      assert.equal(fakeDocument.activeElement, d.button("save"));
+      mine.answer(500, {});
+      await settle();
+      assert.equal(fakeDocument.activeElement, d.button("save"));
+      await d.answer(await d.press("save"), { from: "06:30", to: "20:00" });
+      assert.equal(fakeDocument.activeElement, d.toggle);
+      // Without the times on the page: the switch.
+      d.flip(false);
+      d.button("save").focus();
+      d.event(other);
+      assert.equal(fakeDocument.activeElement, d.toggle);
+    } finally { await d.end(); }
+  }
 });
 
 test("screen times (PIXD-221): the Mode line says why the display is dark, and Stop by hand in the dark hours needs no broker", async () => {
@@ -17138,6 +17192,12 @@ test("screen times (PIXD-221): the Mode line says why the display is dark, and S
     assert.match(hint(), /^Stopped since /);
     assert.equal(stop.disabled, true);
 
+    // Nothing selected: neither the morning nor Play turns it on.
+    const night = made(epoch, { from: "06:30", to: "18:00", now: "off" }, { value: "stop", source: "times" });
+    night.desired.scene = { ...night.desired.scene, scene: null, source: "fallback" };
+    event(night);
+    assert.equal(hint(), "Outside its screen times: the display is dark. Nothing is selected, so it stays dark until you choose something under Content.");
+    assert.doesNotMatch(root.querySelector(".adm-chips").textContent, /until/);
     // Nothing selected after a stop: Play has nothing to show.
     for (const mode of ["play", "pause"]) {
       const empty = made(epoch, null, { value: mode, source: "ui" }, { stopped: true });
@@ -17184,6 +17244,8 @@ test("PIXD-223: a broker that takes no commands for displays locks nothing when 
       assert.ok(buttons.length >= 5);
       assert.deepEqual([...new Set(buttons.map((button) => button.disabled))], [locked], String(mqttControl));
       assert.equal(buttons[0].getAttribute("title") === "Needs MQTT, which is offline", locked);
+      const { healthTitle, pageCondition } = await import(new URL("../../web/js/view/model.js", import.meta.url).href);
+      for (const said of [pageCondition(r4State()), healthTitle(r4State())]) assert.match(said.text, locked ? /pausing, brightness and overrides wait for MQTT$/ : /the displays and their controls keep working; values from MQTT wait for it$/);
     } finally { await d.end(); }
   }
 });

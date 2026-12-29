@@ -42,7 +42,7 @@
  * @property {AbortController|null} wake
  */
 
-/** A mode command given in the dark hours; hand null: a stop, which has done all it does. @typedef {{hand: Hand|null}} Press */
+/** A mode command given in the dark hours; hand null: a stop, which has done all it does, with the display as it left it. @typedef {{hand: Hand|null, view?: import("../types.js").DeviceView}} Press */
 
 const MINUTE_MS = 60_000;
 

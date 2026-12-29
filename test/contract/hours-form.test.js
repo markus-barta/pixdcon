@@ -44,7 +44,7 @@ function steps(w, pairs, most) {
       const mine = { switched: form.switched, pair: form.pair || "07:00 22:00", ...change };
       // Set back to what is shown as saved, and never sent: there is nothing of the person's left.
       out.push([what, { ...w, draft, failure: null, mine: draft ? mine : null }]);
-      if (!draft) assert.ok(!w.draft?.sent && (mine.switched ? mine.pair : OFF) === w.page, `${what}: the change is gone although something else is saved`);
+      if (!draft) assert.ok((w.draft?.sent ?? null) === null && (mine.switched ? mine.pair : OFF) === w.page, `${what}: the change is gone although something else is saved`);
     };
     edit(form.switched ? "turn off" : "turn on", { switched: !form.switched });
     if (form.switched) for (const pair of pairs) if (pair !== form.pair) edit(`type ${pair}`, { pair });
@@ -77,6 +77,7 @@ function steps(w, pairs, most) {
     out.push(answer === "saved" ? ["saved, says the answer", { ...next, draft: null, failure: null, mine: null }] : ["refused, says the answer", { ...next, failure: "Not saved." }]);
   }
   if (w.late.length < most) for (const value of [OFF, ...pairs.filter((pair) => !pair.startsWith(" "))]) if (value !== w.server) out.push([`somebody saves ${value || "off"}`, { ...w, server: value, late: [...w.late, value] }]);
+  if (w.failure) out.push(["pixdcon restarts: what became of the save is forgotten", { ...w, failure: null }]);
   if (w.late.length) out.push(["a live update", { ...w, page: w.late[0], late: w.late.slice(1), call: w.call?.skips ? { ...w.call, skips: w.call.skips - 1 } : w.call }]);
   return out;
 }
@@ -87,6 +88,8 @@ function check(w) {
   if (w.mine) {
     assert.deepEqual([form.switched, form.pair], [w.mine.switched, w.mine.pair], "what the person changed stands there until it is saved or taken back");
     assert.ok(form.save && form.text, "and the form says that it is not saved, or what became of it");
+    if (!w.call && w.failure !== "Not saved." && w.draft?.sent === (w.mine.switched ? w.mine.pair : OFF) && w.page === w.draft.over && w.page !== w.draft.sent)
+      assert.match(form.text, /^Not confirmed\. .*Save again to be sure\.$/, "what was sent as it stands here may be saved, also after a restart");
   } else assert.deepEqual([form.switched ? form.pair : OFF, form.save], [w.page, null], "nothing changed: the form shows what is saved");
   if (w.call || w.late.length) return;
   assert.equal(w.page, w.server, "the page has heard of everything");

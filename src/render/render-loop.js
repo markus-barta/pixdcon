@@ -157,6 +157,8 @@ export class RenderLoop {
     this.dark = !!deps.device.screenTimes;
     /** A stop was given, carried out or not, and nothing that was chosen has been shown since (PIXD-223). */
     this.rest = target.mode === "stop";
+    /** How many were given: a picture ends the rest of those before it, not of one that came while it was on its way. */
+    this.stops = 0;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
@@ -239,7 +241,7 @@ export class RenderLoop {
     if (playAgain) this.retry = true;
     if (sceneChanged || patch.mode !== undefined) this.pausedFrame = false;
     this.target = { ...this.target, ...patch };
-    if (this.target.mode === "stop") this.rest = true;
+    if (this.target.mode === "stop") { this.rest = true; this.stops += 1; }
     this.version += 1;
     this.sleeper?.abort();
   }
@@ -289,7 +291,9 @@ export class RenderLoop {
     const past = this.framePast || this.pastDay() !== null;
     // Before the answer: a display may show what it never confirmed.
     if (past) this.showsPast = true;
+    const stops = this.target.mode === "stop" ? null : this.stops;
     await this.driver.show(accepted);
+    if (stops === this.stops) this.rest = false;
     this.showsPast = past;
     if (!this.running) return;
     const name = this.deps.device.name;
@@ -494,7 +498,9 @@ export class RenderLoop {
           } else if (builtin) {
             if (this.quietKey !== key || this.reinit) {
               this.quietKey = "";
+              const { stops } = this;
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
+              if (stops === this.stops) this.rest = false;
               if (!this.running || version !== this.version) continue;
               if (this.dark) {
                 // As after reclaim(): a display may have lost its level while it was off.
@@ -506,9 +512,11 @@ export class RenderLoop {
               this.deps.health.contactOk(this.deps.device.name);
               // The firmware's picture replaced the past day; the stored preview would still have it.
               if (this.showsPast) this.putBlack();
-              this.quietKey = key; this.reinit = this.showsPast = this.rest = false;
+              this.quietKey = key; this.reinit = this.showsPast = false;
               this.errors = 0;
             }
+            // Also one that stayed on the display: a stop that was taken back before the loop got to it.
+            this.rest = false;
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
             // With nothing selected the display is left as it is: what is off stays off.
@@ -548,7 +556,7 @@ export class RenderLoop {
             this.framePast = this.pastDay() !== null;
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
-            this.errors = 0; this.quietKey = ""; this.rest = false; this.pausedFrame = redraws === this.redraws;
+            this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));
