@@ -1138,7 +1138,9 @@ class FakeElement extends FakeNode {
     this.replaceChildren();
     parseHtmlInto(this, String(html));
   }
+  /** What is locked does not take it, as in a browser. */
   focus() {
+    if (/** @type {any} */ (this).disabled) return;
     fakeDocument.activeElement = this;
   }
   blur() {
@@ -9510,7 +9512,7 @@ const R4_INVENTORY = [
   "web/js/pages/device.js · act · await · store",
   // PIXD-223: a refusal of the screen times brings the display as it is by then, through the store's fence; a success ends
   // the captured draft, and only while it is still the display's. The failure text is made of the error alone.
-  "web/js/pages/device.js · saveHours · .then · page state, store",
+  "web/js/pages/device.js · saveHours · .then · store",
   "web/js/pages/device.js · saveHours · ops describe · page state, slot failure text",
   // A mode's turn after the change of the screen times on its way.
   "web/js/pages/device.js · inTurn · .then · none",
@@ -9886,7 +9888,10 @@ test("r4 inventory: persistent UI state writers across imported helpers all decl
   // its next life: it names the saved value it may replace) is written by a person's edit, Save and Revert, and ended by the
   // answer to the very draft that was sent; drawHours draws it. ApiError.answer: a refusal with its position, never written again.
   // Witness: "screen times (PIXD-223): …" and test/contract/hours-form.test.js, every reachable order.
-  assert.equal(digest, "9d988073da7a23d47a2de078a86ec3c31ec21875a9d3c8435b56120d6c2555f3", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
+  // Old: 9d988073da7a23d47a2de078a86ec3c31ec21875a9d3c8435b56120d6c2555f3
+  // PIXD-223 review 14: 437 -> 440 writers. owedFocus, the display whose times get the keyboard once they are not locked any more:
+  // drawHours sets it and gives it out, mount forgets it. Witness: "screen times (PIXD-223): the keyboard stays on the button …".
+  assert.equal(digest, "02eb11d42c381906ab23bfe9e9bf9726912d6ae1b7ea5a8dca6c0688bf1874d9", "a persistent binding/object/collection writer changed: inventory its ownership and name a runtime case before accepting it");
 });
 test("r4 inventory self-test: arbitrary new persistent caches are reported even outside local render readers (r6)", () => {
   for (const name of ["newAsyncCache", "unlistedState", "anotherFeedbackStore"]) {
@@ -17076,10 +17081,12 @@ test("screen times (PIXD-223): a save without an answer is said, and can be sent
 
     // Off as well: an answer without the screen times does not say that they are off.
     d.flip(false);
-    (await d.press("save")).answer(200, { name: "d1" });
-    await settle();
-    assert.match(d.shows()[2], /^Not confirmed: /);
-    assert.deepEqual(d.shows().slice(3), ["Save", "Revert"]);
+    for (const screenTimes of [undefined, false, ""]) {
+      (await d.press("save")).answer(200, { name: "d1", screenTimes });
+      await settle();
+      assert.match(d.shows()[2], /^Not confirmed: /);
+      assert.deepEqual(d.shows().slice(3), ["Save", "Revert"]);
+    }
     d.flip(true);
 
     // The very order the last review found: refused, saved, the answer lost, then the hours of that refusal.
@@ -17159,6 +17166,19 @@ test("screen times (PIXD-223): the keyboard stays on the button it was on when s
       d.button("save").focus();
       d.event(other);
       assert.equal(fakeDocument.activeElement, d.toggle);
+      // Refused before anything was heard of the other change: the times are still locked then. They get it once they are not, but
+      // nobody is called back from another place.
+      for (const elsewhere of [false, true]) {
+        d.flip(true); d.type(elsewhere ? "19:30" : "19:00", "06:30");
+        d.button("save").focus();
+        const held = await d.press("save");
+        const note = d.root.querySelector('[data-field="room"]');
+        const theirs = elsewhere ? DAY_HOURS : { from: "09:00", to: "21:00" };
+        if (elsewhere) { d.event(theirs); note.focus(); }
+        await d.refuse(held, theirs);
+        assert.equal(d.shows()[3], "Save mine instead");
+        assert.equal(fakeDocument.activeElement, elsewhere ? note : d.from, String(elsewhere));
+      }
     } finally { await d.end(); }
   }
 });
@@ -17186,6 +17206,11 @@ test("screen times (PIXD-221): the Mode line says why the display is dark, and S
     assert.match(root.querySelector(".adm-chips").textContent, /Dark until 06:30/);
     event(made(epoch, { from: "06:30", to: "18:00", now: "by_hand" }));
     assert.equal(hint(), "Turned on outside its screen times. Stop turns the display dark until 06:30.");
+    const lone = made(epoch, { from: "06:30", to: "18:00", now: "by_hand" });
+    lone.desired.scene = { ...lone.desired.scene, scene: null, source: "fallback" };
+    event(lone);
+    assert.equal(hint(), "Turned on outside its screen times. Stop turns the display dark.");
+    event(made(epoch, { from: "06:30", to: "18:00", now: "by_hand" }));
     applyDefaultEvent({ type: "mqtt", epoch, seq: seq++, stream, data: { state: "offline", url: "mqtt://broker:1883", since: at("18:42:06"), connection: 1, lastError: null, settled: false } });
     assert.deepEqual([play.disabled, stop.disabled], [true, false], "pixdcon makes it dark again without the broker");
     event(made(epoch, { from: "06:30", to: "18:00", now: "on" }, { value: "stop", source: "ui" }));
@@ -17246,6 +17271,10 @@ test("PIXD-223: a broker that takes no commands for displays locks nothing when 
       assert.equal(buttons[0].getAttribute("title") === "Needs MQTT, which is offline", locked);
       const { healthTitle, pageCondition } = await import(new URL("../../web/js/view/model.js", import.meta.url).href);
       for (const said of [pageCondition(r4State()), healthTitle(r4State())]) assert.match(said.text, locked ? /pausing, brightness and overrides wait for MQTT$/ : /the displays and their controls keep working; values from MQTT wait for it$/);
+      const health = pageRoot();
+      healthPage.mount(health, {});
+      try { assert.match(health.querySelector(".kv-mq").textContent, locked ? /Waits for MQTTPausing, turning off, brightness, clearing overrides/ : /Waits for MQTTValues from MQTT, clearing overrides/); }
+      finally { healthPage.unmount(); health.remove(); }
     } finally { await d.end(); }
   }
 });

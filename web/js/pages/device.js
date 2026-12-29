@@ -98,6 +98,8 @@ const FIELDS = /** @type {const} */ ([...TEXTS, "showGrid", "pollMs"]);
 const isSwitch = (field) => field === "showGrid";
 /** The life the fields were filled for: what was typed for another one goes. */
 let filledFor = "";
+/** The display whose screen times lost the focus with a button, until they can take it. */
+let owedFocus = "";
 /**
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
@@ -348,7 +350,8 @@ function saveHours(over) {
       request("PATCH", path(""), { resource: `device:${device}`, key, body }).then(
         (answer) => {
           // Only an answer that says so ends the draft.
-          if (answer.body?.name !== device || answer.body.screenTimes === undefined || hoursText(answer.body.screenTimes) !== askedHours(sent)) throw new Error("The answer does not say what is saved.");
+          const saved = answer.body?.screenTimes;
+          if (answer.body?.name !== device || (saved === null ? "" : hoursText(saved) || "?") !== askedHours(sent)) throw new Error("The answer does not say what is saved.");
           if (drafts.get(device) === sent) drafts.delete(device);
           return answer;
         },
@@ -789,11 +792,18 @@ function drawHours(view, listed) {
   setAttr(row.querySelector('[data-act="hours-save"]'), "aria-disabled", form.save?.ready ? null : "true");
   setAttr(row.querySelector('[data-act="hours-revert"]'), "aria-disabled", busy ? "true" : null);
   row.hidden = !form.save;
-  if (!had || row.contains(document.activeElement)) return;
-  // The focus goes back to the button that does the same. Never to one that replaces something else than the one that had it
-  // (PIXD-223): then it goes to the times, where Enter replaces nothing that was not there before.
-  const same = [...row.querySelectorAll("button")].find((/** @type {any} */ each) => each.dataset.act === had.act && each.dataset.over === had.over);
-  (/** @type {HTMLElement|undefined} */ (same) ?? (form.save && form.switched ? times[0] : toggle)).focus();
+  if (had && !row.contains(document.activeElement)) {
+    // The focus goes back to the button that does the same. Never to one that replaces something else than the one that had it
+    // (PIXD-223): then it goes to the times, where Enter replaces nothing that was not there before.
+    const same = [...row.querySelectorAll("button")].find((/** @type {any} */ each) => each.dataset.act === had.act && each.dataset.over === had.over);
+    if (same) /** @type {HTMLElement} */ (same).focus();
+    else owedFocus = view.name;
+  }
+  // They take it once they are not locked any more; by then the person may be somewhere else.
+  if (!owedFocus || toggle.disabled) return;
+  const nowhere = !document.activeElement?.isConnected || document.activeElement === document.body;
+  if (owedFocus === view.name && nowhere) (form.save && form.switched ? times[0] : toggle).focus();
+  owedFocus = "";
 }
 
 /** @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen @param {boolean} mqttBlocked */
@@ -825,7 +835,7 @@ function drawMode(view, q, frozen, mqttBlocked) {
           ? `Paused${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the picture stays as it is.`
           : mode.value === "stop"
             ? mode.source === "times" ? `Outside its screen times: ${stopped}. ${view.desired?.scene?.scene ? `On again at ${esc(view.screenTimes?.from ?? "")}; Play turns it on now.` : "Nothing is selected, so it stays dark until you choose something under Content."}` : `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
-            : view.screenTimes?.now === "by_hand" ? `Turned on outside its screen times. Stop turns the ${shadow ? "preview" : "display"} dark until ${esc(view.screenTimes.from)}.` : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
+            : view.screenTimes?.now === "by_hand" ? `Turned on outside its screen times. Stop turns the ${shadow ? "preview" : "display"} dark${view.desired?.scene?.scene ? ` until ${esc(view.screenTimes.from)}` : ""}.` : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
   );
 }
 
@@ -1255,7 +1265,7 @@ const paneHtml = () => `
           ${rowHtml("comment", "Note", "For you. Shown only here.", `<textarea class="input" id="adm-p-comment" data-field="comment" rows="2" autocomplete="off"></textarea>`)}
         </fieldset>
         <fieldset class="fs-g"><legend>Screen times</legend>
-          ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on.", switchInput("screenTimes"))}
+          ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on, if something is selected.", switchInput("screenTimes"))}
           ${rowHtml("screenHours", "On from", "It may run past midnight.", `<span class="fs-times">${timeInput("from", ' id="adm-p-screenHours"')}<span class="t3">to</span>${timeInput("to", ' aria-label="On until"')}</span>`)}
           <div class="fs-row" data-key="hoursSave" hidden><div class="fs-k"><span class="fs-mark adm-mark" role="status" data-mark="hoursSave"></span></div><div class="fs-c"></div></div>
         </fieldset>
@@ -1299,7 +1309,7 @@ export const page = {
     sliding = null;
     picked = null;
     previewFailure = null;
-    filledFor = "";
+    filledFor = owedFocus = "";
     root.innerHTML = paneHtml();
     // The overrides that act on this display, where they act (PIXD-114): the
     // view System uses for the rest, mounted here for this one display and

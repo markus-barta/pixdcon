@@ -155,10 +155,13 @@ export class RenderLoop {
     // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
     // that may have been the loop before this one, and the morning passed while pixdcon was down.
     this.dark = !!deps.device.screenTimes;
-    /** A stop was given, carried out or not, and nothing that was chosen has been shown since (PIXD-223). */
-    this.rest = target.mode === "stop";
+    /**
+     * A stop was given, and nothing that was chosen has been shown since (PIXD-223). "given": nothing was turned off for it yet.
+     * @type {"given"|"done"|null}
+     */
+    this.rest = target.mode === "stop" ? "done" : null;
     /** How many were given: a picture ends the rest of those before it, not of one that came while it was on its way. */
-    this.stops = 0;
+    this.stops = this.stopsKnown = 0;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
@@ -241,9 +244,18 @@ export class RenderLoop {
     if (playAgain) this.retry = true;
     if (sceneChanged || patch.mode !== undefined) this.pausedFrame = false;
     this.target = { ...this.target, ...patch };
-    if (this.target.mode === "stop") { this.rest = true; this.stops += 1; }
+    if (sceneChanged && this.rest) this.rest = "done";
+    if (this.target.mode === "stop") { this.rest ??= "given"; this.stops += 1; }
+    // Taken back before anything was turned off, for the same choice: as if it had not been given. With nothing selected there is
+    // nothing to go back to: that stop holds, however soon it reaches the display.
+    else if (this.rest === "given" && this.target.scene) this.rest = null;
     this.version += 1;
     this.sleeper?.abort();
+  }
+
+  /** The display took what was chosen: that ends the rest of every stop that was given before its round began. */
+  accepted() {
+    if (this.stopsKnown === this.stops) this.rest = null;
   }
 
   /** "Retry now": cut the OFF wait short, then await owed ON before re-init/count reset. */
@@ -291,9 +303,8 @@ export class RenderLoop {
     const past = this.framePast || this.pastDay() !== null;
     // Before the answer: a display may show what it never confirmed.
     if (past) this.showsPast = true;
-    const stops = this.target.mode === "stop" ? null : this.stops;
     await this.driver.show(accepted);
-    if (stops === this.stops) this.rest = false;
+    this.accepted();
     this.showsPast = past;
     if (!this.running) return;
     const name = this.deps.device.name;
@@ -467,6 +478,7 @@ export class RenderLoop {
         // Asked again: the target may have changed while the probe was on its way.
         if (!this.wantsDark) { this.probeAt = null; this.lit = false; }
         const version = this.version;
+        this.stopsKnown = this.stops;
         const target = this.stopped ? { ...this.target, mode: /** @type {const} */ ("stop") } : { ...this.target };
         const builtin = isBuiltin(target.scene);
         const custom = !!target.scene && !builtin;
@@ -485,6 +497,7 @@ export class RenderLoop {
             if (this.quietKey !== key) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
               this.reinit = this.dark = true;
+              this.rest = "done";
               try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
@@ -498,9 +511,8 @@ export class RenderLoop {
           } else if (builtin) {
             if (this.quietKey !== key || this.reinit) {
               this.quietKey = "";
-              const { stops } = this;
               await this.driver.activateBuiltin(/** @type {string} */ (target.scene));
-              if (stops === this.stops) this.rest = false;
+              this.accepted();
               if (!this.running || version !== this.version) continue;
               if (this.dark) {
                 // As after reclaim(): a display may have lost its level while it was off.
@@ -515,8 +527,6 @@ export class RenderLoop {
               this.quietKey = key; this.reinit = this.showsPast = false;
               this.errors = 0;
             }
-            // Also one that stayed on the display: a stop that was taken back before the loop got to it.
-            this.rest = false;
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
             // With nothing selected the display is left as it is: what is off stays off.

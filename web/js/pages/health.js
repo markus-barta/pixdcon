@@ -112,7 +112,7 @@ function render(state) {
         <dt>Base topic</dt><dd class="mono">${esc(base)}</dd>
         <dt>Health</dt><dd>${offline ? `<span class="t3 num">not published while offline</span>` : `<span class="mono">${esc(status)}</span><span class="t3">${reasons.length ? `· ${esc(reasons.join(", "))} ` : ""}· published to …/health every 30 s</span>`}</dd>
         <dt>Last error</dt><dd>${lastError}</dd>
-        ${offline ? `<dt>Waits for MQTT</dt><dd class="t2">Pausing, turning off, brightness, clearing overrides</dd>` : ""}
+        ${offline ? `<dt>Waits for MQTT</dt><dd class="t2">${controller.mqttControl === false ? "Values from MQTT, clearing overrides" : "Pausing, turning off, brightness, clearing overrides"}</dd>` : ""}
         <dt>Overrides</dt><dd><span>${inEffect > 0 ? `${inEffect} in effect` : "none in effect"}${offline ? ", as last received" : ""}</span>${inEffect > 0 ? `<span class="t3">· shown on their displays</span>` : ""}</dd>`,
   );
   const writerLine = blobWriterLine(state);
