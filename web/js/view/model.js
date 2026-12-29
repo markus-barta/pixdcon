@@ -569,7 +569,7 @@ export function showingNow(state, view, local = {}) {
   } else if (health.state === "starting" || (showingKey && !health.lastFrameAt && health.state !== "online" && health.state !== "idle"))
     display = { icon: "spinner", text: "Starting · waiting for the first picture" };
   else if (health.state === "idle" || !showingKey)
-    display = { dot: "idle", text: view.effective?.phase === "stopped" ? "Idle · dark until something is chosen" : "Idle · pixdcon draws nothing; the last picture can stay" };
+    display = { dot: "idle", text: "Idle · pixdcon draws nothing; the last picture can stay" };
   else {
     const parts = ["Online"];
     if (health.lastFrameAt) parts.push(`last picture ${ago(health.lastFrameAt, now)}`);

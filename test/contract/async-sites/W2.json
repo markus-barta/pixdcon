@@ -294,7 +294,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221, PIXD-223): a mode given while"
     },
     {
-      "site": "web/js/pages/device.js:1318",
+      "site": "web/js/pages/device.js:1316",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json, Retry of a field, a day of History (earlier, later, today, in the calendar)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -302,7 +302,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:1319",
+      "site": "web/js/pages/device.js:1317",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving, typing in a saved field of the Display tab (name, room, note, the preview's refresh, the screen times)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -311,7 +311,7 @@
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/device.js:1320",
+      "site": "web/js/pages/device.js:1318",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "the brightness slider let go, a saved field or switch of the Display tab changed, a day chosen in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -319,7 +319,7 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:1321",
+      "site": "web/js/pages/device.js:1319",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "Enter in the screen times (PIXD-221), or a key in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -327,7 +327,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221): "
     },
     {
-      "site": "web/js/pages/device.js:1322",
+      "site": "web/js/pages/device.js:1320",
       "id": "listener:root.addEventListener(\"keyup\")#1",
       "input": "a key let go in the date field that emptied it: back to today (PIXD-206)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -335,7 +335,7 @@
       "test": "test/contract/client.test.js: History (PIXD-206): a typed day that was taken leaves the field"
     },
     {
-      "site": "web/js/pages/device.js:1323",
+      "site": "web/js/pages/device.js:1321",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
       "metadata": "none: the store calls it after a change it applied",

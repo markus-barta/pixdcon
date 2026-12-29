@@ -587,7 +587,7 @@ function draw(state) {
   setHtml(q(".adm-hw"), `${esc(entry.hardware)} · ${esc(entry.room || NO_ROOM)}`);
   setHtml(
     q(".adm-chips"),
-    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}${mode.source !== "times" ? "Stopped" : view.desired?.scene?.scene ? `Dark until ${esc(view.screenTimes?.from ?? "")}` : "Dark"}</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
+    `<span class="chip${status.dot === "warn" || status.dot === "bad" ? ` ${status.dot}` : ""}">${dot(status.dot)}${esc(status.label)}</span>${mode.value === "stop" ? `<span class="chip">${icon("stop")}${mode.source === "times" ? `Dark until ${esc(view.screenTimes?.from ?? "")}` : "Stopped"}</span>` : `<span class="chip">Shows<span class="chip-d">${esc(entry.content)}</span></span>`}${mode.value === "pause" ? `<span class="chip">${icon("pause")}Paused</span>` : ""}${view.history?.day ? `<span class="chip">${icon("calendar")}Past day<span class="chip-d">${esc(dayText(view.history.day))}</span></span>` : ""}`,
   );
   drawCondition(state, view, q(".adm-cond"), frozen);
   setHtml(q(".adm-tabw"), tabsHtml(tab, view.name));
@@ -829,13 +829,11 @@ function drawMode(view, q, frozen, mqttBlocked) {
       ? `${icon("spinner")} ${esc(moding.label)}`
       : moding.failure
         ? `<span class="bad">${esc(failureMessage(moding.failure, "Not changed"))}</span>`
-        : mode.value !== "stop" && !view.desired?.scene?.scene && view.effective?.phase === "stopped"
-          ? `Nothing is selected, so the ${shadow ? "preview" : "display"} stays dark until you choose something under Content.`
         : mode.value === "pause"
           ? `Paused${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: the picture stays as it is.`
           : mode.value === "stop"
-            ? mode.source === "times" ? `Outside its screen times: ${stopped}. ${view.desired?.scene?.scene ? `On again at ${esc(view.screenTimes?.from ?? "")}; Play turns it on now.` : "Nothing is selected, so it stays dark until you choose something under Content."}` : `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
-            : view.screenTimes?.now === "by_hand" ? `Turned on outside its screen times. Stop turns the ${shadow ? "preview" : "display"} dark${view.desired?.scene?.scene ? ` until ${esc(view.screenTimes.from)}` : ""}.` : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
+            ? mode.source === "times" ? `Outside its screen times: ${stopped}. On again at ${esc(view.screenTimes?.from ?? "")}; Play turns it on now.` : `Stopped${mode.since ? ` since ${esc(clock(mode.since))}` : ""}: ${stopped}.`
+            : view.screenTimes?.now === "by_hand" ? `Turned on outside its screen times. Stop turns the ${shadow ? "preview" : "display"} dark until ${esc(view.screenTimes.from)}.` : `Pause holds the picture. Stop turns the ${shadow ? "preview" : "display"} dark.`,
   );
 }
 
@@ -1265,7 +1263,7 @@ const paneHtml = () => `
           ${rowHtml("comment", "Note", "For you. Shown only here.", `<textarea class="input" id="adm-p-comment" data-field="comment" rows="2" autocomplete="off"></textarea>`)}
         </fieldset>
         <fieldset class="fs-g"><legend>Screen times</legend>
-          ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on, if something is selected.", switchInput("screenTimes"))}
+          ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on.", switchInput("screenTimes"))}
           ${rowHtml("screenHours", "On from", "It may run past midnight.", `<span class="fs-times">${timeInput("from", ' id="adm-p-screenHours"')}<span class="t3">to</span>${timeInput("to", ' aria-label="On until"')}</span>`)}
           <div class="fs-row" data-key="hoursSave" hidden><div class="fs-k"><span class="fs-mark adm-mark" role="status" data-mark="hoursSave"></span></div><div class="fs-c"></div></div>
         </fieldset>

@@ -539,22 +539,15 @@ test("screen times: a play at night ends the stop of the day, and a stop after i
   }
 });
 
-test("screen times: a display with nothing selected stays off in the morning, until something is chosen (PIXD-223)", async (t) => {
+test("screen times: a display that shows nothing is on again in the morning as well", async (t) => {
   const d = await lit(t, "2026-12-23T17:59:00+01:00", { screenTimes: DAY });
   await d.shows("on by day");
-  const choose = (/** @type {string|null} */ scene) => d.stack.api("/api/v2/devices/pixoo-t/scene", { method: "PUT", body: { scene } });
-  const { scene } = d.view().desired.scene;
-  await choose(null);
+  await d.stack.api("/api/v2/devices/pixoo-t/scene", { method: "PUT", body: { scene: null } });
   await waitFor(() => d.view().effective.phase === "idle", "nothing to show");
-  assert.equal(d.screen().screenOn, true, "its last picture may stay");
   await d.leapTo("2026-12-23T18:00:00+01:00");
   await d.dark("dark in the evening");
   await d.leapTo("2026-12-24T06:30:00+01:00");
-  await waitFor(() => d.view().desired.mode.value === "play", "the hours have begun");
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.deepEqual([d.screen().screenOn, d.view().effective.phase], [false, "stopped"]);
-  await choose(scene);
-  await d.shows("on once something is chosen");
+  await waitFor(() => d.screen().screenOn && d.view().effective.phase === "idle", "on in the morning");
 });
 
 test("screen times: a stop or a play right after a change of the hours is one in the new hours", async (t) => {

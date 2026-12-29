@@ -17206,31 +17206,12 @@ test("screen times (PIXD-221): the Mode line says why the display is dark, and S
     assert.match(root.querySelector(".adm-chips").textContent, /Dark until 06:30/);
     event(made(epoch, { from: "06:30", to: "18:00", now: "by_hand" }));
     assert.equal(hint(), "Turned on outside its screen times. Stop turns the display dark until 06:30.");
-    const lone = made(epoch, { from: "06:30", to: "18:00", now: "by_hand" });
-    lone.desired.scene = { ...lone.desired.scene, scene: null, source: "fallback" };
-    event(lone);
-    assert.equal(hint(), "Turned on outside its screen times. Stop turns the display dark.");
-    event(made(epoch, { from: "06:30", to: "18:00", now: "by_hand" }));
     applyDefaultEvent({ type: "mqtt", epoch, seq: seq++, stream, data: { state: "offline", url: "mqtt://broker:1883", since: at("18:42:06"), connection: 1, lastError: null, settled: false } });
     assert.deepEqual([play.disabled, stop.disabled], [true, false], "pixdcon makes it dark again without the broker");
     event(made(epoch, { from: "06:30", to: "18:00", now: "on" }, { value: "stop", source: "ui" }));
     assert.match(hint(), /^Stopped since /);
     assert.equal(stop.disabled, true);
 
-    // Nothing selected: neither the morning nor Play turns it on.
-    const night = made(epoch, { from: "06:30", to: "18:00", now: "off" }, { value: "stop", source: "times" });
-    night.desired.scene = { ...night.desired.scene, scene: null, source: "fallback" };
-    event(night);
-    assert.equal(hint(), "Outside its screen times: the display is dark. Nothing is selected, so it stays dark until you choose something under Content.");
-    assert.doesNotMatch(root.querySelector(".adm-chips").textContent, /until/);
-    // Nothing selected after a stop: Play has nothing to show.
-    for (const mode of ["play", "pause"]) {
-      const empty = made(epoch, null, { value: mode, source: "ui" }, { stopped: true });
-      empty.desired.scene = { ...empty.desired.scene, scene: null, source: "fallback" };
-      event(empty);
-      assert.equal(hint(), "Nothing is selected, so the display stays dark until you choose something under Content.");
-      assert.match(root.textContent, /Idle · dark until something is chosen/);
-    }
   } finally {
     displaysPage.unmount();
     await drain(calls);

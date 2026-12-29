@@ -3,9 +3,9 @@
  *
  * The loop runs for real. Each request to the display, and the scene before
  * and after its picture, waits until the walk lets it go on, is refused, or a
- * person presses something first. A record beside it says what the person may
- * expect once everything is answered; it knows nothing of the loop's own
- * fields. States that look the same are walked once.
+ * person presses something first. Once everything is answered the display is
+ * dark if the last mode was Stop, else on, with what was chosen last. States
+ * that look the same are walked once.
  *
  * Stories with fixed times missed an order in every review; this misses none
  * up to its number of presses. LOOP_PRESSES=4 (or 5) goes further.
@@ -38,9 +38,8 @@ async function walkTo(kind, path, seen) {
   let gated = true, level = 40;
   const wait = (/** @type {string} */ op) => (gated ? new Promise((/** @type {(how: string) => void} */ go) => { gate = { op, go }; }) : Promise.resolve(ANSWER));
   const display = { on: true, picture: kind.scene ?? "old" };
-  // The record. Everything is counted in presses: when the last Stop was given, and when the round began that the picture is from.
-  const record = { presses: 0, stop: 0, stopBefore: 0, canTakeBack: false, round: 0, picture: 0 };
-  let scene = kind.scene;
+  /** What the round that goes on is to show, and of which of the loop's targets it is. */
+  let scene = kind.scene, version = 0;
   const rig = loopRig(/** @type {any} */ ({ after() {} }), {
     target: { scene: kind.scene, mode: kind.mode, brightnessOverride: level },
     device: kind.hours ? { screenTimes: { from: "06:30", to: "18:00" } } : {},
@@ -55,13 +54,13 @@ async function walkTo(kind, path, seen) {
   const { driver, deps } = loop;
   const expect = deps.health.expect.bind(deps.health);
   // Said at the start of each round.
-  deps.health.expect = (/** @type {any[]} */ ...args) => { record.round = record.presses; scene = loop.target.scene; return expect(...args); };
+  deps.health.expect = (/** @type {any[]} */ ...args) => { scene = loop.target.scene; version = loop.version; return expect(...args); };
   const acquire = deps.scenes.acquire.bind(deps.scenes);
   deps.scenes.acquire = async (/** @type {string} */ key, /** @type {any[]} */ ...rest) => { const { device, ref, renderFrame, release } = await acquire(key, ...rest); return { scene: key, device, ref, renderFrame, release }; };
   /** @type {Record<string, (value: any) => void>} */
   const requests = {
-    show: () => { display.picture = scene ?? "?"; record.picture = record.round; },
-    activateBuiltin: (value) => { display.picture = value; display.on = true; record.picture = record.round; },
+    show: () => { display.picture = scene ?? "?"; },
+    activateBuiltin: (value) => { display.picture = value; display.on = true; },
     setPower: (value) => { display.on = value; },
     blank: () => { if (kind.noBlank) throw new DeviceError("404"); display.picture = "black"; },
     reclaim: () => { display.on = true; },
@@ -70,7 +69,6 @@ async function walkTo(kind, path, seen) {
   for (const [op, act] of Object.entries(requests)) {
     const real = driver[op].bind(driver);
     driver[op] = async (/** @type {any} */ value) => {
-      if (op === "blank" || op === "setPower" && !value) record.canTakeBack = false;
       if (await wait(op === "setPower" ? `${op} ${value}` : op) === REFUSE) { rig.options.unanswered = 1; throw new DeviceError("refused"); }
       act(value);
       return real(value);
@@ -81,30 +79,20 @@ async function walkTo(kind, path, seen) {
   const goAll = async () => { for (let i = 0; gate && i < 60; i++) await go(); };
   for (const step of path) {
     if (step === ANSWER || step === REFUSE) { await go(step); continue; }
-    record.presses += 1;
-    const patch = PRESSES[step], was = loop.target;
-    if (patch?.mode === "stop" && was.mode !== "stop") {
-      if (record.stop <= record.picture) { record.stopBefore = record.stop; record.canTakeBack = true; }
-      record.stop = record.presses;
-    }
-    if (patch?.scene !== undefined && patch.scene !== was.scene) record.canTakeBack = false;
-    // Taken back before anything was turned off, for the same choice: as if it had not been given. With nothing selected it holds,
-    // however soon it reached the display.
-    if (patch?.mode && patch.mode !== "stop" && was.mode === "stop" && was.scene && record.canTakeBack) { record.stop = record.stopBefore; record.canTakeBack = false; }
-    loop.apply(patch ?? { brightnessOverride: level += 1 });
+    loop.apply(PRESSES[step] ?? { brightnessOverride: level += 1 });
     await turn();
   }
   const waits = /** @type {{op: string}|null} */ (gate)?.op ?? null;
   const { target } = loop;
   const state = JSON.stringify([target.scene, target.mode, waits, display, scene, path.includes(REFUSE), rig.options.unanswered ?? 0, driver.ready,
-    record.stop > record.picture, record.stop > record.round, record.stopBefore > record.picture, record.picture === record.round, record.round === record.presses, record.canTakeBack,
-    loop.rest, loop.stopsKnown === loop.stops, loop.quietKey, loop.reinit, loop.dark, loop.retry, loop.pausedFrame, loop.errors, loop.lit, loop.probeAt === null, loop.instance?.scene ?? null, loop.appliedNative === level]);
+    version === loop.version, loop.quietKey, loop.reinit, loop.dark, loop.retry, loop.pausedFrame, loop.errors, loop.lit, loop.probeAt === null, loop.instance?.scene ?? null, loop.appliedNative === level]);
   const known = seen.has(state);
   seen.add(state);
   if (!known) await goAll();
   // After a refusal it tries again by itself.
   if (!known && path.includes(REFUSE)) for (let i = 0; i < 6; i++) { await rig.clock.advance(15_000); await turn(); await goAll(); }
-  const dark = target.mode === "stop" || !target.scene && record.stop > record.picture;
+  // With nothing selected it is on as well: whatever picture it has may stay.
+  const dark = target.mode === "stop";
   const wrong = gate ? "it never comes to rest"
     : display.on === dark ? `it is ${dark ? "lit" : "dark"}`
       : !dark && target.scene && display.picture !== target.scene ? `it shows ${display.picture}` : null;
@@ -147,7 +135,7 @@ const KINDS = [
   ["a request is refused, one of its own modes", { scene: "builtin:clock", mode: "play", refuse: true }, MOST - 1],
 ];
 for (const [name, kind, most] of KINDS)
-  test(`loop walk (PIXD-223), ${name}: whatever is pressed in whatever order, a display ends as the last presses ask, dark after a Stop until something chosen is shown`, async (t) => {
+  test(`loop walk (PIXD-223), ${name}: whatever is pressed in whatever order, a display ends as the last presses ask`, async (t) => {
     const from = Date.now();
     const { states, wrong } = await walk(kind, most);
     t.diagnostic(`${states} states, ${Date.now() - from} ms`);

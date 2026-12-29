@@ -64,8 +64,7 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
   person takes it back; what somebody else saved meanwhile is replaced only by the button that names it. A Play or Stop
   counts for the moment it is given, not for when it gets its turn
 - A scene takes its display back, with its level, after any request the display left unanswered, as it may have started anew
-  (PIXD-223). A built-in mode or a paused scene is left alone. With nothing selected pixdcon never turns a display on: its last
-  picture may stay, and one that was stopped, by hand or by its hours, stays dark until something is chosen. A display that
+  (PIXD-223). A built-in mode or a paused scene is left alone. A display that
   drops out in the seconds in which it is being turned on may stay dark until something is chosen again
 - Without a broker, or with commands over MQTT off (`PIXDCON2_MQTT_CONTROL`), a Stop or a Pause by hand is kept over a restart,
   and over a while as preview only, in `.pixdcon2/modes.json` beside `config.json`, by the display's name, with its type
