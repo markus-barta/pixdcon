@@ -539,15 +539,22 @@ test("screen times: a play at night ends the stop of the day, and a stop after i
   }
 });
 
-test("screen times: a display that shows nothing is on again in the morning as well", async (t) => {
+test("screen times: a display with nothing selected stays off in the morning, until something is chosen (PIXD-223)", async (t) => {
   const d = await lit(t, "2026-12-23T17:59:00+01:00", { screenTimes: DAY });
   await d.shows("on by day");
-  await d.stack.api("/api/v2/devices/pixoo-t/scene", { method: "PUT", body: { scene: null } });
+  const choose = (/** @type {string|null} */ scene) => d.stack.api("/api/v2/devices/pixoo-t/scene", { method: "PUT", body: { scene } });
+  const { scene } = d.view().desired.scene;
+  await choose(null);
   await waitFor(() => d.view().effective.phase === "idle", "nothing to show");
+  assert.equal(d.screen().screenOn, true, "its last picture may stay");
   await d.leapTo("2026-12-23T18:00:00+01:00");
   await d.dark("dark in the evening");
   await d.leapTo("2026-12-24T06:30:00+01:00");
-  await waitFor(() => d.screen().screenOn && d.view().effective.phase === "idle", "on in the morning");
+  await waitFor(() => d.view().desired.mode.value === "play", "the hours have begun");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.deepEqual([d.screen().screenOn, d.view().effective.phase], [false, "stopped"]);
+  await choose(scene);
+  await d.shows("on once something is chosen");
 });
 
 test("screen times: a stop or a play right after a change of the hours is one in the new hours", async (t) => {
@@ -591,7 +598,14 @@ test("screen times: a change made to hours that are no longer the saved ones is 
   assert.equal((await d.patch({ screenTimes: DAY, replaces: null })).status, 200);
   const on = await d.patch({ screenTimes: later, replaces: null });
   assert.deepEqual([on.status, on.body.screenTimes, d.view().screenTimes?.from], [409, DAY, "06:30"]);
+  assert.deepEqual([on.body.device.rev, on.body.device.screenTimes], [d.view().rev, { ...DAY, now: "on" }], "with the display as it is by then");
   assert.equal((await d.patch({ screenTimes: DAY, replaces: null })).status, 200);
+  // Also when they were changed in config.json itself, and pixdcon reads that only now.
+  const file = JSON.parse(await readFile(d.stack.configPath, "utf8"));
+  file.devices[0].screenTimes = { from: "05:00", to: "18:00" };
+  await writeFile(d.stack.configPath, JSON.stringify(file));
+  const edited = await d.patch({ screenTimes: later, replaces: DAY });
+  assert.deepEqual([edited.status, edited.body.screenTimes.from, edited.body.device.screenTimes.from], [409, "05:00", "05:00"]);
 });
 
 test("screen times: play waits for the broker while other hours are saved: the new ones begin dark", async (t) => {

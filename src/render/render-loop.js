@@ -155,8 +155,8 @@ export class RenderLoop {
     // The screen was turned off by a stop and nothing turned it on since. With screen times (PIXD-221)
     // that may have been the loop before this one, and the morning passed while pixdcon was down.
     this.dark = !!deps.device.screenTimes;
-    /** That stop was this loop's: the picture on the display may be the one from before it (PIXD-223). */
-    this.stopped = false;
+    /** A stop was given, carried out or not, and nothing that was chosen has been shown since (PIXD-223). */
+    this.rest = target.mode === "stop";
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
@@ -239,6 +239,7 @@ export class RenderLoop {
     if (playAgain) this.retry = true;
     if (sceneChanged || patch.mode !== undefined) this.pausedFrame = false;
     this.target = { ...this.target, ...patch };
+    if (this.target.mode === "stop") this.rest = true;
     this.version += 1;
     this.sleeper?.abort();
   }
@@ -364,8 +365,11 @@ export class RenderLoop {
     return elapsed;
   }
 
+  /** Stopped, also with nothing selected since: there is nothing a play could show, so the stop goes on until something is chosen (PIXD-223). */
+  get stopped() { return this.target.mode === "stop" || this.rest && !this.target.scene; }
+
   /** Nothing should be seen on the display, and no other device entry can be showing something on it. */
-  get wantsDark() { return (this.target.mode === "stop" || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
+  get wantsDark() { return (this.stopped || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
 
   /** Now. A clock that was set back since the last look would put off the probe that waits: it is due (PIXD-223). */
   look() {
@@ -387,7 +391,7 @@ export class RenderLoop {
       this.lit = lit;
       if (lit) {
         // Whatever comes instead of a stop has to turn the screen on again.
-        if (this.target.mode === "stop") this.reinit = this.dark = this.stopped = true;
+        if (this.stopped) this.reinit = this.dark = true;
         // Off and nothing else, at once: no command to this loop comes between the answer and this.
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
         try { await this.driver.setPower(false); }
@@ -459,7 +463,7 @@ export class RenderLoop {
         // Asked again: the target may have changed while the probe was on its way.
         if (!this.wantsDark) { this.probeAt = null; this.lit = false; }
         const version = this.version;
-        const target = { ...this.target };
+        const target = this.stopped ? { ...this.target, mode: /** @type {const} */ ("stop") } : { ...this.target };
         const builtin = isBuiltin(target.scene);
         const custom = !!target.scene && !builtin;
         // A paused scene has frame boundaries too: a new instance gets one fresh frame.
@@ -476,7 +480,7 @@ export class RenderLoop {
           if (target.mode === "stop") {
             if (this.quietKey !== key) {
               // Before the answers: whatever comes instead of this stop has to turn the screen on again.
-              this.reinit = this.dark = this.stopped = true;
+              this.reinit = this.dark = true;
               try { await this.driver.blank(); this.showsPast = false; }
               catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: stop blank failed: ${String(error)}`); }
               if (!this.running || version !== this.version) continue;
@@ -502,31 +506,12 @@ export class RenderLoop {
               this.deps.health.contactOk(this.deps.device.name);
               // The firmware's picture replaced the past day; the stored preview would still have it.
               if (this.showsPast) this.putBlack();
-              this.quietKey = key; this.reinit = this.showsPast = false;
+              this.quietKey = key; this.reinit = this.showsPast = this.rest = false;
               this.errors = 0;
             }
             this.report({ phase: "builtin", scene: target.scene, nextRetryAt: null });
           } else if (!custom || target.mode === "pause" && this.pausedFrame) {
-            if (!custom && this.dark) {
-              // Nothing to show, but a stop turned the screen off: it is on again, and black. No frame would replace the
-              // picture the display has by now: a stop that could not blank it left the old one, a restart its own (PIXD-223).
-              this.quietKey = "";
-              if (this.stopped) {
-                // A Pixoo draws on the channel init() selects; an Ulanzi's init() does more than that, and its picture needs none.
-                try {
-                  if (this.deps.device.type === "pixoo") await this.driver.init();
-                  await this.driver.blank(() => this.running && version === this.version);
-                } catch (error) { this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: not black before it is on: ${String(error)}`); }
-                if (!this.running || version !== this.version) continue;
-              }
-              await this.driver.setPower(true);
-              if (!this.running || version !== this.version) continue;
-              this.appliedNative = null;
-              await this.applyBrightness();
-              if (!this.running || version !== this.version) continue;
-              this.dark = false;
-              this.deps.health.contactOk(this.deps.device.name);
-            }
+            // With nothing selected the display is left as it is: what is off stays off.
             this.report({ phase: custom ? "paused" : "idle", scene: target.scene, nextRetryAt: null });
             if (!custom) await this.clearPast();
             if (!this.running || version !== this.version) continue;
@@ -563,7 +548,7 @@ export class RenderLoop {
             this.framePast = this.pastDay() !== null;
             const delay = await this.instance.renderFrame(this.surface);
             if (!this.running || version !== this.version) continue;
-            this.errors = 0; this.quietKey = ""; this.pausedFrame = redraws === this.redraws;
+            this.errors = 0; this.quietKey = ""; this.rest = false; this.pausedFrame = redraws === this.redraws;
             this.report({ phase: target.mode === "pause" ? "paused" : "running", scene: target.scene, nextRetryAt: null });
             const floor = Math.max(1, this.deps.device.minFrameMs ?? LOOP_DEFAULTS.minFrameMs);
             const wait = Math.max(typeof delay === "number" && Number.isFinite(delay) && delay > 0 ? delay : 0, floor - (this.deps.clock.now() - startedAt));

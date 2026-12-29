@@ -359,7 +359,8 @@ export function registerV2Routes(server, deps) {
               409,
               "changed_meanwhile",
               saved ? `The screen times are ${/** @type {any} */ (saved).from} to ${/** @type {any} */ (saved).to} by now` : "The screen times are off by now",
-              { screenTimes: saved },
+              // With the display as it is by now, for a page that has not heard of it yet.
+              { screenTimes: saved, device: deps.state.view(ctx.params.name) },
             );
           for (const [key, value] of Object.entries(patch))
             device[key] =

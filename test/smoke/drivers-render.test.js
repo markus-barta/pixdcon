@@ -399,36 +399,66 @@ test("PIXD-223: a clock that is set back while the loop waits after an error doe
   assert.ok(r.calls.filter((call) => call.op === "probe").length >= 2);
 });
 
-test("PIXD-223: with nothing to show the picture a stop left behind, or a restart brought, goes before the screen is on again; a display that takes no black comes on all the same", async (t) => {
+test("PIXD-223: with nothing selected a stopped display stays stopped, whatever is pressed; what is chosen then comes up as after any stop", async (t) => {
+  const sent = (/** @type {any} */ r) => r.calls.splice(0).filter((/** @type {any} */ call) => !["probe", "release"].includes(call.op)).map((/** @type {any} */ call) => [call.op, call.value]);
+  const off = [["blank", null], ["power", false]];
+  for (const mode of /** @type {const} */ (["play", "pause"])) for (const screenTimes of [null, { from: "06:30", to: "18:00" }]) for (const blankError of [undefined, new DeviceError("no")]) {
+    const what = `${mode}, ${screenTimes ? "with" : "without"} screen times${blankError ? ", a display that takes no black" : ""}`;
+    const r = loopRig(t, { target: { scene: null, brightnessOverride: 40 }, device: { screenTimes }, blankError }); await flush();
+    assert.deepEqual(sent(r), [["brightness", 40]], `${what}: never stopped, it is left as it is`);
+    r.loop.apply({ mode: "stop" }); await flush();
+    assert.deepEqual(sent(r), off, what);
+    r.loop.apply({ mode }); await flush();
+    r.loop.apply({ mode: "play" }); await flush();
+    r.loop.apply({ mode: "play" }); await flush();
+    r.loop.apply({ mode }); await flush();
+    assert.deepEqual([sent(r), r.loop.status().phase], [[], "stopped"], what);
+    r.loop.apply({ scene: "red" }); await flush();
+    assert.deepEqual(sent(r).map((/** @type {any[]} */ [op, value]) => (op === "show" ? op : [op, value])).slice(0, 3), [["reclaim", null], ["brightness", 40], "show"], what);
+    r.loop.apply({ scene: null }); await flush();
+    assert.deepEqual([sent(r), r.loop.status().phase], [[], "idle"], `${what}: something was shown since, so its last picture may stay`);
+  }
+  const clock = loopRig(t, { target: { scene: null, brightnessOverride: 40 } }); await flush();
+  clock.loop.apply({ mode: "stop" }); await flush();
+  clock.loop.apply({ mode: "play" }); await flush();
+  sent(clock);
+  clock.loop.apply({ scene: "builtin:clock" }); await flush();
+  assert.deepEqual(sent(clock), [["builtin", "builtin:clock"], ["brightness", 40]]);
+  clock.loop.apply({ scene: null }); await flush();
+  assert.deepEqual([sent(clock), clock.loop.status().phase], [[], "idle"], "the clock may stay as well");
+});
+
+test("PIXD-223: with nothing selected a display that comes on by itself after a stop is turned off again, also when the stop was overtaken before the loop got to it; one that was never stopped is left alone", async (t) => {
+  const offs = (/** @type {any} */ r) => r.calls.filter((/** @type {any} */ call) => call.op === "power").map((/** @type {any} */ call) => call.value);
   const r = loopRig(t, { target: { scene: null } }); await flush();
-  const sent = () => r.calls.splice(0).filter((call) => call.op !== "probe").map((call) => [call.op, call.value]);
-  r.options.blankError = new DeviceError("no");
+  r.options.screenOn = true;
+  for (let i = 0; i < 3; i++) { await r.clock.advance(10_000); await flush(); }
+  assert.deepEqual(offs(r), [], "never stopped");
+  r.options.screenOn = false;
   r.loop.apply({ mode: "stop" }); await flush();
-  assert.deepEqual(sent(), [["blank", null], ["power", false]]);
-  r.options.blankError = undefined;
   r.loop.apply({ mode: "play" }); await flush();
-  assert.deepEqual(sent(), [["init", null], ["blank", null], ["power", true]]);
-  r.loop.apply({ mode: "stop" }); await flush();
-  r.options.blankError = new DeviceError("no");
-  sent();
-  r.loop.apply({ mode: "play" }); await flush();
-  assert.deepEqual([sent(), r.loop.status().phase], [[["init", null], ["blank", null], ["power", true]], "idle"]);
+  assert.deepEqual(offs(r), [false]);
+  r.options.screenOn = true;
+  await r.clock.advance(10_000); await flush();
+  assert.deepEqual(offs(r), [false, false], "lit after a power cut");
+
+  // Stop and Play while the loop waits for the display: the stop counts.
+  const late = loopRig(t, { delay: 1_000 }); await flush();
+  const held = deferred();
+  late.options.held = held.promise;
+  late.loop.apply({ mode: "play" }); await flush();
+  late.loop.apply({ mode: "stop" });
+  late.loop.apply({ scene: null });
+  late.loop.apply({ mode: "play" });
+  held.resolve(undefined); await flush();
+  assert.deepEqual([offs(late), late.loop.status().phase], [[false], "stopped"]);
+
+  // A loop that is built anew does not know of it, and does not turn the display on either.
+  const anew = loopRig(t, { target: { scene: null }, device: { screenTimes: { from: "06:30", to: "18:00" } } }); await flush();
+  assert.deepEqual(offs(anew), []);
 });
 
-test("PIXD-223: with nothing to show the black picture comes only after a stop of this run, and an Ulanzi gets it without the init that may remove its other apps", async (t) => {
-  const sent = (/** @type {any} */ r) => r.calls.splice(0).filter((/** @type {any} */ call) => call.op !== "probe").map((/** @type {any} */ call) => [call.op, call.value]);
-  const start = loopRig(t, { target: { scene: null }, device: { screenTimes: { from: "06:30", to: "18:00" } } }); await flush();
-  assert.deepEqual(sent(start), [["power", true]], "a start by day leaves the picture alone");
-  start.loop.apply({ mode: "stop" }); await flush();
-  start.loop.apply({ mode: "play" }); await flush();
-  assert.deepEqual(sent(start), [["blank", null], ["power", false], ["init", null], ["blank", null], ["power", true]]);
-  const ulanzi = loopRig(t, { target: { scene: null }, device: { type: "ulanzi" } }); await flush();
-  ulanzi.loop.apply({ mode: "stop" }); await flush();
-  ulanzi.loop.apply({ mode: "play" }); await flush();
-  assert.deepEqual(sent(ulanzi), [["blank", null], ["power", false], ["blank", null], ["power", true]]);
-});
-
-test("PIXD-223: what is asked for while a display is being taken back, or made black, counts: its level is sent again, and the black picture is not sent any more", async (t) => {
+test("PIXD-223: what is asked for while a display is being taken back counts: its level is sent again", async (t) => {
   const back = loopRig(t, { target: { brightnessOverride: 48 }, unanswered: 0, delay: 1_000 }); await flush();
   let held = deferred();
   Object.assign(back.options, { unanswered: 1, held: held.promise });
@@ -449,16 +479,6 @@ test("PIXD-223: what is asked for while a display is being taken back, or made b
   clock.loop.apply({ scene: "builtin:clock" });
   held.resolve(undefined); await flush();
   assert.deepEqual(clock.calls.map((call) => call.op).filter((op) => op !== "release"), ["reclaim", "builtin"]);
-
-  const black = loopRig(t, { target: { scene: null } }); await flush();
-  black.loop.apply({ mode: "stop" }); await flush();
-  held = deferred();
-  black.options.held = held.promise;
-  black.calls.length = 0;
-  black.loop.apply({ mode: "play" }); await flush();
-  black.loop.apply({ scene: "builtin:clock" });
-  held.resolve(undefined); await flush();
-  assert.deepEqual(black.calls.map((call) => call.op), ["init", "builtin"]);
 });
 
 test("PIXD-223: a clock that is set back between the tries of an Off, or while the probe itself is on its way, puts off no probe", async (t) => {
@@ -865,31 +885,6 @@ test("PIXD-223: what counts as unanswered: no refusal, also when the rest of it 
   }
 });
 
-test("PIXD-223: a black picture that is not wanted any more is not sent, also when that turns out right before it", async (t) => {
-  const r = await rig(t, { start: false });
-  const driver = createPixooDriver({ name: "p", address: r.pixoo.address, clock: systemClock(), logger }); t.after(() => driver.close()); await driver.init();
-  const sent = () => r.pixoo.state().requests;
-  let from = sent().length;
-  await driver.blank(() => false);
-  assert.deepEqual(sent().slice(from), []);
-  from = sent().length;
-  await driver.blank(() => sent().length === from);
-  assert.deepEqual(sent().slice(from), ["Draw/ResetHttpGifId"]);
-  await driver.blank();
-  assert.equal(sent().at(-1), "Draw/SendHttpGif");
-
-  // AWTRIX NG shows a picture in two steps: chosen meanwhile is what comes after the first.
-  /** @type {string[]} */ const asked = [];
-  t.mock.method(globalThis, "fetch", async (/** @type {string} */ url) => { asked.push(new URL(url).pathname); return Response.json({}); });
-  const ng = createAwtrixNgDriver({ name: "n", address: "ng.invalid", clock: systemClock(), logger }); t.after(() => ng.close());
-  await ng.blank(() => asked.length === 0);
-  assert.deepEqual(asked.splice(0), ["/api/v1/apps/pushed/pixdcon_n"]);
-  await ng.reclaim();
-  assert.ok(!asked.splice(0).includes("/api/v1/apps/active"), "nor when the display is taken back before its next picture");
-  await ng.blank();
-  assert.deepEqual(asked, ["/api/v1/apps/pushed/pixdcon_n", "/api/v1/apps/active"]);
-});
-
 test("health timers: the 1 s re-derive and the probe only move a display towards stale and offline by the clock; only an accepted frame or an answered probe moves it back", async () => {
   const clock = manualClock(); const h = new HealthModel({ clock, logger, config: () => healthConfig }); h.start();
   try {
@@ -1126,26 +1121,6 @@ test("PIXD-221: pause instead of a stop whose power-off is still on its way take
   b.loop.apply({ mode: "stop" }); await flush();
   b.loop.apply({ mode: "play" }); await flush();
   assert.deepEqual(b.calls.slice(2).map((call) => [call.op, call.value]), [["blank", null], ["power", false], ["builtin", "builtin:clock"], ["brightness", 40]]);
-});
-
-test("PIXD-221: a display with nothing to show that was turned off by a stop is turned on again, with its level, once; one that never was is left alone", async (t) => {
-  const r = loopRig(t, { target: { scene: null, brightnessOverride: 40 } }); await flush();
-  const ops = () => r.calls.map((call) => [call.op, call.value]);
-  assert.deepEqual(ops(), [["brightness", 40]]);
-  for (const mode of /** @type {const} */ (["play", "pause"])) {
-    r.calls.length = 0;
-    r.loop.apply({ mode: "stop" }); await flush();
-    r.loop.apply({ mode }); await flush();
-    r.loop.apply({ mode: "play" }); await flush();
-    assert.deepEqual(ops(), [["blank", null], ["power", false], ["init", null], ["blank", null], ["power", true], ["brightness", 40]], mode);
-    assert.equal(r.loop.status().phase, "idle");
-  }
-  // With screen times the loop before this one may have turned it off, and the morning passed while pixdcon was down.
-  const b = loopRig(t, { device: { screenTimes: { from: "06:30", to: "18:00" } }, target: { scene: null, brightnessOverride: 40 } }); await flush();
-  const on = () => b.calls.filter((call) => call.op === "power").map((call) => call.value);
-  assert.deepEqual(on(), [true]);
-  b.loop.apply({ mode: "pause" }); await flush();
-  assert.deepEqual(on(), [true], "once");
 });
 
 test("a paused runtime applies brightness without another frame and adopts a ready replacement at the next probe boundary", async (t) => {

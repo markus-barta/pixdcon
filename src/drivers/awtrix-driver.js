@@ -122,7 +122,7 @@ export function createAwtrixDriver(options) {
         catch (error) { transport.ready = false; options.logger.warn(`[UlanziDriver] switchToApp failed: ${String(error)}`); }
       }
     }),
-    blank: (wanted = () => true) => transport.queue(async () => { if (wanted()) await send({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3) }); }),
+    blank: () => transport.queue(() => send({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3) })),
     setBrightness: (native) => transport.queue(async () => { await transport.request("/api/settings", { BRI: brightness(native, 0, 255) }); }),
     setPower: (on) => transport.queue(async () => { await transport.request("/api/power", { power: on }); }),
     activateBuiltin: (key) => transport.queue(async () => {

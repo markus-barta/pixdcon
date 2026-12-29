@@ -56,7 +56,7 @@ export function createShadowDriver(options) {
         : options.rasterizeAwtrixApp(output.app).frame;
       record.outputs += 1;
     },
-    async blank(wanted = () => true) { check(); if (!wanted()) return; lastFrame = { width, height, rgb: new Uint8Array(width * height * 3) }; record.outputs += 1; },
+    async blank() { check(); lastFrame = { width, height, rgb: new Uint8Array(width * height * 3) }; record.outputs += 1; },
     async setBrightness(value) { check(); record.brightness = brightness(value, pixoo ? 1 : 0, pixoo ? 100 : 255); },
     async setPower(on) { check(); record.power = on; },
     async activateBuiltin(key) { check(); if (!findBuiltin(options.type, key)) throw new DeviceError(`Unknown built-in ${key}`); record.builtin = key; record.power = key !== "builtin:black"; },

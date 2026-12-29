@@ -102,7 +102,7 @@
       "test": "test/smoke/smoke.test.js: stop: the process ends"
     },
     {
-      "site": "src/render/render-loop.js:360",
+      "site": "src/render/render-loop.js:361",
       "id": "timer:this.deps.clock.sleep#2",
       "input": "frame pacing, quiet/backoff/exhausted probe or plug OFF/ON wait wake",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",
@@ -110,7 +110,7 @@
       "test": "test/smoke/drivers-render.test.js: slow exhausted probes preserve the cycle budget"
     },
     {
-      "site": "src/render/render-loop.js:553",
+      "site": "src/render/render-loop.js:538",
       "id": "work:this.deps.scenes.acquire#1",
       "input": "scene instance acquired asynchronously",
       "metadata": "runtime token and target version; scheduler-owned original plug debt shared across replacements",

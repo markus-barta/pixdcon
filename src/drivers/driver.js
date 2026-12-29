@@ -56,7 +56,7 @@ import { createShadowDriver } from "./shadow-driver.js";
  * @property {() => Promise<void>} init claim the display: Pixoo resets the GIF id and selects the custom channel; Ulanzi reads stats and, when configured, runs the legacy-app cleanup
  * @property {() => Promise<{at: string, screenOn?: boolean|null}>} probe read-only liveness check; screenOn is what the display itself says about its screen (Pixoo, AWTRIX), absent or null when it says nothing
  * @property {(output: DeviceOutput) => Promise<void>} show send one frame or app; resolves when the display accepted it
- * @property {(wanted?: () => boolean) => Promise<void>} blank show black (stop mode, D-066, D-130); with `wanted`, asked right before the picture goes out, only as long as that says so
+ * @property {() => Promise<void>} blank show black (stop mode, D-066, D-130)
  * @property {(native: number) => Promise<void>} setBrightness
  * @property {(on: boolean) => Promise<void>} setPower Ulanzi power, Pixoo screen (B-038, B-039)
  * @property {(modeKey: string) => Promise<void>} activateBuiltin hand the display to its firmware, see builtin-modes.js; rejects for an unknown key

@@ -2,7 +2,7 @@
   "owner": "W2",
   "rows": [
     {
-      "site": "web/js/api.js:131",
+      "site": "web/js/api.js:132",
       "id": "timer:setTimeout#1",
       "input": "the time bound of one request (REQUEST_TIMEOUT_MS, 15 s), of request and requestFrame",
       "metadata": "the request it was armed for; it is cleared when that request is done",
@@ -11,7 +11,7 @@
       "test": "test/contract/client.test.js: r3 api (rule 4):"
     },
     {
-      "site": "web/js/api.js:187",
+      "site": "web/js/api.js:188",
       "id": "fetch:fetch#1",
       "input": "the answer of a request: status and JSON body",
       "metadata": "generation of the request for its resource (beginRequest, or openSource for the bootstrap), taken before it is sent; epoch and seq of X-Pixdcon-Position",
@@ -20,7 +20,7 @@
       "was": "api.request"
     },
     {
-      "site": "web/js/api.js:273",
+      "site": "web/js/api.js:276",
       "id": "fetch:fetch#2",
       "input": "the last frame of one display as bytes (GET /api/v2/devices/<name>/preview)",
       "metadata": "generation of the request for \"frame:<device>\", taken before it is sent; the page epoch and the incarnation of the device when it was sent",
@@ -262,7 +262,7 @@
       "test": "test/contract/client.test.js: client store:"
     },
     {
-      "site": "web/js/pages/device.js:342",
+      "site": "web/js/pages/device.js:348",
       "id": "then:request().then#1",
       "input": "the end of a change of the display: saved, or refused with the screen times that are saved by now",
       "metadata": "the draft the request took, captured when it was sent",
@@ -270,7 +270,7 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221):"
     },
     {
-      "site": "web/js/pages/device.js:165",
+      "site": "web/js/pages/device.js:158",
       "id": "then:before.then#1",
       "input": "the answer, or the failure, of the change of the screen times on its way",
       "metadata": "the slot of the display's life, and the path and resource captured when it was given",
@@ -278,23 +278,23 @@
       "test": "test/contract/client.test.js: screen times (PIXD-221):"
     },
     {
-      "site": "web/js/pages/device.js:172",
+      "site": "web/js/pages/device.js:166",
       "id": "then:asked.then#1",
-      "input": "a change of the screen times ended: the pair it saved, or nothing when it did not",
+      "input": "a change of the screen times ended, saved or not",
       "metadata": "the slot of the display's life, and the path and resource captured when it was given",
-      "fence": "nothing is written: what waits for it goes on and is told that pair; the outcome itself stays with the operation (ops.js)",
-      "test": "test/contract/client.test.js: screen times (PIXD-223): turned off right after"
+      "fence": "nothing is written: the mode that waits for it goes on; the outcome itself stays with the operation (ops.js)",
+      "test": "test/contract/client.test.js: screen times (PIXD-221, PIXD-223): a mode given while"
     },
     {
-      "site": "web/js/pages/device.js:175",
+      "site": "web/js/pages/device.js:168",
       "id": "then:through.then#1",
       "input": "a change of the screen times ended, whatever became of it",
       "metadata": "the slot of the hours in the display's life and the change itself, captured when it was given",
       "fence": "it takes only itself out of the changes on their way: one given since in the same slot is another object and stays",
-      "test": "test/contract/client.test.js: screen times (PIXD-223): a change that is through is history"
+      "test": "test/contract/client.test.js: screen times (PIXD-221, PIXD-223): a mode given while"
     },
     {
-      "site": "web/js/pages/device.js:1326",
+      "site": "web/js/pages/device.js:1304",
       "id": "listener:root.addEventListener(\"click\")#1",
       "input": "scene options, Mode, Brightness Auto/Override, Return to …, Recovery steps, Add to config.json, Retry of a field, a day of History (earlier, later, today, in the calendar)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -302,16 +302,16 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:1327",
+      "site": "web/js/pages/device.js:1305",
       "id": "listener:root.addEventListener(\"input\")#1",
       "input": "the brightness slider moving, typing in a saved field of the Display tab (name, room, note, the preview's refresh, the screen times)",
       "metadata": "a command of the user (a click, a key, a form)",
       "fence": "none",
-      "why": "it shows the level beside the slider or keeps what is typed as that slot's draft; nothing is sent until the field is let go (change, focusout, Enter)",
+      "why": "it shows the level beside the slider or keeps what is typed as that slot's draft; nothing is sent until the field is let go (change), the screen times not before Save or Enter",
       "test": "test/contract/client.test.js: client controls:"
     },
     {
-      "site": "web/js/pages/device.js:1328",
+      "site": "web/js/pages/device.js:1306",
       "id": "listener:root.addEventListener(\"change\")#1",
       "input": "the brightness slider let go, a saved field or switch of the Display tab changed, a day chosen in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -319,23 +319,15 @@
       "test": "test/contract/client.test.js: r3 sweep (device controls):"
     },
     {
-      "site": "web/js/pages/device.js:1329",
-      "id": "listener:root.addEventListener(\"focusout\")#1",
-      "input": "one of the two screen times was left (PIXD-221)",
-      "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); slot screenHours:<device>@<epoch>/<incarnation>; the pair is sent once both times are left, and only when it is another one than is saved",
-      "test": "test/contract/client.test.js: screen times (PIXD-221): "
-    },
-    {
-      "site": "web/js/pages/device.js:1330",
+      "site": "web/js/pages/device.js:1307",
       "id": "listener:root.addEventListener(\"keydown\")#1",
       "input": "Enter in the screen times (PIXD-221), or a key in the date field of History",
       "metadata": "a command of the user (a click, a key, a form)",
-      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); Enter saves the pair in the slot screenHours:<device>@<epoch>/<incarnation>, as leaving both times does; a key in the date field shows it instead of the day in words and sends nothing",
+      "fence": "ops.js (the operation rule): an operation in the slot of the identity it acts on, with a token; a start while the slot is busy is ignored before anything is said (B-176), the outcome changes the slot only while its token is current, a failure is kept beside the action (B-175), every request is bounded in time (api.js); the answer goes through store.applyAnswer first (decideView for a DeviceView or SettingsState, decideAnswer for a whole resource); Enter saves the screen times in the slot screenTimes:<device>@<epoch>/<incarnation>, as Save does, but not in place of other ones than stood there; a key in the date field shows it instead of the day in words and sends nothing",
       "test": "test/contract/client.test.js: screen times (PIXD-221): "
     },
     {
-      "site": "web/js/pages/device.js:1331",
+      "site": "web/js/pages/device.js:1308",
       "id": "listener:root.addEventListener(\"keyup\")#1",
       "input": "a key let go in the date field that emptied it: back to today (PIXD-206)",
       "metadata": "a command of the user (a click, a key, a form)",
@@ -343,7 +335,7 @@
       "test": "test/contract/client.test.js: History (PIXD-206): a typed day that was taken leaves the field"
     },
     {
-      "site": "web/js/pages/device.js:1332",
+      "site": "web/js/pages/device.js:1309",
       "id": "subscribe:subscribe#1",
       "input": "the store's state, for the Device page",
       "metadata": "none: the store calls it after a change it applied",

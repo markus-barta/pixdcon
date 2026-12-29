@@ -14,6 +14,8 @@ import { runInNewContext } from "node:vm";
 /** @type {any} */
 const model = await import(new URL("../../web/js/view/displays-model.js", import.meta.url).href);
 /** @type {any} */
+const hoursView = await import(new URL("../../web/js/view/hours.js", import.meta.url).href);
+/** @type {any} */
 const { formHtml, labelOf, ROOM_KEY } = await import(new URL("../../web/frames/settings.js", import.meta.url).href);
 
 /** @type {any} */
@@ -129,11 +131,15 @@ test("admin page: a pixel display's controls act through the operation slots of 
   const answers = [];
   const view = { name: "pixoo 1", type: "pixoo", epoch: "e7", incarnation: 3, screenTimes: { from: "06:30", to: "18:00" } };
   const state = { devices: new Map([[view.name, view]]) };
-  const controls = runInNewContext(`let name = "pixoo 1";\n${pane.slice(start, end)}\n({ chooseScene, setMode, setBrightness, returnToChoice, adopt, patch, show: (other) => (name = other) })`, {
+  const controls = runInNewContext(`let name = "pixoo 1";\n${pane.slice(start, end)}\n({ chooseScene, setMode, setBrightness, returnToChoice, adopt, patch, changeHours, saveHours, show: (other) => (name = other) })`, {
     getState: () => state,
     render() {},
     sceneName: () => "Home",
     op: () => ({ busy: false, failure: null }),
+    opOf: () => ({ busy: false, failure: null }),
+    forgetIdle() {},
+    drafts: new Map(),
+    ...hoursView,
     deviceSlot: (/** @type {string} */ control, /** @type {any} */ v) => `${control}:${v.name}@${v.epoch}/${v.incarnation}`,
     start: (/** @type {string} */ key, /** @type {(current: () => boolean) => Promise<any>} */ run) => {
       sent.push([key]);
@@ -141,7 +147,8 @@ test("admin page: a pixel display's controls act through the operation slots of 
     },
     request: (/** @type {string} */ method, /** @type {string} */ path, /** @type {any} */ options) => {
       sent.at(-1).push(method, path, options.resource, options.key, options.body && JSON.parse(JSON.stringify(options.body)));
-      return Promise.resolve("answer");
+      // The answer to the screen times says what is saved.
+      return Promise.resolve(options.body?.screenTimes === undefined ? "answer" : { body: { name: view.name, screenTimes: options.body.screenTimes } });
     },
     applyAnswer: (/** @type {any} */ answer) => void answers.push(answer),
   });
@@ -159,13 +166,11 @@ test("admin page: a pixel display's controls act through the operation slots of 
     ["note", () => controls.patch("comment", "x"), "comment", "PATCH", at, { comment: "x" }],
     ["pixel grid", () => controls.patch("showGrid", true), "showGrid", "PATCH", at, { preview: { showGrid: true } }],
     ["refresh", () => controls.patch("pollMs", 3000), "pollMs", "PATCH", at, { preview: { pollMs: 3000 } }],
-    ["screen times off (PIXD-221)", () => controls.patch("screenTimes", false), "screenTimes", "PATCH", at, { screenTimes: null, replaces: { from: "06:30", to: "18:00" } }],
-    ["screen times, as a change of the saved ones", () => controls.patch("screenHours", "07:00 19:00"), "screenHours", "PATCH", at, { screenTimes: { from: "07:00", to: "19:00" }, replaces: { from: "06:30", to: "18:00" } }],
+    ["screen times off (PIXD-221)", () => { controls.changeHours({ switched: false }); controls.saveHours("06:30 18:00"); }, "screenTimes", "PATCH", at, { screenTimes: null, replaces: { from: "06:30", to: "18:00" } }],
+    ["screen times, in place of the ones the button named (PIXD-223)", () => { controls.changeHours({ switched: true, pair: "07:00 19:00" }); controls.saveHours("06:30 18:00"); }, "screenTimes", "PATCH", at, { screenTimes: { from: "07:00", to: "19:00" }, replaces: { from: "06:30", to: "18:00" } }],
   ])) {
     sent.length = 0;
     act();
-    // A change of the screen times waits for the one before it.
-    if (what.startsWith("screen times")) await new Promise((resolve) => setImmediate(resolve));
     const key = `${slot}:pixoo 1@e7/3`;
     assert.deepEqual(sent, [[key, method, path, "device:pixoo 1", key, body]], what);
   }
@@ -184,7 +189,7 @@ test("admin page: a pixel display's controls act through the operation slots of 
 
 test("admin page: it listens on its own root and to the store only; it leaves the frames part its slot and asks nothing about frames; so does its pane, and both take their listeners with them", () => {
   // PIXD-151: the router mounts the next page into the same root, and the page the next display into the same host.
-  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "focusout", "keydown", "keyup"]]])) {
+  for (const [what, source, kinds] of /** @type {const} */ ([["the page", page, ["input", "keydown", "submit"]], ["the pane", pane, ["click", "input", "change", "keydown", "keyup"]]])) {
     const added = [...source.matchAll(/\broot\.addEventListener\("([a-z]+)", (on[A-Z][a-z]+)\)/g)].map(([, kind, handler]) => `${kind} ${handler}`);
     assert.deepEqual(added.map((each) => each.split(" ")[0]), kinds, what);
     const unmount = source.slice(source.indexOf("\n  unmount() {"));

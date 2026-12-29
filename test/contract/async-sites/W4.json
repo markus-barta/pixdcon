@@ -241,7 +241,7 @@
       "was": "${method} ${path}"
     },
     {
-      "site": "src/api/routes-v2.js:595",
+      "site": "src/api/routes-v2.js:596",
       "id": "work:deps.config.reload#1",
       "input": "HTTP request",
       "metadata": "device identity, session and draft; position header",
@@ -250,7 +250,7 @@
       "was": "${method} ${path}"
     },
     {
-      "site": "src/api/routes-v2.js:623",
+      "site": "src/api/routes-v2.js:624",
       "id": "route:server.route#1",
       "input": "HTTP requests: questions and commands of pages and of outside callers",
       "metadata": "a write names its device; a settings request carries session and draft; every JSON answer carries X-Pixdcon-Position",

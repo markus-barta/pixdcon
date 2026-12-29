@@ -60,12 +60,10 @@ export function createAwtrixNgDriver(options) {
     options.logger.info(`[UlanziNgDriver] Initialized ${options.address} (AWTRIX NG ${data.version ?? "?"}, battery: ${data.batteryPercent ?? "AC"}%)`);
     transport.ready = true;
   }
-  /** @param {Record<string, unknown>} payload @param {() => boolean} [wanted] asked again once the app is there: something else may have been chosen meanwhile */
-  async function push(payload, wanted = () => true) {
+  /** @param {Record<string, unknown>} payload */
+  async function push(payload) {
     await transport.request(pushedPath, payload, undefined, "PUT");
-    // Not wanted any more: nothing may switch to it before it has its next picture.
-    hasApp = wanted();
-    if (!hasApp) return;
+    hasApp = true;
     try { await transport.request("/api/v1/apps/active", { name: appName, fast: true }, undefined, "PUT"); }
     catch (error) { transport.ready = false; options.logger.warn(`[UlanziNgDriver] switchToApp failed: ${String(error)}`); }
   }
@@ -88,7 +86,7 @@ export function createAwtrixNgDriver(options) {
       if (!transport.ready) await initialize();
       await push(output.kind === "frame" ? bitmap(output.frame) : translateApp(output.app, warn));
     }),
-    blank: (wanted = () => true) => transport.queue(async () => { if (wanted()) await push(bitmap({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3) }), wanted); }),
+    blank: () => transport.queue(() => push(bitmap({ width: 32, height: 8, rgb: new Uint8Array(32 * 8 * 3) }))),
     setBrightness: (native) => transport.queue(async () => {
       await transport.request("/api/v1/settings", { brightness: brightness(native, 0, 255) }, undefined, "PATCH");
     }),
