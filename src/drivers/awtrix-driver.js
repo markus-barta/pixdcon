@@ -17,6 +17,7 @@
  *  - built-in app: POST /api/switch {"name":"Time"|"Date"|"Temperature"|"Humidity"|"Battery"}
  *  - notification (facade only): POST /api/notify
  *  - telemetry: GET /api/stats, every field passed through (C-114)
+ *  - probe: the same; matrix true|false is the screen, on or off (PIXD-229; seen on AWTRIX 0.98)
  *  - screen: GET /api/screen; 768 RGB numbers, or 256 packed or hex colours, also nested (B-051, D-134)
  *  - 5 s deadline per request including the body (D-073)
  *
@@ -105,8 +106,12 @@ export function createAwtrixDriver(options) {
   return {
     info: { type: "ulanzi", width: 32, height: 8, brightness: { min: 0, max: 255 }, drives: true },
     get ready() { return transport.ready; },
+    get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
-    probe: () => transport.queue(async () => { await stats(); return { at: new Date(options.clock.now()).toISOString() }; }),
+    probe: () => transport.queue(async () => {
+      const { matrix } = await stats();
+      return { at: new Date(options.clock.now()).toISOString(), screenOn: typeof matrix === "boolean" ? matrix : null };
+    }),
     show: (output) => transport.queue(async () => {
       if (!transport.ready) await initialize();
       if (output.kind === "frame") await send(output.frame);
@@ -127,6 +132,7 @@ export function createAwtrixDriver(options) {
       await transport.request("/api/switch", { name: mode.app });
     }),
     reclaim: () => transport.queue(async () => {
+      transport.taken();
       await transport.request("/api/power", { power: true });
       await initialize();
       if (!hasApp) return;

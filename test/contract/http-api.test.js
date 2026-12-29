@@ -1240,6 +1240,9 @@ async function recordedApi(t, options = {}) {
   });
   const state = Object.assign(new EventEmitter(), {
     pressMode: () => null,
+    given: () => ({ at: Date.now(), incarnation: 1 }),
+    givenToOne: () => () => state.given(),
+    stillGiven: () => {},
     views: () => [device],
     view: (/** @type {string} */ name) => {
       if (name !== device.name)

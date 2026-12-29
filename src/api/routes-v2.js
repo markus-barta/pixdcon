@@ -91,7 +91,7 @@ export const V2_ROUTES = Object.freeze([
       "Device settings the UI may edit. Name, type, address and removal stay in the raw config (decision Markus)",
     body: "{displayName?, room?, comment?, preview?: {showGrid?, pollMs?}, screenTimes?: {from, to}|null, replaces?: {from, to}|null (the screen times this change was made to, null: none)}",
     ok: "DeviceView with the applied values",
-    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid, 409 changed_meanwhile (other screen times are saved than `replaces` says)",
+    errors: "400 invalid_field, 404 unknown_device, 409 config_invalid, 409 changed_meanwhile (other screen times are saved than `replaces` says), 409 device_replaced (the display was taken out and set up anew before it was this request's turn)",
     rows: "B-079, S-1",
   },
   {
@@ -127,9 +127,10 @@ export const V2_ROUTES = Object.freeze([
     method: "PUT",
     path: "/api/v2/devices/:name/mode",
     summary: "Play, pause, stop. Play while playing re-initialises the display",
-    body: "{mode: 'play'|'pause'|'stop'}",
+    body: "{mode: 'play'|'pause'|'stop', output?: 'drive'|'shadow' what the display was when the mode was given}",
     ok: "DeviceView",
-    errors: "400 invalid_mode, 404 unknown_device, 503 mqtt_offline",
+    errors:
+      "400 invalid_mode, 404 unknown_device, 409 device_replaced, output_changed, 503 mqtt_offline",
     rows: "A-152, B-036 to B-040, B-072",
   },
   {
@@ -335,8 +336,9 @@ export function registerV2Routes(server, deps) {
       await deps.config.addDevice(entry);
       return { status: 201, body: deps.state.view(entry.name) };
     },
-    "PATCH /api/v2/devices/:name": (ctx) =>
-      inOrder(deps, ctx.params.name, () => deviceCommand(deps, ctx.params.name, async () => {
+    "PATCH /api/v2/devices/:name": (ctx) => {
+      const given = deps.state.given(ctx.params.name);
+      return inOrder(deps, ctx.params.name, () => deviceCommand(deps, ctx.params.name, async () => {
         const view = deps.state.view(ctx.params.name);
         if (view.origin === "blob")
           throw new HttpError(
@@ -348,6 +350,8 @@ export function registerV2Routes(server, deps) {
         const patch = devicePatch(body);
         if (replaces !== undefined && replaces !== null) timesOf(replaces, "replaces");
         await deps.config.updateDevice(ctx.params.name, (device) => {
+          // Not to another display that has the name by now.
+          deps.state.stillGiven(ctx.params.name, given);
           // Made to other hours than the saved ones: nobody has seen what it would undo.
           const saved = device.screenTimes ?? null;
           if (replaces !== undefined && !sameTimes(saved, replaces) && !sameTimes(saved, patch.screenTimes))
@@ -355,7 +359,8 @@ export function registerV2Routes(server, deps) {
               409,
               "changed_meanwhile",
               saved ? `The screen times are ${/** @type {any} */ (saved).from} to ${/** @type {any} */ (saved).to} by now` : "The screen times are off by now",
-              { screenTimes: saved },
+              // With the display as it is by now, for a page that has not heard of it yet.
+              { screenTimes: saved, device: deps.state.view(ctx.params.name) },
             );
           for (const [key, value] of Object.entries(patch))
             device[key] =
@@ -367,7 +372,8 @@ export function registerV2Routes(server, deps) {
                 : value;
         });
         return deps.state.view(ctx.params.name);
-      })),
+      }));
+    },
     "PUT /api/v2/devices/:name/scene": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();
@@ -396,8 +402,8 @@ export function registerV2Routes(server, deps) {
     "PUT /api/v2/devices/:name/mode": (ctx) =>
       modeCommand(deps, ctx.params.name, async () => {
         const body = await ctx.body();
-        keys(body, ["mode"]);
-        return body.mode;
+        keys(body, ["mode", "output"]);
+        return { mode: body.mode, output: body.output };
       }),
     "PUT /api/v2/devices/:name/brightness": (ctx) =>
       deviceCommand(deps, ctx.params.name, async () => {

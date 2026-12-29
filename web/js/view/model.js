@@ -321,6 +321,14 @@ export function overlaysInEffect(overlays) {
 }
 
 /**
+ * What waits while the broker is away: the controls too, unless it takes no commands for displays (PIXDCON2_MQTT_CONTROL).
+ *
+ * @param {ClientState} state @param {string} goesOn what goes on when the controls wait
+ */
+const mqttOffline = (state, goesOn) =>
+  `MQTT offline since ${clock(/** @type {any} */ (state.mqtt).since)} · ${state.controller?.mqttControl === false ? "the displays and their controls keep working; values from MQTT wait for it" : `${goesOn}; pausing, brightness and overrides wait for MQTT`}`;
+
+/**
  * Page-level conditions every page writes into its title line first, in
  * the approved wording: pixdcon unreachable (pixd-devices-disconnected),
  * the first load failed, MQTT offline (pixd-devices-error).
@@ -346,10 +354,10 @@ export function pageCondition(state) {
     };
   if (state.loaded && state.mqtt?.state === "offline")
     return {
-      text: `MQTT offline since ${clock(state.mqtt.since)} · scenes still change; pausing, brightness and overrides wait for MQTT`,
+      text: mqttOffline(state, "scenes still change"),
       cls: "warn",
       icon: "alert",
-      title: `MQTT broker unreachable since ${clock(state.mqtt.since)}. Scenes still change and play. Pausing, turning off, brightness and overrides need MQTT and wait for it.`,
+      title: `MQTT broker unreachable since ${clock(state.mqtt.since)}. ${state.controller?.mqttControl === false ? "The displays and their controls keep working. What scenes show from MQTT waits for it." : "Scenes still change and play. Pausing, turning off, brightness and overrides need MQTT and wait for it."}`,
     };
   return null;
 }
@@ -1109,7 +1117,7 @@ export function healthTitle(state) {
     return { text: RESTART_SENTENCE, cls: "warn", icon: "alert" };
   if (state.mqtt?.state === "offline")
     return {
-      text: `MQTT offline since ${clock(state.mqtt.since)} · displays keep playing; pausing, brightness and overrides wait for MQTT`,
+      text: mqttOffline(state, "displays keep playing"),
       cls: "warn",
       icon: "alert",
     };

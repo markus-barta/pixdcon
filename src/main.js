@@ -135,6 +135,7 @@ import {
   resolveBlobWriter,
 } from "./state/precedence.js";
 import { RuntimeConfig } from "./state/runtime-config.js";
+import { KeptModes } from "./state/kept-modes.js";
 import { StateStore } from "./state/state-store.js";
 import { V1Ownership } from "./state/v1-ownership.js";
 
@@ -388,6 +389,12 @@ export async function createApp(env = process.env, overrides = {}) {
   });
 
   // --- state, health, rendering --------------------------------------------
+  // The broker holds the stops only where commands go over it: also one that
+  // is off in this run (config.json was not valid), never one that only brings
+  // the scenes their topics.
+  const kept = remoteControl && MqttGateway.configured(env)
+    ? null
+    : new KeptModes({ path: join(dataDir, ".pixdcon2", "modes.json"), logger });
   /** @type {StateStore} */
   const state = new StateStore({
     config,
@@ -398,6 +405,7 @@ export async function createApp(env = process.env, overrides = {}) {
     epoch,
     clock,
     logger,
+    kept,
   });
   const health = new HealthModel({
     config: () => orSkeleton(() => runtime.get().health, DEFAULTS.health),
@@ -554,6 +562,7 @@ export async function createApp(env = process.env, overrides = {}) {
       forceShadow,
       blobWriter,
       mqttNamespace,
+      mqttControl: controlMqtt !== null,
       restartRequired,
     };
   };
@@ -833,6 +842,9 @@ export async function createApp(env = process.env, overrides = {}) {
       // until its time limit, PIXD-163): start nothing after stop().
       if (stopping) return { port: listening };
       await runStep("settings.start", () => settings.start(), logger);
+      await runStep("modes.load", () => kept?.load(), logger);
+      // Nor while modes.json was read (PIXD-223): at night a display would be turned on.
+      if (stopping) return { port: listening };
       await runStep("state.start", () => state.start(), logger);
       await runStep("health.start", () => health.start(), logger);
       await runStep("scheduler.start", () => scheduler.start(), logger);
@@ -937,6 +949,8 @@ export async function createApp(env = process.env, overrides = {}) {
         await bounded("health.stop", () => health.stop(), 0);
         await bounded("settings.stop", () => settings.stop(), 0);
         await bounded("state.stop", () => state.stop(), 0);
+        // What the state had to keep last may still be on its way to the disk.
+        await bounded("modes.flush", () => kept?.flush(), Math.min(250, remaining()));
         await bounded(
           "status.stop",
           () => statusPublisher?.stop(),

@@ -50,24 +50,29 @@ export const inOrder = (deps, device, command) =>
   deviceCommand(deps, `given:${device}`, command);
 
 /**
- * Play, pause, stop: read and settled in the order they are given, then
- * carried out when it is the device's turn.
+ * Play, pause, stop: read and settled in the order they are given, for the
+ * minute and the display they are given to, then carried out when it is the
+ * device's turn.
  *
  * @param {{state: import("../state/state-store.js").StateStore}} deps
  * @param {string} device
- * @param {() => Promise<unknown>} read the mode asked for
+ * @param {() => Promise<{mode: unknown, output?: unknown}>} read the mode asked for, and the output it was given to when the client says that: "drive" for the display, "shadow" for its preview. It may have been changed while the request was on its way
+ * @param {import("../state/state-store.js").Given} [came] when it came in, if that was before this call
  * @returns {Promise<import("../types.js").DeviceView>}
  */
-export async function modeCommand(deps, device, read) {
+export async function modeCommand(deps, device, read, came = deps.state.given(device)) {
   const { done } = await inOrder(deps, device, async () => {
-    const asked = await read();
+    const { mode: asked, output } = await read();
     if (typeof asked !== "string" || !["play", "pause", "stop"].includes(asked))
       throw new HttpError(400, "invalid_mode", "Choose play, pause or stop");
     const mode = /** @type {import("../types.js").PlaybackMode} */ (asked);
-    const press = deps.state.pressMode(device, mode);
+    if (output !== undefined && output !== "drive" && output !== "shadow")
+      invalid("output", "output must be drive or shadow");
+    const given = output ? { ...came, output: /** @type {import("../types.js").OutputMode} */ (output) } : came;
+    const press = deps.state.pressMode(device, mode, given);
     return {
       done: deviceCommand(deps, device, () =>
-        deps.state.setMode(device, mode, press),
+        deps.state.setMode(device, mode, press, given),
       ),
     };
   });

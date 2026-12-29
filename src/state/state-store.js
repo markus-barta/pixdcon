@@ -73,8 +73,9 @@
  *    way into the file (A-151, and the approved rule "Save never promotes
  *    overlays").
  *  - Mode and brightness override live on the broker as retained controls
- *    (overlay service); in memory only when MQTT is not configured at all,
- *    and for a device in shadow.
+ *    (overlay service); here when no commands go over MQTT, or it is not
+ *    configured at all (a stop and a pause over a restart: kept-modes.js),
+ *    and, in memory only, for a device in shadow.
  *
  *  - The hours a display is on (`screenTimes`) are read from the clock and
  *    never saved as a mode: outside them the desired mode is "stop" with the
@@ -103,6 +104,7 @@ import { ScreenTimes } from "./screen-times.js";
 /** @typedef {import("../types.js").EffectiveState} EffectiveState */
 /** @typedef {import("../types.js").PlaybackMode} PlaybackMode */
 /** @typedef {{device: string, layer: import("../types.js").SceneLayer, generation: number}} SuppressionEvent */
+/** A command as it came in. @typedef {{at: number, incarnation: number, output: import("../types.js").OutputMode}} Given */
 
 /**
  * @typedef {object} StateStoreDeps
@@ -114,6 +116,7 @@ import { ScreenTimes } from "./screen-times.js";
  * @property {import("../types.js").Epoch} epoch stamped into every view
  * @property {import("../types.js").Clock} clock
  * @property {import("../types.js").Logger} logger
+ * @property {import("./kept-modes.js").KeptModes|null} [kept] what holds a stop over a restart where no broker does
  */
 
 export class StateStore extends EventEmitter {
@@ -122,6 +125,8 @@ export class StateStore extends EventEmitter {
     super();
     this.deps = deps;
     this.active = false;
+    /** The displays were known once, from a valid config.json. */
+    this.known = false;
     this.runtimeRev = 0;
     /** @type {Map<string, DeviceState>} */
     this.states = new Map();
@@ -209,9 +214,12 @@ export class StateStore extends EventEmitter {
     };
     // Whoever stops a display that was turned on by hand: a later play from
     // elsewhere does not bring it back in the dark hours (PIXD-221).
-    /** @param {{device: string}} event */
-    const stoppedOutside = ({ device }) => {
-      if (this.active && this.screenTimes.release(device)) this.compute(device);
+    // One the broker tells from its store may be older than a play still on
+    // its way here, which then stands (PIXD-223).
+    /** @param {{device: string, replay: boolean}} event */
+    const stoppedOutside = ({ device, replay }) => {
+      if (this.active && this.screenTimes.release(device, { sure: replay }))
+        this.compute(device);
     };
     const registryChanged = () => {
       if (!this.active) return;
@@ -219,7 +227,10 @@ export class StateStore extends EventEmitter {
     };
     /** @param {{valid: boolean}} file */
     const fileChanged = (file) => {
-      if (this.active && file.valid) this.replayRetires();
+      if (!this.active || !file.valid) return;
+      this.replayRetires();
+      // Valid for the first time, and as empty as what was assumed until then: nothing else would tell.
+      this.firstKnown();
     };
     this.deps.runtime.on("changed", runtimeChanged);
     this.deps.overlays.on("changed", overlayChanged);
@@ -661,18 +672,70 @@ export class StateStore extends EventEmitter {
   }
 
   /**
-   * A mode command at the moment it is given: what it means for a display
+   * When, and to which life of the display, a command is given: it may wait
+   * for its turn, and the display may be another one by then. One that is not
+   * there gets nothing, also when it is set up in the meantime.
+   *
+   * @param {string} name
+   * @returns {Given}
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device
+   */
+  given(name) {
+    const { incarnation, runtime } = this.require(name);
+    return { at: this.deps.clock.now(), incarnation, output: runtime.output.mode };
+  }
+
+  /**
+   * As given(), for a command that says only in its body which display it is
+   * for: called when it comes in, asked for the display once that is known.
+   *
+   * @returns {(name: string) => Given}
+   */
+  givenToOne() {
+    const all = new Map([...this.states.keys()].map((name) => [name, this.given(name)]));
+    return (name) => all.get(name) ?? unknownDevice(name);
+  }
+
+  /**
+   * @param {string} name @param {Given} given
+   * @throws {import("../core/errors.js").HttpError} 404 unknown_device, 409 device_replaced
+   */
+  stillGiven(name, { incarnation }) {
+    this.stillCurrent(name, incarnation);
+  }
+
+  /**
+   * A mode is for the display or for its preview, as it was when it was given.
+   *
+   * @param {string} name @param {Given} given
+   * @throws {import("../core/errors.js").HttpError} as stillGiven(), 409 output_changed
+   */
+  sameOutput(name, given) {
+    this.stillGiven(name, given);
+    if (this.require(name).runtime.output.mode !== given.output)
+      throw new HttpError(
+        409,
+        "output_changed",
+        "The display was changed between preview only and driven meanwhile",
+      );
+  }
+
+  /**
+   * A mode command in the order it was given: what it means for a display
    * outside its screen times (PIXD-221) is settled here, before it waits for
    * its turn. The answer goes to setMode().
    *
    * @param {string} name
    * @param {PlaybackMode} mode
+   * @param {Given} [given] given() when the command came in, when that was earlier than this call: its minute counts, in the hours that are set by now
    * @returns {import("./screen-times.js").Press|null}
    */
-  pressMode(name, mode) {
-    const press = this.screenTimes.press(name, mode !== "stop");
-    if (press && !press.hand) this.compute(name);
-    return press;
+  pressMode(name, mode, given = this.given(name)) {
+    this.sameOutput(name, given);
+    const press = this.screenTimes.press(name, mode !== "stop", given.at);
+    if (!press || press.hand) return press;
+    this.compute(name);
+    return { ...press, view: this.view(name) };
   }
 
   /**
@@ -685,11 +748,22 @@ export class StateStore extends EventEmitter {
    * @param {string} name
    * @param {PlaybackMode} mode
    * @param {import("./screen-times.js").Press|null} [press] pressMode() when the command was given, when that was earlier than this call
+   * @param {Given} [given] as for pressMode()
    * @returns {Promise<DeviceView>}
    * @throws {import("../core/errors.js").HttpError} 400 invalid_mode, 404 unknown_device, 503 mqtt_offline while a configured broker is not connected
    */
-  async setMode(name, mode, press = this.pressMode(name, mode)) {
+  async setMode(name, mode, press = this.pressMode(name, mode), given = this.given(name)) {
+    // Outside its screen times (PIXD-221) a stop only makes the display dark
+    // again: kept as a stop, it would hold it dark in the morning as well.
+    // pressMode() did that already, so nothing refuses it now, not even that
+    // the display is gone, or another one has its name.
+    if (press?.view) {
+      // Not kept itself; but it may end a play whose write failed.
+      if (given.output === "drive") await this.deps.kept?.flush();
+      return this.states.get(name)?.incarnation === given.incarnation ? this.view(name) : press.view;
+    }
     return this.command(name, async () => {
+      this.sameOutput(name, given);
       if (!["play", "pause", "stop"].includes(mode))
         throw new HttpError(
           400,
@@ -697,11 +771,9 @@ export class StateStore extends EventEmitter {
           "Expected play, pause or stop",
         );
       const state = this.require(name);
+      const at = new Date(this.deps.clock.now()).toISOString();
       const repeatedPlay =
         mode === "play" && state.desired.mode.value === "play";
-      // Outside its screen times (PIXD-221) a stop only makes the display dark
-      // again: kept as a stop, it would hold it dark in the morning as well.
-      if (press && !press.hand) return this.view(name);
       await this.deps.overlays.publishControl(name, { mode });
       this.stillCurrent(name, state.incarnation);
       if (
@@ -711,7 +783,7 @@ export class StateStore extends EventEmitter {
         this.localControls.set(name, {
           ...this.localControls.get(name),
           mode,
-          at: new Date(this.deps.clock.now()).toISOString(),
+          at,
         });
       if (press?.hand) press.hand.sure = true;
       this.compute(name);
@@ -722,8 +794,34 @@ export class StateStore extends EventEmitter {
           previous: state.desired,
           changed: ["mode"],
         });
+      if (state.runtime.output.mode === "drive") {
+        const { type, address } = this.require(name).runtime;
+        await this.deps.kept?.set(
+          name,
+          mode === "play" ? null : { mode, since: at, type, address },
+        );
+      }
+      this.stillCurrent(name, state.incarnation);
       return this.view(name);
     });
+  }
+
+  /**
+   * get(), for something that is built on it: with screen times as the clock
+   * is now, as it may have jumped since the last look (PIXD-223).
+   *
+   * @param {string} name
+   * @returns {DeviceState|undefined}
+   */
+  getNow(name) {
+    if (this.states.get(name)?.runtime.screenTimes) this.compute(name);
+    return this.get(name);
+  }
+
+  /** What was kept for it, when pixdcon begins to drive the display. @param {import("../types.js").EffectiveDevice} device */
+  restoreMode(device) {
+    const kept = this.deps.kept?.of(device);
+    if (kept) this.localControls.set(device.name, { mode: kept.mode, at: kept.since });
   }
 
   /**
@@ -853,10 +951,7 @@ export class StateStore extends EventEmitter {
 
   /** @param {string} name @returns {DeviceState} */
   require(name) {
-    const state = this.states.get(name);
-    if (!state)
-      throw new HttpError(404, "unknown_device", `Unknown device: ${name}`);
-    return state;
+    return this.states.get(name) ?? unknownDevice(name);
   }
 
   /** @param {string} name @param {number} incarnation */
@@ -899,6 +994,8 @@ export class StateStore extends EventEmitter {
       this.settingOverlayCounts.delete(name);
       this.choices.delete(name);
       this.localControls.delete(name);
+      // Set up anew, or gone: what was stopped is not this display.
+      void this.deps.kept?.set(name, null);
       this.tokens.delete(name);
       this.history.drop(name);
       this.screenTimes.drop(name);
@@ -920,8 +1017,22 @@ export class StateStore extends EventEmitter {
         this.localControls.delete(device.name);
         this.screenTimes.release(device.name);
       }
+      // Given another address or type while pixdcon runs, it stays stopped: also after a restart.
+      const kept = old && this.deps.kept?.of(old.runtime);
+      if (kept && !this.deps.kept?.of(device))
+        void this.deps.kept?.set(device.name, { ...kept, type: device.type, address: device.address });
+      if (old?.runtime.output.mode !== "drive" && device.output.mode === "drive")
+        this.restoreMode(device);
       this.compute(device.name);
     }
+    this.firstKnown();
+  }
+
+  /** What was kept for displays that are not there, or are other ones, when they are known for the first time is not for one that is set up later. */
+  firstKnown() {
+    if (this.known || !this.deps.config.file().valid) return;
+    this.known = true;
+    void this.deps.kept?.only(this.deps.runtime.get().devices);
   }
 
   /** @param {string} scene @param {import("../types.js").DeviceType} type @returns {string|null} */
@@ -1169,4 +1280,9 @@ function skeletonRead(read, fallback) {
     if (error instanceof NotImplementedError) return fallback;
     throw error;
   }
+}
+
+/** @param {string} name @returns {never} */
+function unknownDevice(name) {
+  throw new HttpError(404, "unknown_device", `Unknown device: ${name}`);
 }

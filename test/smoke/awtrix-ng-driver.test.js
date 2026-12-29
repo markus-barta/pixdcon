@@ -53,13 +53,15 @@ test("statsFromDevice keeps NG fields and adds the AWTRIX 3 names HA discovery r
 test("createDriver picks the NG driver only for firmware awtrix-ng; wire calls use NG methods and paths", async () => {
   /** @type {Array<[string, string, unknown]>} */
   const calls = [];
+  /** What the clock says of its screen. @type {unknown} */
+  let matrixPower;
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => { body += c; });
     req.on("end", () => {
       calls.push([req.method ?? "", req.url ?? "", body ? JSON.parse(body) : undefined]);
       res.setHeader("Content-Type", "application/json");
-      if (req.url === "/api/v1/device") res.end(JSON.stringify({ uid: "u1", version: "1.2.3" }));
+      if (req.url === "/api/v1/device") res.end(JSON.stringify({ uid: "u1", version: "1.2.3", matrixPower }));
       else if (req.url === "/api/v1/display/screen") res.end(JSON.stringify({ width: 32, height: 8, pixels: new Array(256).fill(16711680) }));
       else res.end('{"ok":true}');
     });
@@ -82,6 +84,10 @@ test("createDriver picks the NG driver only for firmware awtrix-ng; wire calls u
     assert.deepEqual(calls[2][2], { draw: [["pixel", 1, 2, "#FFF"]] });
     assert.deepEqual(calls[3][2], { name: "pixdcon_ulanzi-62", fast: true });
     assert.deepEqual(calls[4][2], { brightness: 255 });
+    for (const [says, screenOn] of [[true, true], [false, false], [undefined, null], ["on", null]]) {
+      matrixPower = says;
+      assert.equal((await ng.probe()).screenOn, screenOn, `PIXD-229: ${says}`);
+    }
     const legacy = createDriver({ name: "ulanzi-56", type: "ulanzi", address: `127.0.0.1:${port}`, output: "drive" }, deps);
     assert.equal(typeof legacy.switchApp, "function");
     await legacy.close();

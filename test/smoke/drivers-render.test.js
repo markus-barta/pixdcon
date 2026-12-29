@@ -6,6 +6,7 @@ import { startFakePixoo } from "../../dev/fake-pixoo.js";
 import { DeviceError, SceneError } from "../../src/core/errors.js";
 import { createPixooDriver } from "../../src/drivers/pixoo-driver.js";
 import { AWTRIX_CLEANUP_RETRY_MS, createAwtrixDriver, screenToFrame } from "../../src/drivers/awtrix-driver.js";
+import { createAwtrixNgDriver } from "../../src/drivers/awtrix-ng-driver.js";
 import { systemClock, manualClock } from "../../src/core/clock.js";
 import { HealthModel } from "../../src/health/health-model.js";
 import { TelemetryCollector } from "../../src/health/telemetry.js";
@@ -350,6 +351,110 @@ test("PIXD-225: a stopped Pixoo that restarts, seen or unseen, is dark again aft
   assert.ok(!r.pixoo.state().requests.slice(sent).includes("Channel/OnOffScreen"));
 });
 
+test("PIXD-229: a stopped Ulanzi that restarts and says that its matrix is on is dark again after the next probe", async (t) => {
+  const r = await rig(t, { timeoutMs: 5000 }); await until(() => Object.keys(r.awtrix.state().apps).length === 1);
+  r.choose("u", { mode: { value: "stop" } }); await until(() => r.scheduler.loop("u")?.status().phase === "stopped");
+  assert.equal(r.awtrix.state().power, false);
+  const asleep = () => until(() => r.scheduler.loop("u")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  await asleep();
+  // As it is after a power cut.
+  await fetch(`http://${r.awtrix.address}/api/power`, { method: "POST", body: JSON.stringify({ power: true }) });
+  assert.equal(r.awtrix.state().power, true);
+  await r.clock.advance(10000); await until(() => !r.awtrix.state().power);
+  await asleep();
+  const sent = r.awtrix.state().requests.length;
+  await r.clock.advance(10000); await until(() => r.awtrix.state().requests.length > sent); await asleep();
+  assert.ok(!r.awtrix.state().requests.slice(sent).some((request) => request.includes("/api/power")), "and left alone");
+});
+
+test("PIXD-223: a clock that is set back does not put off the probe of a stopped display", async (t) => {
+  const r = loopRig(t, { target: { scene: "red" } }); await flush();
+  r.loop.apply({ mode: "stop" }); await flush();
+  await r.clock.advance(4_000);
+  const now = r.loop.deps.clock.now;
+  r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 };
+  r.calls.length = 0;
+  r.loop.apply({ scene: "builtin:clock" }); await flush();
+  const from = r.clock.now();
+  for (let i = 0; i < 21; i++) { await r.clock.advance(1_000); await flush(); }
+  assert.deepEqual(r.calls.filter((call) => call.op === "probe").map((call) => call.at - from), [0, 10_000, 20_000], "at once, then as ever");
+
+  // Nothing is chosen meanwhile: the wait that is under way ends when it would have.
+  const quiet = loopRig(t, { target: { mode: "stop" } }); await flush();
+  const start = quiet.clock.now();
+  await quiet.clock.advance(14_000); await flush();
+  const before = quiet.loop.deps.clock.now;
+  quiet.loop.deps.clock = { ...quiet.loop.deps.clock, now: () => before() - 3_600_000 };
+  for (let i = 0; i < 17; i++) { await quiet.clock.advance(1_000); await flush(); }
+  assert.deepEqual(quiet.calls.filter((call) => call.op === "probe").map((call) => call.at - start), [10_000, 20_000, 30_000]);
+});
+
+test("PIXD-223: a clock that is set back while the loop waits after an error does not put off the probe of a display that should be dark", async (t) => {
+  const r = loopRig(t, { target: { scene: "builtin:black", brightnessOverride: 40 }, brightnessError: new DeviceError("refused") });
+  await flush(); await r.clock.advance(3_000); await flush();
+  const now = r.loop.deps.clock.now;
+  r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 };
+  r.calls.length = 0;
+  for (let i = 0; i < 30; i++) { await r.clock.advance(1_000); await flush(); }
+  assert.ok(r.calls.filter((call) => call.op === "probe").length >= 2);
+});
+
+test("PIXD-223: what is asked for while a display is being taken back counts: its level is sent again", async (t) => {
+  const back = loopRig(t, { target: { brightnessOverride: 48 }, unanswered: 0, delay: 1_000 }); await flush();
+  let held = deferred();
+  Object.assign(back.options, { unanswered: 1, held: held.promise });
+  back.calls.length = 0;
+  await back.clock.advance(1_000); await flush();
+  assert.deepEqual(back.calls.map((call) => call.op), ["reclaim"]);
+  back.loop.apply({ mode: "pause" });
+  held.resolve(undefined); await flush();
+  assert.deepEqual(back.calls.filter((call) => call.op === "brightness").map((call) => call.value), [48]);
+
+  // A built-in mode is there at once, also when the display takes no level just now.
+  const clock = loopRig(t, { target: { brightnessOverride: 48 }, delay: 1_000 }); await flush();
+  held = deferred();
+  clock.options.held = held.promise;
+  clock.calls.length = 0;
+  clock.loop.apply({ mode: "play" }); await flush();
+  clock.options.brightnessError = new DeviceError("refused");
+  clock.loop.apply({ scene: "builtin:clock" });
+  held.resolve(undefined); await flush();
+  assert.deepEqual(clock.calls.map((call) => call.op).filter((op) => op !== "release"), ["reclaim", "builtin"]);
+});
+
+test("PIXD-223: a clock that is set back between the tries of an Off, or while the probe itself is on its way, puts off no probe", async (t) => {
+  const probes = (/** @type {any} */ r) => r.calls.filter((/** @type {any} */ call) => call.op === "probe").map((/** @type {any} */ call) => call.at);
+  const back = (/** @type {any} */ r) => { const { now } = r.loop.deps.clock; r.loop.deps.clock = { ...r.loop.deps.clock, now: () => now() - 3_600_000 }; };
+  const tries = loopRig(t, { target: { mode: "stop" }, powerError: new DeviceError("refused") }); await flush();
+  const start = tries.clock.now();
+  for (let i = 0; i < 20; i++) { if (i === 6) back(tries); await tries.clock.advance(1_000); await flush(); }
+  assert.ok(probes(tries)[0] - start <= 10_000, `first probe after ${probes(tries)[0] - start} ms`);
+
+  // One probe for one jump, also of a display that answers nothing.
+  const mute = loopRig(t, { target: { mode: "stop" }, powerError: new DeviceError("away"), probeError: new DeviceError("away") }); await flush();
+  const since = mute.clock.now();
+  for (let i = 0; i < 60; i++) { if (i === 37) back(mute); await mute.clock.advance(1_000); await flush(); }
+  const at = probes(mute).map((/** @type {number} */ time) => time - since);
+  assert.ok(at.every((/** @type {number} */ time, /** @type {number} */ i) => i === 0 || time - at[i - 1] >= 1_000 && time - at[i - 1] <= 10_000), at.join(" "));
+
+  const during = loopRig(t, { target: { mode: "stop" }, onProbe: () => { if (probes(during).length === 1) back(during); } }); await flush();
+  for (let i = 0; i < 40; i++) { await during.clock.advance(1_000); await flush(); }
+  assert.ok(probes(during).length >= 3, `${probes(during).length} probes in 40 s`);
+});
+
+test("PIXD-223: a scene takes its display back after a request that went unanswered between two frames, also when the driver is ready again by then; once", async (t) => {
+  const r = loopRig(t, { target: { brightnessOverride: 48 }, unanswered: 0, delay: 1_000 }); await flush();
+  const count = (/** @type {string} */ op) => r.calls.filter((call) => call.op === op).length;
+  for (let i = 0; i < 15; i++) { await r.clock.advance(1_000); await flush(); }
+  const levels = count("brightness");
+  assert.equal(count("reclaim"), 1);
+  // The telemetry's, or a read of the screen.
+  r.options.unanswered = 1;
+  for (let i = 0; i < 20; i++) { await r.clock.advance(1_000); await flush(); }
+  assert.deepEqual([count("reclaim"), count("brightness")], [2, levels + 1], "with its level");
+  assert.ok(count("show") > 30);
+});
+
 test("PIXD-225: the built-in black is dark again after a restart, another built-in mode is left alone", async (t) => {
   const r = await rig(t, { timeoutMs: 5000 }); await until(() => r.pixoo.state().frames === 1);
   r.choose("p", { scene: { scene: "builtin:black" } }); await until(() => !r.pixoo.state().screenOn);
@@ -682,6 +787,42 @@ test("drivers in order: a request that timed out is reported once; its late answ
     t.after(() => driver.close());
     await assert.rejects(driver.init(), (error) => error instanceof DeviceError && error.timeout);
     finish(); await flush(); assert.equal(driver.ready, false);
+  }
+});
+
+test("PIXD-223: what counts as unanswered: no refusal, also when the rest of it never comes, nothing that was not sent, nothing from before the display was taken back", async (t) => {
+  /** What the server does with a request. @type {(res: import('node:http').ServerResponse, req: import('node:http').IncomingMessage) => void} */
+  let answer = (res) => res.destroy();
+  let asked = 0;
+  const server = createServer((req, res) => { asked += 1; req.resume(); answer(res, req); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(null)));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = `127.0.0.1:${/** @type {import('node:net').AddressInfo} */ (server.address()).port}`;
+  const ok = (/** @type {import('node:http').ServerResponse} */ res) => { res.writeHead(200, { "Content-Type": "application/json" }); res.end("{}"); };
+  const half = (/** @type {number} */ status, /** @type {boolean} */ cut) => (/** @type {import('node:http').ServerResponse} */ res) => { res.writeHead(status, { "Content-Length": "10" }); res.write("x", () => { if (cut) setTimeout(() => res.destroy(), 20); }); };
+  for (const make of [createPixooDriver, createAwtrixDriver, createAwtrixNgDriver]) {
+    const driver = make({ name: "x", address, clock: systemClock(), logger, timeoutMs: 200 }); t.after(() => driver.close());
+    for (const [what, how, counted] of /** @type {Array<[string, typeof answer, number]>} */ ([
+      ["refused, and cut off", half(404, true), 0], ["refused, and never ended", half(404, false), 0],
+      ["cut off", half(200, true), 1], ["never ended", half(200, false), 2], ["no answer", (res) => res.destroy(), 3],
+    ])) {
+      answer = how;
+      await assert.rejects(driver.readTelemetry(), DeviceError);
+      assert.equal(driver.unanswered, counted, what);
+    }
+    // Missed while the display's take-back waits behind it: made up for by that.
+    answer = (res) => { answer = ok; res.destroy(); };
+    const [missed, taken] = await Promise.allSettled([driver.readTelemetry(), driver.reclaim()]);
+    assert.deepEqual([missed.status, taken.status, driver.unanswered], ["rejected", "fulfilled", 0]);
+    if (!driver.notify) continue;
+    const before = asked;
+    await assert.rejects(driver.notify({ text: 1n }), DeviceError);
+    assert.deepEqual([driver.unanswered, asked - before], [0, 0], "never sent");
+  }
+  for (const make of [createPixooDriver, createAwtrixDriver, createAwtrixNgDriver]) {
+    const nowhere = make({ name: "x", address: "192.168.1.999", clock: systemClock(), logger, timeoutMs: 200 }); t.after(() => nowhere.close());
+    await assert.rejects(nowhere.readTelemetry(), DeviceError);
+    assert.equal(nowhere.unanswered, 0, "an address that is none");
   }
 });
 

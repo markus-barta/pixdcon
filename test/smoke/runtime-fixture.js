@@ -174,6 +174,7 @@ export async function rig(t, options = {}) {
   const states = new Map(devices.map((/** @type {any} */ d) => [d.name, { desired: desiredOf(d) }]));
   const state = Object.assign(new EventEmitter(), {
     get: (/** @type {string} */ name) => states.get(name),
+    getNow: (/** @type {string} */ name) => states.get(name),
     runtimeStarted(/** @type {string} */ name, /** @type {number} */ token) { tokens.set(name, token); },
     reportEffective(/** @type {string} */ name, /** @type {any} */ patch, /** @type {number} */ token) { reports.push({ name, patch, token }); state.emit("reported", { name, patch, token }); },
     reportHealth(/** @type {string} */ name, /** @type {any} */ view) { healthReports.push({ name, view }); },
@@ -219,16 +220,22 @@ export function loopRig(t, options = {}) {
   const calls = [];
   const record = (/** @type {string} */ op, /** @type {any} */ value) => calls.push({ op, value, at: clock.now() });
   let ready = false;
+  /** Probes without an answer. */
+  let missed = 0;
+  /** As with the real drivers: after any request that failed it is not ready, until init, reclaim or a picture. @param {Error|undefined|null} error */
+  const maybeFail = (error) => { if (error) { ready = false; throw error; } };
   const driver = {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: device.output.mode === "drive" },
     get ready() { return ready; },
-    async init() { ready = true; record("init", null); },
-    async reclaim() { ready = true; record("reclaim", null); },
-    async probe() { record("probe", null); if (options.probeError) throw options.probeError; return { at: new Date(clock.now()).toISOString() }; },
-    async show(/** @type {any} */ output) { record("show", output); if (options.deviceError) throw options.deviceError; },
-    async setBrightness(/** @type {number} */ value) { record("brightness", value); if (options.brightnessError) throw options.brightnessError; },
-    async setPower(/** @type {boolean} */ value) { record("power", value); },
-    async blank() { record("blank", null); if (options.blankError) throw options.blankError; },
+    /** What any request misses, also one that is not the loop's. */
+    get unanswered() { return (options.unanswered ?? 0) + missed; },
+    async init() { ready = true; record("init", null); await options.held; },
+    async reclaim() { ready = true; options.unanswered = missed = 0; record("reclaim", null); await options.held; },
+    async probe() { record("probe", null); options.onProbe?.(); if (options.probeError) missed += 1; maybeFail(options.probeError); return { at: new Date(clock.now()).toISOString(), screenOn: options.screenOn }; },
+    async show(/** @type {any} */ output) { record("show", output); maybeFail(options.deviceError); ready = true; },
+    async setBrightness(/** @type {number} */ value) { record("brightness", value); maybeFail(options.brightnessError); },
+    async setPower(/** @type {boolean} */ value) { record("power", value); maybeFail(options.powerError); },
+    async blank() { record("blank", null); maybeFail(options.blankError); },
     async activateBuiltin(/** @type {string} */ value) { record("builtin", value); },
     async close() { ready = false; record("close", null); },
   };

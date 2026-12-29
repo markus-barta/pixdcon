@@ -30,7 +30,7 @@ import { failureMessage } from "./format.js";
 export class ApiError extends Error {
   /**
    * @param {string} message one sentence for a person
-   * @param {{status: number, code: string, extra?: Record<string, unknown>}} details status 0 = pixdcon did not answer
+   * @param {{status: number, code: string, extra?: Record<string, unknown>, answer?: Answer}} details status 0 = pixdcon did not answer; answer: a refusal with where it stands, for one that brings what is saved instead
    */
   constructor(message, details) {
     super(message);
@@ -38,6 +38,7 @@ export class ApiError extends Error {
     this.status = details.status;
     this.code = details.code;
     this.extra = details.extra ?? {};
+    this.answer = details.answer ?? null;
   }
 }
 
@@ -221,6 +222,13 @@ export async function request(method, path, options) {
         payload = null;
       }
     }
+    const answer = {
+      body: payload,
+      resource,
+      generation,
+      epoch: position?.epoch ?? null,
+      seq: position?.seq ?? 0,
+    };
     if (!response.ok) {
       const { code, ...extra } =
         payload && typeof payload === "object" ? payload : {};
@@ -229,6 +237,7 @@ export async function request(method, path, options) {
         status: response.status,
         code: typeof code === "string" ? code : `http_${response.status}`,
         extra,
+        answer,
       });
     }
     if (text !== "" && payload === null)
@@ -236,13 +245,7 @@ export async function request(method, path, options) {
         status: response.status,
         code: "invalid_answer",
       });
-    return {
-      body: payload,
-      resource,
-      generation,
-      epoch: position?.epoch ?? null,
-      seq: position?.seq ?? 0,
-    };
+    return answer;
   } finally {
     time.end();
     release(key, control);

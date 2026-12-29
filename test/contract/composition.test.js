@@ -888,6 +888,31 @@ test("PIXD-163: a shutdown that begins while the registry's first load runs (a s
   await stopped;
 });
 
+test("PIXD-223: a shutdown that begins while modes.json is read, at night, starts nothing after it and turns no display on", async (t) => {
+  const reading = importGate();
+  /** @type {Promise<unknown>|undefined} */
+  let stopped;
+  const stack = await startStack(t, {
+    mqtt: false,
+    beforeStart: (/** @type {any} */ app) => {
+      const { kept } = app.modules.state.deps;
+      const load = kept.load.bind(kept);
+      kept.load = async () => {
+        stopped = app.stop();
+        // Until the scheduler and the state store have stopped.
+        await stopped;
+        reading.entered();
+        return load();
+      };
+    },
+  });
+  await reading.started;
+  const { state, scheduler } = stack.app.modules;
+  assert.deepEqual([state.active, scheduler.active], [false, false]);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual([stack.pixoo.state().requests, stack.awtrix.state().requests], [[], []], "no display hears of it");
+});
+
 function importGate() {
   let entered = () => {},
     release = () => {};

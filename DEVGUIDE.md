@@ -54,12 +54,23 @@ until PIXD-135 it lived in `v2/` next to v1's runtime, which is now removed.
 - Device config can also persist `displayName`, `comment`, and `preview` UI settings
 - Screen times (PIXD-221): `"screenTimes": {"from": "06:30", "to": "18:00"}` on a device, local time of the process, also
   over midnight; absent or null = always on. Outside them the mode is `stop` with the source `times`
-  (`src/state/screen-times.js`), read from the clock, so a restart at night stays dark. A Pixoo that is lit again by itself
-  (it starts with its own channel when it gets power) is turned off at the next probe, within 10 s (PIXD-225). Play or Pause by hand turns the
-  display on until `from`; Stop then makes it dark again and is not kept. A Stop by day stays until Play. A mode that
+  (`src/state/screen-times.js`), read from the clock, so a restart at night stays dark. A display that is lit again by itself
+  (as after a power cut) says so at the next probe and is turned off, within 10 s (Pixoo PIXD-225, Ulanzi PIXD-229).
+  Play or Pause by hand turns the display on until `from`; Stop then makes it dark again and is not kept. A Stop by day stays until Play. A mode that
   another MQTT client publishes does not turn it on, and the MQTT config overlay cannot set the hours. Set with
   `PATCH /api/v2/devices/:name {"screenTimes": {"from", "to"} | null}`; with `"replaces": {"from", "to"} | null` it is refused
-  (409) when other hours are saved by then. A Play or Stop counts for the moment it is given, not for when it gets its turn
+  (409, with the display as it is by then) when other hours are saved by then. On the page they are a form of their own with
+  Save and Revert (`web/js/view/hours.js`): a change is kept beside what is saved until pixdcon answers that it is saved or the
+  person takes it back; what somebody else saved meanwhile is replaced only by the button that names it. A Play or Stop
+  counts for the moment it is given, not for when it gets its turn
+- A scene takes its display back, with its level, after any request the display left unanswered, as it may have started anew
+  (PIXD-223). A built-in mode or a paused scene is left alone. A display that
+  drops out in the seconds in which it is being turned on may stay dark until something is chosen again
+- Without a broker, or with commands over MQTT off (`PIXDCON2_MQTT_CONTROL`), a Stop or a Pause by hand is kept over a restart,
+  and over a while as preview only, in `.pixdcon2/modes.json` beside `config.json`, by the display's name, with its type
+  and address; Play takes it out, and a display that is renamed or set up anew, or has another type or address at the next
+  start, plays (one that gets it while pixdcon runs stays stopped). Where commands go over the broker its retained control is the one place; with screen times as well, a
+  stopped display may light up for a moment when its hours begin while the broker is still telling its store after a reconnect
 - Scenes can declare `settingsSchema`; per-device per-scene values persist in `device.sceneSettings`
 - Config file write + override (MQTT overlay) support
 

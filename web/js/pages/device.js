@@ -31,7 +31,7 @@
  * Owner: UI worker.
  */
 
-import { request } from "../api.js";
+import { ApiError, request } from "../api.js";
 import { tabsHtml } from "../components/display-tabs.js";
 import { createPixelPreview } from "../components/pixel-preview.js";
 import { openRecoveryDialog } from "../components/recovery-dialog.js";
@@ -39,10 +39,11 @@ import { createSettingsForm, failedEnds, retryEnd } from "../components/settings
 import { dot, icon, setAttr, setClass, setHtml } from "../dom.js";
 import { clock, dayText, esc, failureMessage, percent, topicHtml } from "../format.js";
 import { getSession } from "../session.js";
-import { deviceSlot, forgetIdle, op, start } from "../ops.js";
+import { deviceSlot, failureText, forgetIdle, op, start } from "../ops.js";
 import { applyAnswer, getState, subscribe } from "../store.js";
 import { page as overlaysView } from "./overlays.js";
 import { framesData } from "../../frames/shared.js";
+import { askedHours, editHours, hoursForm, hoursText, sendHours } from "../view/hours.js";
 import { NO_ROOM, fitOf, pixelEntry, showChoices, tabOf } from "../view/displays-model.js";
 import {
   deviceCondition,
@@ -87,27 +88,26 @@ let wantRecovery = false;
 const SLOTS = {
   scene: "scene", mode: "mode", brightness: "brightness", history: "history", return: "restore", adopt: "adopt",
   displayName: "displayName", room: "room", comment: "comment", showGrid: "showGrid", pollMs: "pollMs",
-  screenTimes: "screenTimes", screenHours: "screenHours",
+  screenTimes: "screenTimes",
 };
 /** The text fields of the Display tab. */
 const TEXTS = /** @type {const} */ (["displayName", "room", "comment"]);
-/** Every field of the Display tab that is saved in config.json. */
-const FIELDS = /** @type {const} */ ([...TEXTS, "screenTimes", "screenHours", "showGrid", "pollMs"]);
-/** Those that are switches: they hold nothing typed. @param {string} field @returns {field is "screenTimes"|"showGrid"} */
-const isSwitch = (field) => field === "screenTimes" || field === "showGrid";
-/** Two times entered with Enter that cannot be saved: said at once, though one of them has the focus. @type {string|null} */
-let entered = null;
-/** The hours a display starts with when its screen times are turned on. */
-const FIRST_TIMES = { from: "07:00", to: "22:00" };
+/** Every field of the Display tab that saves by itself in config.json; the screen times are a form of their own (view/hours.js). */
+const FIELDS = /** @type {const} */ ([...TEXTS, "showGrid", "pollMs"]);
+/** The one that is a switch: it holds nothing typed. @param {string} field @returns {field is "showGrid"} */
+const isSwitch = (field) => field === "showGrid";
 /** The life the fields were filled for: what was typed for another one goes. */
 let filledFor = "";
+/** The display whose screen times lost the focus with a button, until they can take it. */
+let owedFocus = "";
 /**
  * What a person has in a field and config.json does not have yet, by the field's slot (its display's life): kept when
  * the pane shows another display, so a refused change is still there to be sent again. `sent`: a request took it.
- * `was`: what was saved when it was typed, or what someone else saved since, once the page has `told` it.
- * @type {Map<string, {value: string, sent: boolean, was: string, told?: boolean}>}
+ * @type {Map<string, {value: string, sent: boolean}>}
  */
 const typed = new Map();
+/** Screen times that are changed and not saved, by the display's name: kept while another display is shown, and over a restart of pixdcon. @type {Map<string, import("../view/hours.js").HoursDraft>} */
+const drafts = new Map();
 /** The choice that had the focus when the list was drawn anew: it gets it back once it can take it. @type {string|null} */
 let refocus = null;
 /** Brightness typed on the slider, until its own request was answered: the slot it belongs to, the level, and whether the slider was let go. @type {{key: string, level: number, sent?: boolean}|null} */
@@ -134,25 +134,43 @@ function slotOf(control, view = getState().devices.get(name)) {
 /** @param {keyof typeof SLOTS} control @param {any} view */
 const opOf = (control, view) => op(slotOf(control, view) ?? "");
 
-/** Changes of the screen times on their way, by the slot of the display's life. @type {Map<string, Promise<unknown>>} */
+/** A change of the screen times on its way, by its slot. @type {Map<string, Promise<void>>} */
 const changing = new Map();
 
 /**
- * A mode, or another change of the screen times, given while one is on its
- * way waits for its answer: the click on Stop that leaves the times is meant
- * for the new ones, and two requests may arrive in either order.
+ * A mode given while a change of the screen times is on its way waits for
+ * its answer: a Stop is meant for the new hours, and two requests may arrive
+ * in either order. What waited is not sent to a display that took the name
+ * meanwhile, nor what was given to the preview to the display itself, or the
+ * other way round (PIXD-223).
  *
  * @template T
  * @param {string} control
  * @param {() => Promise<T>} ask
+ * @param {() => boolean} current the operation still belongs to its display
  * @returns {Promise<T>}
  */
-function inTurn(control, ask) {
-  const changes = control === "screenHours" || control === "screenTimes";
-  const slot = slotOf("screenHours") ?? "";
-  const before = changes || control === "mode" ? changing.get(slot) : null;
-  const asked = before ? before.then(ask) : ask();
-  if (changes) changing.set(slot, asked.catch(() => {}));
+function inTurn(control, ask, current) {
+  const slot = slotOf("screenTimes") ?? "";
+  const before = control === "mode" ? changing.get(slot) : null;
+  if (before) {
+    const device = name;
+    const output = () => getState().devices.get(device)?.desired?.output;
+    const given = output();
+    return before.then(() => {
+      if (!current()) throw new Error("The display was replaced");
+      if (output() !== given) throw new Error("The display was changed between preview only and driven meanwhile");
+      return ask();
+    });
+  }
+  const asked = ask();
+  if (control === "screenTimes") {
+    const through = asked.then(() => {}, () => {});
+    changing.set(slot, through);
+    void through.then(() => {
+      if (changing.get(slot) === through) changing.delete(slot);
+    });
+  }
   return asked;
 }
 
@@ -165,16 +183,16 @@ function inTurn(control, ask) {
  * @param {(key: string) => Promise<import("../api.js").Answer>} ask the request, with the slot as its control key; it may be sent later (inTurn), when the page shows another display
  * @param {string} busyText
  * @param {any} [value] what was asked for: the choice that says "Switching…"
- * @param {{owns?: Record<string, () => unknown>, effects?: Record<string, string[]>, retireOnChange?: boolean}} [more] what else the operation belongs to
+ * @param {{owns?: Record<string, () => unknown>, effects?: Record<string, string[]>, retireOnChange?: boolean, describe?: (error: unknown) => string}} [more] what else the operation belongs to, and how it says a failure
  */
 function act(control, ask, busyText, value, more = {}) {
   const key = slotOf(control);
   if (!key) return;
-  const send = (/** @type {string} */ slot) => inTurn(control, () => ask(slot));
+  const send = (/** @type {string} */ slot, /** @type {() => boolean} */ current) => inTurn(control, () => ask(slot), current);
   const settled = () => {
     if (sliding?.key === key) sliding = null;
   };
-  start(key, async () => applyAnswer(await send(key)), {
+  start(key, async (current) => applyAnswer(await send(key, () => current())), {
     device: name,
     label: busyText,
     value,
@@ -209,13 +227,15 @@ function chooseScene(scene) {
 function setMode(mode) {
   const to = path("/mode");
   const resource = `device:${name}`;
+  // For the display or for its preview, as the page shows it now: it may be changed while the request is on its way.
+  const output = getState().devices.get(name)?.desired?.output;
   act(
     "mode",
     (key) =>
       request("PUT", to, {
         resource,
         key,
-        body: { mode },
+        body: { mode, ...(output && { output }) },
       }),
     mode === "play" ? "Starting…" : mode === "pause" ? "Pausing…" : "Stopping…",
   );
@@ -285,92 +305,97 @@ function adopt() {
  * @param {string|boolean|number} value
  */
 function patch(field, value) {
-  const device = name;
   const to = path("");
   const held = typed.get(slotOf(field) ?? "");
   if (held) held.sent = true;
-  // Of the screen times: the pair this change is made to.
-  const was = () => held?.was ?? pairText(getState().devices.get(device)?.screenTimes);
   act(
     field,
     (key) =>
       request("PATCH", to, {
-        resource: `device:${device}`,
+        resource: `device:${name}`,
         key,
-        body: patchBody(field, value, was()),
-      }).catch((error) => {
-        // Told what someone else saved: "Save mine instead" replaces exactly that.
-        if (held && error.extra?.screenTimes) {
-          held.was = pairText(error.extra.screenTimes);
-          held.told = true;
-        }
-        throw error;
+        body: field === "showGrid" || field === "pollMs" ? { preview: { [field]: value } } : { [field]: value },
       }),
     "Saving…",
   );
 }
 
-/** @param {typeof FIELDS[number]} field @param {string|boolean|number} value @param {string} was the screen times it is made to @returns {Record<string, unknown>} */
-function patchBody(field, value, was) {
-  switch (field) {
-    case "showGrid":
-    case "pollMs":
-      return { preview: { [field]: value } };
-    // What someone else, or the switch, saved since is not undone unseen: pixdcon refuses it.
-    case "screenTimes":
-      return value ? { screenTimes: FIRST_TIMES, replaces: null } : { screenTimes: null, replaces: pairOf(was) };
-    case "screenHours":
-      return { screenTimes: pairOf(String(value)), replaces: pairOf(was) };
-    default:
-      return { [field]: value };
-  }
+/** @param {any} view @returns {ReturnType<typeof hoursForm>} what the screen times show now */
+const hoursNow = (view) => hoursForm(drafts.get(view.name) ?? null, hoursText(view.screenTimes), opOf("screenTimes", view));
+
+/** The switch or a time was changed: nothing is saved yet. @param {{switched?: boolean, pair?: string}} change */
+function changeHours(change) {
+  const view = getState().devices.get(name);
+  const key = slotOf("screenTimes", view);
+  if (!view || !key || op(key).busy) return;
+  const next = editHours(drafts.get(name) ?? null, hoursText(view.screenTimes), change);
+  if (next) drafts.set(name, next);
+  else drafts.delete(name);
+  // What became of the last save was said of other hours.
+  forgetIdle((each) => each === key);
+  render(getState());
 }
 
-/** @param {string} text "HH:MM HH:MM" @returns {{from: string, to: string}} */
-const pairOf = (text) => ({ from: text.split(" ")[0], to: text.split(" ")[1] });
+/** Save them, in place of the saved ones the pressed button named. @param {string} over */
+function saveHours(over) {
+  const device = name;
+  const view = getState().devices.get(device);
+  const draft = drafts.get(device);
+  if (!view || !draft || !hoursNow(view).save?.ready) return;
+  const { draft: sent, body } = sendHours(draft, over);
+  drafts.set(device, sent);
+  act(
+    "screenTimes",
+    (key) =>
+      request("PATCH", path(""), { resource: `device:${device}`, key, body }).then(
+        (answer) => {
+          // Only an answer that says so ends the draft.
+          const saved = answer.body?.screenTimes;
+          if (answer.body?.name !== device || (saved === null ? "" : hoursText(saved) || "?") !== askedHours(sent)) throw new Error("The answer does not say what is saved.");
+          if (drafts.get(device) === sent) drafts.delete(device);
+          return answer;
+        },
+        (error) => {
+          // Refused, as something else is saved by now: the page shows that from here on.
+          if (error.code === "changed_meanwhile" && error.answer) applyAnswer(error.answer);
+          throw error;
+        },
+      ),
+    "Saving…",
+    undefined,
+    {
+      describe: (error) => {
+        const refused = error instanceof ApiError && error.status >= 400 && error.status < 500;
+        return failureMessage(failureText(error), refused ? "Not saved" : "Not confirmed");
+      },
+    },
+  );
+}
 
-/** @param {{from: string, to: string}|null|undefined} times @returns {string} */
-const pairText = (times) => `${times?.from ?? ""} ${times?.to ?? ""}`;
+/** Take the change back. */
+function revertHours() {
+  const key = slotOf("screenTimes");
+  drafts.delete(name);
+  forgetIdle((each) => each === key);
+  render(getState());
+}
 
 /** What the code of the Display tab asks of a field. @typedef {{value: string, disabled: boolean, checked?: boolean, focus: () => void}} Field */
 
-/**
- * The screen times (PIXD-221) are one field with two inputs, its value
- * "HH:MM HH:MM": they are saved together, so what stands there is what is
- * saved, or refused, as a pair. A browser says "change" with every part of a
- * time that is set, so they are saved when both are left, or with Enter.
- *
- * @param {typeof FIELDS[number]} field
- * @returns {any} a Field: the element itself, or the two times as one
- */
-function inputOf(field) {
-  const page = /** @type {HTMLElement} */ (root);
-  if (field !== "screenHours") return page.querySelector(`[data-field="${field}"]`);
-  const times = /** @type {HTMLInputElement[]} */ (["from", "to"].map((part) => page.querySelector(`[data-hours="${part}"]`)));
-  return {
-    get value() { return times.map((each) => each.value).join(" "); },
-    set value(pair) { pair.split(" ").forEach((/** @type {string} */ time, /** @type {number} */ i) => { if (times[i].value !== time) times[i].value = time; }); },
-    get disabled() { return times[0].disabled; },
-    set disabled(off) { for (const each of times) each.disabled = off; },
-    focus: () => times[0].focus(),
-  };
-}
+/** @param {typeof FIELDS[number]} field @returns {any} its element, a Field */
+const inputOf = (field) => /** @type {HTMLElement} */ (root).querySelector(`[data-field="${field}"]`);
+
+/** @returns {HTMLInputElement[]} the two screen times */
+const timeInputs = () => /** @type {any[]} */ (["from", "to"].map((part) => /** @type {HTMLElement} */ (root).querySelector(`[data-hours="${part}"]`)));
 
 /** @param {unknown} element @returns {boolean} one of the two screen times */
 const inHours = (element) => element instanceof HTMLInputElement && element.dataset.hours !== undefined;
 
-/** @param {string} pair @returns {string} why these screen times cannot be saved, "" when they can */
-function hoursRefusal(pair) {
-  if (!/^\d\d:\d\d \d\d:\d\d$/.test(pair)) return "Not saved: enter both times.";
-  const [from, to] = pair.split(" ");
-  return from === to ? "Not saved: the two times are the same." : "";
-}
-
 /** @param {any} view @param {typeof FIELDS[number]} field @returns {any} what config.json says of a field */
 const savedField = (view, field) =>
-  field === "screenTimes" ? Boolean(view.screenTimes) : field === "screenHours" ? pairText(view.screenTimes) : field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
+  field === "showGrid" ? Boolean(view.preview?.showGrid) : field === "pollMs" ? Number(view.preview?.pollMs ?? 2000) : String(view[field] ?? "");
 
-/** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid"|"screenTimes">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
+/** @param {any} view @param {Exclude<typeof FIELDS[number], "showGrid">} field @returns {string} the saved value as its field shows it (a field has only plain line breaks) */
 const savedText = (view, field) => (field === "pollMs" ? String(savedField(view, field) / 1000) : savedField(view, field).replace(/\r\n?/g, "\n"));
 
 /** @param {any} view @returns {string} one life of a display: another epoch of pixdcon or another incarnation is another life */
@@ -534,7 +559,8 @@ function draw(state) {
   const frozen = state.live.state === "lost";
   const shadow = view.desired?.output === "shadow";
   const mqttOk = state.mqtt?.state === "connected" || state.mqtt?.state === "disabled";
-  const controlsNeedMqtt = !shadow && state.mqtt?.state !== "disabled";
+  // A broker that takes no commands for displays (PIXDCON2_MQTT_CONTROL) is not needed for them.
+  const controlsNeedMqtt = !shadow && state.mqtt?.state !== "disabled" && state.controller?.mqttControl !== false;
   const mqttBlocked = controlsNeedMqtt && !mqttOk;
   const entry = pixelEntry(view, (key, type) => sceneName(state, key, type));
   const status = deviceStatus(view, state);
@@ -717,20 +743,10 @@ function drawFields(state, view) {
   /** @type {HTMLElement} */ (root.querySelector(".adm-unlisted")).hidden = listed;
   setHtml(root.querySelector("datalist"), rooms.map((room) => `<option value="${esc(room)}"></option>`).join(""));
   /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="pollMs"]')).hidden = view.type !== "ulanzi";
-  /** @type {HTMLElement} */ (root.querySelector('.adm-pform [data-key="screenHours"]')).hidden = !view.screenTimes;
-  // Turned off: what was typed in them, and what became of it, goes with the hours.
-  if (!view.screenTimes) {
-    const slot = String(slotOf("screenHours", view));
-    typed.delete(slot);
-    forgetIdle((key) => key === slot);
-  }
-  // No other hours while they are being turned off: they would turn them on again.
-  let switching = false;
   for (const field of FIELDS) {
     const input = inputOf(field);
     const own = opOf(field, view);
-    if (field === "screenTimes") switching = own.busy;
-    const locked = own.busy || !listed || (field === "screenHours" && switching);
+    const locked = own.busy || !listed;
     const slot = slotOf(field, view) ?? "";
     // Saved: by this field, or by someone else to the same words.
     if (!own.busy && !own.failure && typed.get(slot)?.sent) typed.delete(slot);
@@ -743,11 +759,51 @@ function drawFields(state, view) {
     }
     if (field === "displayName") setAttr(input, "placeholder", view.name);
     if (input.disabled !== locked) input.disabled = locked;
-    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : field === "screenHours" && view.screenTimes && (!inHours(document.activeElement) || input.value === entered) ? hoursRefusal(input.value) : "";
+    const refused = field === "pollMs" && !pollMsOf(input.value) ? "Not saved: enter 1 to 10 seconds." : "";
     const mark = root.querySelector(`[data-mark="${field}"]`);
-    setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">${typed.get(slot)?.told ? "Save mine instead" : "Retry"}</button>`}` : "");
+    setHtml(mark, own.busy ? esc(own.label) : refused ? refused : own.failure ? `${esc(failureMessage(own.failure, "Not saved"))}${isSwitch(field) ? "" : ` <button class="link" type="button" data-act="field-retry" data-for="${field}">Retry</button>`}` : "");
     setAttr(mark, "data-tone", !own.busy && (refused || own.failure) ? "bad" : null);
   }
+  drawHours(view, listed);
+}
+
+/** The screen times: what is saved, or what a person is changing, with Save and Revert (view/hours.js). @param {any} view @param {boolean} listed */
+function drawHours(view, listed) {
+  const pane = /** @type {HTMLElement} */ (root);
+  const form = hoursNow(view);
+  const { busy } = opOf("screenTimes", view);
+  const toggle = /** @type {HTMLInputElement} */ (pane.querySelector('[data-field="screenTimes"]'));
+  toggle.checked = form.switched;
+  setHtml(pane.querySelector('.adm-pform [data-key="screenTimes"] .sw-l'), form.switched ? "On" : "Off");
+  /** @type {HTMLElement} */ (pane.querySelector('[data-key="screenHours"]')).hidden = !form.switched;
+  const times = timeInputs();
+  times.forEach((input, i) => {
+    const time = form.pair.split(" ")[i] ?? "";
+    if (input.value !== time) input.value = time;
+  });
+  for (const input of [toggle, ...times]) if (input.disabled !== (busy || !listed)) input.disabled = busy || !listed;
+  const row = /** @type {HTMLElement} */ (pane.querySelector('[data-key="hoursSave"]'));
+  const mark = row.querySelector(".adm-mark");
+  const had = row.contains(document.activeElement) ? /** @type {HTMLElement} */ (document.activeElement).dataset : null;
+  setHtml(mark, esc(form.text));
+  setAttr(mark, "data-tone", form.bad ? "bad" : null);
+  // Another value to replace is another button: a click that began on the one before does not count for it.
+  setHtml(row.querySelector(".fs-c"), form.save ? `<button class="btn primary" type="button" data-act="hours-save" data-over="${esc(form.save.over)}">${form.save.label}</button><button class="btn" type="button" data-act="hours-revert">Revert</button>` : "");
+  setAttr(row.querySelector('[data-act="hours-save"]'), "aria-disabled", form.save?.ready ? null : "true");
+  setAttr(row.querySelector('[data-act="hours-revert"]'), "aria-disabled", busy ? "true" : null);
+  row.hidden = !form.save;
+  if (had && !row.contains(document.activeElement)) {
+    // The focus goes back to the button that does the same. Never to one that replaces something else than the one that had it
+    // (PIXD-223): then it goes to the times, where Enter replaces nothing that was not there before.
+    const same = [...row.querySelectorAll("button")].find((/** @type {any} */ each) => each.dataset.act === had.act && each.dataset.over === had.over);
+    if (same) /** @type {HTMLElement} */ (same).focus();
+    else owedFocus = view.name;
+  }
+  // They take it once they are not locked any more; by then the person may be somewhere else.
+  if (!owedFocus || toggle.disabled) return;
+  const nowhere = !document.activeElement?.isConnected || document.activeElement === document.body;
+  if (owedFocus === view.name && nowhere) (form.save && form.switched ? times[0] : toggle).focus();
+  owedFocus = "";
 }
 
 /** @param {any} view @param {(selector: string) => HTMLElement} q @param {boolean} frozen @param {boolean} mqttBlocked */
@@ -909,8 +965,10 @@ function openCalendar(input) {
 function onKeydown(event) {
   const input = event.target;
   if (inHours(input) && event.key === "Enter") {
-    entered = inputOf("screenHours").value;
-    commitHours();
+    // In place of the hours that stood there. Other ones by now: only the button that names them replaces them.
+    const view = getState().devices.get(name);
+    const draft = drafts.get(name);
+    if (view && draft && hoursNow(view).save?.over === draft.over) saveHours(draft.over);
   }
   if (input instanceof HTMLInputElement && input.dataset.field === "day" && /^(\d|Arrow\w+|Backspace|Delete)$/.test(event.key)) typedIs("open", input);
 }
@@ -1012,6 +1070,13 @@ function onClick(event) {
       input.focus();
       break;
     }
+    case "hours-save":
+      saveHours(String(button.dataset.over));
+      break;
+    case "hours-revert":
+      // Not while they are being saved.
+      if (button.getAttribute("aria-disabled") !== "true") revertHours();
+      break;
     case "end-retry": {
       const view = getState().devices.get(name);
       if (view) retryEnd(view, String(button.dataset.scene), getSession());
@@ -1025,11 +1090,7 @@ function onClick(event) {
 function onInput(event) {
   const target = event.target;
   if (inHours(target)) {
-    hold("screenHours");
-    if (entered !== null) {
-      entered = null;
-      render(getState());
-    }
+    changeHours({ pair: timeInputs().map((input) => input.value).join(" ") });
     return;
   }
   if (target instanceof HTMLTextAreaElement) {
@@ -1053,11 +1114,7 @@ function hold(which) {
   const input = inputOf(field);
   // Undone by hand: a browser then reports no change, so nothing of it may wait to be saved later.
   if (input.value === savedText(view, field)) unedited(field, view);
-  else {
-    const slot = String(slotOf(field, view));
-    const held = typed.get(slot);
-    typed.set(slot, { value: input.value, sent: false, was: held?.was ?? savedText(view, field), told: held?.told });
-  }
+  else typed.set(String(slotOf(field, view)), { value: input.value, sent: false });
 }
 
 /** A field is back to what is saved: nothing is left to save or to say about it. @param {typeof FIELDS[number]} field @param {any} view */
@@ -1088,19 +1145,12 @@ function onChange(event) {
     takeDay(/** @type {HTMLInputElement} */ (input));
     return;
   }
+  if (field === "screenTimes") {
+    changeHours({ switched: /** @type {HTMLInputElement} */ (input).checked });
+    return;
+  }
   const known = FIELDS.find((each) => each === field);
   if (known) commit(known, input);
-}
-
-/** The screen times are saved when both are left. @param {FocusEvent} event */
-function onFocusout(event) {
-  if (inHours(event.target) && !inHours(event.relatedTarget)) commitHours();
-}
-
-function commitHours() {
-  const view = getState().devices.get(name);
-  const held = view ? typed.get(String(slotOf("screenHours", view))) : null;
-  if (held && !held.sent) commit("screenHours", inputOf("screenHours"));
 }
 
 /** Save one field, when it holds something new that can be saved. @param {typeof FIELDS[number]} known @param {Field} input */
@@ -1108,14 +1158,7 @@ function commit(known, input) {
   const view = getState().devices.get(name);
   // A value typed for another life of the display (pixdcon restarted, the display replaced) is not sent to this one.
   if (!view || filledFor !== lifeOf(view)) return;
-  // The screen times were turned off meanwhile: there is nothing left to change.
-  if (known === "screenHours" && !view.screenTimes) {
-    unedited(known, view);
-    return;
-  }
-  // Being saved, or turned off, just now: not sent, and not taken for sent.
-  if (known === "screenHours" && input.disabled) return;
-  if ((known === "pollMs" && !pollMsOf(input.value)) || (known === "screenHours" && hoursRefusal(input.value))) {
+  if (known === "pollMs" && !pollMsOf(input.value)) {
     render(getState());
     return;
   }
@@ -1221,7 +1264,8 @@ const paneHtml = () => `
         </fieldset>
         <fieldset class="fs-g"><legend>Screen times</legend>
           ${rowHtml("screenTimes", "Only at set times", "Outside them the display is dark. Play still turns it on.", switchInput("screenTimes"))}
-          ${rowHtml("screenHours", "On from", "Saved when you leave the two times.", `<span class="fs-times">${timeInput("from", ' id="adm-p-screenHours"')}<span class="t3">to</span>${timeInput("to", ' aria-label="On until"')}</span>`)}
+          ${rowHtml("screenHours", "On from", "It may run past midnight.", `<span class="fs-times">${timeInput("from", ' id="adm-p-screenHours"')}<span class="t3">to</span>${timeInput("to", ' aria-label="On until"')}</span>`)}
+          <div class="fs-row" data-key="hoursSave" hidden><div class="fs-k"><span class="fs-mark adm-mark" role="status" data-mark="hoursSave"></span></div><div class="fs-c"></div></div>
         </fieldset>
         <fieldset class="fs-g"><legend>Preview on this page</legend>
           ${rowHtml("showGrid", "Pixel grid", "Fine lines between the pixels.", switchInput("showGrid"))}
@@ -1250,7 +1294,6 @@ const paneHtml = () => `
 export const page = {
   /** @param {HTMLElement} target @param {Record<string, string>} params name, tab, recovery */
   mount(target, params) {
-    entered = null;
     root = target;
     name = params.name;
     tab = tabOf(params.tab);
@@ -1259,12 +1302,12 @@ export const page = {
     // an operation that runs keeps its slot, and its outcome is said when it
     // comes. A failed end of a preview stays until it is retried or replaced,
     // and a field's refusal as long as the field still holds what was refused.
-    forgetIdle((key) => PANE_SLOT.test(key) && !typed.has(key) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
+    forgetIdle((key) => PANE_SLOT.test(key) && !typed.has(key) && !(key.startsWith("screenTimes:") && drafts.has(name)) && key.slice(key.indexOf(":") + 1).startsWith(`${name}@`));
     refocus = null;
     sliding = null;
     picked = null;
     previewFailure = null;
-    filledFor = "";
+    filledFor = owedFocus = "";
     root.innerHTML = paneHtml();
     // The overrides that act on this display, where they act (PIXD-114): the
     // view System uses for the rest, mounted here for this one display and
@@ -1273,7 +1316,6 @@ export const page = {
     root.addEventListener("click", onClick);
     root.addEventListener("input", onInput);
     root.addEventListener("change", onChange);
-    root.addEventListener("focusout", onFocusout);
     root.addEventListener("keydown", onKeydown);
     root.addEventListener("keyup", onKeyup);
     unsubscribe = subscribe((state) => state, render);
@@ -1302,7 +1344,6 @@ export const page = {
       root.removeEventListener("click", onClick);
       root.removeEventListener("input", onInput);
       root.removeEventListener("change", onChange);
-      root.removeEventListener("focusout", onFocusout);
       root.removeEventListener("keydown", onKeydown);
       root.removeEventListener("keyup", onKeyup);
       root.replaceChildren();

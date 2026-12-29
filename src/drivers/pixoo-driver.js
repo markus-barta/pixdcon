@@ -64,6 +64,7 @@ export function createPixooDriver(options) {
   return {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: true },
     get ready() { return transport.ready; },
+    get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
     probe: () => transport.queue(async () => {
       const { LightSwitch: light } = await post({ Command: "Channel/GetAllConf" });
@@ -83,7 +84,7 @@ export function createPixooDriver(options) {
       await post({ Command: "Channel/OnOffScreen", OnOff: key === "builtin:black" ? 0 : 1 });
       if (mode.channel !== undefined) await post({ Command: "Channel/SetIndex", SelectIndex: mode.channel });
     }),
-    reclaim: () => transport.queue(async () => { await post({ Command: "Channel/OnOffScreen", OnOff: 1 }); await initialize(); }),
+    reclaim: () => transport.queue(async () => { transport.taken(); await post({ Command: "Channel/OnOffScreen", OnOff: 1 }); await initialize(); }),
     readTelemetry: (readOptions) => transport.queue(async () => {
       const data = await post({ Command: "Channel/GetAllConf" }, readOptions?.signal);
       return { reachable: true, brightness: data.Brightness ?? null, cur_clock_id: data.CurClockId ?? null };

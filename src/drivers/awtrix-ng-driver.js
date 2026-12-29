@@ -76,8 +76,12 @@ export function createAwtrixNgDriver(options) {
   return {
     info: { type: "ulanzi", width: 32, height: 8, brightness: { min: 0, max: 255 }, drives: true },
     get ready() { return transport.ready; },
+    get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
-    probe: () => transport.queue(async () => { await device(); return { at: new Date(options.clock.now()).toISOString() }; }),
+    probe: () => transport.queue(async () => {
+      const { matrixPower: matrix } = await device();
+      return { at: new Date(options.clock.now()).toISOString(), screenOn: typeof matrix === "boolean" ? matrix : null };
+    }),
     show: (output) => transport.queue(async () => {
       if (!transport.ready) await initialize();
       await push(output.kind === "frame" ? bitmap(output.frame) : translateApp(output.app, warn));
@@ -94,6 +98,7 @@ export function createAwtrixNgDriver(options) {
       await switchTo(mode.app);
     }),
     reclaim: () => transport.queue(async () => {
+      transport.taken();
       await transport.request("/api/v1/display", { power: true }, undefined, "PATCH");
       await initialize();
       // A fresh display (or one that restarted) has no pushed app; show() creates it before selecting it.

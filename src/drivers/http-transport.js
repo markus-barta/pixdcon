@@ -5,6 +5,7 @@ import { DeviceError } from "../core/errors.js";
 export function createTransport(options, label) {
   let closed = false;
   let ready = false;
+  let unanswered = 0;
   let tail = Promise.resolve();
   const lifetime = new AbortController();
   const timeoutMs = options.timeoutMs ?? 5000;
@@ -34,6 +35,10 @@ export function createTransport(options, label) {
    */
   async function request(path, body, signal, method) {
     if (closed || signal?.aborted) throw new DeviceError(`${label} HTTP cancelled`, { device: options.name, op: path });
+    // Before anything is on its way: what cannot be written was never sent.
+    const payload = body === undefined || typeof body === "string" ? body : JSON.stringify(body);
+    /** The display said no: it is there, also when the rest of that answer does not come. */
+    let refused = false;
     const deadline = new AbortController();
     const abort = new AbortController();
     const combined = AbortSignal.any([lifetime.signal, abort.signal, ...(signal ? [signal] : [])]);
@@ -46,20 +51,30 @@ export function createTransport(options, label) {
     const expired = options.clock.sleep(timeoutMs, deadline.signal).then((elapsed) => {
       if (!elapsed) return new Promise(() => {});
       abort.abort();
+      if (!refused) unanswered += 1;
       throw new DeviceError(`${label} HTTP timeout after ${timeoutMs}ms`, {
         device: options.name, op: path, timeout: true,
       });
     });
+    const url = `http://${options.address}${path}`;
     try {
       // The race covers the body as well as the headers. A late answer has no side effects.
       return await Promise.race([expired, interrupted, (async () => {
-        const response = await fetch(`http://${options.address}${path}`, {
-          method: method ?? (body === undefined ? "GET" : "POST"),
-          headers: { "Content-Type": "application/json" },
-          body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-          signal: combined,
-        });
-        const text = await response.text();
+        let response, text;
+        try {
+          response = await fetch(url, {
+            method: method ?? (body === undefined ? "GET" : "POST"),
+            headers: { "Content-Type": "application/json" },
+            body: payload,
+            signal: combined,
+          });
+          refused = !response.ok;
+          text = await response.text();
+        } catch (error) {
+          // An address that is none (192.168.1.999) was never asked.
+          if (!combined.aborted && !refused && URL.canParse(url)) unanswered += 1;
+          throw error;
+        }
         if (!response.ok) throw new DeviceError(`${label} HTTP ${response.status}`, { device: options.name, op: path });
         try { return JSON.parse(text); } catch { return null; }
       })()]);
@@ -75,6 +90,9 @@ export function createTransport(options, label) {
     },
     get ready() { return ready; },
     set ready(value) { ready = value && !closed; },
+    get unanswered() { return unanswered; },
+    /** The display is being taken back: what it missed until now is made up for by that. */
+    taken() { unanswered = 0; },
     async close() { closed = true; ready = false; lifetime.abort(); },
   };
 }

@@ -12,7 +12,7 @@
  *  - modes: pause = render one frame, then hold; stop = blank, power or screen off; play = power on, init, reclaim;
  *    play while playing = re-init (B-036 to B-040). Stop and pause keep the scene instance (B-171).
  *  - a display that should be dark (stop, or the built-in black) and says at a probe that its screen is on is turned off again:
- *    a Pixoo that restarts comes up lit on its own start channel (PIXD-225)
+ *    a display that restarts comes up lit (PIXD-225, PIXD-229)
  *  - built-in modes: hand the display to its firmware and push nothing (B-041, B-042)
  *  - brightness override replaces what the scene asks for (B-043)
  *  - after every frame: is my scene instance still the current one? If not, reload (B-045)
@@ -159,6 +159,8 @@ export class RenderLoop {
     this.lit = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
     this.probeAt = null;
+    /** The time at the last look(). */
+    this.looked = -Infinity;
     this.lastTickAt = /** @type {string|null} */ (null);
     this.nextWakeAt = /** @type {string|null} */ (null);
     /** @type {EffectiveState} */
@@ -363,9 +365,16 @@ export class RenderLoop {
   /** Nothing should be seen on the display, and no other device entry can be showing something on it. */
   get wantsDark() { return (this.target.mode === "stop" || this.target.scene === "builtin:black") && !this.deps.shared?.(); }
 
+  /** Now. A clock that was set back since the last look would put off the probe that waits: it is due (PIXD-223). */
+  look() {
+    const now = this.deps.clock.now();
+    if (now < this.looked && this.probeAt !== null) this.probeAt = now;
+    return this.looked = now;
+  }
+
   async probe() {
     const dark = this.wantsDark;
-    this.probeAt = dark ? this.deps.clock.now() + this.probeInterval() : null;
+    this.probeAt = dark ? this.look() + this.probeInterval() : null;
     try {
       const answer = await this.driver.probe();
       if (!this.running) return false;
@@ -394,7 +403,7 @@ export class RenderLoop {
     const end = this.deps.clock.now() + ms;
     while (this.running && this.deps.clock.now() < end) {
       // A display that should be dark is probed when it is due, also in the middle of a wait.
-      const now = this.deps.clock.now();
+      const now = this.look();
       const probeMs = this.probeAt === null ? this.probeInterval() : Math.max(1, this.probeAt - now);
       const interval = Math.min(probeMs, end - now);
       if (!await this.sleep(interval)) return;
@@ -440,7 +449,7 @@ export class RenderLoop {
           this.deps.health.powerCycles(this.deps.device.name, { count: 0, exhausted: false });
         }
         if (this.wantsDark) {
-          const now = this.deps.clock.now();
+          const now = this.look();
           this.probeAt = Math.min(this.probeAt ?? Infinity, now + this.probeInterval());
           if (this.probeAt <= now) await this.probe();
           if (!this.running) break;
@@ -512,9 +521,13 @@ export class RenderLoop {
             if (!this.running || version !== this.version) continue;
           } else {
             this.report({ phase: this.instance ? "running" : "starting", nextRetryAt: null });
-            if (this.reinit || !this.driver.ready) {
+            // Also after a request it missed that nobody saw here: a frame that was waiting behind that one makes the driver
+            // ready again, and would be drawn on a display that is off or shows its own (PIXD-223).
+            if (this.reinit || !this.driver.ready || this.driver.unanswered) {
               // The screen goes on here: a stop that comes before the first frame is out has to turn it off again.
               this.quietKey = "";
+              // Until it is done: what is asked for meanwhile, a pause for one, begins with it again.
+              this.reinit = true;
               await this.driver.reclaim();
               if (!this.running || version !== this.version) continue;
               this.reinit = this.dark = false; this.appliedNative = null;
@@ -549,8 +562,11 @@ export class RenderLoop {
             continue;
           }
           // A display that should be dark is probed at the start of the round in which it is due.
-          if (this.probeAt !== null) await this.sleep(Math.max(1, this.probeAt - this.deps.clock.now()));
-          else if (await this.sleep(this.probeInterval())) await this.probe();
+          // Slept through, it is due, whatever the clock says by then.
+          if (this.probeAt !== null) {
+            const now = this.look();
+            if (await this.sleep(Math.max(1, this.probeAt - now))) this.probeAt = 0;
+          } else if (await this.sleep(this.probeInterval())) await this.probe();
         } catch (error) {
           if (!this.running) break;
           // First, before the target's version (PIXD-90, gate r2): the
