@@ -12,7 +12,8 @@
  *  - modes: pause = render one frame, then hold; stop = blank, power or screen off; play = power on, init, reclaim;
  *    play while playing = re-init (B-036 to B-040). Stop and pause keep the scene instance (B-171).
  *  - a display that should be dark (stop, or the built-in black) and says at a probe that its screen is on is turned off again:
- *    a display that restarts comes up lit (PIXD-225, PIXD-229)
+ *    a display that restarts comes up lit (PIXD-225, PIXD-229). A Pixoo that is off but on another channel than ours gets
+ *    ours and a black picture: it may be lit with that channel although it says "off" (PIXD-238)
  *  - built-in modes: hand the display to its firmware and push nothing (B-041, B-042)
  *  - brightness override replaces what the scene asks for (B-043)
  *  - after every frame: is my scene instance still the current one? If not, reload (B-045)
@@ -157,6 +158,8 @@ export class RenderLoop {
     this.dark = !!deps.device.screenTimes;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
+    /** The black picture on our channel, for a display that is off, was not accepted yet. */
+    this.blackOwed = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
     this.probeAt = null;
     /** The time at the last look(). */
@@ -374,9 +377,10 @@ export class RenderLoop {
 
   async probe() {
     const dark = this.wantsDark;
+    const stillDark = () => this.running && this.wantsDark;
     this.probeAt = dark ? this.look() + this.probeInterval() : null;
     try {
-      const answer = await this.driver.probe();
+      const answer = await this.driver.probe(stillDark);
       if (!this.running) return false;
       this.deps.health.contactOk(this.deps.device.name);
       const lit = dark && this.wantsDark && answer.screenOn === true;
@@ -390,6 +394,19 @@ export class RenderLoop {
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
         try { await this.driver.setPower(false); }
         catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
+      } else if (dark && this.wantsDark && this.driver.holdBlack && (answer.ownChannel === false || this.blackOwed)) {
+        // The next probe tells whether the channel was taken; whether the black was, only its answer does.
+        const first = !this.blackOwed;
+        if (first) this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
+        this.blackOwed = true;
+        try {
+          if (await this.driver.holdBlack(stillDark)) {
+            this.blackOwed = false;
+            if (stillDark()) this.putBlack();
+          }
+        }
+        // Tried again at every probe. No error of the display on the page: it is off, and it did answer.
+        catch (error) { if (first && this.running) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: black on our channel failed: ${String(error)}`); }
       }
       return true;
     } catch (error) {
@@ -455,7 +472,7 @@ export class RenderLoop {
           if (!this.running) break;
         }
         // Asked again: the target may have changed while the probe was on its way.
-        if (!this.wantsDark) { this.probeAt = null; this.lit = false; }
+        if (!this.wantsDark) { this.probeAt = null; this.lit = this.blackOwed = false; }
         const version = this.version;
         const target = { ...this.target };
         const builtin = isBuiltin(target.scene);

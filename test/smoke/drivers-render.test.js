@@ -327,9 +327,10 @@ test("PIXD-225: a stopped Pixoo that restarts, seen or unseen, is dark again aft
   r.choose("p", { mode: { value: "stop" } }); await until(() => r.scheduler.loop("p")?.status().phase === "stopped");
   const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
   const probed = async () => { await asleep(); const n = r.pixoo.state().requests.length; await r.clock.advance(10000); await until(() => r.pixoo.state().requests.length > n); await asleep(); };
+  await probed(); // The first one brings it back to our channel (PIXD-238).
   let sent = r.pixoo.state().requests.length;
   await probed(); await probed();
-  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf"]);
+  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf", "Channel/GetIndex"]);
 
   r.pixoo.restart();
   assert.deepEqual([r.pixoo.state().screenOn, r.pixoo.state().channel], [true, 1]);
@@ -349,6 +350,145 @@ test("PIXD-225: a stopped Pixoo that restarts, seen or unseen, is dark again aft
   await probed(); await probed();
   assert.equal(r.pixoo.state().screenOn, true, "a display that shows something is never turned off");
   assert.ok(!r.pixoo.state().requests.slice(sent).includes("Channel/OnOffScreen"));
+});
+
+test("PIXD-238: a Pixoo that is off is on our channel with a black picture, also after it went back to Divoom's by itself or restarted", async (t) => {
+  for (const dark of [{ mode: { value: "stop" } }, { scene: { scene: "builtin:black" } }]) {
+    const r = await rig(t, { timeoutMs: 5000 }); await until(() => r.pixoo.state().frames === 1);
+    const state = () => r.pixoo.state();
+    const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+    const probed = async () => { await asleep(); const n = state().requests.length; await r.clock.advance(10000); await until(() => state().requests.length > n); await asleep(); };
+    const black = () => state().channel === 3 && !!state().lastFrame?.every((v) => v === 0);
+    r.choose("p", dark); await until(() => !state().screenOn); await asleep();
+    assert.equal(state().channel, 1, "the firmware goes back by itself when the screen goes off");
+
+    const off = state().requests.length;
+    let frames = state().frames;
+    /** A new black picture, not the one from before. */
+    const blackAgain = () => black() && state().frames === frames + 1;
+    await probed(); await until(blackAgain, "black on our channel after one probe");
+    assert.ok(r.previews.get("p")?.rgb.every((v) => v === 0), "the page shows what the display holds");
+    frames = state().frames; r.pixoo.wander(); await probed(); await until(blackAgain, "and again when it wanders off later");
+    assert.equal(state().screenOn, false);
+    assert.ok(!state().requests.slice(off).includes("Channel/OnOffScreen"), "nothing turns the screen on or off for that");
+    const still = state().requests.length;
+    await probed(); await probed();
+    assert.deepEqual([...new Set(state().requests.slice(still))], ["Channel/GetAllConf", "Channel/GetIndex"], "nothing is sent while it stays there");
+
+    frames = state().frames; r.pixoo.restart();
+    await probed(); await until(() => !state().screenOn, "off after a power cut");
+    await probed(); await until(blackAgain, "and black on our channel one probe later");
+
+    r.choose("p", { mode: { value: "play" }, scene: { scene: "red" } });
+    await until(() => state().screenOn && state().channel === 3 && state().lastFrame?.[0] === 3, "the picture is back");
+    r.choose("p", { scene: { scene: "builtin:clock" } }); await until(() => state().channel === 0); await asleep();
+    const clock = state().requests.length;
+    await probed(); await probed();
+    assert.deepEqual([...new Set(state().requests.slice(clock))], ["Channel/GetAllConf"], "a built-in scene keeps its channel");
+  }
+});
+
+test("PIXD-238: a Pixoo that does not say which channel it is on is left as it is, and that is no failed probe", async (t) => {
+  const r = await rig(t, { timeoutMs: 5000 }); await until(() => r.pixoo.state().frames === 1);
+  const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  r.choose("p", { mode: { value: "stop" } }); await until(() => !r.pixoo.state().screenOn); await asleep();
+  r.pixoo.failNext(3, "Channel/GetIndex");
+  const sent = r.pixoo.state().requests.length;
+  for (let i = 1; i <= 3; i++) {
+    await r.clock.advance(10000);
+    await until(() => r.pixoo.state().requests.slice(sent).filter((request) => request === "Channel/GetIndex").length === i); await asleep();
+  }
+  assert.deepEqual([...new Set(r.pixoo.state().requests.slice(sent))], ["Channel/GetAllConf", "Channel/GetIndex"]);
+  assert.deepEqual([r.health.get("p")?.state, r.health.get("p")?.consecutiveErrors], ["online", 0]);
+  await r.clock.advance(10000); await until(() => r.pixoo.state().channel === 3, "as soon as it says so");
+});
+
+test("PIXD-238: only a plain 'not on our channel' of a display that should be dark brings the black picture, and a refused one is tried again", async (t) => {
+  for (const [ownChannel, target, blacks] of /** @type {const} */ ([
+    [false, { mode: "stop" }, 3], [true, { mode: "stop" }, 0], [null, { mode: "stop" }, 0], [undefined, { mode: "stop" }, 0],
+    [false, { scene: "builtin:black" }, 3], [false, { mode: "pause" }, 0], [false, { scene: "builtin:clock" }, 0],
+  ])) {
+    const r = loopRig(t, { target });
+    r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel });
+    await flush();
+    for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+    assert.equal(r.calls.filter((call) => call.op === "black").length, blacks, JSON.stringify([ownChannel, target]));
+    assert.ok(r.calls.every((call) => call.op !== "power" || call.value === false));
+  }
+  const r = loopRig(t, { target: { mode: "stop" } });
+  /** @type {string[]} */
+  const lines = [];
+  r.loop.deps.logger = { ...r.loop.deps.logger, warn: (/** @type {any} */ line) => { lines.push(String(line)); } };
+  r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel: false });
+  await flush(); r.options.blankError = new DeviceError("no");
+  for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+  assert.equal(r.calls.filter((call) => call.op === "holdBlack").length, 3);
+  assert.deepEqual(lines.map((line) => line.split(": ")[1]), ["black on our channel failed"], "one line, not one per probe");
+  assert.equal(r.health.get("p")?.consecutiveErrors, 0, "no error that would stay on the page after it worked");
+  r.options.blankError = null; await r.clock.advance(10000); await flush();
+  assert.equal(r.calls.at(-1)?.op, "black");
+  assert.equal(r.loop.status().phase, "stopped");
+});
+
+test("PIXD-238: the driver selects our channel first, a refused reset does not keep the black away, and it stops as soon as it is not wanted", async (t) => {
+  const r = await rig(t, { start: false });
+  const driver = createPixooDriver({ name: "p", address: r.pixoo.address, clock: systemClock(), logger });
+  t.after(() => driver.close());
+  const state = () => r.pixoo.state();
+  const requests = async (/** @type {number} */ yes) => { const from = state().requests.length; let asked = 0; const sent = await /** @type {any} */ (driver).holdBlack(() => asked++ < yes); return [sent, ...state().requests.slice(from)]; };
+  r.pixoo.failNext(1, "Draw/ResetHttpGifId");
+  assert.deepEqual(await requests(9), [true, "Channel/SetIndex", "Draw/ResetHttpGifId", "Draw/SendHttpGif"]);
+  assert.deepEqual([state().channel, state().frames], [3, 1]);
+  assert.deepEqual(await requests(0), [false]);
+  assert.deepEqual(await requests(1), [false, "Channel/SetIndex"]);
+  assert.deepEqual(await requests(2), [false, "Channel/SetIndex", "Draw/ResetHttpGifId"]);
+  assert.equal(state().frames, 1);
+
+  await driver.setPower(false);
+  const probed = async (/** @type {(() => boolean)|undefined} */ dark) => { const from = state().requests.length; const { screenOn, ownChannel } = await driver.probe(dark); return [screenOn, ownChannel, ...state().requests.slice(from)]; };
+  assert.deepEqual(await probed(() => true), [false, false, "Channel/GetAllConf", "Channel/GetIndex"]);
+  assert.deepEqual(await probed(() => false), [false, null, "Channel/GetAllConf"], "a command that came meanwhile does not wait for the channel");
+  assert.deepEqual(await probed(undefined), [false, null, "Channel/GetAllConf"]);
+  await driver.setPower(true);
+  assert.deepEqual(await probed(() => true), [true, null, "Channel/GetAllConf"]);
+});
+
+test("PIXD-238: a black picture that is refused after the channel was taken is sent again until it is accepted", async (t) => {
+  const r = await rig(t, { timeoutMs: 5000 }); await until(() => r.pixoo.state().frames === 1);
+  const asleep = () => until(() => r.scheduler.loop("p")?.status().nextWakeAt, "the loop sleeps until its next probe");
+  // The built-in black sends no picture of its own: ours still holds the last one of the scene.
+  r.choose("p", { scene: { scene: "builtin:black" } }); await until(() => !r.pixoo.state().screenOn); await asleep();
+  r.pixoo.failNext(1, "Draw/SendHttpGif");
+  await r.clock.advance(10000); await until(() => r.pixoo.state().channel === 3); await asleep();
+  assert.equal(r.pixoo.state().lastFrame?.[0], 3, "still the picture of the scene");
+  await r.clock.advance(10000); await until(() => r.pixoo.state().lastFrame?.every((v) => v === 0), "black at the next probe"); await asleep();
+  assert.equal(r.pixoo.state().screenOn, false);
+  const sent = r.pixoo.state().requests.length;
+  await r.clock.advance(10000); await until(() => r.pixoo.state().requests.length > sent + 1); await asleep();
+  assert.deepEqual(r.pixoo.state().requests.slice(sent), ["Channel/GetAllConf", "Channel/GetIndex"], "and then no more");
+});
+
+test("PIXD-238: Play and Pause that come while our channel is selected show their picture at once, without a black one before", async (t) => {
+  for (const mode of /** @type {const} */ (["play", "pause"])) {
+    const held = Promise.withResolvers();
+    const r = loopRig(t, { target: { mode: "stop" } });
+    await flush();
+    r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel: false });
+    r.options.held = held.promise;
+    await r.clock.advance(10000); await flush();
+    assert.equal(r.calls.at(-1)?.op, "holdBlack");
+    const before = r.calls.length;
+    r.loop.apply({ mode }); r.options.held = undefined; held.resolve(undefined);
+    await flush(); await flush();
+    const ops = r.calls.slice(before).map((call) => call.op);
+    assert.ok(!ops.includes("black") && ops.indexOf("reclaim") >= 0 && ops.indexOf("show") > ops.indexOf("reclaim"), ops.join(" "));
+    // Dark again, and on our channel this time: the black picture that was not sent then is not owed any more.
+    r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel: true });
+    r.loop.apply({ mode: "stop" }); await flush();
+    const stopped = r.calls.length;
+    await r.clock.advance(10000); await flush();
+    assert.deepEqual(r.calls.slice(stopped), []);
+  }
 });
 
 test("PIXD-229: a stopped Ulanzi that restarts and says that its matrix is on is dark again after the next probe", async (t) => {
