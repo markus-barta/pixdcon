@@ -158,6 +158,8 @@ export class RenderLoop {
     this.dark = !!deps.device.screenTimes;
     /** The last probe found the screen on although it should be dark. */
     this.lit = false;
+    /** The black picture on our channel, for a display that is off, was not accepted yet. */
+    this.blackOwed = false;
     /** When a display that should be dark is probed next, whatever cuts the waits short until then. @type {number|null} */
     this.probeAt = null;
     /** The time at the last look(). */
@@ -391,11 +393,15 @@ export class RenderLoop {
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
         try { await this.driver.setPower(false); }
         catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
-      } else if (dark && this.wantsDark && answer.ownChannel === false) {
-        // The screen stays off for this. The next probe tells whether it was taken.
-        this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
-        try { await this.driver.init(); await this.driver.blank(); }
-        catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
+      } else if (dark && this.wantsDark && (answer.ownChannel === false || this.blackOwed)) {
+        // The screen stays off for this. The next probe tells whether the channel was taken; whether the black was, only its answer does.
+        if (!this.blackOwed) this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
+        this.blackOwed = true;
+        try {
+          await this.driver.init();
+          // What came meanwhile does not wait for a black picture nobody needs any more.
+          if (this.running && this.wantsDark) { await this.driver.blank(); this.blackOwed = false; }
+        } catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
       }
       return true;
     } catch (error) {
@@ -461,7 +467,7 @@ export class RenderLoop {
           if (!this.running) break;
         }
         // Asked again: the target may have changed while the probe was on its way.
-        if (!this.wantsDark) { this.probeAt = null; this.lit = false; }
+        if (!this.wantsDark) { this.probeAt = null; this.lit = this.blackOwed = false; }
         const version = this.version;
         const target = { ...this.target };
         const builtin = isBuiltin(target.scene);
