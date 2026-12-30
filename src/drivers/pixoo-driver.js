@@ -11,7 +11,7 @@
  *  - channel: {Command:"Channel/SetIndex", SelectIndex:n}; built-in modes use the indexes of builtin-modes.js,
  *    selectChannel(index) forwards any index a scene asks for, unchanged (D-008)
  *  - telemetry: {Command:"Channel/GetAllConf"} → Brightness, CurClockId (D-183)
- *  - probe: the same command; LightSwitch 1|0 is the screen, on or off (PIXD-225). When it is off, also
+ *  - probe: the same command; LightSwitch 1|0 is the screen, on or off (PIXD-225). When it is off and should be, also
  *    {Command:"Channel/GetIndex"} → SelectIndex: a Pixoo that is turned off goes back to Divoom's Cloud Channel (1) by
  *    itself, and was seen lit with it while it said "off" (PIXD-238). Frames sent then do not change the channel, SetIndex does
  *  - success: HTTP 2xx and error_code absent, null, 0 or "0"; an unparseable 2xx body counts as success (D-033, D-034)
@@ -85,9 +85,9 @@ export function createPixooDriver(options) {
     get ready() { return transport.ready; },
     get unanswered() { return transport.unanswered; },
     init: () => transport.queue(initialize),
-    probe: () => transport.queue(async () => {
+    probe: (dark) => transport.queue(async () => {
       const { LightSwitch: light } = await post({ Command: "Channel/GetAllConf" });
-      return { at: new Date(options.clock.now()).toISOString(), screenOn: light === 1 ? true : light === 0 ? false : null, ownChannel: light === 0 ? await onOwnChannel() : null };
+      return { at: new Date(options.clock.now()).toISOString(), screenOn: light === 1 ? true : light === 0 ? false : null, ownChannel: light === 0 && dark?.() ? await onOwnChannel() : null };
     }),
     show: (output) => transport.queue(async () => {
       if (output.kind !== "frame") throw new DeviceError("Pixoo requires an RGB frame");

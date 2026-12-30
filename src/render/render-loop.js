@@ -377,9 +377,10 @@ export class RenderLoop {
 
   async probe() {
     const dark = this.wantsDark;
+    const stillDark = () => this.running && this.wantsDark;
     this.probeAt = dark ? this.look() + this.probeInterval() : null;
     try {
-      const answer = await this.driver.probe();
+      const answer = await this.driver.probe(stillDark);
       if (!this.running) return false;
       this.deps.health.contactOk(this.deps.device.name);
       const lit = dark && this.wantsDark && answer.screenOn === true;
@@ -398,7 +399,12 @@ export class RenderLoop {
         const first = !this.blackOwed;
         if (first) this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
         this.blackOwed = true;
-        try { if (await this.driver.holdBlack(() => this.running && this.wantsDark)) this.blackOwed = false; }
+        try {
+          if (await this.driver.holdBlack(stillDark)) {
+            this.blackOwed = false;
+            if (stillDark()) this.putBlack();
+          }
+        }
         // Tried again at every probe. No error of the display on the page: it is off, and it did answer.
         catch (error) { if (first && this.running) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: black on our channel failed: ${String(error)}`); }
       }

@@ -367,6 +367,7 @@ test("PIXD-238: a Pixoo that is off is on our channel with a black picture, also
     /** A new black picture, not the one from before. */
     const blackAgain = () => black() && state().frames === frames + 1;
     await probed(); await until(blackAgain, "black on our channel after one probe");
+    assert.ok(r.previews.get("p")?.rgb.every((v) => v === 0), "the page shows what the display holds");
     frames = state().frames; r.pixoo.wander(); await probed(); await until(blackAgain, "and again when it wanders off later");
     assert.equal(state().screenOn, false);
     assert.ok(!state().requests.slice(off).includes("Channel/OnOffScreen"), "nothing turns the screen on or off for that");
@@ -442,6 +443,14 @@ test("PIXD-238: the driver selects our channel first, a refused reset does not k
   assert.deepEqual(await requests(1), [false, "Channel/SetIndex"]);
   assert.deepEqual(await requests(2), [false, "Channel/SetIndex", "Draw/ResetHttpGifId"]);
   assert.equal(state().frames, 1);
+
+  await driver.setPower(false);
+  const probed = async (/** @type {(() => boolean)|undefined} */ dark) => { const from = state().requests.length; const { screenOn, ownChannel } = await driver.probe(dark); return [screenOn, ownChannel, ...state().requests.slice(from)]; };
+  assert.deepEqual(await probed(() => true), [false, false, "Channel/GetAllConf", "Channel/GetIndex"]);
+  assert.deepEqual(await probed(() => false), [false, null, "Channel/GetAllConf"], "a command that came meanwhile does not wait for the channel");
+  assert.deepEqual(await probed(undefined), [false, null, "Channel/GetAllConf"]);
+  await driver.setPower(true);
+  assert.deepEqual(await probed(() => true), [true, null, "Channel/GetAllConf"]);
 });
 
 test("PIXD-238: a black picture that is refused after the channel was taken is sent again until it is accepted", async (t) => {
