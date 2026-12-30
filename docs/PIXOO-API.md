@@ -66,6 +66,7 @@ Frame buffer: `64 × 64 × 3 = 12288` bytes, base64-encoded. RGB order.
 {"Command": "Channel/OnOffScreen", "OnOff": 0}       // screen off (NOT brightness=0)
 {"Command": "Channel/OnOffScreen", "OnOff": 1}       // screen on
 {"Command": "Channel/GetAllConf"}                    // read only; LightSwitch 1 = screen on, 0 = off
+{"Command": "Channel/GetIndex"}                      // read only; SelectIndex = the channel, 3 = custom
 ```
 
 ### System
@@ -91,6 +92,7 @@ Note: `error_code` is a **number** on success, a **string** on failure — check
 - After ~300 `Draw/SendHttpGif` pushes the display can stop responding — firmware bug. Mitigate with `Draw/ResetHttpGifId` on init.
 - No brightness read-back via API — `Device/GetDeviceSetting` and `Device/GetAllConf` return "illegal json". Use `Channel/GetAllConf` instead.
 - **Never send `Brightness: 0`** — makes screen visually black but doesn't power off. Use `Channel/OnOffScreen` with `OnOff: 0` for that. Driver floor is 1.
+- **"Off" is not enough for dark.** After `OnOff: 0` the firmware goes back to the Cloud Channel (1) within about two seconds, by itself. On 30 Dec 2026 a Pixoo64 was lit with its clips while `LightSwitch` said 0; a frame and another `OnOff: 0` were accepted and changed nothing. Selecting channel 3 while it is off keeps the screen off, and it stays on 3. pixdcon does that with a black frame, and checks it every 10 s (PIXD-238).
 
 ---
 

@@ -11,7 +11,9 @@
  *  - channel: {Command:"Channel/SetIndex", SelectIndex:n}; built-in modes use the indexes of builtin-modes.js,
  *    selectChannel(index) forwards any index a scene asks for, unchanged (D-008)
  *  - telemetry: {Command:"Channel/GetAllConf"} → Brightness, CurClockId (D-183)
- *  - probe: the same command; LightSwitch 1|0 is the screen, on or off (PIXD-225)
+ *  - probe: the same command; LightSwitch 1|0 is the screen, on or off (PIXD-225). When it is off, also
+ *    {Command:"Channel/GetIndex"} → SelectIndex: a Pixoo that is turned off goes back to Divoom's Cloud Channel (1) by
+ *    itself, and was seen lit with it while it said "off" (PIXD-238). Frames sent then do not change the channel, SetIndex does
  *  - success: HTTP 2xx and error_code absent, null, 0 or "0"; an unparseable 2xx body counts as success (D-033, D-034)
  *  - 5 s deadline per request; timeout text "Pixoo HTTP timeout after 5000ms" (D-035)
  *
@@ -28,6 +30,9 @@ import { findBuiltin } from "./builtin-modes.js";
 import { brightness, copyFrame, createTransport } from "./http-transport.js";
 
 /** @typedef {import("./driver.js").DeviceDriver} DeviceDriver */
+
+/** The custom channel, the one that shows what Draw/SendHttpGif sent. */
+const OWN_CHANNEL = 3;
 
 /**
  * @param {import("./driver.js").DriverOptions} options
@@ -49,8 +54,15 @@ export function createPixooDriver(options) {
   async function initialize() {
     await post({ Command: "Draw/ResetHttpGifId" });
     await transport.pause(100);
-    await post({ Command: "Channel/SetIndex", SelectIndex: 3 });
+    await post({ Command: "Channel/SetIndex", SelectIndex: OWN_CHANNEL });
     transport.ready = true;
+  }
+  /** null when the display does not say. That is no failed probe: it answered the question before. @returns {Promise<boolean|null>} */
+  async function onOwnChannel() {
+    try {
+      const { SelectIndex: index } = await post({ Command: "Channel/GetIndex" });
+      return typeof index === "number" ? index === OWN_CHANNEL : null;
+    } catch { return null; }
   }
   /** @param {import('../types.js').Frame} frame */
   async function send(frame) {
@@ -68,7 +80,7 @@ export function createPixooDriver(options) {
     init: () => transport.queue(initialize),
     probe: () => transport.queue(async () => {
       const { LightSwitch: light } = await post({ Command: "Channel/GetAllConf" });
-      return { at: new Date(options.clock.now()).toISOString(), screenOn: light === 1 ? true : light === 0 ? false : null };
+      return { at: new Date(options.clock.now()).toISOString(), screenOn: light === 1 ? true : light === 0 ? false : null, ownChannel: light === 0 ? await onOwnChannel() : null };
     }),
     show: (output) => transport.queue(async () => {
       if (output.kind !== "frame") throw new DeviceError("Pixoo requires an RGB frame");

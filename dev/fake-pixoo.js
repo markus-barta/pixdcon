@@ -4,7 +4,7 @@
  * Speaks the part of the Divoom protocol that pixdcon uses (matrix D-002 to
  * D-034, C-132, C-133): Draw/ResetHttpGifId, Channel/SetIndex,
  * Draw/SendHttpGif, Channel/SetBrightness, Channel/OnOffScreen,
- * Channel/GetAllConf. It records what it was told, so a test can ask "which
+ * Channel/GetAllConf, Channel/GetIndex. It records what it was told, so a test can ask "which
  * frame is on the display" and "which channel is selected".
  *
  * Fault switches for the smoke tests:
@@ -30,6 +30,7 @@ const HEIGHT = 64;
  * @property {(offline: boolean) => Promise<void>} setOffline
  * @property {(hang: boolean) => void} setHang
  * @property {(count: number, command?: string) => void} failNext optional protocol command filter
+ * @property {() => void} wander what a Pixoo64 that is off does by itself: the Cloud Channel again, without a word (PIXD-238)
  * @property {() => void} restart what a Pixoo64 does when it gets power: the screen is on, with the Cloud Channel
  * @property {() => Promise<void>} stop
  */
@@ -86,7 +87,11 @@ export async function startFakePixoo(options = {}) {
         return { error_code: 0 };
       case "Channel/OnOffScreen":
         state.screenOn = Number(body.OnOff) === 1;
+        // Seen on a real one (PIXD-238): when it goes off, it goes back to the Cloud Channel by itself.
+        if (!state.screenOn) state.channel = 1;
         return { error_code: 0 };
+      case "Channel/GetIndex":
+        return { error_code: 0, SelectIndex: state.channel ?? 1 };
       case "Channel/GetAllConf":
         return {
           error_code: 0,
@@ -189,6 +194,9 @@ export async function startFakePixoo(options = {}) {
     failNext(count, command) {
       failures = count;
       failureCommand = command ?? null;
+    },
+    wander() {
+      state.channel = 1;
     },
     restart() {
       state.screenOn = true;

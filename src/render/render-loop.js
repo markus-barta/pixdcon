@@ -12,7 +12,8 @@
  *  - modes: pause = render one frame, then hold; stop = blank, power or screen off; play = power on, init, reclaim;
  *    play while playing = re-init (B-036 to B-040). Stop and pause keep the scene instance (B-171).
  *  - a display that should be dark (stop, or the built-in black) and says at a probe that its screen is on is turned off again:
- *    a display that restarts comes up lit (PIXD-225, PIXD-229)
+ *    a display that restarts comes up lit (PIXD-225, PIXD-229). A Pixoo that is off but on another channel than ours gets
+ *    ours and a black picture: it may be lit with that channel although it says "off" (PIXD-238)
  *  - built-in modes: hand the display to its firmware and push nothing (B-041, B-042)
  *  - brightness override replaces what the scene asks for (B-043)
  *  - after every frame: is my scene instance still the current one? If not, reload (B-045)
@@ -389,6 +390,11 @@ export class RenderLoop {
         // Off and nothing else, at once: no command to this loop comes between the answer and this.
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
         try { await this.driver.setPower(false); }
+        catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
+      } else if (dark && this.wantsDark && answer.ownChannel === false) {
+        // The screen stays off for this. The next probe tells whether it was taken.
+        this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
+        try { await this.driver.init(); await this.driver.blank(); }
         catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
       }
       return true;
