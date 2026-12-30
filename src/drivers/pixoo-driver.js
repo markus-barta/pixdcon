@@ -68,11 +68,18 @@ export function createPixooDriver(options) {
   async function send(frame) {
     const copy = copyFrame(frame, 64, 64);
     if (!transport.ready) await initialize();
+    await upload(copy);
+  }
+  /** @param {import('../types.js').Frame} copy @param {() => boolean} [wanted] asked right before the picture goes out @returns {Promise<boolean>} whether it did */
+  async function upload(copy, wanted) {
     try { await post({ Command: "Draw/ResetHttpGifId" }); }
     catch (error) { options.logger.warn(`[PixooDriver] reset failed: ${String(error)}`); }
+    if (wanted && !wanted()) return false;
     picId = picId % 9999 + 1;
     await post({ Command: "Draw/SendHttpGif", PicNum: 1, PicWidth: 64, PicHeight: 64, PicOffset: 0, PicID: picId, PicSpeed: 1000, PicData: Buffer.from(copy.rgb).toString("base64") });
+    return true;
   }
+  const black = () => ({ width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3) });
   return {
     info: { type: "pixoo", width: 64, height: 64, brightness: { min: 1, max: 100 }, drives: true },
     get ready() { return transport.ready; },
@@ -86,7 +93,13 @@ export function createPixooDriver(options) {
       if (output.kind !== "frame") throw new DeviceError("Pixoo requires an RGB frame");
       await send(output.frame);
     }),
-    blank: () => transport.queue(() => send({ width: 64, height: 64, rgb: new Uint8Array(64 * 64 * 3) })),
+    blank: () => transport.queue(() => send(black())),
+    // In the order that made a real one dark that was lit while "off". Each step is asked for again: a command may have come.
+    holdBlack: (wanted) => transport.queue(async () => {
+      if (!wanted()) return false;
+      await post({ Command: "Channel/SetIndex", SelectIndex: OWN_CHANNEL });
+      return wanted() && await upload(black(), wanted);
+    }),
     setBrightness: (native) => transport.queue(async () => { await post({ Command: "Channel/SetBrightness", Brightness: brightness(native, 1, 100) }); }),
     setPower: (on) => transport.queue(async () => { await post({ Command: "Channel/OnOffScreen", OnOff: on ? 1 : 0 }); }),
     selectChannel: (index) => transport.queue(async () => { await post({ Command: "Channel/SetIndex", SelectIndex: index }); }),

@@ -403,25 +403,45 @@ test("PIXD-238: a Pixoo that does not say which channel it is on is left as it i
 });
 
 test("PIXD-238: only a plain 'not on our channel' of a display that should be dark brings the black picture, and a refused one is tried again", async (t) => {
-  for (const [ownChannel, target, blanks] of /** @type {const} */ ([
-    [false, { mode: "stop" }, 4], [true, { mode: "stop" }, 1], [null, { mode: "stop" }, 1], [undefined, { mode: "stop" }, 1],
+  for (const [ownChannel, target, blacks] of /** @type {const} */ ([
+    [false, { mode: "stop" }, 3], [true, { mode: "stop" }, 0], [null, { mode: "stop" }, 0], [undefined, { mode: "stop" }, 0],
     [false, { scene: "builtin:black" }, 3], [false, { mode: "pause" }, 0], [false, { scene: "builtin:clock" }, 0],
   ])) {
     const r = loopRig(t, { target });
     r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel });
     await flush();
     for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
-    assert.equal(r.calls.filter((call) => call.op === "blank").length, blanks, JSON.stringify([ownChannel, target]));
+    assert.equal(r.calls.filter((call) => call.op === "black").length, blacks, JSON.stringify([ownChannel, target]));
     assert.ok(r.calls.every((call) => call.op !== "power" || call.value === false));
   }
   const r = loopRig(t, { target: { mode: "stop" } });
+  /** @type {string[]} */
+  const lines = [];
+  r.loop.deps.logger = { ...r.loop.deps.logger, warn: (/** @type {any} */ line) => { lines.push(String(line)); } };
   r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel: false });
   await flush(); r.options.blankError = new DeviceError("no");
-  await r.clock.advance(10000); await flush();
-  assert.ok((r.health.get("p")?.consecutiveErrors ?? 0) > 0, "the page says that the display refuses it");
+  for (let i = 0; i < 3; i++) { await r.clock.advance(10000); await flush(); }
+  assert.equal(r.calls.filter((call) => call.op === "holdBlack").length, 3);
+  assert.deepEqual(lines.map((line) => line.split(": ")[1]), ["black on our channel failed"], "one line, not one per probe");
+  assert.equal(r.health.get("p")?.consecutiveErrors, 0, "no error that would stay on the page after it worked");
   r.options.blankError = null; await r.clock.advance(10000); await flush();
-  assert.equal(r.calls.filter((call) => call.op === "blank").length, 3);
+  assert.equal(r.calls.at(-1)?.op, "black");
   assert.equal(r.loop.status().phase, "stopped");
+});
+
+test("PIXD-238: the driver selects our channel first, a refused reset does not keep the black away, and it stops as soon as it is not wanted", async (t) => {
+  const r = await rig(t, { start: false });
+  const driver = createPixooDriver({ name: "p", address: r.pixoo.address, clock: systemClock(), logger });
+  t.after(() => driver.close());
+  const state = () => r.pixoo.state();
+  const requests = async (/** @type {number} */ yes) => { const from = state().requests.length; let asked = 0; const sent = await /** @type {any} */ (driver).holdBlack(() => asked++ < yes); return [sent, ...state().requests.slice(from)]; };
+  r.pixoo.failNext(1, "Draw/ResetHttpGifId");
+  assert.deepEqual(await requests(9), [true, "Channel/SetIndex", "Draw/ResetHttpGifId", "Draw/SendHttpGif"]);
+  assert.deepEqual([state().channel, state().frames], [3, 1]);
+  assert.deepEqual(await requests(0), [false]);
+  assert.deepEqual(await requests(1), [false, "Channel/SetIndex"]);
+  assert.deepEqual(await requests(2), [false, "Channel/SetIndex", "Draw/ResetHttpGifId"]);
+  assert.equal(state().frames, 1);
 });
 
 test("PIXD-238: a black picture that is refused after the channel was taken is sent again until it is accepted", async (t) => {
@@ -447,12 +467,12 @@ test("PIXD-238: Play and Pause that come while our channel is selected show thei
     r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel: false });
     r.options.held = held.promise;
     await r.clock.advance(10000); await flush();
-    assert.equal(r.calls.at(-1)?.op, "init");
+    assert.equal(r.calls.at(-1)?.op, "holdBlack");
     const before = r.calls.length;
     r.loop.apply({ mode }); r.options.held = undefined; held.resolve(undefined);
     await flush(); await flush();
     const ops = r.calls.slice(before).map((call) => call.op);
-    assert.ok(!ops.includes("blank") && ops.indexOf("reclaim") >= 0 && ops.indexOf("show") > ops.indexOf("reclaim"), ops.join(" "));
+    assert.ok(!ops.includes("black") && ops.indexOf("reclaim") >= 0 && ops.indexOf("show") > ops.indexOf("reclaim"), ops.join(" "));
     // Dark again, and on our channel this time: the black picture that was not sent then is not owed any more.
     r.loop.driver.probe = async () => ({ at: "", screenOn: false, ownChannel: true });
     r.loop.apply({ mode: "stop" }); await flush();

@@ -57,6 +57,7 @@ import { createShadowDriver } from "./shadow-driver.js";
  * @property {() => Promise<{at: string, screenOn?: boolean|null, ownChannel?: boolean|null}>} probe read-only liveness check; screenOn is what the display itself says about its screen (Pixoo, AWTRIX), absent or null when it says nothing; ownChannel is false when a Pixoo is off and on another channel than ours, absent or null when it is on or does not say
  * @property {(output: DeviceOutput) => Promise<void>} show send one frame or app; resolves when the display accepted it
  * @property {() => Promise<void>} blank show black (stop mode, D-066, D-130)
+ * @property {(wanted: () => boolean) => Promise<boolean>} [holdBlack] Pixoo: our channel with a black picture for a display that is off, without turning it on; false when it was not wanted any more before the picture went out (PIXD-238)
  * @property {(native: number) => Promise<void>} setBrightness
  * @property {(on: boolean) => Promise<void>} setPower Ulanzi power, Pixoo screen (B-038, B-039)
  * @property {(modeKey: string) => Promise<void>} activateBuiltin hand the display to its firmware, see builtin-modes.js; rejects for an unknown key

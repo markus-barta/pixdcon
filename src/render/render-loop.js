@@ -393,15 +393,14 @@ export class RenderLoop {
         // A refused off is an error of the display and tried again at the next probe; the display did answer.
         try { await this.driver.setPower(false); }
         catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
-      } else if (dark && this.wantsDark && (answer.ownChannel === false || this.blackOwed)) {
-        // The screen stays off for this. The next probe tells whether the channel was taken; whether the black was, only its answer does.
-        if (!this.blackOwed) this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
+      } else if (dark && this.wantsDark && this.driver.holdBlack && (answer.ownChannel === false || this.blackOwed)) {
+        // The next probe tells whether the channel was taken; whether the black was, only its answer does.
+        const first = !this.blackOwed;
+        if (first) this.deps.logger.info(`[RenderLoop] ${this.deps.device.name}: off, but on another channel; black on ours`);
         this.blackOwed = true;
-        try {
-          await this.driver.init();
-          // What came meanwhile does not wait for a black picture nobody needs any more.
-          if (this.running && this.wantsDark) { await this.driver.blank(); this.blackOwed = false; }
-        } catch (error) { if (this.running) this.deps.health.renderFailed(this.deps.device.name, error); }
+        try { if (await this.driver.holdBlack(() => this.running && this.wantsDark)) this.blackOwed = false; }
+        // Tried again at every probe. No error of the display on the page: it is off, and it did answer.
+        catch (error) { if (first && this.running) this.deps.logger.warn(`[RenderLoop] ${this.deps.device.name}: black on our channel failed: ${String(error)}`); }
       }
       return true;
     } catch (error) {

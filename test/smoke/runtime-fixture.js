@@ -236,6 +236,7 @@ export function loopRig(t, options = {}) {
     async setBrightness(/** @type {number} */ value) { record("brightness", value); maybeFail(options.brightnessError); },
     async setPower(/** @type {boolean} */ value) { record("power", value); maybeFail(options.powerError); },
     async blank() { record("blank", null); maybeFail(options.blankError); },
+    async holdBlack(/** @type {() => boolean} */ wanted) { record("holdBlack", null); await options.held; if (!wanted()) return false; maybeFail(options.blankError); record("black", null); return true; },
     async activateBuiltin(/** @type {string} */ value) { record("builtin", value); },
     async close() { ready = false; record("close", null); },
   };
